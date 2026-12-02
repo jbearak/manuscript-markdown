@@ -80,7 +80,7 @@ describe.skipIf(!node)('A document\'s items, more than a call takes arguments, u
         + '  }\n'
         + '  process.stdout.write(JSON.stringify(results));\n'
         + '})();\n';
-      await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node20', format: 'cjs', outfile: bundle, logLevel: 'error' });
+      await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error' });
       const names = Object.keys(SPREAD_LIMIT_CASES);
       await Promise.all(Array.from({ length: WORKERS }, async (_, w) => {
         const only = names.filter((_name, k) => k % WORKERS === w);

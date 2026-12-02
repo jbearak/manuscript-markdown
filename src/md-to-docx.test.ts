@@ -7534,7 +7534,7 @@ describe('Comments a paragraph reads inline', () => {
     const dir = mkdtempSync(join(tmpdir(), 'md-to-docx-'));
     try {
       const bundle = join(dir, 'md-to-docx.cjs');
-      await build({ entryPoints: [join(import.meta.dir, 'md-to-docx.ts')], bundle: true, platform: 'node', target: 'node20', format: 'cjs', outfile: bundle, logLevel: 'error' });
+      await build({ entryPoints: [join(import.meta.dir, 'md-to-docx.ts')], bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error' });
       const script = 'const runs = require(' + JSON.stringify(bundle) + ").parseMd('<!-- c -->' + ' <br>'.repeat(200000) + '\\n')[0].runs;"
         + "console.log(runs.length, runs.filter(run => run.type === 'hardbreak').length);";
       const result = Bun.spawnSync([node!, '-e', script]);
