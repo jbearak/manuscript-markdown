@@ -126,8 +126,8 @@ interface DtaTable {
   otherText: string[];
 }
 
-function readTableAs(data: Uint8Array, encoding?: EncodingName): DtaTable {
-  const reader = openDta(data, encoding ? { encoding } : undefined);
+function readTableAs(data: Uint8Array, encoding: EncodingName): DtaTable {
+  const reader = openDta(data, { encoding });
   try {
     const { info, variables } = reader;
     // One lookup per set, so variables sharing a set share its object.
@@ -206,8 +206,9 @@ function endsCutMidCharacter(bytes: string, type: string): boolean {
  * Read a .dta file, choosing how to decode text in files before
  * release 118. Those files name no encoding: Stata 13 and earlier wrote
  * the platform's code page, while R's foreign::write.dta and other tools
- * write UTF-8. The library decodes them as windows-1252 unless told
- * otherwise, so where that read has non-ASCII text, read again as UTF-8
+ * write UTF-8. Read all text as windows-1252 for the comparison,
+ * including labels that the library would otherwise decode individually.
+ * Where that read has non-ASCII text, read again as UTF-8
  * and keep that read when all its text was valid UTF-8: no U+FFFD but
  * one the file holds itself (see unreadableCount).
  * All the file's text counts, shown in the table or not: one string
@@ -222,7 +223,7 @@ function endsCutMidCharacter(bytes: string, type: string): boolean {
  * Release 118 and later declare UTF-8 and are read once, as is.
  */
 function readTable(data: Uint8Array): DtaTable {
-  const table = readTableAs(data);
+  const table = readTableAs(data, 'windows-1252');
   if (table.release >= 118) return table;
   const text = otherTableText(table);
   const isText = (cell: Cell): cell is string => typeof cell === 'string' && NON_ASCII.test(cell);
