@@ -6,7 +6,8 @@ const watch = process.argv.includes('--watch');
 const shared = {
   bundle: true,
   platform: 'node',
-  target: 'node20',
+  // VS Code 1.103.2, our minimum supported version, ships Node.js 22.
+  target: 'node22',
   format: 'cjs',
   sourcemap: true,
   minify: true,

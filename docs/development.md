@@ -6,7 +6,8 @@ This guide covers building, testing, and contributing to Manuscript Markdown.
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) - Package manager and runtime (handles all scripts and dependencies)
+- [Bun](https://bun.sh) - Package manager, test runner, and standalone CLI runtime
+- [Node.js 24 LTS](https://nodejs.org/en/about/previous-releases) - Used by CI and release builds to run esbuild and package the extension
 
 ### Setup and Build
 
@@ -32,7 +33,7 @@ bunx vsce package
 - **Language**: TypeScript (ES2022 target)
 - **Package manager**: Bun (auto-loads `.env` files, no separate dotenv setup needed)
 - **Testing**: Bun test runner with fast-check for property-based testing
-- **Build tool**: VSCE (VS Code Extension compiler)
+- **Extension build**: esbuild targets Node.js 22, the runtime in [VS Code 1.103.2](https://code.visualstudio.com/updates/v1_103#_electron-37-update). VSCE packages the extension.
 
 ## Word Dirty-Flag Investigation
 
