@@ -1995,10 +1995,11 @@ function previewBibliographyActions(extensionId: string): PreviewBibliographyAct
 	};
 }
 
-/** Runs a .bib file's command a popup links to (see bibliographyActionUri).
- *  The link may come from outside the preview, as any vscode: link, which
- *  VS Code confirms first: it acts only on an existing .bib file, and each
- *  command asks before it changes anything. */
+/** Runs the command a popup links to (see bibliographyActionUri): sync or
+ *  push an existing .bib file, or open or reveal an existing file an entry
+ *  attaches. The link may come from outside the preview, as any vscode:
+ *  link, which VS Code confirms first; open and reveal change nothing, and
+ *  sync and push ask before they change anything. */
 async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
 	const match = /^\/bibliography\/(reveal|open|sync|push)$/.exec(uri.path);
 	// VS Code gives the query decoded, so the path is all that follows
