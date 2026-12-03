@@ -5,7 +5,7 @@
 // preview shows what export writes. Split out of md-to-docx.ts.
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
-import { type CrossRefSource, citationEnd, citationPrefixText, readCitationItems } from './citation-syntax';
+import { type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, type GridTableData, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
@@ -46,7 +46,8 @@ const TABLE_FONT_RE = /^<!--\s*table-font:\s*(.+?)\s*-->$/;
 const TABLE_ORIENTATION_RE = /^<!--\s*table-orientation:\s*(landscape|portrait)\s*-->$/i;
 const TABLE_COL_WIDTHS_RE = /^<!--\s*table-col-widths:\s*(.+?)\s*-->$/;
 const TABLE_NUMBER_FORMAT_RE = /^<!--\s*table-(digits|decimal-mark|digit-grouping):\s*(.+?)\s*-->$/i;
-const REFERENCES_RE = /^<!--\s*(?:references|bibliography)\s*-->$/i;
+/** The comment that marks the bibliography's place, which the preview reads too */
+export const REFERENCES_RE = /^<!--\s*(?:references|bibliography)\s*-->$/i;
 const INDENT_RE = /^<!--\s*(no-indent|indent)\s*-->$/i;
 const IMAGE_DIMENSION_ATTR_RE = '(\\d+(?:\\.\\d+)?|\\.\\d+)\\s*(px|in|cm|mm|pt|pc)?';
 // Types for the parsed token stream
@@ -858,22 +859,12 @@ function citationRule(state: StateInline, silent: boolean): boolean {
     // Preserve original content (everything between the brackets) for fallback rendering
     token.content = rawContent;
 
-    const keys: string[] = [];
-    const locators = new Map<string, string>();
-    const suppressAuthorKeys = new Set<string>();
-    const prefixes: string[] = [];
-
-    for (const { key, locator, suppressed, prefix } of readCitationItems(rawContent)) {
-      keys.push(key);
-      if (locator !== undefined) locators.set(key, locator);
-      if (suppressed) suppressAuthorKeys.add(key);
-      prefixes.push(prefix ? citationPrefixText(state, prefix).trim() : '');
-    }
-
-    token.keys = keys;
-    token.locators = locators;
-    token.suppressAuthorKeys = suppressAuthorKeys.size > 0 ? suppressAuthorKeys : undefined;
-    token.prefixes = prefixes.some(Boolean) ? prefixes : undefined;
+    // As the preview reads it (see readCitationCluster)
+    const cluster = readCitationCluster(state, rawContent);
+    token.keys = cluster.keys;
+    token.locators = cluster.locators;
+    token.suppressAuthorKeys = cluster.suppressAuthorKeys;
+    token.prefixes = cluster.prefixes;
   }
 
   state.pos = endPos + 1;

@@ -1272,3 +1272,25 @@ describe('A source\'s publication state', () => {
     expect(buildItemData(entry).status).toBe(status);
   });
 });
+
+describe('forgetStyleFiles', () => {
+  test('a downloaded style, cached by its name, is read again from the cache directory once forgotten', async () => {
+    const { downloadStyle, forgetStyleFiles, loadStyle } = await import('./csl-loader');
+    const dir = mkdtempSync(join(tmpdir(), 'csl-forget-'));
+    const realFetch = globalThis.fetch;
+    const xml = (title: string) => '<style xmlns="http://purl.org/net/xbiblio/csl"><info><title>' + title + '</title></info></style>';
+    try {
+      globalThis.fetch = (async () => new Response(xml('Downloaded'))) as unknown as typeof fetch;
+      await downloadStyle('forget-test-style', dir);
+      expect(loadStyle('forget-test-style')).toContain('Downloaded');
+      writeFileSync(join(dir, 'forget-test-style.csl'), xml('Edited'));
+      forgetStyleFiles();
+      expect(() => loadStyle('forget-test-style')).toThrow();
+      expect(loadStyle(join(dir, 'forget-test-style.csl'))).toContain('Edited');
+      expect(loadStyle('apa')).toContain('<style');
+    } finally {
+      globalThis.fetch = realFetch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -38,6 +38,36 @@ export function renderWithPlugin(input: string, colorScheme?: ColorScheme): stri
   return createMarkdownItWithPlugin(colorScheme).render(input);
 }
 
+/** `html` as the preview shows it without its citations' markup: each
+ *  citation's text alone, without the span around it or its popup, and no
+ *  bibliography or notes of missing keys after the body (see
+ *  preview-citations.ts) */
+export function withoutCitationMarkup(html: string): string {
+  const bibliography = html.indexOf('<div class="manuscript-markdown-bibliography');
+  if (bibliography >= 0) html = html.slice(0, bibliography);
+  let out = '';
+  // Each open span, as whether it's a citation's, its popup's, or another
+  const spans: Array<'citation' | 'popup' | 'other'> = [];
+  let popupDepth = 0;
+  let at = 0;
+  for (const tag of html.matchAll(/<(\/?)span\b([^>]*)>/g)) {
+    if (popupDepth === 0) out += html.slice(at, tag.index);
+    at = tag.index! + tag[0].length;
+    if (tag[1]) {
+      const kind = spans.pop();
+      if (kind === 'popup') popupDepth--;
+      else if (kind === 'other' && popupDepth === 0) out += tag[0];
+      continue;
+    }
+    const kind = popupDepth > 0 || /class="manuscript-markdown-citation-popup"/.test(tag[2]) ? 'popup'
+      : /class="manuscript-markdown-citation"/.test(tag[2]) ? 'citation' : 'other';
+    spans.push(kind);
+    if (kind === 'popup') popupDepth++;
+    else if (kind === 'other') out += tag[0];
+  }
+  return out + (popupDepth === 0 ? html.slice(at) : '');
+}
+
 /** Render input as VS Code's preview does by default, with linkify on too,
  *  which reads the levels of the tokens the plugin's rules write. Tests of
  *  random text keep it off (see renderWithPlugin), as linkify links text

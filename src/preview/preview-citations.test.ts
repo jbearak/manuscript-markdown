@@ -1,0 +1,395 @@
+import { describe, test, expect } from 'bun:test';
+import MarkdownIt from 'markdown-it';
+import JSZip from 'jszip';
+import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
+import { clearPreviewCitationCaches, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { convertMdToDocx } from '../md-to-docx';
+import { createCiteprocEngineLocal } from '../md-to-docx-citations';
+import { citationShown } from '../citation-engine';
+import { parseBibtex } from '../bibtex-parser';
+
+const BIB = `@article{smith2020,
+  author = {Smith, Alice and Jones, Bob},
+  title = {Effects of climate on agriculture},
+  journal = {Journal of Testing},
+  volume = {10},
+  pages = {1--15},
+  year = {2020}
+}
+
+@book{doe2019,
+  author = {Doe, Jane},
+  title = {A Book about \\$5 Things},
+  publisher = {Test Press},
+  year = {2019}
+}
+
+@article{lee2021,
+  author = {Lee, Kim},
+  title = {Pistachio volatiles},
+  journal = {Frozen Desserts},
+  year = {2021}
+}
+
+@article{smith2020b,
+  author = {Smith, Alice and Jones, Bob},
+  title = {More effects},
+  journal = {Journal of Testing},
+  year = {2020}
+}
+`;
+
+const DOC_PATH = '/project/paper.md';
+const BIB_PATH = '/project/refs/paper refs.bib';
+
+/** Options that read `bib` as the document's .bib file, or none for null */
+function citationOptions(bib: string | null = BIB): PreviewCitationOptions {
+  return { readBibliography: () => (bib === null ? undefined : { path: BIB_PATH, text: bib }) };
+}
+
+function render(markdown: string, options: PreviewCitationOptions = citationOptions(), docPath: string | undefined = DOC_PATH): string {
+  const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+  md.manuscriptCitationOptions = options;
+  md.use(manuscriptMarkdownPlugin);
+  return md.render(markdown, docPath ? { currentDocument: docPath } : {});
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, n: string) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+/** The text a browser shows of `html`: popups out, a <br> a line end */
+function shownText(html: string): string {
+  let out = html;
+  // Each popup, which holds spans in spans
+  for (;;) {
+    const at = out.indexOf('<span class="manuscript-markdown-citation-popup"');
+    if (at < 0) break;
+    let depth = 0;
+    const tags = /<(\/?)span\b[^>]*>/g;
+    tags.lastIndex = at;
+    let end = out.length;
+    for (let m = tags.exec(out); m; m = tags.exec(out)) {
+      depth += m[1] ? -1 : 1;
+      if (depth === 0) { end = m.index + m[0].length; break; }
+    }
+    out = out.slice(0, at) + out.slice(end);
+  }
+  return decodeEntities(out.replace(/<br\s*\/?>/g, '\n').replace(/<[^>]+>/g, ''));
+}
+
+/** The preview's paragraphs, the bibliography's entries and its notes of missing keys */
+function previewParts(html: string): { paragraphs: string[]; entries: string[]; notes: string[] } {
+  const bibAt = html.indexOf('<div class="manuscript-markdown-bibliography');
+  const body = bibAt >= 0 ? html.slice(0, bibAt) : html;
+  const bib = bibAt >= 0 ? html.slice(bibAt) : '';
+  return {
+    paragraphs: [...body.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map(m => shownText(m[1])),
+    entries: [...bib.matchAll(/<div class="csl-entry[^>]*>([\s\S]*?)<\/div>/g)].map(m => shownText(m[1])),
+    notes: [...bib.matchAll(/<p class="manuscript-markdown-missing-citation">([\s\S]*?)<\/p>/g)].map(m => shownText(m[1])),
+  };
+}
+
+/** The text Word shows of a paragraph's XML: its text, tabs and breaks,
+ *  not a field's instructions nor deleted text */
+function wordText(paragraphXml: string): string {
+  let text = '';
+  for (const m of paragraphXml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>/g)) {
+    text += m[0] === '<w:tab/>' ? '\t' : m[0] === '<w:br/>' ? '\n' : decodeEntities(m[1]);
+  }
+  return text;
+}
+
+/** Word's paragraphs, the bibliography field's entries and the notes of missing keys after it */
+async function wordParts(markdown: string, bibtex: string | null = BIB): Promise<{ paragraphs: string[]; entries: string[]; notes: string[] }> {
+  const result = await convertMdToDocx(markdown, { bibtex: bibtex ?? undefined });
+  const zip = await JSZip.loadAsync(result.docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const paragraphs = [...xml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)].map(m => m[1]);
+  const entries: string[] = [];
+  const notes: string[] = [];
+  const body: string[] = [];
+  let inBibliography = false;
+  for (const p of paragraphs) {
+    if (p.includes('ZOTERO_BIBL')) { inBibliography = !p.includes('w:fldCharType="end"'); continue; }
+    if (inBibliography) {
+      if (p.includes('w:fldCharType="end"')) { inBibliography = false; continue; }
+      entries.push(wordText(p));
+      continue;
+    }
+    const text = wordText(p);
+    if (/^Citation data for @.* was not found in the bibliography file\.$/.test(text)) notes.push(text);
+    else if (text) body.push(text);
+  }
+  return { paragraphs: body, entries, notes };
+}
+
+const PARITY_DOC = (csl: string) => `---
+csl: ${csl}
+---
+
+First [@smith2020] and again [@smith2020, p. 4]. See [see @doe2019, chap. 2; @lee2021].
+
+Author suppressed [-@lee2021], two of a kind [@smith2020b; @smith2020] and a missing one [@nobody; @doe2019].
+
+Missing alone [@ghost]. Inserted {++[@lee2021]++} and highlighted {==[@doe2019, pp. 3-5]==}.
+
+| Source | Note |
+|--------|------|
+| [@smith2020b] | a table cell |
+
+Last, with a note[^n] whose citation registers where it is.
+
+[^n]: Cited in a note [@lee2021].
+`;
+
+describe('preview citations match Word export', () => {
+  for (const csl of ['apa', 'chicago-author-date', 'ieee', 'chicago-notes-bibliography', 'modern-language-association']) {
+    test(csl + ': each paragraph, bibliography entry and missing-key note', async () => {
+      const markdown = PARITY_DOC(csl);
+      const word = await wordParts(markdown);
+      const preview = previewParts(render(markdown));
+      // The paragraphs Word has, with citations as its fields show them;
+      // the preview leaves the note's definition as a paragraph, as it
+      // shows no notes, and the table's cell is no paragraph there
+      const previewParagraphs = preview.paragraphs.filter(p => !p.startsWith('[^n]:'));
+      const wordParagraphs = word.paragraphs.filter(p => p !== 'Source' && p !== 'Note' && p !== 'a table cell' && !p.startsWith('Cited in a note'));
+      const previewCell = render(markdown).match(/<td>([\s\S]*?)<\/td>/)![1];
+      const wordCell = word.paragraphs[word.paragraphs.indexOf('Note') + 1];
+      // Word's note reference is its number, which the preview shows as written
+      expect(previewParagraphs.map(p => p.replace('[^n]', '¹'))).toEqual(wordParagraphs.filter(p => p !== wordCell).map(p => p.replace(/note(\d)? whose/, 'note¹ whose')));
+      expect(shownText(previewCell)).toBe(wordCell);
+      expect(preview.entries).toEqual(word.entries);
+      expect(preview.notes).toEqual(word.notes);
+      expect(preview.entries.length).toBeGreaterThan(0);
+      expect(preview.notes).toEqual([
+        'Citation data for @nobody was not found in the bibliography file.',
+        'Citation data for @ghost was not found in the bibliography file.',
+      ]);
+    });
+  }
+
+  test('a numeric style numbers citations in the order Word does, a note\'s where its reference is', async () => {
+    const markdown = `---
+csl: ieee
+---
+
+Note first[^a], then [@doe2019] and [@smith2020].
+
+[^a]: In the note [@lee2021].
+`;
+    const word = await wordParts(markdown);
+    const preview = previewParts(render(markdown));
+    expect(preview.paragraphs[0]).toBe('Note first[^a], then [2] and [3].');
+    expect(word.paragraphs[0].endsWith('then [2] and [3].')).toBe(true);
+    expect(preview.entries).toEqual(word.entries);
+    expect(preview.entries[0].startsWith('[1]')).toBe(true);
+  });
+
+  test('without a style named, APA, as export defaults to', async () => {
+    const markdown = 'As shown [@smith2020].\n';
+    const word = await wordParts(markdown);
+    const preview = previewParts(render(markdown));
+    expect(preview.paragraphs).toEqual(word.paragraphs);
+    expect(preview.paragraphs[0]).toBe('As shown (Smith & Jones, 2020).');
+    expect(preview.entries).toEqual(word.entries);
+  });
+
+  test('without a .bib file, each citation as written and a note of each key, as Word', async () => {
+    const markdown = 'As shown [@smith2020, p. 3] and [-@doe2019].\n';
+    const word = await wordParts(markdown, null);
+    const preview = previewParts(render(markdown, citationOptions(null)));
+    expect(preview.paragraphs).toEqual(word.paragraphs);
+    expect(preview.paragraphs[0]).toBe('As shown [@smith2020, p. 3] and [-@doe2019].');
+    expect(preview.notes).toEqual(word.notes);
+    expect(preview.notes).toHaveLength(2);
+  });
+
+  test('the missing-key notes in the source show nowhere, as export strips them', async () => {
+    const markdown = 'Text [@ghost].\n\nCitation data for @ghost was not found in the bibliography file.\n';
+    const word = await wordParts(markdown);
+    const preview = previewParts(render(markdown));
+    expect(preview.paragraphs).toEqual(['Text [@ghost].']);
+    expect(preview.paragraphs).toEqual(word.paragraphs);
+    expect(preview.notes).toEqual(word.notes);
+  });
+});
+
+describe('preview citations', () => {
+  test('a citation shows the engine\'s text, with a popup of its entry and a link to its line in the .bib file', () => {
+    const html = render('See [@doe2019, p. 3].\n');
+    expect(html).toContain('<span class="manuscript-markdown-citation" data-citekeys="doe2019">(Doe, 2019, p. 3)');
+    expect(html).toContain('<span class="manuscript-markdown-citation-entry">Doe, J. (2019). <i>A Book about $5 Things</i>. Test Press.</span>');
+    // The .bib file from the document's folder, each segment encoded, at the key's line
+    expect(html).toContain('<span class="manuscript-markdown-citation-source" data-href="refs/paper%20refs.bib#L10"');
+    expect(html).toContain('>@doe2019 — paper refs.bib:10</span>');
+  });
+
+  test('a key the .bib file hasn\'t shows its note in the popup, with no link', () => {
+    const html = render('See [@ghost].\n');
+    expect(html).toContain('manuscript-markdown-citation-entry-missing">Citation data for @ghost was not found in the bibliography file.</span>');
+    expect(html).not.toContain('manuscript-markdown-citation-source');
+  });
+
+  test('a deleted citation, and one in a figure\'s or a table\'s caption, show as written, as Word gets them', () => {
+    const html = render([
+      'Kept {--[@doe2019]--} and {~~[@lee2021]~>[@smith2020]~~}.',
+      '',
+      '![Map from [@doe2019]](map.png){#fig-map}',
+      '',
+      '| a |',
+      '|---|',
+      '| 1 |',
+      '',
+      ': Data from [@lee2021] {#tbl-data}',
+      '',
+    ].join('\n'));
+    expect(html).toContain('<del class="manuscript-markdown-deletion">[@doe2019]</del>');
+    expect(html).toContain('[@lee2021]</del>');
+    expect(shownText(html)).toContain('(Smith & Jones, 2020)');
+    expect(html).toMatch(/<figcaption>[^]*Map from \[@doe2019\][^]*<\/figcaption>/);
+    expect(html).toContain('Data from [@lee2021]');
+    // Only the inserted one is a field, and the bibliography lists it alone
+    expect((html.match(/class="manuscript-markdown-citation"/g) ?? []).length).toBe(1);
+    expect(previewParts(html).entries).toEqual(['Smith, A., & Jones, B. (2020). Effects of climate on agriculture. Journal of Testing, 10, 1–15.']);
+  });
+
+  test('the bibliography goes where <!-- references --> is, or else at the end', () => {
+    const marked = render('Text [@doe2019].\n\n<!-- references -->\n\n## Appendix\n\nMore.\n');
+    expect(marked.indexOf('manuscript-markdown-bibliography')).toBeLessThan(marked.indexOf('Appendix'));
+    const unmarked = render('Text [@doe2019].\n\n## Appendix\n\nMore.\n');
+    expect(unmarked.indexOf('manuscript-markdown-bibliography')).toBeGreaterThan(unmarked.indexOf('Appendix'));
+    expect(render('No citations.\n')).not.toContain('manuscript-markdown-bibliography');
+  });
+
+  test('bibliography-hanging-indent: false drops the hanging indent', () => {
+    expect(render('Text [@doe2019].\n')).toContain('manuscript-markdown-bibliography manuscript-markdown-bibliography-hanging');
+    expect(render('---\nbibliography-hanging-indent: false\n---\n\nText [@doe2019].\n')).toContain('<div class="manuscript-markdown-bibliography">');
+  });
+
+  test('a citation in a heading keeps the heading\'s text tokens, which the host reads its ID from', () => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptCitationOptions = citationOptions();
+    md.use(manuscriptMarkdownPlugin);
+    const tokens = md.parse('# Results [@doe2019]\n', { currentDocument: DOC_PATH });
+    const inline = tokens.find(token => token.type === 'inline')!;
+    expect(inline.children!.every(child => child.type === 'text')).toBe(true);
+    expect(inline.children!.map(child => child.content).join('')).toBe('Results [@doe2019]');
+    expect(md.renderer.render(tokens, md.options, { currentDocument: DOC_PATH })).toContain('(Doe, 2019)');
+  });
+
+  test('an entry with what a replacement string reads as special shows it as is', () => {
+    const bib = BIB.replace('Test Press', "Cash \\$\\& \\$1 Press");
+    const html = render('Text [@doe2019].\n', citationOptions(bib));
+    expect(previewParts(html).entries[0]).toContain("Cash $& $1 Press");
+    expect(shownText(html)).toContain("Cash $& $1 Press");
+  });
+
+  test('an engine made for an earlier render shows what a new one shows', () => {
+    clearPreviewCitationCaches();
+    const entries = parseBibtex(BIB);
+    const first = 'A [@lee2021] then [@smith2020b; @smith2020] and [@doe2019].\n';
+    const second = '---\ncsl: apa\n---\n\nB [@smith2020] then [@smith2020b] and [@lee2021, p. 2].\n';
+    previewCitations('---\ncsl: apa\n---\n\n' + first, DOC_PATH, citationOptions());
+    const reused = previewCitations(second, DOC_PATH, citationOptions());
+    const fresh = createCiteprocEngineLocal(entries, 'apa').engine!;
+    fresh.updateItems(['smith2020', 'smith2020b', 'lee2021']);
+    for (const keys of [['smith2020'], ['smith2020b'], ['lee2021']]) {
+      expect(citationShown({ keys, text: '' }, entries, reused.engine).fieldHtml).toBe(citationShown({ keys, text: '' }, entries, fresh).fieldHtml);
+    }
+    expect(reused.bibliography.map(entry => entry.keys)).toEqual([['lee2021'], ['smith2020'], ['smith2020b']]);
+  });
+
+  test('the .bib file is found as export finds it: the frontmatter\'s, beside the document, then the workspace\'s, then the document\'s name', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-citations-'));
+    try {
+      mkdirSync(join(dir, 'docs'));
+      const doc = join(dir, 'docs', 'paper.md');
+      writeFileSync(join(dir, 'shared.bib'), '@misc{a, title = {Shared}}');
+      writeFileSync(join(dir, 'docs', 'paper.bib'), '@misc{b, title = {Own}}');
+      expect(readBibliographyFile(doc, 'shared.bib', dir)?.path).toBe(join(dir, 'shared.bib'));
+      writeFileSync(join(dir, 'docs', 'shared.bib'), '@misc{c, title = {Beside}}');
+      expect(readBibliographyFile(doc, 'shared', dir)?.path).toBe(join(dir, 'docs', 'shared.bib'));
+      expect(readBibliographyFile(doc, 'missing.bib', dir)?.path).toBe(join(dir, 'docs', 'paper.bib'));
+      expect(readBibliographyFile(doc, undefined, dir)?.text).toBe('@misc{b, title = {Own}}');
+      // A change to the file is read again
+      writeFileSync(join(dir, 'docs', 'paper.bib'), '@misc{b, title = {Own, changed}}');
+      expect(readBibliographyFile(doc, undefined, dir)?.text).toBe('@misc{b, title = {Own, changed}}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a deleted citation shows as written in every markup view, as Word stores deleted text', () => {
+    for (const markup of ['all', 'simple', 'none', 'original'] as const) {
+      const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+      md.manuscriptCitationOptions = citationOptions();
+      md.manuscriptPreviewMarkup = markup;
+      md.use(manuscriptMarkdownPlugin);
+      const html = md.render('Kept {--[@doe2019]--} and {++[@lee2021]++}.\n', { currentDocument: DOC_PATH });
+      if (markup === 'all' || markup === 'original') expect(shownText(html)).toContain('[@doe2019]');
+      expect(html).not.toContain('data-citekeys="doe2019"');
+      if (markup !== 'original') expect(html).toContain('data-citekeys="lee2021"');
+    }
+  });
+
+  test('without a style, the popup shows the .bib file\'s record, with its link', () => {
+    const html = render('---\ncsl: no-such-style\n---\n\nText [@doe2019].\n');
+    expect(html).toContain('<span class="manuscript-markdown-citation-entry">Doe, Jane (2019). A Book about $5 Things</span>');
+    expect(html).toContain('data-href="refs/paper%20refs.bib#L10"');
+  });
+
+  test('a citation in a link\'s text leaves the link whole: its popup holds no link', () => {
+    const html = render('[before [@doe2019] after](https://example.org)\n');
+    const link = html.slice(html.indexOf('<a href="https://example.org">'));
+    expect(link.indexOf('</a>')).toBeGreaterThan(link.indexOf('after'));
+    expect((link.slice(0, link.indexOf('</a>')).match(/<a\b/g) ?? []).length).toBe(1);
+    expect(html).toContain('data-href="refs/paper%20refs.bib#L10"');
+  });
+
+  test('a document with no @ reads no .bib file', () => {
+    let reads = 0;
+    const html = render('# Title\n\nNo citations here.\n', { readBibliography: () => { reads++; return { path: BIB_PATH, text: BIB }; } });
+    expect(reads).toBe(0);
+    expect(html).not.toContain('manuscript-markdown-bibliography');
+  });
+
+  test('an embedded table is read once per render', () => {
+    const reads: string[] = [];
+    const resolver = {
+      readFile: (path: string) => { reads.push(path); return new TextEncoder().encode(path.endsWith('.md') ? 'Embedded [@lee2021].\n' : 'a,b\n1,2\n'); },
+      resolveRelative: (base: string, rel: string) => base.replace(/[^/]*$/, '') + rel,
+    };
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptCitationOptions = citationOptions();
+    md.manuscriptEmbedResolver = resolver;
+    md.use(manuscriptMarkdownPlugin);
+    md.render('Cited [@doe2019].\n\n<!-- embed: data.csv -->\n\n<!-- embed: part.md -->\n', { currentDocument: DOC_PATH });
+    expect(reads.sort()).toEqual(['/project/data.csv', '/project/part.md']);
+  });
+
+  test('a .csl file found, or changed, after a render is read on the next', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-csl-'));
+    try {
+      const doc = join(dir, 'paper.md');
+      const source = '---\ncsl: mine.csl\n---\n\nText [@doe2019].\n';
+      const options = { readBibliography: () => ({ path: join(dir, 'paper.bib'), text: BIB }) };
+      const shown = () => previewParts(render(source, options, doc)).paragraphs[0];
+      expect(shown()).toBe('Text (Doe 2019).');
+      const apa = readFileSync(join(import.meta.dir, '../csl-styles/apa.csl'), 'utf8');
+      writeFileSync(join(dir, 'mine.csl'), apa);
+      expect(shown()).toBe('Text (Doe, 2019).');
+      writeFileSync(join(dir, 'mine.csl'), apa.replace(/<citation\b[\s\S]*<\/citation>/, '<citation><layout prefix="[" suffix="]"><text variable="title"/></layout></citation>'));
+      clearPreviewCitationCaches();
+      expect(shown()).toBe('Text [A Book about $5 Things].');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
+  });
+});

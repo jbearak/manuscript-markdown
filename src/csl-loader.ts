@@ -132,6 +132,16 @@ function styleCacheKey(name: string): string {
   return BUNDLED_STYLE_BY_NAME.has(name) ? bundledStyleFileName(name) : name;
 }
 
+/** Forget each style read from a .csl file, by its path or as one
+ *  downloaded, by its name, as when one changes: the next load reads it
+ *  again. Not a bundled style's, which doesn't change. */
+export function forgetStyleFiles(): void {
+  const bundled = new Set([...BUNDLED_STYLE_BY_NAME.keys()].map(styleCacheKey));
+  for (const key of [...styleCache.keys()]) {
+    if (!bundled.has(key)) styleCache.delete(key);
+  }
+}
+
 export function resolveCslCachePath(cacheDir: string, name: string): string {
   const fileName = name.endsWith('.csl') ? name : bundledStyleFileName(name) + '.csl';
   return join(cacheDir, fileName);
