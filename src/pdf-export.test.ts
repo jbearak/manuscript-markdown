@@ -124,6 +124,15 @@ describe('PDF export edge cases', () => {
     expect(images.map(i => i.kind === 'image' && !!i.data)).toEqual([true]);
   });
 
+  it('warns about a section of unequal columns, which it sets as one', async () => {
+    const { docx } = await convertMdToDocx('Text.\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:cols[^>]*\/>/, '<w:cols w:equalWidth="0"><w:col w:w="3000" w:space="720"/><w:col w:w="5640"/></w:cols>'));
+    const { warnings } = await convertDocxToPdf(await zip.generateAsync({ type: 'uint8array' }));
+    expect(warnings.some(w => w.includes('more than one column'))).toBe(true);
+  });
+
   it("reads a section's page numbering and even-page headers", async () => {
     const { docx } = await convertMdToDocx('Text.\n', {});
     const zip = await JSZip.loadAsync(docx);
