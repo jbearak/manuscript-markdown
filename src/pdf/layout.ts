@@ -871,7 +871,10 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         }
         // A row that can break across pages: as much as fits here, the rest on the next
         if (item.type === 'row' && item.split) {
-          const parts = item.split(limit(item.notes) - page.y);
+          // Split where the first part fits with its own notes: try the room
+          // without notes, else the room left by all the row's notes
+          let parts = item.split(limit() - page.y);
+          if (parts && parts[0].type === 'row' && parts[0].height > limit(parts[0].notes) - page.y + 0.01) parts = item.split(limit(item.notes) - page.y);
           if (parts) {
             place(parts[0]);
             newPage(page.section, false, true);

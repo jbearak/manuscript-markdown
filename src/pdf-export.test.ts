@@ -159,6 +159,12 @@ describe('PDF export edge cases', () => {
 });
 
 describe('more edge cases', () => {
+  it('splits a row before a line whose note falls on the next page', async () => {
+    const cell = Array.from({ length: 70 }, (_, i) => 'L' + i).join('<br>') + '[^1]';
+    const note = Array.from({ length: 30 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    expect((await pdfOf('Intro.\n\n| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(2);
+  });
+
   it('starts no page for the space after the last line', async () => {
     // 24 paragraphs and a code block end at the foot of the first page
     const md = Array.from({ length: 24 }, (_, i) => 'Paragraph ' + i + '.').join('\n\n') + '\n\n```\ncode\n```\n';
