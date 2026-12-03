@@ -1,0 +1,246 @@
+// Citations in the preview, as Word export shows them: the preview reads the
+// same .bib file export reads, finds the same CSL style, registers the same
+// keys in the same order (citationKeysAsExported), and shows what the
+// citation engine makes of each citation and of the bibliography
+// (citation-engine.ts), which export writes into Word's fields. This module
+// only builds the HTML: what a citation shows is decided by the engine.
+//
+// Each citation also holds a popup, hidden in the page, which the preview
+// script shows on hover (media/manuscript-markdown-preview.js): each key's
+// bibliography entry and a link to the key's line in the .bib file, which
+// VS Code's preview opens at that line (a relative href with an #L<line>
+// fragment, resolved against the document's folder).
+
+import { existsSync, readFileSync, statSync } from 'fs';
+import { dirname, relative, sep } from 'path';
+import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
+import { bibliographyCandidatePaths } from '../bibliography-paths';
+import {
+  bibliographyShown, citationShown, citationStyleName, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
+  type CitationCluster, type CiteprocEngine,
+} from '../citation-engine';
+import type { EmbedResolver } from '../embed-preprocess';
+import { parseFrontmatter } from '../frontmatter';
+import { citationKeysAsExported, missingKeyNoteLines } from '../md-to-docx';
+import { getOutputBasePath } from '../output-conflicts';
+
+/** A .bib file's path and text */
+export interface PreviewBibliographyFile {
+  path: string;
+  text: string;
+}
+
+/** What the extension gives the preview to find a document's citations */
+export interface PreviewCitationOptions {
+  /** Where downloaded CSL styles are kept, which export looks in too */
+  cslCacheDir?: string;
+  /** The workspace folder a `bibliography:` path may be relative to */
+  workspaceRoot?: (docPath: string) => string | undefined;
+  /** Reads the .bib file of the document at `docPath`; by default, as
+   *  export finds it (see readBibliographyFile) */
+  readBibliography?: (docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined) => PreviewBibliographyFile | undefined;
+}
+
+/** A document's citations as the preview shows them */
+export interface PreviewCitations {
+  entries: Map<string, BibtexEntry>;
+  engine?: CiteprocEngine;
+  /** The .bib file, where the document has one */
+  bibPath?: string;
+  /** Its path from the document's folder, as a link's href */
+  bibHref?: string;
+  /** Each key's line in the .bib file, from 1 */
+  keyLines: Map<string, number>;
+  /** Each registered key's bibliography entry, as HTML (see bibliographyShown) */
+  entryHtml: Map<string, string>;
+  /** The bibliography's entries, as export writes them, or none */
+  bibliography: Array<{ keys: string[]; html: string }>;
+  /** The keys export notes as missing after the bibliography, in order */
+  missingKeys: string[];
+  /** Whether the bibliography's paragraphs have a hanging indent */
+  hangingIndent: boolean;
+  /** The lines of the source, from 0, of the missing-key notes export
+   *  strips, which the preview shows none of (see missingKeyNoteLines) */
+  noteLines: Set<number>;
+}
+
+/** The .bib file of the document at `docPath`, as export finds it (see
+ *  resolveDocumentBibliography): the frontmatter's candidates, then the
+ *  file of the document's name, read from disk */
+export function readBibliographyFile(docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined): PreviewBibliographyFile | undefined {
+  const candidates = bibliography ? bibliographyCandidatePaths(bibliography, dirname(docPath), workspaceRoot) : [];
+  candidates.push(getOutputBasePath(docPath) + '.bib');
+  for (const path of candidates) {
+    if (!existsSync(path)) continue;
+    const text = readCached(path);
+    if (text !== undefined) return { path, text };
+  }
+  return undefined;
+}
+
+// The text of each file read, by its path, while its modification time and size are the same
+const fileCache = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+function readCached(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    const cached = fileCache.get(path);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.text;
+    const text = readFileSync(path, 'utf8');
+    fileCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
+// The last .bib texts read, with their entries and each key's line
+const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> }>();
+// The engines made, by the .bib text, the style and the locale. Making one
+// reads its style, which takes a good part of a second for some, so each
+// render registers its keys again with one already made (see updateItems).
+const engineCache = new Map<string, { engine?: CiteprocEngine }>();
+const CACHE_SIZE = 4;
+
+function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
+  const cached = cache.get(key);
+  if (cached !== undefined) {
+    // Last used last
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
+  const made = make();
+  cache.set(key, made);
+  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
+  return made;
+}
+
+/** Forget what was read and made, as when a .bib or .csl file changes */
+export function clearPreviewCitationCaches(): void {
+  fileCache.clear();
+  parsedCache.clear();
+  engineCache.clear();
+}
+
+function parsedBibliography(text: string): { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> } {
+  return remember(parsedCache, text, () => {
+    const { parsed, ranges } = parseBibtexWithRaw(text);
+    const keyLines = new Map<string, number>();
+    let line = 1;
+    let at = 0;
+    // The ranges are in the text's order, so each line count goes on from the last
+    for (const range of [...ranges].sort((a, b) => a.keyStart - b.keyStart)) {
+      for (; at < range.keyStart; at++) if (text.charCodeAt(at) === 10) line++;
+      if (!keyLines.has(range.key)) keyLines.set(range.key, line);
+    }
+    return { entries: parsed, keyLines };
+  });
+}
+
+/** `path` as an href from `fromDir`: each segment URI-encoded, joined by / */
+function relativeHref(fromDir: string, path: string): string {
+  return relative(fromDir, path).split(sep).map(encodeURIComponent).join('/');
+}
+
+/**
+ * The citations of the document whose source, its line ends as \n, is
+ * `source`, at `docPath`, as export shows them. Without a path, as of a
+ * document not saved, the document has no .bib file, as export finds none.
+ */
+export function previewCitations(
+  source: string,
+  docPath: string | undefined,
+  options: PreviewCitationOptions,
+  embeds?: { resolver: EmbedResolver; documentPath: string; maxDtaFileSize?: number },
+): PreviewCitations {
+  const { metadata, body } = parseFrontmatter(source);
+  const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
+  const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
+  const { entries, keyLines } = file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
+  // As export: a style only where there's a .bib file, APA where the
+  // frontmatter names none and it has entries
+  const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
+  let engine: CiteprocEngine | undefined;
+  if (file && styleName) {
+    const sourceDir = docPath ? dirname(docPath) : undefined;
+    engine = remember(engineCache, [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0'),
+      () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, { sourceDir, cslCacheDir: options.cslCacheDir }, []).engine })).engine;
+  }
+  const { citedKeys, missingKeys } = citationKeysAsExported(source, entries, embeds);
+  // Registered again on every render, as the engine may be one made before
+  engine?.updateItems(citedKeys);
+  const bibliography = engine && citedKeys.length > 0 ? bibliographyShown(engine) ?? [] : [];
+  const entryHtml = new Map<string, string>();
+  for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
+  const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
+  const noteLines = new Set([...missingKeyNoteLines(body) ?? []].map(line => line + frontmatterLines));
+  return {
+    entries,
+    engine,
+    bibPath: file?.path,
+    bibHref: file && docPath ? relativeHref(dirname(docPath), file.path) : undefined,
+    keyLines,
+    entryHtml,
+    bibliography,
+    missingKeys,
+    hangingIndent: metadata.bibliographyHangingIndent !== false,
+    noteLines,
+  };
+}
+
+/** Text as an HTML attribute's value, in double quotes */
+function escapeHtmlAttr(text: string): string {
+  return escapeHtmlText(text).split('"').join('&quot;');
+}
+
+/** An entry's HTML inline, as in a popup in a paragraph: a div would end
+ *  the paragraph. bibliographyEntryAsShown has put a line break or a tab
+ *  where each of its divs ended a line. */
+function inline(html: string): string {
+  return html.replace(/<\/?div\b[^>]*>/gi, '');
+}
+
+/** The popup of a citation of `keys` (see the module's comment) */
+function popupHtml(keys: string[], citations: PreviewCitations): string {
+  const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
+  const items = [...new Set(keys)].map(key => {
+    const entry = citations.entryHtml.get(key);
+    const line = citations.keyLines.get(key);
+    const found = citations.entries.has(key);
+    const text = entry !== undefined
+      ? '<span class="manuscript-markdown-citation-entry">' + inline(entry) + '</span>'
+      : '<span class="manuscript-markdown-citation-entry manuscript-markdown-citation-entry-missing">'
+        + escapeHtmlText(found ? 'This style lists no bibliography entry for @' + key + '.' : missingKeyNote(key)) + '</span>';
+    const source = found && citations.bibHref && line !== undefined
+      ? '<a class="manuscript-markdown-citation-source" href="' + escapeHtmlAttr(citations.bibHref + '#L' + line) + '" title="'
+        + escapeHtmlAttr('Open ' + citations.bibPath + ' at line ' + line) + '">@' + escapeHtmlText(key) + ' — ' + escapeHtmlText(bibName + ':' + line) + '</a>'
+      : '';
+    return '<span class="manuscript-markdown-citation-item">' + text + source + '</span>';
+  });
+  return '<span class="manuscript-markdown-citation-popup" aria-hidden="true">' + items.join('') + '</span>';
+}
+
+/** A citation's HTML: what the engine shows of it (see citationShown), as
+ *  Word shows it, with its popup */
+export function citationHtml(cluster: CitationCluster, citations: PreviewCitations): string {
+  const shown = citationShown(cluster, citations.entries, citations.engine);
+  let html = shown.fieldHtml ?? '';
+  // Escaped as the host's text renderer escapes text
+  if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);
+  const keys = cluster.keys ?? [];
+  if (keys.length === 0) return html;
+  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + popupHtml(keys, citations) + '</span>';
+}
+
+/** The bibliography's HTML, as export writes it: its entries, where the
+ *  engine registered keys, then a note of each missing key. Empty where it
+ *  shows nothing. */
+export function bibliographyHtml(citations: PreviewCitations): string {
+  if (citations.bibliography.length === 0 && citations.missingKeys.length === 0) return '';
+  const entries = citations.bibliography.map(entry =>
+    '<div class="csl-entry manuscript-markdown-bibliography-entry" data-citekeys="' + escapeHtmlAttr(entry.keys.join(' ')) + '">' + inline(entry.html) + '</div>\n');
+  const notes = citations.missingKeys.map(key => '<p class="manuscript-markdown-missing-citation">' + escapeHtmlText(missingKeyNote(key)) + '</p>\n');
+  return '<div class="manuscript-markdown-bibliography' + (citations.hangingIndent ? ' manuscript-markdown-bibliography-hanging' : '') + '">\n'
+    + entries.join('') + notes.join('') + '</div>\n';
+}

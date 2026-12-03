@@ -9,6 +9,7 @@ import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
+import { clearPreviewCitationCaches } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
@@ -1153,6 +1154,23 @@ export function activate(context: vscode.ExtensionContext) {
 	});
 	context.subscriptions.push(embedWatcher);
 
+	// The preview's citations read the .bib file from disk and the CSL
+	// styles in the workspace and the download cache, as export does, so a
+	// change to one shows in the preview
+	const citationFilesChanged = () => {
+		clearPreviewCitationCaches();
+		void vscode.commands.executeCommand('markdown.preview.refresh');
+	};
+	for (const watcher of [
+		vscode.workspace.createFileSystemWatcher('**/*.{bib,csl}'),
+		vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(cslCacheDir), '*.csl')),
+	]) {
+		watcher.onDidChange(citationFilesChanged);
+		watcher.onDidCreate(citationFilesChanged);
+		watcher.onDidDelete(citationFilesChanged);
+		context.subscriptions.push(watcher);
+	}
+
 	// Return markdown-it plugin for preview integration
 	return {
 		extendMarkdownIt(md: ManuscriptMarkdownIt) {
@@ -1164,6 +1182,9 @@ export function activate(context: vscode.ExtensionContext) {
 				.getConfiguration('manuscriptMarkdown')
 				.get<number>('embedDtaMaxFileSize', 10_485_760);
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
+			// Citations as export shows them: its .bib file, found as export
+			// finds it, and its CSL style, bundled or downloaded
+			md.manuscriptCitationOptions = { cslCacheDir, workspaceRoot: () => workspaceRootPath() };
 
 			// Set initial document path from active editor
 			const activeDoc = vscode.window.activeTextEditor?.document;

@@ -434,6 +434,38 @@ export function citationPrefixText(state: Pick<StateInline, 'md'>, prefix: strin
   return state.md.utils.unescapeAll(prefix).replace(/\s+/g, ' ');
 }
 
+/** A citation's cluster as export and the preview read it, from `inner`,
+ *  the text between its brackets (see readCitationItems): its keys in
+ *  order, each key's locator, the keys written -@key, and each item's
+ *  prefix as plain text (see citationPrefixText), '' for none, where one
+ *  has one. Both readers render what the citation engine makes of it (see
+ *  citationShown in citation-engine.ts). */
+export function readCitationCluster(state: Pick<StateInline, 'md'>, inner: string): {
+  text: string;
+  keys: string[];
+  locators: Map<string, string>;
+  suppressAuthorKeys?: Set<string>;
+  prefixes?: string[];
+} {
+  const keys: string[] = [];
+  const locators = new Map<string, string>();
+  const suppressAuthorKeys = new Set<string>();
+  const prefixes: string[] = [];
+  for (const { key, locator, suppressed, prefix } of readCitationItems(inner)) {
+    keys.push(key);
+    if (locator !== undefined) locators.set(key, locator);
+    if (suppressed) suppressAuthorKeys.add(key);
+    prefixes.push(prefix ? citationPrefixText(state, prefix).trim() : '');
+  }
+  return {
+    text: inner,
+    keys,
+    locators,
+    suppressAuthorKeys: suppressAuthorKeys.size > 0 ? suppressAuthorKeys : undefined,
+    prefixes: prefixes.some(Boolean) ? prefixes : undefined,
+  };
+}
+
 /** The ] that ends the citation the [ at `start` opens, or -1: none where
  *  it has a cross-reference's key in it, which crossRefAt reads */
 export function citationEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): number {

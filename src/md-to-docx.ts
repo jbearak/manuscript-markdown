@@ -1,7 +1,8 @@
-import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
-import { downloadStyle, resolveCslCachePath } from './csl-loader';
-import { existsSync, readFileSync } from 'fs';
-import { isAbsolute, join, resolve } from 'path';
+import { citationStyleName, createCitationEngineLocal } from './citation-engine';
+import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
+import { downloadStyle } from './csl-loader';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
 import { formatTableNumbers } from './table-number-format';
@@ -12,7 +13,7 @@ import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { preprocessEmbedsTracked } from './embed-preprocess';
+import { preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -4516,6 +4517,204 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
+/** A note reference or a citation that becomes a field, as generateRuns
+ *  reaches it (see prescanCitations) */
+type Reached = { label: string; tracked: boolean } | { keys: string[] };
+
+function collectReached(runs: MdRun[] | undefined, reached: Reached[], tracked: boolean, deleted: boolean): void {
+  for (const run of runs ?? []) {
+    if (run.type === 'footnote_ref') {
+      if (run.footnoteLabel) reached.push({ label: run.footnoteLabel, tracked });
+    } else if (run.type === 'citation') {
+      if (run.keys && !deleted) reached.push({ keys: run.keys });
+    } else if (run.type === 'critic_sub') {
+      collectReached(run.oldRuns, reached, true, true);
+      collectReached(run.newRuns, reached, true, deleted);
+    } else {
+      collectReached(run.innerRuns, reached, tracked || run.type === 'critic_add' || run.type === 'critic_del', deleted || run.type === 'critic_del');
+    }
+  }
+}
+
+/** The note references and citations of `tokenList`, in its cells too, in order */
+function reachedIn(tokenList: MdToken[]): Reached[] {
+  const reached: Reached[] = [];
+  for (const token of tokenList) {
+    collectReached(token.runs, reached, false, false);
+    for (const row of token.rows ?? []) {
+      for (const cell of row.cells) collectReached(cell.runs, reached, false, false);
+    }
+  }
+  return reached;
+}
+
+/** What export reaches first, as generateRuns reaches it: the keys of the
+ *  citations that become fields, which the bibliography has, in the order
+ *  citeproc registers them, so a numeric style numbers them in it, and the
+ *  note labels in the order Word numbers their notes. Deleted CriticMarkup
+ *  content ({--...--} innerRuns, {~~old~>...~~} oldRuns) renders citations
+ *  as literal deleted text, not fields, so its keys aren't registered. A
+ *  note's citations come where the reference that owns it is. The preview
+ *  registers the same keys in the same order (see citationKeysAsExported). */
+export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, string>, bibEntries: Map<string, BibtexEntry> | undefined): {
+  citedKeys: string[];
+  noteLabels: string[];
+  firstReferences: Map<string, number>;
+  untracked: Set<string>;
+  trackedNoteReference: boolean;
+} {
+  const citedKeys = new Set<string>();
+  const noteLabels = new Set<string>();
+  // The order of the labels' first references, tracked or not
+  const firstReferences = new Map<string, number>();
+  const registerKeys = (keys: string[]) => {
+    for (const k of keys) {
+      if (bibEntries?.has(k)) citedKeys.add(k);
+    }
+  };
+  const scannedNotes = new Set<string>();
+  const scanNote = (label: string) => {
+    if (!bibEntries || scannedNotes.has(label)) return;
+    scannedNotes.add(label);
+    const bodyText = footnoteDefs.get(label);
+    if (!bodyText) return;
+    // Parse the note as a note (inNote), as the real note parse does: a
+    // note leaves a quote's or a list item's bare environment as written,
+    // so a citation in it is a field, and the scan must register it too.
+    for (const item of reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))) {
+      if ('keys' in item) registerKeys(item.keys);
+      else scanNote(item.label);
+    }
+  };
+  // A reference outside any tracked change owns its note when there is one
+  // (see noteReferenceXml). Word numbers notes in the order of the
+  // references that own them, so number each note where its owner is, and
+  // a cross-reference's cached number is the one Word shows.
+  const reached = reachedIn(tokens);
+  for (const item of reached) {
+    if ('label' in item && !firstReferences.has(item.label)) firstReferences.set(item.label, firstReferences.size);
+  }
+  const untracked = new Set(reached.flatMap(item => 'label' in item && !item.tracked ? [item.label] : []));
+  for (const item of reached) {
+    if ('keys' in item) {
+      registerKeys(item.keys);
+    } else if (!noteLabels.has(item.label) && !(item.tracked && untracked.has(item.label))) {
+      noteLabels.add(item.label);
+      scanNote(item.label);
+    }
+  }
+  return {
+    citedKeys: [...citedKeys],
+    noteLabels: [...noteLabels],
+    firstReferences,
+    untracked,
+    trackedNoteReference: reached.some(item => 'label' in item && item.tracked),
+  };
+}
+
+/** The keys of `markdown`'s citations as convertMdToDocx reads the
+ *  document, which the preview takes from it: `citedKeys`, those export
+ *  registers with citeproc, in the order it registers them (see
+ *  prescanCitations), so a numeric style numbers each citation there as in
+ *  Word, and the bibliography lists the same entries in the same order; and
+ *  `missingKeys`, those the bibliography hasn't, of the body's fields, which
+ *  export notes after the bibliography in that order (its notes' citations
+ *  are written after it). */
+export function citationKeysAsExported(
+  source: string,
+  bibEntries: Map<string, BibtexEntry>,
+  embeds?: { resolver: EmbedResolver; documentPath: string; maxDtaFileSize?: number },
+): { citedKeys: string[]; missingKeys: string[] } {
+  const written = normalizeNewlines(source);
+  const closing = closingFenceAtEnd(maskFrontmatter(written));
+  const markdown = closing ? written.slice(0, closing.end) + closing.fence : written;
+  const { metadata: frontmatter, body } = parseFrontmatter(markdown);
+  const notes = missingKeyNoteLines(body);
+  const bodyStripped = notes ? body.split('\n').filter((_line, k) => !notes.has(k)).join('\n') : body;
+  const { cleaned, definitions: footnoteDefs } = extractFootnoteDefinitions(bodyStripped);
+  let bodyForParsing = cleaned;
+  if (embeds) {
+    const embedOpts = embeds.maxDtaFileSize != null ? { maxDtaFileSize: embeds.maxDtaFileSize } : undefined;
+    bodyForParsing = preprocessEmbedsTracked(cleaned, embeds.resolver, embeds.documentPath, 0, embedOpts).output;
+    for (const [label, noteBody] of footnoteDefs) {
+      footnoteDefs.set(label, preprocessEmbedsTracked(noteBody, embeds.resolver, embeds.documentPath, 0, embedOpts).output);
+    }
+  }
+  const tableNumberFormat: TableNumberFormat = {
+    digits: frontmatter.tableDigits,
+    decimalMark: frontmatter.tableDecimalMark,
+    digitGrouping: frontmatter.tableDigitGrouping,
+  };
+  bodyForParsing = formatTableNumbers(preprocessGridTables(bodyForParsing), tableNumberFormat).output;
+  for (const [label, noteBody] of footnoteDefs) footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat).output);
+  const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false);
+  const missingKeys = new Set<string>();
+  for (const item of reachedIn(tokens)) {
+    if ('keys' in item) for (const key of item.keys) if (!bibEntries.has(key)) missingKeys.add(key);
+  }
+  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries).citedKeys, missingKeys: [...missingKeys] };
+}
+
+/** The lines of `body`, a document's body after its frontmatter, that are
+ *  notes of missing keys export wrote after the bibliography, which export
+ *  strips, and writes again for the keys still missing, and the preview
+ *  shows none of: as indexes of body.split('\n'). */
+export function missingKeyNoteLines(body: string): Set<number> | undefined {
+  // Strip previously-generated "Citation data for @key was not found" paragraphs
+  // so they don't accumulate on successive round-trips. The missing-key mechanism
+  // regenerates these from the actual unresolved citation keys, which run
+  // to a comma, spaces and all, as in [@a b], and hold no ; or ], which end
+  // an item or the citation.
+  // A note is a top-level paragraph of its own, as export reads one, not a
+  // line of one, of a list or quote, or of code or HTML: as parseMd reads
+  // the body, without the notes' definitions and after its preprocessing,
+  // where a line after a quote's, a grid table's or a definition is its own
+  // and a CriticMarkup span's lines are one.
+  // Lines end as markdown-it ends them. Its text is as Word shows it, with
+  // import's escapes and character references, as of a key's < in
+  // @a&lt;b, decoded, HTML export writes as text, as a key's <span>, but
+  // not a comment, break or formatting, and a URL as written.
+  const MISSING_KEY_TEXT = /^Citation data for @[^,;\]]+ was not found in the bibliography file\.$/;
+  // A line a note could be, whatever its key, and one export stripped by
+  // the line alone before, of a key of no spaces
+  const NOTE_LINE = /^Citation data for @.+ was not found in the bibliography file\.[ \t]*$/;
+  const BARE_NOTE_LINE = /^Citation data for @\S+ was not found in the bibliography file\.$/;
+  const lines = body.split('\n');
+  let notes: Set<number> | undefined;
+  if (lines.some(line => NOTE_LINE.test(line))) {
+    const md = citationTextParser();
+    // Each line a note could be ends in its index between two of a
+    // private-use character the body lacks, past CriticMarkup's, so it's
+    // found again however the preprocessing moves and joins lines. A
+    // CriticMarkup span's end, as <<}, in a line export stripped before
+    // ends none there, as the span may be a citation's of its key, as in
+    // [@a<<}{>>b] before its note.
+    let markCode = 0xE001;
+    while (body.includes(String.fromCharCode(markCode))) markCode++;
+    const mark = String.fromCharCode(markCode);
+    const markedIndex = new RegExp(mark + '(\\d+)' + mark + '$');
+    const marked = lines.map((line, k) => NOTE_LINE.test(line)
+      ? (BARE_NOTE_LINE.test(line) ? line.replace(/(?:\+\+|--|~~|==|<<)\}/g, close => close.slice(0, 2)) : line.trimEnd()) + mark + k + mark
+      : line);
+    const parsed = md.parse(preprocessCriticMarkup(preprocessBlocks(extractFootnoteDefinitions(marked.join('\n')).cleaned).output), {});
+    notes = new Set(parsed.flatMap((token, t) => {
+      if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map || token.map[1] - token.map[0] !== 1) return [];
+      // The line alone
+      const content = parsed[t + 1]?.content ?? '';
+      const index = markedIndex.exec(content);
+      if (!index || content !== marked[Number(index[1])]) return [];
+      const k = Number(index[1]);
+      // Its key as export reads the line, in runs of plain text alone
+      const children = noteKeyParser().parseInline(lines[k].trim(), {})[0]?.children;
+      const runs = children?.every(child => child.type === 'text' || child.type === 'html_inline') ? processInlineChildren(children) : [];
+      return runs.every(run => run.type === 'text'
+        && !(run.bold || run.italic || run.underline || run.strikethrough || run.superscript || run.subscript))
+        && MISSING_KEY_TEXT.test(runs.map(run => run.text).join('')) ? [k] : [];
+    }));
+  }
+  return notes;
+}
+
 export async function convertMdToDocx(
   source: string,
   options?: MdToDocxOptions
@@ -4551,58 +4750,9 @@ export async function convertMdToDocx(
     codeBlockInset: frontmatter.codeBlockInset,
   };
   // Strip previously-generated "Citation data for @key was not found" paragraphs
-  // so they don't accumulate on successive round-trips. The missing-key mechanism
-  // regenerates these from the actual unresolved citation keys, which run
-  // to a comma, spaces and all, as in [@a b], and hold no ; or ], which end
-  // an item or the citation.
-  // A note is a top-level paragraph of its own, as export reads one, not a
-  // line of one, of a list or quote, or of code or HTML: as parseMd reads
-  // the body, without the notes' definitions and after its preprocessing,
-  // where a line after a quote's, a grid table's or a definition is its own
-  // and a CriticMarkup span's lines are one.
-  // Lines end as markdown-it ends them. Its text is as Word shows it, with
-  // import's escapes and character references, as of a key's < in
-  // @a&lt;b, decoded, HTML export writes as text, as a key's <span>, but
-  // not a comment, break or formatting, and a URL as written.
-  const MISSING_KEY_TEXT = /^Citation data for @[^,;\]]+ was not found in the bibliography file\.$/;
-  // A line a note could be, whatever its key, and one export stripped by
-  // the line alone before, of a key of no spaces
-  const NOTE_LINE = /^Citation data for @.+ was not found in the bibliography file\.[ \t]*$/;
-  const BARE_NOTE_LINE = /^Citation data for @\S+ was not found in the bibliography file\.$/;
+  // (see missingKeyNoteLines)
   const bodyParts = body.split(/(\n)/);
-  const lines = bodyParts.filter((_part, k) => k % 2 === 0);
-  let notes: Set<number> | undefined;
-  if (lines.some(line => NOTE_LINE.test(line))) {
-    const md = citationTextParser();
-    // Each line a note could be ends in its index between two of a
-    // private-use character the body lacks, past CriticMarkup's, so it's
-    // found again however the preprocessing moves and joins lines. A
-    // CriticMarkup span's end, as <<}, in a line export stripped before
-    // ends none there, as the span may be a citation's of its key, as in
-    // [@a<<}{>>b] before its note.
-    let markCode = 0xE001;
-    while (body.includes(String.fromCharCode(markCode))) markCode++;
-    const mark = String.fromCharCode(markCode);
-    const markedIndex = new RegExp(mark + '(\\d+)' + mark + '$');
-    const marked = lines.map((line, k) => NOTE_LINE.test(line)
-      ? (BARE_NOTE_LINE.test(line) ? line.replace(/(?:\+\+|--|~~|==|<<)\}/g, close => close.slice(0, 2)) : line.trimEnd()) + mark + k + mark
-      : line);
-    const parsed = md.parse(preprocessCriticMarkup(preprocessBlocks(extractFootnoteDefinitions(marked.join('\n')).cleaned).output), {});
-    notes = new Set(parsed.flatMap((token, t) => {
-      if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map || token.map[1] - token.map[0] !== 1) return [];
-      // The line alone
-      const content = parsed[t + 1]?.content ?? '';
-      const index = markedIndex.exec(content);
-      if (!index || content !== marked[Number(index[1])]) return [];
-      const k = Number(index[1]);
-      // Its key as export reads the line, in runs of plain text alone
-      const children = noteKeyParser().parseInline(lines[k].trim(), {})[0]?.children;
-      const runs = children?.every(child => child.type === 'text' || child.type === 'html_inline') ? processInlineChildren(children) : [];
-      return runs.every(run => run.type === 'text'
-        && !(run.bold || run.italic || run.underline || run.strikethrough || run.superscript || run.subscript))
-        && MISSING_KEY_TEXT.test(runs.map(run => run.text).join('')) ? [k] : [];
-    }));
-  }
+  const notes = missingKeyNoteLines(body);
   const joinedBody = bodyParts
     // A note's line, and the line end after it
     .filter((_part, k) => !notes?.has((k - k % 2) / 2))
@@ -4733,35 +4883,15 @@ export async function convertMdToDocx(
   // bundled default when no style was selected, and record it in Zotero prefs,
   // and that it was the default, which import leaves out of the frontmatter
   // (see defaultCslProps).
-  const defaultCsl = !frontmatter.csl && bibEntries && bibEntries.size > 0 ? 'apa' : undefined;
+  const defaultCsl = !frontmatter.csl ? citationStyleName(undefined, bibEntries) : undefined;
   if (defaultCsl) frontmatter.csl = defaultCsl;
   if (frontmatter.csl && bibEntries) {
-    let styleName = frontmatter.csl;
-
-    // 0. Resolve file-like CSL values (relative or absolute paths)
-    const isFileLike = styleName.endsWith('.csl') || isAbsolute(styleName);
-    if (isFileLike && !isAbsolute(styleName)) {
-      if (options?.sourceDir) {
-        const resolved = join(options.sourceDir, styleName);
-        if (existsSync(resolved)) {
-          styleName = resolved;
-        } else {
-          earlyWarnings.push(`CSL file "${styleName}" not found in source directory (${options.sourceDir}).`);
-        }
-      } else {
-        earlyWarnings.push(`Relative CSL path "${styleName}" cannot be resolved without a source directory.`);
-      }
-    }
-
-    // 1. Try bundled styles
-    let result = createCiteprocEngineLocal(bibEntries, styleName, frontmatter.locale);
-
-    // 2. Try CSL cache directory (e.g. VS Code global storage)
+    // A .csl file, a bundled style, or one in the cache directory, as the
+    // preview finds it
+    const local = createCitationEngineLocal(bibEntries, frontmatter.csl, frontmatter.locale, { sourceDir: options?.sourceDir, cslCacheDir: options?.cslCacheDir }, earlyWarnings);
+    const { styleName, cachedStylePath } = local;
+    let result: CreateEngineResult = local;
     const cslCacheDir = options?.cslCacheDir;
-    const cachedStylePath = cslCacheDir ? resolveCslCachePath(cslCacheDir, styleName) : undefined;
-    if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {
-      result = createCiteprocEngineLocal(bibEntries, cachedStylePath, frontmatter.locale);
-    }
 
     // 3. Ask user whether to download
     if (result.styleNotFound) {
@@ -4966,80 +5096,15 @@ export async function convertMdToDocx(
   }
 
   // Pre-scan the note references and the citations that become fields, in
-  // the order generateRuns reaches them. Deleted CriticMarkup content
-  // ({--...--} innerRuns, {~~old~>...~~} oldRuns) renders citations as
-  // literal deleted text, not fields, so its keys aren't registered.
-  type Reached = { label: string; tracked: boolean } | { keys: string[] };
-  const collectReached = (runs: MdRun[] | undefined, reached: Reached[], tracked: boolean, deleted: boolean) => {
-    for (const run of runs ?? []) {
-      if (run.type === 'footnote_ref') {
-        if (run.footnoteLabel) reached.push({ label: run.footnoteLabel, tracked });
-      } else if (run.type === 'citation') {
-        if (run.keys && !deleted) reached.push({ keys: run.keys });
-      } else if (run.type === 'critic_sub') {
-        collectReached(run.oldRuns, reached, true, true);
-        collectReached(run.newRuns, reached, true, deleted);
-      } else {
-        collectReached(run.innerRuns, reached, tracked || run.type === 'critic_add' || run.type === 'critic_del', deleted || run.type === 'critic_del');
-      }
-    }
-  };
-  const reachedIn = (tokenList: MdToken[]) => {
-    const reached: Reached[] = [];
-    for (const token of tokenList) {
-      collectReached(token.runs, reached, false, false);
-      for (const row of token.rows ?? []) {
-        for (const cell of row.cells) collectReached(cell.runs, reached, false, false);
-      }
-    }
-    return reached;
-  };
+  // the order generateRuns reaches them (see prescanCitations)
+  const prescan = prescanCitations(tokens, footnoteDefs, bibEntries);
+  for (const key of prescan.citedKeys) state.citedKeys.add(key);
+  for (const label of prescan.noteLabels) state.footnoteLabelToId.set(label, state.footnoteId++);
   // The order of the labels' first references, tracked or not, which import
   // writes notes in where their labels tie (see compareNoteLabels)
-  const firstReferences = new Map<string, number>();
-  {
-    // Register only cited keys, in document order, so numeric styles number
-    // citations by it, not by bib-file order. A note's citations come where
-    // the reference that owns the note is.
-    const registerKeys = (keys: string[]) => {
-      for (const k of keys) {
-        if (bibEntries?.has(k)) state.citedKeys.add(k);
-      }
-    };
-    const scannedNotes = new Set<string>();
-    const scanNote = (label: string) => {
-      if (!bibEntries || scannedNotes.has(label)) return;
-      scannedNotes.add(label);
-      const bodyText = footnoteDefs.get(label);
-      if (!bodyText) return;
-      // Parse the note as a note (inNote), as the real note parse below does:
-      // a note leaves a quote's or a list item's bare environment as written,
-      // so a citation in it is a field, and the scan must register it too.
-      for (const item of reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))) {
-        if ('keys' in item) registerKeys(item.keys);
-        else scanNote(item.label);
-      }
-    };
-    // A reference outside any tracked change owns its note when there is one
-    // (see noteReferenceXml). Word numbers notes in the order of the
-    // references that own them, so number each note where its owner is, and
-    // a cross-reference's cached number is the one Word shows.
-    const reached = reachedIn(tokens);
-    for (const item of reached) {
-      if ('label' in item && !firstReferences.has(item.label)) firstReferences.set(item.label, firstReferences.size);
-    }
-    const untracked = new Set(reached.flatMap(item => 'label' in item && !item.tracked ? [item.label] : []));
-    for (const item of reached) {
-      if ('keys' in item) {
-        registerKeys(item.keys);
-      } else if (!state.footnoteLabelToId.has(item.label) && !(item.tracked && untracked.has(item.label))) {
-        state.footnoteLabelToId.set(item.label, state.footnoteId++);
-        scanNote(item.label);
-      }
-    }
-    state.untrackedNoteLabels = untracked;
-    state.trackedNoteReference = reached.some(item => 'label' in item && item.tracked);
-  }
+  const firstReferences = prescan.firstReferences;
+  state.untrackedNoteLabels = prescan.untracked;
+  state.trackedNoteReference = prescan.trackedNoteReference;
 
   // Register only cited keys with citeproc so citation numbers reflect
   // document order (not bib-file order) for numeric styles.

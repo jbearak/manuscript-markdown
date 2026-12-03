@@ -1,0 +1,1096 @@
+// The citation engine: what a citation and the bibliography show, as both
+// the preview and Word export show them. It reads the .bib file's entries
+// into citeproc's data, finds and loads the CSL style, renders each
+// citation's cluster and the bibliography as HTML, and decides which keys
+// are missing. Export wraps its HTML in OOXML (md-to-docx-citations.ts), the
+// preview in HTML (preview/manuscript-markdown-plugin.ts); neither decides
+// what a citation shows on its own. Keep it free of vscode and of OOXML.
+
+import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
+import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath } from './csl-loader';
+import { existsSync } from 'fs';
+import { isAbsolute, join } from 'path';
+import { readCitationLocator } from './citation-locator';
+
+/** Text as HTML text: &, < and > as references */
+export function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export interface CiteprocName {
+  family?: string;
+  given?: string;
+  literal?: string;
+  // BibTeX's von part, as pandoc reads it, which a style shows with the
+  // given name where it inverts a name, as apa's Beethoven, L. van
+  'dropping-particle'?: string;
+  // BibTeX's Jr part
+  suffix?: string;
+  // Set where the reader read a particle or a suffix (see withNamesAsRead)
+  'static-particles'?: boolean;
+}
+
+export interface CiteprocItemData {
+  id?: string | number;
+  type: string;
+  genre?: string;
+  title?: string;
+  author?: CiteprocName[];
+  editor?: CiteprocName[];
+  issued?: { 'date-parts': number[][] };
+  accessed?: { 'date-parts': number[][] };
+  'container-title'?: string;
+  'container-title-short'?: string;
+  volume?: string;
+  page?: string;
+  DOI?: string;
+  publisher?: string;
+  'publisher-place'?: string;
+  URL?: string;
+  ISBN?: string;
+  ISSN?: string;
+  issue?: string;
+  edition?: string;
+  abstract?: string;
+  note?: string;
+  'collection-title'?: string;
+  status?: string;
+  'citation-key'?: string;
+  'x-institution'?: string;
+}
+
+export interface CiteprocCitationItem {
+  id?: string | number;
+  locator?: string;
+  label?: string;
+  'suppress-author'?: boolean;
+  prefix?: string;
+  suffix?: string;
+  itemData?: CiteprocItemData;
+  uris?: string[];
+}
+
+interface CiteprocBibliographyMeta {
+  bibstart?: string;
+  bibend?: string;
+  /** Each entry's item IDs, in the entries' order */
+  entry_ids?: Array<Array<string | number>>;
+}
+
+export interface CiteprocEngine {
+  makeCitationCluster(items: CiteprocCitationItem[]): string;
+  makeBibliography(): [CiteprocBibliographyMeta, string[]] | false | null;
+  updateItems(ids: string[]): unknown;
+  /** citeproc-js internal: the style's in-cluster sort keys. makeCitationCluster
+   *  sorts whenever these are non-empty; it has no "unsorted" option. */
+  citation_sort?: { tokens: unknown[] };
+}
+
+interface CiteprocSystem {
+  retrieveLocale(lang: string): string;
+  retrieveItem(id: string): CiteprocItemData | undefined;
+}
+
+interface CiteprocNamespace {
+  Engine: new (system: CiteprocSystem, styleXml: string, locale: string) => CiteprocEngine;
+}
+
+// citeproc is a CommonJS module exporting the CSL namespace
+let CSL: CiteprocNamespace | undefined;
+try {
+  CSL = require('citeproc') as CiteprocNamespace;
+} catch {
+  // citeproc not available — fallback rendering will be used
+}
+export interface CreateEngineResult {
+  engine?: CiteprocEngine;
+  styleNotFound?: boolean;
+}
+
+/**
+ * Create a citeproc CSL.Engine instance from BibTeX entries, a CSL style name,
+ * and an optional locale.  Returns undefined if citeproc is not available or
+ * the style cannot be loaded synchronously (bundled/local only).
+ */
+export function createCiteprocEngine(
+  entries: Map<string, BibtexEntry>,
+  styleName: string,
+  locale?: string
+): CiteprocEngine | undefined {
+  if (!CSL) return undefined;
+
+  let styleXml: string;
+  try {
+    styleXml = loadStyle(styleName);
+  } catch {
+    return undefined;
+  }
+
+  return buildEngine(entries, styleXml, locale);
+}
+
+/**
+ * Try to create a citeproc engine using only bundled/local styles (no download).
+ * Returns `{ engine }` on success, or `{ styleNotFound: true }` if the style
+ * is not available locally.
+ */
+export function createCiteprocEngineLocal(
+  entries: Map<string, BibtexEntry>,
+  styleName: string,
+  locale?: string
+): CreateEngineResult {
+  if (!CSL) return {};
+
+  let styleXml: string;
+  try {
+    styleXml = loadStyle(styleName);
+  } catch {
+    return { styleNotFound: true };
+  }
+
+  const engine = buildEngine(entries, styleXml, locale);
+  return engine ? { engine } : {};
+}
+
+/**
+ * Async version that tries to download the style if not bundled.
+ * Returns `{ engine }` on success, or `{ styleNotFound: true }` if the
+ * style could not be found or downloaded.
+ */
+export async function createCiteprocEngineAsync(
+  entries: Map<string, BibtexEntry>,
+  styleName: string,
+  locale?: string
+): Promise<CreateEngineResult> {
+  if (!CSL) return {};
+
+  let styleXml: string;
+  try {
+    styleXml = await loadStyleAsync(styleName);
+  } catch {
+    return { styleNotFound: true };
+  }
+
+  const engine = buildEngine(entries, styleXml, locale);
+  return engine ? { engine } : {};
+}
+
+/** An item's data as citeproc gets it, with each name the reader read a
+ *  particle or a suffix in marked so citeproc doesn't read its particles
+ *  again: it would take a lowercase word at the end of the given name for
+ *  a dropping particle, as paul in de Smith, John paul, in place of de. A
+ *  name with neither keeps citeproc's reading, which splits a family name a
+ *  group kept whole, as {van Gogh}, into its particle and the rest. */
+export function withNamesAsRead(item: CiteprocItemData): CiteprocItemData {
+  const asRead = (names: CiteprocName[]) => names.map(name => name['dropping-particle'] || name.suffix ? { ...name, 'static-particles': true } : name);
+  const read = { ...item };
+  if (item.author) read.author = asRead(item.author);
+  if (item.editor) read.editor = asRead(item.editor);
+  return read;
+}
+
+/** Whether `name`, the last of a list, is BibTeX's `others`, which ends a
+ *  list whose other names it doesn't give: the name `others` and nothing
+ *  else, not {others}, which is a literal, nor van others or others, Jr. */
+function isOthersName(name: CiteprocName): boolean {
+  return name.family === 'others' && Object.keys(name).length === 1;
+}
+
+// A name whose dropping particle is this, and no other part, citeproc-js
+// prints nothing of, and joins the names before it with the style's et-al
+// term, as it joins a list it has cut short (CSL.NameOutput.prototype.
+// _droppingParticle, which sets etal_spec, read by joinPersons). The
+// processor's documentation doesn't give it; the tests of `and others`
+// fail if an upgrade drops it.
+const ET_AL_NAME: CiteprocName = { family: '', 'dropping-particle': 'et al.' };
+
+/** `item` with a name list ending `and others` (see isOthersName) as
+ *  citeproc-js prints one cut short: with the style's et-al term after the
+ *  names before it. A list of `others` alone is no names. Only citeproc's
+ *  copy reads it so: the copy a Zotero field holds keeps the name, as
+ *  BibTeX wrote it. Not for a style that sets et-al-use-last, as APA's
+ *  bibliography does (see buildEngine). */
+function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
+  const asEtAl = (names: CiteprocName[] | undefined) => {
+    if (!names || names.length === 0 || !isOthersName(names[names.length - 1])) return names;
+    const given = names.slice(0, -1);
+    return given.length === 0 ? undefined : [...given, { ...ET_AL_NAME }];
+  };
+  const read = { ...item };
+  for (const role of ['author', 'editor'] as const) {
+    const names = asEtAl(item[role]);
+    if (names) read[role] = names;
+    else delete read[role];
+  }
+  return read;
+}
+
+function buildEngine(
+  entries: Map<string, BibtexEntry>,
+  styleXml: string,
+  locale?: string
+): CiteprocEngine | undefined {
+  const citeproc = CSL;
+  if (!citeproc) return undefined;
+
+  // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
+  // its ellipsis before the last name given, which reads as the list's last
+  // author, and dropping `others` would cite fewer authors than the list
+  // has, as APA's (Doe & Smith, 2020) for Doe, Smith and others, where
+  // (Doe et al., 2020) is right. So such a style, as APA, still takes
+  // `others` as a name, as it always has.
+  const etAl = !/\bet-al-use-last\s*=\s*["']true["']/.test(styleXml);
+  // Build CSL-JSON item map keyed by citation key
+  const items = new Map<string, CiteprocItemData>();
+  for (const [key, entry] of entries) {
+    const itemData = withNamesAsRead(etAl ? withOthersAsEtAl(buildItemData(entry)) : buildItemData(entry));
+    itemData.id = key;
+    items.set(key, itemData);
+  }
+
+  const sys = {
+    retrieveLocale: (lang: string) => {
+      try { return loadLocale(lang); } catch { return ''; }
+    },
+    retrieveItem: (id: string) => items.get(id),
+  };
+
+  try {
+    const engine = new citeproc.Engine(sys, styleXml, locale || 'en-US');
+    return engine;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Use a citeproc engine to render a citation cluster for the given keys/locators.
+ * Returns the formatted citation text, or undefined if rendering fails.
+ */
+export function renderCitationText(
+  engine: CiteprocEngine,
+  keys: string[],
+  locators?: Map<string, string>,
+  suppressAuthorKeys?: Set<string>,
+  prefixes?: string[]
+): string | undefined {
+  if (!engine || !CSL) return undefined;
+
+  // Like Pandoc, keep a cluster with prefixes in written order so a leading
+  // "e.g.," stays in front; the field code sets properties.unsorted to match.
+  const sort = prefixes?.some(Boolean) ? engine.citation_sort : undefined;
+  const sortTokens = sort?.tokens;
+  try {
+    const rawList = keys.map((key, i) => {
+      const item: CiteprocCitationItem = { id: key };
+      if (suppressAuthorKeys?.has(key)) {
+        item['suppress-author'] = true;
+      }
+      return withAffixes(item, locators?.get(key), prefixes?.[i]);
+    });
+
+    if (sort) sort.tokens = [];
+    const html = engine.makeCitationCluster(rawList) as string;
+    // Each suffix as written (see AFFIX_MARKUP), where one holds markup, but
+    // where citeproc shows a stand-in already, as in a name, which would
+    // come back as what it stands for. A prefix's markup is citeproc's, as
+    // before, as <i>see</i> in italics.
+    if (!rawList.some(item => item.suffix && withStandIns(item.suffix) !== item.suffix) || hasStandIn(html)) return html;
+    return fromStandIns(engine.makeCitationCluster(rawList.map(item => item.suffix ? { ...item, suffix: withStandIns(item.suffix) } : item)) as string);
+  } catch {
+    return undefined;
+  } finally {
+    if (sort && sortTokens) sort.tokens = sortTokens;
+  }
+}
+
+/** What citeproc reads as markup in an item's suffix (its FlipFlopper): a
+ *  tag, as <i> or <sup>, which starts with < and ends with >, and quotes,
+ *  straight or curly, which it pairs, curls and turns, as 'x' to a
+ *  double-quoted x. It has no escape for them, and shows an entity as
+ *  written, so renderCitationText gives it each as its stand-in, the
+ *  private-use character at its place after STAND_IN_BASE, which citeproc
+ *  shows as it is, and turns those back after: Word shows a suffix as
+ *  written, as export showed one before, in the locator, where citeproc
+ *  showed such markup after a word as written. The field holds it as
+ *  written, which Zotero's citeproc reads its markup in when it refreshes
+ *  the field. A tag around a locator's word is the locator's (see TAG_RE
+ *  in citation-locator.ts), which citeproc formats, as a prefix's. */
+const AFFIX_MARKUP = String.fromCharCode(0x3c, 0x3e, 0x22, 0x27, 0x201c, 0x201d, 0x2018, 0x2019, 0xab, 0xbb, 0x2039, 0x203a, 0x201e, 0x201a);
+const STAND_IN_BASE = 0xe000;
+
+/** Whether `text` holds a stand-in (see AFFIX_MARKUP) */
+function hasStandIn(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= STAND_IN_BASE && code < STAND_IN_BASE + AFFIX_MARKUP.length) return true;
+  }
+  return false;
+}
+
+/** `text` with each character citeproc reads as markup as its stand-in */
+function withStandIns(text: string): string {
+  let out = '';
+  for (const c of text) {
+    const at = AFFIX_MARKUP.indexOf(c);
+    out += at < 0 ? c : String.fromCharCode(STAND_IN_BASE + at);
+  }
+  return out;
+}
+
+/** citeproc's HTML with each stand-in as what it stands for: a tag's < and
+ *  > as references, as citeproc writes them in text */
+function fromStandIns(html: string): string {
+  let out = '';
+  for (const c of html) {
+    const code = c.charCodeAt(0);
+    const markup = code >= STAND_IN_BASE ? AFFIX_MARKUP[code - STAND_IN_BASE] : undefined;
+    out += markup === undefined ? c : markup === '<' ? '&#60;' : markup === '>' ? '&#62;' : markup;
+  }
+  return out;
+}
+
+/**
+ * Use a citeproc engine to render the bibliography.
+ * Returns an array of formatted bibliography entry strings (HTML-ish),
+ * or undefined if rendering fails.
+ */
+export function renderBibliography(engine: CiteprocEngine): { bibStart: string; bibEnd: string; entries: string[] } | undefined {
+  if (!engine || !CSL) return undefined;
+
+  try {
+    const result = engine.makeBibliography();
+    if (!result || !result[1]) return undefined;
+    const [meta, entries] = result;
+    return {
+      bibStart: meta.bibstart || '',
+      bibEnd: meta.bibend || '',
+      entries: entries as string[],
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A key's or locator's text as Word shows it, where a line end in it,
+ *  and the spaces around it, is a space */
+export function oneLine(text: string): string {
+  return text.split('\n').map(line => line.trim()).join(' ');
+}
+
+export function resolveVisibleText(
+  keys: string[],
+  entries: Map<string, BibtexEntry>,
+  locators: Map<string, string> | undefined,
+  citeprocEngine: CiteprocEngine | undefined,
+  suppressAuthorKeys?: Set<string>,
+  prefixes?: string[]
+): string {
+  if (citeprocEngine) {
+    const rendered = renderCitationText(citeprocEngine, keys, locators, suppressAuthorKeys, prefixes);
+    if (rendered) return rendered;
+  }
+  // As HTML, as citeproc writes its text, which htmlToOoxmlRuns reads, so
+  // the source's text shows as it is written there too
+  return escapeHtmlText(generateFallbackText(keys, entries, locators, suppressAuthorKeys, prefixes));
+}
+
+/** A citation as both readers read it (see readCitationItems): its keys in
+ *  order, each key's locator, the keys written -@key, and each item's
+ *  prefix, '' for none, where one has one. `text` is what's between its
+ *  brackets, as written. */
+export interface CitationCluster {
+  keys?: string[];
+  locators?: Map<string, string>;
+  text: string;
+  suppressAuthorKeys?: Set<string>;
+  prefixes?: string[];
+}
+
+/** What a citation shows, in Word and in the preview: a field, as HTML, of
+ *  the items whose keys the bibliography has, then, after a space, the
+ *  items it hasn't, as written, as text. */
+export interface CitationShown {
+  /** The keys the bibliography has, in the citation's order, which the field cites */
+  fieldKeys: string[];
+  /** Their prefixes, where the citation has any */
+  fieldPrefixes?: string[];
+  /** The field's text, as HTML, where it cites any key */
+  fieldHtml?: string;
+  /** The text of the items the bibliography hasn't, or of a citation with
+   *  no keys, in brackets */
+  missingText?: string;
+  /** The keys the bibliography hasn't, in the citation's order */
+  missingKeys: string[];
+  warning?: string;
+}
+
+/** What `cluster` shows (see CitationShown), with `engine`'s style, or the
+ *  fallback text without one */
+export function citationShown(cluster: CitationCluster, entries: Map<string, BibtexEntry>, engine?: CiteprocEngine): CitationShown {
+  if (!cluster.keys || cluster.keys.length === 0) return { fieldKeys: [], missingText: '[' + cluster.text + ']', missingKeys: [] };
+  // Prefixes are per occurrence, not per key, so classify by position
+  const keys = cluster.keys;
+  const resolved: number[] = [];
+  const missing: number[] = [];
+  keys.forEach((key, i) => (entries.has(key) ? resolved : missing).push(i));
+  const fieldKeys = resolved.map(i => keys[i]);
+  const fieldPrefixes = cluster.prefixes && resolved.map(i => cluster.prefixes![i]);
+  const shown: CitationShown = { fieldKeys, fieldPrefixes, missingKeys: missing.map(i => keys[i]) };
+  if (fieldKeys.length > 0) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
+  if (missing.length > 0) {
+    // A key's and locator's line ends as spaces, as Word shows them and the
+    // key's note writes it, where import, which reads a line end in Word's
+    // text as one, wouldn't read [@a<line end>b] as a citation
+    shown.missingText = '[' + missing.map(i => {
+      const key = keys[i];
+      const prefix = cluster.prefixes?.[i];
+      const locator = cluster.locators?.get(key);
+      return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
+    }).join('; ') + ']';
+    shown.warning = shown.missingKeys.map(key => 'Citation key not found: ' + key).join('; ');
+  }
+  return shown;
+}
+
+/** The note, after the bibliography, of a key it hasn't. A key's line ends
+ *  are spaces, as Word shows them, so each note is one line, which export
+ *  finds to strip (see MISSING_KEY_TEXT in md-to-docx.ts). */
+export function missingKeyNote(key: string): string {
+  return 'Citation data for @' + oneLine(key) + ' was not found in the bibliography file.';
+}
+
+/** The bibliography's entries, of the items `engine` has registered (see
+ *  updateItems), each as HTML as a browser shows it (see
+ *  bibliographyEntryAsShown), with the keys it lists. Undefined where the
+ *  engine has no bibliography to show. */
+export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ keys: string[]; html: string }> | undefined {
+  if (!engine || !CSL) return undefined;
+  let result: ReturnType<CiteprocEngine['makeBibliography']>;
+  try {
+    result = engine.makeBibliography();
+  } catch {
+    return undefined;
+  }
+  if (!result || !result[1]) return undefined;
+  const [meta, entries] = result;
+  const shown: Array<{ keys: string[]; html: string }> = [];
+  entries.forEach((entry, i) => {
+    const trimmed = entry.trim();
+    if (trimmed) shown.push({ keys: (meta.entry_ids?.[i] ?? []).map(String), html: bibliographyEntryAsShown(trimmed) });
+  });
+  return shown;
+}
+
+/** The style a document's citations take: the one its frontmatter names,
+ *  or, where it names none and the bibliography has entries, APA */
+export function citationStyleName(csl: string | undefined, entries: Map<string, BibtexEntry> | undefined): string | undefined {
+  return csl || (entries && entries.size > 0 ? 'apa' : undefined);
+}
+
+/** Where to look for a style that isn't bundled */
+export interface CitationStyleLookup {
+  /** The document's directory, which a relative .csl path is relative to */
+  sourceDir?: string;
+  /** Where downloaded styles are kept (see downloadStyle) */
+  cslCacheDir?: string;
+}
+
+/** The engine for `styleName`, found without downloading: a .csl file,
+ *  relative to the document's directory, a bundled style, or one in the
+ *  cache directory. `styleNotFound` where none has it, with the cache path
+ *  a download would write it to, where there's a cache directory. */
+export function createCitationEngineLocal(
+  entries: Map<string, BibtexEntry>,
+  styleName: string,
+  locale: string | undefined,
+  lookup: CitationStyleLookup,
+  warnings: string[],
+): CreateEngineResult & { styleName: string; cachedStylePath?: string } {
+  // A file-like value, relative or absolute
+  const isFileLike = styleName.endsWith('.csl') || isAbsolute(styleName);
+  if (isFileLike && !isAbsolute(styleName)) {
+    if (lookup.sourceDir) {
+      const resolved = join(lookup.sourceDir, styleName);
+      if (existsSync(resolved)) {
+        styleName = resolved;
+      } else {
+        warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
+      }
+    } else {
+      warnings.push(`Relative CSL path "${styleName}" cannot be resolved without a source directory.`);
+    }
+  }
+  let result = createCiteprocEngineLocal(entries, styleName, locale);
+  const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
+  if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {
+    result = createCiteprocEngineLocal(entries, cachedStylePath, locale);
+  }
+  return { ...result, styleName, cachedStylePath };
+}
+
+// citeproc's own field in a note, which it reads there, to the first }
+const CITEPROC_NOTE_FIELD = /\{:(?:[-_a-z]+|[A-Z]+):[^}]+\}/;
+// The fields citeproc reads as numbers
+const NUMBER_FIELDS: ReadonlySet<string> = new Set(['volume', 'pages', 'number', 'edition']);
+
+// BibLaTeX's publication states, the keys its pubstate field takes, as
+// biblatex's English strings (english.lbx) give them, as pandoc does
+const PUBSTATE_STRINGS: ReadonlyMap<string, string> = new Map([
+  ['inpreparation', 'in preparation'],
+  ['submitted', 'submitted'],
+  ['forthcoming', 'forthcoming'],
+  ['inpress', 'in press'],
+  ['prepublished', 'pre-published'],
+]);
+
+// A command's name, after its backslash
+const COMMAND_NAME_AT = /[A-Za-z]+/y;
+
+/** A pubstate as the .bib file writes it, between its braces or quotes,
+ *  with each word that pandoc reads as one of biblatex's keys as the state
+ *  it names, so inpress is in press: a key in its case, as a word of its
+ *  own, outside every group and math, in which an empty group is nothing,
+ *  as in inpress{}. Not one in a group, as {inpress}, or the group around
+ *  the whole value, as {{inpress}}, nor a command's argument, as
+ *  \url{inpress}, nor a word after a command's name, which TeX joins to
+ *  it, as in \emph inpress. A word ends at white space, so inpress, with
+ *  its comma is none. */
+function withPubstateStates(written: string): string {
+  let depth = 0;
+  // Whether a word is in math, as the parser reads it (see readUrlsAndMath):
+  // display math between two dollar signs together, which a dollar sign
+  // alone doesn't end, and inline math between two alone
+  let math = false;
+  let display = false;
+  let afterCommand = false;
+  return written.replace(/[^ \t\n\r\f]+/g, word => {
+    const state = depth === 0 && !math && !afterCommand ? PUBSTATE_STRINGS.get(word.replace(/\{\}/g, '')) : undefined;
+    afterCommand = false;
+    for (let i = 0; i < word.length; i++) {
+      afterCommand = false;
+      if (word[i] === '\\') {
+        COMMAND_NAME_AT.lastIndex = i + 1;
+        const name = COMMAND_NAME_AT.exec(word);
+        i += name ? name[0].length : 1;
+        afterCommand = name !== null && i === word.length - 1;
+      } else if (word[i] === '{') depth++;
+      else if (word[i] === '}') depth = Math.max(0, depth - 1);
+      else if (word[i] === '$') {
+        const two = word[i + 1] === '$';
+        if (!math) {
+          math = true;
+          display = two;
+          if (two) i++;
+        } else if (!display || two) {
+          math = false;
+          if (display) i++;
+        }
+      }
+    }
+    return state ?? word;
+  });
+}
+
+/** An entry's pubstate as CSL's status, as pandoc reads it (see
+ *  withPubstateStates), from the value as the .bib file writes it, since
+ *  its text has lost the groups and commands around a word, as the group
+ *  around the whole of {{inpress}} or the \url of \url{inpress}. Its text,
+ *  `pubstate`, as it is where the entry has no value as written, or one
+ *  whose text has changed since it was read. */
+function pubstateAsStatus(entry: BibtexEntry, pubstate: string): string {
+  const written = entry.writtenFields?.get('pubstate');
+  if (written === undefined) return pubstate;
+  const quoted = written.startsWith('"');
+  const inside = quoted || written.startsWith('{') ? written.slice(1, -1) : written;
+  const states = withPubstateStates(inside);
+  if (states === inside) return pubstate;
+  // As the parser reads it, a bare value as a group
+  const read = (value: string) => {
+    const field = parseBibtex('@misc{k,\n  pubstate = ' + (quoted ? '"' + value + '"' : '{' + value + '}') + '\n}').get('k');
+    return field && citeprocFieldText(field, 'pubstate');
+  };
+  return read(inside) === pubstate ? read(states) ?? pubstate : pubstate;
+}
+
+/** A BibTeX field's text as citeproc's data holds it, with its groups'
+ *  braces off, which keep its case in BibTeX, as citeproc's nocase, which a
+ *  style that changes the case, as a title's or a publisher's first letter,
+ *  keeps; citeproc showed the braces. In a field citeproc reads as a number,
+ *  as volume, or where `plain`, as a name, as their text. A value with no
+ *  TeX, or one whose text has changed since it was read, as it is, and so a
+ *  note with citeproc's own field in braces, as {:original-date: 1850}, as a
+ *  span would hide it (see bibtexGroupsAsText). */
+export function citeprocFieldText(entry: BibtexEntry, field: string, plain = NUMBER_FIELDS.has(field)): string | undefined {
+  const value = entry.fields.get(field);
+  const tex = entry.texFields?.get(field);
+  if (value === undefined || tex === undefined || bibtexTexAsText(tex) !== value) return value;
+  if (field === 'note' && CITEPROC_NOTE_FIELD.test(tex)) return value;
+  return plain ? bibtexGroupsAsText(tex) : bibtexGroupsAsText(tex, '<span class="nocase">', '</span>');
+}
+
+export function buildItemData(entry: BibtexEntry): CiteprocItemData {
+  const itemData: CiteprocItemData = {
+    type: mapBibtexTypeToCSL(entry.type)
+  };
+  const text = (field: string) => citeprocFieldText(entry, field);
+
+  const lowerType = entry.type.toLowerCase();
+  if (lowerType === 'mastersthesis') itemData.genre = "Master's thesis";
+  else if (lowerType === 'phdthesis') itemData.genre = "PhD thesis";
+
+  const title = text('title');
+  if (title) itemData.title = title;
+
+  const author = entry.fields.get('author');
+  const institution = text('institution');
+  if (author) {
+    const list = nameList(entry, 'author');
+    itemData.author = parseAuthors(list?.names ?? author, list?.tilde);
+  } else if (institution) {
+    // Fallback for entries (commonly @techreport) that credit an organization
+    // via `institution` instead of `author`; map to CSL literal name form.
+    itemData.author = [{ literal: citeprocFieldText(entry, 'institution', true)! }];
+  }
+  // Preserve institution in a custom field for techreport roundtrip fidelity.
+  if (institution && entry.type.toLowerCase() === 'techreport') {
+    itemData['x-institution'] = institution;
+  }
+
+  const year = entry.fields.get('year');
+  if (year && /^\d+$/.test(year)) {
+    itemData.issued = { 'date-parts': [[parseInt(year, 10)]] };
+  }
+
+  const journal = text('journal');
+  const containerTitle = text('container-title');
+  if (journal || containerTitle) itemData['container-title'] = journal ?? containerTitle;
+
+  const containerTitleShort = text('container-title-short');
+  if (containerTitleShort) itemData['container-title-short'] = containerTitleShort;
+
+  const volume = text('volume');
+  if (volume) itemData.volume = volume;
+
+  const pages = text('pages');
+  if (pages) itemData.page = pages;
+
+  const doi = entry.fields.get('doi');
+  if (doi) itemData.DOI = doi;
+
+  // Editor (parsed like authors, supports institutional editors)
+  const editor = entry.fields.get('editor');
+  const editors = nameList(entry, 'editor');
+  if (editor) itemData.editor = parseAuthors(editors?.names ?? editor, editors?.tilde);
+
+  const publisher = text('publisher');
+  if (publisher) itemData.publisher = publisher;
+
+  const address = text('address');
+  if (address) itemData['publisher-place'] = address;
+
+  const url = entry.fields.get('url');
+  if (url) itemData.URL = url;
+
+  const accessed = entry.fields.get('accessed');
+  const accessedMatch = accessed?.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (accessedMatch) {
+    itemData.accessed = {
+      'date-parts': [[
+        parseInt(accessedMatch[1], 10),
+        parseInt(accessedMatch[2], 10),
+        parseInt(accessedMatch[3], 10),
+      ]],
+    };
+  }
+
+  const isbn = entry.fields.get('isbn');
+  if (isbn) itemData.ISBN = isbn;
+
+  const issn = entry.fields.get('issn');
+  if (issn) itemData.ISSN = issn;
+
+  const number = text('number');
+  if (number) itemData.issue = number;
+
+  const edition = text('edition');
+  if (edition) itemData.edition = edition;
+
+  // booktitle → container-title, but only if no explicit container was set
+  const booktitle = text('booktitle');
+  if (booktitle && !itemData['container-title']) itemData['container-title'] = booktitle;
+
+  const abstract_ = text('abstract');
+  if (abstract_) itemData.abstract = abstract_;
+
+  const note = text('note');
+  if (note) itemData.note = note;
+
+  const series = text('series');
+  if (series) itemData['collection-title'] = series;
+
+  // BibLaTeX's pubstate as CSL's status, as pandoc reads it, or, without
+  // one, a status field's text as written, which pandoc doesn't read. So
+  // chicago-author-date shows a forthcoming article as Forthcoming, not as
+  // "ahead of print", its term for an article with no volume, issue, pages
+  // or status.
+  const pubstate = text('pubstate');
+  const status = pubstate ? pubstateAsStatus(entry, pubstate) : text('status');
+  if (status) itemData.status = status;
+
+  return itemData;
+}
+
+function mapBibtexTypeToCSL(bibtexType: string): string {
+  switch (bibtexType.toLowerCase()) {
+    case 'article': return 'article-journal';
+    case 'book': return 'book';
+    case 'inproceedings': return 'paper-conference';
+    case 'incollection': return 'chapter';
+    case 'inbook': return 'chapter';
+    case 'phdthesis': return 'thesis';
+    case 'mastersthesis': return 'thesis';
+    case 'techreport': return 'report';
+    case 'misc': return 'article';
+    case 'webpage': return 'webpage';
+    default: return 'article';
+  }
+}
+
+// Where BibTeX splits a name: at a comma, and into its words at whitespace
+// or a hyphen, one character at a time, but not at a no-break space
+const NAME_COMMA = /,/y;
+const NAME_WORD_BREAK = /[ \t\n\r\f-]/y;
+
+/** `name` split where `at` matches outside its groups, as BibTeX splits a
+ *  name, so a group is one word. Like BibTeX, it counts every brace, one a
+ *  backslash escapes too, which the parsed value holds as a brace. */
+function splitOutsideGroups(name: string, at: RegExp): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < name.length; i++) {
+    if (name[i] === '{') depth++;
+    else if (name[i] === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      at.lastIndex = i;
+      const match = at.exec(name);
+      if (!match) continue;
+      parts.push(name.slice(start, i));
+      start = i + match[0].length;
+      i = start - 1;
+    }
+  }
+  parts.push(name.slice(start));
+  return parts;
+}
+
+/** Whether `name` is one group from end to end, as {World Health
+ *  Organization}, which BibTeX reads as a last name of one word, and
+ *  citeproc takes as an organization's, a literal */
+function isOneGroup(name: string): boolean {
+  if (!name.startsWith('{')) return false;
+  let depth = 0;
+  for (let i = 0; i < name.length; i++) {
+    if (name[i] === '{') depth++;
+    else if (name[i] === '}' && --depth === 0) return i === name.length - 1;
+  }
+  return false;
+}
+
+/** A part of a name, its given or family name, as BibTeX's output shows
+ *  it: its groups without their braces. A part that holds a command, a \
+ *  anywhere, as \textsc{Smith} or {\sc Doe}, keeps every brace as written,
+ *  since reading a command's arguments is a later step's */
+function namePartAsShown(part: string): string {
+  let shown = part;
+  if (!part.includes('\\')) {
+    const dropped = new Set<number>();
+    const open: number[] = [];
+    for (let i = 0; i < part.length; i++) {
+      if (part[i] === '{') open.push(i);
+      else if (part[i] === '}') {
+        const at = open.pop();
+        if (at === undefined) continue;
+        dropped.add(at);
+        dropped.add(i);
+      }
+    }
+    shown = '';
+    for (let i = 0; i < part.length; i++) if (!dropped.has(i)) shown += part[i];
+  }
+  return shown.replace(/[ \t\n\r\f]+/g, ' ').trim();
+}
+
+/** A word of a name, and what came before it, a space or a hyphen */
+interface NameWord { text: string; separator: string }
+
+/** The words of a part of a name, outside its groups. Between two words
+ *  BibTeX keeps the first of the characters between them (bibtex.web,
+ *  "Name-process a sep_char"), so in John Smith -Jones a space comes
+ *  before Jones, and in John Smith- Jones a hyphen */
+function nameWords(part: string): NameWord[] {
+  const words: NameWord[] = [];
+  let between = '';
+  let at = 0;
+  for (const piece of splitOutsideGroups(part, NAME_WORD_BREAK)) {
+    if (piece) {
+      words.push({ text: piece, separator: between });
+      between = '';
+    }
+    at += piece.length;
+    const char = part[at++];
+    if (char !== undefined && between === '') between = char === '-' ? '-' : ' ';
+  }
+  return words;
+}
+
+/** The words of a name as BibTeX joins them, each after what came before it */
+const joinWords = (words: NameWord[]): string => words.map((word, k) => (k > 0 ? word.separator : '') + word.text).join('');
+
+// The commands of letters whose case BibTeX's table gives: lowercase, as
+// \ss, which starts a von part, or uppercase, as \O
+const LOWERCASE_LETTER_COMMANDS: ReadonlySet<string> = new Set(['oe', 'ae', 'aa', 'o', 'l', 'i', 'j', 'ss']);
+const UPPERCASE_LETTER_COMMANDS: ReadonlySet<string> = new Set(['OE', 'AE', 'AA', 'O', 'L']);
+
+/** The index of the } that closes the group whose { is at `open` in
+ *  `text`, counting every brace, as BibTeX does, or the text's length */
+function groupEnd(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return i;
+  }
+  return text.length;
+}
+
+/** Whether a word of a name starts BibTeX's von part, as van and de do:
+ *  its first letter outside groups is lowercase (bibtex.web,
+ *  von_token_found). A group, as {van}, has no case, so the letters after
+ *  it decide, unless it starts with a command, as {\ss} or {\'e}, a
+ *  special character, whose letter decides. The parser has read most
+ *  accents as their letters already, as é. */
+function isVonWord(word: string): boolean {
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] === '{') {
+      const end = groupEnd(word, i);
+      if (word[i + 1] === '\\') {
+        const command = /^[A-Za-z]*/.exec(word.slice(i + 2, end))![0];
+        if (LOWERCASE_LETTER_COMMANDS.has(command)) return true;
+        if (UPPERCASE_LETTER_COMMANDS.has(command)) return false;
+        const letter = /\p{L}/u.exec(word.slice(i + 2 + command.length, end))?.[0];
+        return letter !== undefined && /\p{Ll}/u.test(letter);
+      }
+      i = end;
+    } else if (/\p{L}/u.test(word[i])) {
+      return /\p{Ll}/u.test(word[i]);
+    }
+  }
+  return false;
+}
+
+/** Where the von part of a name's `count` runs of words, from `start`,
+ *  ends and its last part starts: after its last von run before the last */
+function vonEnd(count: number, start: number, isVon: (run: number) => boolean): number {
+  let end = count - 1;
+  while (end > start && !isVon(end - 1)) end--;
+  return Math.max(start, end);
+}
+
+/**
+ * A BibTeX name's parts as BibTeX reads them: First von Last, von Last,
+ * First, or von Last, Jr, First. The von part is the words from the first
+ * that starts with a lowercase letter, or from the start of a name with a
+ * comma, to the last such word before the last word, and the last part
+ * the words after, so de la Vallée Poussin's last part is Vallée Poussin.
+ * Without a von part, the last part is the last word. Words a hyphen
+ * joins count as one word here, where BibTeX splits them, so a von part
+ * starts and ends only at whitespace: al-Hassan and Smith-Jones stay family
+ * names, as they were, and Jean-Paul a given name. Parts after a third,
+ * which BibTeX warns of, are dropped, as pandoc drops them.
+ */
+export function bibtexNameParts(name: string): { first: string; von: string; last: string; jr: string } {
+  const parts = splitOutsideGroups(name, NAME_COMMA);
+  const words = nameWords(parts[0]);
+  // Where each run of words that hyphens join starts. A run is von where
+  // its first word is
+  const starts = words.flatMap((word, k) => k === 0 || word.separator !== '-' ? [k] : []);
+  const count = starts.length;
+  const isVon = (run: number) => isVonWord(words[starts[run]].text);
+  const runs = (from: number, to: number) =>
+    joinWords(words.slice(starts[from] ?? words.length, starts[to] ?? words.length));
+  if (parts.length > 1) {
+    const end = vonEnd(count, 0, isVon);
+    const jr = parts.length > 2 ? parts[1] : '';
+    return { first: parts[parts.length > 2 ? 2 : 1], von: runs(0, end), last: runs(end, count), jr };
+  }
+  let start = starts.slice(0, -1).findIndex((_, run) => isVon(run));
+  let end: number;
+  if (start < 0) {
+    start = Math.max(0, count - 1);
+    end = start;
+  } else {
+    end = vonEnd(count, start, isVon);
+  }
+  return { first: runs(0, start), von: runs(start, end), last: runs(end, count), jr: '' };
+}
+
+// Here too, where the push and the tests have always found it
+export { splitAuthorString };
+
+/** An entry's name list as parseAuthors reads it, with each tilde written
+ *  as its command, \textasciitilde{}, which no tie is, as `tilde`, a
+ *  private-use character the field doesn't hold, where it has one */
+function nameList(entry: BibtexEntry, field: string): { names: string; tilde?: string } | undefined {
+  const held = (entry.writtenFields?.get(field) ?? '') + (entry.fields.get(field) ?? '');
+  let code = 0xe000;
+  while (held.includes(String.fromCharCode(code))) code++;
+  const tilde = String.fromCharCode(code);
+  const names = bibtexNamesWithTildesAs(entry, field, tilde);
+  if (names === undefined) return undefined;
+  return names.includes(tilde) ? { names, tilde } : { names };
+}
+
+/** A name list's names as citeproc takes them: split where BibTeX splits
+ *  the list, before a tie reads as a space, so Doe~and~Smith is one name,
+ *  and then each name's ties, unescaped `~`, as spaces, as BibTeX splits
+ *  a name's words at them and TeX shows them, in a group too. `tilde`, as
+ *  nameList gives it, stands for a tilde, which stays one. */
+export function parseAuthors(authorString: string, tilde?: string): CiteprocName[] {
+  return splitAuthorString(authorString).map(name => {
+    const read = tiesAsSpaces(name, true);
+    return parseAuthorName(tilde === undefined ? read : read.split(tilde).join('~'));
+  });
+}
+
+/** One name of a list, as parseAuthors reads each. */
+export function parseAuthorName(author: string): CiteprocName {
+  // Institutional/corporate author: one group (after BibTeX parser
+  // stripped the outer field braces, institutional names arrive as {Name})
+  if (isOneGroup(author)) return { literal: author.slice(1, -1) };
+  // A group is one word, so Ludwig {van Beethoven}'s last part is van
+  // Beethoven. The von part is citeproc's dropping particle, as pandoc
+  // reads it, and the Jr part its suffix.
+  const { first, von, last, jr } = bibtexNameParts(author);
+  const name: CiteprocName = { family: namePartAsShown(last) };
+  const given = namePartAsShown(first);
+  const particle = namePartAsShown(von);
+  const suffix = namePartAsShown(jr);
+  if (given) name.given = given;
+  if (particle) name['dropping-particle'] = particle;
+  if (suffix) name.suffix = suffix;
+  return name;
+}
+
+/** `item` with the locator, its label and the suffix Pandoc reads in
+ *  `text`, what follows its key's comma (see readCitationLocator), and
+ *  `prefix`, in the order Zotero writes them. A locator Pandoc reads no
+ *  term for, as {A to B}, a page's, as citeproc and Zotero take one
+ *  without a label. */
+export function withAffixes(item: CiteprocCitationItem, text: string | undefined, prefix: string | undefined): CiteprocCitationItem {
+  const { locator, label, suffix } = text ? readCitationLocator(text) : {};
+  if (locator !== undefined) {
+    item.locator = locator;
+    item.label = label ?? 'page';
+  }
+  if (prefix) item.prefix = prefix;
+  if (suffix !== undefined) item.suffix = suffix;
+  return item;
+}
+
+export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, locators?: Map<string, string>, suppressAuthorKeys?: Set<string>, prefixes?: string[]): string {
+  const parts = keys.map((key, i) => {
+    const entry = entries.get(key);
+    if (!entry) return key;
+
+    const author = entry.fields.get('author');
+    const year = entry.fields.get('year');
+    const keySuppressed = suppressAuthorKeys?.has(key);
+
+    const list = author ? nameList(entry, 'author') : undefined;
+    const names = author ? parseAuthors(list?.names ?? author, list?.tilde) : [];
+    // A list of `others` alone gives no names (see withOthersAsEtAl)
+    const named = author && !(names.length === 1 && isOthersName(names[0]));
+
+    let text: string;
+    if (!keySuppressed && named) {
+      // The first author's family name, or an institution's whole name, as
+      // citeproc's data has it (see parseAuthors)
+      const first = names[0];
+      text = first ? first.literal ?? first.family ?? '' : author.trim();
+    } else if (keySuppressed) {
+      // suppress-author: year only, no author name
+      text = '';
+    } else {
+      // Prefer institution over raw citekey for display text (mirrors buildItemData fallback).
+      const institution = entry.fields.get('institution');
+      text = institution || key;
+    }
+
+    if (year) text += (text ? ' ' : '') + year;
+
+    const locator = locators?.get(key);
+    if (locator) text += ', ' + locator;
+
+    const prefix = prefixes?.[i];
+    if (prefix) text = prefix + (text ? ' ' + text : '');
+
+    return text;
+  });
+
+  return '(' + parts.join('; ') + ')';
+}
+
+// The whitespace HTML runs together into one space as it lays out text,
+// which a non-breaking space is not
+const HTML_WHITESPACE = /[ \t\n\r\f]+/g;
+
+/**
+ * A bibliography entry's HTML, from citeproc, as a browser shows it, for
+ * htmlToOoxmlRuns. Its whitespace runs together into one space, and is none
+ * at a line's start or end, so the line ends and indentation citeproc writes
+ * around its divs show nothing. Each div is a line of its own, after a line
+ * break, but for the text after a number in the left margin (csl-left-margin,
+ * of a style with second-field-align), which sits beside it after a tab, as
+ * Zotero writes it in Word.
+ */
+export function bibliographyEntryAsShown(html: string): string {
+  const parts: string[] = [];
+  const divs: string[] = [];  // the classes of the divs open
+  let lineStart = true;       // whether the line has no text yet
+  let spaceAt = -1;           // the part whose text ends in a space, which is the line's last so far
+  let breakAt = -1;           // where the line ended, before the next line's text
+  let beside = false;         // whether the next line's text sits beside a number in the margin
+  for (const part of html.split(/(<[^>]*>)/)) {
+    if (!part) continue;
+    const div = /^<(\/?)div\b(?:[^>]*?\bclass\s*=\s*"([^"]*)")?/i.exec(part);
+    if (div) {
+      // The line ends, and so does the space at its end
+      if (spaceAt >= 0) parts[spaceAt] = parts[spaceAt].slice(0, -1);
+      spaceAt = -1;
+      let closed: string | undefined;
+      if (div[1]) closed = divs.pop();
+      else divs.push(div[2] ?? '');
+      if (!lineStart) {
+        breakAt = parts.length;
+        beside = closed === 'csl-left-margin';
+      }
+      lineStart = true;
+      parts.push(part);
+    } else if (part.startsWith('<')) {
+      parts.push(part);
+    } else {
+      let text = part.replace(HTML_WHITESPACE, ' ');
+      if (lineStart || spaceAt >= 0) text = text.replace(/^ /, '');
+      if (!text) continue;
+      if (breakAt >= 0) parts.splice(breakAt, 0, beside ? '\t' : '<br>');
+      breakAt = -1;
+      lineStart = false;
+      parts.push(text);
+      spaceAt = text.endsWith(' ') ? parts.length - 1 : -1;
+    }
+  }
+  if (spaceAt >= 0) parts[spaceAt] = parts[spaceAt].slice(0, -1);
+  return parts.join('');
+}
+

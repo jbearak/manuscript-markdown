@@ -11,6 +11,7 @@ import {
   stripHtmlTags,
   hasNoSpecialSyntax,
   renderWithPlugin,
+  withoutCitationMarkup,
   renderLikePreview,
   SIMPLE_CRITIC_TYPES,
   type CriticType,
@@ -2923,7 +2924,7 @@ describe('Citations in the preview', () => {
   ])('shows %s as text, as export reads it', (_name, md, html) => {
     // A tag showed as HTML, and emphasis as formatting, though export reads
     // a citation's keys and locators as they are, and its prefixes as text
-    expect(renderWithPlugin(md, 'github')).toContain(html);
+    expect(withoutCitationMarkup(renderWithPlugin(md, 'github'))).toContain(html);
   });
 
   it.each([
@@ -2931,8 +2932,10 @@ describe('Citations in the preview', () => {
     ['the Markdown around it', '[x](u) [@a] *y* [b]', '<p><a href="u">x</a> [@a] <em>y</em> [b]</p>'],
     ['one in an insertion', '{++see [@a<b>c]++}', '<ins class="manuscript-markdown-addition">see [@a&lt;b&gt;c]</ins>'],
     // Whose line break CriticMarkup protected, which the key after it
-    // didn't start after, so the prefix kept its escapes
-    ['a prefix before a key on the next line, in an insertion', '{++[@a; see \\*also\\*\n@b]++}', '[@a; see *also*\n@b]'],
+    // didn't start after, so the prefix kept its escapes; with no .bib
+    // file, as export writes a missing key's item, the prefix's line break
+    // a space
+    ['a prefix before a key on the next line, in an insertion', '{++[@a; see \\*also\\*\n@b]++}', '[@a; see *also* @b]'],
     ['one in an image\'s alt text', '![see [@a<b>]](x.png)', 'alt="see [@a&lt;b&gt;]"'],
     ['one in the alt text of an image in an image\'s', '![![see [@a]](inner.png)](outer.png)', 'alt="see [@a]"'],
     ['a link around it', '[see [@a<b>]](x)', '<a href="x">see [@a&lt;b&gt;]</a>'],
@@ -2940,7 +2943,7 @@ describe('Citations in the preview', () => {
     // Whose source, a placeholder, has no @, which showed none as <>
     ['a grid table around it, the only one', '+---------------+\n| [@smith2020]  |\n+---------------+\n', '<th>[@smith2020]</th>'],
   ])('shows a citation with %s', (_name, md, html) => {
-    expect(renderWithPlugin(md, 'github')).toContain(html);
+    expect(withoutCitationMarkup(renderWithPlugin(md, 'github'))).toContain(html);
   });
 
   it('leaves a citation in a heading\'s text tokens, which the host makes its ID of', () => {
@@ -2961,7 +2964,7 @@ describe('Citations in the preview', () => {
   it('reads a long run of [ with no ] in linear time', () => {
     // Each [ searched to the end of the text for its ]
     const start = performance.now();
-    expect(renderWithPlugin('[@a '.repeat(200000), 'github')).toContain('[@a [@a');
+    expect(withoutCitationMarkup(renderWithPlugin('[@a '.repeat(200000), 'github'))).toContain('[@a [@a');
     // Some 450 ms here, over a second on a slower runner, and three
     // seconds here searched again from each [
     expect(performance.now() - start).toBeLessThan(3000);
@@ -2985,7 +2988,7 @@ describe('Citations in the preview', () => {
       });
       md.renderer.rules.math_inline = (tokens, idx) => '<katex>' + escapeHtml(tokens[idx].content) + '</katex>';
       md.use(manuscriptMarkdownPlugin);
-      return md.render(markdown);
+      return withoutCitationMarkup(md.render(markdown));
     };
 
     it.each([

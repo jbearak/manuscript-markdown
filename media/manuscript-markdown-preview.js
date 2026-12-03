@@ -1,5 +1,6 @@
-// Manuscript Markdown Preview — Comment Tooltip Script
-// Injected via markdown.previewScripts to show comment tooltips on hover
+// Manuscript Markdown Preview — Comment Tooltip and Citation Popup Script
+// Injected via markdown.previewScripts to show comment tooltips and
+// citations' bibliography entries on hover
 
 (function () {
   'use strict';
@@ -57,6 +58,8 @@
       target = target.parentElement;
     }
     if (!target || target === document.body) return;
+    // A citation's popup shows in its place (see below)
+    if (e.target.closest && e.target.closest('.manuscript-markdown-citation')) return;
 
     var comments = collectComments(target);
     if (comments.length === 0) return;
@@ -95,6 +98,88 @@
     }
     tooltip.style.display = 'none';
   });
+
+  // A citation's popup: its keys' bibliography entries, each with a link to
+  // its line in the .bib file, which the preview's own link handling opens
+  // there. The plugin writes it, hidden, in the citation
+  // (.manuscript-markdown-citation-popup); this shows a copy by the
+  // citation, which stays while the pointer is on the citation or on it, so
+  // its links can be clicked.
+  var citationPopup = document.createElement('div');
+  citationPopup.className = 'manuscript-markdown-citation-hover';
+  citationPopup.style.display = 'none';
+  if (document.body) {
+    document.body.appendChild(citationPopup);
+  } else {
+    document.addEventListener('DOMContentLoaded', function () {
+      document.body.appendChild(citationPopup);
+    });
+  }
+  var citationShown = null;
+  var citationHideTimer = 0;
+
+  function hideCitationPopup() {
+    citationPopup.style.display = 'none';
+    citationPopup.textContent = '';
+    citationShown = null;
+  }
+
+  function keepCitationPopup() {
+    if (citationHideTimer) {
+      clearTimeout(citationHideTimer);
+      citationHideTimer = 0;
+    }
+  }
+
+  function showCitationPopup(citation) {
+    keepCitationPopup();
+    if (citationShown === citation) return;
+    var content = citation.querySelector('.manuscript-markdown-citation-popup');
+    if (!content) return;
+    tooltip.style.display = 'none';
+    citationPopup.textContent = '';
+    for (var i = 0; i < content.childNodes.length; i++) {
+      citationPopup.appendChild(content.childNodes[i].cloneNode(true));
+    }
+    citationPopup.style.display = 'block';
+    citationShown = citation;
+    var rect = citation.getBoundingClientRect();
+    var popupRect = citationPopup.getBoundingClientRect();
+    var left = rect.left;
+    var top = rect.bottom + 4;
+    if (left + popupRect.width > window.innerWidth) left = window.innerWidth - popupRect.width - 8;
+    if (left < 4) left = 4;
+    if (top + popupRect.height > window.innerHeight) top = Math.max(4, rect.top - popupRect.height - 4);
+    citationPopup.style.left = left + 'px';
+    citationPopup.style.top = top + 'px';
+  }
+
+  document.addEventListener('mouseover', function (e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+    if (citationPopup.contains(target)) {
+      keepCitationPopup();
+      return;
+    }
+    var citation = target.closest('.manuscript-markdown-citation');
+    if (citation) showCitationPopup(citation);
+  });
+
+  document.addEventListener('mouseout', function (e) {
+    if (!citationShown) return;
+    var related = e.relatedTarget;
+    if (related && (citationPopup.contains(related) || citationShown.contains(related))) return;
+    keepCitationPopup();
+    citationHideTimer = setTimeout(hideCitationPopup, 300);
+  });
+
+  // Once a link in it is followed, or the page scrolls, it goes
+  citationPopup.addEventListener('click', function (e) {
+    if (e.target && e.target.closest && e.target.closest('a')) setTimeout(hideCitationPopup, 0);
+  });
+  window.addEventListener('scroll', function (e) {
+    if (citationShown && !(e.target && e.target.nodeType === 1 && citationPopup.contains(e.target))) hideCitationPopup();
+  }, true);
 
   // Color scheme support for alert callouts and blockquotes.
   // VS Code's built-in GFM alert renderer overrides our blockquote_open renderer,

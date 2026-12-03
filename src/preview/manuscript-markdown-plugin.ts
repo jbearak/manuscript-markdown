@@ -37,7 +37,9 @@ import { formatTableNumbers } from '../table-number-format';
 import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
-import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel } from '../citation-syntax';
+import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
+import { bibliographyHtml, citationHtml, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
+import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 
@@ -48,6 +50,8 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptDocumentPath?: string;
   manuscriptGetDocumentPath?: (src: string) => string | undefined;
   manuscriptPreviewMarkup?: PreviewMarkup;
+  /** How the preview finds a document's .bib file and CSL style, as export does */
+  manuscriptCitationOptions?: PreviewCitationOptions;
 }
 
 /** How much of the tracked changes the preview shows, as Word's markup
@@ -73,6 +77,8 @@ interface PreviewEnvironment {
   currentDocument?: string | { fsPath?: unknown };
   lineMap?: LineMap;
   manuscriptInlineSourceBase?: number;
+  /** The document's citations, as export shows them (see preview-citations.ts) */
+  citations?: PreviewCitations;
 }
 
 function getPreviewEnvironment(state: StateCore): PreviewEnvironment {
@@ -1392,11 +1398,14 @@ function citationRule(state: StateInline, silent: boolean): boolean {
   // manuscript_citation_text)
   const token = state.push('manuscript_citation', '', 0);
   token.content = '[' + items.join(';') + ']';
+  // Its keys, locators and prefixes, as export reads them, which the
+  // citations rule renders as export does (see manuscript_citations)
+  token.meta = { manuscriptCitation: readCitationCluster(state, restoreCriticLineBreaks(state.src.slice(start + 1, end))) };
   // The line breaks CriticMarkup protected in it, which its text no longer
   // holds, for the source lines after it (see addInlineContent)
   const consumedBreakSourceOffsets = collectProtectedBreaks(state.src.slice(start, end + 1), inlineSourceOffset(state, start))
     .map(sourceBreak => sourceBreak.sourceOffset);
-  if (consumedBreakSourceOffsets.length > 0) token.meta = { manuscriptCriticConsumedBreakSourceOffsets: consumedBreakSourceOffsets };
+  if (consumedBreakSourceOffsets.length > 0) token.meta.manuscriptCriticConsumedBreakSourceOffsets = consumedBreakSourceOffsets;
   state.pos = end + 1;
   return true;
 }
@@ -2461,6 +2470,63 @@ function tableCaptionTokens(content: string, children: Token[]): { label: string
   return { label: source.label, children: caption };
 }
 
+// Where a citation is text in Word, not a field: in what's deleted, which
+// export writes as deleted text, as written
+const DELETED_OPEN = new Set(['manuscript_markdown_deletion_open', 'manuscript_markdown_substitution_old_open']);
+const DELETED_CLOSE = new Set(['manuscript_markdown_deletion_close', 'manuscript_markdown_substitution_old_close']);
+
+/** Each citation as export shows it (see preview-citations.ts), with its
+ *  popup, and the bibliography where export writes it: at the first
+ *  <!-- references --> or <!-- bibliography --> comment, or else at the
+ *  end. A citation export writes as text shows as written, as before: in
+ *  what's deleted, in a figure's or a table's caption, and in an image's
+ *  alt text (see manuscript_citation_text). The missing-key notes export
+ *  wrote in the source, which it strips and writes again, show nowhere. */
+function citationsRule(state: StateCore): void {
+  const env = getPreviewEnvironment(state);
+  const citations = env.citations;
+  if (!citations) return;
+  const tokens = state.tokens;
+  const render = (children: Token[] | null, literal: boolean): void => {
+    let deleted = 0;
+    let caption = 0;
+    for (const child of children ?? []) {
+      if (DELETED_OPEN.has(child.type)) deleted++;
+      else if (DELETED_CLOSE.has(child.type)) deleted = Math.max(0, deleted - 1);
+      else if (child.type === 'manuscript_figcaption_open') caption++;
+      else if (child.type === 'manuscript_figcaption_close') caption = Math.max(0, caption - 1);
+      else if (child.type === 'manuscript_citation' && !literal && deleted === 0 && caption === 0 && child.meta?.manuscriptCitation) {
+        child.meta = { ...child.meta, manuscriptCitationHtml: citationHtml(child.meta.manuscriptCitation, citations) };
+      } else if (child.type !== 'image') {
+        render(child.children, literal || deleted > 0 || caption > 0);
+      }
+    }
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type !== 'inline') continue;
+    const tableCaption = tokens[i - 1]?.type === 'paragraph_open' && tokens[i - 1].attrGet('class')?.split(' ').includes('manuscript-markdown-table-caption');
+    render(token.children, !!tableCaption);
+  }
+
+  // The missing-key notes in the source, each a paragraph of a line of its own
+  const lineMap = env.lineMap;
+  for (let i = tokens.length - 3; i >= 0; i--) {
+    const open = tokens[i];
+    if (open.type !== 'paragraph_open' || open.level !== 0 || !open.map || open.map[1] - open.map[0] !== 1 || tokens[i + 2]?.type !== 'paragraph_close') continue;
+    const line = open.meta?.manuscriptMapIsOriginal || !lineMap ? open.map[0] : lineMap.remap(open.map[0]);
+    if (citations.noteLines.has(line)) tokens.splice(i, 3);
+  }
+
+  const html = bibliographyHtml(citations);
+  if (!html) return;
+  const bibliography = new state.Token('manuscript_style', '', 0);
+  bibliography.content = html;
+  const marker = tokens.findIndex(token => token.type === 'html_block' && token.level === 0 && REFERENCES_RE.test((token.content || '').trim()));
+  if (marker >= 0) tokens.splice(marker + 1, 0, bibliography);
+  else tokens.push(bibliography);
+}
+
 /**
  * Each figure and each table's caption, as Quarto's, which export gives a
  * caption in Word (see figureImageOf and attachTableCaptions in
@@ -2784,6 +2850,16 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     env.captions = captionOptions(metadata);
     env.colorScheme = metadata.colors || defaultScheme;
     md.set({ breaks: metadata.breaks ?? false });
+    // The document's citations, as export reads them from the source as written
+    try {
+      env.citations = previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {},
+        md.manuscriptEmbedResolver && docPath
+          ? { resolver: md.manuscriptEmbedResolver, documentPath: docPath, maxDtaFileSize: md.manuscriptEmbedOptions?.maxDtaFileSize }
+          : undefined);
+    } catch {
+      // Citations show as written, as before, where they can't be read
+      env.citations = undefined;
+    }
     // Embed preprocessing runs first so embedded .md files with grid tables get
     // processed by the subsequent grid table preprocessor.
     const embedResolver = md.manuscriptEmbedResolver;
@@ -2956,6 +3032,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Figures and tables' captions, before the style blocks' fences are divs
   md.core.ruler.after('manuscript_markdown_alert_blockquote', 'manuscript_figures', captionsRule);
 
+  // Citations as export shows them, and the bibliography, once captions
+  // are made, whose citations Word gets as written
+  md.core.ruler.after('manuscript_figures', 'manuscript_citations', citationsRule);
+
   // Core rule: wrap <!-- style: X -->...<!-- /style --> blocks in <div class="ms-custom-style ms-custom-style-{name}">
   md.core.ruler.after('manuscript_figures', 'manuscript_custom_style_wrap', (state: StateCore) => {
     const tokens = state.tokens;
@@ -3059,6 +3139,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     citationsAsText(state.tokens, false);
   });
   md.use(criticBreaksLeftOver);
+  // A citation, a text token to the host's rules (see manuscript_citation_text),
+  // as the citations rule rendered it
+  const renderText = md.renderer.rules.text;
+  md.renderer.rules.text = (tokens, idx, options, env, self) => {
+    const html = tokens[idx].meta?.manuscriptCitationHtml;
+    if (typeof html === 'string') return html;
+    return renderText ? renderText(tokens, idx, options, env, self) : escapeHtmlText(tokens[idx].content);
+  };
 
   // Register renderers for each Manuscript Markdown token type
   for (const pattern of patterns) {

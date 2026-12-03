@@ -86,6 +86,68 @@ th.manuscript-markdown-changed::before {
   border-bottom: 1px dotted var(--vscode-descriptionForeground);
 }
 
+/* Citation: its text as Word shows it, its popup hidden in the page, which
+   the preview script shows a copy of on hover */
+.manuscript-markdown-citation {
+  cursor: help;
+  border-bottom: 1px dotted color-mix(in srgb, var(--vscode-textLink-foreground, currentColor) 60%, transparent);
+}
+.manuscript-markdown-citation-popup {
+  display: none;
+}
+.manuscript-markdown-citation-hover {
+  position: fixed;
+  z-index: 10001;
+  max-width: min(520px, calc(100vw - 16px));
+  max-height: 60vh;
+  overflow: auto;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.4;
+  background: var(--vscode-editorHoverWidget-background, #2d2d30);
+  color: var(--vscode-editorHoverWidget-foreground, #cccccc);
+  border: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+.manuscript-markdown-citation-item {
+  display: block;
+}
+.manuscript-markdown-citation-item + .manuscript-markdown-citation-item {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+}
+.manuscript-markdown-citation-entry {
+  display: block;
+  white-space: pre-wrap;
+}
+.manuscript-markdown-citation-entry-missing {
+  font-style: italic;
+}
+.manuscript-markdown-citation-source {
+  display: inline-block;
+  margin-top: 2px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+
+/* Bibliography, as export writes it: a hanging indent of 0.5in, as Word's
+   Bibliography style, unless bibliography-hanging-indent is false; a tab
+   after a numeric style's number, as Word shows it */
+.manuscript-markdown-bibliography {
+  margin-top: 1em;
+}
+.manuscript-markdown-bibliography-entry {
+  margin-bottom: 0.7em;
+  white-space: pre-wrap;
+  tab-size: 4;
+}
+.manuscript-markdown-bibliography-hanging .manuscript-markdown-bibliography-entry {
+  padding-left: 0.5in;
+  text-indent: -0.5in;
+}
+
 /* Hover cursor on any element with a comment tooltip */
 [data-comment] {
   cursor: help;
