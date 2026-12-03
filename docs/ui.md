@@ -178,6 +178,8 @@ The Zotero commands sit in their own section at the top; see [Sync Bibliography 
 
 Each **Add** item appends a skeleton entry of that type at the end of the file, with a placeholder citation key and empty values for the type's standard fields. The cursor lands on the key so you can type it immediately, and `Tab` steps through the field values.
 
+The Markdown preview's title bar has the same menu, under a **book icon** (codicon `book`) beside its Export to Word icon. Its items act on the previewed file's bibliography, the `.bib` file that export would use; each **Add** item opens that file and appends the entry there. The preview finds its file as Export to Word does (see [Export to Word](#export-to-word)), and refuses in the same cases.
+
 ---
 
 ## Explorer Context Menu
@@ -338,7 +340,7 @@ Available from the Command Palette, from the toolbar's **Citations & Notes** sub
 
 **Flow:**
 
-1. Resolves the bibliography: the active `.bib` file, or the active Markdown file's frontmatter `bibliography:` entry (falling back to `<name>.bib` beside the Markdown file). Refuses to run while the `.bib` file has unsaved changes.
+1. Resolves the bibliography: the active `.bib` file, or the frontmatter `bibliography:` entry of the active Markdown file or the previewed one (falling back to `<name>.bib` beside the Markdown file). Refuses to run while the `.bib` file has unsaved changes.
 2. Fetches the available libraries with cancellable progress, then shows a Quick Pick: group libraries first (sorted by name, with item counts), My Library last with a note that its links only work for your own Zotero account.
 3. Fetches the selected library's catalog, then the matched items' BibTeX, with a cancellable progress notification.
 4. Matches each entry in confidence order: existing Zotero identity, Better BibTeX citation key, DOI, ISBN/PMID, normalized URL, then descriptive metadata. The metadata fallback compares the first normalized word of the title, first author's family or organization name, journal/book title, and year after removing TeX syntax, braces, case, accents, and punctuation. At least three of those four signals must agree, and exactly one Zotero item may qualify; multiple qualifying items are reported as ambiguous rather than guessed.
