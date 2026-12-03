@@ -5,7 +5,8 @@ import * as path from 'path';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
-import { formatNumber } from './pdf/docx-model';
+import JSZip from 'jszip';
+import { formatNumber, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, findSystemFontFile, systemFontDirs } from './pdf/fonts';
 
 /** The names of the fonts a PDF embeds */
@@ -78,6 +79,58 @@ describe('PDF export', () => {
   it('warns about a font it has no file for', async () => {
     const { warnings } = await pdfOf('---\nfont: No Such Font Family\n---\n\nText.\n');
     expect(warnings.some(w => w.includes('No Such Font Family'))).toBe(true);
+  });
+});
+
+describe('PDF export edge cases', () => {
+  it('continues a footnote taller than the room left on its page', async () => {
+    const long = Array.from({ length: 120 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
+    const { doc } = await pdfOf('Start.[^1]\n\nAfter.\n\n[^1]: ' + long + '\n');
+    expect(doc.getPageCount()).toBe(2);
+  });
+
+  it('places a row after a header row that nearly fills the page', async () => {
+    const header = Array.from({ length: 50 }, (_, i) => 'h' + i).join('<br>');
+    const { doc } = await pdfOf('Intro.\n\n| ' + header + ' |\n|---|\n| short |\n| next |\n');
+    expect(doc.getPageCount()).toBeGreaterThan(0);
+  });
+
+  it('warns about characters no font has, and images it does not draw', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-img-'));
+    try {
+      writeFileSync(path.join(dir, 'pic.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+      const { docx } = await convertMdToDocx('# 中文\n\n![pic](pic.svg)\n', { sourceDir: dir });
+      const { warnings } = await convertDocxToPdf(docx);
+      expect(warnings.some(w => w.includes('中文') && w.includes('boxes'))).toBe(true);
+      expect(warnings.some(w => w.includes("isn't drawn"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a note's images through its own part's relationships", async () => {
+    const { docx } = await convertMdToDocx('Body.[^1]\n\n[^1]: ![pic](sample.png){width=1in}\n', { sourceDir: path.join(__dirname, '..') });
+    const note = [...(await readDocx(docx)).footnotes.values()][0];
+    const images = note.flatMap(b => b.kind === 'p' ? b.inlines.filter(i => i.kind === 'image') : []);
+    expect(images.map(i => i.kind === 'image' && !!i.data)).toEqual([true]);
+  });
+
+  it("reads a section's page numbering and even-page headers", async () => {
+    const { docx } = await convertMdToDocx('Text.\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    zip.file('word/header9.xml', '<w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r></w:p></w:hdr>');
+    const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string'))
+      .replace('</Relationships>', '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/></Relationships>');
+    zip.file('word/_rels/document.xml.rels', rels);
+    const document = (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:sectPr([^>]*)>/, '<w:sectPr$1><w:headerReference w:type="even" r:id="rIdH9" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>')
+      .replace(/(<w:pgMar[^>]*\/>)/, '$1<w:pgNumType w:fmt="lowerRoman" w:start="5"/>');
+    zip.file('word/document.xml', document);
+    zip.file('word/settings.xml', (await zip.file('word/settings.xml')!.async('string')).replace(/(<w:defaultTabStop[^>]*\/>)/, '<w:evenAndOddHeaders/>$1'));
+    const model = await readDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect([model.sections[0].pageNumberStart, model.sections[0].pageNumberFormat, model.evenAndOddHeaders, !!model.sections[0].headers.even])
+      .toEqual([5, 'lowerRoman', true, true]);
   });
 });
 

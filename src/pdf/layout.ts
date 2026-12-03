@@ -18,7 +18,7 @@
 
 import { PDFDocument, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
 import { maxOf, pushAll } from '../arrays';
-import type { Block, DocModel, Inline, Paragraph, ParaProps, RGB, RunProps, Section, Table, Border } from './docx-model';
+import { formatNumber, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 
@@ -81,7 +81,8 @@ interface Box {
 
 const TRACKED: RGB = [0.62, 0.36, 0];
 
-export interface LayoutOptions { pageNumber?: number; totalPages?: number }
+/** A header's or footer's page number, as its section formats it, and the page count */
+export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
 export class Layout {
   private faces = new Map<string, Face>();
@@ -90,6 +91,9 @@ export class Layout {
   private noteNumbers = new Map<string, string>();
   private fallbacks: Face[] = [];
   private noteItems = new Map<string, { items: Item[]; height: number }>();
+  /** Characters no bundled face has, which the PDF shows as boxes */
+  private missing = new Set<string>();
+  readonly warnings = new Set<string>();
 
   constructor(private doc: PDFDocument, private fonts: FontSet, private model: DocModel) {}
 
@@ -200,6 +204,7 @@ export class Layout {
         const cp = ch.codePointAt(0)!;
         let face: Face | undefined = base;
         if (!base.font.hasGlyphForCodePoint(cp) && cp > 0x20) face = this.fallbacks.find(f => f.font.hasGlyphForCodePoint(cp));
+        if (!face && !'☐☑☒✓✔⛒'.includes(ch)) this.missing.add(ch);
         const last = pieces[pieces.length - 1];
         if (last && last.face === face) last.text += ch; else pieces.push({ text: ch, face });
       }
@@ -259,6 +264,7 @@ export class Layout {
       }
       case 'image': {
         const image = inline.data ? this.images.get(inline.data) : undefined;
+        if (!image) this.warnings.add('An image' + (inline.name ? ' (' + inline.name + ')' : '') + ' isn\'t drawn in the PDF, which draws PNG and JPEG images; it shows as an empty box');
         const { width, height } = inline;
         out.push({
           width, ascent: height, descent: 0, breakAfter: true, space: false, object: true,
@@ -280,7 +286,7 @@ export class Layout {
         break;
       }
       case 'field': {
-        const value = inline.field === 'PAGE' ? opts.pageNumber ?? 1 : opts.totalPages ?? 1;
+        const value = inline.field === 'PAGE' ? opts.pageNumber ?? '1' : opts.totalPages ?? 1;
         this.textBoxes(String(value), inline.props, undefined, out);
         break;
       }
@@ -557,6 +563,12 @@ export class Layout {
     return entry;
   }
 
+  missingWarning(): string[] {
+    if (!this.missing.size) return [];
+    const chars = [...this.missing];
+    return ['No font in the PDF has ' + chars.slice(0, 20).join('') + (chars.length > 20 ? '…' : '') + ', which show as boxes'];
+  }
+
   separatorHeight(): number {
     const face = this.face(this.model.defaultRun);
     return (face.ascent + face.descent) * this.model.defaultRun.size;
@@ -728,14 +740,19 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
 
 // --- Pagination ---
 
-interface Placed { item: Item; top: number }
+/** An item on a page; `repeated` for a table's header rows shown again on a later page */
+interface Placed { item: Item; top: number; repeated?: boolean }
+
+interface NoteEntry { ref?: NoteRef; items: Item[] }
 
 interface PageState {
   section: Section;
   placed: Placed[];
   y: number;
-  notes: NoteRef[];
-  noteHeight: number;
+  /** The page's footnotes, each as the items that show on this page */
+  notes: NoteEntry[];
+  /** Footnote items that didn't fit, continued at the next page's foot */
+  carry: Item[];
   sectionPage: number;
   /** The page began where the last ran out of room */
   flowed: boolean;
@@ -751,16 +768,40 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   let page!: PageState;
   const contentWidth = (s: Section) => s.width - s.margins.left - s.margins.right;
   const newPage = (section: Section, sectionStart = false, flowed = false) => {
-    page = { section, placed: [], y: section.margins.top, notes: [], noteHeight: 0, sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, flowed };
+    const carried = page?.carry ?? [];
+    page = { section, placed: [], y: section.margins.top, notes: [], carry: [], sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, flowed };
     pages.push(page);
+    // A footnote continued from the last page: as much as fits
+    if (carried.length) addNote({ items: carried });
   };
-  const noteArea = (notes: NoteRef[]) => {
-    const footnotes = notes.filter(n => n.note === 'footnote');
-    if (!footnotes.length) return 0;
-    return layout.separatorHeight() + footnotes.reduce((h, n) => h + layout.noteBlock(n, contentWidth(page.section)).height, 0);
+  const entries = (refs: NoteRef[]): NoteEntry[] => refs.filter(r => r.note === 'footnote')
+    .map(ref => ({ ref, items: layout.noteBlock(ref, contentWidth(page.section)).items }));
+  const noteArea = (notes: NoteEntry[]) => notes.length ? layout.separatorHeight() + notes.reduce((h, n) => h + heightOf(n.items), 0) : 0;
+  const bodyBottom = () => page.section.height - page.section.margins.bottom;
+  const limit = (extra: NoteRef[] = []) => bodyBottom() - noteArea([...page.notes, ...entries(extra)]);
+  /** Adds a footnote to the page: the items that fit; the rest continue on the next page */
+  const addNote = (entry: NoteEntry) => {
+    let room = bodyBottom() - page.y - noteArea(page.notes) - (page.notes.length ? 0 : layout.separatorHeight());
+    let n = 0;
+    while (n < entry.items.length) {
+      const it = entry.items[n];
+      const h = 'height' in it ? it.height : 0;
+      // At least one item on a page with no other note, so a note taller than a page still progresses
+      if (page.carry.length || (h > room + 0.01 && (n > 0 || page.notes.length > 0))) break;
+      room -= h;
+      n++;
+    }
+    if (n) page.notes.push({ ref: entry.ref, items: entry.items.slice(0, n) });
+    pushAll(page.carry, entry.items.slice(n));
   };
-  const limit = (extra: NoteRef[] = []) => page.section.height - page.section.margins.bottom - noteArea([...page.notes, ...extra]);
-  const hasContent = () => page.placed.some(p => p.item.type === 'line' || p.item.type === 'row');
+  const placeContent = (item: Item & { notes: NoteRef[]; height: number }) => {
+    page.placed.push({ item, top: page.y });
+    page.y += item.height;
+    for (const entry of entries(item.notes)) addNote(entry);
+  };
+  // Repeated header rows don't count: a row after them goes on the page
+  // even if it overflows, rather than starting yet another page
+  const hasContent = () => page.placed.some(p => !p.repeated && (p.item.type === 'line' || p.item.type === 'row'));
 
   const tableStart = new Map<Item[], number>();
   const place = (item: Item): void => {
@@ -791,13 +832,15 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (item.type === 'row' && item.headers.length) {
           if (!tableStart.has(item.headers)) tableStart.set(item.headers, pages.length);
           else if (!item.header && !hasContent() && tableStart.get(item.headers)! < pages.length) {
-            for (const h of item.headers) place(h);
+            for (const h of item.headers) {
+              if (h.type !== 'row' || page.y + h.height > limit()) break;
+              page.placed.push({ item: h, top: page.y, repeated: true });
+              page.y += h.height;
+            }
           }
         }
-        if (page.y + item.height <= limit(item.notes) + 0.01) {
-          page.placed.push({ item, top: page.y });
-          page.y += item.height;
-          pushAll(page.notes, item.notes);
+        if (page.y + item.height <= limit(item.notes) + 0.01 && !page.carry.length) {
+          placeContent(item);
           return;
         }
         // A row that can break across pages: as much as fits here, the rest on the next
@@ -811,18 +854,17 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           }
         }
         if (!hasContent()) {
-          page.placed.push({ item, top: page.y });
-          page.y += item.height;
-          pushAll(page.notes, item.notes);
+          placeContent(item);
           return;
         }
         // Move the run of items kept with this one to the next page
         let start = page.placed.length;
         while (start > 0 && 'keep' in page.placed[start - 1].item && (page.placed[start - 1].item as { keep: boolean }).keep) start--;
-        const firstContent = page.placed.findIndex(p => p.item.type === 'line' || p.item.type === 'row');
+        const firstContent = page.placed.findIndex(p => !p.repeated && (p.item.type === 'line' || p.item.type === 'row'));
         const moved = start > firstContent && firstContent >= 0 ? page.placed.splice(start) : [];
         for (const m of moved) if (m.item.type === 'line' || m.item.type === 'row') {
-          for (const n of m.item.notes) page.notes.splice(page.notes.indexOf(n), 1);
+          const refs = new Set(m.item.notes);
+          page.notes = page.notes.filter(n => !n.ref || !refs.has(n.ref));
         }
         newPage(page.section, false, true);
         for (const m of moved) place(m.item);
@@ -839,35 +881,39 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     if (index === model.sections.length - 1) pushAll(items, layout.endnoteItems(contentWidth(section)));
     for (const item of items) place(item);
   });
+  // Footnotes still to show continue on pages of their own
+  while (page.carry.length) newPage(page.section, false, true);
 
   // Draw: body, footnotes, headers and footers
   const total = pages.length;
-  pages.forEach((p, i) => {
+  let number = 0;
+  pages.forEach(p => {
     const s = p.section;
     const pdfPage = doc.addPage([s.width, s.height]);
     const ctx: DrawCtx = { page: pdfPage, pageHeight: s.height };
     for (const { item, top } of p.placed) {
       if ((item.type === 'line' || item.type === 'row' || item.type === 'gap') && item.draw) item.draw(ctx, s.margins.left, top);
     }
-    const footnotes = p.notes.filter(n => n.note === 'footnote');
-    if (footnotes.length) {
-      const width = contentWidth(s);
-      const area = layout.separatorHeight() + footnotes.reduce((h, n) => h + layout.noteBlock(n, width).height, 0);
+    if (p.notes.length) {
+      const area = layout.separatorHeight() + p.notes.reduce((h, n) => h + heightOf(n.items), 0);
       let y = s.height - s.margins.bottom - area;
       const sep = layout.separatorHeight();
       line(ctx, s.margins.left, y + sep / 2, s.margins.left + 144, y + sep / 2, 0.5, undefined);
       y += sep;
-      for (const n of footnotes) {
-        for (const it of layout.noteBlock(n, width).items) {
+      for (const n of p.notes) {
+        for (const it of n.items) {
           if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
           if ('height' in it) y += it.height;
         }
       }
     }
+    // A section that restarts numbering (w:pgNumType w:start) starts it again
+    number = p.sectionPage === 1 && s.pageNumberStart !== undefined ? s.pageNumberStart : number + 1;
     const first = p.sectionPage === 1 && s.titlePage;
-    const header = first ? s.headers.first : s.headers.default;
-    const footer = first ? s.footers.first : s.footers.default;
-    const opts = { pageNumber: i + 1, totalPages: total };
+    const even = model.evenAndOddHeaders && number % 2 === 0;
+    const header = first ? s.headers.first : even ? s.headers.even : s.headers.default;
+    const footer = first ? s.footers.first : even ? s.footers.even : s.footers.default;
+    const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), totalPages: total };
     if (header) {
       let y = s.margins.header;
       for (const it of layout.items(header, contentWidth(s), opts)) {
@@ -886,5 +932,5 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   });
 
   const pdf = await doc.save();
-  return { pdf, warnings: [...fontSet.warnings] };
+  return { pdf, warnings: [...fontSet.warnings, ...layout.warnings, ...layout.missingWarning()] };
 }

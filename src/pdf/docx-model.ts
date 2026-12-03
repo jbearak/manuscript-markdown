@@ -64,7 +64,7 @@ export type Inline =
   | { kind: 'text'; text: string; props: RunProps; change?: 'ins' | 'del' }
   | { kind: 'tab'; props: RunProps }
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
-  | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: 'png' | 'jpg' }
+  | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: 'png' | 'jpg'; name?: string }
   | { kind: 'noteRef'; id: string; note: 'footnote' | 'endnote'; props: RunProps; mark?: boolean }
   | { kind: 'math'; node: XmlNode; props: RunProps }
   | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps };
@@ -108,6 +108,9 @@ export interface Section {
   margins: { top: number; right: number; bottom: number; left: number; header: number; footer: number };
   type: 'nextPage' | 'continuous' | 'evenPage' | 'oddPage';
   titlePage: boolean;
+  /** The number of the section's first page, where it restarts numbering (w:pgNumType) */
+  pageNumberStart?: number;
+  pageNumberFormat: string;
   headers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   footers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   blocks: Block[];
@@ -118,6 +121,8 @@ export interface DocModel {
   footnotes: Map<string, Block[]>;
   endnotes: Map<string, Block[]>;
   defaultTab: number;
+  /** Even pages take their sections' even headers and footers (w:evenAndOddHeaders) */
+  evenAndOddHeaders: boolean;
   defaultRun: RunProps;
 }
 
@@ -443,7 +448,8 @@ class Reader {
     private numbering: Numbering,
     private theme: Theme,
     private media: Map<string, Uint8Array>,
-    private rels: Map<string, string>,
+    /** The relationships of the part being read: a drawing's r:embed is one of its own part's */
+    public rels: Map<string, string>,
   ) {}
 
   baseRun(): RunProps {
@@ -646,7 +652,7 @@ class Reader {
     const data = target ? this.media.get(target) : undefined;
     const ext = target?.split('.').pop()?.toLowerCase();
     const format = ext === 'png' ? 'png' : ext === 'jpg' || ext === 'jpeg' ? 'jpg' : undefined;
-    return { kind: 'image', width: cx / 12700, height: cy / 12700, data: format ? data : undefined, format };
+    return { kind: 'image', width: cx / 12700, height: cy / 12700, data: format ? data : undefined, format, name: target?.slice(target.lastIndexOf('/') + 1) };
   }
 
   table(tbl: XmlNode): Table {
@@ -720,7 +726,20 @@ class Reader {
   }
 }
 
-function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: string) => XmlNode | undefined): Omit<Section, 'blocks'> {
+interface Part { node: XmlNode; rels: Map<string, string> }
+
+/** The blocks of a part other than the document, read with its own relationships */
+function partBlocks(reader: Reader, part: Part, node: XmlNode = part.node): Block[] {
+  const outer = reader.rels;
+  reader.rels = part.rels;
+  try {
+    return reader.blocks(node);
+  } finally {
+    reader.rels = outer;
+  }
+}
+
+function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: string) => Part | undefined): Omit<Section, 'blocks'> {
   const pgSz = child(sectPr, 'pgSz');
   const pgMar = child(sectPr, 'pgMar');
   const m = (name: string, fallback: number) => (num(attr(pgMar, name)) ?? fallback) / 20;
@@ -734,10 +753,13 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
     for (const ref of childrenNamed(sectPr, name)) {
       const type = attr(ref, 'type') ?? 'default';
       const part = parts(attr(ref, 'id') ?? '');
-      if (part && (type === 'default' || type === 'first' || type === 'even')) target[type] = reader.blocks(part);
+      if (part && (type === 'default' || type === 'first' || type === 'even')) target[type] = partBlocks(reader, part);
     }
   }
+  const pgNumType = child(sectPr, 'pgNumType');
   return {
+    pageNumberStart: num(attr(pgNumType, 'start')),
+    pageNumberFormat: attr(pgNumType, 'fmt') ?? 'decimal',
     width, height,
     margins: { top: m('top', 1440), right: m('right', 1440), bottom: m('bottom', 1440), left: m('left', 1440), header: m('header', 720), footer: m('footer', 720) },
     type: typeVal === 'continuous' || typeVal === 'evenPage' || typeVal === 'oddPage' ? typeVal : 'nextPage',
@@ -753,12 +775,18 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const document = parse(await text('word/document.xml'));
   if (!document) throw new Error('The .docx has no readable word/document.xml');
 
-  const relsRoot = parse(await text('word/_rels/document.xml.rels'));
-  const rels = new Map<string, string>();
-  for (const rel of childrenNamed(relsRoot, 'Relationship')) {
-    const target = attr(rel, 'Target') ?? '';
-    rels.set(attr(rel, 'Id') ?? '', target.startsWith('/') ? target.slice(1) : 'word/' + target);
-  }
+  // A part's relationships: word/header1.xml's are in word/_rels/header1.xml.rels
+  const readRels = async (part: string) => {
+    const map = new Map<string, string>();
+    const name = part.slice(part.lastIndexOf('/') + 1);
+    const root = parse(await text(part.slice(0, part.lastIndexOf('/') + 1) + '_rels/' + name + '.rels'));
+    for (const rel of childrenNamed(root, 'Relationship')) {
+      const target = attr(rel, 'Target') ?? '';
+      map.set(attr(rel, 'Id') ?? '', target.startsWith('/') ? target.slice(1) : 'word/' + target);
+    }
+    return map;
+  };
+  const rels = await readRels('word/document.xml');
   const media = new Map<string, Uint8Array>();
   for (const name of Object.keys(zip.files)) {
     if (/^word\/media\//.test(name)) media.set(name, await zip.file(name)!.async('uint8array'));
@@ -779,9 +807,11 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const defaultTab = (num(attr(child(settings, 'defaultTabStop'), 'val')) ?? 720) / 20;
 
   const reader = new Reader(styles, numbering, theme, media, rels);
-  const partXml = new Map<string, XmlNode | undefined>();
+  const partXml = new Map<string, Part>();
   for (const [id, target] of rels) {
-    if (/\/(header|footer)\d*\.xml$/.test(target)) partXml.set(id, parse(await text(target)));
+    if (!/\/(header|footer)\d*\.xml$/.test(target)) continue;
+    const node = parse(await text(target));
+    if (node) partXml.set(id, { node, rels: await readRels(target) });
   }
 
   const body = child(document, 'body');
@@ -814,10 +844,12 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const notes = async (part: string, name: string) => {
     const map = new Map<string, Block[]>();
     const root = parse(await text(part));
+    if (!root) return map;
+    const own: Part = { node: root, rels: await readRels(part) };
     for (const note of childrenNamed(root, name)) {
       const type = attr(note, 'type');
       if (type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice') continue;
-      map.set(attr(note, 'id') ?? '', reader.blocks(note));
+      map.set(attr(note, 'id') ?? '', partBlocks(reader, own, note));
     }
     return map;
   };
@@ -827,6 +859,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     footnotes: await notes('word/footnotes.xml', 'footnote'),
     endnotes: await notes('word/endnotes.xml', 'endnote'),
     defaultTab,
+    evenAndOddHeaders: on(child(settings, 'evenAndOddHeaders')),
     defaultRun: reader.baseRun(),
   };
 }
