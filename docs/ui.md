@@ -329,7 +329,7 @@ If no Markdown file is open: `"No active Markdown file"`
 
 ### Sync Bibliography from Zotero
 
-Available from the Command Palette, from the toolbar's **Citations & Notes** submenu on Markdown files, and from the [**Bibliography** toolbar menu](#editor-toolbar--bibliography-files) on `.bib` files. Links BibTeX entries to their records in a Zotero library (adding `zotero-key` / `zotero-uri` fields) and pulls each linked entry's current metadata down from Zotero, over Zotero's local API — so that citations exported to Word refresh live under Zotero's control (see [Zotero Citation Roundtrip](zotero-roundtrip.md), which also explains when this command is and is not needed — a bibliography converted from a Zotero-managed DOCX already has the links).
+Available from the Command Palette, from the toolbar's **Citations & Notes** submenu on Markdown files, and from the [**Bibliography** toolbar menu](#editor-toolbar--bibliography-files) on `.bib` files and in the Markdown preview. Links BibTeX entries to their records in a Zotero library (adding `zotero-key` / `zotero-uri` fields) and pulls each linked entry's current metadata down from Zotero, over Zotero's local API — so that citations exported to Word refresh live under Zotero's control (see [Zotero Citation Roundtrip](zotero-roundtrip.md), which also explains when this command is and is not needed — a bibliography converted from a Zotero-managed DOCX already has the links).
 
 **Requirements shown to the user:**
 
@@ -355,6 +355,8 @@ A per-entry report (new links, already linked, metadata updates, metadata fields
 |----------|---------|
 | Remote workspace | `"Sync Bibliography from Zotero needs Zotero running on the same machine as this window. …"` |
 | No manuscript or .bib open | `"Open the Markdown manuscript or its .bib file, then run this command again."` |
+| Several previews showing (from a preview) | `"Several Markdown previews are showing: close all but the one whose bibliography to use, or run this command from the Markdown file's editor"` |
+| Preview's file unknown (from a preview) | `"Could not tell which file this preview shows. Close any preview opened with Open With, or run this command from the Markdown file's editor"` |
 | .bib has unsaved changes | `"<name>.bib" has unsaved changes. Save it, then run this command again.` |
 | Unsupported bibliography encoding | `"<name>.bib" is not plain UTF-8 (it has a byte-order mark or bytes in another encoding), so this command cannot edit it without changing unrelated bytes. Nothing was changed.` |
 | Zotero not running | `"Could not connect to Zotero. Start Zotero on this computer, then run this command again."` |
@@ -364,7 +366,7 @@ A per-entry report (new links, already linked, metadata updates, metadata fields
 
 ### Push Bibliography to Zotero
 
-Available from the Command Palette, from the toolbar's **Citations & Notes** submenu on Markdown files, and from the [**Bibliography** toolbar menu](#editor-toolbar--bibliography-files) on `.bib` files. Puts the bibliography's entries in a Zotero collection and, in **Add and Update** mode, makes matched items' fields say what the entries say. See [Pushing a Bibliography to Zotero](zotero-roundtrip.md#pushing-a-bibliography-to-zotero) for what is compared and what is never written.
+Available from the Command Palette, from the toolbar's **Citations & Notes** submenu on Markdown files, and from the [**Bibliography** toolbar menu](#editor-toolbar--bibliography-files) on `.bib` files and in the Markdown preview. Puts the bibliography's entries in a Zotero collection and, in **Add and Update** mode, makes matched items' fields say what the entries say. See [Pushing a Bibliography to Zotero](zotero-roundtrip.md#pushing-a-bibliography-to-zotero) for what is compared and what is never written.
 
 Push changes an existing item only when the entry is tied to it exactly: a stored Zotero link, a citation key stored in Zotero, a DOI, an ISBN or a PMID. An item with no citation key in Zotero and no DOI is found only by title, author and year, and its entry is reported and left alone; give such items a citation key in Zotero (in its Citation Key field: a `Citation Key:` line of Extra alone isn't enough for push), or keep their DOIs. An entry matched by its citation key, DOI, PMID or ISBN is left alone too, with both items named, when another item with no citation key stored has its title and names, since either may be its item. See [Pushing a Bibliography to Zotero](zotero-roundtrip.md#pushing-a-bibliography-to-zotero).
 

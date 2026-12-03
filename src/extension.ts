@@ -9,7 +9,7 @@ import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
-import { clearPreviewCitationCaches } from './preview/preview-citations';
+import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
@@ -459,6 +459,14 @@ export function activate(context: vscode.ExtensionContext) {
 					editBuilder.insert(new vscode.Position(0, 0), `---${eol}csl: ${styleId}${eol}---${eol}`);
 				}
 			});
+		})
+	);
+
+	// The .bib file's commands a preview's citation popup links to (see
+	// PreviewBibliographyActions)
+	context.subscriptions.push(
+		vscode.window.registerUriHandler({
+			handleUri: uri => handleBibliographyActionUri(uri, context.secrets),
 		})
 	);
 
@@ -1193,7 +1201,11 @@ export function activate(context: vscode.ExtensionContext) {
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
 			// Citations as export shows them: its .bib file, found as export
 			// finds it, and its CSL style, bundled or downloaded
-			md.manuscriptCitationOptions = { cslCacheDir, workspaceRoot: () => workspaceRootPath() };
+			md.manuscriptCitationOptions = {
+				cslCacheDir,
+				workspaceRoot: () => workspaceRootPath(),
+				bibliographyActions: previewBibliographyActions(context.extension.id),
+			};
 
 			// Set initial document path from active editor
 			const activeDoc = vscode.window.activeTextEditor?.document;
@@ -1963,6 +1975,57 @@ function isBibtexDocument(document: vscode.TextDocument): boolean {
 	);
 }
 
+/** Whether this window runs on the desktop it shows, so it can reveal a
+ *  file in the OS and reach Zotero's local API */
+function windowIsLocalDesktop(): boolean {
+	return vscode.env.remoteName === undefined && vscode.env.uiKind === vscode.UIKind.Desktop;
+}
+
+/** The .bib file's commands a preview's citation popup can offer here:
+ *  none that this window can't do, as reveal a file on a remote machine */
+function previewBibliographyActions(extensionId: string): PreviewBibliographyActions {
+	const local = windowIsLocalDesktop();
+	return {
+		uriBase: vscode.env.uriScheme + '://' + extensionId,
+		// VS Code's own labels for revealFileInOS
+		revealLabel: !local ? undefined
+			: process.platform === 'darwin' ? 'Reveal in Finder'
+				: process.platform === 'win32' ? 'Reveal in File Explorer'
+					: 'Open Containing Folder',
+		zotero: local,
+	};
+}
+
+/** Runs a .bib file's command a popup links to (see bibliographyActionUri).
+ *  The link may come from outside the preview, as any vscode: link, which
+ *  VS Code confirms first: it acts only on an existing .bib file, and each
+ *  command asks before it changes anything. */
+async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
+	const match = /^\/bibliography\/(reveal|sync|push)$/.exec(uri.path);
+	const bibPath = new URLSearchParams(uri.query).get('path') ?? '';
+	if (!match || !path.isAbsolute(bibPath) || !bibPath.toLowerCase().endsWith('.bib')
+		|| !await fileExists(vscode.Uri.file(bibPath))) {
+		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
+		return;
+	}
+	const bibUri = vscode.Uri.file(bibPath);
+	switch (match[1] as BibliographyAction) {
+		case 'reveal':
+			if (!windowIsLocalDesktop()) {
+				vscode.window.showErrorMessage('This window can\'t reveal a file on another machine.');
+				return;
+			}
+			await vscode.commands.executeCommand('revealFileInOS', bibUri);
+			return;
+		case 'sync':
+			await syncBibliographyFromZotero(bibUri);
+			return;
+		case 'push':
+			await pushBibliographyToZotero(secrets, bibUri);
+			return;
+	}
+}
+
 /** Whether the active tab is a Markdown preview, dynamic or static */
 function previewIsActive(): boolean {
 	const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
@@ -1997,6 +2060,8 @@ async function resolveCommandBibliography(uri?: vscode.Uri): Promise<vscode.Uri 
 	let mdDoc: vscode.TextDocument | undefined;
 	if (uri?.scheme === 'file') {
 		mdDoc = await vscode.workspace.openTextDocument(uri);
+		// A .bib toolbar's file, as one in the bibtex language named otherwise
+		if (isBibtexDocument(mdDoc)) return uri;
 	} else if (uri?.scheme === 'webview-panel' || previewIsActive()) {
 		mdDoc = await previewedOrActiveMarkdown(uri, refusals);
 		if (!mdDoc) return undefined;

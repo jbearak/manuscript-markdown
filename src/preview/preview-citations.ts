@@ -30,8 +30,32 @@ export interface PreviewBibliographyFile {
   text: string;
 }
 
+/** The .bib file's commands a popup offers, as links to the extension's
+ *  URI handler (see bibliographyActionUri): the markdown preview opens no
+ *  command: link, and passes vscode: links on to VS Code. Where the window
+ *  can't do a command, as reveal a file in the OS or reach Zotero on a
+ *  remote machine, the extension leaves it out here. */
+export interface PreviewBibliographyActions {
+  /** The extension's URI, as 'vscode://jbearak.manuscript-markdown' */
+  uriBase: string;
+  /** The reveal command's label on this OS, where the window can reveal a file */
+  revealLabel?: string;
+  /** Whether Zotero, on this machine, can be reached */
+  zotero: boolean;
+}
+
+/** The URI handler's actions on a .bib file */
+export type BibliographyAction = 'reveal' | 'sync' | 'push';
+
+/** The link to `action` on the .bib file at `bibPath` */
+export function bibliographyActionUri(uriBase: string, action: BibliographyAction, bibPath: string): string {
+  return uriBase + '/bibliography/' + action + '?path=' + encodeURIComponent(bibPath);
+}
+
 /** What the extension gives the preview to find a document's citations */
 export interface PreviewCitationOptions {
+  /** The .bib file's commands each popup offers; none where omitted */
+  bibliographyActions?: PreviewBibliographyActions;
   /** Where downloaded CSL styles are kept, which export looks in too */
   cslCacheDir?: string;
   /** The workspace folder a `bibliography:` path may be relative to */
@@ -49,6 +73,8 @@ export interface PreviewCitations {
   bibPath?: string;
   /** Its path from the document's folder, as a link's href */
   bibHref?: string;
+  /** The .bib file's commands each popup offers */
+  actions?: PreviewBibliographyActions;
   /** Each key's line in the .bib file, from 1 */
   keyLines: Map<string, number>;
   /** Each registered key's bibliography entry, as HTML (see bibliographyShown) */
@@ -190,6 +216,7 @@ export function previewCitations(
     engine,
     bibPath: file?.path,
     bibHref: file && docPath ? relativeHref(dirname(docPath), file.path) : undefined,
+    actions: options.bibliographyActions,
     keyLines,
     entryHtml,
     bibliography,
@@ -220,6 +247,21 @@ function recordText(entry: BibtexEntry): string {
   return [who && (year ? who + ' (' + year + ')' : who) || year, title].filter(Boolean).join('. ') || '@' + entry.key;
 }
 
+/** The .bib file's commands, in a popup, as spans the preview script makes
+ *  links (see popupHtml's source) */
+function actionsHtml(bibPath: string, actions: PreviewBibliographyActions): string {
+  const shown: Array<[BibliographyAction, string, string]> = [];
+  if (actions.revealLabel) shown.push(['reveal', actions.revealLabel, actions.revealLabel + ': ' + bibPath]);
+  if (actions.zotero) {
+    shown.push(['sync', 'Sync from Zotero', 'Sync Bibliography from Zotero: ' + bibPath]);
+    shown.push(['push', 'Push to Zotero', 'Push Bibliography to Zotero: ' + bibPath]);
+  }
+  if (shown.length === 0) return '';
+  return '<span class="manuscript-markdown-citation-actions">' + shown.map(([action, label, title]) =>
+    '<span class="manuscript-markdown-citation-action" data-href="' + escapeHtmlAttr(bibliographyActionUri(actions.uriBase, action, bibPath))
+      + '" title="' + escapeHtmlAttr(title) + '">' + escapeHtmlText(label) + '</span>').join('') + '</span>';
+}
+
 /** The popup of a citation of `keys` (see the module's comment) */
 function popupHtml(keys: string[], citations: PreviewCitations): string {
   const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
@@ -242,6 +284,9 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
       : '';
     return '<span class="manuscript-markdown-citation-item">' + text + source + '</span>';
   });
+  if (citations.bibPath && citations.actions && keys.some(key => citations.entries.has(key))) {
+    items.push(actionsHtml(citations.bibPath, citations.actions));
+  }
   return '<span class="manuscript-markdown-citation-popup" aria-hidden="true">' + items.join('') + '</span>';
 }
 

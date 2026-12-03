@@ -756,6 +756,8 @@ The preview shows each citation as Word shows it after DOCX export: formatted in
 
 Hovering over a citation shows each of its keys' bibliography entries, with a link that opens the `.bib` file at the key's entry.
 
+Below the entries, the hover offers the `.bib` file's commands this window can run: **Reveal in Finder** (**Reveal in File Explorer** on Windows, **Open Containing Folder** on Linux), **Sync from Zotero** and **Push to Zotero**. In a remote window (SSH, WSL, a container) or VS Code in the browser, it offers none of them, as the file and Zotero are not on the desktop you're using. VS Code asks once before the extension opens such a link; tick **Do not ask me again for this extension** to stop it asking.
+
 ### Bibliography Placement
 
 DOCX export puts the bibliography at the end of the document, followed by a note for each cited key the `.bib` file lacks, as `Citation data for @key was not found in the bibliography file.` A `<!-- references -->` comment in a paragraph of its own, or `<!-- bibliography -->`, puts them there instead. Only the first marker counts.
