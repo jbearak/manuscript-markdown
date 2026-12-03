@@ -597,7 +597,10 @@ describe('cross-references in linear time', () => {
       expect(largeLsp).toBeLessThan(8 * smallLsp + 100);
       expect(largeLsp).toBeLessThan(2000);
     }
-  });
+    // Each preview render also reads the document as export does, for its
+    // citations' order (see citationKeysAsExported), which a slow runner
+    // took past the default 5s over all the units; the bounds above are the test
+  }, 60000);
 
   it('finds a citation\'s end in a run of brackets in time linear in its length', () => {
     const md = createMarkdownIt();
