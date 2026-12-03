@@ -197,26 +197,35 @@ describe('Toolbar Configuration Property-Based Tests', () => {
   describe('Export to Word menu', () => {
     const previewWhen = "activeWebviewPanelId == 'markdown.preview' || activeCustomEditorId == 'vscode.markdown.preview.editor'";
 
+    it('contributes each submenu at most once to a menu, as VS Code requires', () => {
+      // VS Code drops a second entry for a submenu already in a menu, with a
+      // warning, whatever their when clauses.
+      const menus = loadPackageJson().contributes?.menus || {};
+      for (const [menuId, entries] of Object.entries(menus) as [string, any[]][]) {
+        const submenus = entries.map(e => e.submenu).filter(Boolean);
+        expect({ menuId, submenus }).toEqual({ menuId, submenus: [...new Set(submenus)] });
+      }
+    });
+
     it('opens from the Markdown preview title bar, offering only the export commands', () => {
       const packageJson = loadPackageJson();
       const editorTitleMenu = packageJson.contributes?.menus?.['editor/title'] || [];
-      const exportMenu = packageJson.contributes?.menus?.['markdown.exportDocx'] || [];
-
       const previewEntries = editorTitleMenu.filter((e: any) => e.when === previewWhen);
-      expect(previewEntries.map((e: any) => e.submenu ?? e.command)).toEqual(['markdown.exportDocx']);
+      expect(previewEntries.map((e: any) => e.submenu ?? e.command)).toEqual(['markdown.preview.exportDocx']);
+
+      const submenus = packageJson.contributes?.submenus || [];
+      const previewMenu = submenus.find((e: any) => e.id === 'markdown.preview.exportDocx');
+      const editorMenu = submenus.find((e: any) => e.id === 'markdown.exportDocx');
+      expect({ label: previewMenu?.label, icon: previewMenu?.icon })
+        .toEqual({ label: editorMenu?.label, icon: editorMenu?.icon });
 
       // The settings submenus edit the active text editor, which a focused
-      // preview doesn't have, so they stay editor-only.
-      const shownInPreview = exportMenu
-        .filter((e: any) => e.when.includes(previewWhen))
-        .map((e: any) => e.command ?? e.submenu);
-      expect(shownInPreview).toEqual([
+      // preview doesn't have, so they're only in the editor's menu.
+      const items = packageJson.contributes?.menus?.['markdown.preview.exportDocx'] || [];
+      expect(items.map((e: any) => e.command ?? e.submenu)).toEqual([
         'manuscript-markdown.exportToWord',
         'manuscript-markdown.exportToWordWithTemplate',
       ]);
-      for (const entry of exportMenu) {
-        expect(entry.when.startsWith('editorLangId == markdown')).toBe(true);
-      }
     });
 
     it('groups every YAML frontmatter setting into submenus', () => {
