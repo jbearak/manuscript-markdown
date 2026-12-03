@@ -871,15 +871,21 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         }
         // A row that can break across pages: as much as fits here, the rest on the next
         if (item.type === 'row' && item.split) {
-          // Split where the first part fits with its own notes: try the room
-          // without notes, else the room left by all the row's notes
-          // (on a page with nothing else, the split without notes, whose notes then continue on the next page)
+          // Split where the first part fits with its own notes: split in the
+          // room without notes (or, where the whole row fits there, in the room
+          // all its notes leave), then while the first part's notes don't fit
+          // beside it, again in the room they leave; the first part shrinks
+          // each time. On a page with nothing else, the split without notes
+          // stands, its notes continuing on the next page.
+          const fits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && p[0].height <= limit(p[0].notes) - page.y + 0.01;
           const bare = item.split(limit() - page.y);
-          let parts = bare;
-          // (none where the whole row fits without its notes: then split for them)
-          if (!bare || bare[0].type === 'row' && bare[0].height > limit(bare[0].notes) - page.y + 0.01) {
-            parts = item.split(limit(item.notes) - page.y) ?? (hasContent() ? undefined : bare);
+          let parts = bare ?? item.split(limit(item.notes) - page.y);
+          while (parts && !fits(parts)) {
+            const smaller = item.split(limit((parts[0] as { notes: NoteRef[] }).notes) - page.y);
+            if (!smaller || heightOf([smaller[0]]) >= heightOf([parts[0]])) { parts = undefined; break; }
+            parts = smaller;
           }
+          if (!parts && !hasContent()) parts = bare;
           if (parts) {
             place(parts[0]);
             newPage(page.section, false, true);
