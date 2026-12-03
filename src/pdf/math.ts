@@ -7,6 +7,7 @@
 // Constructs outside the list below are set as their content in a row.
 
 import { nameOf, type XmlNode } from '../scoped-xml';
+import { maxOf } from '../arrays';
 import type { Face } from './fonts';
 
 export interface MathDraw {
@@ -293,8 +294,8 @@ export class MathSetter {
         if (!rows.length) return undefined;
         const gap = size * 0.25;
         if (!isMatrix) {
-          const left = Math.max(...rows.map(r => r[0].align ?? 0));
-          const right = Math.max(...rows.map(r => r[0].width - (r[0].align ?? 0)));
+          const left = maxOf(rows.map(r => r[0].align ?? 0), 0);
+          const right = maxOf(rows.map(r => r[0].width - (r[0].align ?? 0)));
           const heights = rows.map(r => r[0].ascent + r[0].descent);
           const total = heights.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
           const axis = size * 0.27;
@@ -310,10 +311,10 @@ export class MathSetter {
             },
           };
         }
-        const cols = Math.max(...rows.map(r => r.length));
-        const colWidths = Array.from({ length: cols }, (_, c) => Math.max(...rows.map(r => r[c]?.width ?? 0)));
+        const cols = maxOf(rows.map(r => r.length), 0);
+        const colWidths = Array.from({ length: cols }, (_, c) => maxOf(rows.map(r => r[c]?.width ?? 0), 0));
         const colGap = size * 0.8;
-        const rowAsc = rows.map(r => Math.max(...r.map(b => b.ascent))), rowDesc = rows.map(r => Math.max(...r.map(b => b.descent)));
+        const rowAsc = rows.map(r => maxOf(r.map(b => b.ascent), 0)), rowDesc = rows.map(r => maxOf(r.map(b => b.descent), 0));
         const total = rows.reduce((sum, _, i) => sum + rowAsc[i] + rowDesc[i], 0) + gap * (rows.length - 1);
         const width = colWidths.reduce((a, b) => a + b, 0) + colGap * (cols - 1);
         const axis = size * 0.27;

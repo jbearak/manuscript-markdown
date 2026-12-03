@@ -385,7 +385,7 @@ async function runMdToDocx(options: CliOptions) {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
     fs.writeFileSync(outPath, pdf.pdf);
-    warnings.push(...pdf.warnings);
+    for (const warning of pdf.warnings) warnings.push(warning);
   } else {
     fs.writeFileSync(outPath, result.docx);
   }

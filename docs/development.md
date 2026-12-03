@@ -58,6 +58,18 @@ bun run test:word-dirty
 
 Artifacts are written to `scripts/word-roundtrip-output/dirty-flag/`. The harness stops at the first dirty fixture and defers more complex fixtures until simpler ones are clean.
 
+## PDF Page Counts
+
+PDF export (`src/pdf/`) lays out the `.docx` export builds, aiming at Word's page count. LibreOffice, which lays a `.docx` out much as Word does, is the yardstick: `scripts/pdf-page-parity.ts` exports each Markdown file to `.docx`, converts it with LibreOffice and with PDF export, and prints both page counts and how many pages start on the same line.
+
+```bash
+# Needs LibreOffice and poppler (pdfinfo, pdftotext)
+bun scripts/pdf-page-parity.ts sample.md docs test/fixtures
+MANUSCRIPT_MARKDOWN_SOFFICE=/path/to/soffice bun scripts/pdf-page-parity.ts docs
+```
+
+It exits 1 when a document's count is off by more than 1 page or 5%, whichever is larger. With `MANUSCRIPT_MARKDOWN_SOFFICE` set, `bun test src/pdf-export.test.ts` checks a few documents the same way. LibreOffice gets the faces PDF export uses (its profile for the run sets Consolas in Liberation Mono), so the two differ in layout and not in fonts. On macOS, open a newly downloaded LibreOffice once from the Finder first; until then a headless run waits on Gatekeeper.
+
 ## Project Structure
 
 - `src/` - TypeScript source code
@@ -66,6 +78,7 @@ Artifacts are written to `scripts/word-roundtrip-output/dirty-flag/`. The harnes
   - `formatting.ts` - Text transformation and formatting
   - `author.ts` - Author name and timestamp handling
   - `preview/` - Markdown preview rendering
+  - `pdf/` - PDF export's layout of the `.docx` export builds (`pdf-fonts/` holds its fonts)
 - `syntaxes/` - TextMate grammars (syntax highlighting): `manuscript-markdown.json`, and `manuscript-markdown-comment-closer.json` for a comment's `<<}` on a later line than its opener, which Markdown's paragraph rule, starting again at each line, leaves out of the comment's span
 - `media/` - CSS styles for preview
 - `package.json` - Extension metadata, UI configuration, scripts

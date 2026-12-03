@@ -50,7 +50,7 @@ manuscript-markdown paper.md --to pdf
 manuscript-markdown paper.md --output out/paper.pdf
 ```
 
-Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out by [LibreOffice](https://www.libreoffice.org). `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). LibreOffice must be installed; the CLI finds `soffice` on `PATH` or where LibreOffice installs, or takes `--soffice <path>`.
+Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out as pages as Word lays it out. `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
 
 ## Options
 
@@ -60,7 +60,6 @@ Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with
 | `--version` | both | Show version number | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
 | `--to <format>` | MD→DOCX | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
-| `--soffice <path>` | MD→PDF | LibreOffice's `soffice` program | found on `PATH` or where LibreOffice installs |
 | `--force` | both | Overwrite existing output files | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | MD→DOCX | BibTeX file path | auto-detect |

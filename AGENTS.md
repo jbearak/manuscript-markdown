@@ -16,6 +16,7 @@ LSP: `src/lsp/server.ts` (language server — diagnostics, completions)
 - One reader for inline syntax: where CriticMarkup, comment ranges, format highlights, citations and cross-references start and end is decided only in `src/inline-syntax.ts`, which the preview plugin and `md-to-docx.ts` both call; each side only builds its own tokens. Don't add a recognizer to either side. `src/syntax-parity.test.ts` fuzzes both parsers against each other.
 - One citation engine: what a citation and the bibliography show (CSL style lookup, citeproc rendering, missing keys, bibliography entries) is decided only in `src/citation-engine.ts`. Export wraps its HTML in OOXML (`md-to-docx-citations.ts`), the preview in HTML (`src/preview/preview-citations.ts`), and the preview registers the keys export's own pre-scan finds (`citationKeysAsExported` in `md-to-docx.ts`). `src/preview/preview-citations.test.ts` checks the two against each other.
 - Word dirty-flag invariants: see the 12 numbered invariants in the `md-to-docx.ts` file header.
+- One PDF: PDF export (`src/pdf/`) lays out the `.docx` that `md-to-docx.ts` builds, never the Markdown, so what a PDF shows is what Word export writes. Its page counts are held to LibreOffice's (`scripts/pdf-page-parity.ts`).
 
 Per-module invariants live as comments in the corresponding source files.
 

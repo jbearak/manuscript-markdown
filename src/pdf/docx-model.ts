@@ -12,6 +12,7 @@
 // eighths of a point / 8, EMUs / 12700).
 
 import JSZip from 'jszip';
+import { pushAll } from '../arrays';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
 
 export type RGB = [number, number, number];
@@ -652,7 +653,7 @@ class Reader {
     const tblPr = child(tbl, 'tblPr');
     const styleId = attr(child(tblPr, 'tblStyle'), 'val');
     const prs = [...this.styles.chain(this.styles.defaultTable), ...this.styles.chain(styleId)].map(s => s.tblPr).filter(Boolean) as XmlNode[];
-    prs.push(...(tblPr ? [tblPr] : []));
+    if (tblPr) prs.push(tblPr);
     const margins = { top: 0, left: 5.4, bottom: 0, right: 5.4 };
     const borders: Table['borders'] = {};
     let indent = 0;
@@ -792,7 +793,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     const out: Block[] = [];
     // Read through the reader's own block dispatch
     reader.block(el, out);
-    blocks.push(...out);
+    pushAll(blocks, out);
     if (local(nameOf(el)) === 'p') {
       const sectPr = child(child(el, 'pPr'), 'sectPr');
       if (sectPr && blocks.length > before) {

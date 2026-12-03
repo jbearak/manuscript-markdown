@@ -259,17 +259,18 @@ DOCX: comment on `Smith 2020` inside the citation `(Smith 2020)`
 
 ## Export to PDF
 
-**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same template (an existing `paper.docx` is reused, as Export to Word reuses it), bibliography and frontmatter settings, and has [LibreOffice](https://www.libreoffice.org) lay it out as a PDF. It doesn't write or change `paper.docx`.
+**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same template (an existing `paper.docx` is reused, as Export to Word reuses it), bibliography and frontmatter settings, and lays that out as pages itself; no other program is needed. It doesn't write or change `paper.docx`.
 
-Because the PDF is the Word document laid out, it has the same page size, margins, fonts, spacing and styles, and about as many pages as the document has in Word. LibreOffice stands in for Word's fonts with metric-compatible ones that it ships (Carlito for Calibri, Liberation Serif for Times New Roman, Liberation Sans for Arial), so lines break where they break in Word. Where Consolas, the code font, isn't installed, code is set in Liberation Mono, which is monospaced like Consolas but slightly wider, so code-heavy documents can run a little longer than in Word.
+Because the PDF is the Word document laid out as Word lays it out, it has the same page size, margins, styles, spacing, numbering, footnotes, headers and footers, and about as many pages as the document has in Word. Its text is set in fonts with the metrics of Word's, which the extension ships, so lines break where they break in Word: Calibri (the default) in Carlito, Times New Roman and Cambria in Liberation Serif, and Consolas (code) in Liberation Mono, which is monospaced like Consolas and a little wider. Any other font is set from its file on your computer, where there is one; otherwise in the bundled font nearest its kind, and export warns that it did.
 
-What LibreOffice draws differs from Word in a few places:
+What the PDF shows differs from Word's printout in a few places:
 
 - Tracked changes show as markup: insertions underlined and deletions struck through, in color.
 - Comments aren't printed.
-- An aligned equation (`\begin{aligned}`) shows its `&` alignment marks.
+- Equations are set by the extension, close to Word's but not glyph for glyph.
+- A line with inline code is as tall as the code font's metrics make it, as in Word. LibreOffice sets such lines about 1pt taller, so a document with a lot of inline code takes a little less room here than LibreOffice gives it.
 
-LibreOffice must be installed. Export finds its `soffice` program on `PATH` or where LibreOffice installs (`/Applications/LibreOffice.app` on macOS, `C:\Program Files\LibreOffice` on Windows, `/usr/bin` or `/usr/lib/libreoffice` on Linux). Elsewhere, set `manuscriptMarkdown.libreOfficePath`, or pass `--soffice` to the CLI. On macOS, open LibreOffice once from the Finder before the first export, so the system lets it run; until then a headless run waits and the export stops after three minutes.
+The page counts are checked against LibreOffice's for the same `.docx` (see [Development](development.md#pdf-page-counts)).
 
 ## Export to Word
 

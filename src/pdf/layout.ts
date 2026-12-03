@@ -17,6 +17,7 @@
 // count them.
 
 import { PDFDocument, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
+import { maxOf, pushAll } from '../arrays';
 import type { Block, DocModel, Inline, Paragraph, ParaProps, RGB, RunProps, Section, Table, Border } from './docx-model';
 import { FontSet, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
@@ -176,7 +177,7 @@ export class Layout {
   // --- Text into boxes ---
 
   private textBoxes(text: string, props: RunProps, change: 'ins' | 'del' | undefined, out: Box[]) {
-    let shown = text.replace(/[­​]/g, '');
+    let shown = text.replace(/[\u00AD\u200B]/g, '');
     if (props.caps || props.smallCaps) shown = shown.toUpperCase();
     const base = this.face(props);
     let size = props.smallCaps && text !== text.toUpperCase() ? props.size * 0.8 : props.size;
@@ -190,9 +191,9 @@ export class Layout {
     const fg = change ? TRACKED : props.color;
     const bg = props.highlight ?? props.shading;
     // Words, spaces, and the breaks after hyphens and dashes
-    const tokens = shown.match(/[ \t - 　]+|[^ \t - 　]+?(?:[-–—](?=[^\s\-–—])|$|(?=[ \t - 　]))/g) ?? [];
+    const tokens = shown.match(/[ \t\u2002-\u200A\u3000]+|[^ \t\u2002-\u200A\u3000]+?(?:[-\u2013\u2014](?=[^\s\-\u2013\u2014])|$|(?=[ \t\u2002-\u200A\u3000]))/g) ?? [];
     for (const token of tokens) {
-      const isSpace = /^[ \t - 　]+$/.test(token);
+      const isSpace = /^[ \t\u2002-\u200A\u3000]+$/.test(token);
       // Split the token where a character needs another face
       const pieces: Array<{ text: string; face: Face | undefined }> = [];
       for (const ch of token) {
@@ -566,7 +567,7 @@ export class Layout {
     if (!ids.length) return [];
     const sep = this.separatorHeight();
     const out: Item[] = [{ type: 'line', height: sep, keep: true, notes: [], draw: (ctx, x, y) => line(ctx, x, y + sep / 2, x + 144, y + sep / 2, 0.5, undefined) }];
-    for (const id of ids) out.push(...this.noteBlock({ id, note: 'endnote' }, width).items);
+    for (const id of ids) pushAll(out, this.noteBlock({ id, note: 'endnote' }, width).items);
     return out;
   }
 }
@@ -665,10 +666,10 @@ const heightOf = (items: Item[]) => items.reduce((h, it) => h + ('height' in it 
 /** A table row's item, which a page break can split between two of its lines */
 function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, firstRow: boolean, lastRow: boolean, header: boolean,
   cantSplit: boolean, fixed: Table['rows'][number]['height'], headers: Item[]): Item & { type: 'row' } {
-  let height = Math.max(...cells.map(c => heightOf(c.items) + c.cell.margins.top + c.cell.margins.bottom), 0);
+  let height = maxOf(cells.map(c => heightOf(c.items) + c.cell.margins.top + c.cell.margins.bottom), 0);
   if (fixed) height = fixed.rule === 'exact' ? fixed.value : Math.max(height, fixed.value);
   const notes: NoteRef[] = [];
-  for (const c of cells) for (const it of c.items) if (it.type === 'line' || it.type === 'row') notes.push(...it.notes);
+  for (const c of cells) for (const it of c.items) if (it.type === 'line' || it.type === 'row') pushAll(notes, it.notes);
   const draw: Draw = (ctx, x0, y0) => {
     for (const c of cells) {
       const cx = x0 + offset + c.x;
@@ -796,7 +797,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (page.y + item.height <= limit(item.notes) + 0.01) {
           page.placed.push({ item, top: page.y });
           page.y += item.height;
-          page.notes.push(...item.notes);
+          pushAll(page.notes, item.notes);
           return;
         }
         // A row that can break across pages: as much as fits here, the rest on the next
@@ -812,7 +813,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (!hasContent()) {
           page.placed.push({ item, top: page.y });
           page.y += item.height;
-          page.notes.push(...item.notes);
+          pushAll(page.notes, item.notes);
           return;
         }
         // Move the run of items kept with this one to the next page
@@ -835,7 +836,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     if (index === 0) newPage(section, true);
     else place({ type: 'section', section });
     const items = layout.items(section.blocks, contentWidth(section));
-    if (index === model.sections.length - 1) items.push(...layout.endnoteItems(contentWidth(section)));
+    if (index === model.sections.length - 1) pushAll(items, layout.endnoteItems(contentWidth(section)));
     for (const item of items) place(item);
   });
 

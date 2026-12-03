@@ -349,7 +349,6 @@ test('DOCX→MD writes each warning of the conversion to stderr, as for a tracke
 test('MD export format: --to, else a .pdf --output, else docx', () => {
   expect(parseArgs(['node', 'cli', 'a.md', '--to', 'PDF']).to).toBe('pdf');
   expect(() => parseArgs(['node', 'cli', 'a.md', '--to', 'rtf'])).toThrow('Invalid output format "rtf". Use docx or pdf');
-  expect(parseArgs(['node', 'cli', 'a.md', '--soffice', '/lo/soffice']).sofficePath).toBe('/lo/soffice');
   expect(mdExportFormat({})).toBe('docx');
   expect(mdExportFormat({ outputPath: 'out/Paper.PDF' })).toBe('pdf');
   expect(mdExportFormat({ outputPath: 'out/paper.docx' })).toBe('docx');
@@ -372,45 +371,22 @@ async function runCli(args: string[]): Promise<string[]> {
   return out;
 }
 
-test.if(process.platform !== 'win32')('MD→PDF hands soffice the .docx export writes, without writing a .docx beside the source', async () => {
+test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
   try {
-    // A stand-in soffice that "converts" by copying the .docx it gets
-    const soffice = path.join(tempDir, 'soffice');
-    fs.writeFileSync(soffice, '#!/bin/sh\nfor a; do last="$a"; done\nwhile [ "$1" != "--outdir" ]; do shift; done\ncp "$last" "$2/document.pdf"\n');
-    fs.chmodSync(soffice, 0o755);
     const inputPath = path.join(tempDir, 'paper.md');
     fs.writeFileSync(inputPath, '# Title\n\nHello PDF.\n');
 
-    expect(await runCli([inputPath, '--to', 'pdf', '--soffice', soffice])).toEqual([path.join(tempDir, 'paper.pdf')]);
-    const zip = await JSZip.loadAsync(fs.readFileSync(path.join(tempDir, 'paper.pdf')));
-    expect(await zip.file('word/document.xml')!.async('string')).toContain('Hello PDF.');
+    expect(await runCli([inputPath, '--to', 'pdf'])).toEqual([path.join(tempDir, 'paper.pdf')]);
+    expect(fs.readFileSync(path.join(tempDir, 'paper.pdf')).subarray(0, 5).toString('latin1')).toBe('%PDF-');
     expect(fs.existsSync(path.join(tempDir, 'paper.docx'))).toBe(false);
 
-    await expect(runCli([inputPath, '--to', 'pdf', '--soffice', soffice])).rejects.toThrow(/Output file already exists:.*paper\.pdf/);
-    await expect(runCli([inputPath, '--to', 'pdf', '--output', path.join(tempDir, 'paper.docx'), '--soffice', soffice]))
+    await expect(runCli([inputPath, '--to', 'pdf'])).rejects.toThrow(/Output file already exists:.*paper\.pdf/);
+    await expect(runCli([inputPath, '--to', 'pdf', '--output', path.join(tempDir, 'paper.docx')]))
       .rejects.toThrow('A PDF export needs a .pdf --output path');
     const other = path.join(tempDir, 'other.pdf');
-    expect(await runCli([inputPath, '--output', other, '--soffice', soffice])).toEqual([other]);
+    expect(await runCli([inputPath, '--output', other])).toEqual([other]);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
-
-// Lays the export out with a real LibreOffice, given its soffice path in
-// MANUSCRIPT_MARKDOWN_SOFFICE (CI has none)
-const realSoffice = process.env.MANUSCRIPT_MARKDOWN_SOFFICE;
-test.if(!!realSoffice)('MD→PDF with LibreOffice writes a PDF', async () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
-  try {
-    const inputPath = path.join(tempDir, 'sample.md');
-    fs.copyFileSync(path.join(__dirname, '..', 'sample.md'), inputPath);
-    fs.copyFileSync(path.join(__dirname, '..', 'sample.bib'), path.join(tempDir, 'sample.bib'));
-    await runCli([inputPath, '--to', 'pdf', '--soffice', realSoffice!]);
-    const pdf = fs.readFileSync(path.join(tempDir, 'sample.pdf'));
-    expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
-    expect((pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? []).length).toBeGreaterThan(0);
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
-}, 240_000);

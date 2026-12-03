@@ -228,7 +228,7 @@ If a `.docx` with the same name already exists, its formatting styles (fonts, sp
 
 **Export to Word with Template** lets you pick any `.docx` file to use as a style template.
 
-**Export to PDF**, in the same menus, writes a `.pdf` instead: the `.docx` that **Export to Word** would write, laid out by [LibreOffice](https://www.libreoffice.org), which must be installed. See [Export to PDF](converter.md#export-to-pdf).
+**Export to PDF**, in the same menus, writes a `.pdf` instead: the `.docx` that **Export to Word** would write, laid out as pages as Word would, so it has about as many pages as the Word document. See [Export to PDF](converter.md#export-to-pdf).
 
 #### Exporting to Markdown (DOCX to Markdown)
 
