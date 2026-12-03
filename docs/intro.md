@@ -122,7 +122,7 @@ When a `.md` file is open, three dropdown menus appear as small icons in the top
 
 1. **Pencil icon** — **Markdown Formatting**: bold, italic, headings, lists, highlight colors, code, links, and table reflow.
 2. **Speech-bubble icon** — **Markdown Annotations**: comments, tracked changes (additions, deletions, substitutions), and navigation between changes.
-3. **Document icon** — **Export to Word**: export to Word, export with a template, and set citation style.
+3. **Document icon** — **Export**: export to Word, export with a template, export to PDF, and set citation style.
 
 To use most of these commands, select some text first, then click the command from the menu.
 
@@ -220,13 +220,15 @@ The converter preserves text formatting, headings, citations, equations, tables,
 
 Three ways:
 
-1. **Editor toolbar**: click the document icon > **Export to Word**
-2. **Markdown preview**: click the document icon in the preview's title bar > **Export to Word**
+1. **Editor toolbar**: click the document icon > **Export** > **Export to Word**
+2. **Markdown preview**: click the document icon in the preview's title bar > **Export** > **Export to Word**
 3. **Explorer sidebar**: right-click the `.md` file > **Export to Word**
 
 If a `.docx` with the same name already exists, its formatting styles (fonts, spacing, colors) are automatically reused — so any changes you previously made to the Word file's appearance are preserved.
 
 **Export to Word with Template** lets you pick any `.docx` file to use as a style template.
+
+**Export to PDF**, in the same menus, writes a `.pdf` instead: the `.docx` that **Export to Word** would write, laid out by [LibreOffice](https://www.libreoffice.org), which must be installed. See [Export to PDF](converter.md#export-to-pdf).
 
 #### Exporting to Markdown (DOCX to Markdown)
 

@@ -257,6 +257,20 @@ DOCX: comment on `Smith 2020` inside the citation `(Smith 2020)`
 {==[@smith2020]==}{>>check the year<<}
 ```
 
+## Export to PDF
+
+**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same template (an existing `paper.docx` is reused, as Export to Word reuses it), bibliography and frontmatter settings, and has [LibreOffice](https://www.libreoffice.org) lay it out as a PDF. It doesn't write or change `paper.docx`.
+
+Because the PDF is the Word document laid out, it has the same page size, margins, fonts, spacing and styles, and about as many pages as the document has in Word. LibreOffice stands in for Word's fonts with metric-compatible ones that it ships (Carlito for Calibri, Liberation Serif for Times New Roman, Liberation Sans for Arial), so lines break where they break in Word. Where Consolas, the code font, isn't installed, code is set in Liberation Mono, which is monospaced like Consolas but slightly wider, so code-heavy documents can run a little longer than in Word.
+
+What LibreOffice draws differs from Word in a few places:
+
+- Tracked changes show as markup: insertions underlined and deletions struck through, in color.
+- Comments aren't printed.
+- An aligned equation (`\begin{aligned}`) shows its `&` alignment marks.
+
+LibreOffice must be installed. Export finds its `soffice` program on `PATH` or where LibreOffice installs (`/Applications/LibreOffice.app` on macOS, `C:\Program Files\LibreOffice` on Windows, `/usr/bin` or `/usr/lib/libreoffice` on Linux). Elsewhere, set `manuscriptMarkdown.libreOfficePath`, or pass `--soffice` to the CLI. On macOS, open LibreOffice once from the Finder before the first export, so the system lets it run; until then a headless run waits and the export stops after three minutes.
+
 ## Export to Word
 
 The converter also supports exporting Markdown back to DOCX, completing the round-trip workflow: DOCX → Markdown (edit) → DOCX (submit).
@@ -264,7 +278,7 @@ The converter also supports exporting Markdown back to DOCX, completing the roun
 ### Usage
 
 1. Open a Markdown file in VS Code
-2. Click the **Export to Word** submenu in the editor title bar
+2. Click the **Export** submenu in the editor title bar
 3. Choose **Export to Word** for default styling, or **Export to Word with Template** to use a template DOCX for fonts, sizes, and spacing
 
 If a companion `.bib` file exists with the same base name, it is automatically loaded for citation resolution. You can also specify a custom bibliography path in the YAML frontmatter using the `bibliography` field (see [Specification](specification.md#bibtex-companion-file)).

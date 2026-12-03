@@ -112,7 +112,7 @@ Annotation and change-tracking commands — the Markdown equivalent of tracked c
 
 ---
 
-### Export to Word
+### Export
 
 > Look for the **text-file icon** (codicon `file-text`) in the editor toolbar.
 
@@ -122,6 +122,7 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 |-------|------|
 | Export | **Export to Word** |
 | | **Export to Word with Template** |
+| | **Export to PDF** |
 | Settings | **Document** — title, author, timezone, hard line breaks, and caption titles and location |
 | | **Typography** — body, heading, and title typography; paragraph layout; blockquotes; callout labels; colors; and custom styles |
 | | **Tables** — fonts, widths, borders, number formatting, and source line-width limits |
@@ -130,7 +131,9 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 
 > **Export to Word** converts the Markdown file to `.docx`. If a `.docx` with the same name already exists, its paragraph and formatting styles, and its headers and footers, are automatically reused as a template — so fonts, spacing, colors, and page numbers you previously set in Word are preserved.
 >
-> The Markdown preview's title bar has the same icon. Its menu has **Export to Word** and **Export to Word with Template**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
+> **Export to PDF** writes a `.pdf`: the `.docx` that **Export to Word** would write, laid out by LibreOffice. See [Export to PDF](#export-to-pdf-md--pdf).
+>
+> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to Word with Template** and **Export to PDF**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
 >
 > **Export to Word with Template** first opens a file picker so you can choose any `.docx` file whose paragraph formatting styles (fonts, sizes, spacing, colors), and headers and footers, will be applied to the exported document.
 >
@@ -192,6 +195,7 @@ Right-click a file in the Explorer to see these items:
 | `.docx` (local only) | **Open in Word** | `manuscript-markdown.openInWord` |
 | `.md` | **Export to Word** | `manuscript-markdown.exportToWord` |
 | `.md` | **Export to Word with Template** | `manuscript-markdown.exportToWordWithTemplate` |
+| `.md` | **Export to PDF** | `manuscript-markdown.exportToPdf` |
 
 ---
 
@@ -301,6 +305,18 @@ When the export finishes, a notification appears in the bottom-right corner. In 
 ### Export to Word with Template
 
 Behaves the same as [Export to Word](#export-to-word-md--docx), but first shows a file-picker dialog to choose a `.docx` template file. "Choosing a template" means selecting an existing `.docx` file whose paragraph formatting styles — fonts, sizes, spacing, colors — will be applied to the exported document.
+
+---
+
+### Export to PDF (MD → PDF)
+
+Builds the `.docx` that [Export to Word](#export-to-word-md--docx) would write, reusing an existing `.docx` of the same name as its template, and has LibreOffice lay it out as a PDF with the same base name (e.g., `report.md` → `report.pdf`). The `.docx` isn't written. See [Export to PDF](converter.md#export-to-pdf) for what the PDF shows.
+
+Its bibliography and CSL messages are Export to Word's. An existing `.pdf` gets the same dialog as an existing `.docx` (`"<name>.pdf" already exists. Replace it or save with a new name?`), which `manuscriptMarkdown.exportToWordExistingFile` skips here too. While LibreOffice works, a notification shows **Exporting to PDF with LibreOffice…**. The finished notification's local button is **Open PDF**, which opens the PDF in the system's PDF viewer.
+
+**LibreOffice not found** — `"Export to PDF failed: Export to PDF needs LibreOffice, …"`. Install LibreOffice, or set `manuscriptMarkdown.libreOfficePath` to its `soffice` program.
+
+**Error** — `"Export to PDF failed: <error>"`
 
 ---
 

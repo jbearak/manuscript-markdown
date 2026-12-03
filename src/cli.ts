@@ -29,6 +29,9 @@ export interface CliOptions {
   gridTableMaxLineWidthExplicit: boolean;
   blockquoteStyle: BlockquoteStyle;
   colors: ColorScheme;
+  /** What a Markdown input exports to: --to, else --output's extension, else docx */
+  to?: 'docx' | 'pdf';
+  sofficePath?: string;
 }
 
 export function parseArgs(argv: string[]): CliOptions {
@@ -75,6 +78,14 @@ export function parseArgs(argv: string[]): CliOptions {
         throw new Error(`Invalid citation key format "${format}". Use authorYearTitle, authorYear, or numeric`);
       }
       options.citationKeyFormat = format as CliOptions['citationKeyFormat'];
+    } else if (arg === '--to') {
+      const format = requireValue('--to').toLowerCase();
+      if (format !== 'docx' && format !== 'pdf') {
+        throw new Error('Invalid output format "' + format + '". Use docx or pdf');
+      }
+      options.to = format;
+    } else if (arg === '--soffice') {
+      options.sofficePath = requireValue('--soffice');
     } else if (arg === '--bib') {
       options.bibPath = requireValue('--bib');
     } else if (arg === '--template') {
@@ -138,6 +149,12 @@ export function parseArgs(argv: string[]): CliOptions {
   return options;
 }
 
+/** What Markdown exports to: --to, else a .pdf --output, else docx */
+export function mdExportFormat(options: Pick<CliOptions, 'to' | 'outputPath'>): 'docx' | 'pdf' {
+  if (options.to) return options.to;
+  return options.outputPath && path.extname(options.outputPath).toLowerCase() === '.pdf' ? 'pdf' : 'docx';
+}
+
 export function detectDirection(inputPath: string): 'docx-to-md' | 'md-to-docx' {
   const ext = path.extname(inputPath).toLowerCase();
   if (ext === '.docx') return 'docx-to-md';
@@ -149,8 +166,9 @@ function showHelp() {
   console.log(`Usage: manuscript-markdown <input> [options]
        manuscript-markdown zotero <push|collections|authorize> [options]
 
-Convert between Manuscript Markdown and DOCX.
+Convert between Manuscript Markdown and DOCX, or export Markdown to PDF.
 Conversion direction is determined by input file extension.
+PDF export lays out the DOCX export with LibreOffice, which must be installed.
 "manuscript-markdown zotero --help" describes pushing a bibliography to Zotero.
 
 Options:
@@ -158,6 +176,8 @@ Options:
   --version                       Show version number
   --output <path>                 Output file path
   --force                         Overwrite existing output files
+  --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
+  --soffice <path>                LibreOffice's soffice program (PDF; default: found on PATH or where LibreOffice installs)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --template <path>               Template DOCX file (MD→DOCX)
@@ -247,12 +267,12 @@ async function runDocxToMd(options: CliOptions) {
   }
 }
 
-export function deriveMdToDocxPath(inputPath: string, outputPath?: string): string {
+export function deriveMdToDocxPath(inputPath: string, outputPath?: string, format: 'docx' | 'pdf' = 'docx'): string {
   if (outputPath) return outputPath;
   const inputDir = path.dirname(inputPath);
   const ext = path.extname(inputPath);
   const inputBase = path.basename(inputPath, ext);
-  return path.join(inputDir, inputBase + '.docx');
+  return path.join(inputDir, inputBase + '.' + format);
 }
 
 export function resolveAuthor(authorFlag?: string): string {
@@ -318,19 +338,30 @@ async function runMdToDocx(options: CliOptions) {
     }
   }
 
-  // Read template: explicit --template, or auto-reuse existing .docx at output path
+  // Read template: explicit --template, or auto-reuse the existing .docx
+  // export would write. A PDF lays out the .docx Export to Word writes, so
+  // it reuses the .docx beside the source, as export to .docx does.
+  const format = mdExportFormat(options);
   let templateDocx: Uint8Array | undefined;
-  const docxPath = deriveMdToDocxPath(options.inputPath, options.outputPath);
+  const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
+  const templateCandidate = format === 'pdf' ? deriveMdToDocxPath(options.inputPath) : outPath;
   if (options.templatePath) {
     if (!fs.existsSync(options.templatePath)) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
     templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
-  } else if (!options.noTemplate && fs.existsSync(docxPath)) {
-    templateDocx = new Uint8Array(fs.readFileSync(docxPath));
+  } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
+    templateDocx = new Uint8Array(fs.readFileSync(templateCandidate));
   }
   // Check output conflict
-  assertNoMdToDocxConflict(docxPath, options.force);
+  assertNoMdToDocxConflict(outPath, options.force);
+  // Find LibreOffice before the conversion, so a missing one fails fast
+  let sofficePath: string | undefined;
+  if (format === 'pdf') {
+    const { findSoffice, LIBREOFFICE_NOT_FOUND_MESSAGE } = await import('./pdf-export');
+    sofficePath = findSoffice(options.sofficePath);
+    if (!sofficePath) throw new Error(LIBREOFFICE_NOT_FOUND_MESSAGE);
+  }
 
   const authorName = resolveAuthor(options.authorName);
 
@@ -357,8 +388,13 @@ async function runMdToDocx(options: CliOptions) {
     embedResolver,
   });
 
-  fs.writeFileSync(docxPath, result.docx);
-  console.log(docxPath);
+  if (sofficePath) {
+    const { convertDocxToPdf } = await import('./pdf-export');
+    fs.writeFileSync(outPath, await convertDocxToPdf(result.docx, { sofficePath }));
+  } else {
+    fs.writeFileSync(outPath, result.docx);
+  }
+  console.log(outPath);
 
   for (const warning of result.warnings) {
     console.error(`Warning: ${warning}`);

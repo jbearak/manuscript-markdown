@@ -27,7 +27,8 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 
 - **Annotations**: Click **Markdown Annotations** in the toolbar or right-click menu for comment, highlight, addition, deletion, and substitution marks
 - **Formatting**: Click **Markdown Formatting** for bold, italic, lists, headings, links, code, and table reflow
-- **DOCX Conversion**: Right-click a `.docx` file and select **Export to Markdown**, or use the **Export to Word** submenu to convert Markdown back to DOCX
+- **DOCX Conversion**: Right-click a `.docx` file and select **Export to Markdown**, or use the **Export** submenu to convert Markdown back to DOCX
+- **PDF Export**: **Export to PDF**, in the same submenu, lays out the exported DOCX with [LibreOffice](https://www.libreoffice.org), so the PDF has about as many pages as the document has in Word
 - **Navigation**: Use `Alt+Shift+J` / `Alt+Shift+K` to jump between changes
 
 The [sample file](sample.md) demonstrates citations, math, callouts, code blocks, comments, and track changes.

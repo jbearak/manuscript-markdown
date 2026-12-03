@@ -65,7 +65,7 @@ export function getSymlinkConflictMessage(
 	return '"' + name + '.' + ext + '" already exists and is a symlink. Replace the symlink target, replace the symlink with a regular file, or save with a new name?';
 }
 
-export function getDocxSymlinkConflictMessage(basePath: string): string {
+export function getDocxSymlinkConflictMessage(basePath: string, ext: 'docx' | 'pdf' = 'docx'): string {
 	const name = basePath.split(/[/\\]/).pop()!;
-	return '"' + name + '.docx" already exists and is a symlink. Replace the symlink target, replace the symlink with a regular file, or save with a new name?';
+	return '"' + name + '.' + ext + '" already exists and is a symlink. Replace the symlink target, replace the symlink with a regular file, or save with a new name?';
 }

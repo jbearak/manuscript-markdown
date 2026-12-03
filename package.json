@@ -213,6 +213,10 @@
         "title": "Export to Word with Template"
       },
       {
+        "command": "manuscript-markdown.exportToPdf",
+        "title": "Export to PDF"
+      },
+      {
         "command": "manuscript-markdown.setCitationStyle",
         "title": "Set Citation Style"
       },
@@ -482,12 +486,12 @@
       },
       {
         "id": "markdown.exportDocx",
-        "label": "Export to Word",
+        "label": "Export",
         "icon": "$(file-text)"
       },
       {
         "id": "markdown.preview.exportDocx",
-        "label": "Export to Word",
+        "label": "Export",
         "icon": "$(file-text)"
       },
       {
@@ -908,6 +912,11 @@
           "group": "1_export@2"
         },
         {
+          "command": "manuscript-markdown.exportToPdf",
+          "when": "editorLangId == markdown",
+          "group": "1_export@3"
+        },
+        {
           "submenu": "markdown.frontmatter.document",
           "when": "editorLangId == markdown",
           "group": "2_settings@1"
@@ -941,6 +950,10 @@
         {
           "command": "manuscript-markdown.exportToWordWithTemplate",
           "group": "1_export@2"
+        },
+        {
+          "command": "manuscript-markdown.exportToPdf",
+          "group": "1_export@3"
         }
       ],
       "markdown.frontmatter.document": [
@@ -1200,6 +1213,11 @@
           "command": "manuscript-markdown.exportToWordWithTemplate",
           "when": "resourceExtname == .md",
           "group": "9_export@2"
+        },
+        {
+          "command": "manuscript-markdown.exportToPdf",
+          "when": "resourceExtname == .md",
+          "group": "9_export@3"
         }
       ],
       "bibtex.actions": [
@@ -1400,7 +1418,12 @@
             "Replace the existing .docx without asking; when it is a symlink, replace the symlink with a regular file"
           ],
           "default": "ask",
-          "description": "What Export to Word does when the .docx it writes already exists"
+          "description": "What Export to Word and Export to PDF do when the .docx or .pdf they write already exists"
+        },
+        "manuscriptMarkdown.libreOfficePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to LibreOffice's `soffice` program, which Export to PDF uses to lay out the exported .docx. Empty finds it on PATH or where LibreOffice installs."
         },
         "manuscriptMarkdown.colors": {
           "type": "string",

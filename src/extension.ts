@@ -15,6 +15,7 @@ import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx, hasCitations } from './md-to-docx';
+import { convertDocxToPdf, findSoffice, LIBREOFFICE_NOT_FOUND_MESSAGE } from './pdf-export';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
@@ -846,6 +847,19 @@ export function activate(context: vscode.ExtensionContext) {
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);
 				vscode.window.showErrorMessage('Export to Word failed: ' + message);
+			}
+		})
+	);
+
+	// Register Markdown to PDF export command: the .docx Export to Word
+	// writes, laid out by LibreOffice (see pdf-export.ts)
+	context.subscriptions.push(
+		vscode.commands.registerCommand('manuscript-markdown.exportToPdf', async (uri?: vscode.Uri) => {
+			try {
+				await exportMdToDocx(uri, undefined, 'pdf');
+			} catch (err: unknown) {
+				const message = err instanceof Error ? err.message : String(err);
+				vscode.window.showErrorMessage('Export to PDF failed: ' + message);
 			}
 		})
 	);
@@ -1690,19 +1704,27 @@ interface DocxOutputResolution {
 	writeThrough: boolean;
 }
 
-function docxUriForSource(sourceUri: vscode.Uri): vscode.Uri {
+type ExportFormat = 'docx' | 'pdf';
+
+const EXPORT_FILTERS: Record<ExportFormat, Record<string, string[]>> = {
+	docx: { 'Word Documents': ['docx'] },
+	pdf: { 'PDF Documents': ['pdf'] },
+};
+
+function docxUriForSource(sourceUri: vscode.Uri, format: ExportFormat = 'docx'): vscode.Uri {
 	if (sourceUri.scheme === 'file' || sourceUri.scheme === 'vscode-remote') {
 		return sourceUri.with({
-			path: getOutputBasePath(sourceUri.path) + '.docx',
+			path: getOutputBasePath(sourceUri.path) + '.' + format,
 			query: '',
 			fragment: '',
 		});
 	}
-	return vscode.Uri.file(getOutputBasePath(sourceUri.fsPath) + '.docx');
+	return vscode.Uri.file(getOutputBasePath(sourceUri.fsPath) + '.' + format);
 }
 
 async function resolveDocxOutputUri(
-	candidate: DocxOutputCandidate
+	candidate: DocxOutputCandidate,
+	format: ExportFormat = 'docx'
 ): Promise<DocxOutputResolution | undefined> {
 	const { basePath } = candidate;
 	let docxUri = candidate.uri;
@@ -1727,7 +1749,7 @@ async function resolveDocxOutputUri(
 	let choice: string | undefined;
 	if (docxIsSymlink) {
 		choice = await vscode.window.showWarningMessage(
-			getDocxSymlinkConflictMessage(basePath),
+			getDocxSymlinkConflictMessage(basePath, format),
 			{ modal: true },
 			'Replace Target',
 			'Replace Symlink',
@@ -1736,7 +1758,7 @@ async function resolveDocxOutputUri(
 	} else {
 		const name = basePath.split(/[/\\]/).pop()!;
 		choice = await vscode.window.showWarningMessage(
-			'"' + name + '.docx" already exists. Replace it or save with a new name?',
+			'"' + name + '.' + format + '" already exists. Replace it or save with a new name?',
 			{ modal: true },
 			'Replace',
 			'New Name'
@@ -1750,7 +1772,7 @@ async function resolveDocxOutputUri(
 	if (choice === 'New Name') {
 		const selectedUri = await vscode.window.showSaveDialog({
 			defaultUri: docxUri,
-			filters: { 'Word Documents': ['docx'] },
+			filters: EXPORT_FILTERS[format],
 			saveLabel: 'Choose output file name'
 		});
 		if (!selectedUri) {
@@ -1772,19 +1794,31 @@ async function resolveDocxOutputUri(
 	return { uri: docxUri, unlinkSymlink: false, writeThrough: false };
 }
 
-async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array): Promise<void> {
+async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, format: ExportFormat = 'docx'): Promise<void> {
 	const input = await getMdExportInput(uri);
 	if (!input) {
 		return;
 	}
 
-	const initialDocxUri = docxUriForSource(input.sourceUri);
-	const initialDocxExists = await fileExists(initialDocxUri);
+	// A PDF is the .docx Export to Word writes, laid out by LibreOffice, so
+	// find LibreOffice before converting: a missing one fails fast.
+	let sofficePath: string | undefined;
+	if (format === 'pdf') {
+		const configured = vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('libreOfficePath', '');
+		sofficePath = findSoffice(configured);
+		if (!sofficePath) {
+			throw new Error(LIBREOFFICE_NOT_FOUND_MESSAGE);
+		}
+	}
 
-	// Auto-use existing .docx as style template when no explicit template is provided
-	if (!templateDocx && initialDocxExists) {
+	const siblingDocxUri = docxUriForSource(input.sourceUri);
+	const siblingDocxExists = await fileExists(siblingDocxUri);
+
+	// Auto-use existing .docx as style template when no explicit template
+	// is provided; a PDF reuses it too, so it matches the Word export
+	if (!templateDocx && siblingDocxExists) {
 		try {
-			templateDocx = new Uint8Array(await readDocxFile(initialDocxUri));
+			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
 		} catch {
 			// readDocxFile failed (user cancelled the sandbox dialog, or IO error) — abort export
 			return;
@@ -1822,11 +1856,18 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array): Prom
 
 	const docxOutput = await resolveDocxOutputUri({
 		basePath: input.basePath,
-		uri: initialDocxUri,
-	});
+		uri: format === 'pdf' ? docxUriForSource(input.sourceUri, 'pdf') : siblingDocxUri,
+	}, format);
 	if (!docxOutput) {
 		return;
 	}
+
+	const output = sofficePath
+		? await vscode.window.withProgress(
+			{ location: vscode.ProgressLocation.Notification, title: 'Exporting to PDF with LibreOffice…' },
+			() => convertDocxToPdf(result.docx, { sofficePath: sofficePath! })
+		)
+		: result.docx;
 
 	if (docxOutput.unlinkSymlink) {
 		const stat = await fs.promises.lstat(docxOutput.uri.fsPath);
@@ -1837,20 +1878,21 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array): Prom
 	}
 
 	if (docxOutput.writeThrough) {
-		await writeFileThroughSymlink(docxOutput.uri, result.docx);
+		await writeFileThroughSymlink(docxOutput.uri, output);
 	} else {
-		await vscode.workspace.fs.writeFile(docxOutput.uri, result.docx);
+		await vscode.workspace.fs.writeFile(docxOutput.uri, output);
 	}
 	const docxUri = docxOutput.uri;
 
-	await showPostExportNotification(docxUri, result.warnings);
+	await showPostExportNotification(docxUri, result.warnings, format);
 }
 
-async function showPostExportNotification(docxUri: vscode.Uri, warnings: string[]): Promise<void> {
+async function showPostExportNotification(docxUri: vscode.Uri, warnings: string[], format: ExportFormat = 'docx'): Promise<void> {
 	const filename = path.basename(docxUri.fsPath);
 	const postExportAction = getPostExportAction(
 		vscode.env.remoteName,
-		vscode.workspace.getWorkspaceFolder(docxUri) !== undefined
+		vscode.workspace.getWorkspaceFolder(docxUri) !== undefined,
+		format
 	);
 	const action = warnings.length > 0
 		? await vscode.window.showWarningMessage(
