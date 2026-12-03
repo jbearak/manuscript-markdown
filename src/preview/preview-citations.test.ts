@@ -324,4 +324,23 @@ describe('preview citations', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a deleted citation shows as written in every markup view, as Word stores deleted text', () => {
+    for (const markup of ['all', 'simple', 'none', 'original'] as const) {
+      const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+      md.manuscriptCitationOptions = citationOptions();
+      md.manuscriptPreviewMarkup = markup;
+      md.use(manuscriptMarkdownPlugin);
+      const html = md.render('Kept {--[@doe2019]--} and {++[@lee2021]++}.\n', { currentDocument: DOC_PATH });
+      if (markup === 'all' || markup === 'original') expect(shownText(html)).toContain('[@doe2019]');
+      expect(html).not.toContain('data-citekeys="doe2019"');
+      if (markup !== 'original') expect(html).toContain('data-citekeys="lee2021"');
+    }
+  });
+
+  test('without a style, the popup shows the .bib file\'s record, with its link', () => {
+    const html = render('---\ncsl: no-such-style\n---\n\nText [@doe2019].\n');
+    expect(html).toContain('<span class="manuscript-markdown-citation-entry">Doe, Jane (2019). A Book about $5 Things</span>');
+    expect(html).toContain('href="refs/paper%20refs.bib#L10"');
+  });
 });

@@ -3032,10 +3032,6 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Figures and tables' captions, before the style blocks' fences are divs
   md.core.ruler.after('manuscript_markdown_alert_blockquote', 'manuscript_figures', captionsRule);
 
-  // Citations as export shows them, and the bibliography, once captions
-  // are made, whose citations Word gets as written
-  md.core.ruler.after('manuscript_figures', 'manuscript_citations', citationsRule);
-
   // Core rule: wrap <!-- style: X -->...<!-- /style --> blocks in <div class="ms-custom-style ms-custom-style-{name}">
   md.core.ruler.after('manuscript_figures', 'manuscript_custom_style_wrap', (state: StateCore) => {
     const tokens = state.tokens;
@@ -3084,6 +3080,12 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     if (md.manuscriptPreviewMarkup === 'simple') markChangedBlocks(state);
     resolveChangesRule(state, resolution);
   });
+
+  // Citations as export shows them, and the bibliography, once captions
+  // are made, whose citations Word gets as written, and before a markup
+  // view resolves the changes, as a deleted citation is deleted text in
+  // Word whichever way it's resolved
+  md.core.ruler.before('manuscript_markdown_resolve_changes', 'manuscript_citations', citationsRule);
 
   // Inject a hidden marker element so the preview script can apply the color scheme
   // class to alert elements (needed because VS Code's built-in GFM alert renderer

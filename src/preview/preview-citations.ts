@@ -132,7 +132,8 @@ function parsedBibliography(text: string): { entries: Map<string, BibtexEntry>; 
     // The ranges are in the text's order, so each line count goes on from the last
     for (const range of [...ranges].sort((a, b) => a.keyStart - b.keyStart)) {
       for (; at < range.keyStart; at++) if (text.charCodeAt(at) === 10) line++;
-      if (!keyLines.has(range.key)) keyLines.set(range.key, line);
+      // The last, whose entry the parser keeps
+      keyLines.set(range.key, line);
     }
     return { entries: parsed, keyLines };
   });
@@ -201,6 +202,15 @@ function inline(html: string): string {
   return html.replace(/<\/?div\b[^>]*>/gi, '');
 }
 
+/** An entry's author, year and title as the .bib file gives them */
+function recordText(entry: BibtexEntry): string {
+  const field = (name: string) => entry.fields.get(name)?.replace(/\s+/g, ' ').trim();
+  const who = field('author') ?? field('editor') ?? field('institution');
+  const year = field('year') ?? field('date');
+  const title = field('title');
+  return [who && (year ? who + ' (' + year + ')' : who) || year, title].filter(Boolean).join('. ') || '@' + entry.key;
+}
+
 /** The popup of a citation of `keys` (see the module's comment) */
 function popupHtml(keys: string[], citations: PreviewCitations): string {
   const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
@@ -210,8 +220,10 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
     const found = citations.entries.has(key);
     const text = entry !== undefined
       ? '<span class="manuscript-markdown-citation-entry">' + inline(entry) + '</span>'
-      : '<span class="manuscript-markdown-citation-entry manuscript-markdown-citation-entry-missing">'
-        + escapeHtmlText(found ? 'This style lists no bibliography entry for @' + key + '.' : missingKeyNote(key)) + '</span>';
+      : found
+        // No style, or one that lists no entry: the .bib file's record
+        ? '<span class="manuscript-markdown-citation-entry">' + escapeHtmlText(recordText(citations.entries.get(key)!)) + '</span>'
+        : '<span class="manuscript-markdown-citation-entry manuscript-markdown-citation-entry-missing">' + escapeHtmlText(missingKeyNote(key)) + '</span>';
     const source = found && citations.bibHref && line !== undefined
       ? '<a class="manuscript-markdown-citation-source" href="' + escapeHtmlAttr(citations.bibHref + '#L' + line) + '" title="'
         + escapeHtmlAttr('Open ' + citations.bibPath + ' at line ' + line) + '">@' + escapeHtmlText(key) + ' — ' + escapeHtmlText(bibName + ':' + line) + '</a>'
