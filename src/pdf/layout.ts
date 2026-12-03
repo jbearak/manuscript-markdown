@@ -876,7 +876,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // (on a page with nothing else, the split without notes, whose notes then continue on the next page)
           const bare = item.split(limit() - page.y);
           let parts = bare;
-          if (bare && bare[0].type === 'row' && bare[0].height > limit(bare[0].notes) - page.y + 0.01) {
+          // (none where the whole row fits without its notes: then split for them)
+          if (!bare || bare[0].type === 'row' && bare[0].height > limit(bare[0].notes) - page.y + 0.01) {
             parts = item.split(limit(item.notes) - page.y) ?? (hasContent() ? undefined : bare);
           }
           if (parts) {

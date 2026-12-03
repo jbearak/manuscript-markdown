@@ -165,6 +165,14 @@ describe('more edge cases', () => {
     expect((await pdfOf('Intro.\n\n| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(2);
   });
 
+  it('splits a row that fits without its note but not with it', async () => {
+    // 45 lines fit a page; the first line's long note doesn't fit beside them all
+    const cell = 'FIRST[^1]<br>' + Array.from({ length: 44 }, (_, i) => 'L' + i).join('<br>');
+    const note = Array.from({ length: 20 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    const { doc } = await pdfOf('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n');
+    expect(doc.getPageCount()).toBe(2);
+  });
+
   it('starts no page for the space after the last line', async () => {
     // 24 paragraphs and a code block end at the foot of the first page
     const md = Array.from({ length: 24 }, (_, i) => 'Paragraph ' + i + '.').join('\n\n') + '\n\n```\ncode\n```\n';
