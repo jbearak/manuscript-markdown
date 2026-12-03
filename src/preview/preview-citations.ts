@@ -12,7 +12,7 @@
 // fragment, resolved against the document's folder).
 
 import { existsSync, readFileSync, statSync } from 'fs';
-import { dirname, relative, sep } from 'path';
+import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths } from '../bibliography-paths';
 import {
@@ -46,9 +46,9 @@ export interface PreviewBibliographyActions {
   zotero: boolean;
 }
 
-/** The URI handler's actions: sync or push a .bib file, or reveal a file
- *  an entry attaches */
-export type BibliographyAction = 'reveal' | 'sync' | 'push';
+/** The URI handler's actions: sync or push a .bib file, or reveal or open
+ *  a file an entry attaches */
+export type BibliographyAction = 'reveal' | 'open' | 'sync' | 'push';
 
 /** The link to `action` on the file at `filePath` */
 export function bibliographyActionUri(uriBase: string, action: BibliographyAction, filePath: string): string {
@@ -267,6 +267,16 @@ function actionsHtml(bibPath: string, actions: PreviewBibliographyActions): stri
       + '" title="' + escapeHtmlAttr(title) + '">' + escapeHtmlText(label) + '</span>').join('') + '</span>';
 }
 
+/** A link that opens the file at `path` in VS Code: from the folder
+ *  `fromDir`, which the preview opens itself, and, for a file on another
+ *  drive on Windows, which no relative path reaches (and the preview opens
+ *  no link with a scheme but its own), by the extension's URI handler */
+function fileHref(fromDir: string, path: string, actions: PreviewBibliographyActions | undefined): string {
+  return actions && isAbsolute(relative(fromDir, path))
+    ? bibliographyActionUri(actions.uriBase, 'open', path)
+    : relativeHref(fromDir, path);
+}
+
 /** A link in a popup, as a span the preview script makes a link */
 function linkSpan(className: string, href: string, title: string, label: string): string {
   return '<span class="' + className + '" data-href="' + escapeHtmlAttr(href) + '" title="' + escapeHtmlAttr(title) + '">' + escapeHtmlText(label) + '</span>';
@@ -287,7 +297,7 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     // Neither link would work for a file that isn't there
     if (!existsSync(absPath)) return name + 'not found</span>';
     return name
-      + linkSpan('manuscript-markdown-citation-link', relativeHref(citations.docDir!, absPath), 'Open ' + absPath, 'Open file')
+      + linkSpan('manuscript-markdown-citation-link', fileHref(citations.docDir!, absPath, citations.actions), 'Open ' + absPath, 'Open file')
       + (reveal ? ' · ' + linkSpan('manuscript-markdown-citation-link',
         bibliographyActionUri(citations.actions!.uriBase, 'reveal', absPath), reveal + ': ' + absPath, reveal) : '')
       + '</span>';

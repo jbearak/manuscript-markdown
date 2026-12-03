@@ -2000,13 +2000,14 @@ function previewBibliographyActions(extensionId: string): PreviewBibliographyAct
  *  VS Code confirms first: it acts only on an existing .bib file, and each
  *  command asks before it changes anything. */
 async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
-	const match = /^\/bibliography\/(reveal|sync|push)$/.exec(uri.path);
+	const match = /^\/bibliography\/(reveal|open|sync|push)$/.exec(uri.path);
 	// VS Code gives the query decoded, so the path is all that follows
 	// path=, & and + as they are
 	const filePath = uri.query.startsWith('path=') ? uri.query.slice('path='.length) : '';
 	const action = match?.[1] as BibliographyAction | undefined;
-	// Sync and push take a .bib file; reveal, the file an entry attaches
-	if (!action || !path.isAbsolute(filePath) || (action !== 'reveal' && !filePath.toLowerCase().endsWith('.bib'))) {
+	// Sync and push take a .bib file; reveal and open, the file an entry attaches
+	if (!action || !path.isAbsolute(filePath)
+		|| ((action === 'sync' || action === 'push') && !filePath.toLowerCase().endsWith('.bib'))) {
 		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
 		return;
 	}
@@ -2022,6 +2023,9 @@ async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.Secr
 				return;
 			}
 			await vscode.commands.executeCommand('revealFileInOS', fileUri);
+			return;
+		case 'open':
+			await vscode.commands.executeCommand('vscode.open', fileUri);
 			return;
 		case 'sync':
 			await syncBibliographyFromZotero(fileUri);
