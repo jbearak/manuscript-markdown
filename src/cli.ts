@@ -31,6 +31,8 @@ export interface CliOptions {
   colors: ColorScheme;
   /** What a Markdown input exports to: --to, else --output's extension, else docx */
   to?: 'docx' | 'pdf';
+  /** Print the licenses of the fonts PDF export bundles */
+  licenses?: boolean;
 }
 
 export function parseArgs(argv: string[]): CliOptions {
@@ -67,6 +69,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.help = true;
     } else if (arg === '--version') {
       options.version = true;
+    } else if (arg === '--licenses') {
+      options.licenses = true;
     } else if (arg === '--force') {
       options.force = true;
     } else if (arg === '--output') {
@@ -139,7 +143,7 @@ export function parseArgs(argv: string[]): CliOptions {
     }
   }
 
-  if (!options.help && !options.version && !options.inputPath) {
+  if (!options.help && !options.version && !options.licenses && !options.inputPath) {
     throw new Error('No input file specified');
   }
 
@@ -171,6 +175,7 @@ A PDF is the DOCX export laid out as pages, with about as many as Word gives it.
 Options:
   --help                          Show this help message
   --version                       Show version number
+  --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
   --force                         Overwrite existing output files
   --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
@@ -413,6 +418,12 @@ export async function main() {
 
   if (options.help) {
     showHelp();
+    return;
+  }
+
+  if (options.licenses) {
+    const { bundledFontNotices } = await import('./pdf/fonts');
+    console.log(bundledFontNotices().join('\n\n'));
     return;
   }
 

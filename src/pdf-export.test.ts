@@ -137,9 +137,11 @@ describe('PDF export edge cases', () => {
     const { docx } = await convertMdToDocx('Text.\n', {});
     const zip = await JSZip.loadAsync(docx);
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-    zip.file('word/header9.xml', '<w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r></w:p></w:hdr>');
+    // A template's header: in a folder of its own, in UTF-16, with a simple PAGE field
+    const header = '<?xml version="1.0" encoding="UTF-16"?><w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:hdr>';
+    zip.file('word/headers/running-title.xml', new Uint8Array([0xFF, 0xFE, ...Array.from(header).flatMap(c => [c.charCodeAt(0) & 0xFF, c.charCodeAt(0) >> 8])]));
     const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string'))
-      .replace('</Relationships>', '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/></Relationships>');
+      .replace('</Relationships>', '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headers/running-title.xml"/></Relationships>');
     zip.file('word/_rels/document.xml.rels', rels);
     const document = (await zip.file('word/document.xml')!.async('string'))
       .replace(/<w:sectPr([^>]*)>/, '<w:sectPr$1><w:headerReference w:type="even" r:id="rIdH9" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>')
@@ -149,6 +151,28 @@ describe('PDF export edge cases', () => {
     const model = await readDocx(await zip.generateAsync({ type: 'uint8array' }));
     expect([model.sections[0].pageNumberStart, model.sections[0].pageNumberFormat, model.evenAndOddHeaders, !!model.sections[0].headers.even])
       .toEqual([5, 'lowerRoman', true, true]);
+    const even = model.sections[0].headers.even![0];
+    expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
+  });
+});
+
+describe('more edge cases', () => {
+  it('starts no page for the space after the last line', async () => {
+    // 24 paragraphs and a code block end at the foot of the first page
+    const md = Array.from({ length: 24 }, (_, i) => 'Paragraph ' + i + '.').join('\n\n') + '\n\n```\ncode\n```\n';
+    expect((await pdfOf(md)).doc.getPageCount()).toBe(1);
+  });
+
+  it("doesn't set a LaTeX comment, and sets an & outside an equation array", async () => {
+    const { MathSetter } = await import('./pdf/math');
+    const { parseOrdered } = await import('./scoped-xml');
+    const widths: string[] = [];
+    const face = {} as never;
+    const setter = new MathSetter({ regular: face, italic: face, bold: face, width: (_f, text) => { widths.push(text); return text.length; } });
+    const M = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const math = parseOrdered('<m:oMath ' + M + '><m:r><m:t>R&amp;D</m:t></m:r><m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:vanish/></w:rPr><m:t>% hidden</m:t></m:r></m:oMath>')![0];
+    setter.set(math, 11);
+    expect(widths).toEqual(['R', '&', 'D']);
   });
 });
 

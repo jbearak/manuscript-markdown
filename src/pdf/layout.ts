@@ -18,7 +18,7 @@
 
 import { PDFDocument, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
 import { maxOf, pushAll } from '../arrays';
-import { formatNumber, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
+import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 
@@ -50,7 +50,8 @@ function rect(ctx: DrawCtx, x: number, top: number, w: number, h: number, c: RGB
 interface NoteRef { id: string; note: 'footnote' | 'endnote' }
 
 type Item =
-  | { type: 'line'; height: number; draw: Draw; keep: boolean; notes: NoteRef[] }
+  /** `closing`: a paragraph's bottom border, which stays with its last line and may run into the margin */
+  | { type: 'line'; height: number; draw: Draw; keep: boolean; notes: NoteRef[]; closing?: boolean }
   /** Space between blocks: `height` where it falls between two on a page,
    *  `atTop` where it starts a page (a paragraph's own space before; the
    *  space after of the one before it is dropped with the page break) */
@@ -301,10 +302,15 @@ export class Layout {
   // --- Paragraphs into lines ---
 
   private nextTab(pos: number, props: ParaProps): number {
-    for (const tab of props.tabs) if (tab.pos > pos + 0.01) return tab.pos;
-    if (props.firstLine < 0 && pos < props.left - 0.01) return props.left;
+    return this.nextStop(pos, props).pos;
+  }
+
+  /** The tab stop after `pos`: the paragraph's own, the hanging indent, else the default grid */
+  private nextStop(pos: number, props: ParaProps): { pos: number; align: TabStop['align'] } {
+    for (const tab of props.tabs) if (tab.pos > pos + 0.01) return tab;
+    if (props.firstLine < 0 && pos < props.left - 0.01) return { pos: props.left, align: 'left' };
     const step = this.model.defaultTab || 36;
-    return (Math.floor(pos / step + 0.0001) + 1) * step;
+    return { pos: (Math.floor(pos / step + 0.0001) + 1) * step, align: 'left' };
   }
 
   /** The lines of `p` set `width` wide, each a list of boxes with its x offsets */
@@ -338,8 +344,14 @@ export class Layout {
     for (let i = 0; i < boxes.length; i++) {
       const box = boxes[i];
       if (box.tab) {
-        const stop = this.nextTab(x, props);
-        box.width = Math.max(stop - x, 0);
+        // A right, center or decimal stop: the text up to the next tab ends at, or centers on, it
+        const stop = this.nextStop(x, props);
+        let following = 0;
+        if (stop.align !== 'left') {
+          for (let j = i + 1; j < boxes.length && !boxes[j].tab && !boxes[j].lineBreak; j++) following += boxes[j].width;
+        }
+        const shift = stop.align === 'center' ? following / 2 : stop.align === 'left' ? 0 : following;
+        box.width = Math.max(stop.pos - shift - x, 0);
       }
       if (box.lineBreak) {
         placed.push({ box, x });
@@ -496,7 +508,7 @@ export class Layout {
     if (bottom && !groupedNext) {
       const h = bottom.width + bottom.space;
       out.push({
-        type: 'line', height: h, keep: props.keepNext, notes: [],
+        type: 'line', height: h, keep: props.keepNext, notes: [], closing: true,
         draw: (ctx, x, y) => {
           strip(ctx, x, y, bottom.space);
           const { l, r } = borderExtent(props, width);
@@ -818,10 +830,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       case 'gap': {
         // At the top of a page the flow broke to, no space; at the top of
         // the document, a section or a page break, the paragraph's own space before
-        let height = hasContent() ? item.height : page.flowed ? 0 : item.atTop;
+        const height = hasContent() ? item.height : page.flowed ? 0 : item.atTop;
+        // Space that doesn't fit ends the page; the next line starts a new one,
+        // and none is started for space after the document's last line
         if (page.y + height > limit() + 0.01) {
-          newPage(page.section, false, true);
-          height = 0;
+          page.y = Math.max(page.y, limit() + 0.02);
+          return;
         }
         if (height > 0) {
           page.placed.push({ item: { ...item, height }, top: page.y });
@@ -849,13 +863,14 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             page.repeatedHeaders.add(item.headers);
           }
         }
-        if (page.y + item.height <= limit(item.notes) + 0.01 && !page.carry.length) {
+        if (page.y + item.height <= limit(item.notes) + 0.01 && !page.carry.length
+          || item.type === 'line' && item.closing && hasContent()) {
           placeContent(item);
           return;
         }
         // A row that can break across pages: as much as fits here, the rest on the next
         if (item.type === 'row' && item.split) {
-          const parts = item.split(limit() - page.y);
+          const parts = item.split(limit(item.notes) - page.y);
           if (parts) {
             place(parts[0]);
             newPage(page.section, false, true);

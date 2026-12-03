@@ -65,6 +65,7 @@ function hbox(boxes: MathBox[]): MathBox {
 const space = (width: number): MathBox => ({ width, ascent: 0, descent: 0, draw() {} });
 
 export class MathSetter {
+  private eqArrDepth = 0;
   constructor(private fonts: MathFonts) {}
 
   /** The box of an m:oMath at `size` points */
@@ -85,7 +86,8 @@ export class MathSetter {
   private text(text: string, size: number, plain: boolean, bold: boolean, first: boolean, script: boolean): MathBox {
     const parts: MathBox[] = [];
     for (const ch of [...text]) {
-      if (ch === '&') {
+      // An & marks where an equation array's row aligns; elsewhere it's an &
+      if (ch === '&' && this.eqArrDepth > 0) {
         parts.push({ width: 0, ascent: 0, descent: 0, align: 0, draw() {} });
         continue;
       }
@@ -110,6 +112,8 @@ export class MathSetter {
     const small = size * 0.7;
     switch (local(nameOf(el))) {
       case 'r': {
+        // A hidden run (w:vanish), as a LaTeX comment export keeps, isn't shown
+        if (elements(el).some(n => local(nameOf(n)) === 'rPr' && elements(n).some(v => local(nameOf(v)) === 'vanish' && !/^(0|false|off)$/.test(attr(v, 'val') ?? '')))) return undefined;
         const rPr = child(el, 'rPr');
         const sty = attr(child(rPr, 'sty'), 'val');
         const plain = sty === 'p' || sty === 'b' || !!child(rPr, 'nor');
@@ -265,7 +269,52 @@ export class MathSetter {
           },
         };
       }
-      case 'limLow': case 'limUpp': case 'groupChr': {
+      case 'groupChr': {
+        // A brace over or under its expression
+        const body = this.row(child(el, 'e'), size, script);
+        const pr = child(el, 'groupChrPr');
+        const top = (attr(child(pr, 'pos'), 'val') ?? (attr(child(pr, 'chr'), 'val') === '\u23DE' ? 'top' : 'bot')) === 'top';
+        const h = size * 0.3, rule = Math.max(size * 0.05, 0.5);
+        return {
+          width: body.width, ascent: body.ascent + (top ? h + size * 0.1 : 0), descent: body.descent + (top ? 0 : h + size * 0.1),
+          draw(out, x, baseline) {
+            body.draw(out, x, baseline);
+            const edge = top ? baseline + body.ascent + size * 0.08 : baseline - body.descent - size * 0.08;
+            const tip = top ? edge + h : edge - h, mid = (edge + tip) / 2, w = body.width;
+            out.line(x, edge, x + w * 0.05, mid, rule);
+            out.line(x + w * 0.05, mid, x + w * 0.45, mid, rule);
+            out.line(x + w * 0.45, mid, x + w * 0.5, tip, rule);
+            out.line(x + w * 0.5, tip, x + w * 0.55, mid, rule);
+            out.line(x + w * 0.55, mid, x + w * 0.95, mid, rule);
+            out.line(x + w * 0.95, mid, x + w, edge, rule);
+          },
+        };
+      }
+      case 'borderBox': {
+        // A box around its expression, unless hidden, and the strikes \cancel writes
+        const body = this.row(child(el, 'e'), size, script);
+        const pr = child(el, 'borderBoxPr');
+        const flag = (name: string) => /^(1|on|true)$/.test(attr(child(pr, name), 'val') ?? '');
+        const pad = size * 0.1, rule = Math.max(size * 0.05, 0.5);
+        const box = !(flag('hideTop') && flag('hideBot') && flag('hideLeft') && flag('hideRight'));
+        return {
+          width: body.width + (box ? pad * 2 : 0), ascent: body.ascent + (box ? pad : 0), descent: body.descent + (box ? pad : 0),
+          draw(out, x, baseline) {
+            const x0 = x + (box ? pad : 0);
+            body.draw(out, x0, baseline);
+            const l = x, r = x + body.width + (box ? pad * 2 : 0), t = baseline + body.ascent + (box ? pad : 0), b = baseline - body.descent - (box ? pad : 0);
+            if (!flag('hideTop') && box) out.line(l, t, r, t, rule);
+            if (!flag('hideBot') && box) out.line(l, b, r, b, rule);
+            if (!flag('hideLeft') && box) out.line(l, b, l, t, rule);
+            if (!flag('hideRight') && box) out.line(r, b, r, t, rule);
+            if (flag('strikeBLTR')) out.line(l, b, r, t, rule);
+            if (flag('strikeTLBR')) out.line(l, t, r, b, rule);
+            if (flag('strikeH')) out.line(l, (t + b) / 2, r, (t + b) / 2, rule);
+            if (flag('strikeV')) out.line((l + r) / 2, b, (l + r) / 2, t, rule);
+          },
+        };
+      }
+      case 'limLow': case 'limUpp': {
         const body = this.row(child(el, 'e'), size, script);
         const limNode = child(el, 'lim');
         const lim = limNode ? this.row(limNode, small, true) : undefined;
@@ -283,53 +332,12 @@ export class MathSetter {
         };
       }
       case 'eqArr': case 'm': {
-        const isMatrix = local(nameOf(el)) === 'm';
-        const rows: MathBox[][] = isMatrix
-          ? elements(el).filter(n => local(nameOf(n)) === 'mr').map(mr => elements(mr).filter(n => local(nameOf(n)) === 'e').map(e => this.row(e, size, script)))
-          : elements(el).filter(n => local(nameOf(n)) === 'e').map(e => {
-            // Split the row at its first alignment mark into two cells
-            const box = this.row(e, size, script);
-            return [box];
-          });
-        if (!rows.length) return undefined;
-        const gap = size * 0.25;
-        if (!isMatrix) {
-          const left = maxOf(rows.map(r => r[0].align ?? 0), 0);
-          const right = maxOf(rows.map(r => r[0].width - (r[0].align ?? 0)));
-          const heights = rows.map(r => r[0].ascent + r[0].descent);
-          const total = heights.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
-          const axis = size * 0.27;
-          return {
-            width: left + right, ascent: total / 2 + axis, descent: total / 2 - axis,
-            draw(out, x, baseline) {
-              let y = baseline + total / 2 + axis;
-              for (const [box] of rows) {
-                y -= box.ascent;
-                box.draw(out, x + left - (box.align ?? 0), y);
-                y -= box.descent + gap;
-              }
-            },
-          };
+        if (local(nameOf(el)) === 'eqArr') this.eqArrDepth++;
+        try {
+          return this.array(el, size, script);
+        } finally {
+          if (local(nameOf(el)) === 'eqArr') this.eqArrDepth--;
         }
-        const cols = maxOf(rows.map(r => r.length), 0);
-        const colWidths = Array.from({ length: cols }, (_, c) => maxOf(rows.map(r => r[c]?.width ?? 0), 0));
-        const colGap = size * 0.8;
-        const rowAsc = rows.map(r => maxOf(r.map(b => b.ascent), 0)), rowDesc = rows.map(r => maxOf(r.map(b => b.descent), 0));
-        const total = rows.reduce((sum, _, i) => sum + rowAsc[i] + rowDesc[i], 0) + gap * (rows.length - 1);
-        const width = colWidths.reduce((a, b) => a + b, 0) + colGap * (cols - 1);
-        const axis = size * 0.27;
-        return {
-          width, ascent: total / 2 + axis, descent: total / 2 - axis,
-          draw(out, x, baseline) {
-            let y = baseline + total / 2 + axis;
-            rows.forEach((r, i) => {
-              y -= rowAsc[i];
-              let cx = x;
-              r.forEach((b, c) => { b.draw(out, cx + (colWidths[c] - b.width) / 2, y); cx += colWidths[c] + colGap; });
-              y -= rowDesc[i] + gap;
-            });
-          },
-        };
       }
       case 'rPr': case 'ctrlPr': case 'oMathParaPr':
         return undefined;
@@ -337,5 +345,56 @@ export class MathSetter {
         if (/Pr$/.test(local(nameOf(el)))) return undefined;
         return this.row(el, size, script);
     }
+  }
+
+  /** An equation array (rows aligned at their &) or a matrix */
+  private array(el: XmlNode, size: number, script: boolean): MathBox | undefined {
+    const isMatrix = local(nameOf(el)) === 'm';
+    const rows: MathBox[][] = isMatrix
+      ? elements(el).filter(n => local(nameOf(n)) === 'mr').map(mr => elements(mr).filter(n => local(nameOf(n)) === 'e').map(e => this.row(e, size, script)))
+      : elements(el).filter(n => local(nameOf(n)) === 'e').map(e => {
+        // Split the row at its first alignment mark into two cells
+        const box = this.row(e, size, script);
+        return [box];
+      });
+    if (!rows.length) return undefined;
+    const gap = size * 0.25;
+    if (!isMatrix) {
+      const left = maxOf(rows.map(r => r[0].align ?? 0), 0);
+      const right = maxOf(rows.map(r => r[0].width - (r[0].align ?? 0)));
+      const heights = rows.map(r => r[0].ascent + r[0].descent);
+      const total = heights.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
+      const axis = size * 0.27;
+      return {
+        width: left + right, ascent: total / 2 + axis, descent: total / 2 - axis,
+        draw(out, x, baseline) {
+          let y = baseline + total / 2 + axis;
+          for (const [box] of rows) {
+            y -= box.ascent;
+            box.draw(out, x + left - (box.align ?? 0), y);
+            y -= box.descent + gap;
+          }
+        },
+      };
+    }
+    const cols = maxOf(rows.map(r => r.length), 0);
+    const colWidths = Array.from({ length: cols }, (_, c) => maxOf(rows.map(r => r[c]?.width ?? 0), 0));
+    const colGap = size * 0.8;
+    const rowAsc = rows.map(r => maxOf(r.map(b => b.ascent), 0)), rowDesc = rows.map(r => maxOf(r.map(b => b.descent), 0));
+    const total = rows.reduce((sum, _, i) => sum + rowAsc[i] + rowDesc[i], 0) + gap * (rows.length - 1);
+    const width = colWidths.reduce((a, b) => a + b, 0) + colGap * (cols - 1);
+    const axis = size * 0.27;
+    return {
+      width, ascent: total / 2 + axis, descent: total / 2 - axis,
+      draw(out, x, baseline) {
+        let y = baseline + total / 2 + axis;
+        rows.forEach((r, i) => {
+          y -= rowAsc[i];
+          let cx = x;
+          r.forEach((b, c) => { b.draw(out, cx + (colWidths[c] - b.width) / 2, y); cx += colWidths[c] + colGap; });
+          y -= rowDesc[i] + gap;
+        });
+      },
+    };
   }
 }

@@ -12,7 +12,9 @@
 // eighths of a point / 8, EMUs / 12700).
 
 import JSZip from 'jszip';
+import { posix } from 'path';
 import { pushAll } from '../arrays';
+import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
 
 export type RGB = [number, number, number];
@@ -443,7 +445,7 @@ interface FieldFrame { phase: 'instr' | 'result'; instr: string; computed: boole
 const COMPUTED_FIELD = /^\s*(PAGE|NUMPAGES)\b/;
 
 class Reader {
-  private fields: FieldFrame[] = [];
+  fields: FieldFrame[] = [];
 
   constructor(
     private styles: Styles,
@@ -531,7 +533,17 @@ class Reader {
     for (const el of elements(container)) {
       switch (local(nameOf(el))) {
         case 'r': this.run(el, paraRun, paragraph, change); break;
-        case 'hyperlink': case 'smartTag': case 'customXml': case 'fldSimple': case 'bdo': case 'dir':
+        case 'fldSimple': {
+          // A page number field is computed; any other shows its result
+          const field = COMPUTED_FIELD.exec(attr(el, 'instr') ?? '');
+          if (field) {
+            if (this.visible()) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props: { ...paraRun } });
+          } else {
+            this.inlines(el, paraRun, paragraph, change);
+          }
+          break;
+        }
+        case 'hyperlink': case 'smartTag': case 'customXml': case 'bdo': case 'dir':
           this.inlines(el, paraRun, paragraph, change); break;
         case 'sdt': this.inlines(child(el, 'sdtContent') ?? el, paraRun, paragraph, change); break;
         case 'ins': case 'moveTo': this.inlines(el, paraRun, paragraph, 'ins'); break;
@@ -732,12 +744,15 @@ interface Part { node: XmlNode; rels: Map<string, string> }
 
 /** The blocks of a part other than the document, read with its own relationships */
 function partBlocks(reader: Reader, part: Part, node: XmlNode = part.node): Block[] {
-  const outer = reader.rels;
+  const outer = reader.rels, outerFields = reader.fields;
   reader.rels = part.rels;
+  // Each story has its own fields: one left open in a header ends with it
+  reader.fields = [];
   try {
     return reader.blocks(node);
   } finally {
     reader.rels = outer;
+    reader.fields = outerFields;
   }
 }
 
@@ -775,18 +790,27 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
 /** The document `docx` holds, read for layout */
 export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const zip = await JSZip.loadAsync(docx);
-  const text = async (name: string) => zip.file(name)?.async('string');
+  // A part in the encoding it declares: a template's part may be UTF-16
+  const text = async (name: string) => {
+    const file = zip.file(name);
+    return file ? decodeXml(await file.async('uint8array')) : undefined;
+  };
   const document = parse(await text('word/document.xml'));
   if (!document) throw new Error('The .docx has no readable word/document.xml');
 
-  // A part's relationships: word/header1.xml's are in word/_rels/header1.xml.rels
+  // A part's relationships: word/header1.xml's are in word/_rels/header1.xml.rels,
+  // each target relative to the part's folder, or to the package's root
+  const relTypes = new Map<string, string>();
   const readRels = async (part: string) => {
     const map = new Map<string, string>();
-    const name = part.slice(part.lastIndexOf('/') + 1);
-    const root = parse(await text(part.slice(0, part.lastIndexOf('/') + 1) + '_rels/' + name + '.rels'));
+    const dir = posix.dirname(part);
+    const root = parse(await text(dir + '/_rels/' + posix.basename(part) + '.rels'));
     for (const rel of childrenNamed(root, 'Relationship')) {
+      if (attr(rel, 'TargetMode') === 'External') continue;
       const target = attr(rel, 'Target') ?? '';
-      map.set(attr(rel, 'Id') ?? '', target.startsWith('/') ? target.slice(1) : 'word/' + target);
+      const resolved = target.startsWith('/') ? target.slice(1) : posix.normalize(posix.join(dir, target));
+      map.set(attr(rel, 'Id') ?? '', resolved);
+      if (part === 'word/document.xml') relTypes.set(attr(rel, 'Id') ?? '', attr(rel, 'Type') ?? '');
     }
     return map;
   };
@@ -813,7 +837,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const reader = new Reader(styles, numbering, theme, media, rels);
   const partXml = new Map<string, Part>();
   for (const [id, target] of rels) {
-    if (!/\/(header|footer)\d*\.xml$/.test(target)) continue;
+    if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '')) continue;
     const node = parse(await text(target));
     if (node) partXml.set(id, { node, rels: await readRels(target) });
   }

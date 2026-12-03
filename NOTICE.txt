@@ -1,7 +1,8 @@
 PDF export bundles fonts under the SIL Open Font License 1.1 (Carlito;
 Liberation Serif and Liberation Mono) and the DejaVu fonts license
 (DejaVu Sans). Their license texts are in src/pdf-fonts/ (out/pdf-fonts/
-in the packaged extension).
+in the packaged extension); the CLI binary, which embeds the fonts, prints
+them with `manuscript-markdown --licenses`.
 
 This project includes code originally from vscode-criticmarkup
 (https://github.com/jloow/vscode-criticmarkup) by Joel Lööw,

@@ -58,6 +58,7 @@ Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with
 |------|-----------|-------------|---------|
 | `--help` | both | Show help message | — |
 | `--version` | both | Show version number | — |
+| `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
 | `--to <format>` | MD→DOCX | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
 | `--force` | both | Overwrite existing output files | `false` |

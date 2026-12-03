@@ -12,7 +12,7 @@
  *   bun scripts/pdf-page-parity.ts [--soffice <path>] [--out <dir>] <file.md | dir>...
  * Needs LibreOffice (soffice; or MANUSCRIPT_MARKDOWN_SOFFICE) and poppler's
  * pdfinfo and pdftotext. Exits 1 when a document is outside the tolerance:
- * the larger of 1 page and 5% of LibreOffice's count.
+ * the larger of 1 page and 5% of LibreOffice's count (not rounded).
  *
  * LibreOffice is given the faces PDF export draws in, so the two differ in
  * layout and not in fonts: Calibri is Carlito in both by default, and the
@@ -42,7 +42,7 @@ export const CONSOLAS_SUBSTITUTION_XCU = [
   '',
 ].join('\n');
 
-export const tolerance = (libreOfficePages: number) => Math.max(1, Math.round(libreOfficePages * 0.05));
+export const tolerance = (libreOfficePages: number) => Math.max(1, libreOfficePages * 0.05);
 
 /** LibreOffice's PDF of `docxPath`, written to `outDir` */
 export function libreOfficePdf(soffice: string, docxPath: string, outDir: string): string {
@@ -50,10 +50,12 @@ export function libreOfficePdf(soffice: string, docxPath: string, outDir: string
   try {
     mkdirSync(path.join(profile, 'user'), { recursive: true });
     writeFileSync(path.join(profile, 'user', 'registrymodifications.xcu'), CONSOLAS_SUBSTITUTION_XCU);
+    // A PDF left from an earlier run mustn't pass for this one's
+    const pdf = path.join(outDir, path.basename(docxPath, '.docx') + '.pdf');
+    rmSync(pdf, { force: true });
     const result = spawnSync(soffice, ['-env:UserInstallation=' + pathToFileURL(profile).href, '--headless', '--norestore',
       '--convert-to', 'pdf', '--outdir', outDir, docxPath], { encoding: 'utf8', timeout: 180_000 });
-    const pdf = path.join(outDir, path.basename(docxPath, '.docx') + '.pdf');
-    if (!existsSync(pdf)) throw new Error('LibreOffice wrote no PDF for ' + docxPath + ': ' + (result.stderr || result.error?.message || ''));
+    if (result.status !== 0 || !existsSync(pdf)) throw new Error('LibreOffice wrote no PDF for ' + docxPath + ': ' + (result.stderr || result.error?.message || 'status ' + result.status));
     return pdf;
   } finally {
     rmSync(profile, { recursive: true, force: true });
@@ -61,12 +63,16 @@ export function libreOfficePdf(soffice: string, docxPath: string, outDir: string
 }
 
 export function pageCount(pdf: string): number {
-  const out = spawnSync('pdfinfo', [pdf], { encoding: 'utf8' }).stdout;
-  return Number(/Pages:\s+(\d+)/.exec(out)?.[1] ?? 0);
+  const result = spawnSync('pdfinfo', [pdf], { encoding: 'utf8' });
+  const pages = Number(/Pages:\s+(\d+)/.exec(result.stdout ?? '')?.[1] ?? 0);
+  if (result.status !== 0 || !(pages > 0)) throw new Error('pdfinfo read no page count from ' + pdf + ': ' + (result.stderr || result.error?.message || ''));
+  return pages;
 }
 
 export function firstLines(pdf: string): string[] {
-  const text = spawnSync('pdftotext', ['-layout', pdf, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout;
+  const result = spawnSync('pdftotext', ['-layout', pdf, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error('pdftotext failed on ' + pdf + ': ' + (result.stderr || result.error?.message || ''));
+  const text = result.stdout;
   return text.split('\f').map(page => (page.split('\n').find(l => l.trim()) ?? '').replace(/\s+/g, ' ').trim());
 }
 

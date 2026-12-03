@@ -33,10 +33,25 @@ export const BUNDLED_FONT_FILES: string[] = [...BUNDLED_FAMILIES.flatMap(family 
   (['Regular', 'Bold', 'Italic', 'BoldItalic'] as FaceStyle[]).map(style => family + '-' + style + '.ttf')), SYMBOL_FONT_FILE];
 
 let embeddedFontFiles: Map<string, string> | undefined;
+let embeddedNotices: string[] | undefined;
 
-/** The CLI binary's bundled faces: their file names and where it holds them */
-export function registerBundledPdfFonts(files: Map<string, string>): void {
+/** The CLI binary's bundled faces: their file names and where it holds them,
+ *  and the texts of their licenses, which it prints for --licenses */
+export function registerBundledPdfFonts(files: Map<string, string>, notices?: string[]): void {
   embeddedFontFiles = files;
+  embeddedNotices = notices;
+}
+
+/** The licenses of the bundled fonts, and the project's NOTICE */
+export function bundledFontNotices(): string[] {
+  if (embeddedNotices) return embeddedNotices;
+  for (const dir of [path.join(__dirname, '..', 'pdf-fonts'), path.join(__dirname, 'pdf-fonts')]) {
+    if (!existsSync(dir)) continue;
+    const notice = [path.join(dir, '..', '..', 'NOTICE.txt'), path.join(dir, '..', 'NOTICE.txt')].find(f => existsSync(f));
+    return [...(notice ? [readFileSync(notice, 'utf8')] : []),
+      ...readdirSync(dir).filter(f => f.endsWith('.txt')).sort().map(f => readFileSync(path.join(dir, f), 'utf8'))];
+  }
+  return [];
 }
 
 function bundledFontPath(fileName: string): string {
@@ -66,7 +81,7 @@ const QUIET_SUBSTITUTES = new Set(['calibri', 'calibri light', 'carlito', 'conso
 /** The bundled face of a font's kind: monospaced, serif, or sans-serif */
 export function bundledFamilyFor(name: string): BundledFamily {
   const key = name.trim().toLowerCase();
-  if (METRIC_FACES[key]) return METRIC_FACES[key];
+  if (Object.prototype.hasOwnProperty.call(METRIC_FACES, key)) return METRIC_FACES[key];
   if (/mono|code|courier|consol|menlo|monaco/.test(key)) return 'LiberationMono';
   if (/times|serif|roman|georgia|garamond|cambria|palatino|book|minion|baskerville/.test(key) && !/sans/.test(key)) return 'LiberationSerif';
   return 'Carlito';
@@ -190,7 +205,18 @@ export class FontSet {
           // fall back to a bundled face
         }
       }
-      if (style === 'Regular') this.warnings.add('Font "' + name + '" not found; the PDF uses ' + bundledFamilyFor(name).replace('Liberation', 'Liberation ') + ' in its place');
+      const stand = bundledFamilyFor(name).replace('Liberation', 'Liberation ');
+      if (style === 'Regular') {
+        this.warnings.add('Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
+      } else {
+        // A family found without this style: say so; one not found at all is warned about once
+        if (!this.systemFiles.has(key + '|Regular')) this.systemFiles.set(key + '|Regular', this.findSystemFont(name, 'Regular'));
+        if (this.systemFiles.get(key + '|Regular')) {
+          this.warnings.add('Font "' + name + '" has no ' + style.replace('BoldItalic', 'bold italic').toLowerCase() + ' face; the PDF uses ' + stand + ' for it');
+        } else {
+          this.warnings.add('Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
+        }
+      }
     }
     return this.bundled(bundledFamilyFor(name), style);
   }
