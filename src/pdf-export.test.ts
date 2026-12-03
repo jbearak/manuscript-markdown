@@ -204,6 +204,14 @@ describe('more edge cases', () => {
     widths.length = 0;
     setter.set(parseOrdered('<m:oMath ' + M + '><m:eqArr><m:e><m:r><m:rPr><m:nor/></m:rPr><m:t>R&amp;D</m:t></m:r></m:e></m:eqArr></m:oMath>')![0], 11);
     expect(widths).toEqual(['R', '&', 'D']);
+    // As export writes it: \text{R\&D} keeps its &, the alignment mark aligns
+    const { latexToOmml } = await import('./latex-to-omml');
+    widths.length = 0;
+    const exported = parseOrdered('<m:oMath ' + M + '>' + latexToOmml('\\begin{aligned} \\text{R\\&D} &= x \\end{aligned}') + '</m:oMath>')![0];
+    const box = setter.set(exported, 11);
+    expect(widths.join('')).toContain('R&D');
+    expect(widths.filter(w => w === '&')).toHaveLength(1);
+    expect(box.width).toBeGreaterThan(0);
   });
 });
 

@@ -118,8 +118,9 @@ export class MathSetter {
         const sty = attr(child(rPr, 'sty'), 'val');
         const plain = sty === 'p' || sty === 'b' || !!child(rPr, 'nor');
         const t = elements(el).filter(n => local(nameOf(n)) === 't').map(textOf).join('');
-        // A run of text (m:nor), as \text{R\&D} writes, holds no alignment marks
-        return this.text(t, size, plain, sty === 'b' || sty === 'bi', first, script, !!child(rPr, 'nor'));
+        // Export writes an alignment mark as a run with no math style; a
+        // styled run (m:sty, m:nor), as \text{R\&D} writes, is text, its & an &
+        return this.text(t, size, plain, sty === 'b' || sty === 'bi', first, script, sty !== undefined || !!child(rPr, 'nor'));
       }
       case 'e': case 'num': case 'den': case 'sub': case 'sup': case 'deg': case 'fName': case 'lim': case 'oMath':
         return this.row(el, size, script);
