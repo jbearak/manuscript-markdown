@@ -539,7 +539,8 @@ class Reader {
           if (field) {
             // Shown as its result run is formatted
             const result = childrenNamed(el, 'r')[0];
-            if (this.visible()) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props: this.runProps(result, paraRun) });
+            const props = this.runProps(result, paraRun);
+            if (this.visible() && !props.hidden) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props });
           } else {
             this.inlines(el, paraRun, paragraph, change);
           }

@@ -138,7 +138,7 @@ describe('PDF export edge cases', () => {
     const zip = await JSZip.loadAsync(docx);
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     // A template's header: in a folder of its own, in UTF-16, with a simple PAGE field
-    const header = '<?xml version="1.0" encoding="UTF-16"?><w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r></w:fldSimple></w:p></w:hdr>';
+    const header = '<?xml version="1.0" encoding="UTF-16"?><w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r></w:fldSimple><w:fldSimple w:instr=" NUMPAGES "><w:r><w:rPr><w:vanish/></w:rPr><w:t>9</w:t></w:r></w:fldSimple></w:p></w:hdr>';
     zip.file('word/headers/running-title.xml', new Uint8Array([0xFF, 0xFE, ...Array.from(header).flatMap(c => [c.charCodeAt(0) & 0xFF, c.charCodeAt(0) >> 8])]));
     const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string'))
       .replace('</Relationships>', '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headers/running-title.xml"/></Relationships>');
@@ -175,6 +175,10 @@ describe('more edge cases', () => {
     const math = parseOrdered('<m:oMath ' + M + '><m:r><m:t>R&amp;D</m:t></m:r><m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:vanish/></w:rPr><m:t>% hidden</m:t></m:r></m:oMath>')![0];
     setter.set(math, 11);
     expect(widths).toEqual(['R', '&', 'D']);
+    // In a matrix inside an equation array, an & in a cell is an &
+    widths.length = 0;
+    setter.set(parseOrdered('<m:oMath ' + M + '><m:eqArr><m:e><m:r><m:t>x&amp;=</m:t></m:r><m:m><m:mr><m:e><m:r><m:t>a&amp;b</m:t></m:r></m:e></m:mr></m:m></m:e></m:eqArr></m:oMath>')![0], 11);
+    expect(widths).toEqual(['x', '=', 'a', '&', 'b']);
   });
 });
 

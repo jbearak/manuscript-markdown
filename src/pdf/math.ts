@@ -332,11 +332,14 @@ export class MathSetter {
         };
       }
       case 'eqArr': case 'm': {
-        if (local(nameOf(el)) === 'eqArr') this.eqArrDepth++;
+        // An & aligns an equation array's rows; in a matrix's cells, even
+        // one inside an equation array, it's an &
+        const outer = this.eqArrDepth;
+        this.eqArrDepth = local(nameOf(el)) === 'eqArr' ? outer + 1 : 0;
         try {
           return this.array(el, size, script);
         } finally {
-          if (local(nameOf(el)) === 'eqArr') this.eqArrDepth--;
+          this.eqArrDepth = outer;
         }
       }
       case 'rPr': case 'ctrlPr': case 'oMathParaPr':

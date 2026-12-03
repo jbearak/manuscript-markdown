@@ -800,8 +800,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     while (n < entry.items.length) {
       const it = entry.items[n];
       const h = 'height' in it ? it.height : 0;
-      // At least one item on a page with no other note, so a note taller than a page still progresses
-      if (page.carry.length || (h > room + 0.01 && (n > 0 || page.notes.length > 0))) break;
+      // At least one item on a page of notes alone, so a note taller than a
+      // page still progresses; never over body text, where it continues on the next page
+      if (page.carry.length || (h > room + 0.01 && (n > 0 || page.notes.length > 0 || hasContent()))) break;
       room -= h;
       n++;
     }
