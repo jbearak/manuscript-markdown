@@ -235,6 +235,11 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       const items = (id: string) => (packageJson.contributes?.menus?.[id] || [])
         .map((e: any) => ({ command: e.command, group: e.group }));
       expect(items('markdown.preview.bibliography')).toEqual(items('bibtex.actions'));
+
+      // Zotero only where the commands can reach it: not in a remote or web window
+      for (const entry of packageJson.contributes?.menus?.['markdown.preview.bibliography'] || []) {
+        expect(entry.when).toBe(entry.command.includes('Zotero') ? '!remoteName && !isWeb' : undefined);
+      }
     });
 
     it('groups every YAML frontmatter setting into submenus', () => {

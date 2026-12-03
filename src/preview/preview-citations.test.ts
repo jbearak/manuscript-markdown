@@ -245,9 +245,9 @@ describe('preview citations', () => {
     expect(remote).not.toContain('manuscript-markdown-citation-action');
     expect(remote).not.toContain('manuscript-markdown-citation-actions');
 
-    // Nothing to act on for a key the .bib file hasn't
+    // The commands act on the file, so a key it hasn't still offers them
     const missing = render('See [@ghost].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Reveal in Finder', zotero: true } });
-    expect(missing).not.toContain('manuscript-markdown-citation-action');
+    expect(missing).toContain('manuscript-markdown-citation-action');
   });
 
   test('a key the .bib file hasn\'t shows its note in the popup, with no link', () => {

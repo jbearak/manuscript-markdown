@@ -284,7 +284,7 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
       : '';
     return '<span class="manuscript-markdown-citation-item">' + text + source + '</span>';
   });
-  if (citations.bibPath && citations.actions && keys.some(key => citations.entries.has(key))) {
+  if (citations.bibPath && citations.actions) {
     items.push(actionsHtml(citations.bibPath, citations.actions));
   }
   return '<span class="manuscript-markdown-citation-popup" aria-hidden="true">' + items.join('') + '</span>';

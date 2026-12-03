@@ -956,10 +956,12 @@
       "markdown.preview.bibliography": [
         {
           "command": "manuscript-markdown.syncBibliographyFromZotero",
+          "when": "!remoteName && !isWeb",
           "group": "1_zotero@1"
         },
         {
           "command": "manuscript-markdown.pushBibliographyToZotero",
+          "when": "!remoteName && !isWeb",
           "group": "1_zotero@2"
         },
         {

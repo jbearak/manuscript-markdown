@@ -2002,7 +2002,9 @@ function previewBibliographyActions(extensionId: string): PreviewBibliographyAct
  *  command asks before it changes anything. */
 async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
 	const match = /^\/bibliography\/(reveal|sync|push)$/.exec(uri.path);
-	const bibPath = new URLSearchParams(uri.query).get('path') ?? '';
+	// VS Code gives the query decoded, so the path is all that follows
+	// path=, & and + as they are
+	const bibPath = uri.query.startsWith('path=') ? uri.query.slice('path='.length) : '';
 	if (!match || !path.isAbsolute(bibPath) || !bibPath.toLowerCase().endsWith('.bib')
 		|| !await fileExists(vscode.Uri.file(bibPath))) {
 		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
