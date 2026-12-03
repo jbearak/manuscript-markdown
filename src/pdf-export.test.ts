@@ -138,7 +138,7 @@ describe('PDF export edge cases', () => {
     const zip = await JSZip.loadAsync(docx);
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     // A template's header: in a folder of its own, in UTF-16, with a simple PAGE field
-    const header = '<?xml version="1.0" encoding="UTF-16"?><w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:hdr>';
+    const header = '<?xml version="1.0" encoding="UTF-16"?><w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r></w:fldSimple></w:p></w:hdr>';
     zip.file('word/headers/running-title.xml', new Uint8Array([0xFF, 0xFE, ...Array.from(header).flatMap(c => [c.charCodeAt(0) & 0xFF, c.charCodeAt(0) >> 8])]));
     const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string'))
       .replace('</Relationships>', '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headers/running-title.xml"/></Relationships>');
@@ -153,6 +153,8 @@ describe('PDF export edge cases', () => {
       .toEqual([5, 'lowerRoman', true, true]);
     const even = model.sections[0].headers.even![0];
     expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
+    // The page number is set as the field's result run is: bold
+    expect(even.kind === 'p' && even.inlines[1].kind === 'field' && even.inlines[1].props.bold).toBe(true);
   });
 });
 

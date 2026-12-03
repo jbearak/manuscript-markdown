@@ -537,7 +537,9 @@ class Reader {
           // A page number field is computed; any other shows its result
           const field = COMPUTED_FIELD.exec(attr(el, 'instr') ?? '');
           if (field) {
-            if (this.visible()) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props: { ...paraRun } });
+            // Shown as its result run is formatted
+            const result = childrenNamed(el, 'r')[0];
+            if (this.visible()) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props: this.runProps(result, paraRun) });
           } else {
             this.inlines(el, paraRun, paragraph, change);
           }
@@ -569,12 +571,18 @@ class Reader {
     }
   }
 
-  private run(r: XmlNode, paraRun: RunProps, paragraph: Paragraph, change: 'ins' | 'del' | undefined): void {
+  /** A run's properties: the paragraph's, its character style's, its own */
+  private runProps(r: XmlNode | undefined, paraRun: RunProps): RunProps {
     const rPr = child(r, 'rPr');
     const props = { ...paraRun };
     const rStyle = attr(child(rPr, 'rStyle'), 'val');
     for (const s of this.styles.chain(rStyle)) applyRPr(props, s.rPr, this.theme);
     applyRPr(props, rPr, this.theme);
+    return props;
+  }
+
+  private run(r: XmlNode, paraRun: RunProps, paragraph: Paragraph, change: 'ins' | 'del' | undefined): void {
+    const props = this.runProps(r, paraRun);
     if (props.hidden) return;
     const push = (inline: Inline) => { if (this.visible()) paragraph.inlines.push(inline); };
     for (const el of elements(r)) {
@@ -862,10 +870,10 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   }
   const finalSect = readSection(child(body, 'sectPr'), reader, id => partXml.get(id));
   sections.push({ ...finalSect, blocks });
-  // A section without its own headers continues the previous one's
+  // A section without its own header or footer of a type continues the previous one's
   for (let i = 1; i < sections.length; i++) {
     for (const kind of ['headers', 'footers'] as const) {
-      if (!Object.keys(sections[i][kind]).length) sections[i][kind] = sections[i - 1][kind];
+      sections[i][kind] = { ...sections[i - 1][kind], ...sections[i][kind] };
     }
   }
 
