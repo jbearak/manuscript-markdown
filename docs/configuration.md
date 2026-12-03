@@ -42,5 +42,5 @@ All settings are under the `manuscriptMarkdown` namespace in VS Code settings.
 | `tableIndent` | integer | `2` | Number of spaces per indent level for HTML tables in DOCX to Markdown conversion |
 | `pipeTableMaxLineWidth` | integer | `120` | Maximum line width for pipe tables in DOCX→MD conversion. Tables exceeding this width fall back to HTML. Set to `0` to always use HTML tables, but for a table whose cells hold what an HTML cell can't, such as a comment, which is a grid table |
 | `blockquoteStyle` | string | `"GitHub"` | Word paragraph style for blockquotes on MD→DOCX export: `Quote`, `IntenseQuote`, or `GitHub` |
-| `libreOfficePath` | string | `""` | Path to LibreOffice's `soffice` program for **Export to PDF**. Empty finds it on `PATH` or where LibreOffice installs |
+| `libreOfficePath` | string | `""` | Path to LibreOffice's `soffice` program for **Export to PDF**. Empty finds it on `PATH` or where LibreOffice installs. Read only from user (or remote machine) settings, so a workspace can't choose the program it runs |
 | `exportToWordExistingFile` | string | `"ask"` | What MD→DOCX and MD→PDF export do when the `.docx` or `.pdf` already exists: `ask` shows the Replace dialog; `replace` overwrites it without asking, writing to a symlink's target; `replaceSymlink` overwrites it without asking, replacing a symlink with a regular file |

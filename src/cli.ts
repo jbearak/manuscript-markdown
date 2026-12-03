@@ -342,6 +342,9 @@ async function runMdToDocx(options: CliOptions) {
   // export would write. A PDF lays out the .docx Export to Word writes, so
   // it reuses the .docx beside the source, as export to .docx does.
   const format = mdExportFormat(options);
+  if (format === 'pdf' && options.outputPath && path.extname(options.outputPath).toLowerCase() !== '.pdf') {
+    throw new Error('A PDF export needs a .pdf --output path: ' + options.outputPath);
+  }
   let templateDocx: Uint8Array | undefined;
   const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
   const templateCandidate = format === 'pdf' ? deriveMdToDocxPath(options.inputPath) : outPath;

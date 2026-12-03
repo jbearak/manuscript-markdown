@@ -1422,6 +1422,7 @@
         },
         "manuscriptMarkdown.libreOfficePath": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "markdownDescription": "Path to LibreOffice's `soffice` program, which Export to PDF uses to lay out the exported .docx. Empty finds it on PATH or where LibreOffice installs."
         },

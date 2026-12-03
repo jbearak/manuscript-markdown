@@ -388,6 +388,8 @@ test.if(process.platform !== 'win32')('MD→PDF hands soffice the .docx export w
     expect(fs.existsSync(path.join(tempDir, 'paper.docx'))).toBe(false);
 
     await expect(runCli([inputPath, '--to', 'pdf', '--soffice', soffice])).rejects.toThrow(/Output file already exists:.*paper\.pdf/);
+    await expect(runCli([inputPath, '--to', 'pdf', '--output', path.join(tempDir, 'paper.docx'), '--soffice', soffice]))
+      .rejects.toThrow('A PDF export needs a .pdf --output path');
     const other = path.join(tempDir, 'other.pdf');
     expect(await runCli([inputPath, '--output', other, '--soffice', soffice])).toEqual([other]);
   } finally {
