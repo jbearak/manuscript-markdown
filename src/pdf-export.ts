@@ -57,7 +57,6 @@ export function knownSofficePaths(platform: NodeJS.Platform, env: NodeJS.Process
     '/usr/lib/libreoffice/program/soffice',
     '/opt/libreoffice/program/soffice',
     '/snap/bin/libreoffice',
-    '/var/lib/flatpak/exports/bin/org.libreoffice.LibreOffice',
   ];
 }
 
