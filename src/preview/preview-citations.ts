@@ -19,6 +19,7 @@ import {
   bibliographyShown, citationShown, citationStyleName, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
   type CitationCluster, type CiteprocEngine,
 } from '../citation-engine';
+import { forgetStyleFiles } from '../csl-loader';
 import { parseFrontmatter } from '../frontmatter';
 import { citationKeysAsExported, missingKeyNoteLines } from '../md-to-docx';
 import { getOutputBasePath } from '../output-conflicts';
@@ -120,6 +121,7 @@ export function clearPreviewCitationCaches(): void {
   fileCache.clear();
   parsedCache.clear();
   engineCache.clear();
+  forgetStyleFiles();
 }
 
 function parsedBibliography(text: string): { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> } {
@@ -169,8 +171,11 @@ export function previewCitations(
   let engine: CiteprocEngine | undefined;
   if (file && styleName) {
     const sourceDir = docPath ? dirname(docPath) : undefined;
-    engine = remember(engineCache, [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0'),
+    const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0');
+    engine = remember(engineCache, key,
       () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, { sourceDir, cslCacheDir: options.cslCacheDir }, []).engine })).engine;
+    // A style not found is looked for again on the next render, as it may be there by then
+    if (!engine) engineCache.delete(key);
   }
   const { citedKeys, missingKeys } = citationKeysAsExported(source, entries);
   // Registered again on every render, as the engine may be one made before

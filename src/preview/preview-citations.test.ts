@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
 import { clearPreviewCitationCaches, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
@@ -371,5 +371,25 @@ describe('preview citations', () => {
     md.use(manuscriptMarkdownPlugin);
     md.render('Cited [@doe2019].\n\n<!-- embed: data.csv -->\n\n<!-- embed: part.md -->\n', { currentDocument: DOC_PATH });
     expect(reads.sort()).toEqual(['/project/data.csv', '/project/part.md']);
+  });
+
+  test('a .csl file found, or changed, after a render is read on the next', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-csl-'));
+    try {
+      const doc = join(dir, 'paper.md');
+      const source = '---\ncsl: mine.csl\n---\n\nText [@doe2019].\n';
+      const options = { readBibliography: () => ({ path: join(dir, 'paper.bib'), text: BIB }) };
+      const shown = () => previewParts(render(source, options, doc)).paragraphs[0];
+      expect(shown()).toBe('Text (Doe 2019).');
+      const apa = readFileSync(join(import.meta.dir, '../csl-styles/apa.csl'), 'utf8');
+      writeFileSync(join(dir, 'mine.csl'), apa);
+      expect(shown()).toBe('Text (Doe, 2019).');
+      writeFileSync(join(dir, 'mine.csl'), apa.replace(/<citation\b[\s\S]*<\/citation>/, '<citation><layout prefix="[" suffix="]"><text variable="title"/></layout></citation>'));
+      clearPreviewCitationCaches();
+      expect(shown()).toBe('Text [A Book about $5 Things].');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
   });
 });
