@@ -753,6 +753,8 @@ interface PageState {
   notes: NoteEntry[];
   /** Footnote items that didn't fit, continued at the next page's foot */
   carry: Item[];
+  /** Tables whose header rows this page has shown again, or chose not to */
+  repeatedHeaders: Set<Item[]>;
   sectionPage: number;
   /** The page began where the last ran out of room */
   flowed: boolean;
@@ -769,7 +771,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   const contentWidth = (s: Section) => s.width - s.margins.left - s.margins.right;
   const newPage = (section: Section, sectionStart = false, flowed = false) => {
     const carried = page?.carry ?? [];
-    page = { section, placed: [], y: section.margins.top, notes: [], carry: [], sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, flowed };
+    page = { section, placed: [], y: section.margins.top, notes: [], carry: [], repeatedHeaders: new Set(), sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, flowed };
     pages.push(page);
     // A footnote continued from the last page: as much as fits
     if (carried.length) addNote({ items: carried });
@@ -832,11 +834,16 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (item.type === 'row' && item.headers.length) {
           if (!tableStart.has(item.headers)) tableStart.set(item.headers, pages.length);
           else if (!item.header && !hasContent() && tableStart.get(item.headers)! < pages.length) {
-            for (const h of item.headers) {
-              if (h.type !== 'row' || page.y + h.height > limit()) break;
-              page.placed.push({ item: h, top: page.y, repeated: true });
-              page.y += h.height;
+            // Once a page, and only where the row, or a part of it, fits below them
+            const headersHeight = heightOf(item.headers);
+            const room = limit() - page.y - headersHeight;
+            if (!page.repeatedHeaders.has(item.headers) && (item.height <= room + 0.01 || item.split?.(room))) {
+              for (const h of item.headers) {
+                page.placed.push({ item: h, top: page.y, repeated: true });
+                page.y += heightOf([h]);
+              }
             }
+            page.repeatedHeaders.add(item.headers);
           }
         }
         if (page.y + item.height <= limit(item.notes) + 0.01 && !page.carry.length) {
@@ -854,7 +861,14 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           }
         }
         if (!hasContent()) {
-          placeContent(item);
+          // A page with nothing on it takes the item even if it overflows;
+          // one whose foot a continued footnote fills passes it on
+          if (page.notes.length || page.carry.length) {
+            newPage(page.section, false, true);
+            place(item);
+          } else {
+            placeContent(item);
+          }
           return;
         }
         // Move the run of items kept with this one to the next page
@@ -932,5 +946,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   });
 
   const pdf = await doc.save();
-  return { pdf, warnings: [...fontSet.warnings, ...layout.warnings, ...layout.missingWarning()] };
+  const columns = model.sections.some(s => s.columns > 1)
+    ? ['The PDF sets a section of more than one column in a single column, so it can take more pages than in Word']
+    : [];
+  return { pdf, warnings: [...fontSet.warnings, ...layout.warnings, ...layout.missingWarning(), ...columns] };
 }

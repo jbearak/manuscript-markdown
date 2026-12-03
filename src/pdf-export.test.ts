@@ -89,10 +89,19 @@ describe('PDF export edge cases', () => {
     expect(doc.getPageCount()).toBe(2);
   });
 
-  it('places a row after a header row that nearly fills the page', async () => {
-    const header = Array.from({ length: 50 }, (_, i) => 'h' + i).join('<br>');
-    const { doc } = await pdfOf('Intro.\n\n| ' + header + ' |\n|---|\n| short |\n| next |\n');
-    expect(doc.getPageCount()).toBeGreaterThan(0);
+  it('repeats a header row once a page, and only where a row fits below it', async () => {
+    const lines = (n: number, p: string) => Array.from({ length: n }, (_, i) => p + i).join('<br>');
+    // A tall header with a short row once overflowed the stack
+    expect((await pdfOf('| ' + lines(50, 'H') + ' |\n|---|\n| Body |\n')).doc.getPageCount()).toBe(2);
+    // A one-line header over a 120-line cell: three pages, not one per header copy
+    expect((await pdfOf('| HEADER |\n|---|\n| ' + lines(120, 'L') + ' |\n')).doc.getPageCount()).toBe(3);
+  });
+
+  it('starts body text below a footnote continued onto its page', async () => {
+    const long = Array.from({ length: 300 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
+    const { doc } = await pdfOf('Start.[^1]\n\n# After\n\n' + Array.from({ length: 80 }, (_, i) => 'Body ' + i + '.').join('\n\n') + '\n\n[^1]: ' + long + '\n');
+    // The note fills pages 1 to 3; the body resumes on page 4
+    expect(doc.getPageCount()).toBe(7);
   });
 
   it('warns about characters no font has, and images it does not draw', async () => {

@@ -111,6 +111,8 @@ export interface Section {
   /** The number of the section's first page, where it restarts numbering (w:pgNumType) */
   pageNumberStart?: number;
   pageNumberFormat: string;
+  /** Columns the section's text flows in (w:cols); the PDF sets one */
+  columns: number;
   headers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   footers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   blocks: Block[];
@@ -760,6 +762,7 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
   return {
     pageNumberStart: num(attr(pgNumType, 'start')),
     pageNumberFormat: attr(pgNumType, 'fmt') ?? 'decimal',
+    columns: num(attr(child(sectPr, 'cols'), 'num')) ?? 1,
     width, height,
     margins: { top: m('top', 1440), right: m('right', 1440), bottom: m('bottom', 1440), left: m('left', 1440), header: m('header', 720), footer: m('footer', 720) },
     type: typeVal === 'continuous' || typeVal === 'evenPage' || typeVal === 'oddPage' ? typeVal : 'nextPage',
