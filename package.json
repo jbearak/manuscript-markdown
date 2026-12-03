@@ -577,7 +577,7 @@
       ],
       "editor/title": [
         {
-          "command": "manuscript-markdown.exportToWord",
+          "submenu": "markdown.exportDocx",
           "when": "activeWebviewPanelId == 'markdown.preview' || activeCustomEditorId == 'vscode.markdown.preview.editor'",
           "group": "navigation@99"
         },
@@ -894,12 +894,12 @@
       "markdown.exportDocx": [
         {
           "command": "manuscript-markdown.exportToWord",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId == markdown || activeWebviewPanelId == 'markdown.preview' || activeCustomEditorId == 'vscode.markdown.preview.editor'",
           "group": "1_export@1"
         },
         {
           "command": "manuscript-markdown.exportToWordWithTemplate",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId == markdown || activeWebviewPanelId == 'markdown.preview' || activeCustomEditorId == 'vscode.markdown.preview.editor'",
           "group": "1_export@2"
         },
         {
