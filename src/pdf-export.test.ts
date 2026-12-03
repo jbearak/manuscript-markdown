@@ -173,6 +173,13 @@ describe('more edge cases', () => {
     expect(doc.getPageCount()).toBe(2);
   });
 
+  it("keeps a row's lines before a long note's reference on the page", async () => {
+    const cell = Array.from({ length: 20 }, (_, i) => 'A' + i).join('<br>') + '<br>MID[^1]<br>' + Array.from({ length: 20 }, (_, i) => 'B' + i).join('<br>');
+    const note = Array.from({ length: 120 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    // A0–A19 on page 1; MID with its note on page 2; the rest of B on page 3
+    expect((await pdfOf('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(3);
+  });
+
   it('starts no page for the space after the last line', async () => {
     // 24 paragraphs and a code block end at the foot of the first page
     const md = Array.from({ length: 24 }, (_, i) => 'Paragraph ' + i + '.').join('\n\n') + '\n\n```\ncode\n```\n';
