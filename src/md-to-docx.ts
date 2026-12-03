@@ -13,7 +13,7 @@ import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { preprocessEmbedsTracked } from './embed-preprocess';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -4623,7 +4623,6 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
 export function citationKeysAsExported(
   source: string,
   bibEntries: Map<string, BibtexEntry>,
-  embeds?: { resolver: EmbedResolver; documentPath: string; maxDtaFileSize?: number },
 ): { citedKeys: string[]; missingKeys: string[] } {
   const written = normalizeNewlines(source);
   const closing = closingFenceAtEnd(maskFrontmatter(written));
@@ -4632,14 +4631,8 @@ export function citationKeysAsExported(
   const notes = missingKeyNoteLines(body);
   const bodyStripped = notes ? body.split('\n').filter((_line, k) => !notes.has(k)).join('\n') : body;
   const { cleaned, definitions: footnoteDefs } = extractFootnoteDefinitions(bodyStripped);
+  // An embed, which export writes as a table in HTML, holds no citation it reads
   let bodyForParsing = cleaned;
-  if (embeds) {
-    const embedOpts = embeds.maxDtaFileSize != null ? { maxDtaFileSize: embeds.maxDtaFileSize } : undefined;
-    bodyForParsing = preprocessEmbedsTracked(cleaned, embeds.resolver, embeds.documentPath, 0, embedOpts).output;
-    for (const [label, noteBody] of footnoteDefs) {
-      footnoteDefs.set(label, preprocessEmbedsTracked(noteBody, embeds.resolver, embeds.documentPath, 0, embedOpts).output);
-    }
-  }
   const tableNumberFormat: TableNumberFormat = {
     digits: frontmatter.tableDigits,
     decimalMark: frontmatter.tableDecimalMark,

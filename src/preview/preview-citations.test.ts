@@ -358,4 +358,18 @@ describe('preview citations', () => {
     expect(reads).toBe(0);
     expect(html).not.toContain('manuscript-markdown-bibliography');
   });
+
+  test('an embedded table is read once per render', () => {
+    const reads: string[] = [];
+    const resolver = {
+      readFile: (path: string) => { reads.push(path); return new TextEncoder().encode(path.endsWith('.md') ? 'Embedded [@lee2021].\n' : 'a,b\n1,2\n'); },
+      resolveRelative: (base: string, rel: string) => base.replace(/[^/]*$/, '') + rel,
+    };
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptCitationOptions = citationOptions();
+    md.manuscriptEmbedResolver = resolver;
+    md.use(manuscriptMarkdownPlugin);
+    md.render('Cited [@doe2019].\n\n<!-- embed: data.csv -->\n\n<!-- embed: part.md -->\n', { currentDocument: DOC_PATH });
+    expect(reads.sort()).toEqual(['/project/data.csv', '/project/part.md']);
+  });
 });

@@ -2852,10 +2852,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     md.set({ breaks: metadata.breaks ?? false });
     // The document's citations, as export reads them from the source as written
     try {
-      env.citations = previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {},
-        md.manuscriptEmbedResolver && docPath
-          ? { resolver: md.manuscriptEmbedResolver, documentPath: docPath, maxDtaFileSize: md.manuscriptEmbedOptions?.maxDtaFileSize }
-          : undefined);
+      env.citations = previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {});
     } catch {
       // Citations show as written, as before, where they can't be read
       env.citations = undefined;

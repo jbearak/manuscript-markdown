@@ -19,7 +19,6 @@ import {
   bibliographyShown, citationShown, citationStyleName, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
   type CitationCluster, type CiteprocEngine,
 } from '../citation-engine';
-import type { EmbedResolver } from '../embed-preprocess';
 import { parseFrontmatter } from '../frontmatter';
 import { citationKeysAsExported, missingKeyNoteLines } from '../md-to-docx';
 import { getOutputBasePath } from '../output-conflicts';
@@ -153,13 +152,11 @@ export function previewCitations(
   source: string,
   docPath: string | undefined,
   options: PreviewCitationOptions,
-  embeds?: { resolver: EmbedResolver; documentPath: string; maxDtaFileSize?: number },
 ): PreviewCitations {
-  // Every citation, and every note of a missing key, holds an @, and so
-  // does the document an embed brings one in from, where its directive
-  // is: a document with none has nothing to show, and the preview reads
-  // it no further
-  if (!source.includes('@') && !/<!--\s*embed:/.test(source)) {
+  // Every citation, and every note of a missing key, holds an @: a
+  // document with none has nothing to show, and the preview reads it no
+  // further. An embed, a table in HTML, holds none export reads.
+  if (!source.includes('@')) {
     return { entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], missingKeys: [], hangingIndent: true, noteLines: new Set() };
   }
   const { metadata, body } = parseFrontmatter(source);
@@ -175,7 +172,7 @@ export function previewCitations(
     engine = remember(engineCache, [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0'),
       () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, { sourceDir, cslCacheDir: options.cslCacheDir }, []).engine })).engine;
   }
-  const { citedKeys, missingKeys } = citationKeysAsExported(source, entries, embeds);
+  const { citedKeys, missingKeys } = citationKeysAsExported(source, entries);
   // Registered again on every render, as the engine may be one made before
   engine?.updateItems(citedKeys);
   const bibliography = engine && citedKeys.length > 0 ? bibliographyShown(engine) ?? [] : [];
