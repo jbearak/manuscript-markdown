@@ -31,7 +31,6 @@ export interface CliOptions {
   colors: ColorScheme;
   /** What a Markdown input exports to: --to, else --output's extension, else docx */
   to?: 'docx' | 'pdf';
-  sofficePath?: string;
 }
 
 export function parseArgs(argv: string[]): CliOptions {
@@ -84,8 +83,6 @@ export function parseArgs(argv: string[]): CliOptions {
         throw new Error('Invalid output format "' + format + '". Use docx or pdf');
       }
       options.to = format;
-    } else if (arg === '--soffice') {
-      options.sofficePath = requireValue('--soffice');
     } else if (arg === '--bib') {
       options.bibPath = requireValue('--bib');
     } else if (arg === '--template') {
@@ -168,7 +165,7 @@ function showHelp() {
 
 Convert between Manuscript Markdown and DOCX, or export Markdown to PDF.
 Conversion direction is determined by input file extension.
-PDF export lays out the DOCX export with LibreOffice, which must be installed.
+A PDF is the DOCX export laid out as pages, with about as many as Word gives it.
 "manuscript-markdown zotero --help" describes pushing a bibliography to Zotero.
 
 Options:
@@ -177,7 +174,6 @@ Options:
   --output <path>                 Output file path
   --force                         Overwrite existing output files
   --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
-  --soffice <path>                LibreOffice's soffice program (PDF; default: found on PATH or where LibreOffice installs)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --template <path>               Template DOCX file (MD→DOCX)
@@ -358,13 +354,6 @@ async function runMdToDocx(options: CliOptions) {
   }
   // Check output conflict
   assertNoMdToDocxConflict(outPath, options.force);
-  // Find LibreOffice before the conversion, so a missing one fails fast
-  let sofficePath: string | undefined;
-  if (format === 'pdf') {
-    const { findSoffice, LIBREOFFICE_NOT_FOUND_MESSAGE } = await import('./pdf-export');
-    sofficePath = findSoffice(options.sofficePath);
-    if (!sofficePath) throw new Error(LIBREOFFICE_NOT_FOUND_MESSAGE);
-  }
 
   const authorName = resolveAuthor(options.authorName);
 
@@ -391,15 +380,18 @@ async function runMdToDocx(options: CliOptions) {
     embedResolver,
   });
 
-  if (sofficePath) {
+  const warnings = [...result.warnings];
+  if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
-    fs.writeFileSync(outPath, await convertDocxToPdf(result.docx, { sofficePath }));
+    const pdf = await convertDocxToPdf(result.docx);
+    fs.writeFileSync(outPath, pdf.pdf);
+    warnings.push(...pdf.warnings);
   } else {
     fs.writeFileSync(outPath, result.docx);
   }
   console.log(outPath);
 
-  for (const warning of result.warnings) {
+  for (const warning of warnings) {
     console.error(`Warning: ${warning}`);
   }
 }

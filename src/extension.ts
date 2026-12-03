@@ -15,7 +15,7 @@ import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx, hasCitations } from './md-to-docx';
-import { convertDocxToPdf, findSoffice, LIBREOFFICE_NOT_FOUND_MESSAGE } from './pdf-export';
+import { convertDocxToPdf } from './pdf-export';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
@@ -852,7 +852,7 @@ export function activate(context: vscode.ExtensionContext) {
 	);
 
 	// Register Markdown to PDF export command: the .docx Export to Word
-	// writes, laid out by LibreOffice (see pdf-export.ts)
+	// writes, laid out as pages (see pdf-export.ts)
 	context.subscriptions.push(
 		vscode.commands.registerCommand('manuscript-markdown.exportToPdf', async (uri?: vscode.Uri) => {
 			try {
@@ -1800,17 +1800,6 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		return;
 	}
 
-	// A PDF is the .docx Export to Word writes, laid out by LibreOffice, so
-	// find LibreOffice before converting: a missing one fails fast.
-	let sofficePath: string | undefined;
-	if (format === 'pdf') {
-		const configured = vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('libreOfficePath', '');
-		sofficePath = findSoffice(configured);
-		if (!sofficePath) {
-			throw new Error(LIBREOFFICE_NOT_FOUND_MESSAGE);
-		}
-	}
-
 	const siblingDocxUri = docxUriForSource(input.sourceUri);
 	const siblingDocxExists = await fileExists(siblingDocxUri);
 
@@ -1862,12 +1851,10 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		return;
 	}
 
-	const output = sofficePath
-		? await vscode.window.withProgress(
-			{ location: vscode.ProgressLocation.Notification, title: 'Exporting to PDF with LibreOffice…' },
-			() => convertDocxToPdf(result.docx, { sofficePath: sofficePath! })
-		)
-		: result.docx;
+	// A PDF is the .docx Export to Word writes, laid out as pages
+	const pdf = format === 'pdf' ? await convertDocxToPdf(result.docx) : undefined;
+	const output = pdf ? pdf.pdf : result.docx;
+	const warnings = pdf ? [...result.warnings, ...pdf.warnings] : result.warnings;
 
 	if (docxOutput.unlinkSymlink) {
 		const stat = await fs.promises.lstat(docxOutput.uri.fsPath);
@@ -1884,7 +1871,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	}
 	const docxUri = docxOutput.uri;
 
-	await showPostExportNotification(docxUri, result.warnings, format);
+	await showPostExportNotification(docxUri, warnings, format);
 }
 
 async function showPostExportNotification(docxUri: vscode.Uri, warnings: string[], format: ExportFormat = 'docx'): Promise<void> {
