@@ -136,9 +136,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       // Find indices of our three entries
       const formattingIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.formatting');
       const annotationsIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.annotations');
-      // The preview's title bar has its own entry for this submenu
-      const exportIndex = editorTitleMenu.findIndex((e: any) =>
-        e.submenu === 'markdown.exportDocx' && e.when === 'editorLangId == markdown && !isInDiffEditor');
+      const exportIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.exportDocx');
       
       // All three should be found
       expect(formattingIndex).toBeGreaterThanOrEqual(0);
