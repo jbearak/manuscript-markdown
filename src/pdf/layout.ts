@@ -837,7 +837,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // Once a page, and only where the row, or a part of it, fits below them
             const headersHeight = heightOf(item.headers);
             const room = limit(item.notes) - page.y - headersHeight;
-            if (!page.repeatedHeaders.has(item.headers) && (item.height <= room + 0.01 || item.split?.(room))) {
+            // A split row's first part is checked against its own notes when it's placed
+            if (!page.repeatedHeaders.has(item.headers) && (item.height <= room + 0.01 || item.split?.(limit() - page.y - headersHeight))) {
               for (const h of item.headers) {
                 page.placed.push({ item: h, top: page.y, repeated: true });
                 page.y += heightOf([h]);
