@@ -873,8 +873,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (item.type === 'row' && item.split) {
           // Split where the first part fits with its own notes: try the room
           // without notes, else the room left by all the row's notes
-          let parts = item.split(limit() - page.y);
-          if (parts && parts[0].type === 'row' && parts[0].height > limit(parts[0].notes) - page.y + 0.01) parts = item.split(limit(item.notes) - page.y);
+          // (on a page with nothing else, the split without notes, whose notes then continue on the next page)
+          const bare = item.split(limit() - page.y);
+          let parts = bare;
+          if (bare && bare[0].type === 'row' && bare[0].height > limit(bare[0].notes) - page.y + 0.01) {
+            parts = item.split(limit(item.notes) - page.y) ?? (hasContent() ? undefined : bare);
+          }
           if (parts) {
             place(parts[0]);
             newPage(page.section, false, true);
