@@ -9,7 +9,7 @@ import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
-import { clearPreviewCitationCaches } from './preview/preview-citations';
+import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
@@ -462,25 +462,42 @@ export function activate(context: vscode.ExtensionContext) {
 		})
 	);
 
+	// The .bib file's commands a preview's citation popup links to (see
+	// PreviewBibliographyActions)
+	context.subscriptions.push(
+		vscode.window.registerUriHandler({
+			handleUri: uri => handleBibliographyActionUri(uri, context.secrets),
+		})
+	);
+
 	// Register Sync Bibliography from Zotero command
 	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.syncBibliographyFromZotero', () =>
-			syncBibliographyFromZotero()
+		vscode.commands.registerCommand('manuscript-markdown.syncBibliographyFromZotero', (uri?: vscode.Uri) =>
+			syncBibliographyFromZotero(uri)
 		)
 	);
 
 	// Register Push Bibliography to Zotero command
 	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.pushBibliographyToZotero', () =>
-			pushBibliographyToZotero(context.secrets)
+		vscode.commands.registerCommand('manuscript-markdown.pushBibliographyToZotero', (uri?: vscode.Uri) =>
+			pushBibliographyToZotero(context.secrets, uri)
 		)
 	);
 
 	// Register "Add <entry type>" commands for the .bib toolbar menu
 	for (const template of BIBTEX_ENTRY_TEMPLATES) {
 		context.subscriptions.push(
-			vscode.commands.registerCommand(bibtexEntryCommand(template.type), async () => {
-				const editor = vscode.window.activeTextEditor;
+			vscode.commands.registerCommand(bibtexEntryCommand(template.type), async (uri?: vscode.Uri) => {
+				// From the .bib file's toolbar, its editor; from a preview's,
+				// the previewed file's bibliography, opened for the entry
+				let editor = vscode.window.activeTextEditor;
+				const fromActiveBib = editor !== undefined && isBibtexDocument(editor.document)
+					&& (uri === undefined || uri.toString() === editor.document.uri.toString());
+				if (!fromActiveBib && (uri !== undefined || previewIsActive())) {
+					const bibUri = await resolveCommandBibliography(uri);
+					if (!bibUri) return;
+					editor = await vscode.window.showTextDocument(bibUri, { preview: false });
+				}
 				if (!editor || !isBibtexDocument(editor.document)) {
 					vscode.window.showErrorMessage('No active .bib file');
 					return;
@@ -1184,7 +1201,11 @@ export function activate(context: vscode.ExtensionContext) {
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
 			// Citations as export shows them: its .bib file, found as export
 			// finds it, and its CSL style, bundled or downloaded
-			md.manuscriptCitationOptions = { cslCacheDir, workspaceRoot: () => workspaceRootPath() };
+			md.manuscriptCitationOptions = {
+				cslCacheDir,
+				workspaceRoot: () => workspaceRootPath(),
+				bibliographyActions: previewBibliographyActions(context.extension.id),
+			};
 
 			// Set initial document path from active editor
 			const activeDoc = vscode.window.activeTextEditor?.document;
@@ -1606,6 +1627,54 @@ async function previewSource(tab: vscode.Tab): Promise<vscode.TextDocument | und
 	return editor.document;
 }
 
+/** What previewedOrActiveMarkdown says where it can't tell the document */
+interface PreviewDocumentRefusals {
+	/** More than one preview is showing */
+	several: string;
+	/** The preview's source couldn't be told */
+	unknown: string;
+	/** Neither a preview nor a Markdown editor is active */
+	none: string;
+}
+
+/**
+ * The Markdown document a command run with `uri` means, where `uri` is a
+ * webview-panel URI or none: the previewed file, or the active editor's.
+ * A title-bar button on the dynamic preview passes a webview-panel URI that
+ * names no tab, and clicking it leaves focus where it was (VS Code's
+ * editorGroupView skips focusing for clicks on actions), so it can come from
+ * any group's preview. The command palette passes nothing, and means the
+ * focused preview, if a preview has focus. Either way only one visible
+ * preview (its group's active tab) is sure to be it, and only then can
+ * showSource be trusted (see previewSource). The static preview (Open With)
+ * passes, and its tab holds, the file's URI. Shows the refusal and gives
+ * undefined where it can't tell.
+ */
+async function previewedOrActiveMarkdown(
+	uri: vscode.Uri | undefined,
+	refusals: PreviewDocumentRefusals,
+): Promise<vscode.TextDocument | undefined> {
+	const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+	const previews = uri || isDynamicPreviewTab(activeTab) ? visibleDynamicPreviews() : [];
+	const input = activeTab?.input;
+	const doc = previews.length === 1
+		? await previewSource(previews[0])
+		: previews.length > 1 || uri
+			? undefined
+			: input instanceof vscode.TabInputCustom && isStaticPreviewViewType(input.viewType)
+				? await vscode.workspace.openTextDocument(input.uri)
+				: vscode.window.activeTextEditor?.document;
+	if (!doc || doc.languageId !== 'markdown') {
+		vscode.window.showErrorMessage(previews.length > 1
+			? refusals.several
+			: previews.length === 1 || uri
+				? refusals.unknown
+				: refusals.none);
+		return undefined;
+	}
+	return doc;
+}
+
 async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undefined> {
 	let markdown: string;
 	let sourceUri: vscode.Uri;
@@ -1621,32 +1690,12 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 			markdown = new TextDecoder().decode(data);
 		}
 	} else {
-		// A title-bar button on the dynamic preview passes a webview-panel URI
-		// that names no tab, and clicking it leaves focus where it was (VS Code's
-		// editorGroupView skips focusing for clicks on actions), so it can come
-		// from any group's preview. The command palette passes nothing, and
-		// means the focused preview, if a preview has focus. Either way only one
-		// visible preview (its group's active tab) is sure to be it, and only
-		// then can showSource be trusted (see previewSource). The static
-		// preview (Open With) passes, and its tab holds, the file's URI.
-		const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
-		const previews = uri || isDynamicPreviewTab(activeTab) ? visibleDynamicPreviews() : [];
-		const input = activeTab?.input;
-		const doc = previews.length === 1
-			? await previewSource(previews[0])
-			: previews.length > 1 || uri
-				? undefined
-				: input instanceof vscode.TabInputCustom && isStaticPreviewViewType(input.viewType)
-					? await vscode.workspace.openTextDocument(input.uri)
-					: vscode.window.activeTextEditor?.document;
-		if (!doc || doc.languageId !== 'markdown') {
-			vscode.window.showErrorMessage(previews.length > 1
-				? 'Several Markdown previews are showing: close all but the one to export, or export from the Markdown file\'s editor'
-				: previews.length === 1 || uri
-					? 'Could not tell which file this preview shows. Close any preview opened with Open With, or export from the Markdown file\'s editor'
-					: 'No active Markdown file');
-			return undefined;
-		}
+		const doc = await previewedOrActiveMarkdown(uri, {
+			several: 'Several Markdown previews are showing: close all but the one to export, or export from the Markdown file\'s editor',
+			unknown: 'Could not tell which file this preview shows. Close any preview opened with Open With, or export from the Markdown file\'s editor',
+			none: 'No active Markdown file',
+		});
+		if (!doc) return undefined;
 		markdown = doc.getText();
 		sourceUri = doc.uri;
 	}
@@ -1926,28 +1975,112 @@ function isBibtexDocument(document: vscode.TextDocument): boolean {
 	);
 }
 
-/** The bibliography this command operates on: the active .bib file, or the
- *  active Markdown file's frontmatter bibliography (falling back to
- *  `{basePath}.bib`, mirroring export). */
-async function resolveZoteroLinkBibliography(): Promise<vscode.Uri | undefined> {
+/** Whether this window runs on the desktop it shows, so it can reveal a
+ *  file in the OS and reach Zotero's local API */
+function windowIsLocalDesktop(): boolean {
+	return vscode.env.remoteName === undefined && vscode.env.uiKind === vscode.UIKind.Desktop;
+}
+
+/** The .bib file's commands a preview's citation popup can offer here:
+ *  none that this window can't do, as reveal a file on a remote machine */
+function previewBibliographyActions(extensionId: string): PreviewBibliographyActions {
+	const local = windowIsLocalDesktop();
+	return {
+		uriBase: vscode.env.uriScheme + '://' + extensionId,
+		// VS Code's own labels for revealFileInOS
+		revealLabel: !local ? undefined
+			: process.platform === 'darwin' ? 'Reveal in Finder'
+				: process.platform === 'win32' ? 'Reveal in File Explorer'
+					: 'Open Containing Folder',
+		zotero: local,
+	};
+}
+
+/** Runs a .bib file's command a popup links to (see bibliographyActionUri).
+ *  The link may come from outside the preview, as any vscode: link, which
+ *  VS Code confirms first: it acts only on an existing .bib file, and each
+ *  command asks before it changes anything. */
+async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
+	const match = /^\/bibliography\/(reveal|sync|push)$/.exec(uri.path);
+	// VS Code gives the query decoded, so the path is all that follows
+	// path=, & and + as they are
+	const bibPath = uri.query.startsWith('path=') ? uri.query.slice('path='.length) : '';
+	if (!match || !path.isAbsolute(bibPath) || !bibPath.toLowerCase().endsWith('.bib')
+		|| !await fileExists(vscode.Uri.file(bibPath))) {
+		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
+		return;
+	}
+	const bibUri = vscode.Uri.file(bibPath);
+	switch (match[1] as BibliographyAction) {
+		case 'reveal':
+			if (!windowIsLocalDesktop()) {
+				vscode.window.showErrorMessage('This window can\'t reveal a file on another machine.');
+				return;
+			}
+			await vscode.commands.executeCommand('revealFileInOS', bibUri);
+			return;
+		case 'sync':
+			await syncBibliographyFromZotero(bibUri);
+			return;
+		case 'push':
+			await pushBibliographyToZotero(secrets, bibUri);
+			return;
+	}
+}
+
+/** Whether the active tab is a Markdown preview, dynamic or static */
+function previewIsActive(): boolean {
+	const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+	return (input instanceof vscode.TabInputWebview && isMarkdownPreviewViewType(input.viewType))
+		|| ((input instanceof vscode.TabInputCustom || input instanceof vscode.TabInputWebview)
+			&& isStaticPreviewViewType(input.viewType));
+}
+
+/** The bibliography a command run with `uri` operates on: the .bib file it
+ *  names or the active one; else the Markdown file's frontmatter
+ *  bibliography (falling back to `{basePath}.bib`, mirroring export), where
+ *  that file is the one `uri` names, the one a preview shows (as export
+ *  finds it), or the active editor's. */
+async function resolveCommandBibliography(uri?: vscode.Uri): Promise<vscode.Uri | undefined> {
+	if (uri?.scheme === 'file' && uri.fsPath.toLowerCase().endsWith('.bib')) {
+		return uri;
+	}
 	const active = vscode.window.activeTextEditor?.document;
-	if (active !== undefined && active.uri.scheme === 'file' && isBibtexDocument(active)) {
+	if (uri === undefined && !previewIsActive()
+		&& active !== undefined && active.uri.scheme === 'file' && isBibtexDocument(active)) {
 		return active.uri;
 	}
 
-	// Same tiers as export's getMdExportInput: active editor, any visible
-	// Markdown editor, then any open Markdown document — the last covers a
-	// full-screen preview, whose source document is open but not visible.
-	const mdDoc =
-		active !== undefined && active.languageId === 'markdown' && active.uri.scheme === 'file'
-			? active
-			: (vscode.window.visibleTextEditors.find(
-				e => e.document.languageId === 'markdown' && e.document.uri.scheme === 'file'
-			)?.document ??
-			vscode.workspace.textDocuments.find(
-				d => d.languageId === 'markdown' && d.uri.scheme === 'file'
-			));
-	if (!mdDoc) {
+	const refusals = {
+		several: 'Several Markdown previews are showing: close all but the one whose bibliography to use, or run this command from the Markdown file\'s editor',
+		unknown: 'Could not tell which file this preview shows. Close any preview opened with Open With, or run this command from the Markdown file\'s editor',
+		none: 'Open the Markdown manuscript or its .bib file, then run this command again.',
+	};
+	// A preview's button passes a webview-panel URI (or, opened with Open
+	// With, the file's); from the palette, a focused preview means its file.
+	// Picking any open Markdown file instead could pick another manuscript's.
+	let mdDoc: vscode.TextDocument | undefined;
+	if (uri?.scheme === 'file') {
+		mdDoc = await vscode.workspace.openTextDocument(uri);
+		// A .bib toolbar's file, as one in the bibtex language named otherwise
+		if (isBibtexDocument(mdDoc)) return uri;
+	} else if (uri?.scheme === 'webview-panel' || previewIsActive()) {
+		mdDoc = await previewedOrActiveMarkdown(uri, refusals);
+		if (!mdDoc) return undefined;
+	} else {
+		// Same tiers as export had: active editor, any visible Markdown
+		// editor, then any open Markdown document.
+		mdDoc =
+			active !== undefined && active.languageId === 'markdown' && active.uri.scheme === 'file'
+				? active
+				: (vscode.window.visibleTextEditors.find(
+					e => e.document.languageId === 'markdown' && e.document.uri.scheme === 'file'
+				)?.document ??
+				vscode.workspace.textDocuments.find(
+					d => d.languageId === 'markdown' && d.uri.scheme === 'file'
+				));
+	}
+	if (!mdDoc || mdDoc.uri.scheme !== 'file') {
 		vscode.window.showErrorMessage(
 			'Open the Markdown manuscript or its .bib file, then run this command again.'
 		);
@@ -1973,7 +2106,7 @@ async function resolveZoteroLinkBibliography(): Promise<vscode.Uri | undefined> 
 	return undefined;
 }
 
-async function syncBibliographyFromZotero(): Promise<void> {
+async function syncBibliographyFromZotero(uri?: vscode.Uri): Promise<void> {
 	// The extension host runs next to the workspace; in a remote workspace
 	// "localhost" is the remote machine, not the desktop running Zotero.
 	if (vscode.env.remoteName !== undefined) {
@@ -1981,7 +2114,7 @@ async function syncBibliographyFromZotero(): Promise<void> {
 		return;
 	}
 
-	const bibUri = await resolveZoteroLinkBibliography();
+	const bibUri = await resolveCommandBibliography(uri);
 	if (!bibUri) {
 		return;
 	}
@@ -2296,7 +2429,7 @@ function extensionKeyProvider(secrets: vscode.SecretStorage, serverId: string): 
 	};
 }
 
-async function pushBibliographyToZotero(secrets: vscode.SecretStorage): Promise<void> {
+async function pushBibliographyToZotero(secrets: vscode.SecretStorage, uri?: vscode.Uri): Promise<void> {
 	// As for the pull: "localhost" in a remote workspace is not the desktop.
 	if (vscode.env.remoteName !== undefined) {
 		vscode.window.showErrorMessage(
@@ -2305,7 +2438,7 @@ async function pushBibliographyToZotero(secrets: vscode.SecretStorage): Promise<
 		);
 		return;
 	}
-	const bibUri = await resolveZoteroLinkBibliography();
+	const bibUri = await resolveCommandBibliography(uri);
 	if (!bibUri) {
 		return;
 	}

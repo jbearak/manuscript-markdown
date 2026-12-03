@@ -230,6 +230,26 @@ describe('preview citations', () => {
     expect(html).toContain('>@doe2019 — paper refs.bib:10</span>');
   });
 
+  test('a popup offers the .bib file\'s commands the extension says this window can do', () => {
+    const uriBase = 'vscode://jbearak.manuscript-markdown';
+    const local = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Reveal in Finder', zotero: true } });
+    const encoded = encodeURIComponent(BIB_PATH);
+    expect(local).toContain('<span class="manuscript-markdown-citation-action" data-href="' + uriBase + '/bibliography/reveal?path=' + encoded + '"');
+    expect(local).toContain('>Reveal in Finder</span>');
+    expect(local).toContain('data-href="' + uriBase + '/bibliography/sync?path=' + encoded + '"');
+    expect(local).toContain('data-href="' + uriBase + '/bibliography/push?path=' + encoded + '"');
+
+    // Over SSH, say: no reveal in the OS, no Zotero on this machine
+    const remote = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, zotero: false } });
+    expect(remote).toContain('manuscript-markdown-citation-source');
+    expect(remote).not.toContain('manuscript-markdown-citation-action');
+    expect(remote).not.toContain('manuscript-markdown-citation-actions');
+
+    // The commands act on the file, so a key it hasn't still offers them
+    const missing = render('See [@ghost].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Reveal in Finder', zotero: true } });
+    expect(missing).toContain('manuscript-markdown-citation-action');
+  });
+
   test('a key the .bib file hasn\'t shows its note in the popup, with no link', () => {
     const html = render('See [@ghost].\n');
     expect(html).toContain('manuscript-markdown-citation-entry-missing">Citation data for @ghost was not found in the bibliography file.</span>');

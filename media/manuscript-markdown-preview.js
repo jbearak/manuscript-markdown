@@ -144,7 +144,8 @@
     // Each source a link here, outside the text, which the preview's own
     // link handling opens at its line (the page holds it as a span, as a
     // citation may be in a link's text)
-    var sources = citationPopup.querySelectorAll('.manuscript-markdown-citation-source[data-href]');
+    // The .bib file's commands too, as vscode: links the preview passes on
+    var sources = citationPopup.querySelectorAll('[data-href]');
     for (var k = 0; k < sources.length; k++) {
       var link = document.createElement('a');
       link.className = sources[k].className;
