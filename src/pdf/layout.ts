@@ -836,7 +836,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           else if (!item.header && !hasContent() && tableStart.get(item.headers)! < pages.length) {
             // Once a page, and only where the row, or a part of it, fits below them
             const headersHeight = heightOf(item.headers);
-            const room = limit() - page.y - headersHeight;
+            const room = limit(item.notes) - page.y - headersHeight;
             if (!page.repeatedHeaders.has(item.headers) && (item.height <= room + 0.01 || item.split?.(room))) {
               for (const h of item.headers) {
                 page.placed.push({ item: h, top: page.y, repeated: true });
@@ -864,6 +864,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // A page with nothing on it takes the item even if it overflows;
           // one whose foot a continued footnote fills passes it on
           if (page.notes.length || page.carry.length) {
+            // Header rows shown again for this item go on with it
+            while (page.placed.length && page.placed[page.placed.length - 1].repeated) page.y = page.placed.pop()!.top;
             newPage(page.section, false, true);
             place(item);
           } else {
