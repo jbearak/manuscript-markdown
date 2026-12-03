@@ -131,6 +131,16 @@ th.manuscript-markdown-changed::before {
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
 }
+/* An entry's DOI, URL and attached files, under its source link */
+.manuscript-markdown-citation-links {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}
+.manuscript-markdown-citation-access,
+.manuscript-markdown-citation-file {
+  display: block;
+}
 /* The .bib file's commands, below the entries, as the hover's status bar */
 .manuscript-markdown-citation-actions {
   display: flex;

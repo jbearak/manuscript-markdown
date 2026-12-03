@@ -777,12 +777,14 @@ export function getRevealLabel(): string {
 
 /**
  * Format a single file entry as markdown with command URIs.
- * `absolutePath` must already be resolved.
+ * `absolutePath` must already be resolved. `reveal` is false where the
+ * window can't reveal a file in the OS, as one over SSH: the link is left out.
  */
-export function formatFileEntryMarkdown(displayName: string, absolutePath: string): string {
+export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true): string {
 	const args = encodeURIComponent(JSON.stringify([absolutePath]));
 	const escapedName = displayName.replace(/[[\]\\*_`]/g, '\\$&');
 	const openLink = `[Open file](command:manuscript-markdown.openBibFile?${args})`;
+	if (!reveal) return `**${escapedName}** \u2014 ${openLink}`;
 	const revealLink = `[${getRevealLabel()}](command:manuscript-markdown.revealBibFile?${args})`;
 	return `**${escapedName}** \u2014 ${openLink} \u00B7 ${revealLink}`;
 }
