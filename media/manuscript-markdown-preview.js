@@ -141,6 +141,18 @@
     for (var i = 0; i < content.childNodes.length; i++) {
       citationPopup.appendChild(content.childNodes[i].cloneNode(true));
     }
+    // Each source a link here, outside the text, which the preview's own
+    // link handling opens at its line (the page holds it as a span, as a
+    // citation may be in a link's text)
+    var sources = citationPopup.querySelectorAll('.manuscript-markdown-citation-source[data-href]');
+    for (var k = 0; k < sources.length; k++) {
+      var link = document.createElement('a');
+      link.className = sources[k].className;
+      link.setAttribute('href', sources[k].getAttribute('data-href'));
+      link.title = sources[k].title;
+      link.textContent = sources[k].textContent;
+      sources[k].parentNode.replaceChild(link, sources[k]);
+    }
     citationPopup.style.display = 'block';
     citationShown = citation;
     var rect = citation.getBoundingClientRect();

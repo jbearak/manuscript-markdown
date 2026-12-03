@@ -226,8 +226,8 @@ describe('preview citations', () => {
     expect(html).toContain('<span class="manuscript-markdown-citation" data-citekeys="doe2019">(Doe, 2019, p. 3)');
     expect(html).toContain('<span class="manuscript-markdown-citation-entry">Doe, J. (2019). <i>A Book about $5 Things</i>. Test Press.</span>');
     // The .bib file from the document's folder, each segment encoded, at the key's line
-    expect(html).toContain('<a class="manuscript-markdown-citation-source" href="refs/paper%20refs.bib#L10"');
-    expect(html).toContain('>@doe2019 — paper refs.bib:10</a>');
+    expect(html).toContain('<span class="manuscript-markdown-citation-source" data-href="refs/paper%20refs.bib#L10"');
+    expect(html).toContain('>@doe2019 — paper refs.bib:10</span>');
   });
 
   test('a key the .bib file hasn\'t shows its note in the popup, with no link', () => {
@@ -341,6 +341,21 @@ describe('preview citations', () => {
   test('without a style, the popup shows the .bib file\'s record, with its link', () => {
     const html = render('---\ncsl: no-such-style\n---\n\nText [@doe2019].\n');
     expect(html).toContain('<span class="manuscript-markdown-citation-entry">Doe, Jane (2019). A Book about $5 Things</span>');
-    expect(html).toContain('href="refs/paper%20refs.bib#L10"');
+    expect(html).toContain('data-href="refs/paper%20refs.bib#L10"');
+  });
+
+  test('a citation in a link\'s text leaves the link whole: its popup holds no link', () => {
+    const html = render('[before [@doe2019] after](https://example.org)\n');
+    const link = html.slice(html.indexOf('<a href="https://example.org">'));
+    expect(link.indexOf('</a>')).toBeGreaterThan(link.indexOf('after'));
+    expect((link.slice(0, link.indexOf('</a>')).match(/<a\b/g) ?? []).length).toBe(1);
+    expect(html).toContain('data-href="refs/paper%20refs.bib#L10"');
+  });
+
+  test('a document with no @ reads no .bib file', () => {
+    let reads = 0;
+    const html = render('# Title\n\nNo citations here.\n', { readBibliography: () => { reads++; return { path: BIB_PATH, text: BIB }; } });
+    expect(reads).toBe(0);
+    expect(html).not.toContain('manuscript-markdown-bibliography');
   });
 });

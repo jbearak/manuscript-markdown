@@ -155,6 +155,13 @@ export function previewCitations(
   options: PreviewCitationOptions,
   embeds?: { resolver: EmbedResolver; documentPath: string; maxDtaFileSize?: number },
 ): PreviewCitations {
+  // Every citation, and every note of a missing key, holds an @, and so
+  // does the document an embed brings one in from, where its directive
+  // is: a document with none has nothing to show, and the preview reads
+  // it no further
+  if (!source.includes('@') && !/<!--\s*embed:/.test(source)) {
+    return { entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], missingKeys: [], hangingIndent: true, noteLines: new Set() };
+  }
   const { metadata, body } = parseFrontmatter(source);
   const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
@@ -225,8 +232,11 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
         ? '<span class="manuscript-markdown-citation-entry">' + escapeHtmlText(recordText(citations.entries.get(key)!)) + '</span>'
         : '<span class="manuscript-markdown-citation-entry manuscript-markdown-citation-entry-missing">' + escapeHtmlText(missingKeyNote(key)) + '</span>';
     const source = found && citations.bibHref && line !== undefined
-      ? '<a class="manuscript-markdown-citation-source" href="' + escapeHtmlAttr(citations.bibHref + '#L' + line) + '" title="'
-        + escapeHtmlAttr('Open ' + citations.bibPath + ' at line ' + line) + '">@' + escapeHtmlText(key) + ' — ' + escapeHtmlText(bibName + ':' + line) + '</a>'
+      // A span, not a link, where the citation is, which may be in a link's
+      // text, where a link would end that link; the preview script makes
+      // it a link in the popup it shows, outside the text
+      ? '<span class="manuscript-markdown-citation-source" data-href="' + escapeHtmlAttr(citations.bibHref + '#L' + line) + '" title="'
+        + escapeHtmlAttr('Open ' + citations.bibPath + ' at line ' + line) + '">@' + escapeHtmlText(key) + ' — ' + escapeHtmlText(bibName + ':' + line) + '</span>'
       : '';
     return '<span class="manuscript-markdown-citation-item">' + text + source + '</span>';
   });
