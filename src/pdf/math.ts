@@ -83,11 +83,11 @@ export class MathSetter {
     return hbox(boxes);
   }
 
-  private text(text: string, size: number, plain: boolean, bold: boolean, first: boolean, script: boolean): MathBox {
+  private text(text: string, size: number, plain: boolean, bold: boolean, first: boolean, script: boolean, literal = false): MathBox {
     const parts: MathBox[] = [];
     for (const ch of [...text]) {
       // An & marks where an equation array's row aligns; elsewhere it's an &
-      if (ch === '&' && this.eqArrDepth > 0) {
+      if (ch === '&' && this.eqArrDepth > 0 && !literal) {
         parts.push({ width: 0, ascent: 0, descent: 0, align: 0, draw() {} });
         continue;
       }
@@ -118,7 +118,8 @@ export class MathSetter {
         const sty = attr(child(rPr, 'sty'), 'val');
         const plain = sty === 'p' || sty === 'b' || !!child(rPr, 'nor');
         const t = elements(el).filter(n => local(nameOf(n)) === 't').map(textOf).join('');
-        return this.text(t, size, plain, sty === 'b' || sty === 'bi', first, script);
+        // A run of text (m:nor), as \text{R\&D} writes, holds no alignment marks
+        return this.text(t, size, plain, sty === 'b' || sty === 'bi', first, script, !!child(rPr, 'nor'));
       }
       case 'e': case 'num': case 'den': case 'sub': case 'sup': case 'deg': case 'fName': case 'lim': case 'oMath':
         return this.row(el, size, script);

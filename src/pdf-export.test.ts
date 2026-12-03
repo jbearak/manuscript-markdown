@@ -193,6 +193,10 @@ describe('more edge cases', () => {
     widths.length = 0;
     setter.set(parseOrdered('<m:oMath ' + M + '><m:eqArr><m:e><m:r><m:t>x&amp;=</m:t></m:r><m:m><m:mr><m:e><m:r><m:t>a&amp;b</m:t></m:r></m:e></m:mr></m:m></m:e></m:eqArr></m:oMath>')![0], 11);
     expect(widths).toEqual(['x', '=', 'a', '&', 'b']);
+    // Text in an equation array, as \text{R\&D} writes it, keeps its &
+    widths.length = 0;
+    setter.set(parseOrdered('<m:oMath ' + M + '><m:eqArr><m:e><m:r><m:rPr><m:nor/></m:rPr><m:t>R&amp;D</m:t></m:r></m:e></m:eqArr></m:oMath>')![0], 11);
+    expect(widths).toEqual(['R', '&', 'D']);
   });
 });
 

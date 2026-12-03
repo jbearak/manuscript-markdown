@@ -879,7 +879,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // stands, its notes continuing on the next page.
           const fits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && p[0].height <= limit(p[0].notes) - page.y + 0.01;
           const bare = item.split(limit() - page.y);
-          let parts = bare ?? item.split(limit(item.notes) - page.y);
+          // (where the whole row fits without its notes, start just short of all of it)
+          let parts = bare ?? item.split(item.height - 0.5);
           while (parts && !fits(parts)) {
             const smaller = item.split(limit((parts[0] as { notes: NoteRef[] }).notes) - page.y);
             if (!smaller || heightOf([smaller[0]]) >= heightOf([parts[0]])) { parts = undefined; break; }
