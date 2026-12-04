@@ -682,7 +682,11 @@ describe('more edge cases', () => {
     const lines = (n: number) => Array.from({ length: n }, (_, i) => 'A' + i).join('<br>');
     const two = await pageTexts(intro + '\n\n| H |\n|---|\n| ' + lines(10) + '<br>MID[^1][^2] |\n\n[^1]: ' + first + '\n[^2]: Secondnote.\n');
     const after = await pageTexts(intro + '\n\nSHORT[^0]\n\n| H |\n|---|\n| ' + lines(22) + '<br>MID[^1] |\n\n[^0]: Existingnote.\n[^1]: ' + first + '\n');
+    // An empty cell beside the reference, its top margin deeper than the reference's line: not text below it
+    const empty = await pageTexts(Array.from({ length: 20 }, (_, i) => 'Intro ' + i + '.').join('\n\n') + '\n\n| H | I |\n|---|---|\n| MID[^1] |  |\n\n[^1]: ' + first + '\n',
+      xml => xml.replace(/(<w:tc><w:tcPr>)(<w:tcW[^>]*\/><\/w:tcPr><w:p [^>]*><w:pPr><w:pStyle w:val="TableParagraph"\/><w:spacing w:after="0"\/><\/w:pPr><\/w:p><\/w:tc>)/, '$1<w:tcMar><w:top w:w="800" w:type="dxa"/></w:tcMar>$2'));
     const refPage = (pages: string[][]) => pages.find(texts => texts.includes('MID'))!;
+    expect([empty.indexOf(refPage(empty)), refPage(empty).includes('First')]).toEqual([0, true]);
     expect([refPage(two).includes('First'), refPage(two).includes('Secondnote.'), refPage(after).includes('First')]).toEqual([true, true, true]);
   });
 

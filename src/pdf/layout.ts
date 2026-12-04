@@ -844,7 +844,8 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     return i;
   };
   const textEnd = (c: RowCell) => c.cell.margins.top + heightOf(c.items.slice(0, lastText(c) + 1));
-  const lowest = maxOf(cells.map(textEnd), 0);
+  // (of the cells with text: an empty one's margin isn't text below the others')
+  const lowest = maxOf(cells.filter(c => lastText(c) >= 0).map(textEnd), 0);
   const endNotes: NoteRef[] = [];
   for (const c of cells) {
     // (a nested table's last row, whose references may be anywhere in it: none)
