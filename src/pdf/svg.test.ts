@@ -10,10 +10,12 @@ import { gifToPng, imageFormat } from './images';
 import { compileSvg, fontFamilies, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
 const enc = (s: string) => new TextEncoder().encode(s);
+/** The installed fonts a finder gives: `file`, or none */
+const fontAt = (file: string | undefined) => file ? [{ file, index: 0 }] : [];
 const svg = (body: string, attrs = 'width="100" height="50" viewBox="0 0 100 50"') =>
   enc('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ' + attrs + '>' + body + '</svg>');
 
-async function compiled(body: string, attrs?: string, findSystemFont: ConstructorParameters<typeof FontSet>[1] = () => undefined) {
+async function compiled(body: string, attrs?: string, findSystemFont: ConstructorParameters<typeof FontSet>[1] = () => []) {
   const doc = await PDFDocument.create();
   const fonts = new FontSet(doc, findSystemFont);
   const result = await compileSvg(doc, svg(body, attrs), fonts);
@@ -120,7 +122,7 @@ describe('SVG compilation', () => {
   it('sets text in the first font of its font-family that is installed, as a browser does', async () => {
     // A made-up installed font, whose file is a bundled face
     const dejavu = path.join(__dirname, '..', 'pdf-fonts', 'DejaVuSans.ttf');
-    const finder = (family: string) => family.toLowerCase() === 'fancy sans' ? dejavu : undefined;
+    const finder = (family: string) => fontAt(family.toLowerCase() === 'fancy sans' ? dejavu : undefined);
     const fontOf = async (family: string) => {
       const { doc, fonts, result } = await compiled('<text font-family="' + family + '" font-size="12">Hi</text>', undefined, finder);
       await doc.flush(); // pdf-lib writes a font's dict when it saves
@@ -144,12 +146,12 @@ describe('SVG compilation', () => {
     const at = Buffer.from(bytes).indexOf('glyf');
     bytes.set([0x78, 0x78, 0x78, 0x78], at); // the table directory's 'glyf' tag, renamed
     writeFileSync(noGlyf, bytes);
-    const { doc, fonts, result } = await compiled('<text font-family="Fancy Sans, Missing">Hi</text>', undefined, family => family === 'Fancy Sans' ? noGlyf : undefined);
+    const { doc, fonts, result } = await compiled('<text font-family="Fancy Sans, Missing">Hi</text>', undefined, family => fontAt(family === 'Fancy Sans' ? noGlyf : undefined));
     await doc.flush();
     const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
     expect(String(dict.get(PDFName.of('BaseFont')))).toContain('Carlito');
     rmSync(path.dirname(noGlyf), { recursive: true });
-    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" not found; the PDF uses Carlito in its place']);
+    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" can\'t be embedded in a PDF (its outlines or license don\'t allow it); the PDF uses Carlito in its place']);
     // A symbol font, whose characters the stand-in doesn't have, is warned of too
     expect((await fontOf('Wingdings, Missing')).warnings).toEqual(['Font "Wingdings" not found; the PDF uses Carlito in its place']);
     // A name that is a property of every object isn't a generic family
@@ -159,7 +161,7 @@ describe('SVG compilation', () => {
   it('sets bold text in an installed font without a bold face in its regular face', async () => {
     const dejavu = path.join(__dirname, '..', 'pdf-fonts', 'DejaVuSans.ttf');
     const { doc, result } = await compiled('<text font-family="Fancy Sans, serif" font-weight="bold">Hi</text>', undefined,
-      (family, style) => family === 'Fancy Sans' && style === 'Regular' ? dejavu : undefined);
+      (family, style) => fontAt(family === 'Fancy Sans' && style === 'Regular' ? dejavu : undefined));
     await doc.flush();
     const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
     expect(String(dict.get(PDFName.of('BaseFont')))).toContain('DejaVuSans');
