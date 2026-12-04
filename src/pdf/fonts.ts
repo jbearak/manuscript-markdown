@@ -379,6 +379,16 @@ export class FontSet {
     return undefined;
   }
 
+  /** The bundled face of `name`'s kind, for a font the PDF has no face of
+   *  (see installed), with a warning unless it's a quiet substitute */
+  standIn(name: string, style: FaceStyle): Promise<Face> {
+    const key = name.trim().toLowerCase();
+    if (key && !QUIET_SUBSTITUTES.has(key)) {
+      this.warnings.add('Font "' + name + '" not found; the PDF uses ' + bundledFamilyFor(name).replace('Liberation', 'Liberation ') + ' in its place');
+    }
+    return this.bundled(bundledFamilyFor(name), style);
+  }
+
   /** The face `name` is drawn in, in `style` */
   async face(name: string, style: FaceStyle): Promise<Face> {
     const key = name.trim().toLowerCase();

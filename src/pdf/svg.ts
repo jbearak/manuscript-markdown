@@ -378,8 +378,8 @@ function declarations(text: string): Props {
 export interface SvgFonts {
   /** A font's face, without a warning, where the PDF has one */
   installed(name: string, style: FaceStyle): Promise<Face | undefined>;
-  /** A font's face, else a stand-in, with a warning */
-  face(name: string, style: FaceStyle): Promise<Face>;
+  /** The bundled stand-in for a font the PDF has no face of, with a warning */
+  standIn(name: string, style: FaceStyle): Promise<Face>;
   bundled(family: BundledFamily, style: FaceStyle): Promise<Face>;
   symbols(): Promise<Face>;
   width(face: Face, text: string, size: number): number;
@@ -777,7 +777,7 @@ class Compiler {
   }
 
   /** The first font of font-family the PDF has: a generic family in the
-   *  bundled face of its kind; with none, the first, which FontSet warns of */
+   *  bundled face of its kind; with none, the first's stand-in, with a warning */
   private async faceFor(p: Props): Promise<Face> {
     const families = fontFamilies(p['font-family'] ?? 'sans-serif');
     const weight = p['font-weight'] ?? 'normal';
@@ -785,12 +785,12 @@ class Compiler {
     const italic = /italic|oblique/.test(p['font-style'] ?? '');
     const style: FaceStyle = bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular';
     for (const { name, quoted } of families) {
-      const generic = quoted ? undefined : GENERIC_FAMILIES[name.toLowerCase()];
+      const generic = quoted || !Object.prototype.hasOwnProperty.call(GENERIC_FAMILIES, name.toLowerCase()) ? undefined : GENERIC_FAMILIES[name.toLowerCase()];
       if (generic) return this.fontSet.bundled(generic, style);
       const face = await this.fontSet.installed(name, style);
       if (face) return face;
     }
-    return families.length ? this.fontSet.face(families[0].name, style) : this.fontSet.bundled('Carlito', style);
+    return families.length ? this.fontSet.standIn(families[0].name, style) : this.fontSet.bundled('Carlito', style);
   }
 
   private async text(n: SvgNode, p: Props, opacity: number) {

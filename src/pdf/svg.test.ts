@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { GifReader, GifWriter } from 'omggif';
 import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import { readFileSync, writeFileSync } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
@@ -136,6 +138,19 @@ describe('SVG compilation', () => {
     const missing = await fontOf('Georgia, Missing');
     expect(missing.base).toContain('LiberationSerif');
     expect(missing.warnings).toEqual(['Font "Georgia" not found; the PDF uses Liberation Serif in its place']);
+    // An installed font a PDF can't embed a subset of (no TrueType outlines) isn't used, even last
+    const noGlyf = path.join(os.tmpdir(), 'svg-test-no-glyf.ttf');
+    const bytes = new Uint8Array(readFileSync(dejavu));
+    const at = Buffer.from(bytes).indexOf('glyf');
+    bytes.set([0x78, 0x78, 0x78, 0x78], at); // the table directory's 'glyf' tag, renamed
+    writeFileSync(noGlyf, bytes);
+    const { doc, fonts, result } = await compiled('<text font-family="Fancy Sans, Missing">Hi</text>', undefined, family => family === 'Fancy Sans' ? noGlyf : undefined);
+    await doc.flush();
+    const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
+    expect(String(dict.get(PDFName.of('BaseFont')))).toContain('Carlito');
+    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" not found; the PDF uses Carlito in its place']);
+    // A name that is a property of every object isn't a generic family
+    expect((await fontOf('Missing, constructor, serif')).base).toContain('LiberationSerif');
   });
 
   it('sets bold text in an installed font without a bold face in its regular face', async () => {
