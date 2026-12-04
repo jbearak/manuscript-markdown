@@ -13,18 +13,16 @@
 //   in the bundled face of its kind, with a warning. An installed font is
 //   known by the family its name table gives, whatever its file is called,
 //   and may be one of a collection (.ttc), as Helvetica is on macOS
-//   (systemFontFinder). Only a face with TrueType outlines whose license
-//   allows a subset is used (usable); a CFF face (most .otf) is not, as
-//   pdf-lib writes its subset as TrueType, which readers reject. SVG text
-//   tries each font of its font-family in turn (installed), as a browser
-//   does.
+//   (systemFontFinder). Only a face whose license allows a subset is used,
+//   with TrueType or PostScript (CFF, as most .otf) outlines, not CFF2
+//   (usable). A CFF face's subset is fixed up as pdf-lib writes it
+//   (fixCffEmbedder). SVG text tries each font of its font-family in turn
+//   (installed), as a browser does.
 // - Chinese, Japanese and Korean, which no bundled face has (a CJK face
 //   is tens of MB), in an installed font that has them: the run's East
 //   Asian font (w:eastAsia) where it's installed, else any (see
-//   systemFallbackFaces). Only TrueType-outline faces qualify: pdf-lib's
-//   subsets of CFF faces (.otf, and PingFang, Hiragino and Noto Sans CJK)
-//   are files PDF readers reject. With none, the text shows as boxes, with
-//   a warning.
+//   systemFallbackFaces), TrueType or CFF (as Hiragino and Noto Sans CJK
+//   are). With none, the text shows as boxes, with a warning.
 // Line height is Word's: the face's Windows ascent plus descent (OS/2
 // usWinAscent + usWinDescent), which is what Word sets a single line in.
 
@@ -32,7 +30,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { existsSync, promises as fsp, readdirSync, readFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { PDFDocument, PDFFont } from 'pdf-lib';
+import { PDFDict, PDFName, type PDFContext, type PDFDocument, type PDFFont, type PDFRef } from 'pdf-lib';
 import { pushAll } from '../arrays';
 
 export type FaceStyle = 'Regular' | 'Bold' | 'Italic' | 'BoldItalic';
@@ -174,10 +172,10 @@ interface FontkitFace extends FontkitFont {
 const normalizeName = (name: string) => name.toLowerCase().replace(/[\s_-]/g, '');
 
 /** Whether a PDF can embed a subset of `font` that readers take: TrueType
- *  outlines (pdf-lib writes a CFF face's subset as TrueType, which readers
- *  reject), and a license that allows it */
+ *  or CFF outlines (fontkit subsets a CFF2 face, as a variable .otf, as if
+ *  it were TrueType), and a license that allows it */
 function usable(font: FontkitFace): boolean {
-  if (!font.directory.tables['glyf']) return false;
+  if (!font.directory.tables['glyf'] && !font.directory.tables['CFF ']) return false;
   const fsType = (font['OS/2'] as { fsType?: Record<string, boolean> } | undefined)?.fsType;
   return !(fsType?.noEmbedding || fsType?.noSubsetting || fsType?.bitmapOnly);
 }
@@ -280,7 +278,7 @@ interface IndexedFont extends SystemFont {
   /** Its family name, normalized, and subfamily, lowercased (name IDs 1 and 2) */
   family: string;
   style: string;
-  /** TrueType outlines and a license that allows a subset in a PDF (see usable) */
+  /** TrueType or CFF outlines and a license that allows a subset in a PDF (see usable) */
   usable: boolean;
 }
 
@@ -346,7 +344,8 @@ async function indexFontFile(file: string): Promise<IndexedFont[]> {
       const fsType = os2 && os2.length >= 10 ? (await read(os2.at + 8, 2)).readUInt16BE(0) : 0;
       fonts.push({
         file, index, family: normalizeName(names.get(1) ?? ''), style: (names.get(2) ?? '').toLowerCase(),
-        usable: tables.has('glyf') && !(fsType & 0x0302), // restricted license, no subsetting, bitmap only
+        // TrueType or CFF outlines (see usable), and not: restricted license, no subsetting, bitmap only
+        usable: (tables.has('glyf') || tables.has('CFF ')) && !(fsType & 0x0302),
       });
     }
     return fonts;
@@ -390,6 +389,108 @@ export function systemFontFinder(dirs: string[] = systemFontDirs()): SystemFontF
     const wanted = normalizeName(family);
     const matches = (await index).filter(f => f.family === wanted && STYLE_WORDS[style].test(f.style));
     return [...matches.filter(f => f.usable), ...matches.filter(f => !f.usable)].map(({ file, index }) => ({ file, index }));
+  };
+}
+
+/** The parts of pdf-lib's font embedder that write a font's subset and its
+ *  CIDFont dict, which a CFF face's are fixed in */
+type SubrIndex = unknown[];
+interface FontDict { Private?: { Subrs?: SubrIndex } | null; FontName?: unknown }
+
+/** fontkit's subset of a CFF face, as far as fixCffEmbedder uses it */
+interface CffSubset {
+  /** Its glyphs' indices in the face, .notdef first */
+  glyphs: number[];
+  includeGlyph(glyph: number): number;
+  font: { getGlyph(gid: number): { path: unknown; _usedSubrs: Record<string, boolean> } };
+  cff: {
+    fdForGlyph(gid: number): number | null;
+    topDict: { FDArray: FontDict[]; FDSelect?: { version: number; ranges?: Array<{ first: number; fd: number }> } };
+  };
+  subsetSubrs(subrs: SubrIndex, used: Record<string, boolean>): SubrIndex;
+  /** Writes a CID-keyed face's font dicts (FDArray), those its glyphs use, and which each glyph uses (FDSelect) */
+  subsetFontdict(topDict: { FDArray: FontDict[]; FDSelect: { version: number; fds: number[] } }): void;
+}
+
+interface CffEmbedder {
+  /** fontkit's subset of the face: its glyphs' indices in the face, .notdef first */
+  subset: CffSubset;
+  serializeFont(): Promise<Uint8Array>;
+  embedCIDFontDict(context: PDFContext): Promise<PDFRef>;
+}
+
+/** Fix what pdf-lib writes for `pdf`, a subset of a CFF face, before it
+ *  writes it (as the document saves). It writes the subset as a bare CFF
+ *  font program (FontFile3, CIDFontType0C) in a CIDFontType0, as it should,
+ *  but fontkit gives the program's header a byte that isn't an offset size
+ *  (1-4), so poppler can't read it and pdf.js has to guess what it is; and
+ *  pdf-lib gives the CIDFont a CIDToGIDMap, which only a CIDFontType2
+ *  (TrueType) has. A subset's CIDs are its glyphs' indices (fontkit makes it
+ *  CID-keyed, its charset the identity), so Identity-H text needs no map.
+ *  And fontkit can't write a subset of .notdef alone (its charset would
+ *  have -1 glyphs after it), as a face loaded for a line's height but
+ *  drawn nothing in would be, so such a subset gets the face's next glyph.
+ *  A CID-keyed face's glyphs (as Hiragino's) each use one of its font dicts,
+ *  with its own subroutines, and fontkit gets that wrong twice: it reads a
+ *  glyph that starts a range of FDSelect (format 3) as the range before's,
+ *  and gives a subset's glyph whose dict an earlier glyph used, after
+ *  another's, the latest dict. A glyph with the wrong subroutines is drawn
+ *  wrongly or blank. */
+function fixCffEmbedder(pdf: PDFFont): void {
+  const embedder = (pdf as unknown as { embedder: CffEmbedder }).embedder;
+  const subset = embedder.subset;
+  const cff = subset.cff;
+  const fdForGlyph = cff.fdForGlyph.bind(cff);
+  cff.fdForGlyph = gid => {
+    const ranges = cff.topDict.FDSelect?.ranges;
+    if (!ranges) return fdForGlyph(gid);
+    // The dict of the last range that starts at or before the glyph
+    let fd: number | null = null;
+    for (const range of ranges) {
+      if (range.first > gid) break;
+      fd = range.fd;
+    }
+    return fd;
+  };
+  subset.subsetFontdict = topDict => {
+    topDict.FDArray = [];
+    topDict.FDSelect = { version: 0, fds: [] };
+    const subsetIndex = new Map<number, number>();
+    const usedSubrs: Array<Record<string, boolean>> = [];
+    for (const gid of subset.glyphs) {
+      const fd = subset.cff.fdForGlyph(gid);
+      if (fd === null || fd === undefined) continue;
+      let index = subsetIndex.get(fd);
+      if (index === undefined) {
+        index = topDict.FDArray.length;
+        subsetIndex.set(fd, index);
+        topDict.FDArray.push({ ...subset.cff.topDict.FDArray[fd] });
+        usedSubrs.push({});
+      }
+      topDict.FDSelect.fds.push(index);
+      const glyph = subset.font.getGlyph(gid);
+      void glyph.path; // parsing its outline finds the subroutines it calls
+      Object.assign(usedSubrs[index], glyph._usedSubrs);
+    }
+    topDict.FDArray.forEach((dict, i) => {
+      delete dict.FontName;
+      if (dict.Private?.Subrs) dict.Private = { ...dict.Private, Subrs: subset.subsetSubrs(dict.Private.Subrs, usedSubrs[i]) };
+    });
+  };
+  const serialize = embedder.serializeFont.bind(embedder);
+  embedder.serializeFont = async () => {
+    if (embedder.subset.glyphs.length < 2) embedder.subset.includeGlyph(1);
+    const program = await serialize();
+    // Header: major version 1, minor, header size, offset size, which is
+    // the size of an offset into the program
+    if (program[0] === 1 && program.length >= 4) program[3] = program.length < 1 << 8 ? 1 : program.length < 1 << 16 ? 2 : program.length < 1 << 24 ? 3 : 4;
+    return program;
+  };
+  const embedCidFont = embedder.embedCIDFontDict.bind(embedder);
+  embedder.embedCIDFontDict = async (context: PDFContext) => {
+    const ref = await embedCidFont(context);
+    context.lookup(ref, PDFDict).delete(PDFName.of('CIDToGIDMap'));
+    return ref;
   };
 }
 
@@ -442,6 +543,7 @@ export class FontSet {
     if (existing) return existing;
     const font = fontkit.create(bytes as Buffer) as unknown as FontkitFont;
     const pdf = await this.doc.embedFont(bytes, { subset: true });
+    if ((font as unknown as FontkitFace).directory.tables['CFF ']) fixCffEmbedder(pdf);
     const os2 = font['OS/2'];
     const ascent = (os2?.winAscent ?? font.hhea.ascent) / font.unitsPerEm;
     const descent = (os2 ? os2.winDescent : -font.hhea.descent) / font.unitsPerEm;
@@ -491,7 +593,7 @@ export class FontSet {
   private warnMissing(name: string, found: boolean, style?: FaceStyle) {
     const stand = bundledFamilyFor(name).replace('Liberation', 'Liberation ');
     this.warnings.add(found
-      ? 'Font "' + name + '" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses ' + stand + ' in its place'
+      ? 'Font "' + name + '" can\'t be embedded in a PDF (it has only symbols or variable PostScript outlines, or its license forbids it); the PDF uses ' + stand + ' in its place'
       : style
         ? 'Font "' + name + '" has no ' + style.replace('BoldItalic', 'bold italic').toLowerCase() + ' face; the PDF uses ' + stand + ' for it'
         : 'Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');

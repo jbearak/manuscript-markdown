@@ -140,7 +140,7 @@ describe('SVG compilation', () => {
     const missing = await fontOf('Georgia, Missing');
     expect(missing.base).toContain('LiberationSerif');
     expect(missing.warnings).toEqual(['Font "Georgia" not found; the PDF uses Liberation Serif in its place']);
-    // An installed font a PDF can't embed a subset of (no TrueType outlines) isn't used, even last
+    // An installed font a PDF can't embed a subset of (no TrueType or CFF outlines) isn't used, even last
     const noGlyf = path.join(mkdtempSync(path.join(os.tmpdir(), 'svg-test-')), 'no-glyf.ttf');
     const bytes = new Uint8Array(readFileSync(dejavu));
     const at = Buffer.from(bytes).indexOf('glyf');
@@ -151,7 +151,7 @@ describe('SVG compilation', () => {
     const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
     expect(String(dict.get(PDFName.of('BaseFont')))).toContain('Carlito');
     rmSync(path.dirname(noGlyf), { recursive: true });
-    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses Carlito in its place']);
+    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" can\'t be embedded in a PDF (it has only symbols or variable PostScript outlines, or its license forbids it); the PDF uses Carlito in its place']);
     // A symbol font, whose characters the stand-in doesn't have, is warned of too
     expect((await fontOf('Wingdings, Missing')).warnings).toEqual(['Font "Wingdings" not found; the PDF uses Carlito in its place']);
     // A symbol font, whose cmap maps no Unicode text, isn't used: its glyphs aren't the text's
