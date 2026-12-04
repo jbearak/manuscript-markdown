@@ -884,7 +884,11 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // Once a page, and only where the row, or a part of it, fits below
             // them. Notes aside: on a page with nothing else, a row or part
             // that fits goes on even when its notes don't, continuing them on the next page.
-            const fitsIn = (room: number) => item.height <= room + 0.01 || !!item.split?.(room);
+            const fitsIn = (room: number) => {
+              if (item.height <= room + 0.01) return true;
+              const parts = item.split?.(room);
+              return !!parts && heightOf([parts[0]]) <= room + 0.01;
+            };
             const headersHeight = heightOf(item.headers);
             if (!page.repeatedHeaders.has(item.headers) && fitsIn(limit() - page.y - headersHeight)) {
               for (const h of item.headers) {
