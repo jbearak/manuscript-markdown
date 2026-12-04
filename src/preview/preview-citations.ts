@@ -83,8 +83,13 @@ export interface PreviewCitations {
   keyLines: Map<string, number>;
   /** Each registered key's bibliography entry, as HTML (see bibliographyShown) */
   entryHtml: Map<string, string>;
-  /** The bibliography's entries, as export writes them, or none */
+  /** The bibliography's entries, as export writes them, or none. Like
+   *  `entryHtml`, made when first read, as citeproc's work is the most of a
+   *  parse's and a parse for the editor's outline and folding shows none */
   bibliography: Array<{ keys: string[]; html: string }>;
+  /** Whether the bibliography may have entries: a cited key of the .bib
+   *  file, with a style to show it in */
+  citesEntries: boolean;
   /** The keys export notes as missing after the bibliography, in order */
   missingKeys: string[];
   /** Whether the bibliography's paragraphs have a hanging indent */
@@ -205,7 +210,7 @@ export function previewCitations(
   // document with none has nothing to show, and the preview reads it no
   // further. An embed, a table in HTML, holds none export reads.
   const none = (noteLines: Set<number>): PreviewCitations =>
-    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], missingKeys: [], hangingIndent: true, noteLines });
+    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], citesEntries: false, missingKeys: [], hangingIndent: true, noteLines });
   if (!source.includes('@')) return none(new Set());
   const { metadata, body } = parseFrontmatter(source);
   const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
@@ -243,10 +248,15 @@ export function previewCitations(
     engine?.updateItems(citedKeys);
     return engine;
   };
-  const bibliographyEngine = citedKeys.length > 0 ? makeEngine() : undefined;
-  const bibliography = bibliographyEngine ? bibliographyShown(bibliographyEngine) ?? [] : [];
-  const entryHtml = new Map<string, string>();
-  for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
+  let shown: { bibliography: Array<{ keys: string[]; html: string }>; entryHtml: Map<string, string> } | undefined;
+  const bibliographyMade = () => {
+    if (shown) return shown;
+    const bibliographyEngine = citedKeys.length > 0 ? makeEngine() : undefined;
+    const bibliography = bibliographyEngine ? bibliographyShown(bibliographyEngine) ?? [] : [];
+    const entryHtml = new Map<string, string>();
+    for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
+    return shown = { bibliography, entryHtml };
+  };
   return {
     entries,
     get engine() { return makeEngine(); },
@@ -255,8 +265,9 @@ export function previewCitations(
     docDir: docPath ? dirname(docPath) : undefined,
     actions: options.bibliographyActions,
     keyLines,
-    entryHtml,
-    bibliography,
+    get entryHtml() { return bibliographyMade().entryHtml; },
+    get bibliography() { return bibliographyMade().bibliography; },
+    citesEntries: !!file && !!styleName && citedKeys.length > 0,
     missingKeys,
     hangingIndent: metadata.bibliographyHangingIndent !== false,
     noteLines,

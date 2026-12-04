@@ -454,6 +454,24 @@ describe('preview citations read only what a document needs', () => {
     expect(previewCitationCacheSizes().engines).toBe(0);
   });
 
+  test('a parse alone, as for the editor\'s outline and folding, makes no engine; rendering its tokens does', () => {
+    // VS Code's Markdown language features parse each edit with the
+    // preview's plugins and render nothing
+    clearPreviewCitationCaches();
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptCitationOptions = citationOptions();
+    md.use(manuscriptMarkdownPlugin);
+    const source = 'As shown [@doe2019].\n\n# References\n\n<!-- references -->\n\nAfter.\n';
+    const tokens = md.parse(source, { currentDocument: DOC_PATH });
+    expect(previewCitationCacheSizes().engines).toBe(0);
+    const html = md.renderer.render(tokens, md.options, { currentDocument: DOC_PATH });
+    expect(previewCitationCacheSizes().engines).toBe(1);
+    expect(html).toBe(render(source));
+    const parts = previewParts(html);
+    expect(parts.paragraphs[0]).toBe('As shown (Doe, 2019).');
+    expect(parts.entries).toHaveLength(1);
+  });
+
   test('a citation export does not register still shows in the style', () => {
     // A table in a quote, which Word's pre-scan does not reach
     const html = render('> | A |\n> | --- |\n> | [@doe2019] |\n');
