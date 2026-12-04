@@ -66,9 +66,18 @@ PDF export (`src/pdf/`) lays out the `.docx` export builds, aiming at Word's pag
 # Needs LibreOffice and poppler (pdfinfo, pdftotext)
 bun scripts/pdf-page-parity.ts sample.md docs test/fixtures
 MANUSCRIPT_MARKDOWN_SOFFICE=/path/to/soffice bun scripts/pdf-page-parity.ts docs
+# Each file exported with a template, such as one whose section has two columns
+bun scripts/pdf-page-parity.ts --template template.docx sample.md
 ```
 
 It exits 1 when a document's count is off by more than 1 page or 5%, whichever is larger. With `MANUSCRIPT_MARKDOWN_SOFFICE` set, `bun test src/pdf-export.test.ts` checks a few documents the same way. LibreOffice gets the faces PDF export uses (its profile for the run sets Consolas in Liberation Mono), so the two differ in layout and not in fonts. On macOS, open a newly downloaded LibreOffice once from the Finder first; until then a headless run waits on Gatekeeper.
+
+PDF export sets a few things differently from LibreOffice, so these pages can differ:
+
+- On a document's first page, LibreOffice lowers every column by the first paragraph's space before. PDF export starts each column at the top margin.
+- Where a section of columns starts partway down a page and runs over more pages, LibreOffice can end a later page's columns early. PDF export fills them.
+- Before a continuous section break, LibreOffice sometimes starts the next section on a new page instead of balancing the columns above the break. PDF export balances them, except columns of unequal widths, columns a column break ends, and columns with footnotes at their own foot, which stay as they flowed.
+- After a page break the document has (not one where text runs on to the next page), LibreOffice drops a paragraph's space before. PDF export keeps it. Both drop it at the top of a page or column the text ran on to.
 
 ## Project Structure
 

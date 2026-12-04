@@ -29,6 +29,40 @@ async function pdfOf(markdown: string) {
   return { doc: await PDFDocument.load(pdf), bytes: pdf, warnings };
 }
 
+/** Where each page's runs of text start, as PDF points from the page's bottom left */
+function textStarts(doc: PDFDocument): Array<Array<{ x: number; y: number }>> {
+  return doc.getPages().map(page => {
+    const contents = page.node.Contents();
+    const streams = contents instanceof PDFArray ? contents.asArray().map(ref => doc.context.lookup(ref)) : [contents];
+    const out: Array<{ x: number; y: number }> = [];
+    for (const stream of streams) {
+      const ops = new TextDecoder().decode(decodePDFRawStream(stream as PDFRawStream).decode());
+      for (const m of ops.matchAll(/1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm/g)) out.push({ x: Number(m[1]), y: Number(m[2]) });
+    }
+    return out;
+  });
+}
+
+/** The PDF of `markdown`, its document's w:cols replaced by `cols` and then edited by `edit` */
+async function pdfWithColumns(markdown: string, cols: string, edit: (xml: string) => string = xml => xml) {
+  const { docx } = await convertMdToDocx(markdown, { sourceDir: path.join(__dirname, '..') });
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const withCols = xml.replace(/<w:cols[^>]*\/>/, cols);
+  expect(withCols).not.toBe(xml);
+  zip.file('word/document.xml', edit(withCols));
+  const { pdf, warnings } = await convertDocxToPdf(await zip.generateAsync({ type: 'uint8array' }));
+  const doc = await PDFDocument.load(pdf);
+  return { doc, starts: textStarts(doc), warnings };
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
+/** The lines, by baseline, that start at `x` */
+const linesAt = (starts: Array<{ x: number; y: number }>, x: number) => new Set(starts.filter(s => near(s.x, x)).map(s => Math.round(s.y)));
+const TWO = '<w:cols w:num="2" w:space="720"/>';
+const words = (n: number, seed: number) => Array.from({ length: n }, (_, i) => ['lorem', 'ipsum', 'dolor', 'sit', 'amet', 'consectetur', 'adipiscing', 'elit'][(i * 7 + seed) % 8]).join(' ');
+const paragraphs = (n: number) => Array.from({ length: n }, (_, i) => words(40 + (i % 5) * 9, i) + '.').join('\n\n') + '\n';
+
 describe('PDF export', () => {
   it('writes a PDF of the page size and fonts Word would use', async () => {
     const { doc, bytes } = await pdfOf('# Title\n\nHello PDF.\n');
@@ -217,15 +251,6 @@ describe('PDF export edge cases', () => {
     expect(images.map(i => i.kind === 'image' && !!i.data)).toEqual([true]);
   });
 
-  it('warns about a section of unequal columns, which it sets as one', async () => {
-    const { docx } = await convertMdToDocx('Text.\n', {});
-    const zip = await JSZip.loadAsync(docx);
-    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
-      .replace(/<w:cols[^>]*\/>/, '<w:cols w:equalWidth="0"><w:col w:w="3000" w:space="720"/><w:col w:w="5640"/></w:cols>'));
-    const { warnings } = await convertDocxToPdf(await zip.generateAsync({ type: 'uint8array' }));
-    expect(warnings.some(w => w.includes('more than one column'))).toBe(true);
-  });
-
   it("reads a section's page numbering and even-page headers", async () => {
     const { docx } = await convertMdToDocx('Text.\n', {});
     const zip = await JSZip.loadAsync(docx);
@@ -248,6 +273,209 @@ describe('PDF export edge cases', () => {
     expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
     // The page number is set as the field's result run is: bold
     expect(even.kind === 'p' && even.inlines[1].kind === 'field' && even.inlines[1].props.bold).toBe(true);
+  });
+});
+
+// Letter, one-inch margins: 468pt of text; two columns 36pt apart are 216pt wide, the second at x = 324
+describe('columns', () => {
+  it('flows text down the first column, then the second, then the next page', async () => {
+    const { doc, starts, warnings } = await pdfWithColumns(paragraphs(40), TWO);
+    expect(warnings).toEqual([]);
+    expect(doc.getPageCount()).toBeGreaterThan(1);
+    const [first] = starts;
+    // Lines side by side, starting at each column's left
+    const both = [...linesAt(first, 72)].filter(y => linesAt(first, 324).has(y));
+    expect(both.length).toBeGreaterThan(20);
+    // Nothing starts in the space between them
+    expect(first.some(s => s.x > 288.5 && s.x < 323.5)).toBe(false);
+    // The second column starts at the top, as the first does
+    expect(Math.max(...linesAt(first, 324))).toBe(Math.max(...linesAt(first, 72)));
+  });
+
+  it('sets columns of their own widths, and a paragraph set again in a wider one', async () => {
+    const cols = '<w:cols w:equalWidth="0"><w:col w:w="3000" w:space="720"/><w:col w:w="5640"/></w:cols>';
+    const { starts } = await pdfWithColumns(paragraphs(40), cols);
+    // The second column at 72 + 150 + 36; its lines reach past the first column's width
+    const second = starts[0].filter(s => s.x >= 257.5);
+    expect(linesAt(starts[0], 258).size).toBeGreaterThan(20);
+    expect(Math.max(...second.map(s => s.x))).toBeGreaterThan(258 + 150 + 36);
+    expect(starts[0].some(s => s.x > 222.5 && s.x < 257.5)).toBe(false);
+  });
+
+  it('starts the text after a column break at the next column\'s top, and after the last at the next page', async () => {
+    const { doc, starts } = await pdfWithColumns('Before the break, after the break.\n\nNext paragraph.\n', TWO,
+      xml => xml.replace(/Before the break, ([^<]*)<\/w:t><\/w:r>/, 'Before the break, </w:t></w:r><w:r><w:br w:type="column"/></w:r><w:r><w:t xml:space="preserve">$1</w:t></w:r>'));
+    expect(doc.getPageCount()).toBe(1);
+    const top = Math.max(...starts[0].map(s => s.y));
+    expect(starts[0].some(s => near(s.x, 324) && near(s.y, top))).toBe(true);
+    // In a section of one column, a column break starts a page
+    const one = await pdfWithColumns('Before the break, after the break.\n', '<w:cols w:num="1" w:space="720"/>',
+      xml => xml.replace(/Before the break, ([^<]*)<\/w:t><\/w:r>/, 'Before the break, </w:t></w:r><w:r><w:br w:type="column"/></w:r><w:r><w:t xml:space="preserve">$1</w:t></w:r>'));
+    expect(one.doc.getPageCount()).toBe(2);
+  });
+
+  it('balances the columns above a continuous section break, and starts the next section below them', async () => {
+    const body = Array.from({ length: 6 }, (_, i) => 'Column paragraph ' + i + '.').join('\n\n') + '\n\nAfter the columns, across the page.\n';
+    const { doc, starts } = await pdfWithColumns(body, TWO, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>').replace(TWO, '<w:cols w:space="720"/>');
+      // The two-column section ends with the sixth paragraph; the last section, one column, follows on the same page
+      let n = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++n === 6 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : m);
+    });
+    expect(doc.getPageCount()).toBe(1);
+    const left = linesAt(starts[0], 72), right = linesAt(starts[0], 324);
+    // Three paragraphs a column
+    expect(right.size).toBe(3);
+    const last = Math.min(...left);
+    expect(Math.min(...right)).toBeGreaterThan(last);
+    expect([...left].filter(y => y > last).length).toBe(3);
+  });
+
+  it("sets a footnote at the foot of the column that refers to it, or across the page where the section says so", async () => {
+    const markdown = 'First column.\n\nSecond column.[^1]\n\n[^1]: The note.\n';
+    const breakBefore = (xml: string) => xml.replace(/(<w:r><w:t[^>]*>Second column\.)/, '<w:r><w:br w:type="column"/></w:r>$1');
+    const own = await pdfWithColumns(markdown, TWO, breakBefore);
+    const foot = (starts: Array<{ x: number; y: number }>) => starts.filter(s => s.y < 150);
+    expect(foot(own.starts[0]).length).toBeGreaterThan(0);
+    expect(foot(own.starts[0]).every(s => s.x >= 323.5)).toBe(true);
+    const across = await pdfWithColumns(markdown, TWO + '<w15:footnoteColumns w:val="1"/>', breakBefore);
+    expect(foot(across.starts[0]).some(s => near(s.x, 72))).toBe(true);
+  });
+
+  it('keeps a column break, and lines set for one width, out of the balancing before a continuous break', async () => {
+    // The two-column section ends with paragraph `n`; the last, one column, follows on its page
+    const sections = (n: number, cols: string) => (xml: string) => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>').replace(cols, '<w:cols w:space="720"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === n ? m + '<w:pPr>' + sectPr + '</w:pPr>' : m);
+    };
+    const six = Array.from({ length: 6 }, (_, i) => 'Column paragraph ' + i + '.').join('\n\n') + '\n\nAfter.\n';
+    const broken = await pdfWithColumns(six, TWO, xml => sections(6, TWO)(xml.replace(/(<w:r><w:t[^>]*>Column paragraph 1\.)/, '<w:r><w:br w:type="column"/></w:r>$1')));
+    expect(linesAt(broken.starts[0], 324).size).toBe(5);
+    const unequal = '<w:cols w:equalWidth="0"><w:col w:w="7200" w:space="720"/><w:col w:w="1440"/></w:cols>';
+    const wide = await pdfWithColumns(paragraphs(3) + '\nAfter.\n', unequal, sections(3, unequal));
+    expect(Math.max(...wide.starts[0].map(s => s.x))).toBeLessThan(540);
+  });
+
+  it('keeps the text after a column break in the next column, and a note continued at a narrower foot inside it', async () => {
+    const unequal = '<w:cols w:equalWidth="0"><w:col w:w="7200" w:space="720"/><w:col w:w="1440"/></w:cols>';
+    const { doc } = await pdfWithColumns('First paragraph.\n\nBefore the break, after.\n', unequal,
+      xml => xml.replace(/Before the break, ([^<]*)<\/w:t><\/w:r>/, 'Before the break, </w:t></w:r><w:r><w:br w:type="column"/></w:r><w:r><w:t xml:space="preserve">$1</w:t></w:r>'));
+    expect(doc.getPageCount()).toBe(1);
+    const long = Array.from({ length: 300 }, (_, i) => 'Footnote sentence ' + i + ' adds words.').join(' ');
+    const note = await pdfWithColumns('Start.[^1]\n\n' + paragraphs(2) + '\n[^1]: ' + long + '\n', unequal);
+    expect(Math.max(...note.starts.flat().map(s => s.x))).toBeLessThan(540);
+  });
+
+  it('sets a note below a section of columns apart from the notes under the columns', async () => {
+    // One column, then two, then one again, each continuous, each with a note
+    const md = 'Top.[^a]\n\nLeft.[^b]\n\nRight.\n\nBottom.[^c]\n\n[^a]: Note a.\n\n[^b]: Note b.\n\n[^c]: Note c.\n';
+    const one = '<w:cols w:num="1" w:space="720"/>';
+    const { starts } = await pdfWithColumns(md, one, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const two = sectPr.replace(one, TWO).replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === 1 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : i === 3 ? m + '<w:pPr>' + two + '</w:pPr>' : m);
+    });
+    // Each note a line apart from the others, none over another
+    const foot = starts[0].filter(s => s.y < 200 && near(s.x, 72)).map(s => s.y).sort((a, b) => a - b);
+    expect(foot.length).toBe(3);
+    expect(Math.min(foot[1] - foot[0], foot[2] - foot[1])).toBeGreaterThan(10);
+  });
+
+  it('continues a long last footnote at the next column\'s foot before a new page', async () => {
+    const long = Array.from({ length: 200 }, (_, i) => 'Footnote sentence ' + i + ' adds more words.').join(' ');
+    const { starts } = await pdfWithColumns('Start.[^1]\n\n[^1]: ' + long + '\n', TWO);
+    expect(linesAt(starts[0], 324).size).toBeGreaterThan(10);
+  });
+
+  it('keeps notes of the sections around a section of columns in one foot, in order', async () => {
+    const md = 'Top.[^a]\n\nLeft.\n\nRight.\n\nBottom.[^c]\n\n[^a]: Note a.\n\n[^c]: Note c.\n';
+    const one = '<w:cols w:num="1" w:space="720"/>';
+    const { starts } = await pdfWithColumns(md, one, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const two = sectPr.replace(one, TWO).replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === 1 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : i === 3 ? m + '<w:pPr>' + two + '</w:pPr>' : m);
+    });
+    // Note a, drawn first, then note c below it, at the page's foot
+    const [a, c] = starts[0].filter(s => s.y < 200 && near(s.x, 72)).map(s => s.y);
+    expect(c).toBeLessThan(90);
+    expect(a - c).toBeGreaterThan(10);
+    expect(a - c).toBeLessThan(30);
+  });
+
+  it('stacks a note under columns above a note across the page, after sections of each without notes', async () => {
+    // Four continuous sections, of one column, two, one and two; notes in the last two
+    const md = 'One.\n\nTwo.\n\nThree.[^a]\n\nFour.[^b]\n\n[^a]: Note a.\n\n[^b]: Note b.\n';
+    const { starts } = await pdfWithColumns(md, TWO, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const continuous = (cols: string) => sectPr.replace(TWO, cols).replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      const one = '<w:cols w:num="1" w:space="720"/>';
+      const own = [sectPr.replace(TWO, one), continuous(TWO), continuous(one)];
+      let i = 0;
+      return xml.replace(sectPr, continuous(TWO)).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => i < 3 ? m + '<w:pPr>' + own[i++] + '</w:pPr>' : m);
+    });
+    const foot = starts[0].filter(s => s.y < 200 && near(s.x, 72)).map(s => s.y);
+    expect(foot.length).toBe(2);
+    expect(Math.abs(foot[0] - foot[1])).toBeGreaterThan(10);
+  });
+
+  it('reads columns of their own widths in any unit, as Word does', async () => {
+    const cols = '<w:cols w:equalWidth="0"><w:col w:w="150pt" w:space="0.5in"/><w:col w:w="5640"/></w:cols>';
+    const { starts } = await pdfWithColumns(paragraphs(40), cols);
+    expect(linesAt(starts[0], 258).size).toBeGreaterThan(20);
+  });
+
+  it('starts a continuous section on a new page where its first line has no room left on this one', async () => {
+    // A page filled to its foot by the first section, then a heading in a continuous one
+    const md = Array.from({ length: 25 }, (_, i) => 'Line ' + i + '.').join('\n\n') + '\n\n# After\n';
+    const { doc, starts } = await pdfWithColumns(md, '<w:cols w:num="1" w:space="720"/>', xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === 25 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : m);
+    });
+    // The heading goes on page 2, not below page 1's one-inch bottom margin
+    expect(doc.getPageCount()).toBe(2);
+    expect(Math.min(...starts[0].map(s => s.y))).toBeGreaterThan(72);
+  });
+
+  it('keeps going where something is taller or wider than a column', async () => {
+    const narrow = '<w:cols w:equalWidth="0"><w:col w:w="720" w:space="360"/><w:col w:w="7920"/></w:cols>';
+    const { doc } = await pdfWithColumns('Pneumonoultramicroscopicsilicovolcanoconiosis ' + paragraphs(4), narrow);
+    expect(doc.getPageCount()).toBeLessThan(10);
+    const tall = await pdfWithColumns('![pic](sample.png){width=2in height=12in}\n\n' + paragraphs(4), TWO);
+    expect(tall.doc.getPageCount()).toBeLessThan(10);
+  });
+});
+
+describe('line heights', () => {
+  it('ends the page foot with its last note, not the space after it', async () => {
+    const { doc } = await pdfOf('Text.[^1]\n\n[^1]: The note.\n');
+    // The note's baseline just above the one-inch bottom margin, not a paragraph's space after above it
+    expect(Math.min(...textStarts(doc)[0].map(s => s.y))).toBeLessThan(80);
+  });
+
+  it('keeps widow control on for a paragraph unless it turns it off, as Word does', async () => {
+    const { docx } = await convertMdToDocx('On.\n\nOff.\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace(/<w:p\b([^>]*)>(<w:r><w:t[^>]*>Off\.)/, '<w:p$1><w:pPr><w:widowControl w:val="0"/></w:pPr>$2'));
+    const blocks = (await readDocx(await zip.generateAsync({ type: 'uint8array' }))).sections[0].blocks;
+    expect(blocks.map(b => b.kind === 'p' && b.props.widowControl)).toEqual([true, false]);
+  });
+
+  it('sets a line with a superscript as tall as one without', async () => {
+    const plain = textStarts((await pdfOf('a b\n\nc\n')).doc)[0];
+    const raised = textStarts((await pdfOf('a<sup>2</sup> b\n\nc\n')).doc)[0];
+    const lowest = (starts: Array<{ x: number; y: number }>) => Math.min(...starts.map(s => s.y));
+    // Its top a little above the line's, at two thirds the size and raised a third of it
+    expect(Math.abs(lowest(raised) - lowest(plain))).toBeLessThan(0.5);
   });
 });
 
@@ -678,6 +906,28 @@ describe.if(!!soffice)('page counts against LibreOffice', () => {
         const ours = (await PDFDocument.load((await convertDocxToPdf(docx)).pdf)).getPageCount();
         expect({ md, diff: Math.abs(ours - lo) <= tolerance(lo) }).toEqual({ md, diff: true });
       }
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 600_000);
+
+  it('matches a two-column document with footnotes page for page, each page starting on the same line', async () => {
+    const { libreOfficePdf, firstLines } = await import('../scripts/pdf-page-parity');
+    const out = mkdtempSync(path.join(os.tmpdir(), 'parity-columns-'));
+    try {
+      const body = Array.from({ length: 60 }, (_, i) => words(30 + (i * 13) % 80, i) + '.' + (i % 11 === 5 ? '[^n' + i + ']' : '')).join('\n\n');
+      const notes = Array.from({ length: 60 }, (_, i) => i % 11 === 5 ? '[^n' + i + ']: ' + words(10 + (i * 5) % 30, i + 3) + '.' : '').filter(Boolean).join('\n\n');
+      const { docx } = await convertMdToDocx(body + '\n\n' + notes + '\n', {});
+      const zip = await JSZip.loadAsync(docx);
+      zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:cols[^>]*\/>/, TWO));
+      const twoColumns = await zip.generateAsync({ type: 'uint8array' });
+      const docxPath = path.join(out, 'columns.docx');
+      writeFileSync(docxPath, twoColumns);
+      const ours = path.join(out, 'ours.pdf');
+      writeFileSync(ours, (await convertDocxToPdf(twoColumns)).pdf);
+      const lo = firstLines(libreOfficePdf(soffice!, docxPath, out));
+      expect(lo.length).toBeGreaterThan(5);
+      expect(firstLines(ours)).toEqual(lo);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
