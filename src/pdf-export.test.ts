@@ -316,6 +316,22 @@ describe('columns', () => {
     expect(a - c).toBeLessThan(30);
   });
 
+  it('stacks a note under columns above a note across the page, after sections of each without notes', async () => {
+    // Four continuous sections, of one column, two, one and two; notes in the last two
+    const md = 'One.\n\nTwo.\n\nThree.[^a]\n\nFour.[^b]\n\n[^a]: Note a.\n\n[^b]: Note b.\n';
+    const { starts } = await pdfWithColumns(md, TWO, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const continuous = (cols: string) => sectPr.replace(TWO, cols).replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      const one = '<w:cols w:num="1" w:space="720"/>';
+      const own = [sectPr.replace(TWO, one), continuous(TWO), continuous(one)];
+      let i = 0;
+      return xml.replace(sectPr, continuous(TWO)).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => i < 3 ? m + '<w:pPr>' + own[i++] + '</w:pPr>' : m);
+    });
+    const foot = starts[0].filter(s => s.y < 200 && near(s.x, 72)).map(s => s.y);
+    expect(foot.length).toBe(2);
+    expect(Math.abs(foot[0] - foot[1])).toBeGreaterThan(10);
+  });
+
   it('keeps going where something is taller or wider than a column', async () => {
     const narrow = '<w:cols w:equalWidth="0"><w:col w:w="720" w:space="360"/><w:col w:w="7920"/></w:cols>';
     const { doc } = await pdfWithColumns('Pneumonoultramicroscopicsilicovolcanoconiosis ' + paragraphs(4), narrow);

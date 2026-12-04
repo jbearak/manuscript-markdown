@@ -955,17 +955,23 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const single = page.section.columns.length === 1 || page.section.footnoteColumns === 1;
     const x = page.section.margins.left + (single ? 0 : column().x);
     const width = single ? contentWidth(page.section) : column().width;
-    // The latest foot under the column, where it is this one; an earlier one
-    // has notes above it. An empty foot holds nothing above anything
+    // The latest foot with notes under the column, where it is this one; an
+    // earlier one has notes above it. Else one that starts above all of them,
+    // which an empty foot of this one's bounds becomes
     const same = (o: Foot) => Math.abs(o.x - x) < 0.01 && Math.abs(o.width - width) < 0.01;
-    let f: Foot | undefined;
-    for (const o of page.feet) if (overlaps(o, x, width) && (o.notes.length || same(o))) f = o;
-    if (!(f && same(f))) {
-      let base = bodyBottom();
-      for (const o of page.feet) if (overlaps(o, x, width)) base = Math.min(base, o.base - noteArea(o.notes));
+    let latest: Foot | undefined;
+    for (const o of page.feet) if (overlaps(o, x, width) && o.notes.length) latest = o;
+    if (latest && same(latest)) return latest;
+    let base = bodyBottom();
+    for (const o of page.feet) if (overlaps(o, x, width) && o.notes.length) base = Math.min(base, o.base - noteArea(o.notes));
+    let f = page.feet.find(o => same(o) && !o.notes.length);
+    if (f) {
+      page.feet.splice(page.feet.indexOf(f), 1);
+      f.base = base;
+    } else {
       f = { x, width, base, notes: [] };
-      page.feet.push(f);
     }
+    page.feet.push(f);
     return f;
   };
   const entries = (refs: NoteRef[], width: number): NoteEntry[] => refs.filter(r => r.note === 'footnote')
