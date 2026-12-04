@@ -955,10 +955,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const single = page.section.columns.length === 1 || page.section.footnoteColumns === 1;
     const x = page.section.margins.left + (single ? 0 : column().x);
     const width = single ? contentWidth(page.section) : column().width;
-    // The latest foot under the column, where it is this one; an earlier one has others above it
+    // The latest foot under the column, where it is this one; an earlier one
+    // has notes above it. An empty foot holds nothing above anything
+    const same = (o: Foot) => Math.abs(o.x - x) < 0.01 && Math.abs(o.width - width) < 0.01;
     let f: Foot | undefined;
-    for (const o of page.feet) if (overlaps(o, x, width)) f = o;
-    if (!(f && Math.abs(f.x - x) < 0.01 && Math.abs(f.width - width) < 0.01)) {
+    for (const o of page.feet) if (overlaps(o, x, width) && (o.notes.length || same(o))) f = o;
+    if (!(f && same(f))) {
       let base = bodyBottom();
       for (const o of page.feet) if (overlaps(o, x, width)) base = Math.min(base, o.base - noteArea(o.notes));
       f = { x, width, base, notes: [] };
@@ -1190,8 +1192,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     next = 0;
     while (next < queue.length) place(queue[next++]);
   });
-  // Footnotes still to show continue on pages of their own
-  while (page.carry.length) newPage(page.section, false, true);
+  // Footnotes still to show continue at the next columns' feet, and pages of their own
+  while (page.carry.length) nextColumn(true);
 
   // Draw: body, footnotes, headers and footers
   const total = pages.length;

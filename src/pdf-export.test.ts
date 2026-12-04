@@ -293,6 +293,29 @@ describe('columns', () => {
     expect(Math.min(foot[1] - foot[0], foot[2] - foot[1])).toBeGreaterThan(10);
   });
 
+  it('continues a long last footnote at the next column\'s foot before a new page', async () => {
+    const long = Array.from({ length: 200 }, (_, i) => 'Footnote sentence ' + i + ' adds more words.').join(' ');
+    const { starts } = await pdfWithColumns('Start.[^1]\n\n[^1]: ' + long + '\n', TWO);
+    expect(linesAt(starts[0], 324).size).toBeGreaterThan(10);
+  });
+
+  it('keeps notes of the sections around a section of columns in one foot, in order', async () => {
+    const md = 'Top.[^a]\n\nLeft.\n\nRight.\n\nBottom.[^c]\n\n[^a]: Note a.\n\n[^c]: Note c.\n';
+    const one = '<w:cols w:num="1" w:space="720"/>';
+    const { starts } = await pdfWithColumns(md, one, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const two = sectPr.replace(one, TWO).replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === 1 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : i === 3 ? m + '<w:pPr>' + two + '</w:pPr>' : m);
+    });
+    // Note a, drawn first, then note c below it, at the page's foot
+    const [a, c] = starts[0].filter(s => s.y < 200 && near(s.x, 72)).map(s => s.y);
+    expect(c).toBeLessThan(90);
+    expect(a - c).toBeGreaterThan(10);
+    expect(a - c).toBeLessThan(30);
+  });
+
   it('keeps going where something is taller or wider than a column', async () => {
     const narrow = '<w:cols w:equalWidth="0"><w:col w:w="720" w:space="360"/><w:col w:w="7920"/></w:cols>';
     const { doc } = await pdfWithColumns('Pneumonoultramicroscopicsilicovolcanoconiosis ' + paragraphs(4), narrow);
