@@ -158,7 +158,20 @@ describe('SVG compilation', () => {
     let defs = '<rect id="l0" width="1" height="1"/>';
     for (let i = 1; i <= 7; i++) defs += '<g id="l' + i + '">' + Array.from({ length: 10 }, () => '<use href="#l' + (i - 1) + '"/>').join('') + '</g>';
     const { result } = await compiled('<defs>' + defs + '</defs><use href="#l7"/>');
-    expect([...result.unsupported]).toEqual(['more than 100000 elements']);
+    expect([...result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
+  });
+
+  it('stops at an operator budget when use repeats a long path', async () => {
+    const d = 'M0 0' + ' L1 1'.repeat(5000);
+    const { result } = await compiled('<defs><path id="p" d="' + d + '"/><g id="g">' + '<use href="#p"/>'.repeat(30) + '</g></defs>' + '<use href="#g"/>'.repeat(30));
+    expect([...result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
+  });
+
+  it('notes opacity on a group whose shapes overlap, however deep', async () => {
+    const { result } = await compiled('<g><rect width="8" height="8"/><rect x="2" width="8" height="8"/></g>', 'width="10" height="10" opacity="0.5"');
+    expect([...result.unsupported]).toEqual(['group opacity']);
+    const single = await compiled('<g><rect width="8" height="8"/></g>', 'width="10" height="10" opacity="0.5"');
+    expect(single.result.unsupported.size).toBe(0);
   });
 
   it('hides what a clip path of hidden shapes clips', async () => {

@@ -421,6 +421,7 @@ function viewBoxMatrix(vb: number[], width: number, height: number, aspect: stri
 const KNOWN = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use', 'defs', 'symbol',
   'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
 const MAX_ELEMENTS = 100000;
+const MAX_OPERATORS = 2000000;
 const GEOMETRY = new Set(['x', 'y', 'width', 'height', 'r', 'rx', 'ry', 'cx', 'cy', 'x1', 'y1', 'x2', 'y2', 'd']);
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 
@@ -686,7 +687,7 @@ class Compiler {
 
   async element(n: SvgNode, parent: Props, opacity: number): Promise<void> {
     if (n.tag === '#text') return;
-    if (++this.visited > MAX_ELEMENTS) { this.note('more than ' + MAX_ELEMENTS + ' elements'); return; }
+    if (++this.visited > MAX_ELEMENTS || this.ops.length > MAX_OPERATORS) { this.note('more than the PDF draws of an SVG'); return; }
     const tag = local(n.tag);
     if (!isSvg(n.tag)) return; // an editor's own elements (sodipodi:, inkscape:)
     if (!KNOWN.has(tag)) { this.note(tag + ' elements'); return; }
@@ -711,8 +712,7 @@ class Compiler {
         if (['marker-start', 'marker-mid', 'marker-end'].some(k => p[k] && p[k] !== 'none')) this.note('markers');
       }
     } else if (tag === 'g' || tag === 'svg') {
-      const kids = n.children.filter(c => c.tag !== '#text');
-      if (own < 1 && kids.length > 1) this.note('group opacity');
+      if (own < 1 && paintsMoreThanOnce(n)) this.note('group opacity');
       if (tag === 'svg') {
         // A nested svg: a new viewport, which clips
         const vb = this.viewport;
@@ -863,10 +863,25 @@ class Compiler {
     const rootProps = this.computed(this.root, {});
     // The root's own transform and clip path (SVG 2) aren't drawn
     if (a.transform || (rootProps['clip-path'] && rootProps['clip-path'] !== 'none')) this.note('transforms or clip paths on the root svg');
-    if (opacityOf(rootProps.opacity) < 1 && this.root.children.filter(c => c.tag !== '#text').length > 1) this.note('group opacity');
+    if (opacityOf(rootProps.opacity) < 1 && paintsMoreThanOnce(this.root)) this.note('group opacity');
     if (rootProps.display !== 'none') for (const c of this.root.children) await this.element(c, rootProps, opacityOf(rootProps.opacity));
     return new CompiledSvg(this.doc, this.ops, { Font: this.fonts, ExtGState: this.states }, viewBox, a.preserveAspectRatio ?? 'xMidYMid meet', size, this.unsupported);
   }
+}
+
+/** More than one shape, text or use within: overlaps a group's opacity would composite as one */
+function paintsMoreThanOnce(n: SvgNode): boolean {
+  let count = 0;
+  const visit = (el: SvgNode) => {
+    for (const c of el.children) {
+      if (count > 1 || c.tag === '#text' || !isSvg(c.tag)) continue;
+      const tag = local(c.tag);
+      if (SHAPES.has(tag) || tag === 'text' || tag === 'use') count++;
+      else if (tag === 'g' || tag === 'svg') visit(c);
+    }
+  };
+  visit(n);
+  return count > 1;
 }
 
 function splitByFace(text: string, face: Face, symbols: Face): { text: string; face: Face }[] {
