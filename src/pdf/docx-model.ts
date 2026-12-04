@@ -880,7 +880,7 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
  *  else that many, equal, as far apart as the section's columns (w:space,
  *  half an inch by default), or one, the text's width, where they'd be
  *  narrower than Word's narrowest, half an inch */
-export function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode | undefined, width: number): Column[] | undefined {
+function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode | undefined, width: number): Column[] | undefined {
   const n = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
   if (!(n >= 1)) return undefined;
   const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;

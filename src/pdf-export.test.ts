@@ -390,6 +390,38 @@ describe('columns', () => {
     expect(foot(both.starts[0]).filter(s => near(s.x, 324)).length).toBe(2);
   });
 
+  it('sets footnote columns as tall as their lines, whatever the space after the notes', async () => {
+    const markdown = 'Mark alpha[^n0].\n\nMark bravo[^n1].\n\n[^n0]: Note alpha.\n\n[^n1]: Note bravo.\n';
+    const noteBaselines = async (after: number) => {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(markdown, {})).docx);
+      const styles = await zip.file('word/styles.xml')!.async('string');
+      zip.file('word/styles.xml', styles.replace(/(<w:style [^>]*w:styleId="FootnoteText">[\s\S]*?)(<w:rPr>)/, '$1<w:pPr><w:spacing w:after="' + after + '"/></w:pPr>$2'));
+      const xml = await zip.file('word/document.xml')!.async('string');
+      zip.file('word/document.xml', xml.replace(/<w:cols[^>]*\/>/, '<w:cols w:space="720"/><w15:footnoteColumns w:val="2"/>'));
+      return (await drawnText(await zip.generateAsync({ type: 'uint8array' })))[0].filter(r => r.text === 'Note').map(r => Math.round(r.y));
+    };
+    // One note to a column, each at the foot's bottom line: the space after the first falls between columns
+    const without = await noteBaselines(0);
+    expect(without.length).toBe(2);
+    expect(without[0]).toBe(without[1]);
+    expect(await noteBaselines(600)).toEqual(without);
+  });
+
+  it('keeps a table with header rows out of the balancing before a continuous break', async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => '| row ' + i + ' | value ' + i + ' |').join('\n');
+    const { docx } = await convertMdToDocx('| Name | Value |\n|---|---|\n' + rows + '\n\nEnd.\n\nAcross.\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    const xml = (await zip.file('word/document.xml')!.async('string')).replace(/<w:cols[^>]*\/>/, TWO);
+    const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+    const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>').replace(TWO, '<w:cols w:space="720"/>');
+    // The two-column section ends with "End."; the last section, one column, follows on its page
+    zip.file('word/document.xml', xml.replace(sectPr, last).replace(/(<w:p\b[^>]*>)(<w:r><w:t[^>]*>End\.)/, '$1<w:pPr>' + sectPr + '</w:pPr>$2'));
+    const page = (await drawnText(await zip.generateAsync({ type: 'uint8array' })))[0];
+    // No row in the second column without the header above it
+    const right = page.filter(r => r.x > 300 && r.y > 400).map(r => r.text);
+    if (right.some(t => t === 'row')) expect(right).toContain('Name');
+  });
+
   it('keeps a column break, and lines set for one width, out of the balancing before a continuous break', async () => {
     // The two-column section ends with paragraph `n`; the last, one column, follows on its page
     const sections = (n: number, cols: string) => (xml: string) => {
@@ -566,6 +598,14 @@ describe('footnotes at the foot', () => {
     expect(page((t, i) => t[i] === 'bravo' && t[i - 1] === 'Mark')).toBe(0);
     expect(page((t, i) => t[i] === 'bravo' && t[i - 1] === 'Note')).toBe(1);
     expect(page((t, i) => t[i] === 'end.')).toBe(1);
+  });
+
+  it('sets a note once where its reference moves on to the next page after its note was to continue there', async () => {
+    const note = 'Note bravo ' + 'more words here to make it longer, '.repeat(4) + 'end.';
+    // Widow control takes the reference's line to page 2 with the line after it
+    const markdown = 'Mark alpha[^n0].\n\n' + sentence.repeat(36) + 'Mark bravo[^n1].<br>Bodytail.\n\nAfter.\n\n[^n0]: Note alpha.\n\n[^n1]: ' + note + '\n';
+    const texts = (await drawnText(await docxWithSpaceBefore(markdown, 0))).flat().map(r => r.text);
+    expect(texts.filter(t => t === 'end.').length).toBe(1);
   });
 });
 
