@@ -346,12 +346,12 @@ const INHERITED = new Set(['fill', 'fill-opacity', 'fill-rule', 'stroke', 'strok
   'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-anchor',
   'visibility', 'clip-rule', 'dominant-baseline', 'letter-spacing', 'word-spacing', 'writing-mode', 'paint-order']);
 const PROPERTIES = new Set([...INHERITED, 'opacity', 'display', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end',
-  'transform', 'alignment-baseline', 'baseline-shift', 'mix-blend-mode', 'font', 'text-decoration']);
+  'transform', 'vector-effect', 'alignment-baseline', 'baseline-shift', 'mix-blend-mode', 'font', 'text-decoration']);
 /** Properties that change nothing drawn here, or are read elsewhere */
 const QUIET_VALUES: Record<string, RegExp> = {
   'letter-spacing': /^(normal|0(px)?)$/, 'word-spacing': /^(normal|0(px)?)$/, 'writing-mode': /^(horizontal-tb|lr|lr-tb)$/,
   'paint-order': /^normal$/, 'mix-blend-mode': /^normal$/, 'filter': /^none$/, 'mask': /^none$/, 'marker-start': /^none$/,
-  'marker-mid': /^none$/, 'marker-end': /^none$/, 'baseline-shift': /^(baseline|0)$/, 'text-decoration': /^none$/,
+  'marker-mid': /^none$/, 'marker-end': /^none$/, 'vector-effect': /^none$/, 'baseline-shift': /^(baseline|0)$/, 'text-decoration': /^none$/,
 };
 
 type Props = Record<string, string>;
@@ -657,7 +657,7 @@ class Compiler {
   /** The current viewport's width and height, for percentages */
   private viewport: [number, number] = [0, 0];
 
-  private paintOps(p: Props, opacity: number): { pre: PDFOperator[]; paint?: PDFOperator } {
+  private paintOps(p: Props, opacity: number): { pre: PDFOperator[]; paint?: PDFOperator; then?: PDFOperator } {
     const fillPaint = this.paint(p.fill, p, { color: { rgb: [0, 0, 0], alpha: 1 }, none: false });
     const strokePaint = this.paint(p.stroke, p, { none: true });
     const em = Number(p['font-size']);
@@ -681,6 +681,9 @@ class Compiler {
       }
     }
     const evenOdd = p['fill-rule'] === 'evenodd';
+    // PDF's fill-and-stroke paints the two as one object, so a translucent
+    // stroke would knock out the fill under it: they're painted apart
+    if (doFill && doStroke && sa < 1) return { pre, paint: evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOdd) : fill(), then: stroke() };
     const paint = doFill && doStroke
       ? (evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOddAndStroke) : fillAndStroke())
       : doFill ? (evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOdd) : fill())
@@ -709,8 +712,9 @@ class Compiler {
       if (p.visibility !== 'hidden' && p.visibility !== 'collapse') {
         const segs = this.geometry(n, p);
         if (segs.length) {
-          const { pre, paint } = this.paintOps(p, alpha);
-          if (paint) pushAll(this.ops, [pushGraphicsState(), ...pre, ...pathOperators(segs), paint, popGraphicsState()]);
+          const { pre, paint, then } = this.paintOps(p, alpha);
+          const path = pathOperators(segs);
+          if (paint) pushAll(this.ops, [pushGraphicsState(), ...pre, ...path, paint, ...(then ? [...path, then] : []), popGraphicsState()]);
         }
         if (['marker-start', 'marker-mid', 'marker-end'].some(k => p[k] && p[k] !== 'none')) this.note('markers');
       }
@@ -726,8 +730,10 @@ class Compiler {
         this.ops.push(concatTransformationMatrix(1, 0, 0, 1, x, y));
         const saved = this.viewport, savedSized = this.sized;
         this.sized = true;
-        if (box.length === 4) { this.ops.push(concatTransformationMatrix(...viewBoxMatrix(box, w, h, n.attrs.preserveAspectRatio ?? ''))); this.viewport = [box[2], box[3]]; } else this.viewport = [w, h];
-        for (const c of n.children) await this.element(c, p, alpha);
+        // A viewBox of zero width or height draws nothing; a negative one is ignored
+        const valid = box.length === 4 && box[2] >= 0 && box[3] >= 0;
+        if (valid && box[2] > 0 && box[3] > 0) { this.ops.push(concatTransformationMatrix(...viewBoxMatrix(box, w, h, n.attrs.preserveAspectRatio ?? ''))); this.viewport = [box[2], box[3]]; } else this.viewport = [w, h];
+        if (!valid || (box[2] > 0 && box[3] > 0)) for (const c of n.children) await this.element(c, p, alpha);
         this.viewport = saved;
         this.sized = savedSized;
         this.ops.push(popGraphicsState());

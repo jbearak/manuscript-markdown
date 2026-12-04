@@ -174,6 +174,18 @@ describe('SVG compilation', () => {
     expect((await compiled('<rect width="5" height="5"/>', 'width="10" height="10" viewBox="0 0 -10 0"')).ops).not.toBe('');
   });
 
+  it('paints a fill and a translucent stroke apart, so the stroke blends over the fill', async () => {
+    const { ops } = await compiled('<rect width="5" height="5" fill="red" stroke="blue" stroke-opacity="0.5"/>');
+    expect(ops).not.toMatch(/^B$/m);
+    expect(ops).toMatch(/^f$[\s\S]*^S$/m);
+  });
+
+  it("ignores a nested svg's negative viewBox, and notes non-scaling strokes", async () => {
+    expect((await compiled('<svg width="20" height="20" viewBox="0 0 -10 10"><rect width="5" height="5"/></svg>')).ops).toMatch(/^f$/m);
+    expect((await compiled('<svg width="20" height="20" viewBox="0 0 0 10"><rect width="5" height="5"/></svg>')).ops).not.toMatch(/^f$/m);
+    expect([...(await compiled('<line x2="5" stroke="black" vector-effect="non-scaling-stroke"/>')).result.unsupported]).toEqual(['vector-effect']);
+  });
+
   it('stops at an operator budget when use repeats a long path', async () => {
     const d = 'M0 0' + ' L1 1'.repeat(5000);
     const { result } = await compiled('<defs><path id="p" d="' + d + '"/><g id="g">' + '<use href="#p"/>'.repeat(30) + '</g></defs>' + '<use href="#g"/>'.repeat(30));
