@@ -724,6 +724,17 @@ export class Layout {
     return (face.ascent + face.descent) * this.model.defaultRun.size;
   }
 
+  /** The footnote separator: the space above its line, the line, and the
+   *  space below it. Word sizes it as the separator footnote's paragraph;
+   *  LibreOffice, which page counts are held to, gives a .docx its own
+   *  0.0398 in line spacing (about 2.9 pt) and a 0.0071 in line, and in
+   *  parity runs stops a column's text one such spacing more above the line.
+   *  PDF export sets it so */
+  footnoteSeparator(): { above: number; line: number; below: number; height: number } {
+    const spacing = 0.0398 * 72, line = 0.0071 * 72;
+    return { above: 2 * spacing, line, below: spacing, height: 3 * spacing + line };
+  }
+
   endnoteItems(width: number): Item[] {
     const ids = [...this.noteNumbers.keys()].filter(k => k.startsWith('endnote:')).map(k => k.slice(8));
     if (!ids.length) return [];
@@ -910,14 +921,71 @@ function footnotePages(pages: PageState[]): Map<string, number> {
 
 /** An item on a page, its left `x` points from the page's; `col` the
  *  column it's in, numbered on the page in the order text enters them;
- *  `repeated` for a table's header rows shown again on a later page */
+ *  `repeated` for a table's header rows shown again in a later column or on a later page */
 interface Placed { item: Item; top: number; x: number; width: number; col: number; repeated?: boolean }
 
 interface NoteEntry { ref?: NoteRef; items: Item[] }
 
 /** Where a page's footnotes go: below a column, or below all of them, its
  *  left `x` from the page's, and its notes' bottom, `base` */
-interface Foot { x: number; width: number; base: number; notes: NoteEntry[] }
+interface Foot {
+  x: number; width: number; base: number; notes: NoteEntry[];
+  /** The columns its notes are set in, where it has more than one (w15:footnoteColumns), and the space between them */
+  cols?: { n: number; gap: number };
+}
+
+/** The width a foot's notes are set at: its own, or its columns' */
+const noteWidth = (f: Foot) => f.cols ? (f.width - (f.cols.n - 1) * f.cols.gap) / f.cols.n : f.width;
+
+/**
+ * A foot's notes in its `n` columns of `height`: in order, each column filled
+ * before the next, lines kept together (widow control) moving on together,
+ * and the space between notes dropped at a column's top. Returns each
+ * column's items, or none where they don't fit.
+ */
+function footColumns(notes: NoteEntry[], n: number, height: number): Item[][] | undefined {
+  const items = notes.flatMap(e => e.items);
+  // The foot ends without the last note's space after
+  let end = items.length;
+  while (end > 0 && items[end - 1].type === 'gap') end--;
+  const cols: Item[][] = [[]];
+  let used = 0;
+  for (const it of items.slice(0, end)) {
+    const h = 'height' in it ? it.height : 0;
+    const col = cols[cols.length - 1];
+    if (used + h > height + 0.01 && col.length) {
+      if (cols.length === n) return undefined;
+      // The lines kept with this one go on with it; a column of them alone doesn't fit
+      let k = col.length;
+      while (k > 0 && keeps(col[k - 1])) k--;
+      if (k === 0) return undefined;
+      const moved = col.splice(k);
+      while (moved.length && moved[0].type === 'gap') moved.shift();
+      cols.push(moved);
+      used = heightOf(moved);
+    }
+    if (it.type === 'gap' && !cols[cols.length - 1].length) continue;
+    cols[cols.length - 1].push(it);
+    used += h;
+    if (used > height + 0.01) return undefined;
+  }
+  return cols;
+}
+
+/** The height of the shortest columns that hold a foot's notes, as Word balances them */
+function footColumnsHeight(notes: NoteEntry[], n: number): number {
+  const items = notes.flatMap(e => e.items);
+  const total = heightOf(items) - trailingSpace(notes);
+  // No shorter than its tallest line; the space between notes may fall at a column's top
+  let lo = maxOf(items.map(it => it.type !== 'gap' && 'height' in it ? it.height : 0), 0), hi = total;
+  if (footColumns(notes, n, lo)) return lo;
+  // Shortest to a hundredth of a point
+  while (hi - lo > 0.01) {
+    const mid = (lo + hi) / 2;
+    if (footColumns(notes, n, mid)) hi = mid; else lo = mid;
+  }
+  return hi;
+}
 
 const overlaps = (f: Foot, x: number, width: number) => f.x < x + width - 0.01 && x < f.x + f.width - 0.01;
 
@@ -930,7 +998,7 @@ interface PageState {
   feet: Foot[];
   /** Footnote items that didn't fit, continued at the next foot */
   carry: Item[];
-  /** Tables whose header rows this page has shown again, or chose not to */
+  /** Tables whose header rows this column has shown again, or chose not to */
   repeatedHeaders: Set<Item[]>;
   sectionPage: number;
   /** Which of the section's columns text goes in */
@@ -1040,7 +1108,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   // Pages, laid out again where footnotes restart on each page and their
   // numbers, which change the lines they're on, come out otherwise
   const contentWidth = (s: Section) => s.width - s.margins.left - s.margins.right;
-  const noteArea = (notes: NoteEntry[]) => notes.length ? layout.separatorHeight() + notes.reduce((h, n) => h + heightOf(n.items), 0) - trailingSpace(notes) : 0;
+  /** The height of a foot with `notes`: in its columns where `f` has them */
+  const noteArea = (notes: NoteEntry[], f?: Foot) => !notes.length ? 0 : layout.footnoteSeparator().height
+    + (f?.cols ? footColumnsHeight(notes, f.cols.n) : notes.reduce((h, n) => h + heightOf(n.items), 0) - trailingSpace(notes));
   const paginate = (): PageState[] => {
     const pages: PageState[] = [];
     let page!: PageState;
@@ -1063,6 +1133,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       page.col++;
       page.y = page.top;
       page.flowed = flowed;
+      page.repeatedHeaders = new Set();
       // A footnote continued from the last column's foot: as much as fits at this one's
       if (page.carry.length && foot() !== before) {
         const carried = page.carry;
@@ -1072,28 +1143,30 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     };
     const bodyBottom = () => page.section.height - page.section.margins.bottom;
     /** The foot the column's footnotes go in: the column's own, or where the
-     *  section has one column or sets its footnotes in one (w15:footnoteColumns),
-     *  the page's, across the text's width. One a page's earlier foot would
-     *  overlap sits above it. */
+     *  section has one column or sets its footnotes in columns of their own
+     *  (w15:footnoteColumns), the page's, across the text's width, in those
+     *  columns. One a page's earlier foot would overlap sits above it. */
     const foot = (): Foot => {
-      const single = page.section.columns.length === 1 || page.section.footnoteColumns === 1;
+      const own = page.section.footnoteColumns;
+      const single = page.section.columns.length === 1 || !!own;
+      const cols = own && own.length > 1 ? { n: own.length, gap: own[1].x - own[0].x - own[0].width } : undefined;
       const x = page.section.margins.left + (single ? 0 : column().x);
       const width = single ? contentWidth(page.section) : column().width;
       // The latest foot with notes under the column, where it is this one; an
       // earlier one has notes above it. Else one that starts above all of them,
       // which an empty foot of this one's bounds becomes
-      const same = (o: Foot) => Math.abs(o.x - x) < 0.01 && Math.abs(o.width - width) < 0.01;
+      const same = (o: Foot) => Math.abs(o.x - x) < 0.01 && Math.abs(o.width - width) < 0.01 && o.cols?.n === cols?.n && o.cols?.gap === cols?.gap;
       let latest: Foot | undefined;
       for (const o of page.feet) if (overlaps(o, x, width) && o.notes.length) latest = o;
       if (latest && same(latest)) return latest;
       let base = bodyBottom();
-      for (const o of page.feet) if (overlaps(o, x, width) && o.notes.length) base = Math.min(base, o.base - noteArea(o.notes));
+      for (const o of page.feet) if (overlaps(o, x, width) && o.notes.length) base = Math.min(base, o.base - noteArea(o.notes, o));
       let f = page.feet.find(o => same(o) && !o.notes.length);
       if (f) {
         page.feet.splice(page.feet.indexOf(f), 1);
         f.base = base;
       } else {
-        f = { x, width, base, notes: [] };
+        f = { x, width, base, notes: [], cols };
       }
       page.feet.push(f);
       return f;
@@ -1103,7 +1176,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     /** Where the column's text ends, above its foot, with the footnotes `extra` added to it */
     const limit = (extra: NoteRef[] = []) => {
       const f = foot();
-      return f.base - noteArea([...f.notes, ...entries(extra, f.width)]);
+      return f.base - noteArea([...f.notes, ...entries(extra, noteWidth(f))], f);
     };
     /** The lowest text in the page's other columns above the column's foot,
      *  which the foot stays below */
@@ -1116,26 +1189,57 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       const end = limit(refs);
       return page.y + height <= end + 0.01 && (!refs.some(r => r.note === 'footnote') || end >= otherBottom() - 0.01);
     };
+    /** Whether a line citing footnotes fits with the start of each, as
+     *  LibreOffice sets one: the line stays, and the rest of its notes
+     *  continue at the next foot. At a foot with notes the start is a note's
+     *  first line or table row (the note may then go to the next foot whole, its lines
+     *  kept together); at an empty foot, the lines kept with it */
+    const fitsNoteStarts = (item: Item & { type: 'line' }) => {
+      if (page.carry.length || !item.notes.some(r => r.note === 'footnote')) return false;
+      const f = foot();
+      const firsts = entries(item.notes, noteWidth(f)).map(e => {
+        let k = e.items.findIndex(it => it.type === 'line' || it.type === 'row');
+        if (!f.notes.length) while (k >= 0 && k < e.items.length - 1 && keeps(e.items[k])) k++;
+        return { ref: e.ref, items: e.items.slice(0, k + 1) };
+      });
+      const end = f.base - noteArea([...f.notes, ...firsts], f);
+      return page.y + item.height <= end + 0.01 && end >= otherBottom() - 0.01;
+    };
+    /** The reference each note paragraph (or item) continued at a later foot belongs to, even set again there at another width */
+    const continuing = new Map<Paragraph | Item, NoteRef>();
     /** Adds a footnote to the column's foot: the items that fit; the rest continue at the next foot */
     const addNote = (entry: NoteEntry) => {
       const f = foot();
       // A note continued from a foot of another width: set again at this one's
-      if (!entry.ref) entry = { items: rewrapTo(entry.items, f.width) };
+      if (!entry.ref) entry = { items: rewrapTo(entry.items, noteWidth(f)) };
+      const space = f.base - Math.max(page.y, otherBottom());
       // The last note's space after, which the foot ends without, comes between it and this one
-      let room = f.base - Math.max(page.y, otherBottom()) - noteArea(f.notes) - (f.notes.length ? trailingSpace(f.notes) : layout.separatorHeight());
+      let room = space - noteArea(f.notes) - (f.notes.length ? trailingSpace(f.notes) : layout.footnoteSeparator().height);
       let n = 0;
       while (n < entry.items.length) {
         const it = entry.items[n];
         const h = 'height' in it ? it.height : 0;
+        // In columns, where the foot's columns, balanced again, still fit
+        const over = f.cols ? noteArea([...f.notes, { ref: entry.ref, items: entry.items.slice(0, n + 1) }], f) > space + 0.01 : h > room + 0.01;
         // At least one item at a foot of notes alone, so a note taller than a
         // page still progresses; never over body text, where it continues at the next foot
-        if (page.carry.length || (h > room + 0.01 && (n > 0 || f.notes.length > 0 || page.placed.some(p => isContent(p) && overlaps(f, p.x, p.width))))) break;
+        if (page.carry.length || (over && (n > 0 || f.notes.length > 0 || page.placed.some(p => isContent(p) && overlaps(f, p.x, p.width))))) break;
         room -= h;
         n++;
       }
+      // Not between lines kept together (widow control), unless the foot has nothing else
+      if (n < entry.items.length) {
+        let k = n;
+        while (k > 0 && keeps(entry.items[k - 1])) k--;
+        if (k > 0 || f.notes.length || page.placed.some(p => isContent(p) && overlaps(f, p.x, p.width))) n = k;
+      }
       if (n) f.notes.push({ ref: entry.ref, items: entry.items.slice(0, n) });
       // Space after the note, which the foot leaves out, isn't carried alone
-      if (entry.items.slice(n).some(it => it.type !== 'gap')) pushAll(page.carry, entry.items.slice(n));
+      const rest = entry.items.slice(n);
+      if (rest.some(it => it.type !== 'gap')) {
+        pushAll(page.carry, rest);
+        if (entry.ref) for (const it of rest) continuing.set('of' in it && it.of ? it.of : it, entry.ref);
+      }
     };
     const put = (item: Item, height: number, repeated?: boolean) => {
       page.placed.push({ item, top: page.y, x: page.section.margins.left + column().x, width: column().width, col: page.col, repeated });
@@ -1143,7 +1247,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     };
     const placeContent = (item: Item & { notes: NoteRef[]; height: number }) => {
       put(item, item.height);
-      for (const entry of entries(item.notes, foot().width)) addNote(entry);
+      for (const entry of entries(item.notes, noteWidth(foot()))) addNote(entry);
     };
     // Whether the column has text. Repeated header rows don't count: a row
     // after them goes on the page even if it overflows, rather than starting
@@ -1154,6 +1258,10 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       for (const m of moved) if (m.item.type === 'line' || m.item.type === 'row') {
         const refs = new Set(m.item.notes);
         for (const f of page.feet) f.notes = f.notes.filter(n => !n.ref || !refs.has(n.ref));
+        // and what of them continues at a later foot, or is to
+        const kept = (it: Item) => !refs.has(continuing.get('of' in it && it.of ? it.of : it)!);
+        page.carry = page.carry.filter(kept);
+        for (const f of page.feet) f.notes = f.notes.map(n => n.ref ? n : { items: n.items.filter(kept) }).filter(n => n.items.length);
       }
       return moved.map(m => m.item);
     };
@@ -1163,7 +1271,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     let next = 0;
     const putBack = (items: Item[]) => { spliceAll(queue, next, 0, items); };
 
-    const tableStart = new Map<Item[], number>();
+    /** Where each table starts: its page and column */
+    const tableStart = new Map<Item[], { page: number; col: number }>();
     const place = (item: Item): void => {
       switch (item.type) {
         case 'break':
@@ -1183,7 +1292,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // would have to be set again
             const ownNotes = page.feet.some(f => f.notes.length && f.width < contentWidth(page.section) - 0.01);
             const equal = page.section.columns.every(c => Math.abs(c.width - page.section.columns[0].width) < 0.01);
-            if (page.section.columns.length > 1 && !ownNotes && !page.columnBreak && equal) {
+            // (nor a table with header rows, which would show again at a column's top)
+            const repeated = page.placed.some(p => p.col >= page.firstCol && p.item.type === 'row' && p.item.headers.length);
+            if (page.section.columns.length > 1 && !ownNotes && !page.columnBreak && equal && !repeated) {
               const first = page.placed.findIndex(p => p.col >= page.firstCol);
               const dropped = first < 0 ? undefined : balanceColumns(page.placed.slice(first), page.section.columns, page.section.margins.left, page.top, page.firstCol);
               if (dropped) {
@@ -1241,11 +1352,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
               return;
             }
           }
-          // A table row at the top of a page after its table's first: its header rows first
+          // A table row at the top of a column after its table's first: its header rows first
           if (item.type === 'row' && item.headers.length) {
-            if (!tableStart.has(item.headers)) tableStart.set(item.headers, pages.length);
-            else if (!item.header && !hasContent() && tableStart.get(item.headers)! < pages.length) {
-              // Once a page, and only where the row, or a part of it, fits below
+            const start = tableStart.get(item.headers);
+            if (!start) tableStart.set(item.headers, { page: pages.length, col: page.col });
+            else if (!item.header && !hasContent() && (start.page < pages.length || start.col < page.col)) {
+              // Once a column, and only where the row, or a part of it, fits below
               // them. Notes aside: on a page with nothing else, a row or part
               // that fits goes on even when its notes don't, continuing them on the next page.
               const fitsIn = (room: number) => {
@@ -1268,7 +1380,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             }
           }
           if (fits(item.height, item.notes) && !page.carry.length
-            || item.type === 'line' && item.closing && hasContent()) {
+            || item.type === 'line' && item.closing && hasContent()
+            || item.type === 'line' && fitsNoteStarts(item)) {
             placeContent(item);
             return;
           }
@@ -1357,16 +1470,19 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     }
     for (const f of p.feet) {
       if (!f.notes.length) continue;
-      let y = f.base - noteArea(f.notes);
-      const sep = layout.separatorHeight();
-      line(ctx, f.x, y + sep / 2, f.x + Math.min(144, f.width), y + sep / 2, 0.5, undefined);
-      y += sep;
-      for (const n of f.notes) {
-        for (const it of n.items) {
-          if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, f.x, y);
+      const top = f.base - noteArea(f.notes, f);
+      const sep = layout.footnoteSeparator();
+      const ly = top + sep.above + sep.line / 2;
+      line(ctx, f.x, ly, f.x + Math.min(144, f.width), ly, sep.line, undefined);
+      const columns = f.cols ? footColumns(f.notes, f.cols.n, footColumnsHeight(f.notes, f.cols.n))! : [f.notes.flatMap(n => n.items)];
+      columns.forEach((items, c) => {
+        const x = f.x + c * (noteWidth(f) + (f.cols?.gap ?? 0));
+        let y = top + sep.height;
+        for (const it of items) {
+          if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, x, y);
           if ('height' in it) y += it.height;
         }
-      }
+      });
     }
     // A section that restarts numbering (w:pgNumType w:start) starts it again
     number = p.sectionPage === 1 && s.pageNumberStart !== undefined ? s.pageNumberStart : number + 1;

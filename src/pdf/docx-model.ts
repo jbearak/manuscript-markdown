@@ -123,9 +123,10 @@ export interface Section {
   /** The columns the section's text flows through (w:cols), left to
    *  right, each its left from the left margin and its width */
   columns: Column[];
-  /** The columns its footnotes are set in, where it sets them apart from
-   *  its own (w15:footnoteColumns): 1 for the page's width */
-  footnoteColumns?: number;
+  /** The columns its footnotes are set in across the page, where it sets
+   *  them apart from its own (w15:footnoteColumns): one, the text's width,
+   *  or more, as export sizes a footnote's images (see readFootnoteColumns) */
+  footnoteColumns?: Column[];
   /** How the section numbers its footnotes and endnotes (see noteNumbering) */
   footnoteNumbering: NoteNumbering;
   endnoteNumbering: NoteNumbering;
@@ -837,7 +838,7 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
     footnoteNumbering: noteNumbering(sectPr, settings, 'footnotePr'),
     endnoteNumbering: noteNumbering(sectPr, settings, 'endnotePr'),
     columns: readColumns(child(sectPr, 'cols'), width - m('left', 1440) - m('right', 1440)),
-    footnoteColumns: num(attr(child(sectPr, 'footnoteColumns'), 'val')) || undefined,
+    footnoteColumns: readFootnoteColumns(child(sectPr, 'footnoteColumns'), child(sectPr, 'cols'), width - m('left', 1440) - m('right', 1440)),
     width, height,
     margins: { top: m('top', 1440), right: m('right', 1440), bottom: m('bottom', 1440), left: m('left', 1440), header: m('header', 720), footer: m('footer', 720) },
     type: typeVal === 'continuous' || typeVal === 'evenPage' || typeVal === 'oddPage' ? typeVal : 'nextPage',
@@ -872,6 +873,20 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
     for (let i = 0; i < n; i++) out.push({ x: i * (w + space), width: w });
   }
   return out.length > 1 && out.every(c => c.width >= 36) ? out : one;
+}
+
+/** A section's footnote columns (w15:footnoteColumns) in a text `width`:
+ *  none where it has none, or 0, which is as many as the section's own;
+ *  else that many, equal, as far apart as the section's columns (w:space,
+ *  half an inch by default), or one, the text's width, where they'd be
+ *  narrower than Word's narrowest, half an inch */
+function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode | undefined, width: number): Column[] | undefined {
+  const n = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
+  if (!(n >= 1)) return undefined;
+  const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
+  const w = (width - (n - 1) * space) / n;
+  if (n === 1 || w < 36) return [{ x: 0, width }];
+  return Array.from({ length: n }, (_, i) => ({ x: i * (w + space), width: w }));
 }
 
 /** The document `docx` holds, read for layout */
