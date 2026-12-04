@@ -6,6 +6,7 @@ import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, t
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
 import JSZip from 'jszip';
+import { GifWriter } from 'omggif';
 import { formatNumber, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, findSystemFontFile, FontSet, systemFontDirs } from './pdf/fonts';
 import { renderPdf } from './pdf/layout';
@@ -109,8 +110,9 @@ describe('PDF export edge cases', () => {
   it('warns about characters no font has, and images it does not draw', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-img-'));
     try {
-      writeFileSync(path.join(dir, 'pic.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
-      const { docx } = await convertMdToDocx('# 中文\n\n![pic](pic.svg)\n', { sourceDir: dir });
+      // A GIF whose image data is cut off: not drawn
+      writeFileSync(path.join(dir, 'pic.gif'), new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 10, 0, 10, 0, 0, 0, 0, 0x2c, 1, 2]));
+      const { docx } = await convertMdToDocx('# 中文\n\n![pic](pic.gif){width=10px height=10px}\n', { sourceDir: dir });
       // Fonts are looked for only in `dir`, which has none
       const { warnings } = await renderPdf(await readDocx(docx), doc => new FontSet(doc, undefined, [dir]));
       expect(warnings.some(w => w.includes('中文') && w.includes('boxes'))).toBe(true);
@@ -118,6 +120,94 @@ describe('PDF export edge cases', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('SVG and GIF images', () => {
+    const CHART = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><g transform="translate(10,10)">'
+      + '<rect width="80" height="60" fill="#4c78a8" stroke="black"/><text x="40" y="80" text-anchor="middle" font-size="12">Label</text></g></svg>';
+    const FILTERED = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="80" height="60" filter="url(#blur)"/></svg>';
+    /** A 4×2 GIF: two frames, the first with a transparent color */
+    function gif(): Uint8Array {
+      const buf = new Uint8Array(2048);
+      const writer = new GifWriter(buf, 4, 2, { palette: [0xffffff, 0xff0000] });
+      writer.addFrame(0, 0, 4, 2, [0, 1, 1, 0, 1, 1, 1, 1], { transparent: 0 });
+      writer.addFrame(0, 0, 4, 2, [1, 1, 1, 1, 1, 1, 1, 1]);
+      return buf.slice(0, writer.end());
+    }
+    /** The PDF's image and form XObjects */
+    function xobjects(doc: PDFDocument) {
+      const found: { subtype: string; width?: number; height?: number; smask: boolean }[] = [];
+      for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+        const dict = obj instanceof PDFDict ? obj : (obj as { dict?: PDFDict }).dict;
+        if (!(dict instanceof PDFDict) || dict.get(PDFName.of('Type')) !== PDFName.of('XObject')) continue;
+        const num = (key: string) => { const v = dict.get(PDFName.of(key)); return v ? Number(String(v)) : undefined; };
+        found.push({ subtype: String(dict.get(PDFName.of('Subtype'))), width: num('Width'), height: num('Height'), smask: dict.has(PDFName.of('SMask')) });
+      }
+      return found;
+    }
+    async function exported(files: Record<string, string | Uint8Array>, markdown: string, edit?: (zip: JSZip) => Promise<void>) {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-svg-'));
+      try {
+        for (const [name, content] of Object.entries(files)) writeFileSync(path.join(dir, name), content);
+        const { docx } = await convertMdToDocx(markdown, { sourceDir: dir });
+        const zip = await JSZip.loadAsync(docx);
+        if (edit) await edit(zip);
+        const { pdf, warnings } = await convertDocxToPdf(await zip.generateAsync({ type: 'uint8array' }));
+        return { doc: await PDFDocument.load(pdf), warnings };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    /** Word's pattern: the blip shows a PNG and keeps the SVG in asvg:svgBlip */
+    async function addPngFallback(zip: JSZip) {
+      zip.file('word/media/fallback.png', readFileSync(path.join(__dirname, '..', 'sample.png')));
+      const relsPath = 'word/_rels/document.xml.rels';
+      zip.file(relsPath, (await zip.file(relsPath)!.async('string')).replace('</Relationships>',
+        '<Relationship Id="rIdPng9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/fallback.png"/></Relationships>'));
+      zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<a:blip r:embed="([^"]+)"\/>/,
+        '<a:blip r:embed="rIdPng9"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="$1"/></a:ext></a:extLst></a:blip>'));
+    }
+
+    it('draws an SVG as vector graphics and a GIF as its first frame, without warnings', async () => {
+      const { doc, warnings } = await exported({ 'chart.svg': CHART, 'dot.gif': gif() }, '![chart](chart.svg)\n\n![dot](dot.gif){width=40px}\n');
+      expect(warnings).toEqual([]);
+      const found = xobjects(doc);
+      // The SVG is a form; the GIF a 4×2 image with a soft mask (itself an image) for its transparency
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(found.filter(x => x.subtype === '/Image').map(x => [x.width, x.height, x.smask])).toEqual(expect.arrayContaining([[4, 2, true], [4, 2, false]]));
+      expect(found.filter(x => x.subtype === '/Image').length).toBe(2);
+    });
+
+    it('lays an SVG or GIF out in the room a PNG of its size takes', async () => {
+      const filler = Array.from({ length: 30 }, (_, i) => 'Paragraph ' + i + ' of text that fills the page.').join('\n\n');
+      const pages = async (file: string, content: string | Uint8Array) =>
+        (await exported({ [file]: content }, filler + '\n\n![a](' + file + '){width=6in height=4in}\n\n' + filler + '\n')).doc.getPageCount();
+      const png = await pages('a.png', readFileSync(path.join(__dirname, '..', 'sample.png')));
+      expect(await pages('a.svg', CHART)).toBe(png);
+      expect(await pages('a.gif', gif())).toBe(png);
+    });
+
+    it("draws an SVG's PNG fallback where the SVG has what isn't drawn", async () => {
+      const { doc, warnings } = await exported({ 'f.svg': FILTERED }, '![f](f.svg)\n', addPngFallback);
+      expect(warnings).toEqual([]);
+      const found = xobjects(doc);
+      expect(found.filter(x => x.subtype === '/Form')).toEqual([]);
+      expect(found.filter(x => x.subtype === '/Image').length).toBeGreaterThan(0);
+    });
+
+    it('draws an SVG it can draw in full rather than its fallback', async () => {
+      const { doc, warnings } = await exported({ 'c.svg': CHART }, '![c](c.svg)\n', addPngFallback);
+      expect(warnings).toEqual([]);
+      const found = xobjects(doc);
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(found.filter(x => x.subtype === '/Image')).toEqual([]);
+    });
+
+    it("draws what it can of an SVG with no fallback, and warns about the rest", async () => {
+      const { doc, warnings } = await exported({ 'f.svg': FILTERED }, '![f](f.svg)\n');
+      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(warnings.some(w => w.includes('SVG image') && w.includes('filter'))).toBe(true);
+    });
   });
 
   it("reads a note's images through its own part's relationships", async () => {

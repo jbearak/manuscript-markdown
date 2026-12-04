@@ -1,0 +1,853 @@
+// SVG images drawn as vector graphics in the PDF.
+//
+// An SVG is compiled once into PDF operators in its own user space, then
+// wrapped in a Form XObject per size it's drawn at, which maps its viewBox
+// onto the image's box (preserveAspectRatio) and clips to it. The form holds
+// its own fonts and graphics states, so a header's SVG draws on every page,
+// and nothing is compiled while pages are drawn, so no SVG can stop an
+// export once layout has started.
+//
+// What is drawn: svg, g, path, rect, circle, ellipse, line, polyline,
+// polygon, text and tspan (in the bundled face of the font's kind), use,
+// symbol without a viewBox, clipPath, and <style> rules with simple
+// selectors (*, tag, .class, #id); fill, stroke and their opacities, fill
+// and clip rules, stroke width, caps, joins and dashes, opacity, transform,
+// display and visibility. Everything else is noted in `unsupported`:
+// unknown elements, gradients and patterns (filled with a gradient's mean
+// color), filters, masks, markers, images, CSS it can't read. Layout draws
+// the docx's PNG fallback for such an SVG where there is one (Word's
+// asvg:svgBlip), else this drawing and a warning.
+//
+// The SVG is untrusted: its DOCTYPE is dropped unread (no entities), no
+// external reference is followed, and use's references are depth-capped.
+
+import { XMLParser } from 'fast-xml-parser';
+import {
+  appendBezierCurve, beginText, clip, clipEvenOdd, closePath, concatTransformationMatrix, endPath, endText, fill, fillAndStroke,
+  lineTo, LineCapStyle, LineJoinStyle, moveTo, PDFOperator, PDFOperatorNames, popGraphicsState, pushGraphicsState, setDashPattern,
+  setFillingRgbColor, setFontAndSize, setGraphicsState, setLineCap, setLineJoin, setLineWidth, setStrokingRgbColor, setTextMatrix,
+  showText, stroke, type PDFDocument, type PDFRef,
+} from 'pdf-lib';
+import { pushAll } from '../arrays';
+import { bundledFamilyFor, type BundledFamily, type Face, type FaceStyle } from './fonts';
+
+// --- The parsed tree ---
+
+interface SvgNode { tag: string; attrs: Record<string, string>; children: SvgNode[]; text?: string }
+
+const PARSER = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', preserveOrder: true, parseTagValue: false, parseAttributeValue: false, trimValues: false, processEntities: true, htmlEntities: false });
+
+function toNodes(ordered: Array<Record<string, unknown>>): SvgNode[] {
+  const out: SvgNode[] = [];
+  for (const item of ordered) {
+    const tag = Object.keys(item).find(k => k !== ':@')!;
+    if (tag === '#text') { out.push({ tag, attrs: {}, children: [], text: String(item[tag]) }); continue; }
+    if (tag.startsWith('?') || tag.startsWith('!')) continue;
+    out.push({ tag, attrs: (item[':@'] as Record<string, string>) ?? {}, children: toNodes((item[tag] as Array<Record<string, unknown>>) ?? []) });
+  }
+  return out;
+}
+
+/** The SVG's root element, or none where the bytes aren't an SVG's XML */
+export function parseSvg(data: Uint8Array): SvgNode | undefined {
+  let xml = new TextDecoder().decode(data).replace(/^\uFEFF/, '');
+  // A DOCTYPE, with any internal subset, is dropped: its entities aren't read
+  xml = xml.replace(/<!DOCTYPE(?:[^[>]|\[[\s\S]*?\])*>/i, '');
+  try {
+    const root = toNodes(PARSER.parse(xml)).find(n => n.tag !== '#text');
+    return root && local(root.tag) === 'svg' ? root : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const local = (tag: string) => tag.slice(tag.indexOf(':') + 1);
+/** An element of SVG's own namespace: unprefixed, or svg: */
+const isSvg = (tag: string) => !tag.includes(':') || tag.startsWith('svg:');
+
+// --- Numbers, lengths, colors ---
+
+type Matrix = [number, number, number, number, number, number];
+const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
+const multiply = (m: Matrix, n: Matrix): Matrix => [
+  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
+];
+
+const NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+const numbers = (s: string | undefined): number[] => (s?.match(NUMBER) ?? []).map(Number);
+
+const UNITS: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+
+/** A length in user units; `ref` is what 100% is, `em` the font size */
+function length(value: string | undefined, ref = 0, em = 16): number | undefined {
+  if (value === undefined) return undefined;
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(px|pt|pc|in|cm|mm|q|em|ex|rem|%)?\s*$/i.exec(value);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  const unit = (m[2] ?? '').toLowerCase();
+  if (unit === '%') return n / 100 * ref;
+  if (unit === 'em' || unit === 'rem') return n * em;
+  if (unit === 'ex') return n * em / 2;
+  return n * UNITS[unit];
+}
+
+type RGB = [number, number, number];
+interface Color { rgb: RGB; alpha: number }
+
+const NAMED = Object.fromEntries(('aliceblue:f0f8ff antiquewhite:faebd7 aqua:00ffff aquamarine:7fffd4 azure:f0ffff beige:f5f5dc bisque:ffe4c4 black:000000 '
+  + 'blanchedalmond:ffebcd blue:0000ff blueviolet:8a2be2 brown:a52a2a burlywood:deb887 cadetblue:5f9ea0 chartreuse:7fff00 chocolate:d2691e '
+  + 'coral:ff7f50 cornflowerblue:6495ed cornsilk:fff8dc crimson:dc143c cyan:00ffff darkblue:00008b darkcyan:008b8b darkgoldenrod:b8860b '
+  + 'darkgray:a9a9a9 darkgreen:006400 darkgrey:a9a9a9 darkkhaki:bdb76b darkmagenta:8b008b darkolivegreen:556b2f darkorange:ff8c00 '
+  + 'darkorchid:9932cc darkred:8b0000 darksalmon:e9967a darkseagreen:8fbc8f darkslateblue:483d8b darkslategray:2f4f4f darkslategrey:2f4f4f '
+  + 'darkturquoise:00ced1 darkviolet:9400d3 deeppink:ff1493 deepskyblue:00bfff dimgray:696969 dimgrey:696969 dodgerblue:1e90ff '
+  + 'firebrick:b22222 floralwhite:fffaf0 forestgreen:228b22 fuchsia:ff00ff gainsboro:dcdcdc ghostwhite:f8f8ff gold:ffd700 goldenrod:daa520 '
+  + 'gray:808080 grey:808080 green:008000 greenyellow:adff2f honeydew:f0fff0 hotpink:ff69b4 indianred:cd5c5c indigo:4b0082 ivory:fffff0 '
+  + 'khaki:f0e68c lavender:e6e6fa lavenderblush:fff0f5 lawngreen:7cfc00 lemonchiffon:fffacd lightblue:add8e6 lightcoral:f08080 '
+  + 'lightcyan:e0ffff lightgoldenrodyellow:fafad2 lightgray:d3d3d3 lightgreen:90ee90 lightgrey:d3d3d3 lightpink:ffb6c1 lightsalmon:ffa07a '
+  + 'lightseagreen:20b2aa lightskyblue:87cefa lightslategray:778899 lightslategrey:778899 lightsteelblue:b0c4de lightyellow:ffffe0 '
+  + 'lime:00ff00 limegreen:32cd32 linen:faf0e6 magenta:ff00ff maroon:800000 mediumaquamarine:66cdaa mediumblue:0000cd mediumorchid:ba55d3 '
+  + 'mediumpurple:9370db mediumseagreen:3cb371 mediumslateblue:7b68ee mediumspringgreen:00fa9a mediumturquoise:48d1cc '
+  + 'mediumvioletred:c71585 midnightblue:191970 mintcream:f5fffa mistyrose:ffe4e1 moccasin:ffe4b5 navajowhite:ffdead navy:000080 '
+  + 'oldlace:fdf5e6 olive:808000 olivedrab:6b8e23 orange:ffa500 orangered:ff4500 orchid:da70d6 palegoldenrod:eee8aa palegreen:98fb98 '
+  + 'paleturquoise:afeeee palevioletred:db7093 papayawhip:ffefd5 peachpuff:ffdab9 peru:cd853f pink:ffc0cb plum:dda0dd powderblue:b0e0e6 '
+  + 'purple:800080 rebeccapurple:663399 red:ff0000 rosybrown:bc8f8f royalblue:4169e1 saddlebrown:8b4513 salmon:fa8072 sandybrown:f4a460 '
+  + 'seagreen:2e8b57 seashell:fff5ee sienna:a0522d silver:c0c0c0 skyblue:87ceeb slateblue:6a5acd slategray:708090 slategrey:708090 '
+  + 'snow:fffafa springgreen:00ff7f steelblue:4682b4 tan:d2b48c teal:008080 thistle:d8bfd8 tomato:ff6347 turquoise:40e0d0 violet:ee82ee '
+  + 'wheat:f5deb3 white:ffffff whitesmoke:f5f5f5 yellow:ffff00 yellowgreen:9acd32').split(' ').map(pair => pair.split(':')));
+
+function hslToRgb(h: number, s: number, l: number): RGB {
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return [f(0), f(8), f(4)];
+}
+
+/** A CSS color, or none where `value` isn't one */
+export function parseColor(value: string): Color | undefined {
+  const v = value.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3,8})$/.exec(v);
+  if (hex) {
+    let h = hex[1];
+    if (h.length === 3 || h.length === 4) h = h.split('').map(c => c + c).join('');
+    if (h.length !== 6 && h.length !== 8) return undefined;
+    const n = (i: number) => parseInt(h.slice(i, i + 2), 16) / 255;
+    return { rgb: [n(0), n(2), n(4)], alpha: h.length === 8 ? n(6) : 1 };
+  }
+  if (NAMED[v]) return parseColor('#' + NAMED[v]);
+  if (v === 'transparent') return { rgb: [0, 0, 0], alpha: 0 };
+  const fn = /^(rgba?|hsla?)\(([^)]*)\)$/.exec(v);
+  if (fn) {
+    const parts = fn[2].split(/[\s,/]+/).filter(Boolean);
+    if (parts.length < 3) return undefined;
+    const channel = (p: string, scale: number) => p.endsWith('%') ? parseFloat(p) / 100 : parseFloat(p) / scale;
+    const alpha = parts[3] === undefined ? 1 : channel(parts[3], 1);
+    const rgb: RGB = fn[1].startsWith('rgb')
+      ? [channel(parts[0], 255), channel(parts[1], 255), channel(parts[2], 255)]
+      : hslToRgb(parseFloat(parts[0]), channel(parts[1], 100), channel(parts[2], 100));
+    if ([...rgb, alpha].some(c => !isFinite(c))) return undefined;
+    const clamp = (c: number) => Math.min(1, Math.max(0, c));
+    return { rgb: rgb.map(clamp) as RGB, alpha: clamp(alpha) };
+  }
+  return undefined;
+}
+
+// --- Transforms ---
+
+/** An SVG transform list's matrix, or none where it isn't one */
+export function parseTransform(value: string): Matrix | undefined {
+  let m = IDENTITY;
+  const re = /\s*(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)\s*,?/gy;
+  let match: RegExpExecArray | null;
+  let at = 0;
+  while ((match = re.exec(value))) {
+    at = re.lastIndex;
+    const a = numbers(match[2]);
+    let t: Matrix | undefined;
+    switch (match[1]) {
+      case 'matrix': if (a.length === 6) t = a as Matrix; break;
+      case 'translate': if (a.length >= 1) t = [1, 0, 0, 1, a[0], a[1] ?? 0]; break;
+      case 'scale': if (a.length >= 1) t = [a[0], 0, 0, a[1] ?? a[0], 0, 0]; break;
+      case 'rotate': {
+        if (!a.length) break;
+        const r = a[0] * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+        t = [c, s, -s, c, 0, 0];
+        if (a.length >= 3) t = multiply(multiply([1, 0, 0, 1, a[1], a[2]], t), [1, 0, 0, 1, -a[1], -a[2]]);
+        break;
+      }
+      case 'skewX': if (a.length) t = [1, 0, Math.tan(a[0] * Math.PI / 180), 1, 0, 0]; break;
+      case 'skewY': if (a.length) t = [1, Math.tan(a[0] * Math.PI / 180), 0, 1, 0, 0]; break;
+    }
+    if (!t) return undefined;
+    m = multiply(m, t);
+  }
+  return value.slice(at).trim() ? undefined : m;
+}
+
+// --- Paths ---
+
+export type Segment = ['M', number, number] | ['L', number, number] | ['C', number, number, number, number, number, number] | ['Z'];
+
+/** An elliptical arc as cubic Béziers (SVG 1.1 F.6.5) */
+function arc(x1: number, y1: number, rx: number, ry: number, angle: number, large: boolean, sweep: boolean, x2: number, y2: number): Segment[] {
+  if (x1 === x2 && y1 === y2) return [];
+  rx = Math.abs(rx); ry = Math.abs(ry);
+  if (!rx || !ry) return [['L', x2, y2]];
+  const phi = angle * Math.PI / 180, cos = Math.cos(phi), sin = Math.sin(phi);
+  const dx = (x1 - x2) / 2, dy = (y1 - y2) / 2;
+  const xp = cos * dx + sin * dy, yp = -sin * dx + cos * dy;
+  const lambda = xp * xp / (rx * rx) + yp * yp / (ry * ry);
+  if (lambda > 1) { rx *= Math.sqrt(lambda); ry *= Math.sqrt(lambda); }
+  const num = rx * rx * ry * ry - rx * rx * yp * yp - ry * ry * xp * xp;
+  const den = rx * rx * yp * yp + ry * ry * xp * xp;
+  const k = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, num / den));
+  const cxp = k * rx * yp / ry, cyp = -k * ry * xp / rx;
+  const cx = cos * cxp - sin * cyp + (x1 + x2) / 2, cy = sin * cxp + cos * cyp + (y1 + y2) / 2;
+  const angleOf = (ux: number, uy: number, vx: number, vy: number) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+  const theta = angleOf(1, 0, (xp - cxp) / rx, (yp - cyp) / ry);
+  let delta = angleOf((xp - cxp) / rx, (yp - cyp) / ry, (-xp - cxp) / rx, (-yp - cyp) / ry);
+  if (!sweep && delta > 0) delta -= 2 * Math.PI;
+  if (sweep && delta < 0) delta += 2 * Math.PI;
+  const parts = Math.ceil(Math.abs(delta) / (Math.PI / 2) - 1e-9);
+  const step = delta / parts, t = 4 / 3 * Math.tan(step / 4);
+  const point = (a: number): [number, number] => [cx + rx * Math.cos(a) * cos - ry * Math.sin(a) * sin, cy + rx * Math.cos(a) * sin + ry * Math.sin(a) * cos];
+  const deriv = (a: number): [number, number] => [-rx * Math.sin(a) * cos - ry * Math.cos(a) * sin, -rx * Math.sin(a) * sin + ry * Math.cos(a) * cos];
+  const out: Segment[] = [];
+  for (let i = 0; i < parts; i++) {
+    const a1 = theta + i * step, a2 = a1 + step;
+    const [px1, py1] = point(a1), [px2, py2] = point(a2), [d1x, d1y] = deriv(a1), [d2x, d2y] = deriv(a2);
+    out.push(['C', px1 + t * d1x, py1 + t * d1y, px2 - t * d2x, py2 - t * d2y, px2, py2]);
+  }
+  const last = out[out.length - 1] as number[] & Segment;
+  last[5] = x2; last[6] = y2;
+  return out;
+}
+
+/** Path data as absolute moves, lines, cubic curves and closes; it stops at
+ *  the first error, as SVG renders a path up to its error */
+export function parsePath(d: string): Segment[] {
+  const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[^\s,]/g) ?? [];
+  const out: Segment[] = [];
+  let i = 0, cmd = '', x = 0, y = 0, sx = 0, sy = 0;
+  let cx = 0, cy = 0, qx = 0, qy = 0, last = '';
+  const isCmd = (t: string | undefined) => t !== undefined && /^[MmLlHhVvCcSsQqTtAaZz]$/.test(t);
+  const n = () => {
+    const t = tokens[i];
+    if (t === undefined || isCmd(t) || !isFinite(Number(t))) throw new Error('end');
+    i++;
+    return Number(t);
+  };
+  // Arc flags may be written without separators: a1 1 0 011 1
+  const flag = () => {
+    const t = tokens[i];
+    if (t === undefined || isCmd(t)) throw new Error('end');
+    if (t === '0' || t === '1') { i++; return t === '1'; }
+    if (/^[01]/.test(t)) { tokens[i] = t.slice(1); return t[0] === '1'; }
+    throw new Error('flag');
+  };
+  try {
+    while (i < tokens.length) {
+      if (isCmd(tokens[i])) cmd = tokens[i++];
+      else if (!cmd || cmd === 'Z' || cmd === 'z' || !isFinite(Number(tokens[i]))) break;
+      const rel = cmd === cmd.toLowerCase();
+      const ox = rel ? x : 0, oy = rel ? y : 0;
+      switch (cmd.toUpperCase()) {
+        case 'M': x = ox + n(); y = oy + n(); sx = x; sy = y; out.push(['M', x, y]); cmd = rel ? 'l' : 'L'; break;
+        case 'L': x = ox + n(); y = oy + n(); out.push(['L', x, y]); break;
+        case 'H': x = ox + n(); out.push(['L', x, y]); break;
+        case 'V': y = oy + n(); out.push(['L', x, y]); break;
+        case 'C': {
+          const x1 = ox + n(), y1 = oy + n(); cx = ox + n(); cy = oy + n(); x = ox + n(); y = oy + n();
+          out.push(['C', x1, y1, cx, cy, x, y]);
+          break;
+        }
+        case 'S': {
+          const x1 = /[CS]/i.test(last) ? 2 * x - cx : x, y1 = /[CS]/i.test(last) ? 2 * y - cy : y;
+          cx = ox + n(); cy = oy + n(); x = ox + n(); y = oy + n();
+          out.push(['C', x1, y1, cx, cy, x, y]);
+          break;
+        }
+        case 'Q': case 'T': {
+          if (cmd.toUpperCase() === 'Q') { qx = ox + n(); qy = oy + n(); } else if (/[QT]/i.test(last)) { qx = 2 * x - qx; qy = 2 * y - qy; } else { qx = x; qy = y; }
+          const ex = ox + n(), ey = oy + n();
+          out.push(['C', x + 2 / 3 * (qx - x), y + 2 / 3 * (qy - y), ex + 2 / 3 * (qx - ex), ey + 2 / 3 * (qy - ey), ex, ey]);
+          x = ex; y = ey;
+          break;
+        }
+        case 'A': {
+          const rx = n(), ry = n(), angle = n(), large = flag(), sweep = flag();
+          const ex = ox + n(), ey = oy + n();
+          pushAll(out, arc(x, y, rx, ry, angle, large, sweep, ex, ey));
+          x = ex; y = ey;
+          break;
+        }
+        case 'Z': out.push(['Z']); x = sx; y = sy; break;
+        default: throw new Error('command');
+      }
+      last = cmd;
+    }
+  } catch {
+    // drawn up to the error
+  }
+  return out;
+}
+
+const K = 0.5522847498;
+function ellipse(cx: number, cy: number, rx: number, ry: number): Segment[] {
+  return [
+    ['M', cx + rx, cy],
+    ['C', cx + rx, cy + K * ry, cx + K * rx, cy + ry, cx, cy + ry],
+    ['C', cx - K * rx, cy + ry, cx - rx, cy + K * ry, cx - rx, cy],
+    ['C', cx - rx, cy - K * ry, cx - K * rx, cy - ry, cx, cy - ry],
+    ['C', cx + K * rx, cy - ry, cx + rx, cy - K * ry, cx + rx, cy],
+    ['Z'],
+  ];
+}
+
+function roundRect(x: number, y: number, w: number, h: number, rx: number, ry: number): Segment[] {
+  if (!rx || !ry) return [['M', x, y], ['L', x + w, y], ['L', x + w, y + h], ['L', x, y + h], ['Z']];
+  const kx = K * rx, ky = K * ry;
+  return [
+    ['M', x + rx, y], ['L', x + w - rx, y], ['C', x + w - rx + kx, y, x + w, y + ry - ky, x + w, y + ry],
+    ['L', x + w, y + h - ry], ['C', x + w, y + h - ry + ky, x + w - rx + kx, y + h, x + w - rx, y + h],
+    ['L', x + rx, y + h], ['C', x + rx - kx, y + h, x, y + h - ry + ky, x, y + h - ry],
+    ['L', x, y + ry], ['C', x, y + ry - ky, x + rx - kx, y, x + rx, y], ['Z'],
+  ];
+}
+
+function pathOperators(segments: Segment[], m?: Matrix): PDFOperator[] {
+  const p = (x: number, y: number): [number, number] => m ? [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]] : [x, y];
+  return segments.map(s => {
+    switch (s[0]) {
+      case 'M': return moveTo(...p(s[1], s[2]));
+      case 'L': return lineTo(...p(s[1], s[2]));
+      case 'C': return appendBezierCurve(...p(s[1], s[2]), ...p(s[3], s[4]), ...p(s[5], s[6]));
+      default: return closePath();
+    }
+  });
+}
+
+// --- Styles ---
+
+const INHERITED = new Set(['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
+  'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-anchor',
+  'visibility', 'clip-rule', 'dominant-baseline', 'letter-spacing', 'word-spacing', 'writing-mode', 'paint-order']);
+const PROPERTIES = new Set([...INHERITED, 'opacity', 'display', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end',
+  'transform', 'alignment-baseline', 'baseline-shift', 'mix-blend-mode', 'font', 'text-decoration']);
+/** Properties that change nothing drawn here, or are read elsewhere */
+const QUIET_VALUES: Record<string, RegExp> = {
+  'letter-spacing': /^(normal|0(px)?)$/, 'word-spacing': /^(normal|0(px)?)$/, 'writing-mode': /^(horizontal-tb|lr|lr-tb)$/,
+  'paint-order': /^normal$/, 'mix-blend-mode': /^normal$/, 'filter': /^none$/, 'mask': /^none$/, 'marker-start': /^none$/,
+  'marker-mid': /^none$/, 'marker-end': /^none$/, 'baseline-shift': /^(baseline|0)$/, 'text-decoration': /^none$/,
+};
+
+type Props = Record<string, string>;
+
+interface Rule { tags?: string; id?: string; classes: string[]; specificity: number; order: number; decls: Props }
+
+function declarations(text: string): Props {
+  const out: Props = {};
+  for (const decl of text.split(';')) {
+    const at = decl.indexOf(':');
+    if (at < 0) continue;
+    const name = decl.slice(0, at).trim().toLowerCase();
+    const value = decl.slice(at + 1).replace(/!important/i, '').trim();
+    if (name && value) out[name] = value;
+  }
+  return out;
+}
+
+// --- Compilation ---
+
+/** What the compiler needs of PDF export's fonts */
+export interface SvgFonts {
+  face(family: BundledFamily, style: FaceStyle): Promise<Face>;
+  symbols(): Promise<Face>;
+  width(face: Face, text: string, size: number): number;
+}
+
+interface Paint { color?: Color; none: boolean }
+
+interface Run { text: string; props: Props; size: number; pos: { x?: number; y?: number; dx: number; dy: number } }
+
+/** An SVG compiled to PDF operators in its own user space, y down */
+export class CompiledSvg {
+  constructor(
+    private doc: PDFDocument,
+    readonly operators: PDFOperator[],
+    readonly resources: { Font: Record<string, PDFRef>; ExtGState: Record<string, unknown> },
+    readonly viewBox: [number, number, number, number] | undefined,
+    readonly aspect: string,
+    readonly size: { width?: number; height?: number },
+    /** What the SVG has that isn't drawn, or is drawn approximately */
+    readonly unsupported: Set<string>,
+  ) {}
+
+  /** A form drawing the SVG in a `width` by `height` box, its origin the box's bottom left */
+  form(width: number, height: number): PDFRef {
+    const vb = this.viewBox ?? [0, 0, this.size.width ?? width * 4 / 3, this.size.height ?? height * 4 / 3];
+    const ops = [concatTransformationMatrix(1, 0, 0, -1, 0, height), concatTransformationMatrix(...viewBoxMatrix(vb, width, height, this.aspect)), ...this.operators];
+    const resources = this.doc.context.obj({ Font: this.resources.Font, ExtGState: this.resources.ExtGState } as never);
+    const stream = this.doc.context.formXObject(ops, { BBox: [0, 0, width, height], Resources: resources } as never);
+    return this.doc.context.register(stream);
+  }
+}
+
+/** The matrix fitting a viewBox to a viewport, as preserveAspectRatio says */
+function viewBoxMatrix(vb: number[], width: number, height: number, aspect: string): Matrix {
+  const [minX, minY, w, h] = vb;
+  if (!(w > 0) || !(h > 0)) return [0, 0, 0, 0, 0, 0];
+  const sx = width / w, sy = height / h;
+  const words = aspect.trim().split(/\s+/);
+  const align = words[0] === 'defer' ? words[1] : words[0];
+  if (align === 'none') return [sx, 0, 0, sy, -minX * sx, -minY * sy];
+  const slice = words.includes('slice');
+  const s = slice ? Math.max(sx, sy) : Math.min(sx, sy);
+  const m = /^x(Min|Mid|Max)Y(Min|Mid|Max)$/.exec(align ?? '');
+  const f = (k: string | undefined) => k === 'Min' ? 0 : k === 'Max' ? 1 : 0.5;
+  return [s, 0, 0, s, -minX * s + (width - w * s) * f(m?.[1]), -minY * s + (height - h * s) * f(m?.[2])];
+}
+
+const KNOWN = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use', 'defs', 'symbol',
+  'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
+const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
+
+class Compiler {
+  readonly ops: PDFOperator[] = [];
+  readonly unsupported = new Set<string>();
+  readonly fonts: Record<string, PDFRef> = {};
+  readonly states: Record<string, unknown> = {};
+  private fontNames = new Map<Face, string>();
+  private stateNames = new Map<string, string>();
+  private ids = new Map<string, SvgNode>();
+  private rules: Rule[] = [];
+  private useDepth = 0;
+
+  constructor(private doc: PDFDocument, private fontSet: SvgFonts, private root: SvgNode) {
+    const index = (n: SvgNode) => {
+      if (n.tag === '#text') return;
+      if (n.attrs.id && !this.ids.has(n.attrs.id)) this.ids.set(n.attrs.id, n);
+      if (local(n.tag) === 'style' && isSvg(n.tag)) this.readCss(n.children.map(c => c.text ?? '').join(''));
+      n.children.forEach(index);
+    };
+    index(root);
+  }
+
+  private note(what: string) { this.unsupported.add(what); }
+
+  private readCss(css: string) {
+    css = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!\[CDATA\[|\]\]>/g, '');
+    if (/@/.test(css)) this.note('CSS at-rules');
+    for (const m of css.replace(/@[^{;]*(\{[^}]*\}|;)/g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      const decls = declarations(m[2]);
+      for (const sel of m[1].split(',').map(s => s.trim()).filter(Boolean)) {
+        const parts = /^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$/.exec(sel);
+        if (!parts) { this.note('CSS selectors'); continue; }
+        const ids = [...parts[2].matchAll(/#([\w-]+)/g)].map(x => x[1]);
+        const classes = [...parts[2].matchAll(/\.([\w-]+)/g)].map(x => x[1]);
+        if (ids.length > 1) continue;
+        const tags = parts[1] && parts[1] !== '*' ? parts[1] : undefined;
+        this.rules.push({ tags, id: ids[0], classes, specificity: ids.length * 10000 + classes.length * 100 + (tags ? 1 : 0), order: this.rules.length, decls });
+      }
+    }
+    this.rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+  }
+
+  /** The properties an element declares: attributes, then style sheet rules, then its style attribute */
+  private declared(n: SvgNode): Props {
+    const out: Props = {};
+    for (const [k, v] of Object.entries(n.attrs)) if (PROPERTIES.has(k)) out[k] = v.trim();
+    const classes = (n.attrs.class ?? '').split(/\s+/).filter(Boolean);
+    for (const r of this.rules) {
+      if (r.tags && r.tags !== local(n.tag)) continue;
+      if (r.id && r.id !== n.attrs.id) continue;
+      if (!r.classes.every(c => classes.includes(c))) continue;
+      Object.assign(out, r.decls);
+    }
+    if (n.attrs.style) Object.assign(out, declarations(n.attrs.style));
+    if (out.font) { this.note('the font shorthand'); delete out.font; }
+    return out;
+  }
+
+  /** An element's properties: its own, and those it inherits */
+  private computed(n: SvgNode, parent: Props): Props {
+    const own = this.declared(n);
+    const out: Props = {};
+    for (const [k, v] of Object.entries(parent)) if (INHERITED.has(k)) out[k] = v;
+    for (const [k, v] of Object.entries(own)) {
+      if (v === 'inherit') { if (parent[k] !== undefined) out[k] = parent[k]; continue; }
+      out[k] = v;
+    }
+    // Font size is kept in user units, for em lengths below it
+    const parentSize = Number(parent['font-size'] ?? 16);
+    if (own['font-size'] !== undefined && own['font-size'] !== 'inherit') {
+      const named: Record<string, number> = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32 };
+      const v = own['font-size'];
+      out['font-size'] = String(named[v] ?? (v === 'larger' ? parentSize * 1.2 : v === 'smaller' ? parentSize / 1.2 : length(v, parentSize, parentSize) ?? parentSize));
+    } else {
+      out['font-size'] = String(parentSize);
+    }
+    for (const [k, quiet] of Object.entries(QUIET_VALUES)) {
+      if (own[k] !== undefined && !quiet.test(own[k])) this.note(k);
+    }
+    if (own.transform && n.attrs.style && /transform\s*:/.test(n.attrs.style)) this.note('CSS transforms');
+    return out;
+  }
+
+  private paint(value: string | undefined, props: Props, fallback: Paint): Paint {
+    if (value === undefined) return fallback;
+    const v = value.trim();
+    if (v === 'none') return { none: true };
+    if (v === 'currentColor' || v === 'currentcolor') return { color: parseColor(props.color ?? 'black') ?? { rgb: [0, 0, 0], alpha: 1 }, none: false };
+    const url = /^url\(\s*['"]?#([^'")]+)['"]?\s*\)\s*(.*)$/.exec(v);
+    if (url) {
+      const target = this.ids.get(url[1]);
+      const kind = target ? local(target.tag) : '';
+      if (kind === 'linearGradient' || kind === 'radialGradient') {
+        this.note('gradients');
+        return this.gradientColor(target!);
+      }
+      this.note(kind === 'pattern' ? 'patterns' : 'paint servers');
+      return url[2] ? this.paint(url[2], props, { none: true }) : { none: true };
+    }
+    if (/^url\(/.test(v)) { this.note('paint servers'); return { none: true }; }
+    const color = parseColor(v);
+    return color ? { color, none: false } : fallback;
+  }
+
+  /** A gradient's stops' mean color, which a gradient is filled with */
+  private gradientColor(g: SvgNode, depth = 0): Paint {
+    const stops = g.children.filter(c => local(c.tag) === 'stop');
+    const href = g.attrs.href ?? g.attrs['xlink:href'];
+    if (!stops.length && href?.startsWith('#') && depth < 8) {
+      const target = this.ids.get(href.slice(1));
+      if (target) return this.gradientColor(target, depth + 1);
+    }
+    if (!stops.length) return { none: true };
+    const colors = stops.map(s => {
+      const p = { ...Object.fromEntries(Object.entries(s.attrs)), ...declarations(s.attrs.style ?? '') };
+      const c = parseColor(p['stop-color'] ?? 'black') ?? { rgb: [0, 0, 0] as RGB, alpha: 1 };
+      return { rgb: c.rgb, alpha: c.alpha * Number(p['stop-opacity'] ?? 1) };
+    });
+    const mean = (i: number) => colors.reduce((s, c) => s + c.rgb[i], 0) / colors.length;
+    return { color: { rgb: [mean(0), mean(1), mean(2)], alpha: colors.reduce((s, c) => s + c.alpha, 0) / colors.length }, none: false };
+  }
+
+  private state(fillAlpha: number, strokeAlpha: number): string {
+    const key = fillAlpha.toFixed(3) + '/' + strokeAlpha.toFixed(3);
+    let name = this.stateNames.get(key);
+    if (!name) {
+      name = 'G' + this.stateNames.size;
+      this.stateNames.set(key, name);
+      this.states[name] = this.doc.context.obj({ Type: 'ExtGState', ca: Number(fillAlpha.toFixed(3)), CA: Number(strokeAlpha.toFixed(3)) });
+    }
+    return name;
+  }
+
+  private fontName(face: Face): string {
+    let name = this.fontNames.get(face);
+    if (!name) {
+      name = 'F' + this.fontNames.size;
+      this.fontNames.set(face, name);
+      this.fonts[name] = face.pdf.ref;
+    }
+    return name;
+  }
+
+  private transformOf(n: SvgNode): Matrix | undefined {
+    const t = n.attrs.transform;
+    if (!t) return undefined;
+    const m = parseTransform(t);
+    if (!m) this.note('transforms it cannot read');
+    return m;
+  }
+
+  /** The clip a clip-path property gives, in the element's user space */
+  private clipOps(props: Props): PDFOperator[] | undefined {
+    const value = props['clip-path'];
+    if (!value || value === 'none') return undefined;
+    const url = /^url\(\s*['"]?#([^'")]+)['"]?\s*\)$/.exec(value.trim());
+    const target = url ? this.ids.get(url[1]) : undefined;
+    if (!target || local(target.tag) !== 'clipPath') { this.note('clip paths it cannot read'); return undefined; }
+    if (target.attrs.clipPathUnits === 'objectBoundingBox') this.note('clip paths in bounding box units');
+    const base = this.transformOf(target) ?? IDENTITY;
+    const ops: PDFOperator[] = [];
+    let evenOdd = false;
+    for (const c of target.children) {
+      if (c.tag === '#text') continue;
+      const tag = local(c.tag);
+      if (!SHAPES.has(tag)) { if (!['title', 'desc'].includes(tag)) this.note('clip paths of ' + tag); continue; }
+      const cp = this.computed(c, {});
+      if (cp.display === 'none') continue;
+      if ((cp['clip-rule'] ?? '') === 'evenodd') evenOdd = true;
+      pushAll(ops, pathOperators(this.geometry(c, cp), multiply(base, this.transformOf(c) ?? IDENTITY)));
+    }
+    // An empty clip path hides the element
+    if (!ops.length) ops.push(moveTo(0, 0), closePath());
+    ops.push(evenOdd ? clipEvenOdd() : clip(), endPath());
+    return ops;
+  }
+
+  private geometry(n: SvgNode, p: Props): Segment[] {
+    const a = n.attrs;
+    const vb = this.viewport;
+    const len = (v: string | undefined, ref: number) => length(v, ref, Number(p['font-size'])) ?? 0;
+    switch (local(n.tag)) {
+      case 'path': return parsePath(a.d ?? '');
+      case 'rect': {
+        const w = len(a.width, vb[0]), h = len(a.height, vb[1]);
+        if (w <= 0 || h <= 0) return [];
+        let rx = length(a.rx, vb[0]), ry = length(a.ry, vb[1]);
+        if (rx === undefined) rx = ry; if (ry === undefined) ry = rx;
+        return roundRect(len(a.x, vb[0]), len(a.y, vb[1]), w, h, Math.min(Math.max(rx ?? 0, 0), w / 2), Math.min(Math.max(ry ?? 0, 0), h / 2));
+      }
+      case 'circle': {
+        const r = len(a.r, Math.hypot(vb[0], vb[1]) / Math.SQRT2);
+        return r > 0 ? ellipse(len(a.cx, vb[0]), len(a.cy, vb[1]), r, r) : [];
+      }
+      case 'ellipse': {
+        const rx = len(a.rx, vb[0]), ry = len(a.ry, vb[1]);
+        return rx > 0 && ry > 0 ? ellipse(len(a.cx, vb[0]), len(a.cy, vb[1]), rx, ry) : [];
+      }
+      case 'line': return [['M', len(a.x1, vb[0]), len(a.y1, vb[1])], ['L', len(a.x2, vb[0]), len(a.y2, vb[1])]];
+      case 'polyline': case 'polygon': {
+        const pts = numbers(a.points);
+        const out: Segment[] = [];
+        for (let i = 0; i + 1 < pts.length; i += 2) out.push([i ? 'L' : 'M', pts[i], pts[i + 1]]);
+        if (local(n.tag) === 'polygon' && out.length) out.push(['Z']);
+        return out;
+      }
+    }
+    return [];
+  }
+
+  /** The current viewport's width and height, for percentages */
+  private viewport: [number, number] = [0, 0];
+
+  private paintOps(p: Props, opacity: number): { pre: PDFOperator[]; paint?: PDFOperator } {
+    const fillPaint = this.paint(p.fill, p, { color: { rgb: [0, 0, 0], alpha: 1 }, none: false });
+    const strokePaint = this.paint(p.stroke, p, { none: true });
+    const em = Number(p['font-size']);
+    const width = length(p['stroke-width'] ?? '1', Math.hypot(...this.viewport) / Math.SQRT2, em) ?? 1;
+    const doFill = !fillPaint.none && !!fillPaint.color;
+    const doStroke = !strokePaint.none && !!strokePaint.color && width > 0;
+    const fa = doFill ? fillPaint.color!.alpha * Number(p['fill-opacity'] ?? 1) * opacity : 1;
+    const sa = doStroke ? strokePaint.color!.alpha * Number(p['stroke-opacity'] ?? 1) * opacity : 1;
+    const pre: PDFOperator[] = [];
+    if (fa < 1 || sa < 1) pre.push(setGraphicsState(this.state(Math.max(0, fa), Math.max(0, sa))));
+    if (doFill) pre.push(setFillingRgbColor(...fillPaint.color!.rgb));
+    if (doStroke) {
+      pre.push(setStrokingRgbColor(...strokePaint.color!.rgb), setLineWidth(width));
+      const cap = p['stroke-linecap'], join = p['stroke-linejoin'];
+      if (cap === 'round') pre.push(setLineCap(LineCapStyle.Round)); else if (cap === 'square') pre.push(setLineCap(LineCapStyle.Projecting));
+      if (join === 'round') pre.push(setLineJoin(LineJoinStyle.Round)); else if (join === 'bevel') pre.push(setLineJoin(LineJoinStyle.Bevel));
+      pre.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [this.doc.context.obj(Math.max(1, Number(p['stroke-miterlimit'] ?? 4)))]));
+      const dashes = (p['stroke-dasharray'] ?? 'none') === 'none' ? [] : (p['stroke-dasharray'].split(/[\s,]+/).filter(Boolean).map(d => length(d, Math.hypot(...this.viewport) / Math.SQRT2, em) ?? NaN));
+      if (dashes.length && dashes.every(d => d >= 0 && isFinite(d)) && dashes.some(d => d > 0)) {
+        pre.push(setDashPattern(dashes.length % 2 ? [...dashes, ...dashes] : dashes, length(p['stroke-dashoffset'] ?? '0', 0, em) ?? 0));
+      }
+    }
+    const evenOdd = p['fill-rule'] === 'evenodd';
+    const paint = doFill && doStroke
+      ? (evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOddAndStroke) : fillAndStroke())
+      : doFill ? (evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOdd) : fill())
+        : doStroke ? stroke() : undefined;
+    return { pre, paint };
+  }
+
+  async element(n: SvgNode, parent: Props, opacity: number): Promise<void> {
+    if (n.tag === '#text') return;
+    const tag = local(n.tag);
+    if (!isSvg(n.tag)) return; // an editor's own elements (sodipodi:, inkscape:)
+    if (!KNOWN.has(tag)) { this.note(tag + ' elements'); return; }
+    if (['defs', 'symbol', 'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop'].includes(tag)) return;
+    const p = this.computed(n, parent);
+    if (p.display === 'none') return;
+    const own = Math.min(1, Math.max(0, Number(p.opacity ?? 1)));
+    const alpha = opacity * (isFinite(own) ? own : 1);
+    const m = this.transformOf(n);
+    const clipOps = this.clipOps(p);
+    const wrap = !!(m || clipOps);
+    if (wrap) this.ops.push(pushGraphicsState());
+    if (m) this.ops.push(concatTransformationMatrix(...m));
+    if (clipOps) pushAll(this.ops, clipOps);
+    if (SHAPES.has(tag)) {
+      if (p.visibility !== 'hidden' && p.visibility !== 'collapse') {
+        const segs = this.geometry(n, p);
+        if (segs.length) {
+          const { pre, paint } = this.paintOps(p, alpha);
+          if (paint) pushAll(this.ops, [pushGraphicsState(), ...pre, ...pathOperators(segs), paint, popGraphicsState()]);
+        }
+        if (['marker-start', 'marker-mid', 'marker-end'].some(k => p[k] && p[k] !== 'none')) this.note('markers');
+      }
+    } else if (tag === 'g' || tag === 'svg') {
+      const kids = n.children.filter(c => c.tag !== '#text');
+      if (own < 1 && kids.length > 1) this.note('group opacity');
+      if (tag === 'svg') {
+        // A nested svg: a new viewport, which clips
+        const vb = this.viewport;
+        const x = length(n.attrs.x, vb[0]) ?? 0, y = length(n.attrs.y, vb[1]) ?? 0;
+        const w = length(n.attrs.width ?? '100%', vb[0]) ?? vb[0], h = length(n.attrs.height ?? '100%', vb[1]) ?? vb[1];
+        const box = numbers(n.attrs.viewBox);
+        this.ops.push(pushGraphicsState(), moveTo(x, y), lineTo(x + w, y), lineTo(x + w, y + h), lineTo(x, y + h), closePath(), clip(), endPath());
+        this.ops.push(concatTransformationMatrix(1, 0, 0, 1, x, y));
+        const saved = this.viewport;
+        if (box.length === 4) { this.ops.push(concatTransformationMatrix(...viewBoxMatrix(box, w, h, n.attrs.preserveAspectRatio ?? ''))); this.viewport = [box[2], box[3]]; } else this.viewport = [w, h];
+        for (const c of n.children) await this.element(c, p, alpha);
+        this.viewport = saved;
+        this.ops.push(popGraphicsState());
+      } else {
+        for (const c of n.children) await this.element(c, p, alpha);
+      }
+    } else if (tag === 'use') {
+      const href = n.attrs.href ?? n.attrs['xlink:href'] ?? '';
+      const target = href.startsWith('#') ? this.ids.get(href.slice(1)) : undefined;
+      if (!target) { if (href) this.note('references outside the SVG'); }
+      else if (this.useDepth < 16) {
+        this.useDepth++;
+        const vb = this.viewport;
+        const x = length(n.attrs.x, vb[0]) ?? 0, y = length(n.attrs.y, vb[1]) ?? 0;
+        this.ops.push(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, 1, x, y));
+        if (local(target.tag) === 'symbol') {
+          if (target.attrs.viewBox) this.note('symbols with a viewBox');
+          for (const c of target.children) await this.element(c, this.computed(target, p), alpha);
+        } else {
+          await this.element(target, p, alpha);
+        }
+        this.ops.push(popGraphicsState());
+        this.useDepth--;
+      }
+    } else if (tag === 'text') {
+      if (p.visibility !== 'hidden') await this.text(n, p, alpha);
+    }
+    if (wrap) this.ops.push(popGraphicsState());
+  }
+
+  private async faceFor(p: Props): Promise<Face> {
+    const family = (p['font-family'] ?? 'sans-serif').split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+    const generic: Record<string, BundledFamily> = { serif: 'LiberationSerif', 'sans-serif': 'Carlito', monospace: 'LiberationMono' };
+    const weight = p['font-weight'] ?? 'normal';
+    const bold = weight === 'bold' || weight === 'bolder' || Number(weight) >= 600;
+    const italic = /italic|oblique/.test(p['font-style'] ?? '');
+    const style: FaceStyle = bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular';
+    return this.fontSet.face(generic[family.toLowerCase()] ?? bundledFamilyFor(family), style);
+  }
+
+  private async text(n: SvgNode, p: Props, opacity: number) {
+    const runs: Run[] = [];
+    const vb = this.viewport;
+    const first = (v: string | undefined, ref: number, em: number) => {
+      if (v === undefined) return undefined;
+      const list = v.trim().split(/[\s,]+/);
+      if (list.length > 1) this.note('per-character text positions');
+      return length(list[0], ref, em);
+    };
+    const posOf = (a: Record<string, string>, em: number) => ({
+      x: first(a.x, vb[0], em), y: first(a.y, vb[1], em), dx: first(a.dx, vb[0], em) ?? 0, dy: first(a.dy, vb[1], em) ?? 0,
+    });
+    const preserve = (el: SvgNode, inherited: boolean) => el.attrs['xml:space'] ? el.attrs['xml:space'] === 'preserve' : inherited;
+    let pending: Run['pos'] | undefined = posOf(n.attrs, Number(p['font-size']));
+    const collect = (el: SvgNode, props: Props, keep: boolean) => {
+      for (const c of el.children) {
+        if (c.tag === '#text') {
+          const raw = keep ? (c.text ?? '').replace(/[\n\r\t]/g, ' ') : (c.text ?? '').replace(/[\n\r]/g, '').replace(/\t/g, ' ');
+          runs.push({ text: raw, props, size: Number(props['font-size']), pos: pending ?? { dx: 0, dy: 0 } });
+          pending = undefined;
+        } else if (local(c.tag) === 'tspan' && isSvg(c.tag)) {
+          const cp = this.computed(c, props);
+          if (cp.display === 'none') continue;
+          const pos = posOf(c.attrs, Number(cp['font-size']));
+          pending = pending ? { x: pos.x ?? pending.x, y: pos.y ?? pending.y, dx: pending.dx + pos.dx, dy: pending.dy + pos.dy } : pos;
+          collect(c, cp, preserve(c, keep));
+        } else if (isSvg(c.tag) && !['title', 'desc'].includes(local(c.tag))) {
+          this.note(local(c.tag) + ' in text');
+        }
+      }
+    };
+    collect(n, p, preserve(n, false));
+    // White space collapses across runs; the text's ends are trimmed
+    if (!preserve(n, false)) {
+      let space = true;
+      for (const r of runs) {
+        r.text = r.text.replace(/ +/g, ' ');
+        if (space) r.text = r.text.replace(/^ /, '');
+        if (r.text) space = r.text.endsWith(' ');
+      }
+      for (let i = runs.length - 1; i >= 0; i--) {
+        if (!runs[i].text) continue;
+        runs[i].text = runs[i].text.replace(/ $/, '');
+        break;
+      }
+    }
+    // Pieces in chunks, each chunk anchored as its first run's text-anchor says
+    interface Piece { text: string; face: Face; size: number; x: number; y: number; props: Props }
+    const chunks: { anchor: string; pieces: Piece[]; width: number }[] = [];
+    let x = 0, y = 0;
+    const symbols = await this.fontSet.symbols();
+    for (const r of runs) {
+      if (r.pos.x !== undefined || r.pos.y !== undefined || !chunks.length) {
+        chunks.push({ anchor: r.props['text-anchor'] ?? 'start', pieces: [], width: 0 });
+      }
+      if (r.pos.x !== undefined) x = r.pos.x;
+      if (r.pos.y !== undefined) y = r.pos.y;
+      x += r.pos.dx; y += r.pos.dy;
+      if (!r.text) continue;
+      const face = await this.faceFor(r.props);
+      const baseline = r.props['dominant-baseline'] ?? r.props['alignment-baseline'];
+      const shift = baseline === 'middle' || baseline === 'central' ? (face.ascent - face.descent) / 2 * r.size
+        : baseline === 'hanging' || baseline === 'text-before-edge' ? face.ascent * 0.8 * r.size
+          : baseline === 'text-after-edge' || baseline === 'ideographic' ? -face.descent * r.size : 0;
+      // Characters the face lacks are set in the symbols face
+      const chunk = chunks[chunks.length - 1];
+      for (const part of splitByFace(r.text, face, symbols)) {
+        const w = this.fontSet.width(part.face, part.text, r.size);
+        chunk.pieces.push({ text: part.text, face: part.face, size: r.size, x, y: y + shift, props: r.props });
+        chunk.width += w;
+        x += w;
+      }
+    }
+    for (const c of chunks) {
+      const dx = c.anchor === 'middle' ? -c.width / 2 : c.anchor === 'end' ? -c.width : 0;
+      for (const piece of c.pieces) {
+        const { pre, paint } = this.paintOps({ ...piece.props, stroke: 'none' }, opacity);
+        if (!paint) continue;
+        if (piece.props.stroke && piece.props.stroke !== 'none') this.note('stroked text');
+        const name = this.fontName(piece.face);
+        pushAll(this.ops, [pushGraphicsState(), ...pre, beginText(), setFontAndSize(name, piece.size),
+          setTextMatrix(1, 0, 0, -1, piece.x + dx, piece.y), showText(piece.face.pdf.encodeText(piece.text)), endText(), popGraphicsState()]);
+      }
+    }
+  }
+
+  async compile(): Promise<CompiledSvg> {
+    const a = this.root.attrs;
+    const box = numbers(a.viewBox);
+    const viewBox = box.length === 4 && box[2] > 0 && box[3] > 0 ? box as [number, number, number, number] : undefined;
+    const size = { width: length(a.width), height: length(a.height) };
+    this.viewport = viewBox ? [viewBox[2], viewBox[3]] : [size.width ?? 100, size.height ?? 100];
+    const rootProps = this.computed(this.root, {});
+    const own = Number(rootProps.opacity ?? 1);
+    if (rootProps.display !== 'none') for (const c of this.root.children) await this.element(c, rootProps, isFinite(own) ? Math.min(1, Math.max(0, own)) : 1);
+    return new CompiledSvg(this.doc, this.ops, { Font: this.fonts, ExtGState: this.states }, viewBox, a.preserveAspectRatio ?? 'xMidYMid meet', size, this.unsupported);
+  }
+}
+
+function splitByFace(text: string, face: Face, symbols: Face): { text: string; face: Face }[] {
+  const out: { text: string; face: Face }[] = [];
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    const f = face.font.hasGlyphForCodePoint(code) || !symbols.font.hasGlyphForCodePoint(code) ? face : symbols;
+    const last = out[out.length - 1];
+    if (last && last.face === f) last.text += ch; else out.push({ text: ch, face: f });
+  }
+  return out;
+}
+
+/** An SVG compiled to PDF operators, or none where the bytes aren't an SVG */
+export async function compileSvg(doc: PDFDocument, data: Uint8Array, fonts: SvgFonts): Promise<CompiledSvg | undefined> {
+  const root = parseSvg(data);
+  if (!root) return undefined;
+  return new Compiler(doc, fonts, root).compile();
+}
+

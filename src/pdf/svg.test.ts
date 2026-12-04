@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'bun:test';
+import { GifReader, GifWriter } from 'omggif';
+import { PDFDocument, PDFRawStream } from 'pdf-lib';
+import { inflateSync } from 'zlib';
+import { FontSet } from './fonts';
+import { gifToPng, imageFormat } from './images';
+import { compileSvg, parseColor, parsePath, parseSvg, parseTransform } from './svg';
+
+const enc = (s: string) => new TextEncoder().encode(s);
+const svg = (body: string, attrs = 'width="100" height="50" viewBox="0 0 100 50"') =>
+  enc('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ' + attrs + '>' + body + '</svg>');
+
+async function compiled(body: string, attrs?: string) {
+  const doc = await PDFDocument.create();
+  const fonts = new FontSet(doc, () => undefined);
+  const result = await compileSvg(doc, svg(body, attrs), {
+    face: (family, style) => fonts.bundled(family, style),
+    symbols: () => fonts.symbols(),
+    width: (face, text, size) => fonts.width(face, text, size),
+  });
+  return { doc, result: result!, ops: result!.operators.map(String).join('\n') };
+}
+
+describe('SVG paths', () => {
+  it('reads relative and shorthand commands as absolute moves, lines and curves', () => {
+    expect(parsePath('m10 10 h5 v5 l-5 0 z')).toEqual([['M', 10, 10], ['L', 15, 10], ['L', 15, 15], ['L', 10, 15], ['Z']]);
+    // Implicit lineto after a move, numbers run together
+    expect(parsePath('M0,0 10-5.5.5-1')).toEqual([['M', 0, 0], ['L', 10, -5.5], ['L', 0.5, -1]]);
+    // A smooth curve reflects the last control point; a quadratic becomes a cubic
+    const s = parsePath('M0 0 C0 10 10 10 10 0 S20 -10 20 0');
+    expect(s[2]).toEqual(['C', 10, -10, 20, -10, 20, 0]);
+    expect(parsePath('M0 0 Q 3 3 6 0')[1]).toEqual(['C', 2, 2, 4, 2, 6, 0]);
+  });
+
+  it('reads arcs, with flags written without separators, as curves that end where the arc does', () => {
+    const segs = parsePath('M0 0 a10 10 0 1110 0');
+    expect(segs.length).toBeGreaterThan(2);
+    expect(segs.every((seg, i) => i === 0 || seg[0] === 'C')).toBe(true);
+    const last = segs[segs.length - 1];
+    expect([last[5], last[6]]).toEqual([10, 0]);
+    // The large arc bulges away: above the chord (negative y), a half circle and more
+    const ys = segs.slice(1).flatMap(seg => seg[0] === 'C' ? [seg[2], seg[4], seg[6]] : []);
+    expect(Math.min(...ys)).toBeLessThan(-10);
+  });
+
+  it('draws a path up to its first error', () => {
+    expect(parsePath('M0 0 L10 10 L 5 X 20 20')).toEqual([['M', 0, 0], ['L', 10, 10]]);
+  });
+});
+
+describe('SVG values', () => {
+  it('reads transform lists in order', () => {
+    expect(parseTransform('translate(10,20) scale(2)')).toEqual([2, 0, 0, 2, 10, 20]);
+    const r = parseTransform('rotate(90 10 10)')!;
+    // (20, 10) turns about (10, 10) to (10, 20)
+    expect(r[0] * 20 + r[2] * 10 + r[4]).toBeCloseTo(10);
+    expect(r[1] * 20 + r[3] * 10 + r[5]).toBeCloseTo(20);
+    expect(parseTransform('translate(1) bogus(2)')).toBeUndefined();
+  });
+
+  it('reads CSS colors', () => {
+    expect(parseColor('#f00')).toEqual({ rgb: [1, 0, 0], alpha: 1 });
+    expect(parseColor('rgba(0, 0, 255, 0.5)')).toEqual({ rgb: [0, 0, 1], alpha: 0.5 });
+    expect(parseColor('steelblue')!.rgb.map(c => Math.round(c * 255))).toEqual([70, 130, 180]);
+    expect(parseColor('nonsense')).toBeUndefined();
+  });
+
+  it('reads an SVG with a DOCTYPE without its entities, and nothing that is not an SVG', () => {
+    const withDoctype = enc('<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "boom">]><svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+    expect(parseSvg(withDoctype)?.tag).toBe('svg');
+    expect(parseSvg(enc('<html/>'))).toBeUndefined();
+  });
+});
+
+describe('SVG compilation', () => {
+  it('fills and strokes shapes in their colors, inside their transforms', async () => {
+    const { ops, result } = await compiled('<g transform="translate(5,5)"><rect width="10" height="10" fill="#ff0000" stroke="blue" stroke-width="2"/></g>');
+    expect(result.unsupported.size).toBe(0);
+    expect(ops).toContain('1 0 0 1 5 5 cm');
+    expect(ops).toContain('1 0 0 rg');
+    expect(ops).toContain('0 0 1 RG');
+    expect(ops).toContain('2 w');
+    expect(ops).toContain('B'); // fill and stroke
+  });
+
+  it('applies style sheet rules and style attributes, and inherits paint from groups', async () => {
+    const { ops } = await compiled('<style>.c{fill:lime}</style><g fill="red"><circle class="c" cx="5" cy="5" r="4"/><rect width="1" height="1"/></g><rect width="2" height="2" style="fill:blue"/>');
+    expect(ops).toContain('0 1 0 rg');
+    expect(ops).toContain('1 0 0 rg');
+    expect(ops).toContain('0 0 1 rg');
+  });
+
+  it('draws opacity through a graphics state, even-odd fills, and dashes', async () => {
+    const { ops, result } = await compiled('<path d="M0 0H10V10Z" fill-opacity="0.5" fill-rule="evenodd"/><line x2="10" stroke="black" stroke-dasharray="3 1"/>');
+    expect(ops).toContain('/G0 gs');
+    expect(Object.keys(result.resources.ExtGState)).toEqual(['G0']);
+    expect(ops).toContain('f*');
+    expect(ops).toContain('[3 1] 0 d');
+  });
+
+  it('sets text in a bundled face, anchored, flipped upright', async () => {
+    const { ops, result } = await compiled('<text x="50" y="20" text-anchor="middle" font-family="Georgia" font-size="12">Hi</text>');
+    expect(result.unsupported.size).toBe(0);
+    expect(Object.keys(result.resources.Font)).toEqual(['F0']);
+    expect(ops).toContain('/F0 12 Tf');
+    const tm = /1 0 0 -1 ([\d.]+) 20 Tm/.exec(ops);
+    expect(tm).not.toBeNull();
+    expect(Number(tm![1])).toBeLessThan(50); // moved left by half its width
+  });
+
+  it('clips to a clip path and draws what use refers to', async () => {
+    const { ops, result } = await compiled('<defs><clipPath id="c"><rect width="5" height="5"/></clipPath><circle id="dot" r="2"/></defs><g clip-path="url(#c)"><use xlink:href="#dot" x="3" y="3"/></g>');
+    expect(result.unsupported.size).toBe(0);
+    expect(ops).toContain('W\nn');
+    expect(ops).toContain('1 0 0 1 3 3 cm');
+    expect(ops.match(/ c$/gm)?.length).toBe(4); // the circle's four curves
+  });
+
+  it('notes what it does not draw, or draws only approximately', async () => {
+    const { result } = await compiled('<defs><linearGradient id="g"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient></defs>'
+      + '<rect width="10" height="10" fill="url(#g)"/><rect width="1" height="1" filter="url(#f)"/><image href="x.png" width="1" height="1"/><foo:bar xmlns:foo="urn:x"/>');
+    expect([...result.unsupported].sort()).toEqual(['filter', 'gradients', 'image elements']);
+  });
+
+  it('fits the viewBox into the box it is drawn in, keeping its aspect ratio', async () => {
+    const { doc, result } = await compiled('<rect width="100" height="50"/>');
+    const ref = result.form(200, 200);
+    const form = doc.context.lookup(ref);
+    const text = new TextDecoder().decode(inflateSync((form as PDFRawStream).getContents()));
+    // Flipped to y down, then scaled by 2 and centered: (200 - 100) / 2 from the top
+    expect(text).toContain('1 0 0 -1 0 200 cm');
+    expect(text).toContain('2 0 0 2 0 50 cm');
+  });
+});
+
+describe('GIF images', () => {
+  it('reads the first frame as a PNG, with its transparency', async () => {
+    const buf = new Uint8Array(2048);
+    const writer = new GifWriter(buf, 4, 2, { palette: [0xffffff, 0xff0000] });
+    writer.addFrame(0, 0, 4, 2, [0, 1, 1, 0, 1, 1, 1, 1], { transparent: 0 });
+    writer.addFrame(0, 0, 4, 2, [1, 1, 1, 1, 1, 1, 1, 1]);
+    const gif = buf.subarray(0, writer.end());
+    expect(new GifReader(gif).numFrames()).toBe(2);
+    expect(imageFormat(gif)).toBe('gif');
+    const png = gifToPng(gif);
+    expect(imageFormat(png)).toBe('png');
+    const doc = await PDFDocument.create();
+    const image = await doc.embedPng(png);
+    expect([image.width, image.height]).toEqual([4, 2]);
+  });
+});
