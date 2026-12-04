@@ -572,6 +572,22 @@ describe('line heights', () => {
     expect(none['After.'] - thick['After.']).toBeCloseTo(15, 1);
   });
 
+  it('leaves room for the border at the break in a row a page break splits', async () => {
+    // A long row that goes on to page 2, under the header shown again there
+    const long = Array.from({ length: 900 }, (_, i) => 'line' + i).join(' ');
+    const md = '---\ntable-borders: solid\n---\n\n| H | I |\n|---|---|\n| r1 | a |\n| ' + long + ' | b |\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md, {})).docx);
+    const xml = (await zip.file('word/document.xml')!.async('string')).replace(/w:sz="4"/g, 'w:sz="24"');
+    zip.file('word/document.xml', xml);
+    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.length).toBeGreaterThan(1);
+    const y = (page: number, test: (t: string) => boolean) => pages[page].find(r => test(r.text))!.y;
+    // The row's text as far below the header on page 2 as row 1's is on page 1
+    const first = y(0, t => t === 'H') - y(0, t => t === 'r1');
+    const continued = y(1, t => t === 'H') - y(1, t => t.startsWith('line'));
+    expect(continued).toBeCloseTo(first, 1);
+  });
+
   it('ends the page foot with its last note, not the space after it', async () => {
     const { doc } = await pdfOf('Text.[^1]\n\n[^1]: The note.\n');
     // The note's baseline just above the one-inch bottom margin, not a paragraph's space after above it

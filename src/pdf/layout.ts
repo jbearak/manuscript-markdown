@@ -869,7 +869,7 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     while (i >= 0 && c.items[i].type !== 'line' && c.items[i].type !== 'row') i--;
     return i;
   };
-  const textEnd = (c: RowCell) => bands.top + c.cell.margins.top + heightOf(c.items.slice(0, lastText(c) + 1));
+  const textEnd = (c: RowCell) => c.cell.margins.top + heightOf(c.items.slice(0, lastText(c) + 1));
   // (of the cells with text: an empty one's margin isn't text below the others')
   const lowest = maxOf(cells.filter(c => lastText(c) >= 0).map(textEnd), 0);
   const endNotes: NoteRef[] = [];
@@ -894,18 +894,20 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
       const side = (s: 'top' | 'bottom' | 'left' | 'right') => cellSide(t, c, s, firstRow, lastRow, cols);
       const tb = side('top'), bb = side('bottom'), lb = side('left'), rb = side('right');
       // Each in the band above or below the row's text, in the middle of it
-      const yt = y0 + bands.top / 2, yb = lastRow ? y0 + height - bands.bottom / 2 : y0 + height + bands.next / 2;
+      const yt = y0 + bands.top / 2, yb = bands.bottom ? y0 + height - bands.bottom / 2 : y0 + height + bands.next / 2;
       if (tb && c.cell.vMerge !== 'continue') line(ctx, cx, yt, cx + c.w, yt, tb.width, tb.color);
       if (bb) line(ctx, cx, yb, cx + c.w, yb, bb.width, bb.color);
       if (lb) line(ctx, cx, y0, cx, y0 + height, lb.width, lb.color);
       if (rb) line(ctx, cx + c.w, y0, cx + c.w, y0 + height, rb.width, rb.color);
     }
   };
+  // A page break in the row: each part has room for the border at the break, which it draws there
+  const below = maxOf(cells.map(c => cellSide(t, c, 'bottom', firstRow, false, cols)?.width ?? 0), 0);
   const split = cantSplit || fixed?.rule === 'exact' ? undefined : (available: number): [Item, Item] | undefined => {
     const firstCells: RowCell[] = [], restCells: RowCell[] = [];
     let moved = false, kept = false;
     for (const c of cells) {
-      const room = available - bands.top - c.cell.margins.top - c.cell.margins.bottom;
+      const room = available - bands.top - below - c.cell.margins.top - c.cell.margins.bottom;
       let used = 0, n = 0;
       while (n < c.items.length) {
         const it = c.items[n];
@@ -923,9 +925,8 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     }
     if (!moved || !kept) return undefined;
     return [
-      // (the border above the row stays with its first part, and the table's below it with its rest)
-      rowItem(t, firstCells, cols, offset, firstRow, false, header, false, undefined, headers, { top: bands.top, bottom: 0, next: 0 }),
-      rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers, { top: 0, bottom: bands.bottom, next: bands.next }),
+      rowItem(t, firstCells, cols, offset, firstRow, false, header, false, undefined, headers, { top: bands.top, bottom: below, next: 0 }),
+      rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers, { ...bands, top: Math.max(bands.top, below) }),
     ];
   };
   return { type: 'row', height, draw, keep: header, notes, endNotes, header, headers, split };
