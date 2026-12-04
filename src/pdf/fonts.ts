@@ -215,7 +215,7 @@ function fallbackCandidates(dirs: string[]): Promise<FallbackCandidate[]> {
           members.forEach((member, index) => {
             if (!embeddable(member)) return;
             // Some CJK character it draws (its first may be a blank, as U+3000)
-            if (!member.characterSet.filter(isCjk).slice(0, 64).some(cp => draws(member, cp))) return;
+            if (!member.characterSet.some(cp => isCjk(cp) && draws(member, cp))) return;
             const records = member.name.records;
             const names = [records.fontFamily, records.preferredFamily, records.fullName]
               .flatMap(r => Object.values(r ?? {})).concat(member.postscriptName ?? '').filter(Boolean).map(normalizeName);
