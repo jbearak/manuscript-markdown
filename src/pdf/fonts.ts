@@ -10,7 +10,8 @@
 // - Times New Roman, Cambria (Math) and other serif fonts in Liberation
 //   Serif, bundled, which has Times New Roman's metrics.
 // - Any other font in the system's own file of it, where one is found,
-//   else in the bundled face of its kind, with a warning.
+//   else in the bundled face of its kind, with a warning. SVG text tries
+//   each font of its font-family in turn (installed), as a browser does.
 // - Chinese, Japanese and Korean, which no bundled face has (a CJK face
 //   is tens of MB), in an installed font that has them: the run's East
 //   Asian font (w:eastAsia) where it's installed, else any (see
@@ -287,6 +288,8 @@ export class FontSet {
   private faces = new Map<string, Face>();
   private systemFiles = new Map<string, string | undefined>();
   private widths = new Map<string, number>();
+  /** Whether installed() can use each system file it read */
+  private embeddableFiles = new Map<string, boolean>();
   readonly warnings = new Set<string>();
 
   constructor(private doc: PDFDocument, private findSystemFont: (family: string, style: FaceStyle) => string | undefined = findSystemFontFile,
@@ -350,13 +353,53 @@ export class FontSet {
     return this.load(file, readFileSync(bundledFontPath(file)));
   }
 
+  private systemFile(name: string, style: FaceStyle): string | undefined {
+    const cacheKey = name.trim().toLowerCase() + '|' + style;
+    if (!this.systemFiles.has(cacheKey)) this.systemFiles.set(cacheKey, this.findSystemFont(name, style));
+    return this.systemFiles.get(cacheKey);
+  }
+
+  /** The face of `name` where the PDF has one, without a warning or a
+   *  stand-in: a bundled face with its metrics, else its installed file in
+   *  `style`, else in Regular. Only a face readers take a subset of counts
+   *  (see embeddable). For SVG text, whose font-family lists fonts to try. */
+  async installed(name: string, style: FaceStyle): Promise<Face | undefined> {
+    const key = name.trim().toLowerCase();
+    if (!key) return undefined;
+    if (Object.prototype.hasOwnProperty.call(METRIC_FACES, key)) return this.bundled(METRIC_FACES[key], style);
+    for (const s of style === 'Regular' ? [style] : [style, 'Regular' as FaceStyle]) {
+      const file = this.systemFile(name, s);
+      if (!file || this.embeddableFiles.get(file) === false) continue;
+      if (this.embeddableFiles.get(file)) return this.faces.get(file)!;
+      try {
+        const bytes = readFileSync(file);
+        if (embeddable(fontkit.create(bytes) as unknown as FontkitFace)) {
+          const face = await this.load(file, bytes);
+          this.embeddableFiles.set(file, true);
+          return face;
+        }
+      } catch {
+        // unreadable: try the next
+      }
+      this.embeddableFiles.set(file, false);
+    }
+    return undefined;
+  }
+
+  /** The bundled face of `name`'s kind, for a font the PDF has no face of
+   *  (see installed), with a warning */
+  standIn(name: string, style: FaceStyle): Promise<Face> {
+    if (name.trim()) {
+      this.warnings.add('Font "' + name + '" not found; the PDF uses ' + bundledFamilyFor(name).replace('Liberation', 'Liberation ') + ' in its place');
+    }
+    return this.bundled(bundledFamilyFor(name), style);
+  }
+
   /** The face `name` is drawn in, in `style` */
   async face(name: string, style: FaceStyle): Promise<Face> {
     const key = name.trim().toLowerCase();
     if (!QUIET_SUBSTITUTES.has(key) && key) {
-      const cacheKey = key + '|' + style;
-      if (!this.systemFiles.has(cacheKey)) this.systemFiles.set(cacheKey, this.findSystemFont(name, style));
-      const file = this.systemFiles.get(cacheKey);
+      const file = this.systemFile(name, style);
       if (file) {
         try {
           return await this.load(file, readFileSync(file));
@@ -369,8 +412,7 @@ export class FontSet {
         this.warnings.add('Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
       } else {
         // A family found without this style: say so; one not found at all is warned about once
-        if (!this.systemFiles.has(key + '|Regular')) this.systemFiles.set(key + '|Regular', this.findSystemFont(name, 'Regular'));
-        if (this.systemFiles.get(key + '|Regular')) {
+        if (this.systemFile(name, 'Regular')) {
           this.warnings.add('Font "' + name + '" has no ' + style.replace('BoldItalic', 'bold italic').toLowerCase() + ' face; the PDF uses ' + stand + ' for it');
         } else {
           this.warnings.add('Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
