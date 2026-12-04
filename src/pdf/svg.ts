@@ -613,7 +613,7 @@ class Compiler {
     const a = n.attrs;
     const vb = this.viewport;
     // Without a viewBox or a size, percentages are of a box not known here
-    if (!this.sized && Object.values(a).some(v => v.trim().endsWith('%'))) this.note('percentage lengths in an SVG without a size');
+    if (!this.sized && Object.entries(a).some(([k, v]) => GEOMETRY.has(k) && v.trim().endsWith('%'))) this.note('percentage lengths in an SVG without a size');
     const len = (v: string | undefined, ref: number) => length(v, ref, Number(p['font-size'])) ?? 0;
     switch (local(n.tag)) {
       case 'path': return parsePath(a.d ?? '');
@@ -716,10 +716,12 @@ class Compiler {
         const box = numbers(n.attrs.viewBox);
         this.ops.push(pushGraphicsState(), moveTo(x, y), lineTo(x + w, y), lineTo(x + w, y + h), lineTo(x, y + h), closePath(), clip(), endPath());
         this.ops.push(concatTransformationMatrix(1, 0, 0, 1, x, y));
-        const saved = this.viewport;
+        const saved = this.viewport, savedSized = this.sized;
+        this.sized = true;
         if (box.length === 4) { this.ops.push(concatTransformationMatrix(...viewBoxMatrix(box, w, h, n.attrs.preserveAspectRatio ?? ''))); this.viewport = [box[2], box[3]]; } else this.viewport = [w, h];
         for (const c of n.children) await this.element(c, p, alpha);
         this.viewport = saved;
+        this.sized = savedSized;
         this.ops.push(popGraphicsState());
       } else {
         for (const c of n.children) await this.element(c, p, alpha);

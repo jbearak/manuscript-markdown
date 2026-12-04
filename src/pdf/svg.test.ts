@@ -142,6 +142,8 @@ describe('SVG compilation', () => {
     expect(result.size).toEqual({ width: undefined, height: undefined });
     const pct = await compiled('<rect width="20%" height="10"/>', 'width="100%" height="100%"');
     expect([...pct.result.unsupported]).toEqual(['percentage lengths in an SVG without a size']);
+    const fine = await compiled('<rect width="10" height="10" fill-opacity="50%"/><svg width="10" height="10"><rect width="50%" height="50%"/></svg>', 'width="100%" height="100%"');
+    expect([...fine.result.unsupported]).toEqual([]);
     const form = doc.context.lookup(result.form(30, 30)) as PDFRawStream;
     // User units are the box's px: 30pt is 40px, scaled by 0.75
     expect(new TextDecoder().decode(inflateSync(form.getContents()))).toContain('0.75 0 0 0.75 0 0 cm');
