@@ -16,12 +16,14 @@
 // Nothing is drawn until every page is known, so a page number field can
 // count them.
 
-import { PDFDocument, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
+import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFImage, type PDFPage, type PDFRef } from 'pdf-lib';
 import { maxOf, pushAll, spliceAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
+import { gifToPng, type ImageFormat } from './images';
+import { compileSvg, type CompiledSvg } from './svg';
 
 // --- Drawing ---
 
@@ -89,12 +91,17 @@ interface Box {
 
 const TRACKED: RGB = [0.62, 0.36, 0];
 
+type ImageInline = Extract<Inline, { kind: 'image' }>;
+
 /** A header's or footer's page number, as its section formats it, and the page count */
 export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
 export class Layout {
   private faces = new Map<string, Face>();
   private images = new Map<Uint8Array, PDFImage>();
+  private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
+  /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
+  private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
   private math!: MathSetter;
   private noteNumbers = new Map<string, string>();
   private fallbacks: Face[] = [];
@@ -122,7 +129,7 @@ export class Layout {
   async prepare(): Promise<void> {
     const runs: RunProps[] = [this.model.defaultRun];
     const texts: Array<{ text: string; props: RunProps }> = [];
-    const images: Uint8Array[] = [];
+    const images: ImageInline[] = [];
     const visitBlocks = (blocks: Block[]) => {
       for (const b of blocks) {
         if (b.kind === 'p') {
@@ -134,7 +141,7 @@ export class Layout {
           for (const i of b.inlines) {
             if ('props' in i) runs.push(i.props);
             if (i.kind === 'text') texts.push(i);
-            if (i.kind === 'image' && i.data) images.push(i.data);
+            if (i.kind === 'image') images.push(i);
           }
         } else {
           for (const r of b.rows) for (const c of r.cells) visitBlocks(c.blocks);
@@ -174,16 +181,57 @@ export class Layout {
       bold: await this.fonts.bundled('LiberationSerif', 'Bold'),
       width: (face, text, size) => this.fonts.width(face, text, size),
     });
-    for (const data of images) {
-      if (this.images.has(data)) continue;
+    for (const image of images) await this.prepareImage(image);
+    this.numberNotes();
+  }
+
+  private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFImage | undefined> {
+    if (!this.images.has(data)) {
       try {
-        const isPng = data[0] === 0x89 && data[1] === 0x50;
-        this.images.set(data, isPng ? await this.doc.embedPng(data) : await this.doc.embedJpg(data));
+        const image = format === 'png' ? await this.doc.embedPng(data)
+          : format === 'jpg' ? await this.doc.embedJpg(data)
+            : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
+        if (image) this.images.set(data, image);
       } catch {
         // drawn as a placeholder box
       }
     }
-    this.numberNotes();
+    return this.images.get(data);
+  }
+
+  /** An image drawn as PNG or JPEG (a GIF as a PNG of its first frame), or
+   *  an SVG as vector graphics. An SVG with what svg.ts doesn't draw is
+   *  drawn from the PNG Word keeps of it, where there is one, else as far
+   *  as it can be, with a warning. What can't be drawn is an empty box. */
+  private async prepareImage(inline: ImageInline) {
+    if (this.drawn.has(inline)) return;
+    const named = inline.name ? ' (' + inline.name + ')' : '';
+    const { data, format, fallback } = inline;
+    if (data && format === 'svg') {
+      if (!this.svgs.has(data)) {
+        try {
+          this.svgs.set(data, await compileSvg(this.doc, data, {
+            face: (family, style) => this.fonts.bundled(family, style),
+            symbols: () => this.fonts.symbols(),
+            width: (face, text, size) => this.fonts.width(face, text, size),
+          }));
+        } catch {
+          this.svgs.set(data, undefined);
+        }
+      }
+      const svg = this.svgs.get(data);
+      const fallbackImage = fallback && (!svg || svg.unsupported.size) ? await this.embed(fallback.data, fallback.format) : undefined;
+      if (fallbackImage) { this.drawn.set(inline, { image: fallbackImage }); return; }
+      if (svg) {
+        this.drawn.set(inline, { form: svg.form(inline.width, inline.height) });
+        if (svg.unsupported.size) this.warnings.add('An SVG image' + named + ' has what the PDF doesn\'t draw (' + [...svg.unsupported].sort().join(', ') + '); the PDF leaves it out, or draws it approximately');
+        return;
+      }
+    } else if (data && format) {
+      const image = await this.embed(data, format);
+      if (image) { this.drawn.set(inline, { image }); return; }
+    }
+    this.warnings.add('An image' + named + ' isn\'t drawn in the PDF, which draws PNG, JPEG, GIF and SVG images; it shows as an empty box');
   }
 
   /** Footnotes and endnotes are numbered in the order the text refers to
@@ -333,14 +381,17 @@ export class Layout {
         break;
       }
       case 'image': {
-        const image = inline.data ? this.images.get(inline.data) : undefined;
-        if (!image) this.warnings.add('An image' + (inline.name ? ' (' + inline.name + ')' : '') + ' isn\'t drawn in the PDF, which draws PNG and JPEG images; it shows as an empty box');
+        const drawn = this.drawn.get(inline);
         const { width, height } = inline;
         out.push({
           width, ascent: height, descent: 0, breakAfter: true, space: false, object: true,
           draw(ctx, x, baseline) {
-            if (image) ctx.page.drawImage(image, { x, y: ctx.pageHeight - baseline, width, height });
-            else ctx.page.drawRectangle({ x, y: ctx.pageHeight - baseline, width, height, borderColor: rgb(0.7, 0.7, 0.7), borderWidth: 0.5 });
+            const y = ctx.pageHeight - baseline;
+            if (drawn && 'image' in drawn) ctx.page.drawImage(drawn.image, { x, y, width, height });
+            else if (drawn) {
+              const name = ctx.page.node.newXObject('SVG', drawn.form);
+              ctx.page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, 1, x, y), drawObject(name), popGraphicsState());
+            } else ctx.page.drawRectangle({ x, y, width, height, borderColor: rgb(0.7, 0.7, 0.7), borderWidth: 0.5 });
           },
         });
         break;

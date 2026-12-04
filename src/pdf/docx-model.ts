@@ -17,6 +17,7 @@ import { pushAll } from '../arrays';
 import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
 import { xmlTwips } from '../xml-elements';
+import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
 
@@ -69,7 +70,8 @@ export type Inline =
   | { kind: 'text'; text: string; props: RunProps; change?: 'ins' | 'del' }
   | { kind: 'tab'; props: RunProps }
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
-  | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: 'png' | 'jpg'; name?: string }
+  /** `fallback`: the PNG or JPEG Word keeps beside an SVG (asvg:svgBlip), drawn where the SVG can't be */
+  | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: ImageFormat; name?: string; fallback?: { data: Uint8Array; format: ImageFormat } }
   | { kind: 'noteRef'; id: string; note: 'footnote' | 'endnote'; props: RunProps; mark?: boolean }
   | { kind: 'math'; node: XmlNode; props: RunProps }
   | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps };
@@ -683,17 +685,25 @@ class Reader {
     const extent = child(frame, 'extent');
     const cx = num(attr(extent, 'cx')), cy = num(attr(extent, 'cy'));
     if (!cx || !cy) return undefined;
-    const find = (node: XmlNode): XmlNode | undefined => {
-      if (local(nameOf(node)) === 'blip') return node;
-      for (const c of elements(node)) { const f = find(c); if (f) return f; }
+    const find = (node: XmlNode, name: string): XmlNode | undefined => {
+      if (local(nameOf(node)) === name) return node;
+      for (const c of elements(node)) { const f = find(c, name); if (f) return f; }
       return undefined;
     };
-    const blip = frame ? find(frame) : undefined;
-    const target = this.rels.get(attr(blip, 'embed') ?? '');
-    const data = target ? this.media.get(target) : undefined;
-    const ext = target?.split('.').pop()?.toLowerCase();
-    const format = ext === 'png' ? 'png' : ext === 'jpg' || ext === 'jpeg' ? 'jpg' : undefined;
-    return { kind: 'image', width: cx / 12700, height: cy / 12700, data: format ? data : undefined, format, name: target?.slice(target.lastIndexOf('/') + 1) };
+    const blip = frame ? find(frame, 'blip') : undefined;
+    // Word keeps an SVG in the blip's asvg:svgBlip, and a PNG of it in the blip
+    const svgBlip = blip ? find(blip, 'svgBlip') : undefined;
+    const read = (el: XmlNode | undefined) => {
+      const target = this.rels.get(attr(el, 'embed') ?? '');
+      const data = target ? this.media.get(target) : undefined;
+      const format = data ? imageFormat(data, target?.split('.').pop()) : undefined;
+      return { target, data: format ? data : undefined, format };
+    };
+    const main = read(blip);
+    const svg = svgBlip ? read(svgBlip) : undefined;
+    const shown = svg?.format === 'svg' ? svg : main;
+    const fallback = shown !== main && main.data && main.format ? { data: main.data, format: main.format } : undefined;
+    return { kind: 'image', width: cx / 12700, height: cy / 12700, data: shown.data, format: shown.format, name: shown.target?.slice(shown.target.lastIndexOf('/') + 1), fallback };
   }
 
   table(tbl: XmlNode): Table {
@@ -894,7 +904,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const rels = await readRels('word/document.xml');
   const media = new Map<string, Uint8Array>();
   for (const name of Object.keys(zip.files)) {
-    if (/^word\/media\//.test(name)) media.set(name, await zip.file(name)!.async('uint8array'));
+    if (/^word\/media\//.test(name) && !zip.files[name].dir) media.set(name, await zip.files[name].async('uint8array'));
   }
 
   const themeRoot = parse(await text('word/theme/theme1.xml'));
