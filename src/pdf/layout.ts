@@ -21,6 +21,7 @@ import { maxOf, pushAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
+import { noteNumberText } from '../note-number-text';
 
 // --- Drawing ---
 
@@ -179,24 +180,47 @@ export class Layout {
     this.numberNotes();
   }
 
-  /** Footnotes and endnotes are numbered in the order the text refers to them */
-  private numberNotes() {
-    let foot = 0, end = 0;
-    const visit = (blocks: Block[]) => {
+  /** Footnotes and endnotes are numbered in the order the text refers to
+   *  them, as each section's numbering says (see noteNumbering in
+   *  docx-model.ts): from its w:numStart, in its format, starting again
+   *  from it in each section that says so, and, given the page each
+   *  footnote's reference is on, on each page. Whether the numbers
+   *  changed: the notes are laid out again with them */
+  numberNotes(pageOf?: ReadonlyMap<string, number>): boolean {
+    const before = [...this.noteNumbers].join('\n');
+    this.noteNumbers.clear();
+    this.noteItems.clear();
+    const counters = { footnote: { base: 1, count: 0, page: -1 }, endnote: { base: 1, count: 0, page: -1 } };
+    const numbering = (s: Section, note: 'footnote' | 'endnote') => note === 'footnote' ? s.footnoteNumbering : s.endnoteNumbering;
+    const visit = (blocks: Block[], section: Section) => {
       for (const b of blocks) {
         if (b.kind === 'p') {
           for (const i of b.inlines) {
             if (i.kind !== 'noteRef' || i.mark) continue;
             const key = i.note + ':' + i.id;
             if (this.noteNumbers.has(key)) continue;
-            this.noteNumbers.set(key, i.note === 'footnote' ? String(++foot) : romanLower(++end));
+            const counter = counters[i.note], how = numbering(section, i.note);
+            const page = pageOf?.get(key);
+            if (how.restart === 'eachPage' && page !== undefined && page !== counter.page) {
+              counter.base = how.start;
+              counter.count = 0;
+              counter.page = page;
+            }
+            this.noteNumbers.set(key, noteNumberText(counter.base + counter.count++, how.format));
           }
         } else {
-          for (const r of b.rows) for (const c of r.cells) visit(c.blocks);
+          for (const r of b.rows) for (const c of r.cells) visit(c.blocks, section);
         }
       }
     };
-    for (const s of this.model.sections) visit(s.blocks);
+    this.model.sections.forEach((s, index) => {
+      for (const note of ['footnote', 'endnote'] as const) {
+        const how = numbering(s, note);
+        if (index === 0 || how.restart === 'eachSect') counters[note] = { base: how.start, count: 0, page: -1 };
+      }
+      visit(s.blocks, s);
+    });
+    return [...this.noteNumbers].join('\n') !== before;
   }
 
   // --- Text into boxes ---
@@ -628,13 +652,6 @@ export class Layout {
   }
 }
 
-function romanLower(n: number): string {
-  const table: Array<[number, string]> = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
-  let out = '';
-  for (const [value, digits] of table) while (n >= value) { out += digits; n -= value; }
-  return out;
-}
-
 /** A paragraph's space after, given the style of the paragraph after it */
 function spaceAfter(p: Paragraph, nextStyle: string | undefined): number {
   if (p.props.contextual && nextStyle === p.props.styleId) return 0;
@@ -784,6 +801,22 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
 
 // --- Pagination ---
 
+/** The page each footnote's reference is on, by its key (note:id): the
+ *  first page whose body shows it, not as a header row shown again */
+function footnotePages(pages: PageState[]): Map<string, number> {
+  const out = new Map<string, number>();
+  pages.forEach((p, index) => {
+    for (const { item, repeated } of p.placed) {
+      if (repeated || (item.type !== 'line' && item.type !== 'row')) continue;
+      for (const ref of item.notes) {
+        const key = ref.note + ':' + ref.id;
+        if (ref.note === 'footnote' && !out.has(key)) out.set(key, index);
+      }
+    }
+  });
+  return out;
+}
+
 /** An item on a page; `repeated` for a table's header rows shown again on a later page */
 interface Placed { item: Item; top: number; repeated?: boolean }
 
@@ -810,9 +843,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   const layout = new Layout(doc, fontSet, model);
   await layout.prepare();
 
+  // Pages, laid out again where footnotes restart on each page and their
+  // numbers, which change the lines they're on, come out otherwise
+  const contentWidth = (s: Section) => s.width - s.margins.left - s.margins.right;
+  const paginate = (): PageState[] => {
   const pages: PageState[] = [];
   let page!: PageState;
-  const contentWidth = (s: Section) => s.width - s.margins.left - s.margins.right;
   const newPage = (section: Section, sectionStart = false, flowed = false) => {
     const carried = page?.carry ?? [];
     page = { section, placed: [], y: section.margins.top, notes: [], carry: [], repeatedHeaders: new Set(), sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, flowed };
@@ -975,6 +1011,15 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   });
   // Footnotes still to show continue on pages of their own
   while (page.carry.length) newPage(page.section, false, true);
+    return pages;
+  };
+
+  let pages = paginate();
+  if (model.sections.some(s => s.footnoteNumbering.restart === 'eachPage')) {
+    // A few passes: a number that changes a line's width can move its
+    // reference back and forth across a page's end
+    for (let pass = 0; pass < 3 && layout.numberNotes(footnotePages(pages)); pass++) pages = paginate();
+  }
 
   // Draw: body, footnotes, headers and footers
   const total = pages.length;

@@ -410,6 +410,113 @@ describe('list numbers', () => {
   });
 });
 
+// Footnote numbering a template's w:footnotePr sets, as each page shows it:
+// the text drawn on it, a run at a time, by note name
+const NAMES = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima'];
+
+async function templateWith(footnotePr: string): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync((await convertMdToDocx('x\n', {})).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:sectPr[^>]*>/, m => m + '<w:footnotePr>' + footnotePr + '</w:footnotePr>'));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+/** Each page's note marks: the number after each name in the body, and
+ *  the number before each note's name at the foot */
+async function noteMarks(docx: Uint8Array) {
+  const drawn = new Map<PDFPage, string[]>();
+  const original = PDFPage.prototype.drawText;
+  PDFPage.prototype.drawText = function (this: PDFPage, text: string, options?: Parameters<PDFPage['drawText']>[1]) {
+    if (!drawn.has(this)) drawn.set(this, []);
+    drawn.get(this)!.push(text);
+    return original.call(this, text, options);
+  };
+  let warnings: string[];
+  try {
+    warnings = (await convertDocxToPdf(docx)).warnings;
+  } finally {
+    PDFPage.prototype.drawText = original;
+  }
+  const pages = [...drawn.values()].map(texts => {
+    const body: string[] = [], notes: string[] = [];
+    texts.forEach((text, i) => {
+      // A name with the full stop after it, in the note, where it's the same run
+      const t = text.replace(/\.$/, '');
+      if (NAMES.includes(t) && texts[i - 1] === 'Mark') body.push(t + ':' + texts[i + 1]);
+      if (NAMES.includes(t) && texts[i - 1] === 'Note') notes.push(t + ':' + texts[i - 2]);
+    });
+    return { body, notes };
+  });
+  return { pages, warnings };
+}
+
+/** Markdown with a note on each name, `filler` sentences before each */
+function notesMarkdown(names: string[], filler = 0) {
+  const sentence = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. ';
+  return names.map((n, i) => sentence.repeat(filler) + 'Mark ' + n + '[^n' + i + '].').join('\n\n') + '\n\n'
+    + names.map((n, i) => '[^n' + i + ']: Note ' + n + '.').join('\n') + '\n';
+}
+
+describe('footnote numbering', () => {
+  const exported = async (md: string, footnotePr: string) => (await convertMdToDocx(md, { templateDocx: await templateWith(footnotePr) })).docx;
+
+  it("reads each section's numbering, over the document's settings", async () => {
+    const docx = await exported('Before.[^a]\n\n<!-- landscape -->\n\nWide.\n\n<!-- /landscape -->\n\n[^a]: Note.\n', '<w:numFmt w:val="upperRoman"/><w:numRestart w:val="eachSect"/>');
+    const zip = await JSZip.loadAsync(docx);
+    const settings = await zip.file('word/settings.xml')!.async('string');
+    // The document's own numbering, which each section's overrides a property at a time
+    zip.file('word/settings.xml', settings.replace('<w:footnotePr>', '<w:footnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="7"/>'));
+    const model = await readDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(model.sections.length).toBeGreaterThan(1);
+    for (const s of model.sections) {
+      expect(s.footnoteNumbering).toEqual({ format: 'upperRoman', start: 7, restart: 'eachSect' });
+      expect(s.endnoteNumbering).toEqual({ format: 'lowerRoman', start: 1, restart: 'continuous' });
+    }
+  });
+
+  it('starts at w:numStart in the format w:numFmt says, in the body and the notes', async () => {
+    const { pages } = await noteMarks(await exported(notesMarkdown(NAMES.slice(0, 3)), '<w:numFmt w:val="upperLetter"/><w:numStart w:val="4"/>'));
+    expect(pages).toEqual([{ body: ['alpha:D', 'bravo:E', 'charlie:F'], notes: ['alpha:D', 'bravo:E', 'charlie:F'] }]);
+  });
+
+  it("draws the Chicago Manual of Style's symbols, which the bundled faces have", async () => {
+    const { pages, warnings } = await noteMarks(await exported(notesMarkdown(NAMES.slice(0, 5)), '<w:numFmt w:val="chicago"/>'));
+    const marks = ['*', '\u2020', '\u2021', '\u00A7', '**'];
+    expect(pages[0].body).toEqual(NAMES.slice(0, 5).map((n, i) => n + ':' + marks[i]));
+    expect(pages[0].notes).toEqual(pages[0].body);
+    expect(warnings).toEqual([]);
+  });
+
+  it('numbers from w:numStart again in each section', async () => {
+    const md = 'Mark alpha[^a]. Mark bravo[^b].\n\n<!-- landscape -->\n\nMark charlie[^c].\n\n<!-- /landscape -->\n\nMark delta[^d]. Mark echo[^e].\n\n'
+      + ['a', 'b', 'c', 'd', 'e'].map((l, i) => '[^' + l + ']: Note ' + NAMES[i] + '.').join('\n') + '\n';
+    const { pages } = await noteMarks(await exported(md, '<w:numFmt w:val="lowerRoman"/><w:numStart w:val="2"/><w:numRestart w:val="eachSect"/>'));
+    expect(pages.map(p => p.body)).toEqual([['alpha:ii', 'bravo:iii'], ['charlie:ii'], ['delta:ii', 'echo:iii']]);
+    expect(pages.map(p => p.notes)).toEqual(pages.map(p => p.body));
+  });
+
+  it('numbers from w:numStart again on each page, where the pages break', async () => {
+    // Paragraphs of six lines, which take more than one page in one section
+    const { pages } = await noteMarks(await exported(notesMarkdown(NAMES, 6), '<w:numStart w:val="3"/><w:numRestart w:val="eachPage"/>'));
+    expect(pages.length).toBeGreaterThan(1);
+    for (const p of pages) {
+      expect(p.body.length).toBeGreaterThan(0);
+      // Each page's references count from 3, and its notes show the same numbers
+      expect(p.body.map(m => m.split(':')[1])).toEqual(p.body.map((_, i) => String(3 + i)));
+      expect(p.notes).toEqual(p.body);
+    }
+    expect(pages.flatMap(p => p.body.map(m => m.split(':')[0]))).toEqual(NAMES);
+  });
+
+  it("numbers as the document's settings say where no section does", async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(notesMarkdown(NAMES.slice(0, 2)), {})).docx);
+    const settings = await zip.file('word/settings.xml')!.async('string');
+    zip.file('word/settings.xml', settings.replace('<w:footnotePr>', '<w:footnotePr><w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/>'));
+    const { pages } = await noteMarks(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages).toEqual([{ body: ['alpha:III', 'bravo:IV'], notes: ['alpha:III', 'bravo:IV'] }]);
+  });
+});
+
 // Page counts held to LibreOffice's, given its soffice program in
 // MANUSCRIPT_MARKDOWN_SOFFICE (CI has none)
 const soffice = process.env.MANUSCRIPT_MARKDOWN_SOFFICE;
