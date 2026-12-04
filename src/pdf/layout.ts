@@ -821,6 +821,8 @@ interface PageState {
   firstCol: number;
   /** Where the section's columns start on the page */
   top: number;
+  /** A column break has ended a column of the section's on the page */
+  columnBreak: boolean;
   /** The column began where the last ran out of room */
   flowed: boolean;
 }
@@ -828,6 +830,19 @@ interface PageState {
 const bottomOf = (p: Placed) => p.top + ('height' in p.item ? p.item.height : 0);
 const isContent = (p: Placed) => !p.repeated && (p.item.type === 'line' || p.item.type === 'row');
 const keeps = (item: Item) => 'keep' in item && item.keep;
+/** `items` with each paragraph set at another width than `width` set again at it, from its first line here */
+function rewrapTo(items: Item[], width: number): Item[] {
+  const out: Item[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const fresh = it.type === 'line' && it.rewrap && Math.abs(it.rewrap.width - width) > 0.01 ? it.rewrap.again(width) : undefined;
+    if (!fresh) { out.push(it); continue; }
+    pushAll(out, fresh);
+    while (i + 1 < items.length && (items[i + 1] as { of?: Paragraph }).of === (it as { of?: Paragraph }).of) i++;
+  }
+  return out;
+}
+
 /** The space after the last of a foot's notes, which the page's foot ends
  *  without, as LibreOffice sets a .docx */
 function trailingSpace(notes: NoteEntry[]): number {
@@ -909,7 +924,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const carried = page?.carry ?? [];
     page = {
       section, placed: [], y: section.margins.top, feet: [], carry: [], repeatedHeaders: new Set(),
-      sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, column: 0, col: 0, firstCol: 0, top: section.margins.top, flowed,
+      sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, column: 0, col: 0, firstCol: 0, top: section.margins.top, columnBreak: false, flowed,
     };
     pages.push(page);
     // A footnote continued from the last page: as much as fits
@@ -940,8 +955,10 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const single = page.section.columns.length === 1 || page.section.footnoteColumns === 1;
     const x = page.section.margins.left + (single ? 0 : column().x);
     const width = single ? contentWidth(page.section) : column().width;
-    let f = page.feet.find(f => Math.abs(f.x - x) < 0.01 && Math.abs(f.width - width) < 0.01);
-    if (!f) {
+    // The latest foot under the column, where it is this one; an earlier one has others above it
+    let f: Foot | undefined;
+    for (const o of page.feet) if (overlaps(o, x, width)) f = o;
+    if (!(f && Math.abs(f.x - x) < 0.01 && Math.abs(f.width - width) < 0.01)) {
       let base = bodyBottom();
       for (const o of page.feet) if (overlaps(o, x, width)) base = Math.min(base, o.base - noteArea(o.notes));
       f = { x, width, base, notes: [] };
@@ -971,6 +988,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   /** Adds a footnote to the column's foot: the items that fit; the rest continue at the next foot */
   const addNote = (entry: NoteEntry) => {
     const f = foot();
+    // A note continued from a foot of another width: set again at this one's
+    if (!entry.ref) entry = { items: rewrapTo(entry.items, f.width) };
     let room = f.base - Math.max(page.y, otherBottom()) - noteArea(f.notes) - (f.notes.length ? 0 : layout.separatorHeight());
     let n = 0;
     while (n < entry.items.length) {
@@ -1016,7 +1035,10 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   const place = (item: Item): void => {
     switch (item.type) {
       case 'break':
-        if (item.column) nextColumn(!!item.flowed);
+        if (item.column) {
+          if (!item.flowed) page.columnBreak = true;
+          nextColumn(!!item.flowed);
+        }
         else newPage(page.section, false, !!item.flowed);
         return;
       case 'section':
@@ -1024,8 +1046,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // The next section's columns start below all the page has
           let bottom = page.y;
           // Not where the columns have footnotes of their own, which would move with their text
+          // Nor where they hold their own footnotes, which would have to move with
+          // their text, a column break, or columns of other widths, whose lines
+          // would have to be set again
           const ownNotes = page.section.footnoteColumns !== 1 && page.placed.some(p => p.col >= page.firstCol && (p.item.type === 'line' || p.item.type === 'row') && p.item.notes.some(r => r.note === 'footnote'));
-          if (page.section.columns.length > 1 && !ownNotes) {
+          const equal = page.section.columns.every(c => Math.abs(c.width - page.section.columns[0].width) < 0.01);
+          if (page.section.columns.length > 1 && !ownNotes && !page.columnBreak && equal) {
             const first = page.placed.findIndex(p => p.col >= page.firstCol);
             const dropped = first < 0 ? undefined : balanceColumns(page.placed.slice(first), page.section.columns, page.section.margins.left, page.top, page.firstCol);
             if (dropped) {
@@ -1036,6 +1062,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           page.top = page.y = maxOf(page.placed.map(bottomOf), bottom);
           page.col = maxOf(page.placed.map(p => p.col), page.col) + 1;
           page.firstCol = page.col;
+          page.columnBreak = false;
           page.column = 0;
           page.flowed = false;
           page.section = { ...item.section };
@@ -1072,7 +1099,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // line, widow control brings the line before it from the last
             // column, with the lines kept with that one
             const last = page.placed[page.placed.length - 1];
-            if (item.of?.props.widowControl && !hasContent() && fresh.filter(it => it.type === 'line' && it.rewrap).length === 1
+            if (item.of?.props.widowControl && page.flowed && !hasContent() && fresh.filter(it => it.type === 'line' && it.rewrap).length === 1
               && last && last.col !== page.col && last.item.type === 'line' && last.item.of === item.of) {
               let start = page.placed.length - 1;
               while (start > 0 && page.placed[start - 1].col === last.col && keeps(page.placed[start - 1].item)) start--;

@@ -250,6 +250,49 @@ describe('columns', () => {
     expect(foot(across.starts[0]).some(s => near(s.x, 72))).toBe(true);
   });
 
+  it('keeps a column break, and lines set for one width, out of the balancing before a continuous break', async () => {
+    // The two-column section ends with paragraph `n`; the last, one column, follows on its page
+    const sections = (n: number, cols: string) => (xml: string) => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>').replace(cols, '<w:cols w:space="720"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === n ? m + '<w:pPr>' + sectPr + '</w:pPr>' : m);
+    };
+    const six = Array.from({ length: 6 }, (_, i) => 'Column paragraph ' + i + '.').join('\n\n') + '\n\nAfter.\n';
+    const broken = await pdfWithColumns(six, TWO, xml => sections(6, TWO)(xml.replace(/(<w:r><w:t[^>]*>Column paragraph 1\.)/, '<w:r><w:br w:type="column"/></w:r>$1')));
+    expect(linesAt(broken.starts[0], 324).size).toBe(5);
+    const unequal = '<w:cols w:equalWidth="0"><w:col w:w="7200" w:space="720"/><w:col w:w="1440"/></w:cols>';
+    const wide = await pdfWithColumns(paragraphs(3) + '\nAfter.\n', unequal, sections(3, unequal));
+    expect(Math.max(...wide.starts[0].map(s => s.x))).toBeLessThan(540);
+  });
+
+  it('keeps the text after a column break in the next column, and a note continued at a narrower foot inside it', async () => {
+    const unequal = '<w:cols w:equalWidth="0"><w:col w:w="7200" w:space="720"/><w:col w:w="1440"/></w:cols>';
+    const { doc } = await pdfWithColumns('First paragraph.\n\nBefore the break, after.\n', unequal,
+      xml => xml.replace(/Before the break, ([^<]*)<\/w:t><\/w:r>/, 'Before the break, </w:t></w:r><w:r><w:br w:type="column"/></w:r><w:r><w:t xml:space="preserve">$1</w:t></w:r>'));
+    expect(doc.getPageCount()).toBe(1);
+    const long = Array.from({ length: 300 }, (_, i) => 'Footnote sentence ' + i + ' adds words.').join(' ');
+    const note = await pdfWithColumns('Start.[^1]\n\n' + paragraphs(2) + '\n[^1]: ' + long + '\n', unequal);
+    expect(Math.max(...note.starts.flat().map(s => s.x))).toBeLessThan(540);
+  });
+
+  it('sets a note below a section of columns apart from the notes under the columns', async () => {
+    // One column, then two, then one again, each continuous, each with a note
+    const md = 'Top.[^a]\n\nLeft.[^b]\n\nRight.\n\nBottom.[^c]\n\n[^a]: Note a.\n\n[^b]: Note b.\n\n[^c]: Note c.\n';
+    const one = '<w:cols w:num="1" w:space="720"/>';
+    const { starts } = await pdfWithColumns(md, one, xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const two = sectPr.replace(one, TWO).replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === 1 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : i === 3 ? m + '<w:pPr>' + two + '</w:pPr>' : m);
+    });
+    // Each note a line apart from the others, none over another
+    const foot = starts[0].filter(s => s.y < 200 && near(s.x, 72)).map(s => s.y).sort((a, b) => a - b);
+    expect(foot.length).toBe(3);
+    expect(Math.min(foot[1] - foot[0], foot[2] - foot[1])).toBeGreaterThan(10);
+  });
+
   it('keeps going where something is taller or wider than a column', async () => {
     const narrow = '<w:cols w:equalWidth="0"><w:col w:w="720" w:space="360"/><w:col w:w="7920"/></w:cols>';
     const { doc } = await pdfWithColumns('Pneumonoultramicroscopicsilicovolcanoconiosis ' + paragraphs(4), narrow);
