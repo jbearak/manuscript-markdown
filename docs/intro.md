@@ -4,9 +4,9 @@ This guide is for academic writers who currently use Microsoft Word and want to 
 
 The guide is organized in three parts:
 
-1. **The Essentials** — install, write, and save. You can stop here and be productive.
-2. **Making It Your Own** — fonts, preview, split editing, and import/export workflows.
-3. **Going Deeper** — git diffs, additional syntax, and annotation markup.
+1. **The Essentials** — install, write, preview, mark edits, and send a Word document to a coauthor. You can stop here and be productive.
+2. **Making It Your Own** — fonts, word wrap, split editing, navigation, and more on importing and exporting.
+3. **Going Deeper** — version history with git, additional syntax, and annotation markup.
 
 ---
 
@@ -20,39 +20,29 @@ VS Code is a free text editor from Microsoft. Download it from [code.visualstudi
 
 ### Installing the Extension
 
-1. Download the latest `.vsix` file from the [releases page](https://github.com/jbearak/manuscript-markdown/releases)
-2. In VS Code, open the Extensions sidebar — click the square icon on the left side, or press `Ctrl+Shift+X` (`Cmd+Shift+X` on Mac)
-3. Click the `...` menu at the top of the Extensions sidebar and select **Install from VSIX...**
-4. Navigate to the `.vsix` file you downloaded and select it
+1. In VS Code, open the Extensions sidebar — click the icon of four squares on the left side, or press `Ctrl+Shift+X` (`Cmd+Shift+X` on Mac)
+2. Search for **Manuscript Markdown**
+3. Select the result published by **jbearak** and click **Install**
+
+Forks such as Cursor install it the same way, from the [OpenVSX Registry](https://open-vsx.org/extension/jbearak/manuscript-markdown).
+
+If you can't reach either store, download the latest `.vsix` file from the [releases page](https://github.com/jbearak/manuscript-markdown/releases), click the `...` menu at the top of the Extensions sidebar, select **Install from VSIX...**, and choose the file. A `.vsix` install doesn't update itself; repeat these steps for a newer release.
 
 ### Setting Up a Project Folder
 
-VS Code can open individual files, but it's designed to work with folders — opening a folder gives you a file explorer, git integration, and a workspace for your project. Start by creating a folder on your computer for your project, then open it in VS Code: **File > Open Folder**.
+VS Code can open individual files, but it's designed to work with folders — opening a folder gives you a file explorer and a workspace for your project. Create a folder on your computer for your project, then open it in VS Code: **File > Open Folder**.
 
 There are two ways to start working:
 
 - **From scratch**: In the Explorer sidebar (the file icon at the top-left), click the new-file icon and name your file with a `.md` extension (e.g., `paper.md`).
 
-- **From a Word document**: Drag a `.docx` file into the folder — via Finder on Mac, File Explorer on Windows, or directly into VS Code's Explorer pane. Then right-click the `.docx` file in the Explorer sidebar and select **Export to Markdown**.
+- **From a Word document**: Copy a `.docx` file into the folder — via Finder on Mac, File Explorer on Windows, or by dragging it into VS Code's Explorer pane. Work from a copy while you learn, and keep the original where it is. Then right-click the `.docx` file in the Explorer sidebar and select **Export to Markdown**. ("Export to Markdown" is how you import a Word document: it writes a `.md` file from the `.docx`.)
 
-#### Keeping Word files out of git
+  The new `.md` file opens. If the document has Zotero citations, a `.bib` file with the same name opens beside it and takes the focus. **Click the `.md` file's tab before you start typing**, or your edits will go into the bibliography.
 
-Binary files like `.docx` don't work well with git — they bloat the repository and git can't show meaningful differences for them. Whether you import a Word document or use **Export to Word** to generate one, you'll want to tell git to ignore `.docx` files:
+  If the import has anything to warn you about, such as tracked formatting changes it had to accept, a notification appears in the bottom-right corner. Read it before you send a revised draft back.
 
-1. Click the new-file icon in the Explorer sidebar and name the file `.gitignore`
-2. Add `*.docx` on the first line
-3. Save the file (`Ctrl+S` / `Cmd+S`)
-
-This tells git to skip all Word files in the folder.
-
-### Initializing Git
-
-Git is version history for your files — it tracks snapshots of your work so you can see what changed and go back if needed.
-
-1. Click the **Source Control** icon in the sidebar (it looks like a branch)
-2. Click **Initialize Repository**
-
-That's it. Git is now tracking your project folder.
+To confirm the extension is working, open your `.md` file: four small icons appear in the top-right corner of the editor, the first of them a pencil.
 
 ### Writing in Markdown
 
@@ -76,6 +66,10 @@ _italic text_
 ***bold-italic text***
 ```
 
+#### Paragraphs
+
+Separate paragraphs with a blank line. A single line break within text does not start a new paragraph.
+
 #### Citations
 
 ```markdown
@@ -85,11 +79,10 @@ _italic text_
 [e.g., @smith2020; @jones2021]
 ```
 
-Citations reference entries in a companion `.bib` file. If you converted a Word document that had Zotero citations, this file was generated automatically. BibTeX is a standard format for bibliographic data ([bibtex.org](https://www.bibtex.org/)). You don't need to learn it in detail: if you have an AI assistant in VS Code (like Claude), you can open its sidebar and ask it to add a citation — paste in bibliographic details or a screenshot of a reference page, and it will format the BibTeX entry for you.
+The text after `@` is a *cite key*: the name of an entry in a companion `.bib` file, a standard format for bibliographic data. A citation shows up formatted only when its key is in that file. There are two ways to get one:
 
-#### Paragraphs
-
-Separate paragraphs with a blank line. A single line break within text does not start a new paragraph.
+- **From an imported Word document**: citations that were live Zotero citations in Word come in as `[@key]` citations, and the `.bib` file created alongside holds their entries. Find a key in the `.md` file and you'll find the matching entry in the `.bib` file. A reference that was typed as ordinary text in Word stays ordinary text.
+- **From scratch**: create an empty file named after your manuscript, `paper.bib`, in the same folder. Then, with `paper.md` open, click the book icon in the editor toolbar (the **Bibliography** menu) and choose **Add Journal Article (@article)**. This opens `paper.bib`, adds an empty entry, and puts the cursor on its key. Type a key such as `smith2020`, press `Tab` to move through the fields and fill them in, then cite it in your text as `[@smith2020]`. If you use Zotero, **Sync Bibliography from Zotero** in the same menu fills the `.bib` file from your Zotero library.
 
 #### Putting it all together
 
@@ -112,34 +105,57 @@ improved cardiovascular markers [@doe2021cardiovascular;
 remain under investigation.
 ```
 
-(These citations are placeholders — in a real document, the cite keys would come from your `.bib` file.)
+(These cite keys are placeholders. Replace them with keys from your own `.bib` file.)
 
 See the [Specification](specification.md) for the full syntax reference.
 
+### Saving
+
+Save with **File > Save**, or `Ctrl+S` (`Cmd+S` on Mac). A dot on a file's tab means it has unsaved changes.
+
+### Previewing Markdown
+
+To see your formatted document beside the text you're editing:
+
+1. Click your `.md` file's tab
+2. Type `## Methods`, leave a blank line, add a sentence, and save
+3. Click the **Open Preview to the Side** icon in the top-right of the editor (it looks like a split pane with a magnifying glass), or press `Ctrl+K V` (`Cmd+K V` on Mac)
+
+The text you typed, `## Methods`, stays in the editor on the left; the preview on the right shows a formatted **Methods** heading. The preview updates as you type, and shows highlights, comments, and tracked changes rendered visually.
+
+- For a full-screen preview that replaces the editor tab, `Alt`-click (`Option`-click on Mac) the same preview button, or press `Ctrl+Shift+V` (`Cmd+Shift+V` on Mac)
+- Double-click anywhere in the preview to switch back to the editor
+
 ### The Editor Toolbar
 
-When a `.md` file is open, four dropdown menus appear as small icons in the top-right corner of the editor:
+When a saved `.md` file is open in the normal editor (not a preview or a file comparison), four dropdown menus appear as small icons in the top-right corner of the editor:
 
 1. **Pencil icon** — **Markdown Formatting**: bold, italic, headings, lists, highlight colors, code, links, and table reflow.
 2. **Speech-bubble icon** — **Markdown Annotations**: comments, tracked changes (additions, deletions, substitutions), and navigation between changes.
 3. **Book icon** — **Bibliography**: sync with Zotero and add entries to the file's `.bib` bibliography.
-4. **Document icon** — **Export**: export to Word, export with a template, export to PDF, and set citation style.
+4. **Document icon** — **Export**: export to Word, export with a template, export to PDF, and document settings such as the citation style.
 
-To use most of these commands, select some text first, then click the command from the menu.
+The formatting and annotation commands act on the text you've selected: for example, select a phrase, then choose **Markdown Formatting > Bold**. Export and Bibliography commands act on the whole file.
 
 See the [UI reference](ui.md) for the full menu reference.
 
-### Saving Your Work with Git
+### Marking Edits for Coauthors
 
-Once you've made some edits, save a snapshot with git:
+Typing in the editor changes your manuscript directly, as editing in Word with Track Changes off does. To propose an edit your coauthor can accept or reject, mark it:
 
-1. Save your file (`Ctrl+S` / `Cmd+S`)
-2. Open the **Source Control** sidebar — click the branch icon on the left, or press `Ctrl+Shift+G` (`Cmd+Shift+G` on Mac)
-3. Changed files appear under **Changes** — click the **+** icon next to a file to **stage** it (choose it for the snapshot)
-4. Type a short message describing what you changed (e.g., "Draft introduction")
-5. Click the **Commit** button (or press `Ctrl+Enter` / `Cmd+Enter`)
+1. Select a phrase
+2. Choose **Markdown Annotations > Substitution** (the speech-bubble icon)
+3. Type the replacement text where the cursor lands, before the closing `~~}`
 
-**Staging** means choosing which changes to include. **Committing** means saving the snapshot. You can commit as often as you like — each commit is a point you can return to later.
+The phrase becomes `{~~old text~>new text~~}`. When you export to Word, it appears as a tracked change: the old text deleted and the new text inserted. **Comment**, **Mark as Addition**, and **Mark as Deletion** in the same menu work the same way, and Word comments and tracked changes in an imported document come in as this markup. See [Annotation Syntax](#annotation-syntax) for what it looks like typed by hand.
+
+### Sending a Word Document
+
+To produce a Word file for a coauthor, click the document icon in the editor toolbar and choose **Export to Word**. It writes a `.docx` with the same name as your `.md` file, beside it.
+
+If a `.docx` with that name already exists — for example, the one you imported — you're asked whether to **Replace** it or save under a **New Name**. Choose **New Name** and call it something like `paper-revised.docx`. Then open it in Word and find the sentence you changed.
+
+Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**) and bring their changes into your Markdown before you export again.
 
 ---
 
@@ -149,7 +165,7 @@ Once you've made some edits, save a snapshot with git:
 
 #### Editor font and size
 
-1. Open Settings: `Ctrl+,` (`Cmd+,` on Mac), or **File > Preferences > Settings**
+1. Open Settings: `Ctrl+,` (`Cmd+,` on Mac), or **File > Preferences > Settings** (**Code > Settings > Settings** on Mac)
 2. Search for **font family** — set **Editor: Font Family**
 3. Search for **font size** — set **Editor: Font Size**
 
@@ -189,14 +205,6 @@ The extension enables word wrap for Markdown and BibTeX files by default, so lon
 }
 ```
 
-### Previewing Markdown
-
-- Click the **Open Preview to the Side** icon in the top-right of the editor (it looks like a book with a magnifying glass), or press `Ctrl+K V` (`Cmd+K V` on Mac)
-- For a full-screen preview that replaces the editor tab, `Alt`-click (`Option`-click on Mac) the same preview button, or press `Ctrl+Shift+V` (`Cmd+Shift+V` on Mac)
-- Double-click anywhere in the preview to switch back to the editor
-
-The preview shows formatted text with highlights, annotations, and headings rendered visually.
-
 ### Splitting the Editor
 
 You can view two parts of a document (or two different files) side by side:
@@ -207,44 +215,85 @@ You can view two parts of a document (or two different files) side by side:
 
 This is useful when you want to edit the Introduction in one pane and the Discussion in another.
 
-### Navigating with the Outline
+### Jumping Between Headings
 
 The breadcrumb bar at the top of the editor shows your current location in the document. Click any segment to see a list of headings — click one to jump there.
 
-This is the quickest way to navigate a long manuscript.
+For a list of all headings that stays open, expand **Outline** at the bottom of the Explorer sidebar.
 
 ### Importing and Exporting
 
-The converter preserves text formatting, headings, citations, equations, tables, highlights, comments, and change tracking — all round-tripped in both directions between Markdown and Word.
+The converter carries text formatting, headings, citations, equations, tables, highlights, comments, and tracked insertions and deletions between Markdown and Word in both directions. Some things don't survive the trip. For example, Markdown has no syntax for Word's tracked *formatting* changes, such as bold a reviewer added with Track Changes on, so import accepts them and warns you. See [Known Limitations](converter.md#known-limitations).
 
 #### Exporting to Word (Markdown to DOCX)
 
 Three ways:
 
-1. **Editor toolbar**: click the document icon > **Export** > **Export to Word**
-2. **Markdown preview**: click the document icon in the preview's title bar > **Export** > **Export to Word**
+1. **Editor toolbar**: click the document icon, then choose **Export to Word**
+2. **Markdown preview**: click the document icon in the preview's title bar, then choose **Export to Word**
 3. **Explorer sidebar**: right-click the `.md` file > **Export to Word**
 
-If a `.docx` with the same name already exists, its formatting styles (fonts, spacing, colors) are automatically reused — so any changes you previously made to the Word file's appearance are preserved.
+If a `.docx` with the same name already exists, its formatting styles (fonts, spacing, colors) and headers and footers are reused, and you choose whether to replace it or save under a new name. Its text is not kept; see [Sending a Word Document](#sending-a-word-document).
 
 **Export to Word with Template** lets you pick any `.docx` file to use as a style template.
 
-**Export to PDF**, in the same menus, writes a `.pdf` instead: the `.docx` that **Export to Word** would write, laid out as pages as Word would, so it has about as many pages as the Word document. See [Export to PDF](converter.md#export-to-pdf).
+**Export to PDF**, in the same menus, writes a `.pdf` of the document **Export to Word** would write, laid out as Word would lay it out, so it has about as many pages. See [Export to PDF](converter.md#export-to-pdf).
 
 #### Exporting to Markdown (DOCX to Markdown)
 
 Two ways:
 
 1. **Explorer sidebar**: right-click the `.docx` file > **Export to Markdown**
-2. **Editor toolbar**: when a `.docx` file is open, click the document icon > **Export to Markdown**
+2. **Editor toolbar**: when a `.docx` file is open, click the document icon, then choose **Export to Markdown**
 
 The converted `.md` file opens automatically. If the document contains citations, a companion `.bib` file is also generated and opens in a side-by-side tab. If a `.md` (or `.bib`) file with the same name already exists, you will be prompted to replace, rename, or cancel before any file is written.
+
+Simple tables come in as Markdown tables; tables with merged cells or more than one paragraph in a cell come in as HTML tables (see [More Markdown Syntax](#more-markdown-syntax)).
 
 See the [Converter documentation](converter.md) for full details.
 
 ---
 
 ## Part 3: Going Deeper
+
+### Keeping a Version History with Git
+
+Git keeps snapshots of your project, called *commits*, so you can see what changed between drafts and get back earlier text. It's optional: everything in Parts 1 and 2 works without it.
+
+#### Installing git
+
+Open the **Source Control** sidebar — click the icon that looks like a branch, or press `Ctrl+Shift+G` (`Cmd+Shift+G` on Mac). If it says git isn't installed, install it from [git-scm.com](https://git-scm.com/downloads) (on a Mac, accepting the offer to install Apple's command-line developer tools also works), then restart VS Code.
+
+#### Starting a history
+
+1. In the Source Control sidebar, click **Initialize Repository**
+2. Optionally, keep Word files out of the history: click the new-file icon in the Explorer sidebar, name the file `.gitignore`, type `*.docx` on the first line, and save
+
+Git compares text files line by line but can't show what changed inside a `.docx`, and each saved version adds the whole file to the history. Ignoring `*.docx` keeps the history small. The cost is that your Word files aren't in it: keep a copy of the original document you imported, and of any `.docx` whose appearance you've set up as a template, somewhere safe.
+
+The folder now has a history, but it holds nothing until your first commit.
+
+#### Committing
+
+1. Save your files
+2. In the Source Control sidebar, changed files appear under **Changes** — click the **+** icon next to a file to **stage** it (choose it for the snapshot)
+3. Type a short message describing what you changed (e.g., "Draft introduction")
+4. Click the **Commit** button (or press `Ctrl+Enter` / `Cmd+Enter`)
+
+**Staging** means choosing which changes to include. **Committing** means saving the snapshot. You can commit as often as you like — each commit is a point you can return to later.
+
+The first time you commit, git may ask who you are. Open a terminal (**Terminal > New Terminal**) and run these two commands with your own name and email, then commit again:
+
+```sh
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+Commits are stored in your project folder, on this computer. They are not a backup: if the computer is lost, so is the history. Keep the folder in a backed-up location, or push it to a service such as GitHub.
+
+#### Getting back earlier text
+
+Expand **Timeline** at the bottom of the Explorer sidebar while a file is open. It lists the file's commits; click one to see what that commit changed, and copy back the text you need.
 
 ### Understanding the Git Diff View
 
@@ -255,6 +304,9 @@ A few things to know about the diff view:
 - To return to the normal editor, click the button whose tooltip reads **Open File** in the top-right of the editor, or simply open the file from the Explorer sidebar. (To switch back to the diff view later, click the **Open Changes** button in the same position.)
 - You **can** edit directly in the diff view if you're looking at **unstaged** changes — the right side is editable.
 - If the diff view won't let you type, you're looking at a **staged** change. Unstage it first (click the **−** icon in Source Control) or switch to the normal editor.
+- The editor toolbar's menus don't appear in the diff view. Return to the normal editor to use them.
+
+The diff view compares two saved versions of a file. It is separate from the tracked changes you mark with the annotation commands, which travel with the text into Word.
 
 ### More Markdown Syntax
 
@@ -309,13 +361,13 @@ For more complex tables — multi-paragraph cells, merged rows or columns — us
 </table>
 ```
 
-The DOCX converter always uses HTML table syntax on import, since it safely handles complex structures. See the [MDN `<table>` reference](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table) for the full set of table elements.
+When importing from Word, the converter writes each table in the simplest of these forms that can hold it, using HTML for merged cells and multi-paragraph cells. See the [MDN `<table>` reference](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table) for the full set of table elements.
 
 See the [Specification](specification.md) for the full reference.
 
 ### Annotation Syntax
 
-The toolbar buttons insert CriticMarkup — here's what the raw syntax looks like:
+The annotation commands insert CriticMarkup — here's what the raw syntax looks like:
 
 | Annotation | Syntax |
 |------------|--------|
@@ -323,6 +375,9 @@ The toolbar buttons insert CriticMarkup — here's what the raw syntax looks lik
 | Deletion | `{--removed text--}` |
 | Substitution | `{~~old text~>new text~~}` |
 | Comment | `{>>comment text<<}` |
+| Highlight | `{==highlighted text==}` |
+
+A comment right after highlighted text, as `{==this phrase==}{>>comment text<<}`, is a comment on that text, as a Word comment on a selection is.
 
 You can type these directly instead of using the toolbar menus. See the [CriticMarkup documentation](criticmarkup.md) for full details.
 
@@ -334,7 +389,7 @@ Right-click files in the Explorer sidebar for import/export commands (**Export t
 
 ### AI-Assisted Editing
 
-Because your manuscript lives in plain text, AI coding assistants — such as [Claude Code](https://claude.ai/code), [Codex](https://openai.com/codex), [GitHub Copilot](https://github.com/features/copilot), or similar tools — can read everything in your repository: the manuscript text, the `.bib` file, and the full revision history in git. This gives them the kind of context that is not possible when working in Word.
+Because your manuscript lives in plain text, AI coding assistants — such as [Claude Code](https://claude.ai/code), [Codex](https://openai.com/codex), [GitHub Copilot](https://github.com/features/copilot), or similar tools — can read everything in your project folder: the manuscript text, the `.bib` file, and, if you use git, the revision history. You can ask one to check that every cite key has an entry in the `.bib` file, to write a BibTeX entry from a reference you paste in or a screenshot of a reference page, or to suggest edits as tracked changes in CriticMarkup so you can accept or reject each one.
 
 ---
 
