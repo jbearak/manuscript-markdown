@@ -9,6 +9,7 @@ import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
+import { getRevealLabel } from './lsp/citekey-language';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
@@ -1352,6 +1353,7 @@ function getLspSettings(): Record<string, unknown> {
 	return {
 		citekeyReferencesFromMarkdown: config.get<boolean>('citekeyReferencesFromMarkdown', false),
 		cslCacheDirs: [cslCacheDir],
+		revealFiles: windowIsLocalDesktop(),
 	};
 }
 
@@ -1987,43 +1989,50 @@ function previewBibliographyActions(extensionId: string): PreviewBibliographyAct
 	const local = windowIsLocalDesktop();
 	return {
 		uriBase: vscode.env.uriScheme + '://' + extensionId,
-		// VS Code's own labels for revealFileInOS
-		revealLabel: !local ? undefined
-			: process.platform === 'darwin' ? 'Reveal in Finder'
-				: process.platform === 'win32' ? 'Reveal in File Explorer'
-					: 'Open Containing Folder',
+		// As the editor's hover labels it
+		revealLabel: local ? getRevealLabel() : undefined,
 		zotero: local,
 	};
 }
 
-/** Runs a .bib file's command a popup links to (see bibliographyActionUri).
- *  The link may come from outside the preview, as any vscode: link, which
- *  VS Code confirms first: it acts only on an existing .bib file, and each
- *  command asks before it changes anything. */
+/** Runs the command a popup links to (see bibliographyActionUri): sync or
+ *  push an existing .bib file, or open or reveal an existing file an entry
+ *  attaches. The link may come from outside the preview, as any vscode:
+ *  link, which VS Code confirms first; open and reveal change nothing, and
+ *  sync and push ask before they change anything. */
 async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
-	const match = /^\/bibliography\/(reveal|sync|push)$/.exec(uri.path);
+	const match = /^\/bibliography\/(reveal|open|sync|push)$/.exec(uri.path);
 	// VS Code gives the query decoded, so the path is all that follows
 	// path=, & and + as they are
-	const bibPath = uri.query.startsWith('path=') ? uri.query.slice('path='.length) : '';
-	if (!match || !path.isAbsolute(bibPath) || !bibPath.toLowerCase().endsWith('.bib')
-		|| !await fileExists(vscode.Uri.file(bibPath))) {
+	const filePath = uri.query.startsWith('path=') ? uri.query.slice('path='.length) : '';
+	const action = match?.[1] as BibliographyAction | undefined;
+	// Sync and push take a .bib file; reveal and open, the file an entry attaches
+	if (!action || !path.isAbsolute(filePath)
+		|| ((action === 'sync' || action === 'push') && !filePath.toLowerCase().endsWith('.bib'))) {
 		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
 		return;
 	}
-	const bibUri = vscode.Uri.file(bibPath);
-	switch (match[1] as BibliographyAction) {
+	const fileUri = vscode.Uri.file(filePath);
+	if (!await fileExists(fileUri)) {
+		vscode.window.showErrorMessage('File not found: ' + filePath);
+		return;
+	}
+	switch (action) {
 		case 'reveal':
 			if (!windowIsLocalDesktop()) {
 				vscode.window.showErrorMessage('This window can\'t reveal a file on another machine.');
 				return;
 			}
-			await vscode.commands.executeCommand('revealFileInOS', bibUri);
+			await vscode.commands.executeCommand('revealFileInOS', fileUri);
+			return;
+		case 'open':
+			await vscode.commands.executeCommand('vscode.open', fileUri);
 			return;
 		case 'sync':
-			await syncBibliographyFromZotero(bibUri);
+			await syncBibliographyFromZotero(fileUri);
 			return;
 		case 'push':
-			await pushBibliographyToZotero(secrets, bibUri);
+			await pushBibliographyToZotero(secrets, fileUri);
 			return;
 	}
 }

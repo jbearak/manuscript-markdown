@@ -232,22 +232,56 @@ describe('preview citations', () => {
 
   test('a popup offers the .bib file\'s commands the extension says this window can do', () => {
     const uriBase = 'vscode://jbearak.manuscript-markdown';
-    const local = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Reveal in Finder', zotero: true } });
+    const local = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Show in Finder', zotero: true } });
     const encoded = encodeURIComponent(BIB_PATH);
-    expect(local).toContain('<span class="manuscript-markdown-citation-action" data-href="' + uriBase + '/bibliography/reveal?path=' + encoded + '"');
-    expect(local).toContain('>Reveal in Finder</span>');
-    expect(local).toContain('data-href="' + uriBase + '/bibliography/sync?path=' + encoded + '"');
+    expect(local).toContain('<span class="manuscript-markdown-citation-action" data-href="' + uriBase + '/bibliography/sync?path=' + encoded + '"');
     expect(local).toContain('data-href="' + uriBase + '/bibliography/push?path=' + encoded + '"');
+    // Show in Finder is for an entry's attached file, not the .bib file
+    expect(local).not.toContain('/bibliography/reveal?path=' + encoded);
 
-    // Over SSH, say: no reveal in the OS, no Zotero on this machine
+    // Over SSH, say: no Zotero on this machine
     const remote = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, zotero: false } });
     expect(remote).toContain('manuscript-markdown-citation-source');
     expect(remote).not.toContain('manuscript-markdown-citation-action');
-    expect(remote).not.toContain('manuscript-markdown-citation-actions');
 
     // The commands act on the file, so a key it hasn't still offers them
-    const missing = render('See [@ghost].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Reveal in Finder', zotero: true } });
+    const missing = render('See [@ghost].\n', { ...citationOptions(), bibliographyActions: { uriBase, zotero: true } });
     expect(missing).toContain('manuscript-markdown-citation-action');
+  });
+
+  test('a popup gives an entry\'s links, as the editor\'s hover does: its DOI and URL, and each attached file to open or show', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-files-'));
+    try {
+      mkdirSync(join(dir, 'pdfs'));
+      writeFileSync(join(dir, 'pdfs', 'Doe 2019.pdf'), '%PDF-1.4');
+      const bibPath = join(dir, 'refs.bib');
+      const bib = '@book{doe2019,\n  author = {Doe, Jane},\n  title = {A Book},\n  year = {2019},\n  doi = {10.1000/xyz},\n'
+        + '  file = {Full Text:pdfs/Doe 2019.pdf:application/pdf;Gone:pdfs/gone.pdf:application/pdf}\n}\n';
+      const uriBase = 'vscode://jbearak.manuscript-markdown';
+      const options = (revealLabel?: string): PreviewCitationOptions => ({
+        readBibliography: () => ({ path: bibPath, text: bib }),
+        bibliographyActions: { uriBase, revealLabel, zotero: false },
+      });
+      const docPath = join(dir, 'paper.md');
+      const local = render('See [@doe2019].\n', options('Show in Finder'), docPath);
+      expect(local).toContain('data-href="https://doi.org/10.1000/xyz"');
+      // Open: a link from the document's folder, which the preview opens in VS Code
+      expect(local).toContain('Full Text — <span class="manuscript-markdown-citation-link" data-href="pdfs/Doe%202019.pdf"');
+      // Show in Finder: the attached file, by the extension's URI handler
+      expect(local).toContain('data-href="' + uriBase + '/bibliography/reveal?path=' + encodeURIComponent(join(dir, 'pdfs', 'Doe 2019.pdf')) + '"');
+      expect(local).toContain('>Show in Finder</span>');
+      // A file that isn't there offers neither
+      expect(local).toContain('Gone — not found</span>');
+      expect(local).not.toContain(encodeURIComponent('gone.pdf'));
+
+      // Over SSH, say: open, but no Show in Finder
+      const remote = render('See [@doe2019].\n', options(undefined), docPath);
+      expect(remote).toContain('data-href="pdfs/Doe%202019.pdf"');
+      expect(remote).not.toContain('/bibliography/reveal');
+      expect(remote).not.toContain('Show in Finder');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('a key the .bib file hasn\'t shows its note in the popup, with no link', () => {

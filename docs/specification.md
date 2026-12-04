@@ -756,7 +756,7 @@ The preview shows each citation as Word shows it after DOCX export: formatted in
 
 Hovering over a citation shows each of its keys' bibliography entries, with a link that opens the `.bib` file at the key's entry.
 
-Below the entries, the hover offers the `.bib` file's commands this window can run: **Reveal in Finder** (**Reveal in File Explorer** on Windows, **Open Containing Folder** on Linux), **Sync from Zotero** and **Push to Zotero**. In a remote window (SSH, WSL, a container) or VS Code in the browser, it offers none of them, as the file and Zotero are not on the desktop you're using. VS Code asks once before the extension opens such a link; tick **Do not ask me again for this extension** to stop it asking.
+Under each entry, the hover gives the links the editor's hover of its key gives: its DOI, ISBN, ISSN and URL, and each file its `file` field attaches (as JabRef and Zotero's Better BibTeX write it), with **Open file**, which opens it in VS Code, and **Show in Finder** (**Show in Explorer** on Windows, **Show in File Manager** on Linux), which shows that file, not the `.bib` file. A file that isn't there says so, with neither. Below the entries, it offers **Sync from Zotero** and **Push to Zotero** for the `.bib` file. In a remote window (SSH, WSL, a container) or VS Code in the browser, neither the preview's hover nor the editor's offers **Show in Finder**, and the preview's offers no Zotero commands, as the files and Zotero are not on the desktop you're using. VS Code asks once before the extension opens a **Show in Finder** or Zotero link; tick **Do not ask me again for this extension** to stop it asking.
 
 ### Bibliography Placement
 
