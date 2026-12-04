@@ -681,9 +681,13 @@ class Compiler {
       }
     }
     const evenOdd = p['fill-rule'] === 'evenodd';
-    // PDF's fill-and-stroke paints the two as one object, so a translucent
-    // stroke would knock out the fill under it: they're painted apart
-    if (doFill && doStroke && sa < 1) return { pre, paint: evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOdd) : fill(), then: stroke() };
+    // PDF's fill-and-stroke paints the two as one object, the stroke knocking
+    // out the fill under it: right for an element's opacity, which applies to
+    // the two together, but a stroke translucent in itself blends over the
+    // fill, so they're painted apart. Both at once can't be drawn.
+    const strokeOwn = doStroke ? strokePaint.color!.alpha * opacityOf(p['stroke-opacity']) : 1;
+    if (doFill && doStroke && strokeOwn < 1 && opacity < 1) this.note('opacity on a translucent stroke');
+    if (doFill && doStroke && strokeOwn < 1) return { pre, paint: evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOdd) : fill(), then: stroke() };
     const paint = doFill && doStroke
       ? (evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOddAndStroke) : fillAndStroke())
       : doFill ? (evenOdd ? PDFOperator.of(PDFOperatorNames.FillEvenOdd) : fill())

@@ -178,6 +178,8 @@ describe('SVG compilation', () => {
     const { ops } = await compiled('<rect width="5" height="5" fill="red" stroke="blue" stroke-opacity="0.5"/>');
     expect(ops).not.toMatch(/^B$/m);
     expect(ops).toMatch(/^f$[\s\S]*^S$/m);
+    // An element's opacity applies to fill and stroke together, as fill-and-stroke paints them
+    expect((await compiled('<rect width="5" height="5" fill="red" stroke="blue" opacity="0.5"/>')).ops).toMatch(/^B$/m);
   });
 
   it("ignores a nested svg's negative viewBox, and notes non-scaling strokes", async () => {
