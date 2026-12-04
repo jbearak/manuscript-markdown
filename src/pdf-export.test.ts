@@ -774,7 +774,7 @@ describe('fonts', () => {
       // Files not named for their family, as Arial Black's Ariblk.ttf
       writeFileSync(path.join(dir, 'c1.ttf'), bundled('Carlito-Regular.ttf'));
       writeFileSync(path.join(dir, 'x.ttc'), collection([bundled('LiberationMono-Regular.ttf'), bundled('Carlito-Bold.ttf')]));
-      // A font without TrueType outlines (its glyf tag renamed) comes after one with them
+      // A font without TrueType or CFF outlines (its glyf tag renamed) comes after one with them
       const noGlyf = Buffer.from(bundled('DejaVuSans.ttf'));
       noGlyf.write('xxxx', noGlyf.indexOf('glyf'), 'latin1');
       writeFileSync(path.join(dir, 'a.ttf'), noGlyf);
@@ -815,7 +815,7 @@ describe('fonts', () => {
     const noGlyf = Buffer.from(bundled('DejaVuSans.ttf'));
     noGlyf.write('xxxx', noGlyf.indexOf('glyf'), 'latin1');
     expect(await facesOf({ 'd.ttf': noGlyf })).toEqual({ keys: ['Carlito-Regular.ttf'],
-      warnings: ['Font "DejaVu Sans" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses Carlito in its place'] });
+      warnings: ['Font "DejaVu Sans" can\'t be embedded in a PDF (it has only symbols or variable PostScript outlines, or its license forbids it); the PDF uses Carlito in its place'] });
   });
 
   it("reads a font's family from its English name, Windows or Mac, before another language's", () => {
