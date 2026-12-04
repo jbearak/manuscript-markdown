@@ -157,9 +157,9 @@ function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
   return made;
 }
 
-/** How many .bib texts the preview keeps, for tests */
-export function cachedBibliographyFileCount(): number {
-  return fileCache.size;
+/** How many .bib texts and engines the preview keeps, for tests */
+export function previewCitationCacheSizes(): { files: number; engines: number } {
+  return { files: fileCache.size, engines: engineCache.size };
 }
 
 /** Forget what was read and made, as when a .bib or .csl file changes */
@@ -221,25 +221,32 @@ export function previewCitations(
   // frontmatter names none and it has entries
   const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
   const { citedKeys, missingKeys } = citationKeysAsExported(source, entries);
-  // An engine, which reads the style and holds every entry, only where an
-  // entry is cited
+  // The engine, which reads the style and holds every entry, made when a
+  // citation of an entry first needs it: a document that cites none, as one
+  // whose only @ is an email address's, makes none
   let engine: CiteprocEngine | undefined;
-  if (file && styleName && citedKeys.length > 0) {
+  let engineMade = false;
+  const makeEngine = (): CiteprocEngine | undefined => {
+    if (engineMade) return engine;
+    engineMade = true;
+    if (!file || !styleName) return undefined;
     const sourceDir = docPath ? dirname(docPath) : undefined;
     const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0');
     engine = remember(engineCache, key,
       () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, { sourceDir, cslCacheDir: options.cslCacheDir }, []).engine })).engine;
     // A style not found is looked for again on the next render, as it may be there by then
     if (!engine) engineCache.delete(key);
-  }
-  // Registered again on every render, as the engine may be one made before
-  engine?.updateItems(citedKeys);
-  const bibliography = engine && citedKeys.length > 0 ? bibliographyShown(engine) ?? [] : [];
+    // Registered again on every render, as the engine may be one made before
+    engine?.updateItems(citedKeys);
+    return engine;
+  };
+  const bibliographyEngine = citedKeys.length > 0 ? makeEngine() : undefined;
+  const bibliography = bibliographyEngine ? bibliographyShown(bibliographyEngine) ?? [] : [];
   const entryHtml = new Map<string, string>();
   for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
   return {
     entries,
-    engine,
+    get engine() { return makeEngine(); },
     bibPath: file?.path,
     bibHref: file && docPath ? relativeHref(dirname(docPath), file.path) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
@@ -344,7 +351,9 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
 export function citationHtml(cluster: CitationCluster, citations: PreviewCitations): string {
-  const shown = citationShown(cluster, citations.entries, citations.engine);
+  // The engine only for an entry the .bib file has, as it is made on first use
+  const found = cluster.keys?.some(key => citations.entries.has(key));
+  const shown = citationShown(cluster, citations.entries, found ? citations.engine : undefined);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);
