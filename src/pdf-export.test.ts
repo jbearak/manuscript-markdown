@@ -42,7 +42,7 @@ function textStarts(doc: PDFDocument): Array<Array<{ x: number; y: number }>> {
 
 /** The PDF of `markdown`, its document's w:cols replaced by `cols` and then edited by `edit` */
 async function pdfWithColumns(markdown: string, cols: string, edit: (xml: string) => string = xml => xml) {
-  const { docx } = await convertMdToDocx(markdown, {});
+  const { docx } = await convertMdToDocx(markdown, { sourceDir: path.join(__dirname, '..') });
   const zip = await JSZip.loadAsync(docx);
   const xml = await zip.file('word/document.xml')!.async('string');
   const withCols = xml.replace(/<w:cols[^>]*\/>/, cols);

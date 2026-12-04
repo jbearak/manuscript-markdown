@@ -66,18 +66,18 @@ PDF export (`src/pdf/`) lays out the `.docx` export builds, aiming at Word's pag
 # Needs LibreOffice and poppler (pdfinfo, pdftotext)
 bun scripts/pdf-page-parity.ts sample.md docs test/fixtures
 MANUSCRIPT_MARKDOWN_SOFFICE=/path/to/soffice bun scripts/pdf-page-parity.ts docs
-# Each file exported with a template, as for a template's columns
-bun scripts/pdf-page-parity.ts --template two-columns.docx test/fixtures/draft.md
+# Each file exported with a template, such as one whose section has two columns
+bun scripts/pdf-page-parity.ts --template template.docx sample.md
 ```
 
 It exits 1 when a document's count is off by more than 1 page or 5%, whichever is larger. With `MANUSCRIPT_MARKDOWN_SOFFICE` set, `bun test src/pdf-export.test.ts` checks a few documents the same way. LibreOffice gets the faces PDF export uses (its profile for the run sets Consolas in Liberation Mono), so the two differ in layout and not in fonts. On macOS, open a newly downloaded LibreOffice once from the Finder first; until then a headless run waits on Gatekeeper.
 
-LibreOffice sets a few things differently from Word, which PDF export follows instead:
+PDF export sets a few things differently from LibreOffice, so these pages can differ:
 
-- On a document's first page, it lowers every column by the first paragraph's space before, so a document of columns that starts with a heading starts its second column lower than Word does.
-- Where a section of columns starts partway down a page and runs over more pages, it can end a later page's columns early, where Word fills them.
-- Before a continuous section break, it sometimes starts the next section on a new page instead of balancing the columns above the break.
-- It drops the space before a paragraph after a page break.
+- On a document's first page, LibreOffice lowers every column by the first paragraph's space before. PDF export starts each column at the top margin.
+- Where a section of columns starts partway down a page and runs over more pages, LibreOffice can end a later page's columns early. PDF export fills them.
+- Before a continuous section break, LibreOffice sometimes starts the next section on a new page instead of balancing the columns above the break. PDF export balances them.
+- After a page break, LibreOffice drops a paragraph's space before. PDF export keeps it.
 
 ## Project Structure
 
