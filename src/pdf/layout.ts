@@ -881,17 +881,27 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (item.type === 'row' && item.headers.length) {
           if (!tableStart.has(item.headers)) tableStart.set(item.headers, pages.length);
           else if (!item.header && !hasContent() && tableStart.get(item.headers)! < pages.length) {
-            // Once a page, and only where the row, or a part of it, fits below them
+            // Once a page, and only where the row, or a part of it, fits below
+            // them. Notes aside: on a page with nothing else, a row or part
+            // that fits goes on even when its notes don't, continuing them on the next page.
+            const fitsIn = (room: number) => {
+              if (item.height <= room + 0.01) return true;
+              const parts = item.split?.(room);
+              return !!parts && heightOf([parts[0]]) <= room + 0.01;
+            };
             const headersHeight = heightOf(item.headers);
-            const room = limit(item.notes) - page.y - headersHeight;
-            // A split row: its first part, with that part's own notes alone
-            const first = item.height <= room + 0.01 ? undefined : item.split?.(limit() - page.y - headersHeight)?.[0];
-            const firstFits = !!first && first.type === 'row' && first.height <= limit(first.notes) - page.y - headersHeight + 0.01;
-            if (!page.repeatedHeaders.has(item.headers) && (item.height <= room + 0.01 || firstFits)) {
+            if (!page.repeatedHeaders.has(item.headers) && fitsIn(limit() - page.y - headersHeight)) {
               for (const h of item.headers) {
                 page.placed.push({ item: h, top: page.y, repeated: true });
                 page.y += heightOf([h]);
               }
+            } else if (!page.repeatedHeaders.has(item.headers) && page.notes.length
+              && fitsIn(bodyBottom() - page.section.margins.top - headersHeight)) {
+              // A footnote continued onto this page leaves no room for them and
+              // the row: the row goes on the next page, below them
+              newPage(page.section, false, true);
+              place(item);
+              return;
             }
             page.repeatedHeaders.add(item.headers);
           }
