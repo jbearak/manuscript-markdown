@@ -118,11 +118,12 @@ See the [Specification](specification.md) for the full syntax reference.
 
 ### The Editor Toolbar
 
-When a `.md` file is open, three dropdown menus appear as small icons in the top-right corner of the editor:
+When a `.md` file is open, four dropdown menus appear as small icons in the top-right corner of the editor:
 
 1. **Pencil icon** — **Markdown Formatting**: bold, italic, headings, lists, highlight colors, code, links, and table reflow.
 2. **Speech-bubble icon** — **Markdown Annotations**: comments, tracked changes (additions, deletions, substitutions), and navigation between changes.
-3. **Document icon** — **Export**: export to Word, export with a template, export to PDF, and set citation style.
+3. **Book icon** — **Bibliography**: sync with Zotero and add entries to the file's `.bib` bibliography.
+4. **Document icon** — **Export**: export to Word, export with a template, export to PDF, and set citation style.
 
 To use most of these commands, select some text first, then click the command from the menu.
 

@@ -544,6 +544,11 @@
         "id": "markdown.preview.bibliography",
         "label": "Bibliography",
         "icon": "$(book)"
+      },
+      {
+        "id": "markdown.bibliography",
+        "label": "Bibliography",
+        "icon": "$(book)"
       }
     ],
     "menus": {
@@ -631,9 +636,14 @@
           "group": "navigation@101"
         },
         {
-          "submenu": "markdown.exportDocx",
+          "submenu": "markdown.bibliography",
           "when": "editorLangId == markdown && !isInDiffEditor",
           "group": "navigation@102"
+        },
+        {
+          "submenu": "markdown.exportDocx",
+          "when": "editorLangId == markdown && !isInDiffEditor",
+          "group": "navigation@103"
         },
         {
           "submenu": "docx.actions",
@@ -967,6 +977,42 @@
         }
       ],
       "markdown.preview.bibliography": [
+        {
+          "command": "manuscript-markdown.syncBibliographyFromZotero",
+          "when": "!remoteName && !isWeb",
+          "group": "1_zotero@1"
+        },
+        {
+          "command": "manuscript-markdown.pushBibliographyToZotero",
+          "when": "!remoteName && !isWeb",
+          "group": "1_zotero@2"
+        },
+        {
+          "command": "manuscript-markdown.addBibtexEntry.article",
+          "group": "2_add@1"
+        },
+        {
+          "command": "manuscript-markdown.addBibtexEntry.book",
+          "group": "2_add@2"
+        },
+        {
+          "command": "manuscript-markdown.addBibtexEntry.incollection",
+          "group": "2_add@3"
+        },
+        {
+          "command": "manuscript-markdown.addBibtexEntry.inproceedings",
+          "group": "2_add@4"
+        },
+        {
+          "command": "manuscript-markdown.addBibtexEntry.techreport",
+          "group": "2_add@5"
+        },
+        {
+          "command": "manuscript-markdown.addBibtexEntry.misc",
+          "group": "2_add@6"
+        }
+      ],
+      "markdown.bibliography": [
         {
           "command": "manuscript-markdown.syncBibliographyFromZotero",
           "when": "!remoteName && !isWeb",
