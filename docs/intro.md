@@ -248,7 +248,7 @@ Two ways:
 
 The converted `.md` file opens automatically. If the document contains citations, a companion `.bib` file is also generated and opens in a side-by-side tab. If a `.md` (or `.bib`) file with the same name already exists, you will be prompted to replace, rename, or cancel before any file is written.
 
-Tables come in as pipe tables when they're simple, grid tables when they're wider or have no header row, and HTML tables when they have merged cells or more than one paragraph in a cell. See [Tables](specification.md#tables) in the Specification.
+Tables come in as pipe tables when they're simple, as grid tables when a pipe table won't do and a grid table fits, and otherwise as HTML tables, the only form that holds merged cells or more than one paragraph in a cell. See [Tables](specification.md#tables) in the Specification.
 
 See the [Converter documentation](converter.md) for full details.
 
@@ -361,7 +361,7 @@ For more complex tables — multi-paragraph cells, merged rows or columns — us
 </table>
 ```
 
-When importing from Word, the converter writes each table as a pipe table where it can, otherwise as a grid table (see [Grid Tables](specification.md#grid-tables)), and as HTML for merged cells and multi-paragraph cells. See the [MDN `<table>` reference](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table) for the full set of table elements.
+When importing from Word, the converter writes each table as a pipe table where it can, otherwise as a grid table where one fits (see [Grid Tables](specification.md#grid-tables)), and otherwise as HTML, the only form for merged cells and multi-paragraph cells. See the [MDN `<table>` reference](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table) for the full set of table elements.
 
 See the [Specification](specification.md) for the full reference.
 
