@@ -230,23 +230,13 @@ describe('preview citations', () => {
     expect(html).toContain('>@doe2019 — paper refs.bib:10</span>');
   });
 
-  test('a popup offers the .bib file\'s commands the extension says this window can do', () => {
+  test('a popup offers no Zotero sync or push, which act on the whole .bib file', () => {
     const uriBase = 'vscode://jbearak.manuscript-markdown';
-    const local = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Show in Finder', zotero: true } });
-    const encoded = encodeURIComponent(BIB_PATH);
-    expect(local).toContain('<span class="manuscript-markdown-citation-action" data-href="' + uriBase + '/bibliography/sync?path=' + encoded + '"');
-    expect(local).toContain('data-href="' + uriBase + '/bibliography/push?path=' + encoded + '"');
+    const html = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Show in Finder' } });
+    expect(html).toContain('manuscript-markdown-citation-source');
+    expect(html).not.toContain('Zotero');
     // Show in Finder is for an entry's attached file, not the .bib file
-    expect(local).not.toContain('/bibliography/reveal?path=' + encoded);
-
-    // Over SSH, say: no Zotero on this machine
-    const remote = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, zotero: false } });
-    expect(remote).toContain('manuscript-markdown-citation-source');
-    expect(remote).not.toContain('manuscript-markdown-citation-action');
-
-    // The commands act on the file, so a key it hasn't still offers them
-    const missing = render('See [@ghost].\n', { ...citationOptions(), bibliographyActions: { uriBase, zotero: true } });
-    expect(missing).toContain('manuscript-markdown-citation-action');
+    expect(html).not.toContain('/bibliography/reveal?path=' + encodeURIComponent(BIB_PATH));
   });
 
   test('a popup gives an entry\'s links, as the editor\'s hover does: its DOI and URL, and each attached file to open or show', () => {
@@ -260,7 +250,7 @@ describe('preview citations', () => {
       const uriBase = 'vscode://jbearak.manuscript-markdown';
       const options = (revealLabel?: string): PreviewCitationOptions => ({
         readBibliography: () => ({ path: bibPath, text: bib }),
-        bibliographyActions: { uriBase, revealLabel, zotero: false },
+        bibliographyActions: { uriBase, revealLabel },
       });
       const docPath = join(dir, 'paper.md');
       const local = render('See [@doe2019].\n', options('Show in Finder'), docPath);

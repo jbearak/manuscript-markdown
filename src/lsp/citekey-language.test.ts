@@ -1021,6 +1021,12 @@ describe('formatFileEntryMarkdown', () => {
 		expect(md).toContain(encoded);
 	});
 
+	test('encodes parentheses, as an unbalanced one would end the link', () => {
+		const md = formatFileEntryMarkdown('paper.pdf', '/path/to/paper (draft.pdf');
+		expect(md).toContain('paper%20%28draft.pdf');
+		expect(md).not.toContain('(draft');
+	});
+
 	test('uses platform-appropriate reveal label', () => {
 		const md = formatFileEntryMarkdown('paper.pdf', '/path/to/paper.pdf');
 		expect(md).toContain(getRevealLabel());
