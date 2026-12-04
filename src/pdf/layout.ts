@@ -680,18 +680,29 @@ export class Layout {
     const total = cols.reduce((a, b) => a + b, 0);
     const offset = t.jc === 'center' ? (width - total) / 2 : t.jc === 'right' ? width - total : t.indent;
     const headers: Item[] = [];
-    t.rows.forEach((row, ri) => {
+    const rows = t.rows.map(row => {
       let col = 0;
-      const cells: RowCell[] = row.cells.map(cell => {
+      return row.cells.map(cell => {
         const x = cols.slice(0, col).reduce((a, b) => a + b, 0);
         const w = cols.slice(col, col + cell.span).reduce((a, b) => a + b, 0) || width / Math.max(row.cells.length, 1);
         const startCol = col;
         col += cell.span;
         const inner = Math.max(w - cell.margins.left - cell.margins.right, 1);
         const items = cell.vMerge === 'continue' ? [] : this.items(cell.blocks, inner, opts);
-        return { cell, x, w, items, startCol };
+        return { cell, x, w, items, startCol } as RowCell;
       });
-      const item = rowItem(t, cells, cols.length, offset, ri === 0, ri === t.rows.length - 1, row.header, row.cantSplit, row.height, headers);
+    });
+    // The border above each row, which it's that much taller for: the wider
+    // of its own top and the bottom of the row above, as LibreOffice does
+    const last = rows.length - 1;
+    const widest = (cells: RowCell[], s: 'top' | 'bottom', ri: number) =>
+      maxOf(cells.map(c => cellSide(t, c, s, ri === 0, ri === last, cols.length)?.width ?? 0), 0);
+    const above = rows.map((cells, ri) => Math.max(
+      widest(cells.filter(c => c.cell.vMerge !== 'continue'), 'top', ri), ri > 0 ? widest(rows[ri - 1], 'bottom', ri - 1) : 0));
+    t.rows.forEach((row, ri) => {
+      // (the table's last row is taller by its bottom border, too)
+      const bands = { top: above[ri], bottom: ri === last ? widest(rows[ri], 'bottom', ri) : 0, next: ri < last ? above[ri + 1] : 0 };
+      const item = rowItem(t, rows[ri], cols.length, offset, ri === 0, ri === last, row.header, row.cantSplit, row.height, headers, bands);
       if (row.header) headers.push(item);
       out.push(item);
     });
@@ -831,9 +842,24 @@ interface RowCell { cell: Table['rows'][number]['cells'][number]; x: number; w: 
 const heightOf = (items: Item[]) => items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0);
 
 /** A table row's item, which a page break can split between two of its lines */
+/** A cell's border on side `s`: its own, or the table's there */
+function cellSide(t: Table, c: RowCell, s: 'top' | 'bottom' | 'left' | 'right', firstRow: boolean, lastRow: boolean, cols: number): Border | null | undefined {
+  if (c.cell.borders[s] !== undefined) return c.cell.borders[s];
+  if (s === 'top') return firstRow ? t.borders.top : t.borders.insideH;
+  if (s === 'bottom') return lastRow ? t.borders.bottom : t.borders.insideH;
+  if (s === 'left') return c.startCol === 0 ? t.borders.left : t.borders.insideV;
+  return c.startCol + c.cell.span >= cols ? t.borders.right : t.borders.insideV;
+}
+
+/** The borders a row is taller by: `top`, above its text, and `bottom`, the
+ *  table's below its last row; `next`, the border above the row after */
+interface RowBands { top: number; bottom: number; next: number }
+
+/** A table row's item, which a page break can split between two of its lines */
 function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, firstRow: boolean, lastRow: boolean, header: boolean,
-  cantSplit: boolean, fixed: Table['rows'][number]['height'], headers: Item[]): Item & { type: 'row' } {
-  let height = maxOf(cells.map(c => heightOf(c.items) + c.cell.margins.top + c.cell.margins.bottom), 0);
+  cantSplit: boolean, fixed: Table['rows'][number]['height'], headers: Item[], bands: RowBands): Item & { type: 'row' } {
+  const borders = bands.top + bands.bottom;
+  let height = maxOf(cells.map(c => heightOf(c.items) + c.cell.margins.top + c.cell.margins.bottom), 0) + borders;
   if (fixed) height = fixed.rule === 'exact' ? fixed.value : Math.max(height, fixed.value);
   const notes: NoteRef[] = [];
   for (const c of cells) for (const it of c.items) if (it.type === 'line' || it.type === 'row') pushAll(notes, it.notes);
@@ -856,34 +882,36 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     for (const c of cells) {
       const cx = x0 + offset + c.x;
       if (c.cell.shading) rect(ctx, cx, y0, c.w, height, c.cell.shading);
-      let y = y0 + c.cell.margins.top;
+      let y = y0 + bands.top + c.cell.margins.top;
       if (c.cell.vAlign !== 'top') {
-        const free = height - c.cell.margins.top - c.cell.margins.bottom - heightOf(c.items);
+        const free = height - borders - c.cell.margins.top - c.cell.margins.bottom - heightOf(c.items);
         y += c.cell.vAlign === 'center' ? free / 2 : free;
       }
       for (const it of c.items) {
         if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, cx + c.cell.margins.left, y);
         if ('height' in it) y += it.height;
       }
-      const side = (s: 'top' | 'bottom' | 'left' | 'right'): Border | null | undefined => {
-        if (c.cell.borders[s] !== undefined) return c.cell.borders[s];
-        if (s === 'top') return firstRow ? t.borders.top : t.borders.insideH;
-        if (s === 'bottom') return lastRow ? t.borders.bottom : t.borders.insideH;
-        if (s === 'left') return c.startCol === 0 ? t.borders.left : t.borders.insideV;
-        return c.startCol + c.cell.span >= cols ? t.borders.right : t.borders.insideV;
-      };
+      const side = (s: 'top' | 'bottom' | 'left' | 'right') => cellSide(t, c, s, firstRow, lastRow, cols);
       const tb = side('top'), bb = side('bottom'), lb = side('left'), rb = side('right');
-      if (tb && c.cell.vMerge !== 'continue') line(ctx, cx, y0, cx + c.w, y0, tb.width, tb.color);
-      if (bb) line(ctx, cx, y0 + height, cx + c.w, y0 + height, bb.width, bb.color);
+      // Each from the top of its band, as wide as the band or less: the top in
+      // the band above the row's text, the bottom in the band below it, or else
+      // in the next row's, which is at least as wide, so the two sides of a
+      // border between rows meet, and the bottom stays by the row at a break before the next
+      const yt = y0 + (tb?.width ?? 0) / 2, yb = bands.bottom ? y0 + height - bands.bottom + (bb?.width ?? 0) / 2 : y0 + height + (bb?.width ?? 0) / 2;
+      if (tb && c.cell.vMerge !== 'continue') line(ctx, cx, yt, cx + c.w, yt, tb.width, tb.color);
+      if (bb) line(ctx, cx, yb, cx + c.w, yb, bb.width, bb.color);
       if (lb) line(ctx, cx, y0, cx, y0 + height, lb.width, lb.color);
       if (rb) line(ctx, cx + c.w, y0, cx + c.w, y0 + height, rb.width, rb.color);
     }
   };
+  // A page break in the row: each part has room for the border at the break, which it draws there
+  const below = maxOf(cells.map(c => cellSide(t, c, 'bottom', firstRow, false, cols)?.width ?? 0), 0);
+  const restTop = maxOf(cells.filter(c => c.cell.vMerge !== 'continue').map(c => cellSide(t, c, 'top', false, lastRow, cols)?.width ?? 0), 0);
   const split = cantSplit || fixed?.rule === 'exact' ? undefined : (available: number): [Item, Item] | undefined => {
     const firstCells: RowCell[] = [], restCells: RowCell[] = [];
     let moved = false, kept = false;
     for (const c of cells) {
-      const room = available - c.cell.margins.top - c.cell.margins.bottom;
+      const room = available - bands.top - below - c.cell.margins.top - c.cell.margins.bottom;
       let used = 0, n = 0;
       while (n < c.items.length) {
         const it = c.items[n];
@@ -901,8 +929,8 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     }
     if (!moved || !kept) return undefined;
     return [
-      rowItem(t, firstCells, cols, offset, firstRow, false, header, false, undefined, headers),
-      rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers),
+      rowItem(t, firstCells, cols, offset, firstRow, false, header, false, undefined, headers, { top: bands.top, bottom: below, next: 0 }),
+      rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers, { ...bands, top: Math.max(bands.top, below, restTop) }),
     ];
   };
   return { type: 'row', height, draw, keep: header, notes, endNotes, header, headers, split };

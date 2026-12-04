@@ -553,6 +553,85 @@ describe('columns', () => {
 });
 
 describe('line heights', () => {
+  it("makes a table's rows taller by their borders, as LibreOffice does", async () => {
+    // Three body rows under a header, then a paragraph; borders none, then 3pt all round
+    const md = (borders: string) => '---\ntable-borders: ' + borders + '\n---\n\n| H | I |\n|---|---|\n| r1 | a |\n| r2 | b |\n| r3 | c |\n\nAfter.\n';
+    const ys = async (borders: string, sz?: number) => {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(md(borders), {})).docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      zip.file('word/document.xml', sz ? xml.replace(/w:sz="4"/g, 'w:sz="' + sz + '"') : xml);
+      const page = (await drawnText(await zip.generateAsync({ type: 'uint8array' })))[0];
+      return Object.fromEntries(['H', 'r1', 'r2', 'After.'].map(t => [t, page.find(r => r.text === t)!.y]));
+    };
+    const none = await ys('none'), thick = await ys('solid', 24);
+    // Each row's text below the border above it: 3pt for the header, 6 for the row under it
+    expect(none.H - thick.H).toBeCloseTo(3, 1);
+    expect(none.r1 - thick.r1).toBeCloseTo(6, 1);
+    // A row 3pt taller, and the table by its bottom border too: 4 rows and 5 borders
+    expect((thick.r1 - thick.r2) - (none.r1 - none.r2)).toBeCloseTo(3, 1);
+    expect(none['After.'] - thick['After.']).toBeCloseTo(15, 1);
+  });
+
+  it('leaves room for the border at the break in a row a page break splits', async () => {
+    // A long row that goes on to page 2, under the header shown again there
+    const long = Array.from({ length: 900 }, (_, i) => 'line' + i).join(' ');
+    const md = '---\ntable-borders: solid\n---\n\n| H | I |\n|---|---|\n| r1 | a |\n| ' + long + ' | b |\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md, {})).docx);
+    const xml = (await zip.file('word/document.xml')!.async('string')).replace(/w:sz="4"/g, 'w:sz="24"');
+    zip.file('word/document.xml', xml);
+    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.length).toBeGreaterThan(1);
+    const y = (page: number, test: (t: string) => boolean) => pages[page].find(r => test(r.text))!.y;
+    // The row's text as far below the header on page 2 as row 1's is on page 1
+    const first = y(0, t => t === 'H') - y(0, t => t === 'r1');
+    const continued = y(1, t => t === 'H') - y(1, t => t.startsWith('line'));
+    expect(continued).toBeCloseTo(first, 1);
+  });
+
+  it('leaves room at the break for the top border the rest of a split row draws there', async () => {
+    // The table's first row, no header, split: a 0.5pt border below its cells, and insideH, which its rest draws at the break, of `sz`
+    const continued = async (sz: number) => {
+      const long = Array.from({ length: 900 }, (_, i) => 'line' + i).join(' ');
+      const zip = await JSZip.loadAsync((await convertMdToDocx('---\ntable-borders: none\n---\n\n| ' + long + ' | I |\n|---|---|\n| r1 | a |\n', {})).docx);
+      const xml = (await zip.file('word/document.xml')!.async('string'))
+        .replace('<w:tblHeader/>', '')
+        .replace('<w:tblPr>', '<w:tblPr><w:tblBorders><w:insideH w:val="single" w:sz="' + sz + '" w:space="0" w:color="auto"/></w:tblBorders>')
+        .replace(/<w:tcPr>/g, '<w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders>');
+      zip.file('word/document.xml', xml);
+      const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+      return pages[1].find(r => r.text.startsWith('line'))!.y;
+    };
+    // A 3pt insideH puts the rest's text 2.5pt lower than a 0.5pt one
+    expect(await continued(4) - await continued(24)).toBeCloseTo(2.5, 1);
+  });
+
+  it('draws both sides of a border between rows as one line, beside a wider one', async () => {
+    // insideH of 0.5pt, and a 3pt top border on the second column's cells
+    const { docx } = await convertMdToDocx('---\ntable-borders: none\n---\n\n| H | I |\n|---|---|\n| r1 | a |\n| r2 | b |\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    let k = 0;
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace('<w:tblPr>', '<w:tblPr><w:tblBorders><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders>')
+      .replace(/<w:tcPr>/g, () => (k++ % 2) ? '<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="24" w:space="0" w:color="auto"/></w:tcBorders>' : '<w:tcPr>'));
+    const lines: Array<{ x: number; y: number; width: number }> = [];
+    const original = PDFPage.prototype.drawLine;
+    PDFPage.prototype.drawLine = function (this: PDFPage, options: Parameters<PDFPage['drawLine']>[0]) {
+      if (options.start.y === options.end.y) lines.push({ x: options.start.x, y: options.start.y, width: options.thickness ?? 1 });
+      return original.call(this, options);
+    };
+    let texts: Array<{ text: string; y: number }>;
+    try {
+      texts = (await drawnText(await zip.generateAsync({ type: 'uint8array' })))[0];
+    } finally {
+      PDFPage.prototype.drawLine = original;
+    }
+    const y = (t: string) => texts.find(r => r.text === t)!.y;
+    // Between r1 and r2, the first column's two 0.5pt lines, r1's bottom and r2's top, at one height
+    const first = lines.filter(l => l.x < 150 && l.width === 0.5 && l.y < y('r1') && l.y > y('r2'));
+    expect(first.length).toBe(2);
+    expect(first[0].y).toBeCloseTo(first[1].y, 2);
+  });
+
   it('ends the page foot with its last note, not the space after it', async () => {
     const { doc } = await pdfOf('Text.[^1]\n\n[^1]: The note.\n');
     // The note's baseline just above the one-inch bottom margin, not a paragraph's space after above it
