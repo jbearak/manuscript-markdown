@@ -1,24 +1,23 @@
 import { describe, expect, it } from 'bun:test';
 import { GifReader, GifWriter } from 'omggif';
-import { PDFDocument, PDFRawStream } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
 import { gifToPng, imageFormat } from './images';
-import { compileSvg, parseColor, parsePath, parseSvg, parseTransform } from './svg';
+import { compileSvg, fontFamilies, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const svg = (body: string, attrs = 'width="100" height="50" viewBox="0 0 100 50"') =>
   enc('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ' + attrs + '>' + body + '</svg>');
 
-async function compiled(body: string, attrs?: string) {
+async function compiled(body: string, attrs?: string, findSystemFont: ConstructorParameters<typeof FontSet>[1] = () => undefined) {
   const doc = await PDFDocument.create();
-  const fonts = new FontSet(doc, () => undefined);
-  const result = await compileSvg(doc, svg(body, attrs), {
-    face: (family, style) => fonts.bundled(family, style),
-    symbols: () => fonts.symbols(),
-    width: (face, text, size) => fonts.width(face, text, size),
-  });
-  return { doc, result: result!, ops: result!.operators.map(String).join('\n') };
+  const fonts = new FontSet(doc, findSystemFont);
+  const result = await compileSvg(doc, svg(body, attrs), fonts);
+  return { doc, fonts, result: result!, ops: result!.operators.map(String).join('\n') };
 }
 
 describe('SVG paths', () => {
@@ -116,6 +115,60 @@ describe('SVG compilation', () => {
     const tm = /1 0 0 -1 ([\d.]+) 20 Tm/.exec(ops);
     expect(tm).not.toBeNull();
     expect(Number(tm![1])).toBeLessThan(50); // moved left by half its width
+  });
+
+  it('sets text in the first font of its font-family that is installed, as a browser does', async () => {
+    // A made-up installed font, whose file is a bundled face
+    const dejavu = path.join(__dirname, '..', 'pdf-fonts', 'DejaVuSans.ttf');
+    const finder = (family: string) => family.toLowerCase() === 'fancy sans' ? dejavu : undefined;
+    const fontOf = async (family: string) => {
+      const { doc, fonts, result } = await compiled('<text font-family="' + family + '" font-size="12">Hi</text>', undefined, finder);
+      await doc.flush(); // pdf-lib writes a font's dict when it saves
+      const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
+      return { base: String(dict.get(PDFName.of('BaseFont'))), warnings: [...fonts.warnings] };
+    };
+    expect(await fontOf('Missing, Fancy Sans, serif')).toEqual({ base: expect.stringContaining('DejaVuSans'), warnings: [] });
+    expect((await fontOf("'FANCY  SANS'")).base).toContain('DejaVuSans');
+    // A generic family is a bundled face, without a warning; quoted, it's a font's name
+    expect(await fontOf('Missing, serif')).toEqual({ base: expect.stringContaining('LiberationSerif'), warnings: [] });
+    expect(await fontOf("Missing, 'monospace', Fancy Sans")).toEqual({ base: expect.stringContaining('DejaVuSans'), warnings: [] });
+    // A font with Word's metrics is its bundled face
+    expect((await fontOf('Missing, Times New Roman')).base).toContain('LiberationSerif');
+    // None installed: the first one's stand-in, with a warning
+    const missing = await fontOf('Georgia, Missing');
+    expect(missing.base).toContain('LiberationSerif');
+    expect(missing.warnings).toEqual(['Font "Georgia" not found; the PDF uses Liberation Serif in its place']);
+    // An installed font a PDF can't embed a subset of (no TrueType outlines) isn't used, even last
+    const noGlyf = path.join(mkdtempSync(path.join(os.tmpdir(), 'svg-test-')), 'no-glyf.ttf');
+    const bytes = new Uint8Array(readFileSync(dejavu));
+    const at = Buffer.from(bytes).indexOf('glyf');
+    bytes.set([0x78, 0x78, 0x78, 0x78], at); // the table directory's 'glyf' tag, renamed
+    writeFileSync(noGlyf, bytes);
+    const { doc, fonts, result } = await compiled('<text font-family="Fancy Sans, Missing">Hi</text>', undefined, family => family === 'Fancy Sans' ? noGlyf : undefined);
+    await doc.flush();
+    const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
+    expect(String(dict.get(PDFName.of('BaseFont')))).toContain('Carlito');
+    rmSync(path.dirname(noGlyf), { recursive: true });
+    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" not found; the PDF uses Carlito in its place']);
+    // A symbol font, whose characters the stand-in doesn't have, is warned of too
+    expect((await fontOf('Wingdings, Missing')).warnings).toEqual(['Font "Wingdings" not found; the PDF uses Carlito in its place']);
+    // A name that is a property of every object isn't a generic family
+    expect((await fontOf('Missing, constructor, serif')).base).toContain('LiberationSerif');
+  });
+
+  it('sets bold text in an installed font without a bold face in its regular face', async () => {
+    const dejavu = path.join(__dirname, '..', 'pdf-fonts', 'DejaVuSans.ttf');
+    const { doc, result } = await compiled('<text font-family="Fancy Sans, serif" font-weight="bold">Hi</text>', undefined,
+      (family, style) => family === 'Fancy Sans' && style === 'Regular' ? dejavu : undefined);
+    await doc.flush();
+    const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
+    expect(String(dict.get(PDFName.of('BaseFont')))).toContain('DejaVuSans');
+  });
+
+  it('reads a font-family list', () => {
+    expect(fontFamilies(' "Helvetica Neue", Arial ,sans-serif')).toEqual([
+      { name: 'Helvetica Neue', quoted: true }, { name: 'Arial', quoted: false }, { name: 'sans-serif', quoted: false }]);
+    expect(fontFamilies("'serif'")).toEqual([{ name: 'serif', quoted: true }]);
   });
 
   it('clips to a clip path and draws what use refers to', async () => {
