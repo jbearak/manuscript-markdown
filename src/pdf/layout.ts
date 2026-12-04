@@ -972,7 +972,7 @@ function footColumnsHeight(notes: NoteEntry[], n: number): number {
   const items = notes.flatMap(e => e.items);
   const total = heightOf(items) - trailingSpace(notes);
   // No shorter than its tallest line; the space between notes may fall at a column's top
-  let lo = Math.max(...items.map(it => it.type !== 'gap' && 'height' in it ? it.height : 0)), hi = total;
+  let lo = maxOf(items.map(it => it.type !== 'gap' && 'height' in it ? it.height : 0), 0), hi = total;
   if (footColumns(notes, n, lo)) return lo;
   // Shortest to a hundredth of a point
   while (hi - lo > 0.01) {
@@ -993,8 +993,6 @@ interface PageState {
   feet: Foot[];
   /** Footnote items that didn't fit, continued at the next foot */
   carry: Item[];
-  /** Of those, the ones each reference in this column put there */
-  carriedFrom: Map<NoteRef, Item[]>;
   /** Tables whose header rows this column has shown again, or chose not to */
   repeatedHeaders: Set<Item[]>;
   sectionPage: number;
@@ -1114,7 +1112,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const newPage = (section: Section, sectionStart = false, flowed = false) => {
       const carried = page?.carry ?? [];
       page = {
-        section, placed: [], y: section.margins.top, feet: [], carry: [], carriedFrom: new Map(), repeatedHeaders: new Set(),
+        section, placed: [], y: section.margins.top, feet: [], carry: [], repeatedHeaders: new Set(),
         sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, column: 0, col: 0, firstCol: 0, top: section.margins.top, columnBreak: false, flowed,
       };
       pages.push(page);
@@ -1135,7 +1133,6 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       if (page.carry.length && foot() !== before) {
         const carried = page.carry;
         page.carry = [];
-        page.carriedFrom.clear();
         addNote({ items: carried });
       }
     };
@@ -1203,6 +1200,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       const end = f.base - noteArea([...f.notes, ...firsts], f);
       return page.y + item.height <= end + 0.01 && end >= otherBottom() - 0.01;
     };
+    /** The reference each note paragraph (or item) continued at a later foot belongs to, even set again there at another width */
+    const continuing = new Map<Paragraph | Item, NoteRef>();
     /** Adds a footnote to the column's foot: the items that fit; the rest continue at the next foot */
     const addNote = (entry: NoteEntry) => {
       const f = foot();
@@ -1234,7 +1233,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       const rest = entry.items.slice(n);
       if (rest.some(it => it.type !== 'gap')) {
         pushAll(page.carry, rest);
-        if (entry.ref) page.carriedFrom.set(entry.ref, rest);
+        if (entry.ref) for (const it of rest) continuing.set('of' in it && it.of ? it.of : it, entry.ref);
       }
     };
     const put = (item: Item, height: number, repeated?: boolean) => {
@@ -1254,12 +1253,10 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       for (const m of moved) if (m.item.type === 'line' || m.item.type === 'row') {
         const refs = new Set(m.item.notes);
         for (const f of page.feet) f.notes = f.notes.filter(n => !n.ref || !refs.has(n.ref));
-        // and what of them was to continue at the next foot
-        for (const ref of refs) {
-          const rest = new Set(page.carriedFrom.get(ref));
-          page.carry = page.carry.filter(it => !rest.has(it));
-          page.carriedFrom.delete(ref);
-        }
+        // and what of them continues at a later foot, or is to
+        const kept = (it: Item) => !refs.has(continuing.get('of' in it && it.of ? it.of : it)!);
+        page.carry = page.carry.filter(kept);
+        for (const f of page.feet) f.notes = f.notes.map(n => n.ref ? n : { items: n.items.filter(kept) }).filter(n => n.items.length);
       }
       return moved.map(m => m.item);
     };

@@ -607,6 +607,18 @@ describe('footnotes at the foot', () => {
     const texts = (await drawnText(await docxWithSpaceBefore(markdown, 0))).flat().map(r => r.text);
     expect(texts.filter(t => t === 'end.').length).toBe(1);
   });
+
+  it('sets a note once where its reference moves on to a wider column after its note continued at that column\'s foot', async () => {
+    const note = 'Note bravo ' + 'more words here to make it longer, '.repeat(14) + 'end.';
+    const markdown = 'Mark alpha[^n0].\n\n' + sentence.repeat(6) + 'Mark bravo[^n1].<br>Bodytail words enough to wrap the narrow column.\n\nAfter.\n\n[^n0]: Note alpha.\n\n[^n1]: ' + note + '\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown, {})).docx);
+    // Columns 150 pt and 282 pt wide; the bottom margin puts the reference's line at the narrow column's foot
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:cols[^>]*\/>/, '<w:cols w:equalWidth="0"><w:col w:w="3000" w:space="720"/><w:col w:w="5640"/></w:cols>')
+      .replace(/w:bottom="1440"/, 'w:bottom="2220"'));
+    const texts = (await drawnText(await zip.generateAsync({ type: 'uint8array' }))).flat().map(r => r.text);
+    expect(texts.filter(t => t === 'end.').length).toBe(1);
+  });
 });
 
 describe('more edge cases', () => {
