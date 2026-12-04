@@ -1192,13 +1192,13 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     /** Whether a line citing footnotes fits with the start of each, as
      *  LibreOffice sets one: the line stays, and the rest of its notes
      *  continue at the next foot. At a foot with notes the start is a note's
-     *  first line (the note may then go to the next foot whole, its lines
+     *  first line or table row (the note may then go to the next foot whole, its lines
      *  kept together); at an empty foot, the lines kept with it */
     const fitsNoteStarts = (item: Item & { type: 'line' }) => {
       if (page.carry.length || !item.notes.some(r => r.note === 'footnote')) return false;
       const f = foot();
       const firsts = entries(item.notes, noteWidth(f)).map(e => {
-        let k = e.items.findIndex(it => it.type === 'line');
+        let k = e.items.findIndex(it => it.type === 'line' || it.type === 'row');
         if (!f.notes.length) while (k >= 0 && k < e.items.length - 1 && keeps(e.items[k])) k++;
         return { ref: e.ref, items: e.items.slice(0, k + 1) };
       });
