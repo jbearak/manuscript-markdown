@@ -847,8 +847,9 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
   const lowest = maxOf(cells.map(textEnd), 0);
   const endNotes: NoteRef[] = [];
   for (const c of cells) {
+    // (a nested table's last row, whose references may be anywhere in it: none)
     const last = c.items[lastText(c)];
-    if (last && 'notes' in last && textEnd(c) >= lowest - 0.01) pushAll(endNotes, last.notes);
+    if (last?.type === 'line' && textEnd(c) >= lowest - 0.01) pushAll(endNotes, last.notes);
   }
   const draw: Draw = (ctx, x0, y0) => {
     for (const c of cells) {
@@ -1208,7 +1209,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
      *  continue at the next foot. At a foot with notes the start is a note's
      *  first line or table row (the note may then go to the next foot whole, its lines
      *  kept together); at an empty foot, the lines kept with it */
-    const fitsNoteStarts = (item: Item & { type: 'line' | 'row' }) => {
+    const fitsNoteStarts = (item: Item & { type: 'line' }) => {
       if (page.carry.length || !item.notes.some(r => r.note === 'footnote')) return false;
       const f = foot();
       const firsts = entries(item.notes, noteWidth(f)).map(e => {
@@ -1218,6 +1219,21 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       });
       const end = f.base - noteArea([...f.notes, ...firsts], f);
       return page.y + item.height <= end + 0.01 && end >= otherBottom() - 0.01;
+    };
+    /** Whether a row citing footnotes fits with what of them its foot must
+     *  hold beside it: all but the last whole, as one continuing holds the
+     *  next back, and the last's first line with the lines kept with it,
+     *  which addNote doesn't part */
+    const rowFitsNoteStarts = (row: Item & { type: 'row' }) => {
+      if (page.carry.length || !row.notes.some(r => r.note === 'footnote')) return false;
+      const f = foot();
+      const added = entries(row.notes, noteWidth(f));
+      const last = added[added.length - 1];
+      let k = last.items.findIndex(it => it.type === 'line' || it.type === 'row');
+      while (k >= 0 && k < last.items.length - 1 && keeps(last.items[k])) k++;
+      added[added.length - 1] = { ref: last.ref, items: last.items.slice(0, k + 1) };
+      const end = f.base - noteArea([...f.notes, ...added], f);
+      return page.y + row.height <= end + 0.01 && end >= otherBottom() - 0.01;
     };
     /** The reference each note paragraph (or item) continued at a later foot belongs to, even set again there at another width */
     const continuing = new Map<Paragraph | Item, NoteRef>();
@@ -1397,7 +1413,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // their references, as LibreOffice gives a note the room below its
           // reference rather than more of the row
           const rowFits = (row: Item & { type: 'row' }) => fits(row.height, row.notes)
-            || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && fitsNoteStarts(row);
+            || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && rowFitsNoteStarts(row);
           if (item.type === 'row' ? rowFits(item) && !page.carry.length : fits(item.height, item.notes) && !page.carry.length
             || item.closing && hasContent()
             || fitsNoteStarts(item)) {

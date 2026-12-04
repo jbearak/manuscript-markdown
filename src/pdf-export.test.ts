@@ -676,6 +676,14 @@ describe('more edge cases', () => {
     const spaced = await pageTexts(intro + '\n\n| H | I |\n|---|---|\n| MID[^1] | Z0<br>Z1<br>Z2 |\n\n[^1]: ' + note(120) + '\n',
       xml => { const at = xml.lastIndexOf('w:after="0"', xml.indexOf('>MID<')); return xml.slice(0, at) + 'w:after="900"' + xml.slice(at + 11); });
     expect([spaced[0].includes('MID'), spaced[0].includes('Z2'), spaced[1].includes('Z2')]).toEqual([true, false, true]);
+    // Each note starts on its reference's page: a second note, which waits for a first that
+    // continues; and a note after one already at the foot, whose kept lines don't part
+    const first = Array.from({ length: 120 }, (_, i) => 'First sentence ' + i + ' words.').join(' ');
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => 'A' + i).join('<br>');
+    const two = await pageTexts(intro + '\n\n| H |\n|---|\n| ' + lines(10) + '<br>MID[^1][^2] |\n\n[^1]: ' + first + '\n[^2]: Secondnote.\n');
+    const after = await pageTexts(intro + '\n\nSHORT[^0]\n\n| H |\n|---|\n| ' + lines(22) + '<br>MID[^1] |\n\n[^0]: Existingnote.\n[^1]: ' + first + '\n');
+    const refPage = (pages: string[][]) => pages.find(texts => texts.includes('MID'))!;
+    expect([refPage(two).includes('First'), refPage(two).includes('Secondnote.'), refPage(after).includes('First')]).toEqual([true, true, true]);
   });
 
   it("repeats a table's header rows above a row whose note continues on the next page", async () => {
