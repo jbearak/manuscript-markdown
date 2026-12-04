@@ -284,13 +284,15 @@ interface IndexedFont extends SystemFont {
   usable: boolean;
 }
 
+// Mac Roman's characters 0x80–0xFF (below, ASCII's), as not every
+// runtime's TextDecoder has the encoding
+const MAC_ROMAN_HIGH = 'ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uf8ffÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ';
+
 /** Mac Roman text, as a Mac name record is in */
 function macRoman(bytes: Uint8Array): string {
-  try {
-    return new TextDecoder('macintosh').decode(bytes);
-  } catch {
-    return Buffer.from(bytes).toString('latin1'); // a runtime without the encoding: right for ASCII
-  }
+  let text = '';
+  for (const b of bytes) text += b < 0x80 ? String.fromCharCode(b) : MAC_ROMAN_HIGH[b - 0x80];
+  return text;
 }
 
 /** A name table's strings by name ID, English where it has several */
