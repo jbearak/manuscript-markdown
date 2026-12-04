@@ -58,6 +58,7 @@ const TARGETS: BuildTarget[] = [
 const PATHS = {
     styles: 'src/csl-styles',
     locales: 'src/csl-locales',
+    pdfFonts: 'src/pdf-fonts',
     generated: 'out/native-generated',
     generatedAssets: 'out/native-generated/csl-assets.ts',
     generatedEntry: 'out/native-generated/native-cli.ts',
@@ -107,14 +108,33 @@ function generate_native_entry(): void {
     });
     lines.push(']);');
     lines.push('');
+    // PDF export's fonts, embedded as files the binary reads
+    const fonts = fs.readdirSync(PATHS.pdfFonts).filter(file => file.endsWith('.ttf')).sort();
+    fonts.forEach((file, index) => {
+        lines.splice(index, 0, `import font${index} from ${JSON.stringify(generated_import_path(path.join(PATHS.pdfFonts, file)))} with { type: 'file' };`);
+    });
+    // Their licenses and the project's NOTICE, which the binary prints for --licenses
+    const notices = ['NOTICE.txt', ...fs.readdirSync(PATHS.pdfFonts).filter(file => file.endsWith('.txt')).sort().map(file => path.join(PATHS.pdfFonts, file))];
+    notices.forEach((file, index) => {
+        lines.splice(index, 0, `import notice${index} from ${JSON.stringify(generated_import_path(file))} with { type: 'text' };`);
+    });
+    lines.push(`export const bundledNotices = [${notices.map((_, index) => 'notice' + index).join(', ')}];`);
+    lines.push('export const bundledPdfFonts = new Map<string, string>([');
+    fonts.forEach((file, index) => {
+        lines.push(`  [${JSON.stringify(file)}, font${index}],`);
+    });
+    lines.push(']);');
+    lines.push('');
     fs.writeFileSync(PATHS.generatedAssets, lines.join('\n'));
 
     fs.writeFileSync(PATHS.generatedEntry, [
         "import { registerBundledCslAssets } from '../../src/csl-loader';",
         "import { main } from '../../src/cli';",
-        "import { bundledStyles, bundledLocales } from './csl-assets';",
+        "import { registerBundledPdfFonts } from '../../src/pdf/fonts';",
+        "import { bundledStyles, bundledLocales, bundledPdfFonts, bundledNotices } from './csl-assets';",
         '',
         'registerBundledCslAssets({ styles: bundledStyles, locales: bundledLocales });',
+        'registerBundledPdfFonts(bundledPdfFonts, bundledNotices);',
         '',
         'main().catch(error => {',
         "  console.error(error instanceof Error ? error.message : String(error));",

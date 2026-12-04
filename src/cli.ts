@@ -29,6 +29,10 @@ export interface CliOptions {
   gridTableMaxLineWidthExplicit: boolean;
   blockquoteStyle: BlockquoteStyle;
   colors: ColorScheme;
+  /** What a Markdown input exports to: --to, else --output's extension, else docx */
+  to?: 'docx' | 'pdf';
+  /** Print the licenses of the fonts PDF export bundles */
+  licenses?: boolean;
 }
 
 export function parseArgs(argv: string[]): CliOptions {
@@ -65,6 +69,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.help = true;
     } else if (arg === '--version') {
       options.version = true;
+    } else if (arg === '--licenses') {
+      options.licenses = true;
     } else if (arg === '--force') {
       options.force = true;
     } else if (arg === '--output') {
@@ -75,6 +81,12 @@ export function parseArgs(argv: string[]): CliOptions {
         throw new Error(`Invalid citation key format "${format}". Use authorYearTitle, authorYear, or numeric`);
       }
       options.citationKeyFormat = format as CliOptions['citationKeyFormat'];
+    } else if (arg === '--to') {
+      const format = requireValue('--to').toLowerCase();
+      if (format !== 'docx' && format !== 'pdf') {
+        throw new Error('Invalid output format "' + format + '". Use docx or pdf');
+      }
+      options.to = format;
     } else if (arg === '--bib') {
       options.bibPath = requireValue('--bib');
     } else if (arg === '--template') {
@@ -131,11 +143,17 @@ export function parseArgs(argv: string[]): CliOptions {
     }
   }
 
-  if (!options.help && !options.version && !options.inputPath) {
+  if (!options.help && !options.version && !options.licenses && !options.inputPath) {
     throw new Error('No input file specified');
   }
 
   return options;
+}
+
+/** What Markdown exports to: --to, else a .pdf --output, else docx */
+export function mdExportFormat(options: Pick<CliOptions, 'to' | 'outputPath'>): 'docx' | 'pdf' {
+  if (options.to) return options.to;
+  return options.outputPath && path.extname(options.outputPath).toLowerCase() === '.pdf' ? 'pdf' : 'docx';
 }
 
 export function detectDirection(inputPath: string): 'docx-to-md' | 'md-to-docx' {
@@ -149,15 +167,18 @@ function showHelp() {
   console.log(`Usage: manuscript-markdown <input> [options]
        manuscript-markdown zotero <push|collections|authorize> [options]
 
-Convert between Manuscript Markdown and DOCX.
+Convert between Manuscript Markdown and DOCX, or export Markdown to PDF.
 Conversion direction is determined by input file extension.
+A PDF is the DOCX export laid out as pages, with about as many as Word gives it.
 "manuscript-markdown zotero --help" describes pushing a bibliography to Zotero.
 
 Options:
   --help                          Show this help message
   --version                       Show version number
+  --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
   --force                         Overwrite existing output files
+  --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --template <path>               Template DOCX file (MD→DOCX)
@@ -247,12 +268,12 @@ async function runDocxToMd(options: CliOptions) {
   }
 }
 
-export function deriveMdToDocxPath(inputPath: string, outputPath?: string): string {
+export function deriveMdToDocxPath(inputPath: string, outputPath?: string, format: 'docx' | 'pdf' = 'docx'): string {
   if (outputPath) return outputPath;
   const inputDir = path.dirname(inputPath);
   const ext = path.extname(inputPath);
   const inputBase = path.basename(inputPath, ext);
-  return path.join(inputDir, inputBase + '.docx');
+  return path.join(inputDir, inputBase + '.' + format);
 }
 
 export function resolveAuthor(authorFlag?: string): string {
@@ -318,19 +339,26 @@ async function runMdToDocx(options: CliOptions) {
     }
   }
 
-  // Read template: explicit --template, or auto-reuse existing .docx at output path
+  // Read template: explicit --template, or auto-reuse the existing .docx
+  // export would write. A PDF lays out the .docx Export to Word writes, so
+  // it reuses the .docx beside the source, as export to .docx does.
+  const format = mdExportFormat(options);
+  if (format === 'pdf' && options.outputPath && path.extname(options.outputPath).toLowerCase() !== '.pdf') {
+    throw new Error('A PDF export needs a .pdf --output path: ' + options.outputPath);
+  }
   let templateDocx: Uint8Array | undefined;
-  const docxPath = deriveMdToDocxPath(options.inputPath, options.outputPath);
+  const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
+  const templateCandidate = format === 'pdf' ? deriveMdToDocxPath(options.inputPath) : outPath;
   if (options.templatePath) {
     if (!fs.existsSync(options.templatePath)) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
     templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
-  } else if (!options.noTemplate && fs.existsSync(docxPath)) {
-    templateDocx = new Uint8Array(fs.readFileSync(docxPath));
+  } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
+    templateDocx = new Uint8Array(fs.readFileSync(templateCandidate));
   }
   // Check output conflict
-  assertNoMdToDocxConflict(docxPath, options.force);
+  assertNoMdToDocxConflict(outPath, options.force);
 
   const authorName = resolveAuthor(options.authorName);
 
@@ -357,10 +385,18 @@ async function runMdToDocx(options: CliOptions) {
     embedResolver,
   });
 
-  fs.writeFileSync(docxPath, result.docx);
-  console.log(docxPath);
+  const warnings = [...result.warnings];
+  if (format === 'pdf') {
+    const { convertDocxToPdf } = await import('./pdf-export');
+    const pdf = await convertDocxToPdf(result.docx);
+    fs.writeFileSync(outPath, pdf.pdf);
+    for (const warning of pdf.warnings) warnings.push(warning);
+  } else {
+    fs.writeFileSync(outPath, result.docx);
+  }
+  console.log(outPath);
 
-  for (const warning of result.warnings) {
+  for (const warning of warnings) {
     console.error(`Warning: ${warning}`);
   }
 }
@@ -382,6 +418,12 @@ export async function main() {
 
   if (options.help) {
     showHelp();
+    return;
+  }
+
+  if (options.licenses) {
+    const { bundledFontNotices } = await import('./pdf/fonts');
+    console.log(bundledFontNotices().join('\n\n'));
     return;
   }
 

@@ -1,0 +1,21 @@
+// PDF export: the .docx export builds, laid out as pages and drawn as a PDF
+// (src/pdf/). Its pages break where Word's would: it reads the same page
+// size, margins, styles and spacing Word does, and sets text in faces with
+// Word's fonts' metrics (see src/pdf/fonts.ts). No other program is needed.
+//
+// LibreOffice, which lays a .docx out much as Word does, is the yardstick
+// for page counts in tests (scripts/pdf-page-parity.ts); it is not used here.
+
+import { readDocx } from './pdf/docx-model';
+import { renderPdf } from './pdf/layout';
+
+export interface PdfResult {
+  pdf: Uint8Array;
+  /** Fonts the document asks for that the PDF draws in another face */
+  warnings: string[];
+}
+
+/** The PDF of `docx`, laid out as Word lays it out */
+export async function convertDocxToPdf(docx: Uint8Array): Promise<PdfResult> {
+  return renderPdf(await readDocx(docx));
+}

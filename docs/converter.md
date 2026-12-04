@@ -257,6 +257,21 @@ DOCX: comment on `Smith 2020` inside the citation `(Smith 2020)`
 {==[@smith2020]==}{>>check the year<<}
 ```
 
+## Export to PDF
+
+**Export to PDF** (in the **Export** submenu, or `manuscript-markdown paper.md --to pdf` on the [command line](cli.md)) writes `paper.pdf`. It builds the `.docx` that **Export to Word** would write, with the same template (an existing `paper.docx` is reused, as Export to Word reuses it), bibliography and frontmatter settings, and lays that out as pages itself; no other program is needed. It doesn't write or change `paper.docx`.
+
+Because the PDF is the Word document laid out as Word lays it out, it has the same page size, margins, styles, spacing, numbering, footnotes, headers and footers, and about as many pages as the document has in Word. Its text is set in fonts with the metrics of Word's, which the extension ships, so lines break where they break in Word: Calibri (the default) in Carlito, Times New Roman and Cambria in Liberation Serif, and Consolas (code) in Liberation Mono, which is monospaced like Consolas and a little wider. Any other font is set from its file on your computer, where there is one; otherwise in the bundled font nearest its kind, and export warns that it did.
+
+What the PDF shows differs from Word's printout in a few places:
+
+- Tracked changes show as markup: insertions underlined and deletions struck through, in color.
+- Comments aren't printed.
+- Equations are set by the extension, close to Word's but not glyph for glyph.
+- A line with inline code is as tall as the code font's metrics make it, as in Word. LibreOffice sets such lines about 1pt taller, so a document with a lot of inline code takes a little less room here than LibreOffice gives it.
+
+The page counts are checked against LibreOffice's for the same `.docx` (see [Development](development.md#pdf-page-counts)).
+
 ## Export to Word
 
 The converter also supports exporting Markdown back to DOCX, completing the round-trip workflow: DOCX → Markdown (edit) → DOCX (submit).
@@ -264,7 +279,7 @@ The converter also supports exporting Markdown back to DOCX, completing the roun
 ### Usage
 
 1. Open a Markdown file in VS Code
-2. Click the **Export to Word** submenu in the editor title bar
+2. Click the **Export** submenu in the editor title bar
 3. Choose **Export to Word** for default styling, or **Export to Word with Template** to use a template DOCX for fonts, sizes, and spacing
 
 If a companion `.bib` file exists with the same base name, it is automatically loaded for citation resolution. You can also specify a custom bibliography path in the YAML frontmatter using the `bibliography` field (see [Specification](specification.md#bibtex-companion-file)).

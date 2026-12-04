@@ -12,7 +12,8 @@ import {
   deriveMdToDocxPath,
   resolveAuthor,
   assertNoDocxToMdConflicts,
-  assertNoMdToDocxConflict
+  assertNoMdToDocxConflict,
+  mdExportFormat
 } from './cli';
 
 test('Property 1: Extension-based dispatch correctness', () => {
@@ -341,6 +342,51 @@ test('DOCX→MD writes each warning of the conversion to stderr, as for a tracke
     process.argv = argv;
     console.log = log;
     console.error = error;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('MD export format: --to, else a .pdf --output, else docx', () => {
+  expect(parseArgs(['node', 'cli', 'a.md', '--to', 'PDF']).to).toBe('pdf');
+  expect(() => parseArgs(['node', 'cli', 'a.md', '--to', 'rtf'])).toThrow('Invalid output format "rtf". Use docx or pdf');
+  expect(mdExportFormat({})).toBe('docx');
+  expect(mdExportFormat({ outputPath: 'out/Paper.PDF' })).toBe('pdf');
+  expect(mdExportFormat({ outputPath: 'out/paper.docx' })).toBe('docx');
+  expect(mdExportFormat({ to: 'docx', outputPath: 'x.pdf' })).toBe('docx');
+  expect(deriveMdToDocxPath('/tmp/paper.md', undefined, 'pdf')).toBe('/tmp/paper.pdf');
+});
+
+async function runCli(args: string[]): Promise<string[]> {
+  const { argv } = process;
+  const { log } = console;
+  const out: string[] = [];
+  try {
+    process.argv = ['node', 'cli.js', ...args];
+    console.log = (line: unknown) => { out.push(String(line)); };
+    await main();
+  } finally {
+    process.argv = argv;
+    console.log = log;
+  }
+  return out;
+}
+
+test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, '# Title\n\nHello PDF.\n');
+
+    expect(await runCli([inputPath, '--to', 'pdf'])).toEqual([path.join(tempDir, 'paper.pdf')]);
+    expect(fs.readFileSync(path.join(tempDir, 'paper.pdf')).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    expect(fs.existsSync(path.join(tempDir, 'paper.docx'))).toBe(false);
+
+    await expect(runCli([inputPath, '--to', 'pdf'])).rejects.toThrow(/Output file already exists:.*paper\.pdf/);
+    await expect(runCli([inputPath, '--to', 'pdf', '--output', path.join(tempDir, 'paper.docx')]))
+      .rejects.toThrow('A PDF export needs a .pdf --output path');
+    const other = path.join(tempDir, 'other.pdf');
+    expect(await runCli([inputPath, '--output', other])).toEqual([other]);
+  } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

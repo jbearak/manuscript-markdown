@@ -223,6 +223,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       expect(items.map((e: any) => e.command ?? e.submenu)).toEqual([
         'manuscript-markdown.exportToWord',
         'manuscript-markdown.exportToWordWithTemplate',
+        'manuscript-markdown.exportToPdf',
       ]);
     });
 

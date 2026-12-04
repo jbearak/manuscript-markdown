@@ -1,0 +1,286 @@
+import { describe, expect, it } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { convertMdToDocx } from './md-to-docx';
+import { convertDocxToPdf } from './pdf-export';
+import JSZip from 'jszip';
+import { formatNumber, readDocx } from './pdf/docx-model';
+import { bundledFamilyFor, findSystemFontFile, systemFontDirs } from './pdf/fonts';
+
+/** The names of the fonts a PDF embeds */
+function fontNames(doc: PDFDocument): string[] {
+  const names: string[] = [];
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.get(PDFName.of('Type')) === PDFName.of('FontDescriptor')) {
+      names.push(String(obj.get(PDFName.of('FontName'))));
+    }
+  }
+  return names;
+}
+
+async function pdfOf(markdown: string) {
+  const { docx } = await convertMdToDocx(markdown, {});
+  const { pdf, warnings } = await convertDocxToPdf(docx);
+  return { doc: await PDFDocument.load(pdf), bytes: pdf, warnings };
+}
+
+describe('PDF export', () => {
+  it('writes a PDF of the page size and fonts Word would use', async () => {
+    const { doc, bytes } = await pdfOf('# Title\n\nHello PDF.\n');
+    expect(new TextDecoder().decode(bytes.subarray(0, 5))).toBe('%PDF-');
+    expect(doc.getPageCount()).toBe(1);
+    const { width, height } = doc.getPage(0).getSize();
+    expect([width, height]).toEqual([612, 792]);
+    // Calibri is set in Carlito, which has its metrics
+    expect(fontNames(doc).some(name => /Carlito/.test(name))).toBe(true);
+  });
+
+  it("breaks pages where Word's line height and paragraph spacing put them", async () => {
+    // A one-line Normal paragraph is 11pt × 1.2207 (Calibri's Windows
+    // ascent plus descent) × 1.15 = 15.45pt tall, and paragraphs are 10pt
+    // apart: 25 fit in a 9in-high text area, so 50 take two pages and 51 three.
+    const paragraphs = (n: number) => Array.from({ length: n }, (_, i) => 'Line ' + i + '.').join('\n\n') + '\n';
+    expect((await pdfOf(paragraphs(50))).doc.getPageCount()).toBe(2);
+    expect((await pdfOf(paragraphs(51))).doc.getPageCount()).toBe(3);
+  });
+
+  it('puts a landscape section on landscape pages', async () => {
+    const { doc } = await pdfOf('Before.\n\n<!-- landscape -->\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<!-- /landscape -->\n\nAfter.\n');
+    const sizes = doc.getPages().map(p => { const s = p.getSize(); return [s.width, s.height]; });
+    expect(sizes).toContainEqual([792, 612]);
+    expect(sizes[0]).toEqual([612, 792]);
+  });
+
+  it('sets footnotes, lists, tables, math and tracked changes without error', async () => {
+    const { doc } = await pdfOf([
+      'Text with a note.[^1] {++added++} {--removed--}',
+      '',
+      '[^1]: The note.',
+      '',
+      '1. One',
+      '2. Two',
+      '   - Nested',
+      '',
+      '| A | B |',
+      '|---|---|',
+      '| 1 | 2 |',
+      '',
+      '$$\\frac{a}{b} + \\sqrt{x^2}$$',
+      '',
+      '> [!WARNING]',
+      '> Careful.',
+      '',
+    ].join('\n'));
+    expect(doc.getPageCount()).toBe(1);
+  });
+
+  it('warns about a font it has no file for', async () => {
+    const { warnings } = await pdfOf('---\nfont: No Such Font Family\n---\n\nText.\n');
+    expect(warnings.some(w => w.includes('No Such Font Family'))).toBe(true);
+  });
+});
+
+describe('PDF export edge cases', () => {
+  it('continues a footnote taller than the room left on its page', async () => {
+    const long = Array.from({ length: 120 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
+    const { doc } = await pdfOf('Start.[^1]\n\nAfter.\n\n[^1]: ' + long + '\n');
+    expect(doc.getPageCount()).toBe(2);
+  });
+
+  it('repeats a header row once a page, and only where a row fits below it', async () => {
+    const lines = (n: number, p: string) => Array.from({ length: n }, (_, i) => p + i).join('<br>');
+    // A tall header with a short row once overflowed the stack
+    expect((await pdfOf('| ' + lines(50, 'H') + ' |\n|---|\n| Body |\n')).doc.getPageCount()).toBe(2);
+    // A one-line header over a 120-line cell: three pages, not one per header copy
+    expect((await pdfOf('| HEADER |\n|---|\n| ' + lines(120, 'L') + ' |\n')).doc.getPageCount()).toBe(3);
+  });
+
+  it('starts body text below a footnote continued onto its page', async () => {
+    const long = Array.from({ length: 300 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
+    const { doc } = await pdfOf('Start.[^1]\n\n# After\n\n' + Array.from({ length: 80 }, (_, i) => 'Body ' + i + '.').join('\n\n') + '\n\n[^1]: ' + long + '\n');
+    // The note fills pages 1 to 3; the body resumes on page 4
+    expect(doc.getPageCount()).toBe(7);
+  });
+
+  it('warns about characters no font has, and images it does not draw', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-img-'));
+    try {
+      writeFileSync(path.join(dir, 'pic.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+      const { docx } = await convertMdToDocx('# 中文\n\n![pic](pic.svg)\n', { sourceDir: dir });
+      const { warnings } = await convertDocxToPdf(docx);
+      expect(warnings.some(w => w.includes('中文') && w.includes('boxes'))).toBe(true);
+      expect(warnings.some(w => w.includes("isn't drawn"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a note's images through its own part's relationships", async () => {
+    const { docx } = await convertMdToDocx('Body.[^1]\n\n[^1]: ![pic](sample.png){width=1in}\n', { sourceDir: path.join(__dirname, '..') });
+    const note = [...(await readDocx(docx)).footnotes.values()][0];
+    const images = note.flatMap(b => b.kind === 'p' ? b.inlines.filter(i => i.kind === 'image') : []);
+    expect(images.map(i => i.kind === 'image' && !!i.data)).toEqual([true]);
+  });
+
+  it('warns about a section of unequal columns, which it sets as one', async () => {
+    const { docx } = await convertMdToDocx('Text.\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:cols[^>]*\/>/, '<w:cols w:equalWidth="0"><w:col w:w="3000" w:space="720"/><w:col w:w="5640"/></w:cols>'));
+    const { warnings } = await convertDocxToPdf(await zip.generateAsync({ type: 'uint8array' }));
+    expect(warnings.some(w => w.includes('more than one column'))).toBe(true);
+  });
+
+  it("reads a section's page numbering and even-page headers", async () => {
+    const { docx } = await convertMdToDocx('Text.\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    // A template's header: in a folder of its own, in UTF-16, with a simple PAGE field
+    const header = '<?xml version="1.0" encoding="UTF-16"?><w:hdr ' + W + '><w:p><w:r><w:t>EVEN</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r></w:fldSimple><w:fldSimple w:instr=" NUMPAGES "><w:r><w:rPr><w:vanish/></w:rPr><w:t>9</w:t></w:r></w:fldSimple></w:p></w:hdr>';
+    zip.file('word/headers/running-title.xml', new Uint8Array([0xFF, 0xFE, ...Array.from(header).flatMap(c => [c.charCodeAt(0) & 0xFF, c.charCodeAt(0) >> 8])]));
+    const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string'))
+      .replace('</Relationships>', '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headers/running-title.xml"/></Relationships>');
+    zip.file('word/_rels/document.xml.rels', rels);
+    const document = (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:sectPr([^>]*)>/, '<w:sectPr$1><w:headerReference w:type="even" r:id="rIdH9" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>')
+      .replace(/(<w:pgMar[^>]*\/>)/, '$1<w:pgNumType w:fmt="lowerRoman" w:start="5"/>');
+    zip.file('word/document.xml', document);
+    zip.file('word/settings.xml', (await zip.file('word/settings.xml')!.async('string')).replace(/(<w:defaultTabStop[^>]*\/>)/, '<w:evenAndOddHeaders/>$1'));
+    const model = await readDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect([model.sections[0].pageNumberStart, model.sections[0].pageNumberFormat, model.evenAndOddHeaders, !!model.sections[0].headers.even])
+      .toEqual([5, 'lowerRoman', true, true]);
+    const even = model.sections[0].headers.even![0];
+    expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
+    // The page number is set as the field's result run is: bold
+    expect(even.kind === 'p' && even.inlines[1].kind === 'field' && even.inlines[1].props.bold).toBe(true);
+  });
+});
+
+describe('more edge cases', () => {
+  it('splits a row before a line whose note falls on the next page', async () => {
+    const cell = Array.from({ length: 70 }, (_, i) => 'L' + i).join('<br>') + '[^1]';
+    const note = Array.from({ length: 30 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    expect((await pdfOf('Intro.\n\n| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(2);
+  });
+
+  it('splits a row that fits without its note but not with it', async () => {
+    // 45 lines fit a page; the first line's long note doesn't fit beside them all
+    const cell = 'FIRST[^1]<br>' + Array.from({ length: 44 }, (_, i) => 'L' + i).join('<br>');
+    const note = Array.from({ length: 20 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    const { doc } = await pdfOf('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n');
+    expect(doc.getPageCount()).toBe(2);
+  });
+
+  it("keeps a row's lines before a long note's reference on the page", async () => {
+    const cell = Array.from({ length: 20 }, (_, i) => 'A' + i).join('<br>') + '<br>MID[^1]<br>' + Array.from({ length: 20 }, (_, i) => 'B' + i).join('<br>');
+    const note = Array.from({ length: 120 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    // A0–A19 on page 1; MID with its note on page 2; the rest of B on page 3
+    expect((await pdfOf('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(3);
+  });
+
+  it('starts no page for the space after the last line', async () => {
+    // 24 paragraphs and a code block end at the foot of the first page
+    const md = Array.from({ length: 24 }, (_, i) => 'Paragraph ' + i + '.').join('\n\n') + '\n\n```\ncode\n```\n';
+    expect((await pdfOf(md)).doc.getPageCount()).toBe(1);
+  });
+
+  it("doesn't set a LaTeX comment, and sets an & outside an equation array", async () => {
+    const { MathSetter } = await import('./pdf/math');
+    const { parseOrdered } = await import('./scoped-xml');
+    const widths: string[] = [];
+    const face = {} as never;
+    const setter = new MathSetter({ regular: face, italic: face, bold: face, width: (_f, text) => { widths.push(text); return text.length; } });
+    const M = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const math = parseOrdered('<m:oMath ' + M + '><m:r><m:t>R&amp;D</m:t></m:r><m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:vanish/></w:rPr><m:t>% hidden</m:t></m:r></m:oMath>')![0];
+    setter.set(math, 11);
+    expect(widths).toEqual(['R', '&', 'D']);
+    // In a matrix inside an equation array, an & in a cell is an &
+    widths.length = 0;
+    setter.set(parseOrdered('<m:oMath ' + M + '><m:eqArr><m:e><m:r><m:t>x&amp;=</m:t></m:r><m:m><m:mr><m:e><m:r><m:t>a&amp;b</m:t></m:r></m:e></m:mr></m:m></m:e></m:eqArr></m:oMath>')![0], 11);
+    expect(widths).toEqual(['x', '=', 'a', '&', 'b']);
+    // Text in an equation array, as \text{R\&D} writes it, keeps its &
+    widths.length = 0;
+    setter.set(parseOrdered('<m:oMath ' + M + '><m:eqArr><m:e><m:r><m:rPr><m:nor/></m:rPr><m:t>R&amp;D</m:t></m:r></m:e></m:eqArr></m:oMath>')![0], 11);
+    expect(widths).toEqual(['R', '&', 'D']);
+    // As export writes it: \text{R\&D} keeps its &, the alignment mark aligns
+    const { latexToOmml } = await import('./latex-to-omml');
+    widths.length = 0;
+    const exported = parseOrdered('<m:oMath ' + M + '>' + latexToOmml('\\begin{aligned} \\text{R\\&D} &= x \\end{aligned}') + '</m:oMath>')![0];
+    const box = setter.set(exported, 11);
+    expect(widths.join('')).toContain('R&D');
+    expect(widths.filter(w => w === '&')).toHaveLength(1);
+    expect(box.width).toBeGreaterThan(0);
+  });
+});
+
+describe('fonts', () => {
+  it("draws a font in the bundled face of its kind", () => {
+    expect(bundledFamilyFor('Calibri')).toBe('Carlito');
+    expect(bundledFamilyFor('Consolas')).toBe('LiberationMono');
+    expect(bundledFamilyFor('Times New Roman')).toBe('LiberationSerif');
+    expect(bundledFamilyFor('Fira Code')).toBe('LiberationMono');
+    expect(bundledFamilyFor('Georgia')).toBe('LiberationSerif');
+    expect(bundledFamilyFor('Helvetica')).toBe('Carlito');
+  });
+
+  it('finds a system font file by the family and style its names give', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'fonts-'));
+    try {
+      writeFileSync(path.join(dir, 'Carlito.ttf'), readFileSync(path.join(__dirname, 'pdf-fonts', 'Carlito-Regular.ttf')));
+      writeFileSync(path.join(dir, 'Carlito Bold.ttf'), readFileSync(path.join(__dirname, 'pdf-fonts', 'Carlito-Bold.ttf')));
+      expect(findSystemFontFile('Carlito', 'Regular', [dir])).toBe(path.join(dir, 'Carlito.ttf'));
+      expect(findSystemFontFile('Carlito', 'Bold', [dir])).toBe(path.join(dir, 'Carlito Bold.ttf'));
+      expect(findSystemFontFile('Carlito', 'Italic', [dir])).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('looks in the folders fonts install to', () => {
+    expect(systemFontDirs('darwin', {}, '/Users/me')).toContain('/Users/me/Library/Fonts');
+    expect(systemFontDirs('win32', { WINDIR: 'C:\\Windows' }, 'C:\\Users\\me')[0]).toBe('C:\\Windows\\Fonts');
+  });
+
+  it('bundles every face it draws in', () => {
+    for (const f of ['Carlito', 'LiberationSerif', 'LiberationMono']) {
+      for (const s of ['Regular', 'Bold', 'Italic', 'BoldItalic']) expect(existsSync(path.join(__dirname, 'pdf-fonts', f + '-' + s + '.ttf'))).toBe(true);
+    }
+    expect(existsSync(path.join(__dirname, 'pdf-fonts', 'DejaVuSans.ttf'))).toBe(true);
+  });
+});
+
+describe('list numbers', () => {
+  it('formats a level as its numFmt says', () => {
+    expect(formatNumber(4, 'decimal')).toBe('4');
+    expect(formatNumber(4, 'lowerRoman')).toBe('iv');
+    expect(formatNumber(28, 'lowerLetter')).toBe('bb');
+    expect(formatNumber(3, 'upperLetter')).toBe('C');
+  });
+});
+
+// Page counts held to LibreOffice's, given its soffice program in
+// MANUSCRIPT_MARKDOWN_SOFFICE (CI has none)
+const soffice = process.env.MANUSCRIPT_MARKDOWN_SOFFICE;
+describe.if(!!soffice)('page counts against LibreOffice', () => {
+  it('matches the sample and the docs within tolerance', async () => {
+    const { libreOfficePdf, pageCount, tolerance } = await import('../scripts/pdf-page-parity');
+    const out = mkdtempSync(path.join(os.tmpdir(), 'parity-'));
+    try {
+      for (const md of ['sample.md', 'docs/specification.md', 'docs/converter.md', 'test/fixtures/draft.md']) {
+        const file = path.join(__dirname, '..', md);
+        const markdown = readFileSync(file, 'utf8');
+        const bibFile = file.replace(/\.md$/, '.bib');
+        const { docx } = await convertMdToDocx(markdown, { bibtex: existsSync(bibFile) ? readFileSync(bibFile, 'utf8') : undefined, sourceDir: path.dirname(file) });
+        const docxPath = path.join(out, path.basename(md, '.md') + '.docx');
+        writeFileSync(docxPath, docx);
+        const lo = pageCount(libreOfficePdf(soffice!, docxPath, out));
+        const ours = (await PDFDocument.load((await convertDocxToPdf(docx)).pdf)).getPageCount();
+        expect({ md, diff: Math.abs(ours - lo) <= tolerance(lo) }).toEqual({ md, diff: true });
+      }
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 600_000);
+});

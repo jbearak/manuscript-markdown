@@ -213,6 +213,10 @@
         "title": "Export to Word with Template"
       },
       {
+        "command": "manuscript-markdown.exportToPdf",
+        "title": "Export to PDF"
+      },
+      {
         "command": "manuscript-markdown.setCitationStyle",
         "title": "Set Citation Style"
       },
@@ -482,12 +486,12 @@
       },
       {
         "id": "markdown.exportDocx",
-        "label": "Export to Word",
+        "label": "Export",
         "icon": "$(file-text)"
       },
       {
         "id": "markdown.preview.exportDocx",
-        "label": "Export to Word",
+        "label": "Export",
         "icon": "$(file-text)"
       },
       {
@@ -918,6 +922,11 @@
           "group": "1_export@2"
         },
         {
+          "command": "manuscript-markdown.exportToPdf",
+          "when": "editorLangId == markdown",
+          "group": "1_export@3"
+        },
+        {
           "submenu": "markdown.frontmatter.document",
           "when": "editorLangId == markdown",
           "group": "2_settings@1"
@@ -951,6 +960,10 @@
         {
           "command": "manuscript-markdown.exportToWordWithTemplate",
           "group": "1_export@2"
+        },
+        {
+          "command": "manuscript-markdown.exportToPdf",
+          "group": "1_export@3"
         }
       ],
       "markdown.preview.bibliography": [
@@ -1246,6 +1259,11 @@
           "command": "manuscript-markdown.exportToWordWithTemplate",
           "when": "resourceExtname == .md",
           "group": "9_export@2"
+        },
+        {
+          "command": "manuscript-markdown.exportToPdf",
+          "when": "resourceExtname == .md",
+          "group": "9_export@3"
         }
       ],
       "bibtex.actions": [
@@ -1446,7 +1464,7 @@
             "Replace the existing .docx without asking; when it is a symlink, replace the symlink with a regular file"
           ],
           "default": "ask",
-          "description": "What Export to Word does when the .docx it writes already exists"
+          "description": "What Export to Word and Export to PDF do when the .docx or .pdf they write already exists"
         },
         "manuscriptMarkdown.colors": {
           "type": "string",
@@ -1511,7 +1529,7 @@
   "scripts": {
     "lint": "eslint src/ --max-warnings 0",
     "compile": "node esbuild.mjs && bun run copy-csl",
-    "copy-csl": "rm -rf out/csl-styles out/csl-locales && cp -R src/csl-styles out/csl-styles && cp -R src/csl-locales out/csl-locales",
+    "copy-csl": "rm -rf out/csl-styles out/csl-locales out/pdf-fonts && cp -R src/csl-styles out/csl-styles && cp -R src/csl-locales out/csl-locales && cp -R src/pdf-fonts out/pdf-fonts",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test:word-dirty": "WORD_TESTS=1 bun test src/word-dirty.test.ts",
@@ -1541,11 +1559,13 @@
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
     "@jbearak/dta-parser": "^4.0.0",
+    "@pdf-lib/fontkit": "1.1.1",
     "citeproc": "^2.4.63",
     "entities": "^4.5.0",
     "fast-xml-parser": "^5.5.7",
     "jszip": "^3.10.1",
     "markdown-it": "^14.1.1",
+    "pdf-lib": "1.17.1",
     "vscode-languageclient": "^9.0.1",
     "vscode-languageserver": "^9.0.1",
     "vscode-languageserver-textdocument": "^1.0.12"
