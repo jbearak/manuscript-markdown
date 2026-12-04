@@ -39,6 +39,7 @@ import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
 import { bibliographyHtml, citationHtml, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
+import type { CitationCluster } from '../citation-engine';
 import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
@@ -52,6 +53,10 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptPreviewMarkup?: PreviewMarkup;
   /** How the preview finds a document's .bib file and CSL style, as export does */
   manuscriptCitationOptions?: PreviewCitationOptions;
+  /** false for a parser that reads where the syntax is, not what it shows,
+   *  as the language server's: its citations' spans, read as ever, with no
+   *  .bib file read, no export pre-scan and no citation rendered */
+  manuscriptCitations?: boolean;
 }
 
 /** How much of the tracked changes the preview shows, as Word's markup
@@ -2397,6 +2402,26 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
   return true;
 }
 
+/** The path of the document of `candidates`, in the order given, whose
+ *  text is `src`, for manuscriptGetDocumentPath. Where more than one has
+ *  it, as two manuscripts of the same text in different folders, the one at
+ *  `preferred`, the path the preview latched onto, which a preview in
+ *  focus, with no editor active, still shows: the text alone can't tell
+ *  them apart. */
+export function documentPathWithSource(
+  src: string,
+  candidates: Iterable<{ path: string; text: () => string }>,
+  preferred?: string,
+): string | undefined {
+  let first: string | undefined;
+  for (const candidate of candidates) {
+    if (candidate.text() !== src) continue;
+    if (!preferred || candidate.path === preferred) return candidate.path;
+    first ??= candidate.path;
+  }
+  return first;
+}
+
 function getEmbedDocumentPath(md: ManuscriptMarkdownIt, state: StateCore): string | undefined {
   const env = getPreviewEnvironment(state);
   const currentDocument = env?.currentDocument;
@@ -2490,6 +2515,19 @@ function citationsRule(state: StateCore): void {
   const citations = env.citations;
   if (!citations) return;
   const tokens = state.tokens;
+  // Each citation's HTML, made when the first is rendered, as citeproc's
+  // work is the most of a parse's and a parse for the editor's outline and
+  // folding renders none: the bibliography first, then each citation in
+  // order, as they were made when they were made here
+  const clusters: CitationCluster[] = [];
+  let htmls: string[] | undefined;
+  const html = (at: number) => () => {
+    if (!htmls) {
+      void citations.bibliography;
+      htmls = clusters.map(cluster => citationHtml(cluster, citations));
+    }
+    return htmls[at];
+  };
   const render = (children: Token[] | null, literal: boolean): void => {
     let deleted = 0;
     let caption = 0;
@@ -2499,7 +2537,8 @@ function citationsRule(state: StateCore): void {
       else if (child.type === 'manuscript_figcaption_open') caption++;
       else if (child.type === 'manuscript_figcaption_close') caption = Math.max(0, caption - 1);
       else if (child.type === 'manuscript_citation' && !literal && deleted === 0 && caption === 0 && child.meta?.manuscriptCitation) {
-        child.meta = { ...child.meta, manuscriptCitationHtml: citationHtml(child.meta.manuscriptCitation, citations) };
+        clusters.push(child.meta.manuscriptCitation);
+        child.meta = { ...child.meta, manuscriptCitationHtml: html(clusters.length - 1) };
       } else if (child.type !== 'image') {
         render(child.children, literal || deleted > 0 || caption > 0);
       }
@@ -2521,10 +2560,10 @@ function citationsRule(state: StateCore): void {
     if (citations.noteLines.has(line)) tokens.splice(i, 3);
   }
 
-  const html = bibliographyHtml(citations);
-  if (!html) return;
+  if (!citations.citesEntries && citations.missingKeys.length === 0) return;
+  // Its HTML, made when it is rendered, empty where it shows nothing
   const bibliography = new state.Token('manuscript_style', '', 0);
-  bibliography.content = html;
+  bibliography.meta = { manuscriptStyleHtml: () => bibliographyHtml(citations) };
   const marker = tokens.findIndex(token => token.type === 'html_block' && token.level === 0 && REFERENCES_RE.test((token.content || '').trim()));
   if (marker >= 0) tokens.splice(marker + 1, 0, bibliography);
   else tokens.push(bibliography);
@@ -2855,7 +2894,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     md.set({ breaks: metadata.breaks ?? false });
     // The document's citations, as export reads them from the source as written
     try {
-      env.citations = previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {});
+      env.citations = md.manuscriptCitations === false ? undefined : previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {});
     } catch {
       // Citations show as written, as before, where they can't be read
       env.citations = undefined;
@@ -3145,7 +3184,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // as the citations rule rendered it
   const renderText = md.renderer.rules.text;
   md.renderer.rules.text = (tokens, idx, options, env, self) => {
-    const html = tokens[idx].meta?.manuscriptCitationHtml;
+    const lazy = tokens[idx].meta?.manuscriptCitationHtml;
+    const html = typeof lazy === 'function' ? lazy() : lazy;
     if (typeof html === 'string') return html;
     return renderText ? renderText(tokens, idx, options, env, self) : escapeHtmlText(tokens[idx].content);
   };
@@ -3256,7 +3296,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   };
 
   // Trusted internal style blocks injected by manuscript rules — bypass GFM filtering.
-  md.renderer.rules.manuscript_style = (tokens, idx) => tokens[idx].content || '';
+  md.renderer.rules.manuscript_style = (tokens, idx) => {
+    const lazy = tokens[idx].meta?.manuscriptStyleHtml;
+    return (typeof lazy === 'function' ? lazy() : tokens[idx].content) || '';
+  };
 
   // GFM task list rendering.
   md.renderer.rules.list_item_open = (tokens, idx, options, env, self) => {

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import * as fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
-import { frontmatterYamlForPreview, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
+import { documentPathWithSource, frontmatterYamlForPreview, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
 import type { EmbedResolver } from '../embed-preprocess';
 import { VALID_COLOR_IDS, setDefaultHighlightColor, getDefaultHighlightColor } from '../highlight-colors';
 import {
@@ -2421,6 +2421,21 @@ describe('Embed preview document resolution', () => {
 
     expect(html).toContain('Alice');
     expect(html).not.toContain('Bob');
+  });
+
+  it('finds the document of a source, the latched one of those with the same text', () => {
+    // Two manuscripts of the same text in different folders, A's open
+    // first: B's preview, in focus with no editor active, latched onto B
+    const docs = [
+      { path: '/A/paper.md', text: () => '<!-- embed: inputs.csv -->' },
+      { path: '/B/paper.md', text: () => '<!-- embed: inputs.csv -->' },
+      { path: '/C/other.md', text: () => 'Other' },
+    ];
+    expect(documentPathWithSource('<!-- embed: inputs.csv -->', docs, '/B/paper.md')).toBe('/B/paper.md');
+    expect(documentPathWithSource('<!-- embed: inputs.csv -->', docs, undefined)).toBe('/A/paper.md');
+    // A locked preview of a document whose text is its own alone
+    expect(documentPathWithSource('Other', docs, '/B/paper.md')).toBe('/C/other.md');
+    expect(documentPathWithSource('Missing', docs, '/B/paper.md')).toBeUndefined();
   });
 
   it('uses manuscriptGetDocumentPath to resolve embed paths', () => {

@@ -8,7 +8,7 @@ import {
 import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
-import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
+import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
@@ -1231,17 +1231,13 @@ export function activate(context: vscode.ExtensionContext) {
 			// VS Code's markdown preview API does not expose the rendered document URI 
 			// directly to plugins during initialization, nor is it available on `env` 
 			// during the parse phase. We match the source text against all open documents.
+			// Of documents with the same text, the one the preview latched onto.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
 				const active = vscode.window.activeTextEditor?.document;
-				if (active?.languageId === 'markdown' && active.getText() === src) {
-					return active.uri.fsPath;
-				}
-				for (const doc of vscode.workspace.textDocuments) {
-					if (doc.languageId === 'markdown' && doc.getText() === src) {
-						return doc.uri.fsPath;
-					}
-				}
-				return undefined;
+				const docs = [...(active ? [active] : []), ...vscode.workspace.textDocuments]
+					.filter(doc => doc.languageId === 'markdown')
+					.map(doc => ({ path: doc.uri.fsPath, text: () => doc.getText() }));
+				return documentPathWithSource(src, docs, md.manuscriptDocumentPath);
 			};
 
 			// Window-restore race: when VS Code restores both the editor and

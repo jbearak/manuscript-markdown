@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
 import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
@@ -339,8 +339,11 @@ describe('preview citations', () => {
     const entries = parseBibtex(BIB);
     const first = 'A [@lee2021] then [@smith2020b; @smith2020] and [@doe2019].\n';
     const second = '---\ncsl: apa\n---\n\nB [@smith2020] then [@smith2020b] and [@lee2021, p. 2].\n';
-    previewCitations('---\ncsl: apa\n---\n\n' + first, DOC_PATH, citationOptions());
+    // Its bibliography read, as a render reads it, which makes its engine
+    const earlier = previewCitations('---\ncsl: apa\n---\n\n' + first, DOC_PATH, citationOptions());
+    expect(earlier.bibliography).toHaveLength(4);
     const reused = previewCitations(second, DOC_PATH, citationOptions());
+    expect(reused.engine).toBe(earlier.engine);
     const fresh = createCiteprocEngineLocal(entries, 'apa').engine!;
     fresh.updateItems(['smith2020', 'smith2020b', 'lee2021']);
     for (const keys of [['smith2020'], ['smith2020b'], ['lee2021']]) {
@@ -454,6 +457,24 @@ describe('preview citations read only what a document needs', () => {
     expect(previewCitationCacheSizes().engines).toBe(0);
   });
 
+  test('a parse alone, as for the editor\'s outline and folding, makes no engine; rendering its tokens does', () => {
+    // VS Code's Markdown language features parse each edit with the
+    // preview's plugins and render nothing
+    clearPreviewCitationCaches();
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptCitationOptions = citationOptions();
+    md.use(manuscriptMarkdownPlugin);
+    const source = 'As shown [@doe2019].\n\n# References\n\n<!-- references -->\n\nAfter.\n';
+    const tokens = md.parse(source, { currentDocument: DOC_PATH });
+    expect(previewCitationCacheSizes().engines).toBe(0);
+    const html = md.renderer.render(tokens, md.options, { currentDocument: DOC_PATH });
+    expect(previewCitationCacheSizes().engines).toBe(1);
+    expect(html).toBe(render(source));
+    const parts = previewParts(html);
+    expect(parts.paragraphs[0]).toBe('As shown (Doe, 2019).');
+    expect(parts.entries).toHaveLength(1);
+  });
+
   test('a citation export does not register still shows in the style', () => {
     // A table in a quote, which Word's pre-scan does not reach
     const html = render('> | A |\n> | --- |\n> | [@doe2019] |\n');
@@ -507,6 +528,48 @@ describe('preview citations read only what a document needs', () => {
       const tokens = md.parse('Smith manuscript [@key].\n', {});
       const html = md.renderer.render(tokens, md.options, { currentDocument: { fsPath: docs.Smith } });
       expect(previewParts(html).paragraphs[0]).toBe('Smith manuscript (Smith, 2020).');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
+  });
+});
+
+describe('a style read from a .csl file', () => {
+  /** A style whose citations show `word` alone */
+  const styleSaying = (word: string) => '<?xml version="1.0" encoding="utf-8"?>'
+    + '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0" default-locale="en-US">'
+    + '<info><title>Says ' + word + '</title><id>http://example.org/styles/says</id><updated>2024-01-01T00:00:00+00:00</updated></info>'
+    + '<citation><layout><text value="' + word + '"/></layout></citation>'
+    + '<bibliography><layout><text variable="title"/></layout></bibliography>'
+    + '</style>';
+
+  // The preview reads styles into the cache export reads them from, and a
+  // style outside the workspace is one the extension doesn't watch
+  test('is read again by the preview and by Word export when it changes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mm-csl-change-'));
+    clearPreviewCitationCaches();
+    try {
+      const style = join(dir, 'outside', 'says.csl');
+      mkdirSync(join(dir, 'outside'));
+      writeFileSync(style, styleSaying('FIRST'));
+      utimesSync(style, 1_700_000_000, 1_700_000_000);
+      writeFileSync(join(dir, 'paper.bib'), BIB);
+      const doc = join(dir, 'paper.md');
+      const markdown = '---\ncsl: ' + style + '\n---\n\nAs shown [@smith2020].\n';
+      writeFileSync(doc, markdown);
+      const citationText = () => render(markdown, {}, doc);
+      expect(citationText()).toContain('FIRST');
+
+      writeFileSync(style, styleSaying('SECOND'));
+      utimesSync(style, 1_700_000_100, 1_700_000_100);
+      // Export first, from the cache the preview filled
+      const { docx } = await convertMdToDocx(markdown, { bibtex: BIB, sourceDir: dir });
+      const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+      expect(xml).toContain('SECOND');
+      expect(xml).not.toContain('FIRST');
+      expect(citationText()).toContain('SECOND');
+      expect(citationText()).not.toContain('FIRST');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();
