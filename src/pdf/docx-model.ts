@@ -21,6 +21,8 @@ export type RGB = [number, number, number];
 
 export interface RunProps {
   font: string;
+  /** Its East Asian font (w:eastAsia), which CJK text is set in where installed */
+  eastAsiaFont?: string;
   size: number;
   bold: boolean;
   italic: boolean;
@@ -185,6 +187,8 @@ function applyRPr(props: RunProps, rPr: XmlNode | undefined, theme: Theme): void
         const font = attr(el, 'ascii') ?? attr(el, 'hAnsi');
         if (font) props.font = font;
         else if (themeFont) props.font = /^major/.test(themeFont) ? theme.major : theme.minor;
+        const eastAsia = attr(el, 'eastAsia');
+        if (eastAsia) props.eastAsiaFont = eastAsia;
         break;
       }
       case 'b': props.bold = on(el); break;

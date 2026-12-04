@@ -19,7 +19,7 @@
 import { PDFDocument, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
 import { maxOf, pushAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
-import { FontSet, type Face, type FaceStyle } from './fonts';
+import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 
 // --- Drawing ---
@@ -91,6 +91,8 @@ export class Layout {
   private math!: MathSetter;
   private noteNumbers = new Map<string, string>();
   private fallbacks: Face[] = [];
+  /** Installed faces for the CJK text no bundled face has, by its runs' East Asian font */
+  private systemFaces = new Map<string, Face[]>();
   private noteItems = new Map<string, { items: Item[]; height: number }>();
   /** Characters no bundled face has, which the PDF shows as boxes */
   private missing = new Set<string>();
@@ -112,14 +114,19 @@ export class Layout {
 
   async prepare(): Promise<void> {
     const runs: RunProps[] = [this.model.defaultRun];
+    const texts: Array<{ text: string; props: RunProps }> = [];
     const images: Uint8Array[] = [];
     const visitBlocks = (blocks: Block[]) => {
       for (const b of blocks) {
         if (b.kind === 'p') {
           runs.push(b.markProps);
-          if (b.props.numbering) runs.push(b.props.numbering.props);
+          if (b.props.numbering) {
+            runs.push(b.props.numbering.props);
+            texts.push(b.props.numbering);
+          }
           for (const i of b.inlines) {
             if ('props' in i) runs.push(i.props);
+            if (i.kind === 'text') texts.push(i);
             if (i.kind === 'image' && i.data) images.push(i.data);
           }
         } else {
@@ -141,6 +148,19 @@ export class Layout {
       await this.fonts.bundled('LiberationSerif', 'Regular'),
       await this.fonts.symbols(),
     ];
+    // CJK text none of those has: installed faces, the run's East Asian font first
+    const lacking = new Map<string, Set<string>>();
+    for (const { text, props } of texts) {
+      const base = this.face(props);
+      for (const ch of text) {
+        const cp = ch.codePointAt(0)!;
+        if (!isCjk(cp) || base.font.hasGlyphForCodePoint(cp) || this.fallbacks.some(f => f.font.hasGlyphForCodePoint(cp))) continue;
+        const key = props.eastAsiaFont ?? '';
+        if (!lacking.has(key)) lacking.set(key, new Set());
+        lacking.get(key)!.add(ch);
+      }
+    }
+    for (const [name, chars] of lacking) this.systemFaces.set(name, await this.fonts.systemFallbackFaces([...chars], name || undefined));
     this.math = new MathSetter({
       regular: await this.fonts.bundled('LiberationSerif', 'Regular'),
       italic: await this.fonts.bundled('LiberationSerif', 'Italic'),
@@ -195,26 +215,38 @@ export class Layout {
     const strike = props.strike || change === 'del';
     const fg = change ? TRACKED : props.color;
     const bg = props.highlight ?? props.shading;
-    // Words, spaces, and the breaks after hyphens and dashes
-    const tokens = shown.match(/[ \t\u2002-\u200A\u3000]+|[^ \t\u2002-\u200A\u3000]+?(?:[-\u2013\u2014](?=[^\s\-\u2013\u2014])|$|(?=[ \t\u2002-\u200A\u3000]))/g) ?? [];
-    for (const token of tokens) {
+    // Words, spaces, and the breaks after hyphens and dashes; CJK
+    // characters one at a time, as a line may break between them
+    const tokens = shown.match(/[ \t\u2002-\u200A\u3000]+|[\u1100-\u11FF\u2E80-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{3FFFF}]|[^ \t\u2002-\u200A\u3000]+?(?:[-\u2013\u2014](?=[^\s\-\u2013\u2014])|$|(?=[ \t\u2002-\u200A\u3000\u1100-\u11FF\u2E80-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{3FFFF}]))/gu) ?? [];
+    for (const [tokenIndex, token] of tokens.entries()) {
       const isSpace = /^[ \t\u2002-\u200A\u3000]+$/.test(token);
+      // A line breaks before or after a CJK character, but not before
+      // closing punctuation nor after opening (kinsoku)
+      const lastCp = token.codePointAt(token.length - 1 - (token.length > 1 && /[\uDC00-\uDFFF]/.test(token[token.length - 1]) ? 1 : 0))!;
+      const next = tokens[tokenIndex + 1];
+      const cjkBreak = !isSpace && (isCjk(lastCp) || (next !== undefined && isCjk(next.codePointAt(0)!)))
+        && !/[（「『【〔〈《｛［“‘]$/u.test(token) && !(next !== undefined && /^[、。，．：；！？）」』】〕〉》｝］・ー々”’]/u.test(next));
       // Split the token where a character needs another face
       const pieces: Array<{ text: string; face: Face | undefined }> = [];
       for (const ch of token) {
         const cp = ch.codePointAt(0)!;
         let face: Face | undefined = base;
-        if (!base.font.hasGlyphForCodePoint(cp) && cp > 0x20) face = this.fallbacks.find(f => f.font.hasGlyphForCodePoint(cp));
+        if (!base.font.hasGlyphForCodePoint(cp) && cp > 0x20) {
+          face = this.fallbacks.find(f => f.font.hasGlyphForCodePoint(cp))
+            ?? this.systemFaces.get(props.eastAsiaFont ?? '')?.find(f => f.font.hasGlyphForCodePoint(cp));
+        }
         if (!face && !'☐☑☒✓✔⛒'.includes(ch)) this.missing.add(ch);
         const last = pieces[pieces.length - 1];
         if (last && last.face === face) last.text += ch; else pieces.push({ text: ch, face });
       }
       const makeBox = (text: string, face: Face | undefined, breakAfter: boolean): Box => {
         const width = face ? this.fonts.width(face, text, size) : size * 0.8 * [...text].length;
+        // Text in an installed CJK face makes its line as tall as that face's
+        const tall = face && this.systemFaces.get(props.eastAsiaFont ?? '')?.includes(face) ? face : base;
         return {
           width,
-          ascent: base.ascent * props.size + Math.max(rise, 0),
-          descent: base.descent * props.size - Math.min(rise, 0),
+          ascent: Math.max(base.ascent, tall.ascent) * props.size + Math.max(rise, 0),
+          descent: Math.max(base.descent, tall.descent) * props.size - Math.min(rise, 0),
           breakAfter,
           space: isSpace,
           // A word wider than its line breaks between characters
@@ -239,7 +271,7 @@ export class Layout {
         };
       };
       pieces.forEach((piece, index) => {
-        out.push(makeBox(piece.text, piece.face, index === pieces.length - 1 && (isSpace || /[-\u2013\u2014]$/.test(token))));
+        out.push(makeBox(piece.text, piece.face, index === pieces.length - 1 && (isSpace || cjkBreak || /[-\u2013\u2014]$/.test(token))));
       });
     }
   }
