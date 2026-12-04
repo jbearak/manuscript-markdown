@@ -530,6 +530,17 @@ describe('footnote numbering', () => {
     expect(pages.flatMap(p => p.body)).toEqual(['alpha:7', 'bravo:8']);
   });
 
+  it('counts on after a section that restarts on each page', async () => {
+    const md = 'Mark alpha[^a]. Mark bravo[^b].\n\n<!-- landscape -->\n\nMark charlie[^c].\n\n<!-- /landscape -->\n\n'
+      + '[^a]: Note alpha.\n[^b]: Note bravo.\n[^c]: Note charlie.\n';
+    const zip = await JSZip.loadAsync(await exported(md, '<w:numStart w:val="3"/><w:numRestart w:val="continuous"/>'));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // The first section restarts on each page; the landscape one after it doesn't
+    zip.file('word/document.xml', xml.replace('<w:numRestart w:val="continuous"/>', '<w:numRestart w:val="eachPage"/>'));
+    const { pages } = await noteMarks(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.map(p => p.body)).toEqual([['alpha:3', 'bravo:4'], ['charlie:5']]);
+  });
+
   it("numbers as the document's settings say where no section does", async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(notesMarkdown(NAMES.slice(0, 2)), {})).docx);
     const settings = await zip.file('word/settings.xml')!.async('string');

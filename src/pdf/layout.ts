@@ -209,6 +209,8 @@ export class Layout {
             if (page !== undefined) {
               n = how.start + (onPage.get(page) ?? 0);
               onPage.set(page, (onPage.get(page) ?? 0) + 1);
+              // A section after it that doesn't restart counts on from it
+              counters[i.note] = { base: n + 1, count: 0 };
             } else {
               const counter = counters[i.note] ??= { base: how.start, count: 0 };
               n = counter.base + counter.count++;
