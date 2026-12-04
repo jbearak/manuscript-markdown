@@ -56,6 +56,31 @@ async function pdfWithColumns(markdown: string, cols: string, edit: (xml: string
   return { doc, starts: textStarts(doc), warnings };
 }
 
+/** `markdown` as a .docx, its first paragraph given `before` twips of space before */
+async function docxWithSpaceBefore(markdown: string, before: number) {
+  const zip = await JSZip.loadAsync((await convertMdToDocx(markdown, {})).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:p\b([^>]*)>/, '<w:p$1><w:pPr><w:spacing w:before="' + before + '"/></w:pPr>'));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+/** Each page's runs of text as drawn, where they start (PDF points from the bottom left) */
+async function drawnText(docx: Uint8Array) {
+  const drawn = new Map<PDFPage, Array<{ text: string; x: number; y: number }>>();
+  const original = PDFPage.prototype.drawText;
+  PDFPage.prototype.drawText = function (this: PDFPage, text: string, options?: Parameters<PDFPage['drawText']>[1]) {
+    if (!drawn.has(this)) drawn.set(this, []);
+    drawn.get(this)!.push({ text, x: options?.x ?? 0, y: options?.y ?? 0 });
+    return original.call(this, text, options);
+  };
+  try {
+    await convertDocxToPdf(docx);
+  } finally {
+    PDFPage.prototype.drawText = original;
+  }
+  return [...drawn.values()];
+}
+
 const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
 /** The lines, by baseline, that start at `x` */
 const linesAt = (starts: Array<{ x: number; y: number }>, x: number) => new Set(starts.filter(s => near(s.x, x)).map(s => Math.round(s.y)));
@@ -343,6 +368,28 @@ describe('columns', () => {
     expect(foot(across.starts[0]).some(s => near(s.x, 72))).toBe(true);
   });
 
+  it('sets footnotes in columns of their own across the page, balanced, where the section says so', async () => {
+    const notes = ['alpha', 'bravo', 'charlie', 'delta'];
+    const markdown = notes.map((n, i) => 'Mark ' + n + '[^n' + i + '].').join('\n\n') + '\n\n'
+      + notes.map((n, i) => '[^n' + i + ']: Note ' + n + '.').join('\n\n') + '\n';
+    const foot = (starts: Array<{ x: number; y: number }>) => starts.filter(s => s.y < 150);
+    // One column of text, two of notes: (468 - 36) / 2 = 216 pt wide, the second at 72 + 216 + 36
+    const { starts } = await pdfWithColumns(markdown, '<w:cols w:num="1" w:space="720"/><w15:footnoteColumns w:val="2"/>');
+    const left = foot(starts[0]).filter(s => near(s.x, 72)), right = foot(starts[0]).filter(s => near(s.x, 324));
+    // Each note's number, two notes to a column, side by side
+    expect(left.length).toBe(2);
+    expect(right.length).toBe(2);
+    expect([...linesAt(left, 72)]).toEqual([...linesAt(right, 324)]);
+    // A note too long for its column wraps at its width
+    const long = await pdfWithColumns('Mark[^1].\n\n[^1]: ' + words(40, 1) + '.\n', '<w:cols w:num="1" w:space="720"/><w15:footnoteColumns w:val="2"/>');
+    const wide = await pdfWithColumns('Mark[^1].\n\n[^1]: ' + words(40, 1) + '.\n', '<w:cols w:num="1" w:space="720"/><w15:footnoteColumns w:val="1"/>');
+    expect(linesAt(foot(long.starts[0]), 72).size + linesAt(foot(long.starts[0]), 324).size).toBeGreaterThan(linesAt(foot(wide.starts[0]), 72).size);
+    // Two columns of text with notes in two columns of their own: across the page, not under each column
+    const both = await pdfWithColumns(markdown, TWO + '<w15:footnoteColumns w:val="2"/>');
+    expect(foot(both.starts[0]).filter(s => near(s.x, 72)).length).toBe(2);
+    expect(foot(both.starts[0]).filter(s => near(s.x, 324)).length).toBe(2);
+  });
+
   it('keeps a column break, and lines set for one width, out of the balancing before a continuous break', async () => {
     // The two-column section ends with paragraph `n`; the last, one column, follows on its page
     const sections = (n: number, cols: string) => (xml: string) => {
@@ -425,6 +472,17 @@ describe('columns', () => {
     expect(Math.abs(foot[0] - foot[1])).toBeGreaterThan(10);
   });
 
+  it("repeats a table's header rows at the top of each column it goes on in", async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => '| row ' + i + ' | value ' + i + ' |').join('\n');
+    const { docx } = await convertMdToDocx('Intro.\n\n| Name | Value |\n|---|---|\n' + rows + '\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:cols[^>]*\/>/, TWO));
+    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    // The header atop the first column's part and atop each column after it: 2 on page 1, 2 on page 2
+    const headers = pages.map(page => page.filter(r => r.text === 'Name').map(r => r.x < 300 ? 'left' : 'right'));
+    expect(headers).toEqual([['left', 'right'], ['left', 'right']]);
+  });
+
   it('reads columns of their own widths in any unit, as Word does', async () => {
     const cols = '<w:cols w:equalWidth="0"><w:col w:w="150pt" w:space="0.5in"/><w:col w:w="5640"/></w:cols>';
     const { starts } = await pdfWithColumns(paragraphs(40), cols);
@@ -476,6 +534,38 @@ describe('line heights', () => {
     const lowest = (starts: Array<{ x: number; y: number }>) => Math.min(...starts.map(s => s.y));
     // Its top a little above the line's, at two thirds the size and raised a third of it
     expect(Math.abs(lowest(raised) - lowest(plain))).toBeLessThan(0.5);
+  });
+});
+
+describe('footnotes at the foot', () => {
+  const sentence = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. ';
+
+  it("lets text come as close to the separator as LibreOffice's does", async () => {
+    // Text starting a point lower each time, so some page fills to within a point of the foot
+    const markdown = 'Mark alpha[^n0]. ' + sentence.repeat(60) + '\n\n[^n0]: Note alpha.\n';
+    let closest = Infinity;
+    for (let before = 0; before <= 320; before += 20) {
+      const page = (await drawnText(await docxWithSpaceBefore(markdown, before)))[0];
+      const note = page.find(r => r.text === 'Note')!.y;
+      // The lowest body line, above the note (its raised number aside)
+      closest = Math.min(closest, Math.min(...page.filter(r => r.y > note + 8).map(r => r.y)) - note);
+    }
+    // Baseline to baseline: the body line's descent (3.6 pt), the separator
+    // (9.1 pt), the note line's height to its baseline (11.7 pt), and under a point
+    // to spare; a separator one 11 pt line tall left at least 28.5 pt
+    expect(closest).toBeGreaterThan(24);
+    expect(closest).toBeLessThan(26);
+  });
+
+  it("keeps a line whose note's first line fits at a foot with notes, the note going on to the next foot whole", async () => {
+    const note = 'Note bravo ' + 'more words here to make it longer, '.repeat(4) + 'end.';
+    const markdown = 'Mark alpha[^n0].\n\n' + sentence.repeat(36) + 'Mark bravo[^n1].\n\nAfter.\n\n[^n0]: Note alpha.\n\n[^n1]: ' + note + '\n';
+    const pages = (await drawnText(await docxWithSpaceBefore(markdown, 0))).map(p => p.map(r => r.text));
+    const page = (test: (texts: string[], i: number) => boolean) => pages.findIndex(texts => texts.some((_, i) => test(texts, i)));
+    // The mark on page 1, its note's two lines (kept together) both on page 2
+    expect(page((t, i) => t[i] === 'bravo' && t[i - 1] === 'Mark')).toBe(0);
+    expect(page((t, i) => t[i] === 'bravo' && t[i - 1] === 'Note')).toBe(1);
+    expect(page((t, i) => t[i] === 'end.')).toBe(1);
   });
 });
 
