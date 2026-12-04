@@ -390,6 +390,14 @@ describe('columns', () => {
     expect(foot(both.starts[0]).filter(s => near(s.x, 324)).length).toBe(2);
   });
 
+  it('keeps the lines widow control holds together in one footnote column', async () => {
+    // A note of two lines at the columns' width: widow control keeps them together
+    const { starts } = await pdfWithColumns('Mark[^1].\n\n[^1]: ' + words(14, 1) + '.\n', '<w:cols w:num="1" w:space="720"/><w15:footnoteColumns w:val="2"/>');
+    const foot = starts[0].filter(s => s.y < 150);
+    expect(linesAt(foot, 72).size + linesAt(foot, 77.5).size).toBeGreaterThan(0);
+    expect(foot.filter(s => s.x > 300).length).toBe(0);
+  });
+
   it('sets footnote columns as tall as their lines, whatever the space after the notes', async () => {
     const markdown = 'Mark alpha[^n0].\n\nMark bravo[^n1].\n\n[^n0]: Note alpha.\n\n[^n1]: Note bravo.\n';
     const noteBaselines = async (after: number) => {

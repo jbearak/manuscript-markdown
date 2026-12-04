@@ -943,8 +943,9 @@ const noteWidth = (f: Foot) => f.cols ? (f.width - (f.cols.n - 1) * f.cols.gap) 
 
 /**
  * A foot's notes in its `n` columns of `height`: in order, each column filled
- * before the next, and the space between notes dropped at a column's top.
- * Returns each column's items, or none where they don't fit.
+ * before the next, lines kept together (widow control) moving on together,
+ * and the space between notes dropped at a column's top. Returns each
+ * column's items, or none where they don't fit.
  */
 function footColumns(notes: NoteEntry[], n: number, height: number): Item[][] | undefined {
   const items = notes.flatMap(e => e.items);
@@ -955,14 +956,22 @@ function footColumns(notes: NoteEntry[], n: number, height: number): Item[][] | 
   let used = 0;
   for (const it of items.slice(0, end)) {
     const h = 'height' in it ? it.height : 0;
-    if (used + h > height + 0.01 && cols[cols.length - 1].length) {
+    const col = cols[cols.length - 1];
+    if (used + h > height + 0.01 && col.length) {
       if (cols.length === n) return undefined;
-      cols.push([]);
-      used = 0;
+      // The lines kept with this one go on with it; a column of them alone doesn't fit
+      let k = col.length;
+      while (k > 0 && keeps(col[k - 1])) k--;
+      if (k === 0) return undefined;
+      const moved = col.splice(k);
+      while (moved.length && moved[0].type === 'gap') moved.shift();
+      cols.push(moved);
+      used = heightOf(moved);
     }
     if (it.type === 'gap' && !cols[cols.length - 1].length) continue;
     cols[cols.length - 1].push(it);
     used += h;
+    if (used > height + 0.01) return undefined;
   }
   return cols;
 }
