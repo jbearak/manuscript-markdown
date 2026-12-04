@@ -2,12 +2,14 @@ import { describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
 import JSZip from 'jszip';
 import { formatNumber, readDocx } from './pdf/docx-model';
-import { bundledFamilyFor, findSystemFontFile, systemFontDirs } from './pdf/fonts';
+import { bundledFamilyFor, findSystemFontFile, FontSet, systemFontDirs } from './pdf/fonts';
+import { renderPdf } from './pdf/layout';
+import fontkit from '@pdf-lib/fontkit';
 
 /** The names of the fonts a PDF embeds */
 function fontNames(doc: PDFDocument): string[] {
@@ -248,6 +250,121 @@ describe('fonts', () => {
       for (const s of ['Regular', 'Bold', 'Italic', 'BoldItalic']) expect(existsSync(path.join(__dirname, 'pdf-fonts', f + '-' + s + '.ttf'))).toBe(true);
     }
     expect(existsSync(path.join(__dirname, 'pdf-fonts', 'DejaVuSans.ttf'))).toBe(true);
+  });
+});
+
+/** A bundled face whose cmap maps each of `chars`, and nothing else, to
+ *  its glyph for "A": a stand-in for an installed CJK font */
+function cjkStandIn(file: string, chars: string): Buffer {
+  const source = readFileSync(path.join(__dirname, 'pdf-fonts', file));
+  const glyph = (fontkit.create(source) as unknown as { glyphForCodePoint(cp: number): { id: number } }).glyphForCodePoint(0x41).id;
+  const cps = [...new Set([...chars].map(c => c.codePointAt(0)!))].sort((a, b) => a - b).concat(0xFFFF);
+  const n = cps.length;
+  const sub = Buffer.alloc(16 + 8 * n);
+  sub.writeUInt16BE(4, 0); sub.writeUInt16BE(sub.length, 2); sub.writeUInt16BE(2 * n, 6);
+  const search = 2 ** Math.floor(Math.log2(n));
+  sub.writeUInt16BE(2 * search, 8); sub.writeUInt16BE(Math.log2(search), 10); sub.writeUInt16BE(2 * n - 2 * search, 12);
+  cps.forEach((cp, i) => {
+    sub.writeUInt16BE(cp, 14 + 2 * i); // end
+    sub.writeUInt16BE(cp, 16 + 2 * n + 2 * i); // start
+    sub.writeUInt16BE(cp === 0xFFFF ? 1 : (glyph - cp + 0x10000) & 0xFFFF, 16 + 4 * n + 2 * i); // delta
+  });
+  const cmap = Buffer.concat([Buffer.from([0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12]), sub]);
+  // The same font with that cmap
+  const count = source.readUInt16BE(4);
+  const header = Buffer.from(source.subarray(0, 12 + 16 * count));
+  const tables: Buffer[] = [];
+  let offset = header.length;
+  for (let i = 0; i < count; i++) {
+    const r = 12 + 16 * i;
+    const tag = source.toString('latin1', r, r + 4);
+    const data = tag === 'cmap' ? cmap : source.subarray(source.readUInt32BE(r + 8), source.readUInt32BE(r + 8) + source.readUInt32BE(r + 12));
+    header.writeUInt32BE(offset, r + 8);
+    header.writeUInt32BE(data.length, r + 12);
+    const padded = Buffer.alloc((data.length + 3) & ~3);
+    data.copy(padded);
+    tables.push(padded);
+    offset += padded.length;
+  }
+  return Buffer.concat([header, ...tables]);
+}
+
+/** A font collection (.ttc) of `fonts`, each font's tables its own */
+function collection(fonts: Buffer[]): Buffer {
+  const head = Buffer.alloc(12 + 4 * fonts.length);
+  head.write('ttcf', 0, 'latin1'); head.writeUInt32BE(0x10000, 4); head.writeUInt32BE(fonts.length, 8);
+  let at = head.length;
+  const parts = fonts.map((font, i) => {
+    head.writeUInt32BE(at, 12 + 4 * i);
+    const count = font.readUInt16BE(4);
+    const copy = Buffer.from(font);
+    for (let t = 0; t < count; t++) copy.writeUInt32BE(copy.readUInt32BE(12 + 16 * t + 8) + at, 12 + 16 * t + 8);
+    at += copy.length;
+    return copy;
+  });
+  return Buffer.concat([head, ...parts]);
+}
+
+describe('CJK text', () => {
+  const chinese = '你好世界';
+  const withFonts = async (run: (dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cjk-fonts-'));
+    try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  /** The docx export writes for `markdown`, with `eastAsia` as its default East Asian font */
+  const docxOf = async (markdown: string, eastAsia?: string) => {
+    const { docx } = await convertMdToDocx(markdown, {});
+    if (!eastAsia) return docx;
+    const zip = await JSZip.loadAsync(docx);
+    const styles = await zip.file('word/styles.xml')!.async('string');
+    zip.file('word/styles.xml', styles.replace('w:eastAsiaTheme="minorHAnsi"', 'w:eastAsia="' + eastAsia + '"'));
+    return zip.generateAsync({ type: 'uint8array' });
+  };
+
+  it('shows as boxes, with a warning, where no installed font has it', async () => {
+    await withFonts(async dir => {
+      const { warnings } = await renderPdf(await readDocx(await docxOf('Text ' + chinese + '.\n')), doc => new FontSet(doc, undefined, [dir]));
+      expect(warnings.some(w => /show as boxes/.test(w) && w.includes('你'))).toBe(true);
+    });
+  });
+
+  it('is set in an installed font that has it, from a collection too, preferring the East Asian font the docx names', async () => {
+    await withFonts(async dir => {
+      writeFileSync(path.join(dir, 'a.ttf'), cjkStandIn('Carlito-Regular.ttf', chinese));
+      writeFileSync(path.join(dir, 'b.ttc'), collection([readFileSync(path.join(__dirname, 'pdf-fonts', 'Carlito-Bold.ttf')), cjkStandIn('LiberationSerif-Regular.ttf', chinese)]));
+      for (const [eastAsia, file] of [[undefined, 'a.ttf#0'], ['Liberation Serif', 'b.ttc#1']] as const) {
+        const used: string[] = [];
+        const { pdf, warnings } = await renderPdf(await readDocx(await docxOf('Text ' + chinese + '.\n', eastAsia)), doc => new class extends FontSet {
+          async systemFallbackFaces(chars: string[], preferred?: string) {
+            const faces = await super.systemFallbackFaces(chars, preferred);
+            used.push(...faces.map(f => path.basename(f.key)));
+            return faces;
+          }
+        }(doc, undefined, [dir]));
+        expect(warnings.filter(w => /show as boxes/.test(w))).toEqual([]);
+        expect(used).toEqual([file]);
+        expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
+      }
+    });
+  });
+
+  it('breaks a line between CJK characters', async () => {
+    await withFonts(async dir => {
+      writeFileSync(path.join(dir, 'a.ttf'), cjkStandIn('Carlito-Regular.ttf', chinese + '。'));
+      // Latin text, then one long run of CJK: it starts on the first line rather than the second
+      const text = 'Short. ' + chinese.repeat(60) + '。\n';
+      const doc = await PDFDocument.load((await renderPdf(await readDocx(await docxOf(text)), doc => new FontSet(doc, undefined, [dir]))).pdf);
+      expect(doc.getPageCount()).toBe(1);
+      const contents = doc.getPage(0).node.Contents()!;
+      const streams = (contents instanceof PDFArray ? contents.asArray().map(ref => doc.context.lookup(ref)) : [contents]) as PDFRawStream[];
+      const ops = streams.map(stream => new TextDecoder().decode(decodePDFRawStream(stream).decode())).join('\n');
+      // Each piece of text drawn, by the baseline it's drawn on
+      const baselines = [...ops.matchAll(/1 0 0 1 [\d.]+ ([\d.]+) Tm/g)].map(m => Number(m[1]));
+      expect(baselines.length).toBeGreaterThan(60);
+      expect(baselines[1]).toBe(baselines[0]);
+      // and the run fills each line before it goes on to the next
+      expect(new Set(baselines).size).toBeLessThan(6);
+    });
   });
 });
 
