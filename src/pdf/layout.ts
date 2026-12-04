@@ -850,28 +850,6 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   // even if it overflows, rather than starting yet another page
   const hasContent = () => page.placed.some(p => !p.repeated && (p.item.type === 'line' || p.item.type === 'row'));
 
-  /**
-   * Where a row starting at `top` splits: where its first part fits with its
-   * own notes. Split in the room without notes (or, where the whole row fits
-   * there, just short of the whole row), then step back a boundary at a time
-   * until the first part fits beside its notes. With `alone` (a page with
-   * nothing else on it), the split without notes stands when none fits with
-   * them, its notes continuing on the next page.
-   */
-  const splitRow = (item: Item & { type: 'row' }, top: number, alone: boolean): [Item, Item] | undefined => {
-    if (!item.split) return undefined;
-    const fits = (p: [Item, Item]) => p[0].type === 'row' && p[0].height <= limit(p[0].notes) - top + 0.01;
-    const bare = item.split(limit() - top);
-    let parts = bare ?? item.split(item.height - 0.5);
-    while (parts && !fits(parts)) {
-      // One boundary earlier: a first part a little shorter than this one
-      const smaller = item.split(heightOf([parts[0]]) - 0.5);
-      if (!smaller || heightOf([smaller[0]]) >= heightOf([parts[0]])) { parts = undefined; break; }
-      parts = smaller;
-    }
-    return parts ?? (alone ? bare : undefined);
-  };
-
   const tableStart = new Map<Item[], number>();
   const place = (item: Item): void => {
     switch (item.type) {
@@ -930,7 +908,22 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         }
         // A row that can break across pages: as much as fits here, the rest on the next
         if (item.type === 'row' && item.split) {
-          const parts = splitRow(item, page.y, !hasContent());
+          // Split where the first part fits with its own notes: split in the
+          // room without notes (or, where the whole row fits there, just short
+          // of the whole row), then step back a boundary at a time until the
+          // first part fits beside its notes. On a page with nothing else, the split without notes
+          // stands, its notes continuing on the next page.
+          const fits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && p[0].height <= limit(p[0].notes) - page.y + 0.01;
+          const bare = item.split(limit() - page.y);
+          // (where the whole row fits without its notes, start just short of all of it)
+          let parts = bare ?? item.split(item.height - 0.5);
+          while (parts && !fits(parts)) {
+            // One boundary earlier: a first part a little shorter than this one
+            const smaller = item.split(heightOf([parts[0]]) - 0.5);
+            if (!smaller || heightOf([smaller[0]]) >= heightOf([parts[0]])) { parts = undefined; break; }
+            parts = smaller;
+          }
+          if (!parts && !hasContent()) parts = bare;
           if (parts) {
             place(parts[0]);
             newPage(page.section, false, true);
