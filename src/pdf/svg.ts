@@ -876,14 +876,16 @@ class Compiler {
   }
 }
 
-/** More than one shape, text or use within: overlaps a group's opacity would composite as one */
+/** More than one shape or text within, or any use: overlaps a group's opacity would composite as one */
 function paintsMoreThanOnce(n: SvgNode): boolean {
   let count = 0;
   const visit = (el: SvgNode) => {
     for (const c of el.children) {
       if (count > 1 || c.tag === '#text' || !isSvg(c.tag)) continue;
       const tag = local(c.tag);
-      if (SHAPES.has(tag) || tag === 'text' || tag === 'use') count++;
+      // A use may draw several shapes: counted as two, so it's never taken for one
+      if (SHAPES.has(tag) || tag === 'text') count++;
+      else if (tag === 'use') count += 2;
       else if (tag === 'g' || tag === 'svg') visit(c);
     }
   };

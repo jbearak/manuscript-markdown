@@ -181,6 +181,8 @@ describe('SVG compilation', () => {
   it('notes opacity on a group whose shapes overlap, however deep', async () => {
     const { result } = await compiled('<g><rect width="8" height="8"/><rect x="2" width="8" height="8"/></g>', 'width="10" height="10" opacity="0.5"');
     expect([...result.unsupported]).toEqual(['group opacity']);
+    const viaUse = await compiled('<defs><g id="pair"><rect width="8" height="8"/><rect x="2" width="8" height="8"/></g></defs><use href="#pair"/>', 'width="10" height="10" opacity="0.5"');
+    expect([...viaUse.result.unsupported]).toEqual(['group opacity']);
     const single = await compiled('<g><rect width="8" height="8"/></g>', 'width="10" height="10" opacity="0.5"');
     expect(single.result.unsupported.size).toBe(0);
   });
