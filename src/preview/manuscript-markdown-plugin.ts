@@ -2407,19 +2407,22 @@ function getEmbedDocumentPath(md: ManuscriptMarkdownIt, state: StateCore): strin
     return currentDocument;
   }
 
-  // Once a preview instance has latched onto a document, keep using that base
-  // path instead of re-scanning open editors by source text on every render.
-  const fallbackPath = md.manuscriptDocumentPath;
-  if (typeof fallbackPath === 'string' && fallbackPath.length > 0) {
-    return fallbackPath;
-  }
-
+  // VS Code parses with no currentDocument (its engine passes it only when
+  // rendering), so the document is the open one whose text is the source.
+  // The path the preview latched onto, the last Markdown editor focused, is
+  // only a fallback: a locked preview of one document, rendered while
+  // another is focused, would read the other's .bib file and embeds.
   const getDocPath = md.manuscriptGetDocumentPath;
   if (typeof getDocPath === 'function') {
     const resolved = getDocPath(state.src);
     if (typeof resolved === 'string' && resolved.length > 0) {
       return resolved;
     }
+  }
+
+  const fallbackPath = md.manuscriptDocumentPath;
+  if (typeof fallbackPath === 'string' && fallbackPath.length > 0) {
+    return fallbackPath;
   }
 
   return undefined;
