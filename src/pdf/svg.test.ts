@@ -160,8 +160,8 @@ describe('SVG compilation', () => {
     const cmap = font.readUInt32BE(font.indexOf('cmap') + 8);
     for (let i = 0; i < font.readUInt16BE(cmap + 2); i++) {
       const record = cmap + 4 + 8 * i;
-      font.writeUInt16BE(font.readUInt16BE(record) === 0 ? 2 : font.readUInt16BE(record), record); // Unicode → ISO
-      if (font.readUInt16BE(record) === 3) font.writeUInt16BE(0, record + 2); // Windows Unicode → symbol
+      // Unicode's records labelled variation sequences (no base map), Windows Unicode's symbol
+      font.writeUInt16BE(font.readUInt16BE(record) === 0 ? 5 : 0, record + 2);
     }
     writeFileSync(symbols, font);
     const symbolic = await compiled('<text font-family="Fancy Sans, serif">Hi</text>', undefined, family => fontAt(family === 'Fancy Sans' ? symbols : undefined));

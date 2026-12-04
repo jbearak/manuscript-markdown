@@ -182,9 +182,10 @@ function usable(font: FontkitFace): boolean {
   return !(fsType?.noEmbedding || fsType?.noSubsetting || fsType?.bitmapOnly);
 }
 
-/** Whether `font` is usable (above) with a Unicode cmap too, for CJK and SVG text */
+/** Whether `font` is usable (above) with a Unicode cmap too (not only
+ *  variation sequences, platform 0 encoding 5), for CJK and SVG text */
 function embeddable(font: FontkitFace): boolean {
-  return usable(font) && (font.cmap.tables ?? []).some(t => t.platformID === 0 || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)));
+  return usable(font) && (font.cmap.tables ?? []).some(t => (t.platformID === 0 && t.encodingID !== 5) || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)));
 }
 
 /** Whether `font` draws `cp`: has a glyph for it with an outline */
@@ -283,6 +284,15 @@ interface IndexedFont extends SystemFont {
   usable: boolean;
 }
 
+/** Mac Roman text, as a Mac name record is in */
+function macRoman(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('macintosh').decode(bytes);
+  } catch {
+    return Buffer.from(bytes).toString('latin1'); // a runtime without the encoding: right for ASCII
+  }
+}
+
 /** A name table's strings by name ID, English where it has several */
 export function nameStrings(table: Buffer): Map<number, string> {
   // Windows English, then Mac English or Unicode, then Windows in another language
@@ -297,7 +307,7 @@ export function nameStrings(table: Buffer): Map<number, string> {
     const id = table.readUInt16BE(at + 6), length = table.readUInt16BE(at + 8), offset = strings + table.readUInt16BE(at + 10);
     if (!r || (best.get(id)?.rank ?? 0) >= r || offset + length > table.length) continue;
     const bytes = table.subarray(offset, offset + length);
-    const text = r === 3 ? bytes.toString('latin1') : Buffer.from(bytes).swap16().toString('utf16le');
+    const text = r === 3 ? macRoman(bytes) : Buffer.from(bytes).swap16().toString('utf16le');
     best.set(id, { rank: r, text });
   }
   return new Map([...best].map(([id, v]) => [id, v.text]));

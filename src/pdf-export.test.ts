@@ -834,6 +834,10 @@ describe('fonts', () => {
     // As Farisi on macOS: its Windows name is in Arabic only
     expect(nameStrings(table([[3, 1, 0x0401, 1, 'فارسي'], [1, 0, 0, 1, 'Farisi']])).get(1)).toBe('Farisi');
     expect(nameStrings(table([[1, 0, 0, 1, 'Mac'], [3, 1, 0x0409, 1, 'Windows']])).get(1)).toBe('Windows');
+    // A Mac name is in Mac Roman: 0x8E is é
+    const mac = table([[1, 0, 0, 1, 'Caf?']]);
+    mac[mac.length - 1] = 0x8e;
+    expect(nameStrings(mac).get(1)).toBe('Café');
   });
 
   it('looks in the folders fonts install to', () => {
