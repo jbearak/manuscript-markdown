@@ -341,6 +341,20 @@ describe('columns', () => {
     expect(linesAt(starts[0], 258).size).toBeGreaterThan(20);
   });
 
+  it('starts a continuous section on a new page where its first line has no room left on this one', async () => {
+    // A page filled to its foot by the first section, then a heading in a continuous one
+    const md = Array.from({ length: 25 }, (_, i) => 'Line ' + i + '.').join('\n\n') + '\n\n# After\n';
+    const { doc, starts } = await pdfWithColumns(md, '<w:cols w:num="1" w:space="720"/>', xml => {
+      const sectPr = /<w:sectPr\b[\s\S]*<\/w:sectPr>/.exec(xml)![0];
+      const last = sectPr.replace(/<w:sectPr\b[^>]*>/, '$&<w:type w:val="continuous"/>');
+      let i = 0;
+      return xml.replace(sectPr, last).replace(/<w:p\b[^>]*>(?!<w:pPr>)/g, m => ++i === 25 ? m + '<w:pPr>' + sectPr + '</w:pPr>' : m);
+    });
+    // The heading goes on page 2, not below page 1's one-inch bottom margin
+    expect(doc.getPageCount()).toBe(2);
+    expect(Math.min(...starts[0].map(s => s.y))).toBeGreaterThan(72);
+  });
+
   it('keeps going where something is taller or wider than a column', async () => {
     const narrow = '<w:cols w:equalWidth="0"><w:col w:w="720" w:space="360"/><w:col w:w="7920"/></w:cols>';
     const { doc } = await pdfWithColumns('Pneumonoultramicroscopicsilicovolcanoconiosis ' + paragraphs(4), narrow);

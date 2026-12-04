@@ -858,6 +858,7 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
     const n = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
     const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
     const w = (width - (n - 1) * space) / n;
+    if (n === 1 || w < 36) return one;
     for (let i = 0; i < n; i++) out.push({ x: i * (w + space), width: w });
   }
   return out.length > 1 && out.every(c => c.width >= 36) ? out : one;

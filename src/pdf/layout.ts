@@ -1250,8 +1250,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           }
           if (!hasContent()) {
             // A column with nothing in it takes the item even if it overflows;
-            // a page whose foot a footnote fills passes it on
-            if (foot().notes.length || page.carry.length) {
+            // one whose foot a footnote fills, or that starts below a section
+            // above it on the page, passes it on
+            if (foot().notes.length || page.carry.length || page.top > page.section.margins.top + 0.01) {
               // Header rows shown again for this item go on with it
               while (page.placed.length && page.placed[page.placed.length - 1].repeated) page.y = page.placed.pop()!.top;
               nextColumn(true);
