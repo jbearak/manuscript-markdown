@@ -8,7 +8,7 @@ import { convertDocxToPdf } from './pdf-export';
 import JSZip from 'jszip';
 import { GifWriter } from 'omggif';
 import { formatNumber, readDocx } from './pdf/docx-model';
-import { bundledFamilyFor, type FaceStyle, FontSet, systemFontDirs, systemFontFinder } from './pdf/fonts';
+import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
 import { renderPdf } from './pdf/layout';
 import fontkit from '@pdf-lib/fontkit';
 
@@ -815,7 +815,25 @@ describe('fonts', () => {
     const noGlyf = Buffer.from(bundled('DejaVuSans.ttf'));
     noGlyf.write('xxxx', noGlyf.indexOf('glyf'), 'latin1');
     expect(await facesOf({ 'd.ttf': noGlyf })).toEqual({ keys: ['Carlito-Regular.ttf'],
-      warnings: ['Font "DejaVu Sans" can\'t be embedded in a PDF (its outlines or license don\'t allow it); the PDF uses Carlito in its place'] });
+      warnings: ['Font "DejaVu Sans" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses Carlito in its place'] });
+  });
+
+  it("reads a font's family from its English name, Windows or Mac, before another language's", () => {
+    /** A name table of [platform, encoding, language, name ID, text] records */
+    const table = (records: [number, number, number, number, string][]) => {
+      const strings = records.map(([platform, , , , text]) => platform === 1 ? Buffer.from(text, 'latin1') : Buffer.from(text, 'utf16le').swap16());
+      const head = Buffer.alloc(6 + 12 * records.length);
+      head.writeUInt16BE(records.length, 2); head.writeUInt16BE(head.length, 4);
+      let at = 0;
+      records.forEach(([platform, encoding, language, id], i) => {
+        [platform, encoding, language, id, strings[i].length, at].forEach((v, j) => head.writeUInt16BE(v, 6 + 12 * i + 2 * j));
+        at += strings[i].length;
+      });
+      return Buffer.concat([head, ...strings]);
+    };
+    // As Farisi on macOS: its Windows name is in Arabic only
+    expect(nameStrings(table([[3, 1, 0x0401, 1, 'فارسي'], [1, 0, 0, 1, 'Farisi']])).get(1)).toBe('Farisi');
+    expect(nameStrings(table([[1, 0, 0, 1, 'Mac'], [3, 1, 0x0409, 1, 'Windows']])).get(1)).toBe('Windows');
   });
 
   it('looks in the folders fonts install to', () => {

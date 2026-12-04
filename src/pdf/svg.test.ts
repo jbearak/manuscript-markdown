@@ -151,9 +151,23 @@ describe('SVG compilation', () => {
     const dict = doc.context.lookup(Object.values(result.resources.Font)[0]) as PDFDict;
     expect(String(dict.get(PDFName.of('BaseFont')))).toContain('Carlito');
     rmSync(path.dirname(noGlyf), { recursive: true });
-    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" can\'t be embedded in a PDF (its outlines or license don\'t allow it); the PDF uses Carlito in its place']);
+    expect([...fonts.warnings]).toEqual(['Font "Fancy Sans" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses Carlito in its place']);
     // A symbol font, whose characters the stand-in doesn't have, is warned of too
     expect((await fontOf('Wingdings, Missing')).warnings).toEqual(['Font "Wingdings" not found; the PDF uses Carlito in its place']);
+    // A symbol font, whose cmap maps no Unicode text, isn't used: its glyphs aren't the text's
+    const symbols = path.join(mkdtempSync(path.join(os.tmpdir(), 'svg-test-')), 'symbols.ttf');
+    const font = Buffer.from(readFileSync(dejavu));
+    const cmap = font.readUInt32BE(font.indexOf('cmap') + 8);
+    for (let i = 0; i < font.readUInt16BE(cmap + 2); i++) {
+      const record = cmap + 4 + 8 * i;
+      font.writeUInt16BE(font.readUInt16BE(record) === 0 ? 2 : font.readUInt16BE(record), record); // Unicode → ISO
+      if (font.readUInt16BE(record) === 3) font.writeUInt16BE(0, record + 2); // Windows Unicode → symbol
+    }
+    writeFileSync(symbols, font);
+    const symbolic = await compiled('<text font-family="Fancy Sans, serif">Hi</text>', undefined, family => fontAt(family === 'Fancy Sans' ? symbols : undefined));
+    rmSync(path.dirname(symbols), { recursive: true });
+    await symbolic.doc.flush();
+    expect(String((symbolic.doc.context.lookup(Object.values(symbolic.result.resources.Font)[0]) as PDFDict).get(PDFName.of('BaseFont')))).toContain('LiberationSerif');
     // A name that is a property of every object isn't a generic family
     expect((await fontOf('Missing, constructor, serif')).base).toContain('LiberationSerif');
   });

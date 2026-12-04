@@ -182,7 +182,7 @@ function usable(font: FontkitFace): boolean {
   return !(fsType?.noEmbedding || fsType?.noSubsetting || fsType?.bitmapOnly);
 }
 
-/** Whether `font` is usable (above) for CJK text: with a Unicode cmap too */
+/** Whether `font` is usable (above) with a Unicode cmap too, for CJK and SVG text */
 function embeddable(font: FontkitFace): boolean {
   return usable(font) && (font.cmap.tables ?? []).some(t => t.platformID === 0 || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)));
 }
@@ -284,9 +284,11 @@ interface IndexedFont extends SystemFont {
 }
 
 /** A name table's strings by name ID, English where it has several */
-function nameStrings(table: Buffer): Map<number, string> {
+export function nameStrings(table: Buffer): Map<number, string> {
+  // Windows English, then Mac English or Unicode, then Windows in another language
   const rank = (platform: number, encoding: number, language: number) =>
-    platform === 3 && (encoding === 1 || encoding === 10) ? (language === 0x409 ? 4 : 3) : platform === 0 ? 2 : platform === 1 && encoding === 0 && language === 0 ? 1 : 0;
+    platform === 3 && (encoding === 1 || encoding === 10) ? (language === 0x409 ? 4 : 1)
+      : platform === 1 && encoding === 0 && language === 0 ? 3 : platform === 0 ? 2 : 0;
   const best = new Map<number, { rank: number; text: string }>();
   const count = table.readUInt16BE(2), strings = table.readUInt16BE(4);
   for (let i = 0; i < count && 6 + 12 * i + 12 <= table.length; i++) {
@@ -295,7 +297,7 @@ function nameStrings(table: Buffer): Map<number, string> {
     const id = table.readUInt16BE(at + 6), length = table.readUInt16BE(at + 8), offset = strings + table.readUInt16BE(at + 10);
     if (!r || (best.get(id)?.rank ?? 0) >= r || offset + length > table.length) continue;
     const bytes = table.subarray(offset, offset + length);
-    const text = r === 1 ? bytes.toString('latin1') : Buffer.from(bytes).swap16().toString('utf16le');
+    const text = r === 3 ? bytes.toString('latin1') : Buffer.from(bytes).swap16().toString('utf16le');
     best.set(id, { rank: r, text });
   }
   return new Map([...best].map(([id, v]) => [id, v.text]));
@@ -448,23 +450,26 @@ export class FontSet {
   }
 
   /** The installed face of `name` in `style`: of the fonts the finder
-   *  matches, the first a PDF can embed (see usable). `found` says whether
-   *  any matched. */
-  private systemFace(name: string, style: FaceStyle): Promise<{ face?: Face; found: boolean }> {
-    const cacheKey = normalizeName(name) + '|' + style;
+   *  matches, the first a PDF can embed (see usable), and with `unicode`,
+   *  that maps Unicode text, as SVG text needs (a symbol font's cmap
+   *  doesn't). `found` says whether one matched that the PDF can't use. */
+  private systemFace(name: string, style: FaceStyle, unicode = false): Promise<{ face?: Face; found: boolean }> {
+    const cacheKey = normalizeName(name) + '|' + style + '|' + unicode;
     let result = this.systemFaces.get(cacheKey);
     if (!result) {
       result = (async () => {
-        const matches = await this.findSystemFonts(name, style);
-        for (const { file, index } of matches) {
+        let found = false;
+        for (const { file, index } of await this.findSystemFonts(name, style)) {
           try {
             const bytes = sfntMember(await fsp.readFile(file), index);
-            if (usable(fontkit.create(bytes) as unknown as FontkitFace)) return { face: await this.load(file + '#' + index, bytes), found: true };
+            const font = fontkit.create(bytes) as unknown as FontkitFace;
+            if (unicode ? embeddable(font) : usable(font)) return { face: await this.load(file + '#' + index, bytes), found: true };
+            found = true;
           } catch {
             // unreadable: try the next
           }
         }
-        return { found: matches.length > 0 };
+        return { found };
       })();
       this.systemFaces.set(cacheKey, result);
     }
@@ -474,7 +479,7 @@ export class FontSet {
   private warnMissing(name: string, found: boolean, style?: FaceStyle) {
     const stand = bundledFamilyFor(name).replace('Liberation', 'Liberation ');
     this.warnings.add(found
-      ? 'Font "' + name + '" can\'t be embedded in a PDF (its outlines or license don\'t allow it); the PDF uses ' + stand + ' in its place'
+      ? 'Font "' + name + '" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses ' + stand + ' in its place'
       : style
         ? 'Font "' + name + '" has no ' + style.replace('BoldItalic', 'bold italic').toLowerCase() + ' face; the PDF uses ' + stand + ' for it'
         : 'Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
@@ -482,14 +487,14 @@ export class FontSet {
 
   /** The face of `name` where the PDF has one, without a warning or a
    *  stand-in: a bundled face with its metrics, else its installed face in
-   *  `style`, else in Regular. For SVG text, whose font-family lists fonts
-   *  to try. */
+   *  `style`, else in Regular, that maps Unicode text. For SVG text, whose
+   *  font-family lists fonts to try. */
   async installed(name: string, style: FaceStyle): Promise<Face | undefined> {
     const key = name.trim().toLowerCase();
     if (!key) return undefined;
     if (Object.prototype.hasOwnProperty.call(METRIC_FACES, key)) return this.bundled(METRIC_FACES[key], style);
     for (const s of style === 'Regular' ? [style] : [style, 'Regular' as FaceStyle]) {
-      const { face } = await this.systemFace(name, s);
+      const { face } = await this.systemFace(name, s, true);
       if (face) return face;
     }
     return undefined;
@@ -499,7 +504,7 @@ export class FontSet {
    *  (see installed), with a warning */
   async standIn(name: string, style: FaceStyle): Promise<Face> {
     if (name.trim()) {
-      const found = (await this.systemFace(name, style)).found || (style !== 'Regular' && (await this.systemFace(name, 'Regular')).found);
+      const found = (await this.systemFace(name, style, true)).found || (style !== 'Regular' && (await this.systemFace(name, 'Regular', true)).found);
       this.warnMissing(name, found);
     }
     return this.bundled(bundledFamilyFor(name), style);
