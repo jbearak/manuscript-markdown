@@ -47,6 +47,10 @@ describe('SVG paths', () => {
     expect(parsePath('M0 0 A1e10 1e10 0 0 1 1 0 L1 10').map(seg => seg[0])).toEqual(['M', 'C', 'L']);
   });
 
+  it("draws nothing of a path that doesn't start with a move", () => {
+    expect(parsePath('L10 10 M0 0 L2 2')).toEqual([]);
+  });
+
   it('draws a path up to its first error', () => {
     expect(parsePath('M0 0 L10 10 L 5 X 20 20')).toEqual([['M', 0, 0], ['L', 10, 10]]);
   });
@@ -70,8 +74,10 @@ describe('SVG values', () => {
   });
 
   it('reads an SVG with a DOCTYPE without its entities, and nothing that is not an SVG', () => {
-    const withDoctype = enc('<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "boom">]><svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
-    expect(parseSvg(withDoctype)?.tag).toBe('svg');
+    const withDoctype = enc('<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "boom">]><svg xmlns="http://www.w3.org/2000/svg"><text>&x;</text></svg>');
+    const root = parseSvg(withDoctype);
+    expect(root?.tag).toBe('svg');
+    expect(JSON.stringify(root)).not.toContain('boom');
     expect(parseSvg(enc('<html/>'))).toBeUndefined();
   });
 });
@@ -161,6 +167,11 @@ describe('SVG compilation', () => {
     expect([...result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
   });
 
+  it('writes the default miter limit for one it cannot read, and draws nothing in an empty viewBox', async () => {
+    expect((await compiled('<path d="M0 0L5 5" stroke="black" style="stroke-miterlimit:initial"/>')).ops).toContain('4 M');
+    expect((await compiled('<rect width="5" height="5"/>', 'width="10" height="10" viewBox="0 0 0 10"')).ops).toBe('');
+  });
+
   it('stops at an operator budget when use repeats a long path', async () => {
     const d = 'M0 0' + ' L1 1'.repeat(5000);
     const { result } = await compiled('<defs><path id="p" d="' + d + '"/><g id="g">' + '<use href="#p"/>'.repeat(30) + '</g></defs>' + '<use href="#g"/>'.repeat(30));
@@ -211,5 +222,10 @@ describe('GIF images', () => {
     const doc = await PDFDocument.create();
     const image = await doc.embedPng(png);
     expect([image.width, image.height]).toEqual([4, 2]);
+    // The first frame's pixels: transparent, then red (the second frame is all red and opaque)
+    const idat = png.indexOf(0x49, 33); // 'I' of IDAT, after the 33-byte signature and IHDR
+    const length = new DataView(png.buffer, png.byteOffset + idat - 4, 4).getUint32(0);
+    const raw = inflateSync(png.subarray(idat + 4, idat + 4 + length));
+    expect([...raw.subarray(1, 9)]).toEqual([0, 0, 0, 0, 255, 0, 0, 255]);
   });
 });

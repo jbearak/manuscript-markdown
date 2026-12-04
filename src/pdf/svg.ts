@@ -75,6 +75,7 @@ const multiply = (m: Matrix, n: Matrix): Matrix => [
   m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
 ];
 
+const finite = (n: number, fallback: number) => isFinite(n) ? n : fallback;
 const NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
 const numbers = (s: string | undefined): number[] => (s?.match(NUMBER) ?? []).map(Number);
 
@@ -259,6 +260,8 @@ export function parsePath(d: string): Segment[] {
     while (i < tokens.length) {
       if (isCmd(tokens[i])) cmd = tokens[i++];
       else if (!cmd || cmd === 'Z' || cmd === 'z' || !isFinite(Number(tokens[i]))) break;
+      // A path starts with a move, else it's in error from the start
+      if (!out.length && cmd !== 'M' && cmd !== 'm') break;
       const rel = cmd === cmd.toLowerCase();
       const ox = rel ? x : 0, oy = rel ? y : 0;
       switch (cmd.toUpperCase()) {
@@ -671,7 +674,7 @@ class Compiler {
       const cap = p['stroke-linecap'], join = p['stroke-linejoin'];
       if (cap === 'round') pre.push(setLineCap(LineCapStyle.Round)); else if (cap === 'square') pre.push(setLineCap(LineCapStyle.Projecting));
       if (join === 'round') pre.push(setLineJoin(LineJoinStyle.Round)); else if (join === 'bevel') pre.push(setLineJoin(LineJoinStyle.Bevel));
-      pre.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [this.doc.context.obj(Math.max(1, Number(p['stroke-miterlimit'] ?? 4)))]));
+      pre.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [this.doc.context.obj(Math.max(1, finite(Number(p['stroke-miterlimit'] ?? 4), 4)))]));
       const dashes = (p['stroke-dasharray'] ?? 'none') === 'none' ? [] : (p['stroke-dasharray'].split(/[\s,]+/).filter(Boolean).map(d => length(d, Math.hypot(...this.viewport) / Math.SQRT2, em) ?? NaN));
       if (dashes.length && dashes.every(d => d >= 0 && isFinite(d)) && dashes.some(d => d > 0)) {
         pre.push(setDashPattern(dashes.length % 2 ? [...dashes, ...dashes] : dashes, length(p['stroke-dashoffset'] ?? '0', Math.hypot(...this.viewport) / Math.SQRT2, em) ?? 0));
@@ -735,7 +738,9 @@ class Compiler {
       const href = n.attrs.href ?? n.attrs['xlink:href'] ?? '';
       const target = href.startsWith('#') ? this.ids.get(href.slice(1)) : undefined;
       if (!target) { if (href) this.note('references outside the SVG'); }
-      else if (this.useDepth < 16) {
+      else if (this.useDepth >= 16) this.note('use nested past 16 deep');
+      else {
+        if (own < 1 && (local(target.tag) === 'g' || local(target.tag) === 'symbol' ? paintsMoreThanOnce(target) : false)) this.note('group opacity');
         this.useDepth++;
         const vb = this.viewport;
         const x = length(n.attrs.x, vb[0]) ?? 0, y = length(n.attrs.y, vb[1]) ?? 0;
@@ -864,7 +869,9 @@ class Compiler {
     // The root's own transform and clip path (SVG 2) aren't drawn
     if (a.transform || (rootProps['clip-path'] && rootProps['clip-path'] !== 'none')) this.note('transforms or clip paths on the root svg');
     if (opacityOf(rootProps.opacity) < 1 && paintsMoreThanOnce(this.root)) this.note('group opacity');
-    if (rootProps.display !== 'none') for (const c of this.root.children) await this.element(c, rootProps, opacityOf(rootProps.opacity));
+    // A viewBox of zero width or height draws nothing
+    const empty = box.length === 4 && !viewBox;
+    if (rootProps.display !== 'none' && !empty) for (const c of this.root.children) await this.element(c, rootProps, opacityOf(rootProps.opacity));
     return new CompiledSvg(this.doc, this.ops, { Font: this.fonts, ExtGState: this.states }, viewBox, a.preserveAspectRatio ?? 'xMidYMid meet', size, this.unsupported);
   }
 }
