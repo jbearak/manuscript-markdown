@@ -122,6 +122,29 @@ describe('SVG compilation', () => {
     expect([...result.unsupported].sort()).toEqual(['filter', 'gradients', 'image elements']);
   });
 
+  it('notes geometry and transforms set in CSS, a transformed root, and even-odd clips of several shapes', async () => {
+    const css = await compiled('<style>.b{width:20px;height:20px} .t{transform:rotate(5deg)}</style><rect class="b"/>');
+    expect([...css.result.unsupported].sort()).toEqual(['CSS transforms', 'geometry set in CSS']);
+    const root = await compiled('<rect width="1" height="1"/>', 'viewBox="0 0 10 10" transform="scale(2)"');
+    expect([...root.result.unsupported]).toEqual(['transforms or clip paths on the root svg']);
+    const clipped = await compiled('<clipPath id="c" clip-rule="evenodd"><rect width="5" height="5" clip-rule="evenodd"/><rect x="2" width="5" height="5" clip-rule="evenodd"/></clipPath><rect width="9" height="9" clip-path="url(#c)"/>');
+    expect([...clipped.result.unsupported]).toEqual(['even-odd clip paths of several shapes']);
+  });
+
+  it('reads percentage opacities', async () => {
+    const { ops, result } = await compiled('<rect width="1" height="1" fill-opacity="50%"/>');
+    expect(ops).toContain('/G0 gs');
+    expect(String(result.resources.ExtGState.G0)).toContain('/ca 0.5');
+  });
+
+  it('fills the box with an SVG sized in percentages, without a viewBox', async () => {
+    const { doc, result } = await compiled('<rect width="10" height="10"/>', 'width="100%" height="100%"');
+    expect(result.size).toEqual({ width: undefined, height: undefined });
+    const form = doc.context.lookup(result.form(30, 30)) as PDFRawStream;
+    // User units are the box's px: 30pt is 40px, scaled by 0.75
+    expect(new TextDecoder().decode(inflateSync(form.getContents()))).toContain('0.75 0 0 0.75 0 0 cm');
+  });
+
   it('fits the viewBox into the box it is drawn in, keeping its aspect ratio', async () => {
     const { doc, result } = await compiled('<rect width="100" height="50"/>');
     const ref = result.form(200, 200);

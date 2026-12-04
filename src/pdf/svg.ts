@@ -153,6 +153,14 @@ export function parseColor(value: string): Color | undefined {
   return undefined;
 }
 
+/** An opacity, a number or a percentage, clamped to 0–1; 1 where it isn't one */
+function opacityOf(value: string | undefined): number {
+  if (value === undefined) return 1;
+  const v = value.trim();
+  const n = v.endsWith('%') ? parseFloat(v) / 100 : Number(v);
+  return isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
+}
+
 // --- Transforms ---
 
 /** An SVG transform list's matrix, or none where it isn't one */
@@ -411,6 +419,7 @@ function viewBoxMatrix(vb: number[], width: number, height: number, aspect: stri
 
 const KNOWN = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use', 'defs', 'symbol',
   'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
+const GEOMETRY = new Set(['x', 'y', 'width', 'height', 'r', 'rx', 'ry', 'cx', 'cy', 'd']);
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 
 class Compiler {
@@ -441,6 +450,9 @@ class Compiler {
     if (/@/.test(css)) this.note('CSS at-rules');
     for (const m of css.replace(/@[^{;]*(\{[^}]*\}|;)/g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)) {
       const decls = declarations(m[2]);
+      // Geometry and transforms set in CSS (SVG 2) aren't read
+      if (Object.keys(decls).some(k => GEOMETRY.has(k))) this.note('geometry set in CSS');
+      if (decls.transform) this.note('CSS transforms');
       for (const sel of m[1].split(',').map(s => s.trim()).filter(Boolean)) {
         const parts = /^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$/.exec(sel);
         if (!parts) { this.note('CSS selectors'); continue; }
@@ -465,7 +477,11 @@ class Compiler {
       if (!r.classes.every(c => classes.includes(c))) continue;
       Object.assign(out, r.decls);
     }
-    if (n.attrs.style) Object.assign(out, declarations(n.attrs.style));
+    if (n.attrs.style) {
+      const inline = declarations(n.attrs.style);
+      if (Object.keys(inline).some(k => GEOMETRY.has(k))) this.note('geometry set in CSS');
+      Object.assign(out, inline);
+    }
     if (out.font) { this.note('the font shorthand'); delete out.font; }
     return out;
   }
@@ -528,7 +544,7 @@ class Compiler {
     const colors = stops.map(s => {
       const p = { ...Object.fromEntries(Object.entries(s.attrs)), ...declarations(s.attrs.style ?? '') };
       const c = parseColor(p['stop-color'] ?? 'black') ?? { rgb: [0, 0, 0] as RGB, alpha: 1 };
-      return { rgb: c.rgb, alpha: c.alpha * Number(p['stop-opacity'] ?? 1) };
+      return { rgb: c.rgb, alpha: c.alpha * opacityOf(p['stop-opacity']) };
     });
     const mean = (i: number) => colors.reduce((s, c) => s + c.rgb[i], 0) / colors.length;
     return { color: { rgb: [mean(0), mean(1), mean(2)], alpha: colors.reduce((s, c) => s + c.alpha, 0) / colors.length }, none: false };
@@ -573,7 +589,7 @@ class Compiler {
     if (target.attrs.clipPathUnits === 'objectBoundingBox') this.note('clip paths in bounding box units');
     const base = this.transformOf(target) ?? IDENTITY;
     const ops: PDFOperator[] = [];
-    let evenOdd = false;
+    let evenOdd = false, shapes = 0;
     for (const c of target.children) {
       if (c.tag === '#text') continue;
       const tag = local(c.tag);
@@ -581,10 +597,13 @@ class Compiler {
       const cp = this.computed(c, {});
       if (cp.display === 'none') continue;
       if ((cp['clip-rule'] ?? '') === 'evenodd') evenOdd = true;
+      shapes++;
       pushAll(ops, pathOperators(this.geometry(c, cp), multiply(base, this.transformOf(c) ?? IDENTITY)));
     }
     // An empty clip path hides the element
     if (!ops.length) ops.push(moveTo(0, 0), closePath());
+    // One PDF clip path can't union several shapes' even-odd regions
+    if (evenOdd && shapes > 1) this.note('even-odd clip paths of several shapes');
     ops.push(evenOdd ? clipEvenOdd() : clip(), endPath());
     return ops;
   }
@@ -632,8 +651,8 @@ class Compiler {
     const width = length(p['stroke-width'] ?? '1', Math.hypot(...this.viewport) / Math.SQRT2, em) ?? 1;
     const doFill = !fillPaint.none && !!fillPaint.color;
     const doStroke = !strokePaint.none && !!strokePaint.color && width > 0;
-    const fa = doFill ? fillPaint.color!.alpha * Number(p['fill-opacity'] ?? 1) * opacity : 1;
-    const sa = doStroke ? strokePaint.color!.alpha * Number(p['stroke-opacity'] ?? 1) * opacity : 1;
+    const fa = doFill ? fillPaint.color!.alpha * opacityOf(p['fill-opacity']) * opacity : 1;
+    const sa = doStroke ? strokePaint.color!.alpha * opacityOf(p['stroke-opacity']) * opacity : 1;
     const pre: PDFOperator[] = [];
     if (fa < 1 || sa < 1) pre.push(setGraphicsState(this.state(Math.max(0, fa), Math.max(0, sa))));
     if (doFill) pre.push(setFillingRgbColor(...fillPaint.color!.rgb));
@@ -664,8 +683,8 @@ class Compiler {
     if (['defs', 'symbol', 'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop'].includes(tag)) return;
     const p = this.computed(n, parent);
     if (p.display === 'none') return;
-    const own = Math.min(1, Math.max(0, Number(p.opacity ?? 1)));
-    const alpha = opacity * (isFinite(own) ? own : 1);
+    const own = opacityOf(p.opacity);
+    const alpha = opacity * own;
     const m = this.transformOf(n);
     const clipOps = this.clipOps(p);
     const wrap = !!(m || clipOps);
@@ -824,11 +843,14 @@ class Compiler {
     const a = this.root.attrs;
     const box = numbers(a.viewBox);
     const viewBox = box.length === 4 && box[2] > 0 && box[3] > 0 ? box as [number, number, number, number] : undefined;
-    const size = { width: length(a.width), height: length(a.height) };
+    // A percentage size is the image box's, which form() fills
+    const absolute = (v: string | undefined) => v && !v.trim().endsWith('%') ? length(v) || undefined : undefined;
+    const size = { width: absolute(a.width), height: absolute(a.height) };
     this.viewport = viewBox ? [viewBox[2], viewBox[3]] : [size.width ?? 100, size.height ?? 100];
     const rootProps = this.computed(this.root, {});
-    const own = Number(rootProps.opacity ?? 1);
-    if (rootProps.display !== 'none') for (const c of this.root.children) await this.element(c, rootProps, isFinite(own) ? Math.min(1, Math.max(0, own)) : 1);
+    // The root's own transform and clip path (SVG 2) aren't drawn
+    if (a.transform || (rootProps['clip-path'] && rootProps['clip-path'] !== 'none')) this.note('transforms or clip paths on the root svg');
+    if (rootProps.display !== 'none') for (const c of this.root.children) await this.element(c, rootProps, opacityOf(rootProps.opacity));
     return new CompiledSvg(this.doc, this.ops, { Font: this.fonts, ExtGState: this.states }, viewBox, a.preserveAspectRatio ?? 'xMidYMid meet', size, this.unsupported);
   }
 }
