@@ -431,12 +431,14 @@ async function noteMarks(docx: Uint8Array) {
     drawn.get(this)!.push(text);
     return original.call(this, text, options);
   };
-  let warnings: string[];
+  let warnings: string[], pdf: Uint8Array;
   try {
-    warnings = (await convertDocxToPdf(docx)).warnings;
+    ({ warnings, pdf } = await convertDocxToPdf(docx));
   } finally {
     PDFPage.prototype.drawText = original;
   }
+  // Each page has text: none is left blank
+  expect((await PDFDocument.load(pdf)).getPageCount()).toBe(drawn.size);
   const pages = [...drawn.values()].map(texts => {
     const body: string[] = [], notes: string[] = [];
     texts.forEach((text, i) => {
@@ -539,6 +541,20 @@ describe('footnote numbering', () => {
     zip.file('word/document.xml', xml.replace('<w:numRestart w:val="continuous"/>', '<w:numRestart w:val="eachPage"/>'));
     const { pages } = await noteMarks(await zip.generateAsync({ type: 'uint8array' }));
     expect(pages.map(p => p.body)).toEqual([['alpha:3', 'bravo:4'], ['charlie:5']]);
+  });
+
+  it('keeps the note of a mark too wide for its cell, split between lines', async () => {
+    const zip = await JSZip.loadAsync(await exported('| A |\n|---|\n| Mark alpha[^a]. |\n\n[^a]: Note alpha.\n', '<w:numFmt w:val="upperRoman"/><w:numStart w:val="38"/>'));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // A column 12pt wide, whose text is 1pt wide inside its margins
+    zip.file('word/document.xml', xml.replace(/<w:gridCol w:w="\d+"\/>/, '<w:gridCol w:w="240"/>').replace(/<w:tcW w:w="\d+" w:type="dxa"\/>/g, '<w:tcW w:w="240" w:type="dxa"/>'));
+    const { pages } = await noteMarks(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.flatMap(p => p.notes)).toEqual(['alpha:XXXVIII']);
+  });
+
+  it('reads a w:numStart that is no integer as unset', async () => {
+    const { pages } = await noteMarks(await exported(notesMarkdown(NAMES.slice(0, 2)), '<w:numFmt w:val="chicago"/><w:numStart w:val="1.5"/>'));
+    expect(pages).toEqual([{ body: ['alpha:*', 'bravo:\u2020'], notes: ['alpha:*', 'bravo:\u2020'] }]);
   });
 
   it("numbers as the document's settings say where no section does", async () => {

@@ -425,6 +425,8 @@ export class Layout {
       if (!box.space && lineEmpty && x + box.width > right + 0.01 && box.split) {
         const parts = box.split(right - x);
         if (parts) {
+          // A note's mark split between lines: the note goes with its end
+          if (box.note) parts[1].note = box.note;
           placed.push({ box: parts[0], x });
           finish();
           boxes.splice(i + 1, 0, parts[1]);

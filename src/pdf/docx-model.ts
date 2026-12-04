@@ -790,7 +790,8 @@ function noteNumbering(sectPr: XmlNode | undefined, settings: XmlNode | undefine
   const restart = value('numRestart');
   return {
     format: format === 'bullet' ? 'decimal' : format,
-    start: num(value('numStart')) ?? 1,
+    // An integer, as the schema says; anything else as if unset
+    start: Number.isInteger(num(value('numStart'))) ? num(value('numStart'))! : 1,
     restart: restart === 'eachSect' || (restart === 'eachPage' && name === 'footnotePr') ? restart : 'continuous',
   };
 }
