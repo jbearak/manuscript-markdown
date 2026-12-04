@@ -8,7 +8,9 @@
 // export once layout has started.
 //
 // What is drawn: svg, g, path, rect, circle, ellipse, line, polyline,
-// polygon, text and tspan (in the bundled face of the font's kind), use,
+// polygon, text and tspan (in the first font of its font-family the PDF has:
+// one installed, else a generic family's bundled face, else the first
+// font's bundled stand-in, with a warning), use,
 // symbol without a viewBox, clipPath, and <style> rules with simple
 // selectors (*, tag, .class, #id); fill, stroke and their opacities, fill
 // and clip rules, stroke width, caps, joins and dashes, opacity, transform,
@@ -29,7 +31,7 @@ import {
   showText, stroke, type PDFDocument, type PDFRef,
 } from 'pdf-lib';
 import { pushAll } from '../arrays';
-import { bundledFamilyFor, type BundledFamily, type Face, type FaceStyle } from './fonts';
+import { type BundledFamily, type Face, type FaceStyle } from './fonts';
 
 // --- The parsed tree ---
 
@@ -374,7 +376,11 @@ function declarations(text: string): Props {
 
 /** What the compiler needs of PDF export's fonts */
 export interface SvgFonts {
-  face(family: BundledFamily, style: FaceStyle): Promise<Face>;
+  /** A font's face, without a warning, where the PDF has one */
+  installed(name: string, style: FaceStyle): Promise<Face | undefined>;
+  /** A font's face, else a stand-in, with a warning */
+  face(name: string, style: FaceStyle): Promise<Face>;
+  bundled(family: BundledFamily, style: FaceStyle): Promise<Face>;
   symbols(): Promise<Face>;
   width(face: Face, text: string, size: number): number;
 }
@@ -770,14 +776,21 @@ class Compiler {
     if (wrap) this.ops.push(popGraphicsState());
   }
 
+  /** The first font of font-family the PDF has: a generic family in the
+   *  bundled face of its kind; with none, the first, which FontSet warns of */
   private async faceFor(p: Props): Promise<Face> {
-    const family = (p['font-family'] ?? 'sans-serif').split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-    const generic: Record<string, BundledFamily> = { serif: 'LiberationSerif', 'sans-serif': 'Carlito', monospace: 'LiberationMono' };
+    const families = fontFamilies(p['font-family'] ?? 'sans-serif');
     const weight = p['font-weight'] ?? 'normal';
     const bold = weight === 'bold' || weight === 'bolder' || Number(weight) >= 600;
     const italic = /italic|oblique/.test(p['font-style'] ?? '');
     const style: FaceStyle = bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular';
-    return this.fontSet.face(generic[family.toLowerCase()] ?? bundledFamilyFor(family), style);
+    for (const { name, quoted } of families) {
+      const generic = quoted ? undefined : GENERIC_FAMILIES[name.toLowerCase()];
+      if (generic) return this.fontSet.bundled(generic, style);
+      const face = await this.fontSet.installed(name, style);
+      if (face) return face;
+    }
+    return families.length ? this.fontSet.face(families[0].name, style) : this.fontSet.bundled('Carlito', style);
   }
 
   private async text(n: SvgNode, p: Props, opacity: number) {
@@ -901,6 +914,23 @@ function paintsMoreThanOnce(n: SvgNode): boolean {
   };
   visit(n);
   return count > 1;
+}
+
+const GENERIC_FAMILIES: Record<string, BundledFamily> = {
+  serif: 'LiberationSerif', 'ui-serif': 'LiberationSerif', math: 'LiberationSerif', fangsong: 'LiberationSerif',
+  monospace: 'LiberationMono', 'ui-monospace': 'LiberationMono',
+  'sans-serif': 'Carlito', 'ui-sans-serif': 'Carlito', 'system-ui': 'Carlito', 'ui-rounded': 'Carlito', cursive: 'Carlito', fantasy: 'Carlito', emoji: 'Carlito',
+};
+
+/** The fonts of a CSS font-family list, in order; a quoted name is never a generic family */
+export function fontFamilies(value: string): { name: string; quoted: boolean }[] {
+  const out: { name: string; quoted: boolean }[] = [];
+  for (const m of value.matchAll(/\s*(?:"([^"]*)"|'([^']*)'|([^,]+))\s*(?:,|$)/g)) {
+    const quoted = m[1] ?? m[2];
+    const name = (quoted ?? m[3] ?? '').trim().replace(/\s+/g, ' ');
+    if (name) out.push({ name, quoted: quoted !== undefined });
+  }
+  return out;
 }
 
 function splitByFace(text: string, face: Face, symbols: Face): { text: string; face: Face }[] {

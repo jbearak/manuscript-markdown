@@ -210,11 +210,7 @@ export class Layout {
     if (data && format === 'svg') {
       if (!this.svgs.has(data)) {
         try {
-          this.svgs.set(data, await compileSvg(this.doc, data, {
-            face: (family, style) => this.fonts.bundled(family, style),
-            symbols: () => this.fonts.symbols(),
-            width: (face, text, size) => this.fonts.width(face, text, size),
-          }));
+          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts));
         } catch {
           this.svgs.set(data, undefined);
         }
