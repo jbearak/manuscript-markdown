@@ -117,10 +117,17 @@ export interface Section {
   pageNumberFormat: string;
   /** Columns the section's text flows in (w:cols); the PDF sets one */
   columns: number;
+  /** How the section numbers its footnotes and endnotes (see noteNumbering) */
+  footnoteNumbering: NoteNumbering;
+  endnoteNumbering: NoteNumbering;
   headers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   footers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   blocks: Block[];
 }
+
+/** How notes are numbered: the format (w:numFmt), the number of the first
+ *  (w:numStart) and where numbering starts again from it (w:numRestart) */
+export interface NoteNumbering { format: string; start: number; restart: 'continuous' | 'eachSect' | 'eachPage' }
 
 export interface DocModel {
   sections: Section[];
@@ -769,7 +776,27 @@ function partBlocks(reader: Reader, part: Part, node: XmlNode = part.node): Bloc
   }
 }
 
-function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: string) => Part | undefined): Omit<Section, 'blocks'> {
+/** How a section numbers its notes, `name` footnotePr or endnotePr
+ *  (ECMA-376 Part 1 §17.11.11, §17.11.17 to §17.11.20): each property its
+ *  section's, else the document's, in settings.xml, else Word's default.
+ *  Word numbers footnotes in decimal and endnotes in lowercase roman
+ *  numerals where nothing says how, and notes in a bullet format in
+ *  decimal ([MS-OI29500] Part 1 Section 17.11.17), as export's own
+ *  numbers, in cross-references, do (noteNumberingOf in md-to-docx.ts).
+ *  Endnotes don't restart on each page: Word offers it only for footnotes */
+function noteNumbering(sectPr: XmlNode | undefined, settings: XmlNode | undefined, name: 'footnotePr' | 'endnotePr'): NoteNumbering {
+  const value = (prop: string) => attr(child(child(sectPr, name), prop), 'val') ?? attr(child(child(settings, name), prop), 'val');
+  const format = value('numFmt') ?? (name === 'endnotePr' ? 'lowerRoman' : 'decimal');
+  const restart = value('numRestart');
+  return {
+    format: format === 'bullet' ? 'decimal' : format,
+    // An integer, as the schema says; anything else as if unset
+    start: Number.isInteger(num(value('numStart'))) ? num(value('numStart'))! : 1,
+    restart: restart === 'eachSect' || (restart === 'eachPage' && name === 'footnotePr') ? restart : 'continuous',
+  };
+}
+
+function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: string) => Part | undefined, settings?: XmlNode): Omit<Section, 'blocks'> {
   const pgSz = child(sectPr, 'pgSz');
   const pgMar = child(sectPr, 'pgMar');
   const m = (name: string, fallback: number) => (num(attr(pgMar, name)) ?? fallback) / 20;
@@ -791,6 +818,8 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
     pageNumberStart: num(attr(pgNumType, 'start')),
     pageNumberFormat: attr(pgNumType, 'fmt') ?? 'decimal',
     // Equal columns give their number (w:num); unequal ones are each a w:col
+    footnoteNumbering: noteNumbering(sectPr, settings, 'footnotePr'),
+    endnoteNumbering: noteNumbering(sectPr, settings, 'endnotePr'),
     columns: Math.max(num(attr(child(sectPr, 'cols'), 'num')) ?? 1, childrenNamed(child(sectPr, 'cols'), 'col').length),
     width, height,
     margins: { top: m('top', 1440), right: m('right', 1440), bottom: m('bottom', 1440), left: m('left', 1440), header: m('header', 720), footer: m('footer', 720) },
@@ -868,12 +897,12 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     if (local(nameOf(el)) === 'p') {
       const sectPr = child(child(el, 'pPr'), 'sectPr');
       if (sectPr && blocks.length > before) {
-        sections.push({ ...readSection(sectPr, reader, id => partXml.get(id)), blocks });
+        sections.push({ ...readSection(sectPr, reader, id => partXml.get(id), settings), blocks });
         blocks = [];
       }
     }
   }
-  const finalSect = readSection(child(body, 'sectPr'), reader, id => partXml.get(id));
+  const finalSect = readSection(child(body, 'sectPr'), reader, id => partXml.get(id), settings);
   sections.push({ ...finalSect, blocks });
   // A section without its own header or footer of a type continues the previous one's
   for (let i = 1; i < sections.length; i++) {
