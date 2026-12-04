@@ -740,7 +740,7 @@ class Compiler {
       if (!target) { if (href) this.note('references outside the SVG'); }
       else if (this.useDepth >= 16) this.note('use nested past 16 deep');
       else {
-        if (own < 1 && (local(target.tag) === 'g' || local(target.tag) === 'symbol' ? paintsMoreThanOnce(target) : false)) this.note('group opacity');
+        if (own < 1 && (local(target.tag) === 'use' || ((local(target.tag) === 'g' || local(target.tag) === 'symbol') && paintsMoreThanOnce(target)))) this.note('group opacity');
         this.useDepth++;
         const vb = this.viewport;
         const x = length(n.attrs.x, vb[0]) ?? 0, y = length(n.attrs.y, vb[1]) ?? 0;
@@ -869,8 +869,8 @@ class Compiler {
     // The root's own transform and clip path (SVG 2) aren't drawn
     if (a.transform || (rootProps['clip-path'] && rootProps['clip-path'] !== 'none')) this.note('transforms or clip paths on the root svg');
     if (opacityOf(rootProps.opacity) < 1 && paintsMoreThanOnce(this.root)) this.note('group opacity');
-    // A viewBox of zero width or height draws nothing
-    const empty = box.length === 4 && !viewBox;
+    // A viewBox of zero width or height draws nothing; a negative one is ignored (SVG 2)
+    const empty = box.length === 4 && (box[2] === 0 || box[3] === 0);
     if (rootProps.display !== 'none' && !empty) for (const c of this.root.children) await this.element(c, rootProps, opacityOf(rootProps.opacity));
     return new CompiledSvg(this.doc, this.ops, { Font: this.fonts, ExtGState: this.states }, viewBox, a.preserveAspectRatio ?? 'xMidYMid meet', size, this.unsupported);
   }

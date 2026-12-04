@@ -170,6 +170,7 @@ describe('SVG compilation', () => {
   it('writes the default miter limit for one it cannot read, and draws nothing in an empty viewBox', async () => {
     expect((await compiled('<path d="M0 0L5 5" stroke="black" style="stroke-miterlimit:initial"/>')).ops).toContain('4 M');
     expect((await compiled('<rect width="5" height="5"/>', 'width="10" height="10" viewBox="0 0 0 10"')).ops).toBe('');
+    expect((await compiled('<rect width="5" height="5"/>', 'width="10" height="10" viewBox="0 0 -10 10"')).ops).not.toBe(''); // a negative viewBox is ignored
   });
 
   it('stops at an operator budget when use repeats a long path', async () => {
