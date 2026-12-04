@@ -6,7 +6,7 @@ This document describes the menus, toolbar buttons, keyboard shortcuts, and mess
 
 ## Editor Toolbar — Markdown Files
 
-When a `.md` file is open, four dropdown menus appear in the editor toolbar. Each menu is a small icon; click it to open the dropdown.
+When a `.md` file is open, four dropdown menus appear in the editor toolbar (three in an untitled file, which has no Bibliography menu). Each menu is a small icon; click it to open the dropdown.
 
 > **Submenus** — some menu items have a small arrow (▸) on the right edge. Hover over them to reveal a nested list of choices.
 >
@@ -116,7 +116,7 @@ Annotation and change-tracking commands — the Markdown equivalent of tracked c
 
 > Look for the **book icon** (codicon `book`) in the editor toolbar.
 
-The same items as the `.bib` file's [Bibliography](#bibliography-1) menu. They act on the file's bibliography, the `.bib` file that export would use: its frontmatter `bibliography:` entry, or `<name>.bib` beside it. Each **Add** item opens that file and appends the entry there. In a remote or web window the menu leaves out the Zotero items, which need Zotero on the same machine.
+The same items as the `.bib` file's [Bibliography](#bibliography-1) menu. They act on the file's bibliography, the `.bib` file that export would use: its frontmatter `bibliography:` entry, or `<name>.bib` beside it. Each **Add** item opens that file and appends the entry there. In a remote or web window the menu leaves out the Zotero items, which need Zotero on the same machine. An untitled file, which has no bibliography yet, doesn't show the menu.
 
 ---
 

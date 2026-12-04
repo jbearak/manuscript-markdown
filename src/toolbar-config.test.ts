@@ -12,13 +12,17 @@ describe('Toolbar Configuration Property-Based Tests', () => {
     return JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
   };
 
+  // The Bibliography menu's commands find the .bib file from the editor's
+  // file, so an untitled editor doesn't get the menu
+  const bibliographyWhen = 'editorLangId == markdown && resourceScheme == file && !isInDiffEditor';
+
   // Helper to get Manuscript Markdown-related toolbar entries
   const getManuscriptMarkdownToolbarEntries = (packageJson: any) => {
     const editorTitleMenu = packageJson.contributes?.menus?.['editor/title'] || [];
     
     return editorTitleMenu.filter((entry: any) => {
       // Only include entries with the markdown-editor when clause
-      if (entry.when !== 'editorLangId == markdown && !isInDiffEditor') {
+      if (entry.when !== 'editorLangId == markdown && !isInDiffEditor' && entry.when !== bibliographyWhen) {
         return false;
       }
       // Check if it's a Manuscript Markdown command
@@ -60,7 +64,9 @@ describe('Toolbar Configuration Property-Based Tests', () => {
             // Check each entry has the correct when clause
             for (const entry of toolbarEntries) {
               expect(entry.when).toBeDefined();
-              expect(entry.when).toBe('editorLangId == markdown && !isInDiffEditor');
+              expect(entry.when).toBe(entry.submenu === 'markdown.bibliography'
+                ? bibliographyWhen
+                : 'editorLangId == markdown && !isInDiffEditor');
             }
             
             return true;
@@ -139,7 +145,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       const formattingIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.formatting');
       const annotationsIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.annotations');
       const bibliographyIndex = editorTitleMenu.findIndex((e: any) =>
-        e.submenu === 'markdown.bibliography' && e.when === 'editorLangId == markdown && !isInDiffEditor');
+        e.submenu === 'markdown.bibliography' && e.when === bibliographyWhen);
       const exportIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.exportDocx');
       
       // All should be found

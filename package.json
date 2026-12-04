@@ -637,7 +637,7 @@
         },
         {
           "submenu": "markdown.bibliography",
-          "when": "editorLangId == markdown && !isInDiffEditor",
+          "when": "editorLangId == markdown && resourceScheme == file && !isInDiffEditor",
           "group": "navigation@102"
         },
         {
