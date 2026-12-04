@@ -288,8 +288,8 @@ export class FontSet {
   private faces = new Map<string, Face>();
   private systemFiles = new Map<string, string | undefined>();
   private widths = new Map<string, number>();
-  /** System files installed() found but can't use */
-  private unembeddable = new Set<string>();
+  /** Whether installed() can use each system file it read */
+  private embeddableFiles = new Map<string, boolean>();
   readonly warnings = new Set<string>();
 
   constructor(private doc: PDFDocument, private findSystemFont: (family: string, style: FaceStyle) => string | undefined = findSystemFontFile,
@@ -369,16 +369,19 @@ export class FontSet {
     if (Object.prototype.hasOwnProperty.call(METRIC_FACES, key)) return this.bundled(METRIC_FACES[key], style);
     for (const s of style === 'Regular' ? [style] : [style, 'Regular' as FaceStyle]) {
       const file = this.systemFile(name, s);
-      if (!file || this.unembeddable.has(file)) continue;
-      const loaded = this.faces.get(file);
-      if (loaded) return loaded;
+      if (!file || this.embeddableFiles.get(file) === false) continue;
+      if (this.embeddableFiles.get(file)) return this.faces.get(file)!;
       try {
         const bytes = readFileSync(file);
-        if (embeddable(fontkit.create(bytes) as unknown as FontkitFace)) return await this.load(file, bytes);
+        if (embeddable(fontkit.create(bytes) as unknown as FontkitFace)) {
+          const face = await this.load(file, bytes);
+          this.embeddableFiles.set(file, true);
+          return face;
+        }
       } catch {
         // unreadable: try the next
       }
-      this.unembeddable.add(file);
+      this.embeddableFiles.set(file, false);
     }
     return undefined;
   }
