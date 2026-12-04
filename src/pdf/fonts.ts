@@ -9,9 +9,15 @@
 //   Liberation Mono is monospaced as Consolas is, a little wider.
 // - Times New Roman, Cambria (Math) and other serif fonts in Liberation
 //   Serif, bundled, which has Times New Roman's metrics.
-// - Any other font in the system's own file of it, where one is found,
-//   else in the bundled face of its kind, with a warning. SVG text tries
-//   each font of its font-family in turn (installed), as a browser does.
+// - Any other font in an installed face of it, where one is found, else
+//   in the bundled face of its kind, with a warning. An installed font is
+//   known by the family its name table gives, whatever its file is called,
+//   and may be one of a collection (.ttc), as Helvetica is on macOS
+//   (systemFontFinder). Only a face with TrueType outlines whose license
+//   allows a subset is used (usable); a CFF face (most .otf) is not, as
+//   pdf-lib writes its subset as TrueType, which readers reject. SVG text
+//   tries each font of its font-family in turn (installed), as a browser
+//   does.
 // - Chinese, Japanese and Korean, which no bundled face has (a CJK face
 //   is tens of MB), in an installed font that has them: the run's East
 //   Asian font (w:eastAsia) where it's installed, else any (see
@@ -27,6 +33,7 @@ import { existsSync, promises as fsp, readdirSync, readFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { PDFDocument, PDFFont } from 'pdf-lib';
+import { pushAll } from '../arrays';
 
 export type FaceStyle = 'Regular' | 'Bold' | 'Italic' | 'BoldItalic';
 export type BundledFamily = 'Carlito' | 'LiberationSerif' | 'LiberationMono';
@@ -167,12 +174,18 @@ interface FontkitFace extends FontkitFont {
 const normalizeName = (name: string) => name.toLowerCase().replace(/[\s_-]/g, '');
 
 /** Whether a PDF can embed a subset of `font` that readers take: TrueType
- *  outlines, a Unicode cmap, and a license that allows it */
-function embeddable(font: FontkitFace): boolean {
+ *  outlines (pdf-lib writes a CFF face's subset as TrueType, which readers
+ *  reject), and a license that allows it */
+function usable(font: FontkitFace): boolean {
   if (!font.directory.tables['glyf']) return false;
-  if (!(font.cmap.tables ?? []).some(t => t.platformID === 0 || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)))) return false;
   const fsType = (font['OS/2'] as { fsType?: Record<string, boolean> } | undefined)?.fsType;
   return !(fsType?.noEmbedding || fsType?.noSubsetting || fsType?.bitmapOnly);
+}
+
+/** Whether `font` is usable (above) with a Unicode cmap too (not only
+ *  variation sequences, platform 0 encoding 5), for CJK and SVG text */
+function embeddable(font: FontkitFace): boolean {
+  return usable(font) && (font.cmap.tables ?? []).some(t => (t.platformID === 0 && t.encodingID !== 5) || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)));
 }
 
 /** Whether `font` draws `cp`: has a glyph for it with an outline */
@@ -254,45 +267,140 @@ const STYLE_WORDS: Record<FaceStyle, RegExp> = {
   BoldItalic: /^bold ?(italic|oblique)$/,
 };
 
-/** A system file of `family` in `style`: .ttf or .otf, whose names say so */
-export function findSystemFontFile(family: string, style: FaceStyle, dirs: string[] = systemFontDirs()): string | undefined {
-  const wanted = family.toLowerCase().replace(/[\s_-]/g, '');
-  const candidates: string[] = [];
-  const visit = (dir: string, depth: number) => {
+/** An installed font: its file, and which font of a collection (.ttc) it is */
+export interface SystemFont {
+  file: string;
+  index: number;
+}
+
+/** The installed fonts of a family in a style, those a PDF can embed first */
+export type SystemFontFinder = (family: string, style: FaceStyle) => SystemFont[] | Promise<SystemFont[]>;
+
+interface IndexedFont extends SystemFont {
+  /** Its family name, normalized, and subfamily, lowercased (name IDs 1 and 2) */
+  family: string;
+  style: string;
+  /** TrueType outlines and a license that allows a subset in a PDF (see usable) */
+  usable: boolean;
+}
+
+// Mac Roman's characters 0x80–0xFF (below, ASCII's), as not every
+// runtime's TextDecoder has the encoding
+const MAC_ROMAN_HIGH = 'ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uf8ffÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ';
+
+/** Mac Roman text, as a Mac name record is in */
+function macRoman(bytes: Uint8Array): string {
+  let text = '';
+  for (const b of bytes) text += b < 0x80 ? String.fromCharCode(b) : MAC_ROMAN_HIGH[b - 0x80];
+  return text;
+}
+
+/** A name table's strings by name ID, English where it has several */
+export function nameStrings(table: Buffer): Map<number, string> {
+  // Windows English, then Mac English or Unicode, then Windows in another language
+  const rank = (platform: number, encoding: number, language: number) =>
+    platform === 3 && (encoding === 1 || encoding === 10) ? (language === 0x409 ? 4 : 1)
+      : platform === 1 && encoding === 0 && language === 0 ? 3 : platform === 0 ? 2 : 0;
+  const best = new Map<number, { rank: number; text: string }>();
+  const count = table.readUInt16BE(2), strings = table.readUInt16BE(4);
+  for (let i = 0; i < count && 6 + 12 * i + 12 <= table.length; i++) {
+    const at = 6 + 12 * i;
+    const r = rank(table.readUInt16BE(at), table.readUInt16BE(at + 2), table.readUInt16BE(at + 4));
+    const id = table.readUInt16BE(at + 6), length = table.readUInt16BE(at + 8), offset = strings + table.readUInt16BE(at + 10);
+    if (!r || (best.get(id)?.rank ?? 0) >= r || offset + length > table.length) continue;
+    const bytes = table.subarray(offset, offset + length);
+    const text = r === 3 ? macRoman(bytes) : Buffer.from(bytes).swap16().toString('utf16le');
+    best.set(id, { rank: r, text });
+  }
+  return new Map([...best].map(([id, v]) => [id, v.text]));
+}
+
+/** The fonts of a font file, read from their table directories, name and
+ *  OS/2 tables only, as a scan of every installed font reads each */
+async function indexFontFile(file: string): Promise<IndexedFont[]> {
+  const handle = await fsp.open(file, 'r');
+  try {
+    const read = async (position: number, length: number) => {
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, position);
+      return buffer.subarray(0, bytesRead);
+    };
+    const head = await read(0, 12);
+    let starts = [0];
+    if (head.toString('latin1', 0, 4) === 'ttcf') {
+      const offsets = await read(12, 4 * Math.min(head.readUInt32BE(8), 256));
+      starts = Array.from({ length: offsets.length >> 2 }, (_, i) => offsets.readUInt32BE(4 * i));
+    }
+    const fonts: IndexedFont[] = [];
+    for (const [index, start] of starts.entries()) {
+      const offsetTable = await read(start, 12);
+      const directory = await read(start + 12, 16 * Math.min(offsetTable.readUInt16BE(4), 256));
+      const tables = new Map<string, { at: number; length: number }>();
+      for (let i = 0; i + 16 <= directory.length; i += 16) {
+        tables.set(directory.toString('latin1', i, i + 4), { at: directory.readUInt32BE(i + 8), length: directory.readUInt32BE(i + 12) });
+      }
+      const name = tables.get('name');
+      if (!name) continue;
+      const names = nameStrings(await read(name.at, Math.min(name.length, 1 << 20)));
+      const os2 = tables.get('OS/2');
+      const fsType = os2 && os2.length >= 10 ? (await read(os2.at + 8, 2)).readUInt16BE(0) : 0;
+      fonts.push({
+        file, index, family: normalizeName(names.get(1) ?? ''), style: (names.get(2) ?? '').toLowerCase(),
+        usable: tables.has('glyf') && !(fsType & 0x0302), // restricted license, no subsetting, bitmap only
+      });
+    }
+    return fonts;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Every font in `dirs` and their subfolders */
+async function indexFonts(dirs: string[]): Promise<IndexedFont[]> {
+  const files: string[] = [];
+  const visit = async (dir: string, depth: number) => {
     let entries: import('fs').Dirent[];
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (depth < 3) visit(full, depth + 1);
-      } else if (/\.(ttf|otf)$/i.test(entry.name) && entry.name.toLowerCase().replace(/[\s_-]/g, '').startsWith(wanted.slice(0, Math.min(wanted.length, 5)))) {
-        candidates.push(full);
+        if (depth < 3) await visit(full, depth + 1);
+      } else if (/\.(ttf|ttc|otf)$/i.test(entry.name)) {
+        files.push(full);
       }
     }
   };
-  for (const dir of dirs) visit(dir, 0);
-  for (const file of candidates) {
-    try {
-      const font = fontkit.create(readFileSync(file)) as unknown as FontkitFont;
-      if ((font.familyName ?? '').toLowerCase().replace(/[\s_-]/g, '') !== wanted) continue;
-      if (STYLE_WORDS[style].test((font.subfamilyName ?? '').toLowerCase())) return file;
-    } catch {
-      // not a font fontkit reads
-    }
+  for (const dir of dirs) await visit(dir, 0);
+  const fonts: IndexedFont[] = [];
+  const unique = [...new Set(files)];
+  // A few files at a time: each is opened while it's read
+  for (let i = 0; i < unique.length; i += 32) {
+    for (const found of await Promise.all(unique.slice(i, i + 32).map(f => indexFontFile(f).catch(() => [])))) pushAll(fonts, found);
   }
-  return undefined;
+  return fonts;
+}
+
+/** A finder of the fonts installed in `dirs`, which reads their names once,
+ *  when it's first asked: a family is known by the name its fonts give
+ *  (name ID 1), not their files', and a collection's fonts are each one */
+export function systemFontFinder(dirs: string[] = systemFontDirs()): SystemFontFinder {
+  let index: Promise<IndexedFont[]> | undefined;
+  return async (family, style) => {
+    index ??= indexFonts(dirs);
+    const wanted = normalizeName(family);
+    const matches = (await index).filter(f => f.family === wanted && STYLE_WORDS[style].test(f.style));
+    return [...matches.filter(f => f.usable), ...matches.filter(f => !f.usable)].map(({ file, index }) => ({ file, index }));
+  };
 }
 
 /** The faces a PDF draws in, embedded in its document as it needs them */
 export class FontSet {
   private faces = new Map<string, Face>();
-  private systemFiles = new Map<string, string | undefined>();
+  private systemFaces = new Map<string, Promise<{ face?: Face; found: boolean }>>();
   private widths = new Map<string, number>();
-  /** Whether installed() can use each system file it read */
-  private embeddableFiles = new Map<string, boolean>();
   readonly warnings = new Set<string>();
 
-  constructor(private doc: PDFDocument, private findSystemFont: (family: string, style: FaceStyle) => string | undefined = findSystemFontFile,
+  constructor(private doc: PDFDocument, private findSystemFonts: SystemFontFinder = systemFontFinder(),
     private fallbackDirs: string[] = systemFontDirs()) {
     doc.registerFontkit(fontkit);
   }
@@ -353,44 +461,63 @@ export class FontSet {
     return this.load(file, readFileSync(bundledFontPath(file)));
   }
 
-  private systemFile(name: string, style: FaceStyle): string | undefined {
-    const cacheKey = name.trim().toLowerCase() + '|' + style;
-    if (!this.systemFiles.has(cacheKey)) this.systemFiles.set(cacheKey, this.findSystemFont(name, style));
-    return this.systemFiles.get(cacheKey);
+  /** The installed face of `name` in `style`: of the fonts the finder
+   *  matches, the first a PDF can embed (see usable), and with `unicode`,
+   *  that maps Unicode text, as SVG text needs (a symbol font's cmap
+   *  doesn't). `found` says whether one matched that the PDF can't use. */
+  private systemFace(name: string, style: FaceStyle, unicode = false): Promise<{ face?: Face; found: boolean }> {
+    const cacheKey = normalizeName(name) + '|' + style + '|' + unicode;
+    let result = this.systemFaces.get(cacheKey);
+    if (!result) {
+      result = (async () => {
+        let found = false;
+        for (const { file, index } of await this.findSystemFonts(name, style)) {
+          try {
+            const bytes = sfntMember(await fsp.readFile(file), index);
+            const font = fontkit.create(bytes) as unknown as FontkitFace;
+            if (unicode ? embeddable(font) : usable(font)) return { face: await this.load(file + '#' + index, bytes), found: true };
+            found = true;
+          } catch {
+            // unreadable: try the next
+          }
+        }
+        return { found };
+      })();
+      this.systemFaces.set(cacheKey, result);
+    }
+    return result;
+  }
+
+  private warnMissing(name: string, found: boolean, style?: FaceStyle) {
+    const stand = bundledFamilyFor(name).replace('Liberation', 'Liberation ');
+    this.warnings.add(found
+      ? 'Font "' + name + '" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses ' + stand + ' in its place'
+      : style
+        ? 'Font "' + name + '" has no ' + style.replace('BoldItalic', 'bold italic').toLowerCase() + ' face; the PDF uses ' + stand + ' for it'
+        : 'Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
   }
 
   /** The face of `name` where the PDF has one, without a warning or a
-   *  stand-in: a bundled face with its metrics, else its installed file in
-   *  `style`, else in Regular. Only a face readers take a subset of counts
-   *  (see embeddable). For SVG text, whose font-family lists fonts to try. */
+   *  stand-in: a bundled face with its metrics, else its installed face in
+   *  `style`, else in Regular, that maps Unicode text. For SVG text, whose
+   *  font-family lists fonts to try. */
   async installed(name: string, style: FaceStyle): Promise<Face | undefined> {
     const key = name.trim().toLowerCase();
     if (!key) return undefined;
     if (Object.prototype.hasOwnProperty.call(METRIC_FACES, key)) return this.bundled(METRIC_FACES[key], style);
     for (const s of style === 'Regular' ? [style] : [style, 'Regular' as FaceStyle]) {
-      const file = this.systemFile(name, s);
-      if (!file || this.embeddableFiles.get(file) === false) continue;
-      if (this.embeddableFiles.get(file)) return this.faces.get(file)!;
-      try {
-        const bytes = readFileSync(file);
-        if (embeddable(fontkit.create(bytes) as unknown as FontkitFace)) {
-          const face = await this.load(file, bytes);
-          this.embeddableFiles.set(file, true);
-          return face;
-        }
-      } catch {
-        // unreadable: try the next
-      }
-      this.embeddableFiles.set(file, false);
+      const { face } = await this.systemFace(name, s, true);
+      if (face) return face;
     }
     return undefined;
   }
 
   /** The bundled face of `name`'s kind, for a font the PDF has no face of
    *  (see installed), with a warning */
-  standIn(name: string, style: FaceStyle): Promise<Face> {
+  async standIn(name: string, style: FaceStyle): Promise<Face> {
     if (name.trim()) {
-      this.warnings.add('Font "' + name + '" not found; the PDF uses ' + bundledFamilyFor(name).replace('Liberation', 'Liberation ') + ' in its place');
+      const found = (await this.systemFace(name, style, true)).found || (style !== 'Regular' && (await this.systemFace(name, 'Regular', true)).found);
+      this.warnMissing(name, found);
     }
     return this.bundled(bundledFamilyFor(name), style);
   }
@@ -399,24 +526,15 @@ export class FontSet {
   async face(name: string, style: FaceStyle): Promise<Face> {
     const key = name.trim().toLowerCase();
     if (!QUIET_SUBSTITUTES.has(key) && key) {
-      const file = this.systemFile(name, style);
-      if (file) {
-        try {
-          return await this.load(file, readFileSync(file));
-        } catch {
-          // fall back to a bundled face
-        }
-      }
-      const stand = bundledFamilyFor(name).replace('Liberation', 'Liberation ');
-      if (style === 'Regular') {
-        this.warnings.add('Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
+      const { face, found } = await this.systemFace(name, style);
+      if (face) return face;
+      if (found || style === 'Regular') {
+        this.warnMissing(name, found);
       } else {
         // A family found without this style: say so; one not found at all is warned about once
-        if (this.systemFile(name, 'Regular')) {
-          this.warnings.add('Font "' + name + '" has no ' + style.replace('BoldItalic', 'bold italic').toLowerCase() + ' face; the PDF uses ' + stand + ' for it');
-        } else {
-          this.warnings.add('Font "' + name + '" not found; the PDF uses ' + stand + ' in its place');
-        }
+        const regular = (await this.findSystemFonts(name, 'Regular')).length > 0;
+        if (regular) this.warnMissing(name, false, style);
+        else this.warnMissing(name, false);
       }
     }
     return this.bundled(bundledFamilyFor(name), style);

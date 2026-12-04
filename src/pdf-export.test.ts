@@ -8,7 +8,7 @@ import { convertDocxToPdf } from './pdf-export';
 import JSZip from 'jszip';
 import { GifWriter } from 'omggif';
 import { formatNumber, readDocx } from './pdf/docx-model';
-import { bundledFamilyFor, findSystemFontFile, FontSet, systemFontDirs } from './pdf/fonts';
+import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
 import { renderPdf } from './pdf/layout';
 import fontkit from '@pdf-lib/fontkit';
 
@@ -767,17 +767,77 @@ describe('fonts', () => {
     expect(bundledFamilyFor('Helvetica')).toBe('Carlito');
   });
 
-  it('finds a system font file by the family and style its names give', () => {
+  it('finds an installed font by the family and style its names give, in a collection too, those a PDF can embed first', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'fonts-'));
+    const bundled = (file: string) => readFileSync(path.join(__dirname, 'pdf-fonts', file));
     try {
-      writeFileSync(path.join(dir, 'Carlito.ttf'), readFileSync(path.join(__dirname, 'pdf-fonts', 'Carlito-Regular.ttf')));
-      writeFileSync(path.join(dir, 'Carlito Bold.ttf'), readFileSync(path.join(__dirname, 'pdf-fonts', 'Carlito-Bold.ttf')));
-      expect(findSystemFontFile('Carlito', 'Regular', [dir])).toBe(path.join(dir, 'Carlito.ttf'));
-      expect(findSystemFontFile('Carlito', 'Bold', [dir])).toBe(path.join(dir, 'Carlito Bold.ttf'));
-      expect(findSystemFontFile('Carlito', 'Italic', [dir])).toBeUndefined();
+      // Files not named for their family, as Arial Black's Ariblk.ttf
+      writeFileSync(path.join(dir, 'c1.ttf'), bundled('Carlito-Regular.ttf'));
+      writeFileSync(path.join(dir, 'x.ttc'), collection([bundled('LiberationMono-Regular.ttf'), bundled('Carlito-Bold.ttf')]));
+      // A font without TrueType outlines (its glyf tag renamed) comes after one with them
+      const noGlyf = Buffer.from(bundled('DejaVuSans.ttf'));
+      noGlyf.write('xxxx', noGlyf.indexOf('glyf'), 'latin1');
+      writeFileSync(path.join(dir, 'a.ttf'), noGlyf);
+      writeFileSync(path.join(dir, 'b.ttf'), bundled('DejaVuSans.ttf'));
+      const find = systemFontFinder([dir]);
+      expect(await find('Carlito', 'Regular')).toEqual([{ file: path.join(dir, 'c1.ttf'), index: 0 }]);
+      expect(await find('carlito', 'Bold')).toEqual([{ file: path.join(dir, 'x.ttc'), index: 1 }]);
+      expect(await find('Carlito', 'Italic')).toEqual([]);
+      expect(await find('DejaVu Sans', 'Regular')).toEqual([{ file: path.join(dir, 'b.ttf'), index: 0 }, { file: path.join(dir, 'a.ttf'), index: 0 }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('sets body text in an installed font from a collection, and not in one a PDF cannot embed', async () => {
+    const bundled = (file: string) => readFileSync(path.join(__dirname, 'pdf-fonts', file));
+    /** The faces body text in DejaVu Sans is drawn in, with `files` installed */
+    const facesOf = async (files: Record<string, Buffer>) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'fonts-'));
+      try {
+        for (const [name, bytes] of Object.entries(files)) writeFileSync(path.join(dir, name), bytes);
+        const { docx } = await convertMdToDocx('---\nfont: DejaVu Sans\n---\n\nText.\n', {});
+        const keys: string[] = [];
+        const { pdf, warnings } = await renderPdf(await readDocx(docx), doc => new class extends FontSet {
+          async face(name: string, style: FaceStyle) {
+            const face = await super.face(name, style);
+            if (name === 'DejaVu Sans') keys.push(path.basename(face.key));
+            return face;
+          }
+        }(doc, systemFontFinder([dir]), [dir]));
+        expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
+        return { keys: [...new Set(keys)], warnings };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(await facesOf({ 'fonts.ttc': collection([bundled('Carlito-Bold.ttf'), bundled('DejaVuSans.ttf')]) })).toEqual({ keys: ['fonts.ttc#1'], warnings: [] });
+    const noGlyf = Buffer.from(bundled('DejaVuSans.ttf'));
+    noGlyf.write('xxxx', noGlyf.indexOf('glyf'), 'latin1');
+    expect(await facesOf({ 'd.ttf': noGlyf })).toEqual({ keys: ['Carlito-Regular.ttf'],
+      warnings: ['Font "DejaVu Sans" can\'t be embedded in a PDF (it has PostScript outlines or only symbols, or its license forbids it); the PDF uses Carlito in its place'] });
+  });
+
+  it("reads a font's family from its English name, Windows or Mac, before another language's", () => {
+    /** A name table of [platform, encoding, language, name ID, text] records */
+    const table = (records: [number, number, number, number, string][]) => {
+      const strings = records.map(([platform, , , , text]) => platform === 1 ? Buffer.from(text, 'latin1') : Buffer.from(text, 'utf16le').swap16());
+      const head = Buffer.alloc(6 + 12 * records.length);
+      head.writeUInt16BE(records.length, 2); head.writeUInt16BE(head.length, 4);
+      let at = 0;
+      records.forEach(([platform, encoding, language, id], i) => {
+        [platform, encoding, language, id, strings[i].length, at].forEach((v, j) => head.writeUInt16BE(v, 6 + 12 * i + 2 * j));
+        at += strings[i].length;
+      });
+      return Buffer.concat([head, ...strings]);
+    };
+    // As Farisi on macOS: its Windows name is in Arabic only
+    expect(nameStrings(table([[3, 1, 0x0401, 1, 'فارسي'], [1, 0, 0, 1, 'Farisi']])).get(1)).toBe('Farisi');
+    expect(nameStrings(table([[1, 0, 0, 1, 'Mac'], [3, 1, 0x0409, 1, 'Windows']])).get(1)).toBe('Windows');
+    // A Mac name is in Mac Roman: 0x8E is é
+    const mac = table([[1, 0, 0, 1, 'Caf?']]);
+    mac[mac.length - 1] = 0x8e;
+    expect(nameStrings(mac).get(1)).toBe('Café');
   });
 
   it('looks in the folders fonts install to', () => {
