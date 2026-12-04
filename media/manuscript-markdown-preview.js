@@ -58,8 +58,9 @@
       target = target.parentElement;
     }
     if (!target || target === document.body) return;
-    // A citation's popup shows in its place (see below)
-    if (e.target.closest && e.target.closest('.manuscript-markdown-citation')) return;
+    // A citation's popup shows in its place, with these comments (see below)
+    var cited = e.target.closest && e.target.closest('.manuscript-markdown-citation');
+    if (cited && cited.querySelector('.manuscript-markdown-citation-popup')) return;
 
     var comments = collectComments(target);
     if (comments.length === 0) return;
@@ -138,6 +139,16 @@
     if (!content) return;
     tooltip.style.display = 'none';
     citationPopup.textContent = '';
+    // The comments on what holds the citation, which the tooltip would show
+    // there, first: a comment on a highlight of the citation alone has no
+    // other text to hover
+    var comments = collectComments(citation);
+    if (comments.length > 0) {
+      var commentText = document.createElement('div');
+      commentText.className = 'manuscript-markdown-citation-comments';
+      commentText.textContent = comments.join('\n\u2500\u2500\u2500\n');
+      citationPopup.appendChild(commentText);
+    }
     for (var i = 0; i < content.childNodes.length; i++) {
       citationPopup.appendChild(content.childNodes[i].cloneNode(true));
     }

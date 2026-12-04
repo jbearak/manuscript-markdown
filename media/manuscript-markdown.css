@@ -113,6 +113,13 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-citation-item {
   display: block;
 }
+/* The comments on what holds the citation, above its entries */
+.manuscript-markdown-citation-comments {
+  white-space: pre-wrap;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+}
 .manuscript-markdown-citation-item + .manuscript-markdown-citation-item {
   margin-top: 6px;
   padding-top: 6px;

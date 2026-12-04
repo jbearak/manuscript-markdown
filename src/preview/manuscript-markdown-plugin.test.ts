@@ -2450,21 +2450,37 @@ describe('Embed preview document resolution', () => {
     expect(html).toContain('Carol');
   });
 
-  it('prefers manuscriptDocumentPath over manuscriptGetDocumentPath once set', () => {
+  it('prefers the document whose text is the source over manuscriptDocumentPath', () => {
+    // A locked preview of one document, rendered while another is focused
+    const resolver = makeEmbedResolver({
+      '/focused/data.csv': 'Name,Age\nDana,35',
+      '/previewed/data.csv': 'Name,Age\nEvan,28',
+    });
+    const html = renderWithEmbedSetup(
+      '<!-- embed: data.csv -->',
+      resolver,
+      undefined,
+      '/focused/file.md',
+      () => '/previewed/file.md',
+    );
+
+    expect(html).toContain('Evan');
+    expect(html).not.toContain('Dana');
+  });
+
+  it('falls back to manuscriptDocumentPath when no open document has the source', () => {
     const resolver = makeEmbedResolver({
       '/cached/data.csv': 'Name,Age\nDana,35',
-      '/dynamic/data.csv': 'Name,Age\nEvan,28',
     });
     const html = renderWithEmbedSetup(
       '<!-- embed: data.csv -->',
       resolver,
       undefined,
       '/cached/file.md',
-      () => '/dynamic/file.md',
+      () => undefined,
     );
 
     expect(html).toContain('Dana');
-    expect(html).not.toContain('Evan');
   });
 });
 

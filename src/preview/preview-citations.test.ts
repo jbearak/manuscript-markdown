@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { clearPreviewCitationCaches, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { cachedBibliographyFileCount, clearPreviewCitationCaches, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -431,6 +431,76 @@ describe('preview citations', () => {
       writeFileSync(join(dir, 'mine.csl'), apa.replace(/<citation\b[\s\S]*<\/citation>/, '<citation><layout prefix="[" suffix="]"><text variable="title"/></layout></citation>'));
       clearPreviewCitationCaches();
       expect(shown()).toBe('Text [A Book about $5 Things].');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
+  });
+});
+
+describe('preview citations read only what a document needs', () => {
+  test('a document whose only @ is an email address reads no .bib file and makes no engine', () => {
+    let reads = 0;
+    const options: PreviewCitationOptions = { readBibliography: () => { reads++; return { path: BIB_PATH, text: BIB }; } };
+    const shown = previewCitations('Email team@example.org, or see [the site](https://example.org).\n', DOC_PATH, options);
+    expect(reads).toBe(0);
+    expect(shown.engine).toBeUndefined();
+  });
+
+  test('a document with no cited entry makes no engine', () => {
+    const shown = previewCitations('See [@nobody].\n', DOC_PATH, citationOptions());
+    expect(shown.engine).toBeUndefined();
+    expect(shown.missingKeys).toEqual(['nobody']);
+  });
+
+  test('a citation only in a note still shows as export shows it', () => {
+    const html = render('Text.[^1]\n\n[^1]: See [@doe2019].\n');
+    expect(previewCitations('Text.[^1]\n\n[^1]: See [@doe2019].\n', DOC_PATH, citationOptions()).engine).toBeDefined();
+    expect(shownText(html)).toContain('Doe');
+    expect(shownText(html)).not.toContain('@doe2019');
+  });
+
+  test('a missing-key note is still hidden in a document with no citation', () => {
+    const html = render('Text.\n\nCitation data for @gone was not found in the bibliography file.\n');
+    expect(shownText(html)).not.toContain('Citation data');
+  });
+
+  test('the text of only the last few .bib files read is kept', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-bib-cache-'));
+    try {
+      clearPreviewCitationCaches();
+      for (let i = 0; i < 12; i++) {
+        writeFileSync(join(dir, 'paper' + i + '.bib'), BIB);
+        expect(readBibliographyFile(join(dir, 'paper' + i + '.md'), undefined, undefined)?.text).toBe(BIB);
+      }
+      expect(cachedBibliographyFileCount()).toBeLessThanOrEqual(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
+  });
+
+  test('a locked preview reads the .bib file of the document it shows, not of the one focused', () => {
+    // VS Code parses with no currentDocument; the extension finds the
+    // document by its text, while the path it latched onto is the focused one
+    const dir = mkdtempSync(join(tmpdir(), 'preview-locked-'));
+    try {
+      const docs: Record<string, string> = {};
+      for (const name of ['Smith', 'Jones']) {
+        mkdirSync(join(dir, name));
+        const doc = join(dir, name, 'paper.md');
+        docs[name] = doc;
+        writeFileSync(doc, name + ' manuscript [@key].\n');
+        writeFileSync(join(dir, name, 'paper.bib'), '@book{key, author={' + name + ', Alice}, year={2020}, title={' + name + ' title}}\n');
+      }
+      const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+      md.manuscriptCitationOptions = {};
+      md.manuscriptDocumentPath = docs.Jones;
+      md.manuscriptGetDocumentPath = src => Object.values(docs).find(doc => readFileSync(doc, 'utf8') === src);
+      md.use(manuscriptMarkdownPlugin);
+      const tokens = md.parse('Smith manuscript [@key].\n', {});
+      const html = md.renderer.render(tokens, md.options, { currentDocument: { fsPath: docs.Smith } });
+      expect(previewParts(html).paragraphs[0]).toBe('Smith manuscript (Smith, 2020).');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();

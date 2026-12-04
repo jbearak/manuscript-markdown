@@ -108,6 +108,9 @@ export function readBibliographyFile(docPath: string, bibliography: string | und
   return undefined;
 }
 
+// How many of each the caches below keep, the last used
+const CACHE_SIZE = 4;
+
 // The text of each file read, by its path, while its modification time and size are the same
 const fileCache = new Map<string, { mtimeMs: number; size: number; text: string }>();
 
@@ -115,9 +118,18 @@ function readCached(path: string): string | undefined {
   try {
     const stat = statSync(path);
     const cached = fileCache.get(path);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.text;
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      // Last used last, as remember keeps its caches
+      fileCache.delete(path);
+      fileCache.set(path, cached);
+      return cached.text;
+    }
     const text = readFileSync(path, 'utf8');
+    fileCache.delete(path);
     fileCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+    // As many as the other caches keep, so the text of every .bib file a
+    // preview has read isn't kept for the session
+    if (fileCache.size > CACHE_SIZE) fileCache.delete(fileCache.keys().next().value!);
     return text;
   } catch {
     return undefined;
@@ -130,7 +142,6 @@ const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLine
 // reads its style, which takes a good part of a second for some, so each
 // render registers its keys again with one already made (see updateItems).
 const engineCache = new Map<string, { engine?: CiteprocEngine }>();
-const CACHE_SIZE = 4;
 
 function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
   const cached = cache.get(key);
@@ -144,6 +155,11 @@ function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
   cache.set(key, made);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return made;
+}
+
+/** How many .bib texts the preview keeps, for tests */
+export function cachedBibliographyFileCount(): number {
+  return fileCache.size;
 }
 
 /** Forget what was read and made, as when a .bib or .csl file changes */
@@ -188,18 +204,27 @@ export function previewCitations(
   // Every citation, and every note of a missing key, holds an @: a
   // document with none has nothing to show, and the preview reads it no
   // further. An embed, a table in HTML, holds none export reads.
-  if (!source.includes('@')) {
-    return { entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], missingKeys: [], hangingIndent: true, noteLines: new Set() };
-  }
+  const none = (noteLines: Set<number>): PreviewCitations =>
+    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], missingKeys: [], hangingIndent: true, noteLines });
+  if (!source.includes('@')) return none(new Set());
   const { metadata, body } = parseFrontmatter(source);
+  const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
+  const noteLines = new Set([...missingKeyNoteLines(body) ?? []].map(line => line + frontmatterLines));
+  // A citation is in brackets, its @ after the [: a document with none, as
+  // one whose only @ is an email address's, has no .bib file to read
+  const bracket = source.indexOf('[');
+  if (bracket < 0 || source.indexOf('@', bracket) < 0) return none(noteLines);
   const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
   const { entries, keyLines } = file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
   // As export: a style only where there's a .bib file, APA where the
   // frontmatter names none and it has entries
   const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
+  const { citedKeys, missingKeys } = citationKeysAsExported(source, entries);
+  // An engine, which reads the style and holds every entry, only where an
+  // entry is cited
   let engine: CiteprocEngine | undefined;
-  if (file && styleName) {
+  if (file && styleName && citedKeys.length > 0) {
     const sourceDir = docPath ? dirname(docPath) : undefined;
     const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0');
     engine = remember(engineCache, key,
@@ -207,14 +232,11 @@ export function previewCitations(
     // A style not found is looked for again on the next render, as it may be there by then
     if (!engine) engineCache.delete(key);
   }
-  const { citedKeys, missingKeys } = citationKeysAsExported(source, entries);
   // Registered again on every render, as the engine may be one made before
   engine?.updateItems(citedKeys);
   const bibliography = engine && citedKeys.length > 0 ? bibliographyShown(engine) ?? [] : [];
   const entryHtml = new Map<string, string>();
   for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
-  const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
-  const noteLines = new Set([...missingKeyNoteLines(body) ?? []].map(line => line + frontmatterLines));
   return {
     entries,
     engine,
