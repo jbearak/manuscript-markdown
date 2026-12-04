@@ -588,6 +588,23 @@ describe('line heights', () => {
     expect(continued).toBeCloseTo(first, 1);
   });
 
+  it('leaves room at the break for the top border the rest of a split row draws there', async () => {
+    // The table's first row, no header, split: a 0.5pt border below its cells, and insideH, which its rest draws at the break, of `sz`
+    const continued = async (sz: number) => {
+      const long = Array.from({ length: 900 }, (_, i) => 'line' + i).join(' ');
+      const zip = await JSZip.loadAsync((await convertMdToDocx('---\ntable-borders: none\n---\n\n| ' + long + ' | I |\n|---|---|\n| r1 | a |\n', {})).docx);
+      const xml = (await zip.file('word/document.xml')!.async('string'))
+        .replace('<w:tblHeader/>', '')
+        .replace('<w:tblPr>', '<w:tblPr><w:tblBorders><w:insideH w:val="single" w:sz="' + sz + '" w:space="0" w:color="auto"/></w:tblBorders>')
+        .replace(/<w:tcPr>/g, '<w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders>');
+      zip.file('word/document.xml', xml);
+      const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+      return pages[1].find(r => r.text.startsWith('line'))!.y;
+    };
+    // A 3pt insideH puts the rest's text 2.5pt lower than a 0.5pt one
+    expect(await continued(4) - await continued(24)).toBeCloseTo(2.5, 1);
+  });
+
   it('ends the page foot with its last note, not the space after it', async () => {
     const { doc } = await pdfOf('Text.[^1]\n\n[^1]: The note.\n');
     // The note's baseline just above the one-inch bottom margin, not a paragraph's space after above it
