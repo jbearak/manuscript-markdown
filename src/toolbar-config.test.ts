@@ -14,8 +14,8 @@ describe('Toolbar Configuration Property-Based Tests', () => {
 
   // The Bibliography menu's commands find the .bib file from the editor's
   // file (vscode-remote in the workbench of a remote window), so an
-  // untitled editor doesn't get the menu
-  const bibliographyWhen = 'editorLangId == markdown && (resourceScheme == file || resourceScheme == vscode-remote) && !isInDiffEditor';
+  // untitled editor, or a local file in a remote window, doesn't get the menu
+  const bibliographyWhen = 'editorLangId == markdown && ((resourceScheme == file && !remoteName) || resourceScheme == vscode-remote) && !isInDiffEditor';
 
   // Helper to get Manuscript Markdown-related toolbar entries
   const getManuscriptMarkdownToolbarEntries = (packageJson: any) => {
