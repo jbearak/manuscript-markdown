@@ -644,11 +644,38 @@ describe('more edge cases', () => {
     expect(doc.getPageCount()).toBe(2);
   });
 
-  it("keeps a row's lines before a long note's reference on the page", async () => {
+  it("keeps a row's lines down to a long note's reference on their page, the note continuing below them", async () => {
+    // Each page's text, `markdown`'s document.xml edited by `edit`; a blank page too
+    const pageTexts = async (markdown: string, edit: (xml: string) => string = xml => xml) => {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(markdown, {})).docx);
+      zip.file('word/document.xml', edit(await zip.file('word/document.xml')!.async('string')));
+      const docx = await zip.generateAsync({ type: 'uint8array' });
+      const texts = (await drawnText(docx)).map(page => page.map(r => r.text));
+      expect(texts.length).toBe((await PDFDocument.load((await convertDocxToPdf(docx)).pdf)).getPageCount());
+      return texts;
+    };
+    const note = (n: number) => Array.from({ length: n }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
+    // A0–A19 and MID on page 1, its note starting below them; the rest of B on page 2, as LibreOffice sets it
     const cell = Array.from({ length: 20 }, (_, i) => 'A' + i).join('<br>') + '<br>MID[^1]<br>' + Array.from({ length: 20 }, (_, i) => 'B' + i).join('<br>');
-    const note = Array.from({ length: 120 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
-    // A0–A19 on page 1; MID with its note on page 2; the rest of B on page 3
-    expect((await pdfOf('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(3);
+    const row = await pageTexts('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note(120) + '\n');
+    expect(row.length).toBe(2);
+    expect([row[0].includes('MID'), row[0].includes('Note'), row[0].includes('B0'), row[1].includes('B0')]).toEqual([true, true, false, true]);
+    const intro = Array.from({ length: 10 }, (_, i) => 'Intro ' + i + '.').join('\n\n');
+    // A row that can't split, its reference in its middle: on the next page with all its note
+    const kept = await pageTexts(intro + '\n\n| H |\n|---|\n| ' + Array.from({ length: 20 }, (_, i) => 'A' + i).join('<br>') + '<br>MID[^1]<br>B0 |\n\n[^1]: ' + note(80) + '\n',
+      xml => xml.replace(/<w:tr>(?=<w:tc>)/g, '<w:tr><w:trPr><w:cantSplit/></w:trPr>'));
+    expect(kept.length).toBe(2);
+    expect([kept[0].includes('MID'), kept[1].includes('MID'), kept[1].includes('Note')]).toEqual([false, true, true]);
+    // Nor one taller than its text (an at-least height), with a line after the reference
+    const tall = await pageTexts(intro + '\n\n| H |\n|---|\n| A<br>MID[^1]<br>B |\n\n[^1]: ' + note(80) + '\n',
+      xml => xml.replace(/<w:tr>(?=<w:tc>)/g, '<w:tr><w:trPr><w:trHeight w:val="4000" w:hRule="atLeast"/></w:trPr>'));
+    expect(tall.length).toBe(2);
+    expect([tall[0].includes('MID'), tall[1].includes('MID')]).toEqual([false, true]);
+    // A reference cell with space after its paragraph, beside a cell whose text goes on below
+    // the reference: the row splits there, the lines below it on the next page
+    const spaced = await pageTexts(intro + '\n\n| H | I |\n|---|---|\n| MID[^1] | Z0<br>Z1<br>Z2 |\n\n[^1]: ' + note(120) + '\n',
+      xml => { const at = xml.lastIndexOf('w:after="0"', xml.indexOf('>MID<')); return xml.slice(0, at) + 'w:after="900"' + xml.slice(at + 11); });
+    expect([spaced[0].includes('MID'), spaced[0].includes('Z2'), spaced[1].includes('Z2')]).toEqual([true, false, true]);
   });
 
   it("repeats a table's header rows above a row whose note continues on the next page", async () => {
