@@ -118,6 +118,7 @@ const NAMED = Object.fromEntries(('aliceblue:f0f8ff antiquewhite:faebd7 aqua:00f
   + 'wheat:f5deb3 white:ffffff whitesmoke:f5f5f5 yellow:ffff00 yellowgreen:9acd32').split(' ').map(pair => pair.split(':')));
 
 function hslToRgb(h: number, s: number, l: number): RGB {
+  h = (h % 360 + 360) % 360;
   const k = (n: number) => (n + h / 30) % 12;
   const a = s * Math.min(l, 1 - l);
   const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
@@ -217,7 +218,7 @@ function arc(x1: number, y1: number, rx: number, ry: number, angle: number, larg
   let delta = angleOf((xp - cxp) / rx, (yp - cyp) / ry, (-xp - cxp) / rx, (-yp - cyp) / ry);
   if (!sweep && delta > 0) delta -= 2 * Math.PI;
   if (sweep && delta < 0) delta += 2 * Math.PI;
-  const parts = Math.ceil(Math.abs(delta) / (Math.PI / 2) - 1e-9);
+  const parts = Math.max(1, Math.ceil(Math.abs(delta) / (Math.PI / 2) - 1e-9));
   const step = delta / parts, t = 4 / 3 * Math.tan(step / 4);
   const point = (a: number): [number, number] => [cx + rx * Math.cos(a) * cos - ry * Math.sin(a) * sin, cy + rx * Math.cos(a) * sin + ry * Math.sin(a) * cos];
   const deriv = (a: number): [number, number] => [-rx * Math.sin(a) * cos - ry * Math.cos(a) * sin, -rx * Math.sin(a) * sin + ry * Math.cos(a) * cos];
@@ -419,7 +420,8 @@ function viewBoxMatrix(vb: number[], width: number, height: number, aspect: stri
 
 const KNOWN = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use', 'defs', 'symbol',
   'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
-const GEOMETRY = new Set(['x', 'y', 'width', 'height', 'r', 'rx', 'ry', 'cx', 'cy', 'd']);
+const MAX_ELEMENTS = 100000;
+const GEOMETRY = new Set(['x', 'y', 'width', 'height', 'r', 'rx', 'ry', 'cx', 'cy', 'x1', 'y1', 'x2', 'y2', 'd']);
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 
 class Compiler {
@@ -432,6 +434,8 @@ class Compiler {
   private ids = new Map<string, SvgNode>();
   private rules: Rule[] = [];
   private useDepth = 0;
+  /** Elements drawn so far: use can repeat a group of uses, so depth alone doesn't bound the work */
+  private visited = 0;
 
   constructor(private doc: PDFDocument, private fontSet: SvgFonts, private root: SvgNode) {
     const index = (n: SvgNode) => {
@@ -596,7 +600,7 @@ class Compiler {
       const tag = local(c.tag);
       if (!SHAPES.has(tag)) { if (!['title', 'desc'].includes(tag)) this.note('clip paths of ' + tag); continue; }
       const cp = this.computed(c, clipProps);
-      if (cp.display === 'none') continue;
+      if (cp.display === 'none' || cp.visibility === 'hidden' || cp.visibility === 'collapse') continue;
       if ((cp['clip-rule'] ?? '') === 'evenodd') evenOdd = true;
       shapes++;
       pushAll(ops, pathOperators(this.geometry(c, cp), multiply(base, this.transformOf(c) ?? IDENTITY)));
@@ -669,7 +673,7 @@ class Compiler {
       pre.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [this.doc.context.obj(Math.max(1, Number(p['stroke-miterlimit'] ?? 4)))]));
       const dashes = (p['stroke-dasharray'] ?? 'none') === 'none' ? [] : (p['stroke-dasharray'].split(/[\s,]+/).filter(Boolean).map(d => length(d, Math.hypot(...this.viewport) / Math.SQRT2, em) ?? NaN));
       if (dashes.length && dashes.every(d => d >= 0 && isFinite(d)) && dashes.some(d => d > 0)) {
-        pre.push(setDashPattern(dashes.length % 2 ? [...dashes, ...dashes] : dashes, length(p['stroke-dashoffset'] ?? '0', 0, em) ?? 0));
+        pre.push(setDashPattern(dashes.length % 2 ? [...dashes, ...dashes] : dashes, length(p['stroke-dashoffset'] ?? '0', Math.hypot(...this.viewport) / Math.SQRT2, em) ?? 0));
       }
     }
     const evenOdd = p['fill-rule'] === 'evenodd';
@@ -682,6 +686,7 @@ class Compiler {
 
   async element(n: SvgNode, parent: Props, opacity: number): Promise<void> {
     if (n.tag === '#text') return;
+    if (++this.visited > MAX_ELEMENTS) { this.note('more than ' + MAX_ELEMENTS + ' elements'); return; }
     const tag = local(n.tag);
     if (!isSvg(n.tag)) return; // an editor's own elements (sodipodi:, inkscape:)
     if (!KNOWN.has(tag)) { this.note(tag + ' elements'); return; }
@@ -837,8 +842,8 @@ class Compiler {
       const dx = c.anchor === 'middle' ? -c.width / 2 : c.anchor === 'end' ? -c.width : 0;
       for (const piece of c.pieces) {
         const { pre, paint } = this.paintOps({ ...piece.props, stroke: 'none' }, opacity);
-        if (!paint) continue;
         if (piece.props.stroke && piece.props.stroke !== 'none') this.note('stroked text');
+        if (!paint) continue;
         const name = this.fontName(piece.face);
         pushAll(this.ops, [pushGraphicsState(), ...pre, beginText(), setFontAndSize(name, piece.size),
           setTextMatrix(1, 0, 0, -1, piece.x + dx, piece.y), showText(piece.face.pdf.encodeText(piece.text)), endText(), popGraphicsState()]);
@@ -858,6 +863,7 @@ class Compiler {
     const rootProps = this.computed(this.root, {});
     // The root's own transform and clip path (SVG 2) aren't drawn
     if (a.transform || (rootProps['clip-path'] && rootProps['clip-path'] !== 'none')) this.note('transforms or clip paths on the root svg');
+    if (opacityOf(rootProps.opacity) < 1 && this.root.children.filter(c => c.tag !== '#text').length > 1) this.note('group opacity');
     if (rootProps.display !== 'none') for (const c of this.root.children) await this.element(c, rootProps, opacityOf(rootProps.opacity));
     return new CompiledSvg(this.doc, this.ops, { Font: this.fonts, ExtGState: this.states }, viewBox, a.preserveAspectRatio ?? 'xMidYMid meet', size, this.unsupported);
   }

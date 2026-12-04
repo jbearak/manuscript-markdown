@@ -66,9 +66,14 @@ export function rgbaToPng(width: number, height: number, rgba: Uint8Array): Uint
   return png;
 }
 
+const MAX_GIF_PIXELS = 50_000_000;
+
 /** A GIF's first frame, as a PNG, on the transparent canvas its screen size gives it */
 export function gifToPng(data: Uint8Array): Uint8Array {
   const reader = new GifReader(data);
+  // A few bytes can declare a huge screen: refuse one past the budget rather than allocate it
+  const frame = reader.frameInfo(0);
+  if (reader.width * reader.height > MAX_GIF_PIXELS || frame.width * frame.height > MAX_GIF_PIXELS) throw new Error('GIF too large');
   const rgba = new Uint8Array(reader.width * reader.height * 4);
   reader.decodeAndBlitFrameRGBA(0, rgba);
   return rgbaToPng(reader.width, reader.height, rgba);

@@ -43,6 +43,10 @@ describe('SVG paths', () => {
     expect(Math.min(...ys)).toBeLessThan(-10);
   });
 
+  it('draws a nearly straight arc as one curve', () => {
+    expect(parsePath('M0 0 A1e10 1e10 0 0 1 1 0 L1 10').map(seg => seg[0])).toEqual(['M', 'C', 'L']);
+  });
+
   it('draws a path up to its first error', () => {
     expect(parsePath('M0 0 L10 10 L 5 X 20 20')).toEqual([['M', 0, 0], ['L', 10, 10]]);
   });
@@ -149,6 +153,19 @@ describe('SVG compilation', () => {
     expect(new TextDecoder().decode(inflateSync(form.getContents()))).toContain('0.75 0 0 0.75 0 0 cm');
   });
 
+  it('stops at an element budget when use repeats groups of uses', async () => {
+    // Each level draws the one below ten times: 10^7 rectangles if expanded in full
+    let defs = '<rect id="l0" width="1" height="1"/>';
+    for (let i = 1; i <= 7; i++) defs += '<g id="l' + i + '">' + Array.from({ length: 10 }, () => '<use href="#l' + (i - 1) + '"/>').join('') + '</g>';
+    const { result } = await compiled('<defs>' + defs + '</defs><use href="#l7"/>');
+    expect([...result.unsupported]).toEqual(['more than 100000 elements']);
+  });
+
+  it('hides what a clip path of hidden shapes clips', async () => {
+    const { ops } = await compiled('<clipPath id="c"><rect width="5" height="5" visibility="hidden"/></clipPath><rect width="9" height="9" clip-path="url(#c)"/>');
+    expect(ops).toContain('0 0 m\nh\nW');
+  });
+
   it('fits the viewBox into the box it is drawn in, keeping its aspect ratio', async () => {
     const { doc, result } = await compiled('<rect width="100" height="50"/>');
     const ref = result.form(200, 200);
@@ -161,6 +178,13 @@ describe('SVG compilation', () => {
 });
 
 describe('GIF images', () => {
+  it('refuses a GIF that declares a screen past its pixel budget', () => {
+    const buf = new Uint8Array(256);
+    const writer = new GifWriter(buf, 16384, 16384, { palette: [0, 0xffffff] });
+    writer.addFrame(0, 0, 1, 1, [1]);
+    expect(() => gifToPng(buf.subarray(0, writer.end()))).toThrow('GIF too large');
+  });
+
   it('reads the first frame as a PNG, with its transparency', async () => {
     const buf = new Uint8Array(2048);
     const writer = new GifWriter(buf, 4, 2, { palette: [0xffffff, 0xff0000] });
