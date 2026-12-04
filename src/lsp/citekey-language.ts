@@ -775,13 +775,19 @@ export function getRevealLabel(): string {
 		: 'Show in File Manager';
 }
 
+/** A command URI's query passing `path`, with its parentheses encoded too,
+ *  as an unbalanced one would end the markdown link early */
+function commandArgs(path: string): string {
+	return encodeURIComponent(JSON.stringify([path])).replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
 /**
  * Format a single file entry as markdown with command URIs.
  * `absolutePath` must already be resolved. `reveal` is false where the
  * window can't reveal a file in the OS, as one over SSH: the link is left out.
  */
 export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true): string {
-	const args = encodeURIComponent(JSON.stringify([absolutePath]));
+	const args = commandArgs(absolutePath);
 	const escapedName = displayName.replace(/[[\]\\*_`]/g, '\\$&');
 	const openLink = `[Open file](command:manuscript-markdown.openBibFile?${args})`;
 	if (!reveal) return `**${escapedName}** \u2014 ${openLink}`;

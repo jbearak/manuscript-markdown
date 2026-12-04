@@ -141,17 +141,6 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-citation-file {
   display: block;
 }
-/* The .bib file's commands, below the entries, as the hover's status bar */
-.manuscript-markdown-citation-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--vscode-editorHoverWidget-border, #454545);
-  font-size: 12px;
-}
-
 /* Bibliography, as export writes it: a hanging indent of 0.5in, as Word's
    Bibliography style, unless bibliography-hanging-indent is false; a tab
    after a numeric style's number, as Word shows it */

@@ -468,7 +468,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// PreviewBibliographyActions)
 	context.subscriptions.push(
 		vscode.window.registerUriHandler({
-			handleUri: uri => handleBibliographyActionUri(uri, context.secrets),
+			handleUri: uri => handleBibliographyActionUri(uri),
 		})
 	);
 
@@ -2012,32 +2012,29 @@ function windowIsLocalDesktop(): boolean {
 	return vscode.env.remoteName === undefined && vscode.env.uiKind === vscode.UIKind.Desktop;
 }
 
-/** The .bib file's commands a preview's citation popup can offer here:
- *  none that this window can't do, as reveal a file on a remote machine */
+/** The commands a preview's citation popup can offer here on the files an
+ *  entry attaches: none that this window can't do, as reveal a file on a
+ *  remote machine */
 function previewBibliographyActions(extensionId: string): PreviewBibliographyActions {
 	const local = windowIsLocalDesktop();
 	return {
 		uriBase: vscode.env.uriScheme + '://' + extensionId,
 		// As the editor's hover labels it
 		revealLabel: local ? getRevealLabel() : undefined,
-		zotero: local,
 	};
 }
 
-/** Runs the command a popup links to (see bibliographyActionUri): sync or
- *  push an existing .bib file, or open or reveal an existing file an entry
- *  attaches. The link may come from outside the preview, as any vscode:
- *  link, which VS Code confirms first; open and reveal change nothing, and
- *  sync and push ask before they change anything. */
-async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.SecretStorage): Promise<void> {
-	const match = /^\/bibliography\/(reveal|open|sync|push)$/.exec(uri.path);
+/** Runs the command a popup links to (see bibliographyActionUri): open or
+ *  reveal an existing file an entry attaches. The link may come from
+ *  outside the preview, as any vscode: link, which VS Code confirms first;
+ *  open and reveal change nothing. */
+async function handleBibliographyActionUri(uri: vscode.Uri): Promise<void> {
+	const match = /^\/bibliography\/(reveal|open)$/.exec(uri.path);
 	// VS Code gives the query decoded, so the path is all that follows
 	// path=, & and + as they are
 	const filePath = uri.query.startsWith('path=') ? uri.query.slice('path='.length) : '';
 	const action = match?.[1] as BibliographyAction | undefined;
-	// Sync and push take a .bib file; reveal and open, the file an entry attaches
-	if (!action || !path.isAbsolute(filePath)
-		|| ((action === 'sync' || action === 'push') && !filePath.toLowerCase().endsWith('.bib'))) {
+	if (!action || !path.isAbsolute(filePath)) {
 		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
 		return;
 	}
@@ -2056,12 +2053,6 @@ async function handleBibliographyActionUri(uri: vscode.Uri, secrets: vscode.Secr
 			return;
 		case 'open':
 			await vscode.commands.executeCommand('vscode.open', fileUri);
-			return;
-		case 'sync':
-			await syncBibliographyFromZotero(fileUri);
-			return;
-		case 'push':
-			await pushBibliographyToZotero(secrets, fileUri);
 			return;
 	}
 }

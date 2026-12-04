@@ -11,11 +11,18 @@
 //   Serif, bundled, which has Times New Roman's metrics.
 // - Any other font in the system's own file of it, where one is found,
 //   else in the bundled face of its kind, with a warning.
+// - Chinese, Japanese and Korean, which no bundled face has (a CJK face
+//   is tens of MB), in an installed font that has them: the run's East
+//   Asian font (w:eastAsia) where it's installed, else any (see
+//   systemFallbackFaces). Only TrueType-outline faces qualify: pdf-lib's
+//   subsets of CFF faces (.otf, and PingFang, Hiragino and Noto Sans CJK)
+//   are files PDF readers reject. With none, the text shows as boxes, with
+//   a warning.
 // Line height is Word's: the face's Windows ascent plus descent (OS/2
 // usWinAscent + usWinDescent), which is what Word sets a single line in.
 
 import fontkit from '@pdf-lib/fontkit';
-import { existsSync, readdirSync, readFileSync } from 'fs';
+import { existsSync, promises as fsp, readdirSync, readFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { PDFDocument, PDFFont } from 'pdf-lib';
@@ -106,6 +113,125 @@ interface FontkitFont {
   subfamilyName?: string;
 }
 
+/** Chinese, Japanese and Korean characters: those a system face is sought for */
+export function isCjk(cp: number): boolean {
+  return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xA960 && cp <= 0xA97F)
+    || (cp >= 0xAC00 && cp <= 0xD7FF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F)
+    || (cp >= 0xFF00 && cp <= 0xFFEF) || (cp >= 0x20000 && cp <= 0x3FFFF);
+}
+
+/** One font of a font file as a file of its own: the file itself, or the
+ *  `index`th of a collection (.ttc), whose tables it copies out, as
+ *  pdf-lib embeds only a single font */
+export function sfntMember(bytes: Buffer, index: number): Buffer {
+  if (bytes.toString('latin1', 0, 4) !== 'ttcf') return bytes;
+  const start = bytes.readUInt32BE(12 + 4 * index);
+  const count = bytes.readUInt16BE(start + 4);
+  const header = Buffer.alloc(12 + 16 * count);
+  bytes.copy(header, 0, start, start + 12);
+  const tables: Buffer[] = [];
+  let offset = header.length;
+  for (let i = 0; i < count; i++) {
+    const record = start + 12 + 16 * i;
+    const at = bytes.readUInt32BE(record + 8), length = bytes.readUInt32BE(record + 12);
+    bytes.copy(header, 12 + 16 * i, record, record + 8); // tag and checksum
+    header.writeUInt32BE(offset, 12 + 16 * i + 8);
+    header.writeUInt32BE(length, 12 + 16 * i + 12);
+    const table = Buffer.alloc((length + 3) & ~3);
+    bytes.copy(table, 0, at, at + length);
+    tables.push(table);
+    offset += table.length;
+  }
+  return Buffer.concat([header, ...tables]);
+}
+
+/** An installed font a PDF may embed a subset of for CJK text */
+interface FallbackCandidate {
+  file: string;
+  index: number;
+  /** Its family and full names, in each language its name table has, normalized */
+  names: string[];
+  regular: boolean;
+}
+
+interface FontkitFace extends FontkitFont {
+  name: { records: Record<string, Record<string, string> | undefined> };
+  postscriptName?: string;
+  directory: { tables: Record<string, unknown> };
+  cmap: { tables?: Array<{ platformID: number; encodingID: number }> };
+  glyphForCodePoint(code: number): { path: { commands: unknown[] } } | null;
+  characterSet: number[];
+}
+
+const normalizeName = (name: string) => name.toLowerCase().replace(/[\s_-]/g, '');
+
+/** Whether a PDF can embed a subset of `font` that readers take: TrueType
+ *  outlines, a Unicode cmap, and a license that allows it */
+function embeddable(font: FontkitFace): boolean {
+  if (!font.directory.tables['glyf']) return false;
+  if (!(font.cmap.tables ?? []).some(t => t.platformID === 0 || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)))) return false;
+  const fsType = (font['OS/2'] as { fsType?: Record<string, boolean> } | undefined)?.fsType;
+  return !(fsType?.noEmbedding || fsType?.noSubsetting || fsType?.bitmapOnly);
+}
+
+/** Whether `font` draws `cp`: has a glyph for it with an outline */
+function draws(font: FontkitFace, cp: number): boolean {
+  if (!font.hasGlyphForCodePoint(cp)) return false;
+  try {
+    return (font.glyphForCodePoint(cp)?.path.commands.length ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+const candidateScans = new Map<string, Promise<FallbackCandidate[]>>();
+
+/** The installed fonts with CJK characters a PDF can embed, read once per
+ *  process for each list of folders, without blocking on the reads */
+function fallbackCandidates(dirs: string[]): Promise<FallbackCandidate[]> {
+  const key = dirs.join('\u0000');
+  let scan = candidateScans.get(key);
+  if (!scan) {
+    scan = (async () => {
+      const files: string[] = [];
+      const visit = async (dir: string, depth: number) => {
+        let entries: import('fs').Dirent[];
+        try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+        for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (depth < 3) await visit(full, depth + 1);
+          } else if (/\.(ttf|ttc|otf)$/i.test(entry.name)) {
+            files.push(full);
+          }
+        }
+      };
+      for (const dir of dirs) await visit(dir, 0);
+      const found: FallbackCandidate[] = [];
+      for (const file of [...new Set(files)]) {
+        try {
+          const font = fontkit.create(await fsp.readFile(file)) as unknown as FontkitFace | { fonts: FontkitFace[] };
+          const members = 'fonts' in font ? font.fonts : [font];
+          members.forEach((member, index) => {
+            if (!embeddable(member)) return;
+            // Some CJK character it draws (its first may be a blank, as U+3000)
+            if (!member.characterSet.some(cp => isCjk(cp) && draws(member, cp))) return;
+            const records = member.name.records;
+            const names = [records.fontFamily, records.preferredFamily, records.fullName]
+              .flatMap(r => Object.values(r ?? {})).concat(member.postscriptName ?? '').filter(Boolean).map(normalizeName);
+            found.push({ file, index, names: [...new Set(names)], regular: STYLE_WORDS.Regular.test((member.subfamilyName ?? '').toLowerCase()) });
+          });
+        } catch {
+          // not a font fontkit reads
+        }
+      }
+      return found;
+    })();
+    candidateScans.set(key, scan);
+  }
+  return scan;
+}
+
 /** Where a system font file may be: the folders fonts install to */
 export function systemFontDirs(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string[] {
   if (platform === 'win32') {
@@ -163,8 +289,41 @@ export class FontSet {
   private widths = new Map<string, number>();
   readonly warnings = new Set<string>();
 
-  constructor(private doc: PDFDocument, private findSystemFont: (family: string, style: FaceStyle) => string | undefined = findSystemFontFile) {
+  constructor(private doc: PDFDocument, private findSystemFont: (family: string, style: FaceStyle) => string | undefined = findSystemFontFile,
+    private fallbackDirs: string[] = systemFontDirs()) {
     doc.registerFontkit(fontkit);
+  }
+
+  /** Installed faces that draw `chars`, which no bundled face has, for a
+   *  run whose East Asian font is `preferred`: that font where it's
+   *  installed and has some of them, then whichever fonts have the most
+   *  of the rest. Chars none has are left out. */
+  async systemFallbackFaces(chars: string[], preferred?: string): Promise<Face[]> {
+    const wanted = preferred ? normalizeName(preferred) : '';
+    const candidates = [...await fallbackCandidates(this.fallbackDirs)]
+      .sort((a, b) => Number(b.names.includes(wanted)) - Number(a.names.includes(wanted)) || Number(b.regular) - Number(a.regular));
+    let remaining = [...new Set(chars)];
+    const faces: Face[] = [];
+    while (remaining.length) {
+      let best: { candidate: FallbackCandidate; bytes: Buffer; covers: string[] } | undefined;
+      for (const candidate of candidates) {
+        try {
+          const bytes = sfntMember(await fsp.readFile(candidate.file), candidate.index);
+          const font = fontkit.create(bytes) as unknown as FontkitFace;
+          const covers = remaining.filter(ch => draws(font, ch.codePointAt(0)!));
+          if (covers.length && (!best || covers.length > best.covers.length)) best = { candidate, bytes, covers };
+        } catch {
+          // unreadable: skip it
+        }
+        // The run's own font, where it has any of them, comes first; else the first with all
+        if (best && ((wanted && best.candidate.names.includes(wanted)) || best.covers.length === remaining.length)) break;
+      }
+      if (!best) break;
+      faces.push(await this.load(best.candidate.file + '#' + best.candidate.index, best.bytes));
+      candidates.splice(candidates.indexOf(best.candidate), 1);
+      remaining = remaining.filter(ch => !best!.covers.includes(ch));
+    }
+    return faces;
   }
 
   private async load(key: string, bytes: Uint8Array): Promise<Face> {
