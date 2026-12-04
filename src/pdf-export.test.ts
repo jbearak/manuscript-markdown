@@ -508,6 +508,28 @@ describe('footnote numbering', () => {
     expect(pages.flatMap(p => p.body.map(m => m.split(':')[0]))).toEqual(NAMES);
   });
 
+  it('counts on, on a page a split table row goes back to', async () => {
+    // A note on page 1, then a row split over pages 1 and 2, whose first
+    // cell's note is on page 2 and second cell's on page 1
+    const filler = Array.from({ length: 16 }, (_, i) => 'Line ' + i + '.').join('\n\n');
+    const tall = Array.from({ length: 12 }, (_, i) => 'row ' + i).join('<br>');
+    const md = 'Mark alpha[^a].\n\n' + filler + '\n\n| A | B |\n|---|---|\n| ' + tall + '<br>Mark bravo[^b]. | Mark charlie[^c]. |\n\n'
+      + '[^a]: Note alpha.\n[^b]: Note bravo.\n[^c]: Note charlie.\n';
+    const { pages } = await noteMarks(await exported(md, '<w:numStart w:val="3"/><w:numRestart w:val="eachPage"/>'));
+    expect(pages.map(p => p.body.sort())).toEqual([['alpha:3', 'charlie:4'], ['bravo:3']]);
+    expect(pages.map(p => p.notes.sort())).toEqual(pages.map(p => p.body));
+  });
+
+  it('starts numbering as the section of the first note says', async () => {
+    const docx = await exported('No note here.\n\n<!-- landscape -->\n\nMark alpha[^a]. Mark bravo[^b].\n\n<!-- /landscape -->\n\n[^a]: Note alpha.\n[^b]: Note bravo.\n', '<w:numStart w:val="7"/>');
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // The first section, which has no notes, starts at 2
+    zip.file('word/document.xml', xml.replace('<w:numStart w:val="7"/>', '<w:numStart w:val="2"/>'));
+    const { pages } = await noteMarks(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.flatMap(p => p.body)).toEqual(['alpha:7', 'bravo:8']);
+  });
+
   it("numbers as the document's settings say where no section does", async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(notesMarkdown(NAMES.slice(0, 2)), {})).docx);
     const settings = await zip.file('word/settings.xml')!.async('string');

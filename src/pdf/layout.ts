@@ -184,13 +184,17 @@ export class Layout {
    *  them, as each section's numbering says (see noteNumbering in
    *  docx-model.ts): from its w:numStart, in its format, starting again
    *  from it in each section that says so, and, given the page each
-   *  footnote's reference is on, on each page. Whether the numbers
-   *  changed: the notes are laid out again with them */
+   *  footnote's reference is on, on each page, where each page counts
+   *  its own, as a table row split across pages goes back to the first.
+   *  Numbering starts as the section of the first reference says. Whether
+   *  the numbers changed: the notes are laid out again with them */
   numberNotes(pageOf?: ReadonlyMap<string, number>): boolean {
     const before = [...this.noteNumbers].join('\n');
     this.noteNumbers.clear();
     this.noteItems.clear();
-    const counters = { footnote: { base: 1, count: 0, page: -1 }, endnote: { base: 1, count: 0, page: -1 } };
+    // A counter starts at the first reference (undefined before it)
+    const counters: Record<'footnote' | 'endnote', { base: number; count: number } | undefined> = { footnote: undefined, endnote: undefined };
+    const onPage = new Map<number, number>();
     const numbering = (s: Section, note: 'footnote' | 'endnote') => note === 'footnote' ? s.footnoteNumbering : s.endnoteNumbering;
     const visit = (blocks: Block[], section: Section) => {
       for (const b of blocks) {
@@ -199,27 +203,27 @@ export class Layout {
             if (i.kind !== 'noteRef' || i.mark) continue;
             const key = i.note + ':' + i.id;
             if (this.noteNumbers.has(key)) continue;
-            const counter = counters[i.note], how = numbering(section, i.note);
-            const page = pageOf?.get(key);
-            if (how.restart === 'eachPage' && page !== undefined && page !== counter.page) {
-              counter.base = how.start;
-              counter.count = 0;
-              counter.page = page;
+            const how = numbering(section, i.note);
+            const page = how.restart === 'eachPage' ? pageOf?.get(key) : undefined;
+            let n: number;
+            if (page !== undefined) {
+              n = how.start + (onPage.get(page) ?? 0);
+              onPage.set(page, (onPage.get(page) ?? 0) + 1);
+            } else {
+              const counter = counters[i.note] ??= { base: how.start, count: 0 };
+              n = counter.base + counter.count++;
             }
-            this.noteNumbers.set(key, noteNumberText(counter.base + counter.count++, how.format));
+            this.noteNumbers.set(key, noteNumberText(n, how.format));
           }
         } else {
           for (const r of b.rows) for (const c of r.cells) visit(c.blocks, section);
         }
       }
     };
-    this.model.sections.forEach((s, index) => {
-      for (const note of ['footnote', 'endnote'] as const) {
-        const how = numbering(s, note);
-        if (index === 0 || how.restart === 'eachSect') counters[note] = { base: how.start, count: 0, page: -1 };
-      }
+    for (const s of this.model.sections) {
+      for (const note of ['footnote', 'endnote'] as const) if (numbering(s, note).restart === 'eachSect') counters[note] = undefined;
       visit(s.blocks, s);
-    });
+    }
     return [...this.noteNumbers].join('\n') !== before;
   }
 
@@ -1016,9 +1020,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
 
   let pages = paginate();
   if (model.sections.some(s => s.footnoteNumbering.restart === 'eachPage')) {
-    // A few passes: a number that changes a line's width can move its
+    // Three passes at most: a number that changes a line's width can move its
     // reference back and forth across a page's end
-    for (let pass = 0; pass < 3 && layout.numberNotes(footnotePages(pages)); pass++) pages = paginate();
+    for (let pass = 0; pass < 2 && layout.numberNotes(footnotePages(pages)); pass++) pages = paginate();
   }
 
   // Draw: body, footnotes, headers and footers
