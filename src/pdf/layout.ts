@@ -903,15 +903,22 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
         if (item.type === 'row' && item.headers.length) {
           if (!tableStart.has(item.headers)) tableStart.set(item.headers, pages.length);
           else if (!item.header && !hasContent() && tableStart.get(item.headers)! < pages.length) {
-            // Once a page, and only where the row, or a part of it, fits below them
-            // (the split the row would take below them, so the two agree)
-            const below = page.y + heightOf(item.headers);
-            const fits = item.height <= limit(item.notes) - below + 0.01 || !!splitRow(item, below, true);
+            // Once a page, and only where the row, or a part of it, fits below
+            // them. Notes aside: on a page with nothing else, a row or part
+            // that fits goes on even when its notes don't, continuing them on the next page.
+            const room = limit() - page.y - heightOf(item.headers);
+            const fits = item.height <= room + 0.01 || !!item.split?.(room);
             if (!page.repeatedHeaders.has(item.headers) && fits) {
               for (const h of item.headers) {
                 page.placed.push({ item: h, top: page.y, repeated: true });
                 page.y += heightOf([h]);
               }
+            } else if (!page.repeatedHeaders.has(item.headers) && page.notes.length) {
+              // A footnote continued onto this page leaves no room for them and
+              // the row: the row goes on the next page, below them
+              newPage(page.section, false, true);
+              place(item);
+              return;
             }
             page.repeatedHeaders.add(item.headers);
           }

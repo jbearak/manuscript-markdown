@@ -193,15 +193,23 @@ describe('more edge cases', () => {
     };
     try {
       const lines = (n: number, p: string) => Array.from({ length: n }, (_, i) => p + i).join('<br>');
-      const note = Array.from({ length: 100 }, (_, i) => 'Note sentence ' + i + ' adds words.').join(' ');
-      // A row split near the foot of page 1, a note in it too long for one page
-      const md = '| HEADER |\n|---|\n| ' + lines(38, 'P') + ' |\n| ' + lines(35, 'A') + '[^1]<br>' + lines(40, 'B')
-        + ' |\n| ' + lines(30, 'C') + ' |\n\n[^1]: ' + note + '\n';
-      await pdfOf(md);
-      const pages = [...drawn.values()];
-      expect(pages.length).toBeGreaterThan(2);
-      // Every page with a body row's text starts with the header row
-      for (const texts of pages) if (texts.some(t => /^[PABC]\d/.test(t))) expect(texts[0]).toBe('HEADER');
+      const note = (n: number) => '\n\n[^1]: ' + Array.from({ length: n }, (_, i) => 'Note sentence ' + i + ' adds words.').join(' ') + '\n';
+      const documents = [
+        // A row split near the foot of page 1, its note pushing the split back
+        '| ' + lines(38, 'P') + ' |\n| ' + lines(35, 'A') + '[^1]<br>' + lines(40, 'B') + ' |\n| ' + lines(30, 'C') + ' |' + note(100),
+        // The rest of that row with a note longer than a page
+        '| ' + lines(43, 'P') + ' |\n| ' + lines(20, 'A') + '[^1]<br>' + lines(40, 'B') + ' |\n| ' + lines(30, 'C') + ' |' + note(300),
+        // One-line rows below the end of a note continued from the page before
+        Array.from({ length: 80 }, (_, i) => '| X' + i + (i === 20 ? '[^1]' : '') + ' |').join('\n') + note(300),
+      ];
+      for (const md of documents) {
+        drawn.clear();
+        await pdfOf('| HEADER |\n|---|\n' + md);
+        const pages = [...drawn.values()];
+        expect(pages.length).toBeGreaterThan(2);
+        // Every page with a body row's text starts with the header row
+        for (const texts of pages) if (texts.some(t => /^[PABCX]\d/.test(t))) expect(texts[0]).toBe('HEADER');
+      }
     } finally {
       PDFPage.prototype.drawText = original;
     }
