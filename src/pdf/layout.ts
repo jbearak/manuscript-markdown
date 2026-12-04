@@ -63,7 +63,8 @@ type Item =
    *  `atTop` where it starts a page (a paragraph's own space before; the
    *  space after of the one before it is dropped with the page break) */
   | { type: 'gap'; height: number; atTop: number; draw?: Draw; keep: boolean; of?: Paragraph }
-  | { type: 'row'; height: number; draw: Draw; keep: boolean; notes: NoteRef[]; header: boolean; headers: Item[]; split?: (available: number) => [Item, Item] | undefined }
+  /** `endNotes`: the references on the row's last line, in its cells whose text reaches lowest */
+  | { type: 'row'; height: number; draw: Draw; keep: boolean; notes: NoteRef[]; endNotes: NoteRef[]; header: boolean; headers: Item[]; split?: (available: number) => [Item, Item] | undefined }
   /** A page break, or a column break (`column`), which in the last column
    *  is a page break; `flowed` where the text runs on past it */
   | { type: 'break'; column?: boolean; flowed?: boolean; of?: Paragraph }
@@ -836,6 +837,21 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
   if (fixed) height = fixed.rule === 'exact' ? fixed.value : Math.max(height, fixed.value);
   const notes: NoteRef[] = [];
   for (const c of cells) for (const it of c.items) if (it.type === 'line' || it.type === 'row') pushAll(notes, it.notes);
+  // Where each cell's text ends: the foot of its last line, without the space after it
+  const lastText = (c: RowCell) => {
+    let i = c.items.length - 1;
+    while (i >= 0 && c.items[i].type !== 'line' && c.items[i].type !== 'row') i--;
+    return i;
+  };
+  const textEnd = (c: RowCell) => c.cell.margins.top + heightOf(c.items.slice(0, lastText(c) + 1));
+  // (of the cells with text: an empty one's margin isn't text below the others')
+  const lowest = maxOf(cells.filter(c => lastText(c) >= 0).map(textEnd), 0);
+  const endNotes: NoteRef[] = [];
+  for (const c of cells) {
+    // (a nested table's last row, whose references may be anywhere in it: none)
+    const last = c.items[lastText(c)];
+    if (last?.type === 'line' && textEnd(c) >= lowest - 0.01) pushAll(endNotes, last.notes);
+  }
   const draw: Draw = (ctx, x0, y0) => {
     for (const c of cells) {
       const cx = x0 + offset + c.x;
@@ -889,7 +905,7 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
       rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers),
     ];
   };
-  return { type: 'row', height, draw, keep: header, notes, header, headers, split };
+  return { type: 'row', height, draw, keep: header, notes, endNotes, header, headers, split };
 }
 
 // --- Pagination ---
@@ -1205,6 +1221,21 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       const end = f.base - noteArea([...f.notes, ...firsts], f);
       return page.y + item.height <= end + 0.01 && end >= otherBottom() - 0.01;
     };
+    /** Whether a row citing footnotes fits with what of them its foot must
+     *  hold beside it: all but the last whole, as one continuing holds the
+     *  next back, and the last's first line with the lines kept with it,
+     *  which addNote doesn't part */
+    const rowFitsNoteStarts = (row: Item & { type: 'row' }) => {
+      if (page.carry.length || !row.notes.some(r => r.note === 'footnote')) return false;
+      const f = foot();
+      const added = entries(row.notes, noteWidth(f));
+      const last = added[added.length - 1];
+      let k = last.items.findIndex(it => it.type === 'line' || it.type === 'row');
+      while (k >= 0 && k < last.items.length - 1 && keeps(last.items[k])) k++;
+      added[added.length - 1] = { ref: last.ref, items: last.items.slice(0, k + 1) };
+      const end = f.base - noteArea([...f.notes, ...added], f);
+      return page.y + row.height <= end + 0.01 && end >= otherBottom() - 0.01;
+    };
     /** The reference each note paragraph (or item) continued at a later foot belongs to, even set again there at another width */
     const continuing = new Map<Paragraph | Item, NoteRef>();
     /** Adds a footnote to the column's foot: the items that fit; the rest continue at the next foot */
@@ -1379,9 +1410,14 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
               page.repeatedHeaders.add(item.headers);
             }
           }
-          if (fits(item.height, item.notes) && !page.carry.length
-            || item.type === 'line' && item.closing && hasContent()
-            || item.type === 'line' && fitsNoteStarts(item)) {
+          // A row (or part) fits with its notes' starts only where it ends at
+          // their references, as LibreOffice gives a note the room below its
+          // reference rather than more of the row
+          const rowFits = (row: Item & { type: 'row' }) => fits(row.height, row.notes)
+            || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && rowFitsNoteStarts(row);
+          if (item.type === 'row' ? rowFits(item) && !page.carry.length : fits(item.height, item.notes) && !page.carry.length
+            || item.closing && hasContent()
+            || fitsNoteStarts(item)) {
             placeContent(item);
             return;
           }
@@ -1392,7 +1428,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // of the whole row), then step back a boundary at a time until the
             // first part fits beside its notes. In a column with nothing else, the split without notes
             // stands, its notes continuing on the next page.
-            const partFits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && fits(p[0].height, p[0].notes);
+            const partFits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && rowFits(p[0]);
             const bare = item.split(limit() - page.y);
             // (where the whole row fits without its notes, start just short of all of it)
             let parts = bare ?? item.split(item.height - 0.5);
