@@ -1026,6 +1026,13 @@ describe('formatFileEntryMarkdown', () => {
 		expect(md).toContain(getRevealLabel());
 	});
 
+	test('leaves out the reveal link where the window can\'t reveal a file, as over SSH', () => {
+		const md = formatFileEntryMarkdown('paper.pdf', '/path/to/paper.pdf', false);
+		expect(md).toContain('command:manuscript-markdown.openBibFile');
+		expect(md).not.toContain('command:manuscript-markdown.revealBibFile');
+		expect(md).not.toContain(getRevealLabel());
+	});
+
 	test('escapes markdown-special characters in display name', () => {
 		const md = formatFileEntryMarkdown('review [final].pdf', '/path/to/file.pdf');
 		expect(md).toContain('review \\[final\\].pdf');

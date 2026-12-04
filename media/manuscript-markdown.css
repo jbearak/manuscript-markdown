@@ -131,6 +131,26 @@ th.manuscript-markdown-changed::before {
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
 }
+/* An entry's DOI, URL and attached files, under its source link */
+.manuscript-markdown-citation-links {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}
+.manuscript-markdown-citation-access,
+.manuscript-markdown-citation-file {
+  display: block;
+}
+/* The .bib file's commands, below the entries, as the hover's status bar */
+.manuscript-markdown-citation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+  font-size: 12px;
+}
 
 /* Bibliography, as export writes it: a hanging indent of 0.5in, as Word's
    Bibliography style, unless bibliography-hanging-indent is false; a tab

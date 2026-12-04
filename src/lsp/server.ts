@@ -237,6 +237,8 @@ function getMarkdownUrisForBib(canonicalBibPath: string): Set<string> {
 interface LspSettings {
 	citekeyReferencesFromMarkdown?: boolean;
 	cslCacheDirs?: string[];
+	/** Whether the window can reveal a file in the OS; not over SSH, say */
+	revealFiles?: boolean;
 }
 let settings: LspSettings = {};
 
@@ -592,7 +594,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 				const bibDir = bibFsPath ? path.dirname(bibFsPath) : '';
 				const lines = fileEntries.map(f => {
 					const absPath = resolveFileEntryPath(f.filePath, bibDir);
-					return formatFileEntryMarkdown(fileEntryDisplayName(f), absPath);
+					return formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false);
 				});
 				return {
 					contents: {
@@ -1469,7 +1471,7 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 		const fileEntries = getFileEntriesForEntry(entry);
 		for (const f of fileEntries) {
 			const absPath = resolveFileEntryPath(f.filePath, bibDir);
-			allLinks.push(formatFileEntryMarkdown(fileEntryDisplayName(f), absPath));
+			allLinks.push(formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false));
 		}
 	}
 

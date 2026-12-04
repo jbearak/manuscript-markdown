@@ -209,7 +209,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       const packageJson = loadPackageJson();
       const editorTitleMenu = packageJson.contributes?.menus?.['editor/title'] || [];
       const previewEntries = editorTitleMenu.filter((e: any) => e.when === previewWhen);
-      expect(previewEntries.map((e: any) => e.submenu ?? e.command)).toEqual(['markdown.preview.exportDocx']);
+      expect(previewEntries.map((e: any) => e.submenu ?? e.command)).toEqual(['markdown.preview.exportDocx', 'markdown.preview.bibliography']);
 
       const submenus = packageJson.contributes?.submenus || [];
       const previewMenu = submenus.find((e: any) => e.id === 'markdown.preview.exportDocx');
@@ -225,6 +225,22 @@ describe('Toolbar Configuration Property-Based Tests', () => {
         'manuscript-markdown.exportToWordWithTemplate',
         'manuscript-markdown.exportToPdf',
       ]);
+    });
+
+    it('offers in the Markdown preview title bar what the .bib file\'s Bibliography menu offers', () => {
+      const packageJson = loadPackageJson();
+      const submenus = packageJson.contributes?.submenus || [];
+      expect(submenus.find((e: any) => e.id === 'markdown.preview.bibliography')?.label)
+        .toBe(submenus.find((e: any) => e.id === 'bibtex.actions')?.label);
+
+      const items = (id: string) => (packageJson.contributes?.menus?.[id] || [])
+        .map((e: any) => ({ command: e.command, group: e.group }));
+      expect(items('markdown.preview.bibliography')).toEqual(items('bibtex.actions'));
+
+      // Zotero only where the commands can reach it: not in a remote or web window
+      for (const entry of packageJson.contributes?.menus?.['markdown.preview.bibliography'] || []) {
+        expect(entry.when).toBe(entry.command.includes('Zotero') ? '!remoteName && !isWeb' : undefined);
+      }
     });
 
     it('groups every YAML frontmatter setting into submenus', () => {
