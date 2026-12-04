@@ -82,7 +82,7 @@ Separate paragraphs with a blank line. A single line break within text does not 
 The text after `@` is a *cite key*: the name of an entry in a companion `.bib` file, a standard format for bibliographic data. A citation shows up formatted only when its key is in that file. There are two ways to get one:
 
 - **From an imported Word document**: citations that were live Zotero citations in Word come in as `[@key]` citations, and the `.bib` file created alongside holds their entries. Find a key in the `.md` file and you'll find the matching entry in the `.bib` file. A reference that was typed as ordinary text in Word stays ordinary text.
-- **From scratch**: create an empty file named after your manuscript, `paper.bib`, in the same folder. Then, with `paper.md` open, click the book icon in the editor toolbar (the **Bibliography** menu) and choose **Add Journal Article (@article)**. This opens `paper.bib`, adds an empty entry, and puts the cursor on its key. Type a key such as `smith2020`, press `Tab` to move through the fields and fill them in, then cite it in your text as `[@smith2020]`. If you use Zotero, **Sync Bibliography from Zotero** in the same menu fills the `.bib` file from your Zotero library.
+- **From scratch**: create an empty file named after your manuscript, `paper.bib`, in the same folder. Then, with `paper.md` open, click the book icon in the editor toolbar (the **Bibliography** menu) and choose **Add Journal Article (@article)**. This opens `paper.bib`, adds an empty entry, and puts the cursor on its key. Type a key such as `smith2020`, press `Tab` to move through the fields and fill them in, then cite it in your text as `[@smith2020]`. Save `paper.bib` (`Ctrl+S` / `Cmd+S`); the preview and export read the saved file. If you use Zotero, **Sync Bibliography from Zotero** in the same menu links the entries already in the `.bib` file to your Zotero library and updates their details from it; it doesn't add entries.
 
 #### Putting it all together
 
@@ -123,7 +123,7 @@ To see your formatted document beside the text you're editing:
 
 The text you typed, `## Methods`, stays in the editor on the left; the preview on the right shows a formatted **Methods** heading. The preview updates as you type, and shows highlights, comments, and tracked changes rendered visually.
 
-- For a full-screen preview that replaces the editor tab, `Alt`-click (`Option`-click on Mac) the same preview button, or press `Ctrl+Shift+V` (`Cmd+Shift+V` on Mac)
+- To open the preview as a tab in the same pane instead, `Alt`-click (`Option`-click on Mac) the same preview button, or press `Ctrl+Shift+V` (`Cmd+Shift+V` on Mac)
 - Double-click anywhere in the preview to switch back to the editor
 
 ### The Editor Toolbar
@@ -151,11 +151,11 @@ The phrase becomes `{~~old text~>new text~~}`. When you export to Word, it appea
 
 ### Sending a Word Document
 
-To produce a Word file for a coauthor, click the document icon in the editor toolbar and choose **Export to Word**. It writes a `.docx` with the same name as your `.md` file, beside it.
+To produce a Word file for a coauthor, click the document icon in the editor toolbar and choose **Export to Word**. It writes a `.docx` with the same name as your `.md` file, beside it. If you started from scratch, open that file, `paper.docx`, in Word and find the sentence you typed.
 
-If a `.docx` with that name already exists — for example, the one you imported — you're asked whether to **Replace** it or save under a **New Name**. Choose **New Name** and call it something like `paper-revised.docx`. Then open it in Word and find the sentence you changed.
+If a `.docx` with that name already exists — for example, the one you imported — you're asked whether to **Replace** it or save under a **New Name**. Choose **New Name** and call it something like `paper-revised.docx`. Then open the new file in Word and find the sentence you changed.
 
-Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**) and bring their changes into your Markdown before you export again.
+Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose to rename rather than replace, so your own draft is kept, and copy their changes into your draft before you export again.
 
 ---
 
@@ -248,7 +248,7 @@ Two ways:
 
 The converted `.md` file opens automatically. If the document contains citations, a companion `.bib` file is also generated and opens in a side-by-side tab. If a `.md` (or `.bib`) file with the same name already exists, you will be prompted to replace, rename, or cancel before any file is written.
 
-Simple tables come in as Markdown tables; tables with merged cells or more than one paragraph in a cell come in as HTML tables (see [More Markdown Syntax](#more-markdown-syntax)).
+Tables come in as pipe tables when they're simple, grid tables when they're wider or have no header row, and HTML tables when they have merged cells or more than one paragraph in a cell. See [Tables](specification.md#tables) in the Specification.
 
 See the [Converter documentation](converter.md) for full details.
 
@@ -262,14 +262,14 @@ Git keeps snapshots of your project, called *commits*, so you can see what chang
 
 #### Installing git
 
-Open the **Source Control** sidebar — click the icon that looks like a branch, or press `Ctrl+Shift+G` (`Cmd+Shift+G` on Mac). If it says git isn't installed, install it from [git-scm.com](https://git-scm.com/downloads) (on a Mac, accepting the offer to install Apple's command-line developer tools also works), then restart VS Code.
+Open the **Source Control** sidebar — click the icon that looks like a branch, or press `Ctrl+Shift+G` (`Control+Shift+G` on Mac). If it says git isn't installed, install it from [git-scm.com](https://git-scm.com/downloads) (on a Mac, accepting the offer to install Apple's command-line developer tools also works), then restart VS Code.
 
 #### Starting a history
 
 1. In the Source Control sidebar, click **Initialize Repository**
 2. Optionally, keep Word files out of the history: click the new-file icon in the Explorer sidebar, name the file `.gitignore`, type `*.docx` on the first line, and save
 
-Git compares text files line by line but can't show what changed inside a `.docx`, and each saved version adds the whole file to the history. Ignoring `*.docx` keeps the history small. The cost is that your Word files aren't in it: keep a copy of the original document you imported, and of any `.docx` whose appearance you've set up as a template, somewhere safe.
+Git compares text files line by line but can't show what changed inside a `.docx`, and committing each revision of a Word file makes the history grow. Ignoring `*.docx` keeps the history small. The cost is that your Word files aren't in it: keep a copy of the original document you imported, and of any `.docx` whose appearance you've set up as a template, somewhere safe.
 
 The folder now has a history, but it holds nothing until your first commit.
 
@@ -361,7 +361,7 @@ For more complex tables — multi-paragraph cells, merged rows or columns — us
 </table>
 ```
 
-When importing from Word, the converter writes each table in the simplest of these forms that can hold it, using HTML for merged cells and multi-paragraph cells. See the [MDN `<table>` reference](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table) for the full set of table elements.
+When importing from Word, the converter writes each table as a pipe table where it can, otherwise as a grid table (see [Grid Tables](specification.md#grid-tables)), and as HTML for merged cells and multi-paragraph cells. See the [MDN `<table>` reference](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table) for the full set of table elements.
 
 See the [Specification](specification.md) for the full reference.
 
