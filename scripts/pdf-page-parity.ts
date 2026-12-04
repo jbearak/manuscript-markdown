@@ -93,7 +93,10 @@ async function main() {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--soffice') soffice = args[++i];
     else if (args[i] === '--out') outDir = args[++i];
-    else if (args[i] === '--template') template = args[++i];
+    else if (args[i] === '--template') {
+      template = args[++i];
+      if (!template || template.startsWith('--')) throw new Error('--template needs a .docx file');
+    }
     else inputs.push(args[i]);
   }
   mkdirSync(outDir, { recursive: true });
@@ -102,6 +105,8 @@ async function main() {
   for (const md of markdownFiles(inputs)) {
     const base = path.basename(md, '.md');
     const docx = path.join(outDir, base + '.docx');
+    // Export writes here, so the template mustn't be here
+    if (template && path.resolve(docx) === path.resolve(template)) throw new Error('The template is where ' + md + ' is exported to; put it outside ' + outDir);
     const exported = spawnSync('bun', [path.join(ROOT, 'src/cli.ts'), md, '--output', docx, '--force', ...(template ? ['--template', template] : [])], { encoding: 'utf8' });
     if (exported.status !== 0) { console.log(base + '\texport failed: ' + exported.stderr.trim()); failed++; continue; }
     const loPdf = libreOfficePdf(soffice, docx, outDir);

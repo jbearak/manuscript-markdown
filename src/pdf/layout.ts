@@ -1030,7 +1030,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const f = foot();
     // A note continued from a foot of another width: set again at this one's
     if (!entry.ref) entry = { items: rewrapTo(entry.items, f.width) };
-    let room = f.base - Math.max(page.y, otherBottom()) - noteArea(f.notes) - (f.notes.length ? 0 : layout.separatorHeight());
+    // The last note's space after, which the foot ends without, comes between it and this one
+    let room = f.base - Math.max(page.y, otherBottom()) - noteArea(f.notes) - (f.notes.length ? trailingSpace(f.notes) : layout.separatorHeight());
     let n = 0;
     while (n < entry.items.length) {
       const it = entry.items[n];
@@ -1089,7 +1090,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // Nor where they hold their own footnotes, which would have to move with
           // their text, a column break, or columns of other widths, whose lines
           // would have to be set again
-          const ownNotes = page.section.footnoteColumns !== 1 && page.placed.some(p => p.col >= page.firstCol && (p.item.type === 'line' || p.item.type === 'row') && p.item.notes.some(r => r.note === 'footnote'));
+          const ownNotes = page.feet.some(f => f.notes.length && f.width < contentWidth(page.section) - 0.01);
           const equal = page.section.columns.every(c => Math.abs(c.width - page.section.columns[0].width) < 0.01);
           if (page.section.columns.length > 1 && !ownNotes && !page.columnBreak && equal) {
             const first = page.placed.findIndex(p => p.col >= page.firstCol);

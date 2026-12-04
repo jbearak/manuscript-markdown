@@ -335,6 +335,12 @@ describe('columns', () => {
     expect(Math.abs(foot[0] - foot[1])).toBeGreaterThan(10);
   });
 
+  it('reads columns of their own widths in any unit, as Word does', async () => {
+    const cols = '<w:cols w:equalWidth="0"><w:col w:w="150pt" w:space="0.5in"/><w:col w:w="5640"/></w:cols>';
+    const { starts } = await pdfWithColumns(paragraphs(40), cols);
+    expect(linesAt(starts[0], 258).size).toBeGreaterThan(20);
+  });
+
   it('keeps going where something is taller or wider than a column', async () => {
     const narrow = '<w:cols w:equalWidth="0"><w:col w:w="720" w:space="360"/><w:col w:w="7920"/></w:cols>';
     const { doc } = await pdfWithColumns('Pneumonoultramicroscopicsilicovolcanoconiosis ' + paragraphs(4), narrow);

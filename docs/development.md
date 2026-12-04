@@ -76,8 +76,8 @@ PDF export sets a few things differently from LibreOffice, so these pages can di
 
 - On a document's first page, LibreOffice lowers every column by the first paragraph's space before. PDF export starts each column at the top margin.
 - Where a section of columns starts partway down a page and runs over more pages, LibreOffice can end a later page's columns early. PDF export fills them.
-- Before a continuous section break, LibreOffice sometimes starts the next section on a new page instead of balancing the columns above the break. PDF export balances them.
-- After a page break, LibreOffice drops a paragraph's space before. PDF export keeps it.
+- Before a continuous section break, LibreOffice sometimes starts the next section on a new page instead of balancing the columns above the break. PDF export balances them, except columns of unequal widths, columns a column break ends, and columns with footnotes at their own foot, which stay as they flowed.
+- After a page break the document has (not one where text runs on to the next page), LibreOffice drops a paragraph's space before. PDF export keeps it. Both drop it at the top of a page or column the text ran on to.
 
 ## Project Structure
 
