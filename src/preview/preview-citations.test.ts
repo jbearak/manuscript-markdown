@@ -339,8 +339,11 @@ describe('preview citations', () => {
     const entries = parseBibtex(BIB);
     const first = 'A [@lee2021] then [@smith2020b; @smith2020] and [@doe2019].\n';
     const second = '---\ncsl: apa\n---\n\nB [@smith2020] then [@smith2020b] and [@lee2021, p. 2].\n';
-    previewCitations('---\ncsl: apa\n---\n\n' + first, DOC_PATH, citationOptions());
+    // Its bibliography read, as a render reads it, which makes its engine
+    const earlier = previewCitations('---\ncsl: apa\n---\n\n' + first, DOC_PATH, citationOptions());
+    expect(earlier.bibliography).toHaveLength(4);
     const reused = previewCitations(second, DOC_PATH, citationOptions());
+    expect(reused.engine).toBe(earlier.engine);
     const fresh = createCiteprocEngineLocal(entries, 'apa').engine!;
     fresh.updateItems(['smith2020', 'smith2020b', 'lee2021']);
     for (const keys of [['smith2020'], ['smith2020b'], ['lee2021']]) {
@@ -560,12 +563,13 @@ describe('a style read from a .csl file', () => {
 
       writeFileSync(style, styleSaying('SECOND'));
       utimesSync(style, 1_700_000_100, 1_700_000_100);
-      expect(citationText()).toContain('SECOND');
-      expect(citationText()).not.toContain('FIRST');
+      // Export first, from the cache the preview filled
       const { docx } = await convertMdToDocx(markdown, { bibtex: BIB, sourceDir: dir });
       const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
       expect(xml).toContain('SECOND');
       expect(xml).not.toContain('FIRST');
+      expect(citationText()).toContain('SECOND');
+      expect(citationText()).not.toContain('FIRST');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();
