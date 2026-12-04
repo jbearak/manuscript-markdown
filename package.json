@@ -637,7 +637,7 @@
         },
         {
           "submenu": "markdown.bibliography",
-          "when": "editorLangId == markdown && resourceScheme == file && !isInDiffEditor",
+          "when": "editorLangId == markdown && (resourceScheme == file || resourceScheme == vscode-remote) && !isInDiffEditor",
           "group": "navigation@102"
         },
         {
