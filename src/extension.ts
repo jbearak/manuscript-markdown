@@ -16,7 +16,6 @@ import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx, hasCitations } from './md-to-docx';
-import { convertDocxToPdf } from './pdf-export';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
@@ -1902,8 +1901,9 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		return;
 	}
 
-	// A PDF is the .docx Export to Word writes, laid out as pages
-	const pdf = format === 'pdf' ? await convertDocxToPdf(result.docx) : undefined;
+	// A PDF is the .docx Export to Word writes, laid out as pages. The renderer
+	// loads here, not at startup, for those who never export one.
+	const pdf = format === 'pdf' ? await (await import('./pdf-export')).convertDocxToPdf(result.docx) : undefined;
 	const output = pdf ? pdf.pdf : result.docx;
 	const warnings = pdf ? [...result.warnings, ...pdf.warnings] : result.warnings;
 

@@ -61,6 +61,7 @@ const PATHS = {
     pdfFonts: 'src/pdf-fonts',
     generated: 'out/native-generated',
     generatedAssets: 'out/native-generated/csl-assets.ts',
+    generatedPdfAssets: 'out/native-generated/pdf-assets.ts',
     generatedEntry: 'out/native-generated/native-cli.ts',
     bin: 'bin',
 };
@@ -108,33 +109,39 @@ function generate_native_entry(): void {
     });
     lines.push(']);');
     lines.push('');
-    // PDF export's fonts, embedded as files the binary reads
+    fs.writeFileSync(PATHS.generatedAssets, lines.join('\n'));
+
+    // PDF export's fonts, embedded as files the binary reads, and their licenses
+    // and the project's NOTICE, which it prints for --licenses. A module of their
+    // own, which the entry requires only when a PDF or the notices are wanted.
+    const pdfLines: string[] = [];
     const fonts = fs.readdirSync(PATHS.pdfFonts).filter(file => file.endsWith('.ttf')).sort();
     fonts.forEach((file, index) => {
-        lines.splice(index, 0, `import font${index} from ${JSON.stringify(generated_import_path(path.join(PATHS.pdfFonts, file)))} with { type: 'file' };`);
+        pdfLines.push(`import font${index} from ${JSON.stringify(generated_import_path(path.join(PATHS.pdfFonts, file)))} with { type: 'file' };`);
     });
-    // Their licenses and the project's NOTICE, which the binary prints for --licenses
     const notices = ['NOTICE.txt', ...fs.readdirSync(PATHS.pdfFonts).filter(file => file.endsWith('.txt')).sort().map(file => path.join(PATHS.pdfFonts, file))];
     notices.forEach((file, index) => {
-        lines.splice(index, 0, `import notice${index} from ${JSON.stringify(generated_import_path(file))} with { type: 'text' };`);
+        pdfLines.push(`import notice${index} from ${JSON.stringify(generated_import_path(file))} with { type: 'text' };`);
     });
-    lines.push(`export const bundledNotices = [${notices.map((_, index) => 'notice' + index).join(', ')}];`);
-    lines.push('export const bundledPdfFonts = new Map<string, string>([');
+    pdfLines.push('');
+    pdfLines.push(`export const bundledNotices = [${notices.map((_, index) => 'notice' + index).join(', ')}];`);
+    pdfLines.push('export const bundledPdfFonts = new Map<string, string>([');
     fonts.forEach((file, index) => {
-        lines.push(`  [${JSON.stringify(file)}, font${index}],`);
+        pdfLines.push(`  [${JSON.stringify(file)}, font${index}],`);
     });
-    lines.push(']);');
-    lines.push('');
-    fs.writeFileSync(PATHS.generatedAssets, lines.join('\n'));
+    pdfLines.push(']);');
+    pdfLines.push('');
+    fs.writeFileSync(PATHS.generatedPdfAssets, pdfLines.join('\n'));
 
     fs.writeFileSync(PATHS.generatedEntry, [
         "import { registerBundledCslAssets } from '../../src/csl-loader';",
         "import { main } from '../../src/cli';",
-        "import { registerBundledPdfFonts } from '../../src/pdf/fonts';",
-        "import { bundledStyles, bundledLocales, bundledPdfFonts, bundledNotices } from './csl-assets';",
+        "import { registerBundledPdfFonts } from '../../src/pdf/embedded-fonts';",
+        "import { bundledStyles, bundledLocales } from './csl-assets';",
         '',
         'registerBundledCslAssets({ styles: bundledStyles, locales: bundledLocales });',
-        'registerBundledPdfFonts(bundledPdfFonts, bundledNotices);',
+        '// Required on first use, so a run that makes no PDF never evaluates the fonts',
+        "registerBundledPdfFonts(() => require('./pdf-assets'));",
         '',
         'main().catch(error => {',
         "  console.error(error instanceof Error ? error.message : String(error));",
