@@ -32,6 +32,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { PDFDict, PDFName, type PDFContext, type PDFDocument, type PDFFont, type PDFRef } from 'pdf-lib';
 import { pushAll } from '../arrays';
+import { embeddedPdfFonts } from './embedded-fonts';
 
 export type FaceStyle = 'Regular' | 'Bold' | 'Italic' | 'BoldItalic';
 export type BundledFamily = 'Carlito' | 'LiberationSerif' | 'LiberationMono';
@@ -45,19 +46,10 @@ export const SYMBOL_FONT_FILE = 'DejaVuSans.ttf';
 export const BUNDLED_FONT_FILES: string[] = [...BUNDLED_FAMILIES.flatMap(family =>
   (['Regular', 'Bold', 'Italic', 'BoldItalic'] as FaceStyle[]).map(style => family + '-' + style + '.ttf')), SYMBOL_FONT_FILE];
 
-let embeddedFontFiles: Map<string, string> | undefined;
-let embeddedNotices: string[] | undefined;
-
-/** The CLI binary's bundled faces: their file names and where it holds them,
- *  and the texts of their licenses, which it prints for --licenses */
-export function registerBundledPdfFonts(files: Map<string, string>, notices?: string[]): void {
-  embeddedFontFiles = files;
-  embeddedNotices = notices;
-}
-
 /** The licenses of the bundled fonts, and the project's NOTICE */
 export function bundledFontNotices(): string[] {
-  if (embeddedNotices) return embeddedNotices;
+  const embedded = embeddedPdfFonts();
+  if (embedded) return embedded.bundledNotices;
   for (const dir of [path.join(__dirname, '..', 'pdf-fonts'), path.join(__dirname, 'pdf-fonts')]) {
     if (!existsSync(dir)) continue;
     const notice = [path.join(dir, '..', '..', 'NOTICE.txt'), path.join(dir, '..', 'NOTICE.txt')].find(f => existsSync(f));
@@ -68,7 +60,7 @@ export function bundledFontNotices(): string[] {
 }
 
 function bundledFontPath(fileName: string): string {
-  const embedded = embeddedFontFiles?.get(fileName);
+  const embedded = embeddedPdfFonts()?.bundledPdfFonts.get(fileName);
   if (embedded) return embedded;
   // src/pdf/fonts.ts → src/pdf-fonts; out/extension.js → out/pdf-fonts
   for (const dir of [path.join(__dirname, '..', 'pdf-fonts'), path.join(__dirname, 'pdf-fonts')]) {
