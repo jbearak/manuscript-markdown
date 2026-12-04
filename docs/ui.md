@@ -6,7 +6,7 @@ This document describes the menus, toolbar buttons, keyboard shortcuts, and mess
 
 ## Editor Toolbar — Markdown Files
 
-When a `.md` file is open, three dropdown menus appear in the editor toolbar. Each menu is a small icon; click it to open the dropdown.
+When a `.md` file is open, four dropdown menus appear in the editor toolbar (three in an untitled file, which has no Bibliography menu). Each menu is a small icon; click it to open the dropdown.
 
 > **Submenus** — some menu items have a small arrow (▸) on the right edge. Hover over them to reveal a nested list of choices.
 >
@@ -112,6 +112,14 @@ Annotation and change-tracking commands — the Markdown equivalent of tracked c
 
 ---
 
+### Bibliography
+
+> Look for the **book icon** (codicon `book`) in the editor toolbar.
+
+The same items as the `.bib` file's [Bibliography](#bibliography-1) menu. They act on the file's bibliography, the `.bib` file that export would use: its frontmatter `bibliography:` entry, or `<name>.bib` beside it. Each **Add** item opens that file and appends the entry there. In a remote or web window the menu leaves out the Zotero items, which need Zotero on the same machine. An untitled file, which has no bibliography yet, doesn't show the menu.
+
+---
+
 ### Export
 
 > Look for the **text-file icon** (codicon `file-text`) in the editor toolbar.
@@ -181,7 +189,7 @@ The Zotero commands sit in their own section at the top; see [Sync Bibliography 
 
 Each **Add** item appends a skeleton entry of that type at the end of the file, with a placeholder citation key and empty values for the type's standard fields. The cursor lands on the key so you can type it immediately, and `Tab` steps through the field values.
 
-The Markdown preview's title bar has the same menu, under a **book icon** (codicon `book`) beside its Export to Word icon. Its items act on the previewed file's bibliography (in a remote or web window it leaves out the Zotero items, which need Zotero on the same machine), the `.bib` file that export would use; each **Add** item opens that file and appends the entry there. The preview finds its file as Export to Word does (see [Export to Word](#export-to-word)), and refuses in the same cases.
+The Markdown file's editor toolbar (see [Bibliography](#bibliography) above) and its preview's title bar have the same menu, under a **book icon** (codicon `book`) beside the Export icon. The preview's items act on the previewed file's bibliography (in a remote or web window it leaves out the Zotero items, which need Zotero on the same machine), the `.bib` file that export would use; each **Add** item opens that file and appends the entry there. The preview finds its file as Export to Word does (see [Export to Word](#export-to-word)), and refuses in the same cases.
 
 ---
 

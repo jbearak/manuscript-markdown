@@ -12,13 +12,18 @@ describe('Toolbar Configuration Property-Based Tests', () => {
     return JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
   };
 
+  // The Bibliography menu's commands find the .bib file from the editor's
+  // file (vscode-remote in the workbench of a remote window), so an
+  // untitled editor, or a local file in a remote window, doesn't get the menu
+  const bibliographyWhen = 'editorLangId == markdown && ((resourceScheme == file && !remoteName) || resourceScheme == vscode-remote) && !isInDiffEditor';
+
   // Helper to get Manuscript Markdown-related toolbar entries
   const getManuscriptMarkdownToolbarEntries = (packageJson: any) => {
     const editorTitleMenu = packageJson.contributes?.menus?.['editor/title'] || [];
     
     return editorTitleMenu.filter((entry: any) => {
       // Only include entries with the markdown-editor when clause
-      if (entry.when !== 'editorLangId == markdown && !isInDiffEditor') {
+      if (entry.when !== 'editorLangId == markdown && !isInDiffEditor' && entry.when !== bibliographyWhen) {
         return false;
       }
       // Check if it's a Manuscript Markdown command
@@ -29,6 +34,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       if (entry.submenu && (
         entry.submenu === 'markdown.annotations' ||
         entry.submenu === 'markdown.formatting' ||
+        entry.submenu === 'markdown.bibliography' ||
         entry.submenu === 'markdown.exportDocx'
       )) {
         return true;
@@ -59,7 +65,9 @@ describe('Toolbar Configuration Property-Based Tests', () => {
             // Check each entry has the correct when clause
             for (const entry of toolbarEntries) {
               expect(entry.when).toBeDefined();
-              expect(entry.when).toBe('editorLangId == markdown && !isInDiffEditor');
+              expect(entry.when).toBe(entry.submenu === 'markdown.bibliography'
+                ? bibliographyWhen
+                : 'editorLangId == markdown && !isInDiffEditor');
             }
             
             return true;
@@ -73,8 +81,8 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       const packageJson = loadPackageJson();
       const toolbarEntries = getManuscriptMarkdownToolbarEntries(packageJson);
       
-      // Should have exactly 3 entries: formatting, annotations, and Word export
-      expect(toolbarEntries.length).toBe(3);
+      // Should have exactly 4 entries: formatting, annotations, bibliography, and Word export
+      expect(toolbarEntries.length).toBe(4);
       
       // Find each expected entry
       const formattingSubmenu = toolbarEntries.find((e: any) => e.submenu === 'markdown.formatting');
@@ -96,7 +104,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
    * Feature: editor-toolbar-buttons, Property 2: Button grouping and ordering
    * Validates: Requirements 3.1, 3.2
    * 
-   * The three Manuscript Markdown toolbar buttons should occupy a contiguous, high-order
+   * The four Manuscript Markdown toolbar buttons should occupy a contiguous, high-order
    * block in the navigation group so built-in Markdown actions do not interleave with them.
    */
   describe('Property 2: Button grouping and ordering', () => {
@@ -120,7 +128,8 @@ describe('Toolbar Configuration Property-Based Tests', () => {
             
             expect(formattingSubmenu?.group).toBe('navigation@100');
             expect(annotationsSubmenu?.group).toBe('navigation@101');
-            expect(exportSubmenu?.group).toBe('navigation@102');
+            expect(toolbarEntries.find((e: any) => e.submenu === 'markdown.bibliography')?.group).toBe('navigation@102');
+            expect(exportSubmenu?.group).toBe('navigation@103');
             
             return true;
           }
@@ -136,16 +145,19 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       // Find indices of our three entries
       const formattingIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.formatting');
       const annotationsIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.annotations');
+      const bibliographyIndex = editorTitleMenu.findIndex((e: any) =>
+        e.submenu === 'markdown.bibliography' && e.when === bibliographyWhen);
       const exportIndex = editorTitleMenu.findIndex((e: any) => e.submenu === 'markdown.exportDocx');
       
-      // All three should be found
+      // All should be found
       expect(formattingIndex).toBeGreaterThanOrEqual(0);
       expect(annotationsIndex).toBeGreaterThanOrEqual(0);
       expect(exportIndex).toBeGreaterThanOrEqual(0);
       
       // Verify they appear in order (array order should match logical order)
       expect(formattingIndex).toBeLessThan(annotationsIndex);
-      expect(annotationsIndex).toBeLessThan(exportIndex);
+      expect(annotationsIndex).toBeLessThan(bibliographyIndex);
+      expect(bibliographyIndex).toBeLessThan(exportIndex);
     });
 
     it('should verify all buttons are in the same navigation group', () => {
@@ -227,19 +239,22 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       ]);
     });
 
-    it('offers in the Markdown preview title bar what the .bib file\'s Bibliography menu offers', () => {
+    it('offers in the Markdown editor and preview title bars what the .bib file\'s Bibliography menu offers', () => {
       const packageJson = loadPackageJson();
       const submenus = packageJson.contributes?.submenus || [];
-      expect(submenus.find((e: any) => e.id === 'markdown.preview.bibliography')?.label)
-        .toBe(submenus.find((e: any) => e.id === 'bibtex.actions')?.label);
-
       const items = (id: string) => (packageJson.contributes?.menus?.[id] || [])
         .map((e: any) => ({ command: e.command, group: e.group }));
-      expect(items('markdown.preview.bibliography')).toEqual(items('bibtex.actions'));
+      // Two ids, since VS Code takes a submenu once per menu (see above)
+      for (const id of ['markdown.bibliography', 'markdown.preview.bibliography']) {
+        expect(submenus.find((e: any) => e.id === id)?.label)
+          .toBe(submenus.find((e: any) => e.id === 'bibtex.actions')?.label);
+        expect(submenus.find((e: any) => e.id === id)?.icon).toBe('$(book)');
+        expect(items(id)).toEqual(items('bibtex.actions'));
 
-      // Zotero only where the commands can reach it: not in a remote or web window
-      for (const entry of packageJson.contributes?.menus?.['markdown.preview.bibliography'] || []) {
-        expect(entry.when).toBe(entry.command.includes('Zotero') ? '!remoteName && !isWeb' : undefined);
+        // Zotero only where the commands can reach it: not in a remote or web window
+        for (const entry of packageJson.contributes?.menus?.[id] || []) {
+          expect(entry.when).toBe(entry.command.includes('Zotero') ? '!remoteName && !isWeb' : undefined);
+        }
       }
     });
 
