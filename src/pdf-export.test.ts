@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, type PDFRawStream } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
 import JSZip from 'jszip';
@@ -181,6 +181,30 @@ describe('more edge cases', () => {
     const note = Array.from({ length: 120 }, (_, i) => 'Note sentence ' + i + ' words.').join(' ');
     // A0–A19 on page 1; MID with its note on page 2; the rest of B on page 3
     expect((await pdfOf('| H |\n|---|\n| ' + cell + ' |\n\n[^1]: ' + note + '\n')).doc.getPageCount()).toBe(3);
+  });
+
+  it("repeats a table's header rows above a row whose note continues on the next page", async () => {
+    // The text each page draws, page by page
+    const drawn = new Map<PDFPage, string[]>();
+    const original = PDFPage.prototype.drawText;
+    PDFPage.prototype.drawText = function (this: PDFPage, text, options) {
+      drawn.set(this, [...(drawn.get(this) ?? []), text]);
+      return original.call(this, text, options);
+    };
+    try {
+      const lines = (n: number, p: string) => Array.from({ length: n }, (_, i) => p + i).join('<br>');
+      const note = Array.from({ length: 100 }, (_, i) => 'Note sentence ' + i + ' adds words.').join(' ');
+      // A row split near the foot of page 1, a note in it too long for one page
+      const md = '| HEADER |\n|---|\n| ' + lines(38, 'P') + ' |\n| ' + lines(35, 'A') + '[^1]<br>' + lines(40, 'B')
+        + ' |\n| ' + lines(30, 'C') + ' |\n\n[^1]: ' + note + '\n';
+      await pdfOf(md);
+      const pages = [...drawn.values()];
+      expect(pages.length).toBeGreaterThan(2);
+      // Every page with a body row's text starts with the header row
+      for (const texts of pages) if (texts.some(t => /^[PABC]\d/.test(t))) expect(texts[0]).toBe('HEADER');
+    } finally {
+      PDFPage.prototype.drawText = original;
+    }
   });
 
   it('starts no page for the space after the last line', async () => {
