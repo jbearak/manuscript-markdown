@@ -127,7 +127,7 @@ describe('SVG compilation', () => {
     expect([...css.result.unsupported].sort()).toEqual(['CSS transforms', 'geometry set in CSS']);
     const root = await compiled('<rect width="1" height="1"/>', 'viewBox="0 0 10 10" transform="scale(2)"');
     expect([...root.result.unsupported]).toEqual(['transforms or clip paths on the root svg']);
-    const clipped = await compiled('<clipPath id="c" clip-rule="evenodd"><rect width="5" height="5" clip-rule="evenodd"/><rect x="2" width="5" height="5" clip-rule="evenodd"/></clipPath><rect width="9" height="9" clip-path="url(#c)"/>');
+    const clipped = await compiled('<clipPath id="c" clip-rule="evenodd"><rect width="5" height="5"/><rect x="2" width="5" height="5"/></clipPath><rect width="9" height="9" clip-path="url(#c)"/>');
     expect([...clipped.result.unsupported]).toEqual(['even-odd clip paths of several shapes']);
   });
 
@@ -140,6 +140,8 @@ describe('SVG compilation', () => {
   it('fills the box with an SVG sized in percentages, without a viewBox', async () => {
     const { doc, result } = await compiled('<rect width="10" height="10"/>', 'width="100%" height="100%"');
     expect(result.size).toEqual({ width: undefined, height: undefined });
+    const pct = await compiled('<rect width="20%" height="10"/>', 'width="100%" height="100%"');
+    expect([...pct.result.unsupported]).toEqual(['percentage lengths in an SVG without a size']);
     const form = doc.context.lookup(result.form(30, 30)) as PDFRawStream;
     // User units are the box's px: 30pt is 40px, scaled by 0.75
     expect(new TextDecoder().decode(inflateSync(form.getContents()))).toContain('0.75 0 0 0.75 0 0 cm');

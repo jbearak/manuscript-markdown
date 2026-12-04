@@ -589,12 +589,13 @@ class Compiler {
     if (target.attrs.clipPathUnits === 'objectBoundingBox') this.note('clip paths in bounding box units');
     const base = this.transformOf(target) ?? IDENTITY;
     const ops: PDFOperator[] = [];
+    const clipProps = this.computed(target, {});
     let evenOdd = false, shapes = 0;
     for (const c of target.children) {
       if (c.tag === '#text') continue;
       const tag = local(c.tag);
       if (!SHAPES.has(tag)) { if (!['title', 'desc'].includes(tag)) this.note('clip paths of ' + tag); continue; }
-      const cp = this.computed(c, {});
+      const cp = this.computed(c, clipProps);
       if (cp.display === 'none') continue;
       if ((cp['clip-rule'] ?? '') === 'evenodd') evenOdd = true;
       shapes++;
@@ -611,6 +612,8 @@ class Compiler {
   private geometry(n: SvgNode, p: Props): Segment[] {
     const a = n.attrs;
     const vb = this.viewport;
+    // Without a viewBox or a size, percentages are of a box not known here
+    if (!this.sized && Object.values(a).some(v => v.trim().endsWith('%'))) this.note('percentage lengths in an SVG without a size');
     const len = (v: string | undefined, ref: number) => length(v, ref, Number(p['font-size'])) ?? 0;
     switch (local(n.tag)) {
       case 'path': return parsePath(a.d ?? '');
@@ -641,6 +644,8 @@ class Compiler {
     return [];
   }
 
+  /** The root has a viewBox, or a width and height not in percentages */
+  private sized = true;
   /** The current viewport's width and height, for percentages */
   private viewport: [number, number] = [0, 0];
 
@@ -847,6 +852,7 @@ class Compiler {
     const absolute = (v: string | undefined) => v && !v.trim().endsWith('%') ? length(v) || undefined : undefined;
     const size = { width: absolute(a.width), height: absolute(a.height) };
     this.viewport = viewBox ? [viewBox[2], viewBox[3]] : [size.width ?? 100, size.height ?? 100];
+    this.sized = !!viewBox || (size.width !== undefined && size.height !== undefined);
     const rootProps = this.computed(this.root, {});
     // The root's own transform and clip path (SVG 2) aren't drawn
     if (a.transform || (rootProps['clip-path'] && rootProps['clip-path'] !== 'none')) this.note('transforms or clip paths on the root svg');
