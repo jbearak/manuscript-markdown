@@ -153,9 +153,9 @@ The phrase becomes `{~~old text~>new text~~}`. When you export to Word, it appea
 
 To produce a Word file for a coauthor, click the document icon in the editor toolbar and choose **Export to Word**. It writes a `.docx` with the same name as your `.md` file, beside it. If you started from scratch, open that file, `paper.docx`, in Word and find the sentence you typed.
 
-If a `.docx` with that name already exists — for example, the one you imported — you're asked whether to **Replace** it or save under a **New Name**. Choose **New Name** and call it something like `paper-revised.docx`. Then open the new file in Word and find the sentence you changed.
+If a `.docx` with that name already exists — for example, the one you imported — you're asked whether to **Replace** it or save under a **New Name**. (That's the default. If the `manuscriptMarkdown.exportToWordExistingFile` setting is `replace` or `replaceSymlink`, export replaces the file without asking.) Choose **New Name** and call it something like `paper-revised.docx`. Then open the new file in Word and find the sentence you changed.
 
-Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose to rename rather than replace, so your own draft is kept, and copy their changes into your draft before you export again.
+Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose to rename rather than replace, so your own draft is kept, and copy their changes into your draft before you export again. If they added citations, also copy the new entries from the `.bib` file the import wrote into your draft's `.bib` file.
 
 ---
 
