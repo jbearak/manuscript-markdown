@@ -394,9 +394,27 @@ export function systemFontFinder(dirs: string[] = systemFontDirs()): SystemFontF
 
 /** The parts of pdf-lib's font embedder that write a font's subset and its
  *  CIDFont dict, which a CFF face's are fixed in */
+type SubrIndex = unknown[];
+interface FontDict { Private?: { Subrs?: SubrIndex } | null; FontName?: unknown }
+
+/** fontkit's subset of a CFF face, as far as fixCffEmbedder uses it */
+interface CffSubset {
+  /** Its glyphs' indices in the face, .notdef first */
+  glyphs: number[];
+  includeGlyph(glyph: number): number;
+  font: { getGlyph(gid: number): { path: unknown; _usedSubrs: Record<string, boolean> } };
+  cff: {
+    fdForGlyph(gid: number): number | null;
+    topDict: { FDArray: FontDict[]; FDSelect?: { version: number; ranges?: Array<{ first: number; fd: number }> } };
+  };
+  subsetSubrs(subrs: SubrIndex, used: Record<string, boolean>): SubrIndex;
+  /** Writes a CID-keyed face's font dicts (FDArray), those its glyphs use, and which each glyph uses (FDSelect) */
+  subsetFontdict(topDict: { FDArray: FontDict[]; FDSelect: { version: number; fds: number[] } }): void;
+}
+
 interface CffEmbedder {
   /** fontkit's subset of the face: its glyphs' indices in the face, .notdef first */
-  subset: { glyphs: number[]; includeGlyph(glyph: number): number };
+  subset: CffSubset;
   serializeFont(): Promise<Uint8Array>;
   embedCIDFontDict(context: PDFContext): Promise<PDFRef>;
 }
@@ -411,9 +429,54 @@ interface CffEmbedder {
  *  CID-keyed, its charset the identity), so Identity-H text needs no map.
  *  And fontkit can't write a subset of .notdef alone (its charset would
  *  have -1 glyphs after it), as a face loaded for a line's height but
- *  drawn nothing in would be, so such a subset gets the face's next glyph. */
-export function fixCffEmbedder(pdf: PDFFont): void {
+ *  drawn nothing in would be, so such a subset gets the face's next glyph.
+ *  A CID-keyed face's glyphs (as Hiragino's) each use one of its font dicts,
+ *  with its own subroutines, and fontkit gets that wrong twice: it reads a
+ *  glyph that starts a range of FDSelect (format 3) as the range before's,
+ *  and gives a subset's glyph whose dict an earlier glyph used, after
+ *  another's, the latest dict. A glyph with the wrong subroutines is drawn
+ *  wrongly or blank. */
+function fixCffEmbedder(pdf: PDFFont): void {
   const embedder = (pdf as unknown as { embedder: CffEmbedder }).embedder;
+  const subset = embedder.subset;
+  const cff = subset.cff;
+  const fdForGlyph = cff.fdForGlyph.bind(cff);
+  cff.fdForGlyph = gid => {
+    const ranges = cff.topDict.FDSelect?.ranges;
+    if (!ranges) return fdForGlyph(gid);
+    // The dict of the last range that starts at or before the glyph
+    let fd: number | null = null;
+    for (const range of ranges) {
+      if (range.first > gid) break;
+      fd = range.fd;
+    }
+    return fd;
+  };
+  subset.subsetFontdict = topDict => {
+    topDict.FDArray = [];
+    topDict.FDSelect = { version: 0, fds: [] };
+    const subsetIndex = new Map<number, number>();
+    const usedSubrs: Array<Record<string, boolean>> = [];
+    for (const gid of subset.glyphs) {
+      const fd = subset.cff.fdForGlyph(gid);
+      if (fd === null || fd === undefined) continue;
+      let index = subsetIndex.get(fd);
+      if (index === undefined) {
+        index = topDict.FDArray.length;
+        subsetIndex.set(fd, index);
+        topDict.FDArray.push({ ...subset.cff.topDict.FDArray[fd] });
+        usedSubrs.push({});
+      }
+      topDict.FDSelect.fds.push(index);
+      const glyph = subset.font.getGlyph(gid);
+      void glyph.path; // parsing its outline finds the subroutines it calls
+      Object.assign(usedSubrs[index], glyph._usedSubrs);
+    }
+    topDict.FDArray.forEach((dict, i) => {
+      delete dict.FontName;
+      if (dict.Private?.Subrs) dict.Private = { ...dict.Private, Subrs: subset.subsetSubrs(dict.Private.Subrs, usedSubrs[i]) };
+    });
+  };
   const serialize = embedder.serializeFont.bind(embedder);
   embedder.serializeFont = async () => {
     if (embedder.subset.glyphs.length < 2) embedder.subset.includeGlyph(1);

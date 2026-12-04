@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'bun:test';
+import fontkit from '@pdf-lib/fontkit';
+import { readFileSync } from 'fs';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, type PDFRawStream, type PDFRef } from 'pdf-lib';
 import * as path from 'path';
 import { convertMdToDocx } from '../md-to-docx';
@@ -9,6 +11,31 @@ import { renderPdf } from './layout';
 // A font with PostScript (CFF) outlines, made for the tests (see its build script)
 const fixtures = path.join(__dirname, '..', '..', 'test', 'fixtures', 'fonts');
 const cffFont = path.join(fixtures, 'test-cff.otf');
+
+/** The font file `file` with its CFF table `cff` in its place, as fontkit
+ *  reads an embedded CFF program only in a font file */
+function withCff(file: string, cff: Uint8Array): Buffer {
+  const font = readFileSync(file);
+  const count = font.readUInt16BE(4);
+  const tables = Array.from({ length: count }, (_, i) => {
+    const at = 12 + 16 * i, tag = font.toString('latin1', at, at + 4);
+    const offset = font.readUInt32BE(at + 8), length = font.readUInt32BE(at + 12);
+    return { tag, bytes: tag === 'CFF ' ? Buffer.from(cff) : font.subarray(offset, offset + length) };
+  });
+  const header = Buffer.alloc(12 + 16 * count);
+  font.copy(header, 0, 0, 12);
+  let offset = header.length;
+  const bodies = tables.map(({ tag, bytes }, i) => {
+    header.write(tag, 12 + 16 * i, 'latin1');
+    header.writeUInt32BE(offset, 12 + 16 * i + 8);
+    header.writeUInt32BE(bytes.length, 12 + 16 * i + 12);
+    const padded = Buffer.alloc((bytes.length + 3) & ~3);
+    bytes.copy(padded);
+    offset += padded.length;
+    return padded;
+  });
+  return Buffer.concat([header, ...bodies]);
+}
 
 /** The CIDFont dict, font descriptor and font program a PDF holds for its font named like `name` */
 function embedded(doc: PDFDocument, name: string) {
@@ -75,5 +102,21 @@ describe('PDF fonts with PostScript (CFF) outlines', () => {
     const { cidFont, program } = embedded(doc, 'TestCFFSans');
     expect(String(cidFont.get(PDFName.of('Subtype')))).toBe('/CIDFontType0');
     expect(program![3]).toBeLessThanOrEqual(4);
+  });
+
+  it('gives each glyph of a CID-keyed CFF face its own font dict, after another font dict\'s glyph too', async () => {
+    // A and C use one font dict, B another (see the fixture's build script)
+    const cidFont = path.join(fixtures, 'test-cid-cff.otf');
+    const doc = await PDFDocument.create();
+    const fonts = new FontSet(doc, () => [{ file: cidFont, index: 0 }], []);
+    const face = await fonts.face('Test CID Sans', 'Regular');
+    doc.addPage().drawText('ABC', { font: face.pdf, size: 12 });
+    await doc.save();
+    const subset = fontkit.create(withCff(cidFont, embedded(doc, 'TestCIDSans').program!)) as unknown as { getGlyph(gid: number): { path: { commands: unknown[] } } };
+    // The subset's glyphs 1-3 are A, B and C: A and C blocks, B a triangle
+    const [a, b, c] = [1, 2, 3].map(gid => subset.getGlyph(gid).path.commands);
+    expect(a).toHaveLength(5);
+    expect(b).toHaveLength(4);
+    expect(c).toEqual(a);
   });
 });
