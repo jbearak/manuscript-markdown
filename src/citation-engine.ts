@@ -7,7 +7,7 @@
 // what a citation shows on its own. Keep it free of vscode and of OOXML.
 
 import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
-import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath } from './csl-loader';
+import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { readCitationLocator } from './citation-locator';
@@ -496,6 +496,32 @@ export interface CitationStyleLookup {
   cslCacheDir?: string;
 }
 
+/** `styleName` with a relative .csl path made the file's in the
+ *  document's directory, where it's there */
+function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warnings: string[]): string {
+  // A file-like value, relative or absolute
+  const isFileLike = styleName.endsWith('.csl') || isAbsolute(styleName);
+  if (!isFileLike || isAbsolute(styleName)) return styleName;
+  if (!lookup.sourceDir) {
+    warnings.push(`Relative CSL path "${styleName}" cannot be resolved without a source directory.`);
+    return styleName;
+  }
+  const resolved = join(lookup.sourceDir, styleName);
+  if (existsSync(resolved)) return resolved;
+  warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
+  return styleName;
+}
+
+/** The revision of the .csl files createCitationEngineLocal would read
+ *  `styleName` from, a file path's or the cache directory's: an engine made
+ *  with one is current while it is unchanged. '' for a bundled style. */
+export function citationStyleRevision(styleName: string, lookup: CitationStyleLookup): string {
+  const resolved = resolvedStyleName(styleName, lookup, []);
+  const isFileLike = resolved.endsWith('.csl') || isAbsolute(resolved);
+  const cached = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, resolved) : undefined;
+  return [isFileLike ? styleFileRevision(resolved) : '', cached ? styleFileRevision(cached) : ''].join('|');
+}
+
 /** The engine for `styleName`, found without downloading: a .csl file,
  *  relative to the document's directory, a bundled style, or one in the
  *  cache directory. `styleNotFound` where none has it, with the cache path
@@ -507,20 +533,7 @@ export function createCitationEngineLocal(
   lookup: CitationStyleLookup,
   warnings: string[],
 ): CreateEngineResult & { styleName: string; cachedStylePath?: string } {
-  // A file-like value, relative or absolute
-  const isFileLike = styleName.endsWith('.csl') || isAbsolute(styleName);
-  if (isFileLike && !isAbsolute(styleName)) {
-    if (lookup.sourceDir) {
-      const resolved = join(lookup.sourceDir, styleName);
-      if (existsSync(resolved)) {
-        styleName = resolved;
-      } else {
-        warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
-      }
-    } else {
-      warnings.push(`Relative CSL path "${styleName}" cannot be resolved without a source directory.`);
-    }
-  }
+  styleName = resolvedStyleName(styleName, lookup, warnings);
   let result = createCiteprocEngineLocal(entries, styleName, locale);
   const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
   if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {

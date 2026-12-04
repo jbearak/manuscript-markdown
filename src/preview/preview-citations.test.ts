@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
 import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
@@ -507,6 +507,47 @@ describe('preview citations read only what a document needs', () => {
       const tokens = md.parse('Smith manuscript [@key].\n', {});
       const html = md.renderer.render(tokens, md.options, { currentDocument: { fsPath: docs.Smith } });
       expect(previewParts(html).paragraphs[0]).toBe('Smith manuscript (Smith, 2020).');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
+  });
+});
+
+describe('a style read from a .csl file', () => {
+  /** A style whose citations show `word` alone */
+  const styleSaying = (word: string) => '<?xml version="1.0" encoding="utf-8"?>'
+    + '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0" default-locale="en-US">'
+    + '<info><title>Says ' + word + '</title><id>http://example.org/styles/says</id><updated>2024-01-01T00:00:00+00:00</updated></info>'
+    + '<citation><layout><text value="' + word + '"/></layout></citation>'
+    + '<bibliography><layout><text variable="title"/></layout></bibliography>'
+    + '</style>';
+
+  // The preview reads styles into the cache export reads them from, and a
+  // style outside the workspace is one the extension doesn't watch
+  test('is read again by the preview and by Word export when it changes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mm-csl-change-'));
+    clearPreviewCitationCaches();
+    try {
+      const style = join(dir, 'outside', 'says.csl');
+      mkdirSync(join(dir, 'outside'));
+      writeFileSync(style, styleSaying('FIRST'));
+      utimesSync(style, 1_700_000_000, 1_700_000_000);
+      writeFileSync(join(dir, 'paper.bib'), BIB);
+      const doc = join(dir, 'paper.md');
+      const markdown = '---\ncsl: ' + style + '\n---\n\nAs shown [@smith2020].\n';
+      writeFileSync(doc, markdown);
+      const citationText = () => render(markdown, {}, doc);
+      expect(citationText()).toContain('FIRST');
+
+      writeFileSync(style, styleSaying('SECOND'));
+      utimesSync(style, 1_700_000_100, 1_700_000_100);
+      expect(citationText()).toContain('SECOND');
+      expect(citationText()).not.toContain('FIRST');
+      const { docx } = await convertMdToDocx(markdown, { bibtex: BIB, sourceDir: dir });
+      const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+      expect(xml).toContain('SECOND');
+      expect(xml).not.toContain('FIRST');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();

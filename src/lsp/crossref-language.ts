@@ -20,7 +20,7 @@ import { maskFrontmatter } from '../frontmatter';
 import { CROSS_REF_AFTER_RE, crossRefLabel } from '../citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from '../math-delimiters';
 import { normalizeNewlines } from '../newlines';
-import { manuscriptMarkdownPlugin } from '../preview/manuscript-markdown-plugin';
+import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
 
 /** A figure's or a table's label, as `fig-map` in `{#fig-map}`, from
  *  `start` to `end`, the label's own characters */
@@ -145,7 +145,10 @@ function notesAsText(text: string): string {
 function parseOf(text: string): DocumentParse {
 	if (lastParse?.text === text) return lastParse.parse;
 	if (!parser) {
-		parser = new MarkdownIt({ html: true }).use(manuscriptMarkdownPlugin);
+		const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true });
+		// Where cross-references are, not what citations show
+		md.manuscriptCitations = false;
+		parser = md.use(manuscriptMarkdownPlugin);
 		parser.inline.ruler.before('emphasis', 'export_equation', equationRule);
 	}
 	const quotes = deLazifyBlockquotesWithLines(notesAsText(normalizeNewlines(maskFrontmatter(text))));

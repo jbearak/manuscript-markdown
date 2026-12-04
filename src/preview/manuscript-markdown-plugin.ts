@@ -52,6 +52,10 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptPreviewMarkup?: PreviewMarkup;
   /** How the preview finds a document's .bib file and CSL style, as export does */
   manuscriptCitationOptions?: PreviewCitationOptions;
+  /** false for a parser that reads where the syntax is, not what it shows,
+   *  as the language server's: its citations' spans, read as ever, with no
+   *  .bib file read, no export pre-scan and no citation rendered */
+  manuscriptCitations?: boolean;
 }
 
 /** How much of the tracked changes the preview shows, as Word's markup
@@ -2397,6 +2401,26 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
   return true;
 }
 
+/** The path of the document of `candidates`, in the order given, whose
+ *  text is `src`, for manuscriptGetDocumentPath. Where more than one has
+ *  it, as two manuscripts of the same text in different folders, the one at
+ *  `preferred`, the path the preview latched onto, which a preview in
+ *  focus, with no editor active, still shows: the text alone can't tell
+ *  them apart. */
+export function documentPathWithSource(
+  src: string,
+  candidates: Iterable<{ path: string; text: () => string }>,
+  preferred?: string,
+): string | undefined {
+  let first: string | undefined;
+  for (const candidate of candidates) {
+    if (candidate.text() !== src) continue;
+    if (!preferred || candidate.path === preferred) return candidate.path;
+    first ??= candidate.path;
+  }
+  return first;
+}
+
 function getEmbedDocumentPath(md: ManuscriptMarkdownIt, state: StateCore): string | undefined {
   const env = getPreviewEnvironment(state);
   const currentDocument = env?.currentDocument;
@@ -2855,7 +2879,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     md.set({ breaks: metadata.breaks ?? false });
     // The document's citations, as export reads them from the source as written
     try {
-      env.citations = previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {});
+      env.citations = md.manuscriptCitations === false ? undefined : previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {});
     } catch {
       // Citations show as written, as before, where they can't be read
       env.citations = undefined;

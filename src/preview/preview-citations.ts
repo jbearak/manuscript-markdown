@@ -16,7 +16,7 @@ import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths } from '../bibliography-paths';
 import {
-  bibliographyShown, citationShown, citationStyleName, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
+  bibliographyShown, citationShown, citationStyleName, citationStyleRevision, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
   type CitationCluster, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
@@ -231,9 +231,12 @@ export function previewCitations(
     engineMade = true;
     if (!file || !styleName) return undefined;
     const sourceDir = docPath ? dirname(docPath) : undefined;
-    const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? ''].join('\0');
+    const lookup = { sourceDir, cslCacheDir: options.cslCacheDir };
+    // With the style file's revision, as one outside the workspace, which
+    // the extension doesn't watch, may change
+    const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? '', citationStyleRevision(styleName, lookup)].join('\0');
     engine = remember(engineCache, key,
-      () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, { sourceDir, cslCacheDir: options.cslCacheDir }, []).engine })).engine;
+      () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, lookup, []).engine })).engine;
     // A style not found is looked for again on the next render, as it may be there by then
     if (!engine) engineCache.delete(key);
     // Registered again on every render, as the engine may be one made before
