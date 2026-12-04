@@ -104,6 +104,8 @@ export interface Table {
 
 export type Block = Paragraph | Table;
 
+export interface Column { x: number; width: number }
+
 export interface Section {
   width: number;
   height: number;
@@ -113,8 +115,9 @@ export interface Section {
   /** The number of the section's first page, where it restarts numbering (w:pgNumType) */
   pageNumberStart?: number;
   pageNumberFormat: string;
-  /** Columns the section's text flows in (w:cols); the PDF sets one */
-  columns: number;
+  /** The columns the section's text flows through (w:cols), left to
+   *  right, each its left from the left margin and its width */
+  columns: Column[];
   headers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   footers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   blocks: Block[];
@@ -433,7 +436,7 @@ function defaultRunProps(): RunProps {
 function defaultParaProps(): ParaProps {
   return {
     styleId: '', before: 0, after: 0, beforeAuto: false, afterAuto: false, line: { rule: 'auto', value: 1 }, contextual: false,
-    left: 0, right: 0, firstLine: 0, jc: 'left', keepNext: false, keepLines: false, pageBreakBefore: false, widowControl: false,
+    left: 0, right: 0, firstLine: 0, jc: 'left', keepNext: false, keepLines: false, pageBreakBefore: false, widowControl: true,
     borders: {}, tabs: [],
   };
 }
@@ -786,14 +789,40 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
   return {
     pageNumberStart: num(attr(pgNumType, 'start')),
     pageNumberFormat: attr(pgNumType, 'fmt') ?? 'decimal',
-    // Equal columns give their number (w:num); unequal ones are each a w:col
-    columns: Math.max(num(attr(child(sectPr, 'cols'), 'num')) ?? 1, childrenNamed(child(sectPr, 'cols'), 'col').length),
+    columns: readColumns(child(sectPr, 'cols'), width - m('left', 1440) - m('right', 1440)),
     width, height,
     margins: { top: m('top', 1440), right: m('right', 1440), bottom: m('bottom', 1440), left: m('left', 1440), header: m('header', 720), footer: m('footer', 720) },
     type: typeVal === 'continuous' || typeVal === 'evenPage' || typeVal === 'oddPage' ? typeVal : 'nextPage',
     titlePage: on(child(sectPr, 'titlePg')),
     headers, footers,
   };
+}
+
+/**
+ * A section's columns in a text `width`, as Word reads w:cols (see
+ * fitColumns in md-to-docx-sections.ts): each w:col's width and the space
+ * after it where w:equalWidth is off and there are any, and else w:num
+ * columns of equal width w:space apart, one and 720 twips if not given.
+ * Columns narrower than Word's narrowest, half an inch, are one column.
+ */
+export function readColumns(cols: XmlNode | undefined, width: number): Column[] {
+  const one = [{ x: 0, width }];
+  const own = childrenNamed(cols, 'col');
+  const out: Column[] = [];
+  if (own.length && /^(0|false|off)$/i.test(attr(cols, 'equalWidth') ?? '')) {
+    let x = 0;
+    for (const col of own) {
+      const w = Math.max(0, num(attr(col, 'w')) ?? 0) / 20;
+      out.push({ x, width: w });
+      x += w + Math.max(0, num(attr(col, 'space')) ?? 0) / 20;
+    }
+  } else {
+    const n = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
+    const space = Math.max(0, num(attr(cols, 'space')) ?? 720) / 20;
+    const w = (width - (n - 1) * space) / n;
+    for (let i = 0; i < n; i++) out.push({ x: i * (w + space), width: w });
+  }
+  return out.length > 1 && out.every(c => c.width >= 36) ? out : one;
 }
 
 /** The document `docx` holds, read for layout */

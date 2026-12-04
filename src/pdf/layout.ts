@@ -17,7 +17,7 @@
 // count them.
 
 import { PDFDocument, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
-import { maxOf, pushAll } from '../arrays';
+import { maxOf, pushAll, spliceAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
@@ -49,15 +49,21 @@ function rect(ctx: DrawCtx, x: number, top: number, w: number, h: number, c: RGB
 
 interface NoteRef { id: string; note: 'footnote' | 'endnote' }
 
+/** A paragraph's line set at one width, and the paragraph from that line
+ *  on set at another: for a column of another width than the one it was set for */
+interface Rewrap { line: number; width: number; again: (width: number) => Item[] | undefined }
+
 type Item =
   /** `closing`: a paragraph's bottom border, which stays with its last line and may run into the margin */
-  | { type: 'line'; height: number; draw: Draw; keep: boolean; notes: NoteRef[]; closing?: boolean }
+  | { type: 'line'; height: number; draw: Draw; keep: boolean; notes: NoteRef[]; closing?: boolean; of?: Paragraph; rewrap?: Rewrap }
   /** Space between blocks: `height` where it falls between two on a page,
    *  `atTop` where it starts a page (a paragraph's own space before; the
    *  space after of the one before it is dropped with the page break) */
-  | { type: 'gap'; height: number; atTop: number; draw?: Draw; keep: boolean }
+  | { type: 'gap'; height: number; atTop: number; draw?: Draw; keep: boolean; of?: Paragraph }
   | { type: 'row'; height: number; draw: Draw; keep: boolean; notes: NoteRef[]; header: boolean; headers: Item[]; split?: (available: number) => [Item, Item] | undefined }
-  | { type: 'break' }
+  /** A page break, or a column break (`column`), which in the last column
+   *  is a page break; `flowed` where the text runs on past it */
+  | { type: 'break'; column?: boolean; flowed?: boolean; of?: Paragraph }
   | { type: 'section'; section: Section };
 
 // --- Boxes a line is made of ---
@@ -71,7 +77,7 @@ interface Box {
   /** Space, which hangs past the line's end when the line breaks after it */
   space: boolean;
   tab?: boolean;
-  lineBreak?: 'line' | 'page';
+  lineBreak?: 'line' | 'page' | 'column';
   note?: NoteRef;
   /** Not scaled by the line spacing: images and math */
   object?: boolean;
@@ -260,7 +266,7 @@ export class Layout {
       }
       case 'break': {
         const face = this.face(inline.props);
-        out.push({ width: 0, ascent: face.ascent * inline.props.size, descent: face.descent * inline.props.size, breakAfter: true, space: true, lineBreak: inline.type === 'page' ? 'page' : 'line', draw() {} });
+        out.push({ width: 0, ascent: face.ascent * inline.props.size, descent: face.descent * inline.props.size, breakAfter: true, space: true, lineBreak: inline.type, draw() {} });
         break;
       }
       case 'image': {
@@ -313,13 +319,13 @@ export class Layout {
     return { pos: (Math.floor(pos / step + 0.0001) + 1) * step, align: 'left' };
   }
 
-  /** The lines of `p` set `width` wide, each a list of boxes with its x offsets */
-  private lines(p: Paragraph, width: number, opts: LayoutOptions) {
+  /** The lines of `p`, line i set `widthAt(i)` wide, each a list of boxes with its x offsets */
+  private lines(p: Paragraph, widthAt: (line: number) => number, opts: LayoutOptions) {
     const props = p.props;
     const boxes = this.inlineBoxes(p, opts);
     const first = props.left + props.firstLine;
     type Placed = { box: Box; x: number };
-    const lines: Array<{ placed: Placed[]; start: number; end: number; forced?: 'line' | 'page' }> = [];
+    const lines: Array<{ placed: Placed[]; start: number; end: number; forced?: 'line' | 'page' | 'column' }> = [];
     let placed: Placed[] = [];
     let start = first;
     // The numbering marker, then its tab, space or nothing
@@ -334,9 +340,10 @@ export class Layout {
       placed.push({ box: { width: target - x, ascent: 0, descent: 0, breakAfter: false, space: false, draw() {} }, x });
       x = target;
     }
-    const right = width - props.right;
-    const finish = (forced?: 'line' | 'page') => {
+    let right = widthAt(0) - props.right;
+    const finish = (forced?: 'line' | 'page' | 'column') => {
       lines.push({ placed, start, end: right, forced });
+      right = widthAt(lines.length) - props.right;
       placed = [];
       start = props.left;
       x = start;
@@ -395,7 +402,8 @@ export class Layout {
       // re-try this box on the new line
       continue;
     }
-    if (placed.length || !lines.length) finish();
+    // A column break at the paragraph's end leaves its mark, an empty line, at the next column's top
+    if (placed.length || !lines.length || lines[lines.length - 1].forced === 'column') finish();
     return lines;
   }
 
@@ -407,14 +415,16 @@ export class Layout {
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i];
       const prev = blocks[i - 1], next = blocks[i + 1];
-      if (block.kind === 'p') this.paragraphItems(block, prev, next, width, opts, out);
+      if (block.kind === 'p') this.paragraphItems(block, prev, next, () => width, opts, out);
       else this.tableItems(block, width, opts, out);
     }
     return out;
   }
 
-  private paragraphItems(p: Paragraph, prev: Block | undefined, next: Block | undefined, width: number, opts: LayoutOptions, out: Item[]) {
+  /** Items for `p`, its line i set `widthAt(i)` wide */
+  private paragraphItems(p: Paragraph, prev: Block | undefined, next: Block | undefined, widthAt: (line: number) => number, opts: LayoutOptions, out: Item[]) {
     const props = p.props;
+    const width = widthAt(0);
     const prevP = prev?.kind === 'p' ? prev : undefined;
     const nextP = next?.kind === 'p' ? next : undefined;
     const sameStyle = (a?: Paragraph) => !!a && a.props.styleId === props.styleId;
@@ -442,7 +452,7 @@ export class Layout {
       });
     }
 
-    const lines = this.lines(p, width, opts);
+    const lines = this.lines(p, widthAt, opts);
     const lineSpacing = props.line;
     lines.forEach((ln, index) => {
       let ascent = 0, descent = 0, objectAscent = 0, objectDescent = 0;
@@ -476,7 +486,7 @@ export class Layout {
       })();
       let shift = 0;
       let extraPerSpace = 0;
-      const lastLine = index === lines.length - 1 || ln.forced === 'page';
+      const lastLine = index === lines.length - 1 || ln.forced === 'page' || ln.forced === 'column';
       const jc = p.displayMath ? p.displayMath.jc : props.jc;
       if (jc === 'center') shift = (ln.end - contentEnd) / 2;
       else if (jc === 'right') shift = ln.end - contentEnd;
@@ -485,14 +495,27 @@ export class Layout {
         const spaces = ln.placed.filter((pl, i) => pl.box.space && i < ln.placed.length - trailing && pl.x > ln.start).length;
         if (spaces) extraPerSpace = Math.max(0, (ln.end - contentEnd) / spaces);
       }
+      const lineWidth = widthAt(index);
+      const lineStrip = this.strip(props, lineWidth);
+      // Line `index` on, set at another width; the lines before it are as they are
+      const rewrap: Rewrap = {
+        line: index,
+        width: lineWidth,
+        again: w => {
+          const fresh: Item[] = [];
+          this.paragraphItems(p, prev, next, i => i < index ? widthAt(i) : w, opts, fresh);
+          const at = fresh.findIndex(it => it.type === 'line' && it.rewrap?.line === index);
+          return at < 0 ? undefined : fresh.slice(at);
+        },
+      };
       const keep = (props.keepLines && index < lines.length - 1)
         || (props.widowControl && lines.length > 1 && (index === 0 || index === lines.length - 2))
         || (props.keepNext && index === lines.length - 1 && !props.borders.bottom)
         || false;
-      out.push({
-        type: 'line', height, keep, notes,
+      const item: Item = {
+        type: 'line', height, keep, notes, of: p, rewrap,
         draw: (ctx, x, y) => {
-          strip(ctx, x, y, height);
+          lineStrip(ctx, x, y, height);
           let added = 0;
           const baseline = y + baselineOffset;
           for (const pl of ln.placed) {
@@ -500,18 +523,21 @@ export class Layout {
             if (extraPerSpace && pl.box.space && pl.x > ln.start) added += extraPerSpace;
           }
         },
-      });
-      if (ln.forced === 'page') out.push({ type: 'break' });
+      };
+      out.push(item);
+      if (ln.forced === 'page' || ln.forced === 'column') out.push({ type: 'break', column: ln.forced === 'column', of: p });
     });
 
     const bottom = props.borders.bottom;
     if (bottom && !groupedNext) {
       const h = bottom.width + bottom.space;
+      const lastWidth = widthAt(lines.length - 1);
+      const lastStrip = this.strip(props, lastWidth);
       out.push({
-        type: 'line', height: h, keep: props.keepNext, notes: [], closing: true,
+        type: 'line', height: h, keep: props.keepNext, notes: [], closing: true, of: p,
         draw: (ctx, x, y) => {
-          strip(ctx, x, y, bottom.space);
-          const { l, r } = borderExtent(props, width);
+          lastStrip(ctx, x, y, bottom.space);
+          const { l, r } = borderExtent(props, lastWidth);
           line(ctx, x + l, y + bottom.space + bottom.width / 2, x + r, y + bottom.space + bottom.width / 2, bottom.width, bottom.color);
         },
       });
@@ -519,7 +545,7 @@ export class Layout {
 
     // Space after, where no paragraph follows to take it into its own gap
     const after = spaceAfter(p, nextP?.props.styleId);
-    if (!nextP && after > 0) out.push({ type: 'gap', height: after, atTop: 0, keep: lastKeep(out) });
+    if (!nextP && after > 0) out.push({ type: 'gap', height: after, atTop: 0, keep: lastKeep(out), of: p });
   }
 
   /** Draws a paragraph's shading and side borders over a strip of its height */
@@ -751,15 +777,27 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
 }
 
 // --- Pagination ---
+//
+// Text flows down a page's columns, left to right, then on to the next
+// page, as in Word. A page's footnotes sit at its foot, below every column,
+// across the text's full width; the foot never rises over text an earlier
+// column holds, so a note a later column refers to that would goes on with
+// the text, or continues on the next page. A continuous section break
+// balances the columns above it on its page, and the next section starts
+// below them; the document's last section, and one a new page follows,
+// isn't balanced, as Word leaves them.
 
-/** An item on a page; `repeated` for a table's header rows shown again on a later page */
-interface Placed { item: Item; top: number; repeated?: boolean }
+/** An item on a page, its left `x` points from the page's; `col` the
+ *  column it's in, numbered on the page in the order text enters them;
+ *  `repeated` for a table's header rows shown again on a later page */
+interface Placed { item: Item; top: number; x: number; col: number; repeated?: boolean }
 
 interface NoteEntry { ref?: NoteRef; items: Item[] }
 
 interface PageState {
   section: Section;
   placed: Placed[];
+  /** Where the next item goes in the column */
   y: number;
   /** The page's footnotes, each as the items that show on this page */
   notes: NoteEntry[];
@@ -768,8 +806,78 @@ interface PageState {
   /** Tables whose header rows this page has shown again, or chose not to */
   repeatedHeaders: Set<Item[]>;
   sectionPage: number;
-  /** The page began where the last ran out of room */
+  /** Which of the section's columns text goes in */
+  column: number;
+  /** That column's number on the page (see Placed) */
+  col: number;
+  /** The number of the section's first column on the page */
+  firstCol: number;
+  /** Where the section's columns start on the page */
+  top: number;
+  /** The column began where the last ran out of room */
   flowed: boolean;
+}
+
+const bottomOf = (p: Placed) => p.top + ('height' in p.item ? p.item.height : 0);
+const isContent = (p: Placed) => !p.repeated && (p.item.type === 'line' || p.item.type === 'row');
+const keeps = (item: Item) => 'keep' in item && item.keep;
+
+/**
+ * Moves the items of a section's part of a page, `entries`, into the
+ * shortest columns they fill in order, as Word balances the columns before
+ * a continuous section break: each column as tall as the first needs, its
+ * text held together as on a page (keep with next, widow control), and the
+ * space between paragraphs dropped at a column's top. `left` is the
+ * section's left margin and `top` where its columns start. Returns the
+ * entries it drops, or none where they don't fit the columns.
+ */
+function balanceColumns(entries: Placed[], columns: Section['columns'], left: number, top: number, firstCol: number): Set<Placed> | undefined {
+  const height = (p: Placed) => 'height' in p.item ? p.item.height : 0;
+  // Each entry's column and top, in columns `limit` tall; none where they need more
+  const flow = (limit: number) => {
+    const at: Array<{ column: number; y: number } | undefined> = [];
+    let column = 0, y = 0, first = -1;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.item.type === 'gap') {
+        // Space at a later column's top, or that doesn't fit, is dropped
+        if (y === 0 && column > 0 || y + height(e) > limit + 0.01) { at[i] = undefined; if (first >= 0) y = Infinity; continue; }
+      } else if (first >= 0 && y + height(e) > limit + 0.01) {
+        // On to the next column, with the run of items kept with this one
+        let start = i;
+        while (start > first && keeps(entries[start - 1].item)) start--;
+        if (start > first) i = start;
+        for (let j = i; j < entries.length; j++) at[j] = undefined;
+        if (++column >= columns.length) return undefined;
+        y = 0;
+        first = -1;
+        i--;
+        continue;
+      }
+      at[i] = { column, y };
+      y += height(e);
+      if (first < 0 && isContent(e)) first = i;
+    }
+    return at;
+  };
+  let hi = maxOf(entries.map(bottomOf), top) - top;
+  if (!flow(hi)) return undefined;
+  let lo = maxOf(entries.map(height), 0);
+  // The least height that holds them, to a twentieth of a point
+  while (hi - lo > 0.05) {
+    const mid = (lo + hi) / 2;
+    if (flow(mid)) hi = mid; else lo = mid;
+  }
+  const at = flow(hi)!;
+  const dropped = new Set<Placed>();
+  entries.forEach((e, i) => {
+    const a = at[i];
+    if (!a) { dropped.add(e); return; }
+    e.x = left + columns[a.column].x;
+    e.top = top + a.y;
+    e.col = firstCol + a.column;
+  });
+  return dropped;
 }
 
 export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => FontSet): Promise<{ pdf: Uint8Array; warnings: string[] }> {
@@ -783,68 +891,145 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   const contentWidth = (s: Section) => s.width - s.margins.left - s.margins.right;
   const newPage = (section: Section, sectionStart = false, flowed = false) => {
     const carried = page?.carry ?? [];
-    page = { section, placed: [], y: section.margins.top, notes: [], carry: [], repeatedHeaders: new Set(), sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, flowed };
+    page = {
+      section, placed: [], y: section.margins.top, notes: [], carry: [], repeatedHeaders: new Set(),
+      sectionPage: sectionStart ? 1 : (page?.sectionPage ?? 0) + 1, column: 0, col: 0, firstCol: 0, top: section.margins.top, flowed,
+    };
     pages.push(page);
     // A footnote continued from the last page: as much as fits
     if (carried.length) addNote({ items: carried });
+  };
+  const column = () => page.section.columns[page.column];
+  /** On to the section's next column, or after its last, the next page */
+  const nextColumn = (flowed: boolean) => {
+    if (page.column + 1 >= page.section.columns.length) { newPage(page.section, false, flowed); return; }
+    page.column++;
+    page.col++;
+    page.y = page.top;
+    page.flowed = flowed;
   };
   const entries = (refs: NoteRef[]): NoteEntry[] => refs.filter(r => r.note === 'footnote')
     .map(ref => ({ ref, items: layout.noteBlock(ref, contentWidth(page.section)).items }));
   const noteArea = (notes: NoteEntry[]) => notes.length ? layout.separatorHeight() + notes.reduce((h, n) => h + heightOf(n.items), 0) : 0;
   const bodyBottom = () => page.section.height - page.section.margins.bottom;
   const limit = (extra: NoteRef[] = []) => bodyBottom() - noteArea([...page.notes, ...entries(extra)]);
+  /** The lowest text in the page's other columns, which its foot stays below */
+  const otherBottom = () => maxOf(page.placed.filter(p => p.col !== page.col).map(bottomOf), page.section.margins.top);
+  /** Whether `height` more fits in the column, with the footnotes `refs` at the page's foot */
+  const fits = (height: number, refs: NoteRef[]) => {
+    const foot = limit(refs);
+    return page.y + height <= foot + 0.01 && (!entries(refs).length || foot >= otherBottom() - 0.01);
+  };
   /** Adds a footnote to the page: the items that fit; the rest continue on the next page */
   const addNote = (entry: NoteEntry) => {
-    let room = bodyBottom() - page.y - noteArea(page.notes) - (page.notes.length ? 0 : layout.separatorHeight());
+    let room = bodyBottom() - Math.max(page.y, otherBottom()) - noteArea(page.notes) - (page.notes.length ? 0 : layout.separatorHeight());
     let n = 0;
     while (n < entry.items.length) {
       const it = entry.items[n];
       const h = 'height' in it ? it.height : 0;
       // At least one item on a page of notes alone, so a note taller than a
       // page still progresses; never over body text, where it continues on the next page
-      if (page.carry.length || (h > room + 0.01 && (n > 0 || page.notes.length > 0 || hasContent()))) break;
+      if (page.carry.length || (h > room + 0.01 && (n > 0 || page.notes.length > 0 || page.placed.some(isContent)))) break;
       room -= h;
       n++;
     }
     if (n) page.notes.push({ ref: entry.ref, items: entry.items.slice(0, n) });
     pushAll(page.carry, entry.items.slice(n));
   };
+  const put = (item: Item, height: number, repeated?: boolean) => {
+    page.placed.push({ item, top: page.y, x: page.section.margins.left + column().x, col: page.col, repeated });
+    page.y += height;
+  };
   const placeContent = (item: Item & { notes: NoteRef[]; height: number }) => {
-    page.placed.push({ item, top: page.y });
-    page.y += item.height;
+    put(item, item.height);
     for (const entry of entries(item.notes)) addNote(entry);
   };
-  // Repeated header rows don't count: a row after them goes on the page
-  // even if it overflows, rather than starting yet another page
-  const hasContent = () => page.placed.some(p => !p.repeated && (p.item.type === 'line' || p.item.type === 'row'));
+  // Whether the column has text. Repeated header rows don't count: a row
+  // after them goes on the page even if it overflows, rather than starting
+  // yet another page
+  const hasContent = () => page.placed.some(p => p.col === page.col && isContent(p));
+  /** The items of `moved`, taken off the page, without their footnotes */
+  const unplace = (moved: Placed[]): Item[] => {
+    for (const m of moved) if (m.item.type === 'line' || m.item.type === 'row') {
+      const refs = new Set(m.item.notes);
+      page.notes = page.notes.filter(n => !n.ref || !refs.has(n.ref));
+    }
+    return moved.map(m => m.item);
+  };
+
+  // The items to place, in order; placing one may put items back before the rest
+  let queue: Item[] = [];
+  let next = 0;
+  const putBack = (items: Item[]) => { spliceAll(queue, next, 0, items); };
 
   const tableStart = new Map<Item[], number>();
   const place = (item: Item): void => {
     switch (item.type) {
       case 'break':
-        newPage(page.section);
+        if (item.column) nextColumn(!!item.flowed);
+        else newPage(page.section, false, !!item.flowed);
         return;
       case 'section':
-        if (item.section.type === 'continuous' && item.section.width === page.section.width) { page.section = { ...item.section }; return; }
+        if (item.section.type === 'continuous' && item.section.width === page.section.width) {
+          // The next section's columns start below all the page has
+          let bottom = page.y;
+          if (page.section.columns.length > 1) {
+            const first = page.placed.findIndex(p => p.col >= page.firstCol);
+            const dropped = first < 0 ? undefined : balanceColumns(page.placed.slice(first), page.section.columns, page.section.margins.left, page.top, page.firstCol);
+            if (dropped) {
+              page.placed = page.placed.filter(p => !dropped.has(p));
+              bottom = page.top;
+            }
+          }
+          page.top = page.y = maxOf(page.placed.map(bottomOf), bottom);
+          page.col = maxOf(page.placed.map(p => p.col), page.col) + 1;
+          page.firstCol = page.col;
+          page.column = 0;
+          page.flowed = false;
+          page.section = { ...item.section };
+          return;
+        }
         newPage(item.section, true);
         return;
       case 'gap': {
-        // At the top of a page the flow broke to, no space; at the top of
+        // At the top of a column the flow broke to, no space; at the top of
         // the document, a section or a page break, the paragraph's own space before
-        const height = hasContent() ? item.height : page.flowed ? 0 : item.atTop;
-        // Space that doesn't fit ends the page; the next line starts a new one,
+        let height = hasContent() ? item.height : page.flowed ? 0 : item.atTop;
+        // Right after the last section's space after, on the same page, the
+        // larger of the two, as between two paragraphs
+        const last = page.placed[page.placed.length - 1];
+        if (!hasContent() && last?.item.type === 'gap' && Math.abs(bottomOf(last) - page.y) < 0.01) height = Math.max(0, height - last.item.height);
+        // Space that doesn't fit ends the column; the next line starts a new one,
         // and none is started for space after the document's last line
         if (page.y + height > limit() + 0.01) {
           page.y = Math.max(page.y, limit() + 0.02);
           return;
         }
-        if (height > 0) {
-          page.placed.push({ item: { ...item, height }, top: page.y });
-          page.y += height;
-        }
+        if (height > 0) put({ ...item, height }, height);
         return;
       }
       case 'line': case 'row': {
+        // A line set for a column of another width: its paragraph from this line on, set again
+        if (item.type === 'line' && item.rewrap && Math.abs(item.rewrap.width - column().width) > 0.01) {
+          const fresh = item.rewrap.again(column().width);
+          if (fresh) {
+            let end = next;
+            while (end < queue.length && 'of' in queue[end] && (queue[end] as { of?: Paragraph }).of === item.of) end++;
+            spliceAll(queue, next, end - next, fresh);
+            // At a column's top, where the paragraph set again ends in one
+            // line, widow control brings the line before it from the last
+            // column, with the lines kept with that one
+            const last = page.placed[page.placed.length - 1];
+            if (item.of?.props.widowControl && !hasContent() && fresh.filter(it => it.type === 'line' && it.rewrap).length === 1
+              && last && last.col !== page.col && last.item.type === 'line' && last.item.of === item.of) {
+              let start = page.placed.length - 1;
+              while (start > 0 && page.placed[start - 1].col === last.col && keeps(page.placed[start - 1].item)) start--;
+              const firstContent = page.placed.findIndex(p => p.col === last.col && isContent(p));
+              if (start > firstContent && firstContent >= 0) putBack(unplace(page.placed.splice(start)));
+            }
+            return;
+          }
+        }
         // A table row at the top of a page after its table's first: its header rows first
         if (item.type === 'row' && item.headers.length) {
           if (!tableStart.has(item.headers)) tableStart.set(item.headers, pages.length);
@@ -856,31 +1041,28 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             const first = item.height <= room + 0.01 ? undefined : item.split?.(limit() - page.y - headersHeight)?.[0];
             const firstFits = !!first && first.type === 'row' && first.height <= limit(first.notes) - page.y - headersHeight + 0.01;
             if (!page.repeatedHeaders.has(item.headers) && (item.height <= room + 0.01 || firstFits)) {
-              for (const h of item.headers) {
-                page.placed.push({ item: h, top: page.y, repeated: true });
-                page.y += heightOf([h]);
-              }
+              for (const h of item.headers) put(h, heightOf([h]), true);
             }
             page.repeatedHeaders.add(item.headers);
           }
         }
-        if (page.y + item.height <= limit(item.notes) + 0.01 && !page.carry.length
+        if (fits(item.height, item.notes) && !page.carry.length
           || item.type === 'line' && item.closing && hasContent()) {
           placeContent(item);
           return;
         }
-        // A row that can break across pages: as much as fits here, the rest on the next
+        // A row that can break across columns: as much as fits here, the rest in the next
         if (item.type === 'row' && item.split) {
           // Split where the first part fits with its own notes: split in the
           // room without notes (or, where the whole row fits there, just short
           // of the whole row), then step back a boundary at a time until the
-          // first part fits beside its notes. On a page with nothing else, the split without notes
+          // first part fits beside its notes. In a column with nothing else, the split without notes
           // stands, its notes continuing on the next page.
-          const fits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && p[0].height <= limit(p[0].notes) - page.y + 0.01;
+          const partFits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && fits(p[0].height, p[0].notes);
           const bare = item.split(limit() - page.y);
           // (where the whole row fits without its notes, start just short of all of it)
           let parts = bare ?? item.split(item.height - 0.5);
-          while (parts && !fits(parts)) {
+          while (parts && !partFits(parts)) {
             // One boundary earlier: a first part a little shorter than this one
             const smaller = item.split(heightOf([parts[0]]) - 0.5);
             if (!smaller || heightOf([smaller[0]]) >= heightOf([parts[0]])) { parts = undefined; break; }
@@ -888,48 +1070,46 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           }
           if (!parts && !hasContent()) parts = bare;
           if (parts) {
-            place(parts[0]);
-            newPage(page.section, false, true);
-            place(parts[1]);
+            putBack([parts[0], { type: 'break', column: true, flowed: true }, parts[1]]);
             return;
           }
         }
         if (!hasContent()) {
-          // A page with nothing on it takes the item even if it overflows;
-          // one whose foot a continued footnote fills passes it on
+          // A column with nothing in it takes the item even if it overflows;
+          // a page whose foot a footnote fills passes it on
           if (page.notes.length || page.carry.length) {
             // Header rows shown again for this item go on with it
             while (page.placed.length && page.placed[page.placed.length - 1].repeated) page.y = page.placed.pop()!.top;
-            newPage(page.section, false, true);
-            place(item);
+            nextColumn(true);
+            putBack([item]);
           } else {
             placeContent(item);
           }
           return;
         }
-        // Move the run of items kept with this one to the next page
+        // Move the run of items kept with this one to the next column
         let start = page.placed.length;
-        while (start > 0 && 'keep' in page.placed[start - 1].item && (page.placed[start - 1].item as { keep: boolean }).keep) start--;
-        const firstContent = page.placed.findIndex(p => !p.repeated && (p.item.type === 'line' || p.item.type === 'row'));
-        const moved = start > firstContent && firstContent >= 0 ? page.placed.splice(start) : [];
-        for (const m of moved) if (m.item.type === 'line' || m.item.type === 'row') {
-          const refs = new Set(m.item.notes);
-          page.notes = page.notes.filter(n => !n.ref || !refs.has(n.ref));
-        }
-        newPage(page.section, false, true);
-        for (const m of moved) place(m.item);
-        place(item);
+        while (start > 0 && page.placed[start - 1].col === page.col && keeps(page.placed[start - 1].item)) start--;
+        const firstContent = page.placed.findIndex(p => p.col === page.col && isContent(p));
+        const moved = unplace(start > firstContent && firstContent >= 0 ? page.placed.splice(start) : []);
+        nextColumn(true);
+        putBack([...moved, item]);
         return;
       }
     }
   };
 
   model.sections.forEach((section, index) => {
+    // The body is set at its first column's width; a line in a column of
+    // another width is set again there
+    const width = section.columns[0].width;
+    const items = layout.items(section.blocks, width);
+    if (index === model.sections.length - 1) pushAll(items, layout.endnoteItems(width));
     if (index === 0) newPage(section, true);
-    else place({ type: 'section', section });
-    const items = layout.items(section.blocks, contentWidth(section));
-    if (index === model.sections.length - 1) pushAll(items, layout.endnoteItems(contentWidth(section)));
-    for (const item of items) place(item);
+    else items.unshift({ type: 'section', section });
+    queue = items;
+    next = 0;
+    while (next < queue.length) place(queue[next++]);
   });
   // Footnotes still to show continue on pages of their own
   while (page.carry.length) newPage(page.section, false, true);
@@ -941,8 +1121,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const s = p.section;
     const pdfPage = doc.addPage([s.width, s.height]);
     const ctx: DrawCtx = { page: pdfPage, pageHeight: s.height };
-    for (const { item, top } of p.placed) {
-      if ((item.type === 'line' || item.type === 'row' || item.type === 'gap') && item.draw) item.draw(ctx, s.margins.left, top);
+    for (const { item, top, x } of p.placed) {
+      if ((item.type === 'line' || item.type === 'row' || item.type === 'gap') && item.draw) item.draw(ctx, x, top);
     }
     if (p.notes.length) {
       const area = layout.separatorHeight() + p.notes.reduce((h, n) => h + heightOf(n.items), 0);
@@ -982,8 +1162,5 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   });
 
   const pdf = await doc.save();
-  const columns = model.sections.some(s => s.columns > 1)
-    ? ['The PDF sets a section of more than one column in a single column, so it can take more pages than in Word']
-    : [];
-  return { pdf, warnings: [...fontSet.warnings, ...layout.warnings, ...layout.missingWarning(), ...columns] };
+  return { pdf, warnings: [...fontSet.warnings, ...layout.warnings, ...layout.missingWarning()] };
 }

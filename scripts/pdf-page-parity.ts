@@ -9,7 +9,9 @@
  * of each page (pdftotext), which shows where layout drifts.
  *
  * Usage:
- *   bun scripts/pdf-page-parity.ts [--soffice <path>] [--out <dir>] <file.md | dir>...
+ *   bun scripts/pdf-page-parity.ts [--soffice <path>] [--out <dir>] [--template <file.docx>] <file.md | dir>...
+ * --template exports each file with that template, as for a template's
+ * layout, such as its columns.
  * Needs LibreOffice (soffice; or MANUSCRIPT_MARKDOWN_SOFFICE) and poppler's
  * pdfinfo and pdftotext. Exits 1 when a document is outside the tolerance:
  * the larger of 1 page and 5% of LibreOffice's count (not rounded).
@@ -86,10 +88,12 @@ async function main() {
   const args = process.argv.slice(2);
   let soffice = process.env.MANUSCRIPT_MARKDOWN_SOFFICE ?? 'soffice';
   let outDir = mkdtempSync(path.join(os.tmpdir(), 'mm-parity-'));
+  let template: string | undefined;
   const inputs: string[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--soffice') soffice = args[++i];
     else if (args[i] === '--out') outDir = args[++i];
+    else if (args[i] === '--template') template = args[++i];
     else inputs.push(args[i]);
   }
   mkdirSync(outDir, { recursive: true });
@@ -98,7 +102,7 @@ async function main() {
   for (const md of markdownFiles(inputs)) {
     const base = path.basename(md, '.md');
     const docx = path.join(outDir, base + '.docx');
-    const exported = spawnSync('bun', [path.join(ROOT, 'src/cli.ts'), md, '--output', docx, '--force'], { encoding: 'utf8' });
+    const exported = spawnSync('bun', [path.join(ROOT, 'src/cli.ts'), md, '--output', docx, '--force', ...(template ? ['--template', template] : [])], { encoding: 'utf8' });
     if (exported.status !== 0) { console.log(base + '\texport failed: ' + exported.stderr.trim()); failed++; continue; }
     const loPdf = libreOfficePdf(soffice, docx, outDir);
     const ours = path.join(outDir, base + '.export.pdf');
