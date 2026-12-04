@@ -605,6 +605,33 @@ describe('line heights', () => {
     expect(await continued(4) - await continued(24)).toBeCloseTo(2.5, 1);
   });
 
+  it('draws both sides of a border between rows as one line, beside a wider one', async () => {
+    // insideH of 0.5pt, and a 3pt top border on the second column's cells
+    const { docx } = await convertMdToDocx('---\ntable-borders: none\n---\n\n| H | I |\n|---|---|\n| r1 | a |\n| r2 | b |\n', {});
+    const zip = await JSZip.loadAsync(docx);
+    let k = 0;
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace('<w:tblPr>', '<w:tblPr><w:tblBorders><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders>')
+      .replace(/<w:tcPr>/g, () => (k++ % 2) ? '<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="24" w:space="0" w:color="auto"/></w:tcBorders>' : '<w:tcPr>'));
+    const lines: Array<{ x: number; y: number; width: number }> = [];
+    const original = PDFPage.prototype.drawLine;
+    PDFPage.prototype.drawLine = function (this: PDFPage, options: Parameters<PDFPage['drawLine']>[0]) {
+      if (options.start.y === options.end.y) lines.push({ x: options.start.x, y: options.start.y, width: options.thickness ?? 1 });
+      return original.call(this, options);
+    };
+    let texts: Array<{ text: string; y: number }>;
+    try {
+      texts = (await drawnText(await zip.generateAsync({ type: 'uint8array' })))[0];
+    } finally {
+      PDFPage.prototype.drawLine = original;
+    }
+    const y = (t: string) => texts.find(r => r.text === t)!.y;
+    // Between r1 and r2, the first column's two 0.5pt lines, r1's bottom and r2's top, at one height
+    const first = lines.filter(l => l.x < 150 && l.width === 0.5 && l.y < y('r1') && l.y > y('r2'));
+    expect(first.length).toBe(2);
+    expect(first[0].y).toBeCloseTo(first[1].y, 2);
+  });
+
   it('ends the page foot with its last note, not the space after it', async () => {
     const { doc } = await pdfOf('Text.[^1]\n\n[^1]: The note.\n');
     // The note's baseline just above the one-inch bottom margin, not a paragraph's space after above it

@@ -893,10 +893,11 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
       }
       const side = (s: 'top' | 'bottom' | 'left' | 'right') => cellSide(t, c, s, firstRow, lastRow, cols);
       const tb = side('top'), bb = side('bottom'), lb = side('left'), rb = side('right');
-      // The top in the middle of the band above the row's text; the bottom in the
-      // middle of the band below it, or else at the top of the next row's, which
-      // is at least as wide, so as to stay as near the row at a break before that row
-      const yt = y0 + bands.top / 2, yb = bands.bottom ? y0 + height - bands.bottom / 2 : y0 + height + (bb?.width ?? 0) / 2;
+      // Each from the top of its band, as wide as the band or less: the top in
+      // the band above the row's text, the bottom in the band below it, or else
+      // in the next row's, which is at least as wide, so the two sides of a
+      // border between rows meet, and the bottom stays by the row at a break before the next
+      const yt = y0 + (tb?.width ?? 0) / 2, yb = bands.bottom ? y0 + height - bands.bottom + (bb?.width ?? 0) / 2 : y0 + height + (bb?.width ?? 0) / 2;
       if (tb && c.cell.vMerge !== 'continue') line(ctx, cx, yt, cx + c.w, yt, tb.width, tb.color);
       if (bb) line(ctx, cx, yb, cx + c.w, yb, bb.width, bb.color);
       if (lb) line(ctx, cx, y0, cx, y0 + height, lb.width, lb.color);
