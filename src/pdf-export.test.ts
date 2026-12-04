@@ -552,9 +552,12 @@ describe('footnote numbering', () => {
     expect(pages.flatMap(p => p.notes)).toEqual(['alpha:XXXVIII']);
   });
 
-  it('reads a w:numStart that is no integer as unset', async () => {
+  it('reads a w:numStart that is no integer as unset, and shows one too large to spell out in decimal', async () => {
     const { pages } = await noteMarks(await exported(notesMarkdown(NAMES.slice(0, 2)), '<w:numFmt w:val="chicago"/><w:numStart w:val="1.5"/>'));
     expect(pages).toEqual([{ body: ['alpha:*', 'bravo:\u2020'], notes: ['alpha:*', 'bravo:\u2020'] }]);
+    const huge = await noteMarks(await exported(notesMarkdown(NAMES.slice(0, 2)), '<w:numFmt w:val="upperRoman"/><w:numStart w:val="100000000000000000000"/>'));
+    expect(huge.pages[0].body).toEqual(['alpha:100000000000000000000', 'bravo:100000000000000000000']);
+    expect(huge.pages[0].notes).toEqual(huge.pages[0].body);
   });
 
   it("numbers as the document's settings say where no section does", async () => {

@@ -4,9 +4,12 @@
 /** A note's number, `n`, as a note number format shows it: in decimal,
  *  roman numerals, letters, which Word repeats past z, as aa, or the
  *  symbols of the Chicago Manual of Style, *, †, ‡ and §, which Word
- *  repeats past them, as **. Others, which notes seldom have, in decimal */
+ *  repeats past them, as **. Others, which notes seldom have, in decimal,
+ *  as are numbers below 1 or above 32767 */
 export function noteNumberText(n: number, format: string): string {
-  if (n < 1) return String(n);
+  // Past 32767, far beyond any document's notes, in decimal: numerals and
+  // letters would spell a larger number out at a length that never finishes
+  if (n < 1 || n > 32767) return String(n);
   if (format === 'lowerRoman' || format === 'upperRoman') {
     let roman = '', rest = n;
     for (const [value, numeral] of [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']] as const) {
