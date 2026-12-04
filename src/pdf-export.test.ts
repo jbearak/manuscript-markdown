@@ -553,6 +553,25 @@ describe('columns', () => {
 });
 
 describe('line heights', () => {
+  it("makes a table's rows taller by their borders, as LibreOffice does", async () => {
+    // Three body rows under a header, then a paragraph; borders none, then 3pt all round
+    const md = (borders: string) => '---\ntable-borders: ' + borders + '\n---\n\n| H | I |\n|---|---|\n| r1 | a |\n| r2 | b |\n| r3 | c |\n\nAfter.\n';
+    const ys = async (borders: string, sz?: number) => {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(md(borders), {})).docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      zip.file('word/document.xml', sz ? xml.replace(/w:sz="4"/g, 'w:sz="' + sz + '"') : xml);
+      const page = (await drawnText(await zip.generateAsync({ type: 'uint8array' })))[0];
+      return Object.fromEntries(['H', 'r1', 'r2', 'After.'].map(t => [t, page.find(r => r.text === t)!.y]));
+    };
+    const none = await ys('none'), thick = await ys('solid', 24);
+    // Each row's text below the border above it: 3pt for the header, 6 for the row under it
+    expect(none.H - thick.H).toBeCloseTo(3, 1);
+    expect(none.r1 - thick.r1).toBeCloseTo(6, 1);
+    // A row 3pt taller, and the table by its bottom border too: 4 rows and 5 borders
+    expect((thick.r1 - thick.r2) - (none.r1 - none.r2)).toBeCloseTo(3, 1);
+    expect(none['After.'] - thick['After.']).toBeCloseTo(15, 1);
+  });
+
   it('ends the page foot with its last note, not the space after it', async () => {
     const { doc } = await pdfOf('Text.[^1]\n\n[^1]: The note.\n');
     // The note's baseline just above the one-inch bottom margin, not a paragraph's space after above it
