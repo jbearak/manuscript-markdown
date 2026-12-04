@@ -118,6 +118,9 @@ export interface Section {
   /** The columns the section's text flows through (w:cols), left to
    *  right, each its left from the left margin and its width */
   columns: Column[];
+  /** The columns its footnotes are set in, where it sets them apart from
+   *  its own (w15:footnoteColumns): 1 for the page's width */
+  footnoteColumns?: number;
   headers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   footers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   blocks: Block[];
@@ -790,6 +793,7 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
     pageNumberStart: num(attr(pgNumType, 'start')),
     pageNumberFormat: attr(pgNumType, 'fmt') ?? 'decimal',
     columns: readColumns(child(sectPr, 'cols'), width - m('left', 1440) - m('right', 1440)),
+    footnoteColumns: num(attr(child(sectPr, 'footnoteColumns'), 'val')) || undefined,
     width, height,
     margins: { top: m('top', 1440), right: m('right', 1440), bottom: m('bottom', 1440), left: m('left', 1440), header: m('header', 720), footer: m('footer', 720) },
     type: typeVal === 'continuous' || typeVal === 'evenPage' || typeVal === 'oddPage' ? typeVal : 'nextPage',
