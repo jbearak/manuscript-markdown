@@ -111,7 +111,8 @@ describe('PDF export edge cases', () => {
     try {
       writeFileSync(path.join(dir, 'pic.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
       const { docx } = await convertMdToDocx('# 中文\n\n![pic](pic.svg)\n', { sourceDir: dir });
-      const { warnings } = await convertDocxToPdf(docx);
+      // Fonts are looked for only in `dir`, which has none
+      const { warnings } = await renderPdf(await readDocx(docx), doc => new FontSet(doc, undefined, [dir]));
       expect(warnings.some(w => w.includes('中文') && w.includes('boxes'))).toBe(true);
       expect(warnings.some(w => w.includes("isn't drawn"))).toBe(true);
     } finally {
