@@ -31,6 +31,8 @@ const NOTE_LINE_MARK = '';
 const NOTE_LINE = /^([a-zA-Z0-9_-]+)$/;
 // Only a source with a definition at a line's start has one
 const HAS_DEFINITION = /^\[\^[a-zA-Z0-9_-]+\]:/m;
+// The line end before the first note's line
+const FIRST_NOTE_LINE = /\n(?=\uE0F1[a-zA-Z0-9_-]+(?:\n|$))/;
 
 export interface FootnoteEnvironment {
   /** Whether the notes are endnotes, which Word numbers in lowercase roman numerals */
@@ -207,7 +209,7 @@ function footnotesRule(state: StateCore): void {
   const list: Token[] = [new state.Token('manuscript_footnotes_open', 'section', 1)];
   for (const label of order) {
     const tokens = notes.get(label)!;
-    tokens[0].meta = { label, number: numbers.get(label), references: references.get(label) };
+    tokens[0].meta = tokens[tokens.length - 1].meta = { label, number: numbers.get(label), references: references.get(label) };
     for (const token of tokens) list.push(token);
   }
   list.push(new state.Token('manuscript_footnotes_close', 'section', -1));
@@ -225,6 +227,28 @@ export function footnotesPlugin(md: MarkdownIt, afterResolution: string): void {
   // Before cross-references and citations, as export reads it
   md.inline.ruler.before('manuscript_markdown_cross_reference', 'manuscript_footnote_ref', footnoteRefRule);
   md.block.ruler.before('table', 'manuscript_footnote_definition', footnoteDefinitionRule);
+  // The body's blocks end where the notes start, as an unclosed fence or
+  // comment would otherwise go on over them, as export parses each apart.
+  // Otherwise markdown-it's own block rule, which this takes the place of.
+  md.core.ruler.at('block', (state: StateCore) => {
+    const at = state.inlineMode ? -1 : state.src.search(FIRST_NOTE_LINE);
+    if (at < 0) {
+      if (state.inlineMode) {
+        const token = new state.Token('inline', '', 0);
+        token.content = state.src;
+        token.map = [0, 1];
+        token.children = [];
+        state.tokens.push(token);
+      } else {
+        state.md.block.parse(state.src, state.md, state.env, state.tokens);
+      }
+      return;
+    }
+    const blocks = new state.md.block.State(state.src, state.md, state.env, state.tokens);
+    const noteLine = state.src.slice(0, at + 1).split('\n').length - 1;
+    state.md.block.tokenize(blocks, 0, noteLine);
+    state.md.block.tokenize(blocks, noteLine, blocks.lineMax);
+  });
   md.core.ruler.after(afterResolution, 'manuscript_footnotes', footnotesRule);
 
   md.renderer.rules.footnote_ref = (tokens, idx) => {
@@ -241,13 +265,19 @@ export function footnotesPlugin(md: MarkdownIt, afterResolution: string): void {
   };
   md.renderer.rules.manuscript_footnotes_open = () => '<section class="manuscript-markdown-footnotes">\n<hr class="manuscript-markdown-footnotes-rule">\n';
   md.renderer.rules.manuscript_footnotes_close = () => '</section>\n';
+  // The note's number, and a ↩ after its text, each a link back to its
+  // reference, or, by the script, to a choice of its references (see
+  // media/manuscript-markdown-preview.js); the ↩ outside the note's text,
+  // which the hover shows
+  const backref = (meta: { number: string; references?: string[] }, arrow: boolean): string => {
+    const refs = meta.references ?? [];
+    const title = refs.length > 1 ? 'Back to one of its ' + refs.length + ' references' : 'Back to its reference';
+    return '<a class="manuscript-markdown-footnote-backref' + (arrow ? ' manuscript-markdown-footnote-backref-arrow' : '') + '" href="#' + refs[0] + '" data-references="' + refs.join(' ') + '" title="' + title + '"'
+      + (arrow ? ' aria-label="' + title + '">\u21A9' : '>' + escapeHtml(meta.number)) + '</a>';
+  };
   md.renderer.rules.manuscript_footnote_open = (tokens, idx) => {
     const meta = tokens[idx].meta;
-    const refs: string[] = meta.references ?? [];
-    const title = refs.length > 1 ? 'Back to one of its ' + refs.length + ' references' : 'Back to its reference';
-    return '<div class="manuscript-markdown-footnote" id="' + noteId(meta.label) + '">'
-      + '<a class="manuscript-markdown-footnote-backref" href="#' + refs[0] + '" data-references="' + refs.join(' ') + '" title="' + title + '">' + escapeHtml(meta.number) + '</a>'
-      + '<div class="manuscript-markdown-footnote-body">\n';
+    return '<div class="manuscript-markdown-footnote" id="' + noteId(meta.label) + '">' + backref(meta, false) + '<div class="manuscript-markdown-footnote-body">\n';
   };
-  md.renderer.rules.manuscript_footnote_close = () => '</div></div>\n';
+  md.renderer.rules.manuscript_footnote_close = (tokens, idx) => '</div>' + backref(tokens[idx].meta, true) + '</div>\n';
 }

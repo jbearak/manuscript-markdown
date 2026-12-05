@@ -40,9 +40,25 @@ describe('notes in the preview', () => {
     expect(html).toContain('<p>Bee.</p>');
   });
 
+  test('a note ends with a ↩ back, outside its text', () => {
+    const html = render('A[^1] b[^1].\n\n[^1]: Note.\n');
+    expect(html).toContain('<p>Note.</p>\n</div><a class="manuscript-markdown-footnote-backref manuscript-markdown-footnote-backref-arrow" href="#mm-fnref-1-1" data-references="mm-fnref-1-1 mm-fnref-1-2"');
+  });
+
+  test('an unclosed fence after the definitions doesn\'t take the notes in', () => {
+    const html = render('A[^1].\n\n[^1]: The note.\n\n```\nopen\n');
+    expect(html).toContain('<a href="#mm-fn-1">1</a>');
+    expect(html).toContain('<p>The note.</p>');
+    expect(html).not.toContain('\uE0F1');
+  });
+
+  test('a reference in an image\'s alt text stays as written, as export writes it', () => {
+    expect(render('![See[^a]](a.png)\n\n[^a]: Note.\n')).toContain('alt="See[^a]"');
+  });
+
   test('a note goes on over indented paragraphs', () => {
     const html = render('A[^1].\n\n[^1]: One.\n\n    Two.\n\nAfter.\n');
-    expect(html).toMatch(/<p>One\.<\/p>\n<p>Two\.<\/p>\n<\/div><\/div>/);
+    expect(html).toMatch(/<p>One\.<\/p>\n<p>Two\.<\/p>\n<\/div><a class="manuscript-markdown-footnote-backref manuscript-markdown-footnote-backref-arrow"/);
     expect(html.indexOf('<p>After.</p>')).toBeLessThan(html.indexOf('manuscript-markdown-footnotes'));
   });
 

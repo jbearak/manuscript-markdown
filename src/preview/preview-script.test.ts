@@ -21,12 +21,17 @@ function page(body: string) {
   (window.HTMLElement.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = function (this: HTMLElement) {
     scrolledTo.push(this.id);
   };
+  // The last element focused, which linkedom doesn't track
+  let focused: HTMLElement | null = null;
+  (window.HTMLElement.prototype as unknown as { focus: () => void }).focus = function (this: HTMLElement) {
+    focused = this;
+  };
   const click = (selector: string) => {
     const event = new window.Event('click', { bubbles: true, cancelable: true });
     document.querySelector(selector)!.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { document, hover, click, scrolledTo, tooltip: () => shown('.manuscript-markdown-tooltip'), popup: () => shown('.manuscript-markdown-citation-hover'), menu: () => shown('.manuscript-markdown-footnote-menu') };
+  return { window, document, hover, click, focused: () => focused, scrolledTo, tooltip: () => shown('.manuscript-markdown-tooltip'), popup: () => shown('.manuscript-markdown-citation-hover'), menu: () => shown('.manuscript-markdown-footnote-menu') };
 }
 
 // A note with two references, as the plugin writes them (see preview-footnotes.ts)
@@ -97,6 +102,30 @@ describe('preview note script', () => {
     expect(items).toEqual(['First claim1 here.', 'Second claim1 there.']);
     expect(p.click('.manuscript-markdown-footnote-menu-item[data-reference="mm-fnref-a-2"]')).toBe(true);
     expect(p.scrolledTo).toEqual(['mm-fnref-a-2']);
+    expect(p.menu()).toBeUndefined();
+  });
+
+  test('the menu starts on the reference the last click came from', () => {
+    const p = page(NOTES);
+    p.click('#mm-fnref-a-2 a');
+    p.click('#mm-fn-a .manuscript-markdown-footnote-backref');
+    expect(p.focused()?.getAttribute('data-reference')).toBe('mm-fnref-a-2');
+  });
+
+  test('Escape closes the menu, back on the number that opened it', () => {
+    const p = page(NOTES);
+    p.click('#mm-fn-a .manuscript-markdown-footnote-backref');
+    const escape = Object.assign(new p.window.Event('keydown', { bubbles: true }), { key: 'Escape' });
+    p.document.dispatchEvent(escape);
+    expect(p.menu()).toBeUndefined();
+    expect(p.focused()).toBe(p.document.querySelector('#mm-fn-a .manuscript-markdown-footnote-backref'));
+  });
+
+  test('a new render of the page closes the menu', () => {
+    const p = page(NOTES);
+    p.click('#mm-fn-a .manuscript-markdown-footnote-backref');
+    expect(p.menu()).toBeDefined();
+    p.window.dispatchEvent(new p.window.Event('vscode.markdown.updateContent'));
     expect(p.menu()).toBeUndefined();
   });
 });

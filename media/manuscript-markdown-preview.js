@@ -225,6 +225,12 @@
   var referenceMenu = document.createElement('div');
   referenceMenu.className = 'manuscript-markdown-footnote-menu';
   referenceMenu.setAttribute('role', 'menu');
+  referenceMenu.setAttribute('aria-label', 'Go back to');
+  // The note's number or arrow that opened the menu, which focus goes back
+  // to as it closes, and the reference the last click came from, which the
+  // menu starts on
+  var menuOpener = null;
+  var cameFrom = null;
   referenceMenu.style.display = 'none';
   if (document.body) {
     document.body.appendChild(referenceMenu);
@@ -234,16 +240,22 @@
     });
   }
 
-  function hideReferenceMenu() {
+  function hideReferenceMenu(refocus) {
+    if (refocus && menuOpener && document.contains(menuOpener) && menuOpener.focus) menuOpener.focus({ preventScroll: true });
     referenceMenu.style.display = 'none';
     referenceMenu.textContent = '';
+    menuOpener = null;
   }
 
-  function goTo(el) {
+  // `byKeyboard`, where a key, not the pointer, clicked, focus goes there too
+  function goTo(el, byKeyboard) {
     hideCitationPopup();
     hideReferenceMenu();
     tooltip.style.display = 'none';
     el.scrollIntoView({ block: 'center' });
+    // As on its link, so the keyboard goes on from it
+    var link = byKeyboard && (el.tagName === 'A' ? el : el.querySelector('a'));
+    if (link && link.focus) link.focus({ preventScroll: true });
     el.classList.remove('manuscript-markdown-footnote-target');
     // Once more from the start, where it was already shown
     void el.offsetWidth;
@@ -271,6 +283,7 @@
     var heading = document.createElement('div');
     heading.className = 'manuscript-markdown-footnote-menu-heading';
     heading.textContent = 'Go back to';
+    heading.setAttribute('aria-hidden', 'true');
     referenceMenu.appendChild(heading);
     for (var i = 0; i < references.length; i++) {
       var reference = document.getElementById(references[i]);
@@ -298,7 +311,8 @@
     if (top + menuRect.height > window.innerHeight) top = Math.max(4, rect.top - menuRect.height - 4);
     referenceMenu.style.left = left + 'px';
     referenceMenu.style.top = top + 'px';
-    var first = referenceMenu.querySelector('a');
+    menuOpener = backref;
+    var first = (cameFrom && referenceMenu.querySelector('[data-reference="' + cameFrom + '"]')) || referenceMenu.querySelector('a');
     if (first && first.focus) first.focus({ preventScroll: true });
   }
 
@@ -307,19 +321,21 @@
     var target = e.target;
     if (!target || !target.closest) return;
     var item = target.closest('.manuscript-markdown-footnote-menu-item');
-    var reference = item ? document.getElementById(item.getAttribute('data-reference')) : null;
     if (item) {
       e.preventDefault();
       e.stopPropagation();
-      if (reference) goTo(reference);
+      var picked = document.getElementById(item.getAttribute('data-reference'));
+      if (picked) goTo(picked, !e.detail);
       return;
     }
     if (!referenceMenu.contains(target)) hideReferenceMenu();
-    var note = noteOf(target.closest('.manuscript-markdown-footnote-ref'));
+    var reference = target.closest('.manuscript-markdown-footnote-ref');
+    var note = noteOf(reference);
     if (note) {
       e.preventDefault();
       e.stopPropagation();
-      goTo(note);
+      cameFrom = reference.id || null;
+      goTo(note, !e.detail);
       return;
     }
     var backref = target.closest('.manuscript-markdown-footnote-backref');
@@ -328,14 +344,14 @@
     if (references.length === 0) return;
     e.preventDefault();
     e.stopPropagation();
-    if (references.length === 1) goTo(document.getElementById(references[0]));
+    if (references.length === 1) goTo(document.getElementById(references[0]), !e.detail);
     else showReferenceMenu(backref, references);
   }, true);
 
   document.addEventListener('keydown', function (e) {
     if (referenceMenu.style.display === 'none') return;
     if (e.key === 'Escape') {
-      hideReferenceMenu();
+      hideReferenceMenu(true);
       return;
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -350,6 +366,11 @@
   window.addEventListener('scroll', function (e) {
     if (referenceMenu.style.display !== 'none' && !(e.target && e.target.nodeType === 1 && referenceMenu.contains(e.target))) hideReferenceMenu();
   }, true);
+  // A new render of the page, whose references the menu may no longer name
+  window.addEventListener('vscode.markdown.updateContent', function () {
+    hideReferenceMenu();
+    hideCitationPopup();
+  });
 
   // Color scheme support for alert callouts and blockquotes.
   // VS Code's built-in GFM alert renderer overrides our blockquote_open renderer,

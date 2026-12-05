@@ -23,7 +23,7 @@ import {
   type CriticBreakKind,
 } from '../critic-markup';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, gridColumnAlign } from '../grid-table-preprocess';
-import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsInNotesWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
+import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
@@ -2925,7 +2925,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       digitGrouping: metadata.tableDigitGrouping,
     });
     const rNumber = { output: numberResult.output, map: LineMap.identity() };
-    const r2 = wrapBareLatexEnvironmentsInNotesWithMap(rNumber.output);
+    const r2 = wrapBareLatexEnvironmentsWithMap(rNumber.output);
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;
     env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(rNotes.map, r0.map), r1.map), rNumber.map), r2.map), r3.map);
@@ -3183,13 +3183,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // heading IDs and an image's alt text are made of text tokens alone.
   // Whatever the source holds, as a grid table's cells, which preprocessing
   // writes as a placeholder, have tokens of their own. So is a
-  // cross-reference in an image's alt text, its content as written, which
-  // export writes there too, as of `![See @fig-map](map.png)`, though not
+  // cross-reference or a note's reference in an image's alt text, its
+  // content as written, which export writes there too, as of
+  // `![See @fig-map](map.png)`, though not
   // in a figure's caption, which captionsRule copied from it.
   md.core.ruler.push('manuscript_citation_text', (state: StateCore) => {
     const citationsAsText = (tokens: Token[] | null, inImage: boolean): void => {
       for (const token of tokens ?? []) {
-        if (token.type === 'manuscript_citation' || inImage && token.type === 'manuscript_cross_reference') token.type = 'text';
+        if (token.type === 'manuscript_citation' || inImage && (token.type === 'manuscript_cross_reference' || token.type === 'footnote_ref')) token.type = 'text';
         citationsAsText(token.children, inImage || token.type === 'image');
       }
     };

@@ -149,14 +149,18 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-footnotes-rule {
   width: 33%;
   margin-left: 0;
+  border: none;
+  border-top: 1px solid var(--vscode-textSeparator-foreground, var(--vscode-editorWidget-border, currentColor));
 }
 .manuscript-markdown-footnote {
   display: flex;
   gap: 0.5em;
   border-radius: 3px;
+  scroll-margin-top: 2em;
 }
 .manuscript-markdown-footnote-backref {
   flex: none;
+  align-self: flex-start;
   min-width: 1.5em;
   padding-top: 0.15em;
   text-align: right;
@@ -166,6 +170,17 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-footnote-body {
   flex: 1;
   min-width: 0;
+}
+/* The ↩ after the note's text, at the end of its last line */
+.manuscript-markdown-footnote-backref.manuscript-markdown-footnote-backref-arrow {
+  min-width: 0;
+  align-self: flex-end;
+  padding-top: 0;
+  margin-bottom: 1em;
+  font-size: 1em;
+}
+.manuscript-markdown-footnote-backref:hover {
+  text-decoration: underline;
 }
 .manuscript-markdown-footnote-body > :first-child {
   margin-top: 0;
@@ -178,8 +193,8 @@ th.manuscript-markdown-changed::before {
   animation: manuscript-markdown-footnote-target 1.6s ease-out;
 }
 @keyframes manuscript-markdown-footnote-target {
-  from { background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33)); }
-  to { background-color: transparent; }
+  0%, 40% { background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33)); }
+  100% { background-color: transparent; }
 }
 /* A reference, a small mark, with a ring around it too */
 .manuscript-markdown-footnote-ref.manuscript-markdown-footnote-target {
@@ -187,13 +202,13 @@ th.manuscript-markdown-changed::before {
   animation-name: manuscript-markdown-footnote-ref-target;
 }
 @keyframes manuscript-markdown-footnote-ref-target {
-  from {
+  0%, 40% {
     background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
-    box-shadow: 0 0 0 4px var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+    box-shadow: 0 0 0 5px var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
   }
-  to {
+  100% {
     background-color: transparent;
-    box-shadow: 0 0 0 4px transparent;
+    box-shadow: 0 0 0 5px transparent;
   }
 }
 /* A note's text in the popup, without its paragraphs' outer margins */
