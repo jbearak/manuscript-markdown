@@ -6435,11 +6435,16 @@ function parseNoteBody(
           const firstRowIsHeader = firstRowHeader(tblChildren, context.styleLayouts, look);
           const rowCount = tblChildren.filter((c) => c['w:tr'] !== undefined).length;
           const columnCount = tableColumnCount(tblChildren);
+          // (once for the table, and each cell's column as the row goes,
+          // which, read again for each cell, made a table of 120,000 rows
+          // or of one row of 120,000 cells take 20 s or more)
+          const tableStyle = tableStyleId(tblChildren, context.styleLayouts);
           for (const tr of tblChildren.filter((c) => c['w:tr'] !== undefined)) {
             const trChildren = asXmlNodes(tr['w:tr']);
             const ownChange = rowRevision(trChildren);
             const rowChange = ownChange ?? currentRevision;
             const cells: Array<{ paragraphs: ContentItem[][]; marks?: (RevisionInfo | undefined)[]; colspan: number; vMergeType?: 'restart' | 'continue'; align?: TableAlign }> = [];
+            let col = 0;
             for (const tc of trChildren.filter((c) => c['w:tc'] !== undefined)) {
               const tcChildren = asXmlNodes(tc['w:tc']);
               let colspan = 1;
@@ -6460,8 +6465,9 @@ function parseNoteBody(
               }
               const cellItems: ContentItem[] = [];
               walkNoteBody(tcChildren, currentFormatting, cellItems, true, rowChange);
-              cells.push({ paragraphs: splitCellParagraphs(cellItems), ...cellParagraphMarks(cellItems), colspan, vMergeType, align: cellAlignment(tcChildren, context.styleLayouts, tableStyleId(tblChildren, context.styleLayouts),
-                { row: rawRows.length, rows: rowCount, col: cells.reduce((n, cell) => n + cell.colspan, 0), span: colspan, cols: columnCount, look }) });
+              cells.push({ paragraphs: splitCellParagraphs(cellItems), ...cellParagraphMarks(cellItems), colspan, vMergeType, align: cellAlignment(tcChildren, context.styleLayouts, tableStyle,
+                { row: rawRows.length, rows: rowCount, col, span: colspan, cols: columnCount, look }) });
+              col += colspan;
             }
             rawRows.push({ isHeader: rowHasHeaderProp(trChildren), cells, ...(ownChange ? { revision: ownChange } : {}) });
           }
@@ -8328,11 +8334,16 @@ export async function extractDocumentContent(
           const firstRowIsHeader = firstRowHeader(tblChildren, styleLayouts, look);
           const rowCount = tblChildren.filter((c) => c['w:tr'] !== undefined).length;
           const columnCount = tableColumnCount(tblChildren);
+          // (once for the table, and each cell's column as the row goes,
+          // which, read again for each cell, made a table of 120,000 rows
+          // or of one row of 120,000 cells take 20 s or more)
+          const tableStyle = tableStyleId(tblChildren, styleLayouts);
           for (const tr of tblChildren.filter((c) => c['w:tr'] !== undefined)) {
             const trChildren = asXmlNodes(tr['w:tr']);
             const ownChange = rowRevision(trChildren);
             const rowChange = ownChange ?? currentRevision;
             const cells: Array<{ paragraphs: ContentItem[][]; marks?: (RevisionInfo | undefined)[]; colspan: number; vMergeType?: 'restart' | 'continue'; align?: TableAlign }> = [];
+            let col = 0;
             for (const tc of trChildren.filter((c) => c['w:tc'] !== undefined)) {
               const tcChildren = asXmlNodes(tc['w:tc']);
               // Parse cell properties
@@ -8354,8 +8365,9 @@ export async function extractDocumentContent(
               }
               const cellItems: ContentItem[] = [];
               walk(tcChildren, currentFormatting, cellItems, true, rowChange);
-              cells.push({ paragraphs: splitCellParagraphs(cellItems), ...cellParagraphMarks(cellItems), colspan, vMergeType, align: cellAlignment(tcChildren, styleLayouts, tableStyleId(tblChildren, styleLayouts),
-                { row: rawRows.length, rows: rowCount, col: cells.reduce((n, cell) => n + cell.colspan, 0), span: colspan, cols: columnCount, look }) });
+              cells.push({ paragraphs: splitCellParagraphs(cellItems), ...cellParagraphMarks(cellItems), colspan, vMergeType, align: cellAlignment(tcChildren, styleLayouts, tableStyle,
+                { row: rawRows.length, rows: rowCount, col, span: colspan, cols: columnCount, look }) });
+              col += colspan;
             }
             rawRows.push({ isHeader: rowHasHeaderProp(trChildren), cells, ...(ownChange ? { revision: ownChange } : {}) });
           }

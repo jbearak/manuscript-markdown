@@ -304,9 +304,16 @@ function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
 
 interface Level { start: number; format: string; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
 
+/** Whether `ilvl` is a list level Word has, 0 to 8: Numbering.next counts
+ *  every level up to a paragraph's, and one of 3 × 10^8 took 7 s and 4 GB */
+const isListLevel = (ilvl: number) => Number.isInteger(ilvl) && ilvl >= 0 && ilvl <= 8;
+
 function readLevels(abstract: XmlNode): Map<number, Level> {
   const levels = new Map<number, Level>();
-  for (const lvl of childrenNamed(abstract, 'lvl')) levels.set(num(attr(lvl, 'ilvl')) ?? 0, readLevel(lvl));
+  for (const lvl of childrenNamed(abstract, 'lvl')) {
+    const ilvl = num(attr(lvl, 'ilvl')) ?? 0;
+    if (isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
+  }
   return levels;
 }
 
@@ -336,6 +343,10 @@ function letters(n: number): string {
 }
 
 export function formatNumber(n: number, format: string): string {
+  // Below 1 or past 32767 in decimal, as note numbers are (see
+  // noteNumberText): a list's w:start of 10^9 spelled out in numerals took
+  // 6 s and 1.7 GB, and one below 1 has no letters
+  if (n < 1 || n > 32767) return String(n);
   switch (format) {
     case 'lowerLetter': return letters(n);
     case 'upperLetter': return letters(n).toUpperCase();
@@ -368,7 +379,7 @@ class Numbering {
         const start = num(attr(child(override, 'startOverride'), 'val'));
         if (start !== undefined) starts.set(ilvl, start);
         const lvl = child(override, 'lvl');
-        if (lvl) levels.set(ilvl, readLevel(lvl));
+        if (lvl && isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
       }
       this.nums.set(attr(n, 'numId') ?? '', { levels, starts });
     }

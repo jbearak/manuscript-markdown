@@ -1135,6 +1135,15 @@ describe('list numbers', () => {
     expect(formatNumber(28, 'lowerLetter')).toBe('bb');
     expect(formatNumber(3, 'upperLetter')).toBe('C');
   });
+
+  // A w:start of 10^9 in roman numerals took 6 s and 1.7 GB; letters for
+  // one below 1 threw. Both are decimal, as note numbers are past 32767.
+  it('writes a number below 1 or past 32767 in decimal', () => {
+    expect(formatNumber(1000000000, 'lowerRoman')).toBe('1000000000');
+    expect(formatNumber(10000000000, 'lowerLetter')).toBe('10000000000');
+    expect(formatNumber(-100, 'lowerLetter')).toBe('-100');
+    expect(formatNumber(32767, 'upperRoman')).toBe('MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMDCCLXVII');
+  });
 });
 
 // Footnote numbering a template's w:footnotePr sets, as each page shows it:
@@ -1351,4 +1360,72 @@ describe.if(!!soffice)('page counts against LibreOffice', () => {
       rmSync(out, { recursive: true, force: true });
     }
   }, 600_000);
+});
+
+// Template parts and documents a hostile file supplies, whose cost once
+// followed a number they declare or the square of their size. Each bound is
+// absolute and generous: each input took 10 to 100 times longer before.
+describe('hostile document parts', () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const SECT = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>';
+  async function docxOfParts(body: string, parts: Record<string, string> = {}): Promise<Uint8Array> {
+    const zip = new JSZip();
+    zip.file('word/document.xml', '<?xml version="1.0"?><w:document ' + W + '><w:body>' + body + SECT + '</w:body></w:document>');
+    for (const [name, xml] of Object.entries(parts)) zip.file(name, xml);
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+
+  // Each cell's place summed the grid's columns before it: a row of 64,000 took 8 s
+  it('lays out a table row of 100,000 cells in linear time', async () => {
+    const n = 100000;
+    const docx = await docxOfParts('<w:tbl><w:tblGrid>' + '<w:gridCol w:w="10"/>'.repeat(n) + '</w:tblGrid><w:tr>' + '<w:tc><w:p/></w:tc>'.repeat(n) + '</w:tr></w:tbl>');
+    const start = performance.now();
+    await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(6000);
+  }, 120000);
+
+  it('reads a cell spanning part of a column, or fewer than none, as whole columns', async () => {
+    const docx = await docxOfParts('<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>'
+      + '<w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p/></w:tc><w:tc><w:tcPr><w:gridSpan w:val="-3"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>');
+    const table = (await readDocx(docx)).sections[0].blocks.find(b => b.kind === 'table');
+    expect(table?.kind === 'table' && table.rows[0].cells.map(c => c.span)).toEqual([1, 0]);
+  });
+
+  // pdf-lib's drawText with a font named it in the page's resources again,
+  // and the font before it, on every call, after copying all the names so far
+  it('names each font once in a page\'s resources', async () => {
+    const { doc } = await pdfOf(Array.from({ length: 200 }, (_, i) => i % 2 ? '**bold**' : '*italic*').join(' plain ') + '\n');
+    const fonts = doc.getPage(0).node.Resources()?.lookup(PDFName.of('Font'), PDFDict);
+    expect(fonts?.keys().length).toBeGreaterThan(1);
+    expect(fonts?.keys().length).toBeLessThanOrEqual(4);
+  });
+
+  // Each paragraph walked its style's whole w:basedOn chain: 20,000 deep
+  // took 46 s for 2,000 paragraphs
+  it('reads paragraphs styled at the end of a 20,000-deep chain quickly', async () => {
+    const depth = 20000;
+    let styles = '<w:style w:type="paragraph" w:styleId="s0"><w:name w:val="s0"/></w:style>';
+    for (let i = 1; i < depth; i++) styles += '<w:style w:type="paragraph" w:styleId="s' + i + '"><w:basedOn w:val="s' + (i - 1) + '"/></w:style>';
+    const paragraph = '<w:p><w:pPr><w:pStyle w:val="s' + (depth - 1) + '"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
+    const docx = await docxOfParts(paragraph.repeat(2000), { 'word/styles.xml': '<?xml version="1.0"?><w:styles ' + W + '>' + styles + '</w:styles>' });
+    const start = performance.now();
+    await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(5000);
+  }, 120000);
+
+  // A list's number counted every level up to the paragraph's: a level of
+  // 3 × 10^8 took 7 s and 4 GB
+  it('numbers list levels 0 to 8 only', async () => {
+    const numbering = (ilvl: number) => '<?xml version="1.0"?><w:numbering ' + W + '><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="' + ilvl + '"><w:start w:val="1"/>'
+      + '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const numbered = async (ilvl: number) => {
+      const docx = await docxOfParts('<w:p><w:pPr><w:numPr><w:ilvl w:val="' + ilvl + '"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>',
+        { 'word/numbering.xml': numbering(ilvl) });
+      const p = (await readDocx(docx)).sections[0].blocks[0];
+      return p.kind === 'p' ? p.props.numbering?.text : undefined;
+    };
+    expect(await numbered(8)).toBe('1.');
+    expect(await numbered(9)).toBeUndefined();
+    expect(await numbered(1000000000)).toBeUndefined();
+  });
 });

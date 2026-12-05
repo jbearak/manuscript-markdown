@@ -1,0 +1,181 @@
+// Import of hostile .docx files: tables, pictures and styles whose cost
+// once followed a number the file declares, or the square of its size.
+// Timing bounds are generous and absolute; each input took 10 to 60 times
+// longer before its fix.
+
+import { describe, expect, test } from 'bun:test';
+import fc from 'fast-check';
+import JSZip from 'jszip';
+import { computeRowspans, convertDocx, type TableRow } from './converter';
+
+type RawRows = Parameters<typeof computeRowspans>[0];
+
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+
+async function docx(body: string, parts: Record<string, string> = {}, rels = ''): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+    + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    + '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
+  zip.file('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rId1" Type="' + RELS + 'officeDocument" Target="word/document.xml"/></Relationships>');
+  zip.file('word/_rels/document.xml.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rS" Type="' + RELS + 'styles" Target="styles.xml"/>' + rels + '</Relationships>');
+  zip.file('word/document.xml', '<?xml version="1.0"?><w:document ' + W + ' ' + R + '><w:body>' + body + '</w:body></w:document>');
+  for (const [name, xml] of Object.entries(parts)) zip.file(name, xml);
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+const cell = (text: string, tcPr = '') => '<w:tc>' + (tcPr ? '<w:tcPr>' + tcPr + '</w:tcPr>' : '') + '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p></w:tc>';
+
+async function timed<T>(run: () => Promise<T>): Promise<{ result: T; ms: number }> {
+  const start = performance.now();
+  const result = await run();
+  return { result, ms: performance.now() - start };
+}
+
+/** computeRowspans as it was, scanning every grid column, which the
+ *  rewrite must agree with wherever that scan is affordable */
+function rowspansByColumn(rawRows: RawRows): TableRow[] {
+  const numRows = rawRows.length;
+  let totalCols = 0;
+  for (const row of rawRows) totalCols = Math.max(totalCols, row.cells.reduce((n, c) => n + c.colspan, 0));
+  const grid: (number | undefined)[][] = rawRows.map(row => {
+    const out = new Array<number | undefined>(totalCols).fill(undefined);
+    let col = 0;
+    row.cells.forEach((c, ci) => {
+      for (let s = 0; s < c.colspan && col + s < totalCols; s++) out[col + s] = ci;
+      col += c.colspan;
+    });
+    return out;
+  });
+  const rowspans = new Map<string, number>();
+  const continuations = new Set<string>();
+  for (let col = 0; col < totalCols; col++) {
+    for (let r = 0; r < numRows; r++) {
+      const ci = grid[r][col];
+      if (ci === undefined || rawRows[r].cells[ci].vMergeType !== 'restart') continue;
+      let span = 1;
+      for (let r2 = r + 1; r2 < numRows; r2++) {
+        const ci2 = grid[r2][col];
+        if (ci2 === undefined || rawRows[r2].cells[ci2].vMergeType !== 'continue') break;
+        span++;
+        continuations.add(r2 + ',' + ci2);
+      }
+      if (span > 1) rowspans.set(r + ',' + ci, span);
+    }
+  }
+  return rawRows.map((row, r) => ({
+    isHeader: row.isHeader,
+    cells: row.cells.flatMap((raw, ci) => {
+      if (continuations.has(r + ',' + ci)) return [];
+      const out: TableRow['cells'][number] = { paragraphs: raw.paragraphs };
+      if (raw.colspan > 1) out.colspan = raw.colspan;
+      const rs = rowspans.get(r + ',' + ci);
+      if (rs) out.rowspan = rs;
+      return [out];
+    }),
+  }));
+}
+
+describe('table spans and merges', () => {
+  test('rowspans agree with a scan of every grid column', () => {
+    const rawCell = fc.record({
+      colspan: fc.integer({ min: 1, max: 4 }),
+      vMergeType: fc.constantFrom<'restart' | 'continue' | undefined>('restart', 'continue', undefined),
+    });
+    fc.assert(fc.property(fc.array(fc.array(rawCell, { maxLength: 5 }), { maxLength: 6 }), rows => {
+      const rawRows: RawRows = rows.map(cells => ({
+        isHeader: false,
+        cells: cells.map((c, i) => ({ paragraphs: [[{ type: 'text', text: String(i), commentIds: new Set<string>() } as never]], colspan: c.colspan, vMergeType: c.vMergeType })),
+      }));
+      expect(computeRowspans(rawRows)).toEqual(rowspansByColumn(rawRows));
+    }), { numRuns: 2000 });
+  });
+
+  // Each row held an array as long as the widest row's declared columns:
+  // a 1 KB file with w:gridSpan of 10^8 took 11 GB, and one past 2^32 threw
+  test('reads a cell spanning 5,000,000,000 columns', async () => {
+    const row = '<w:tr>' + cell('wide', '<w:gridSpan w:val="5000000000"/><w:vMerge w:val="restart"/>') + '</w:tr>'
+      + '<w:tr>' + cell('', '<w:gridSpan w:val="5000000000"/><w:vMerge/>') + '</w:tr>';
+    const { result, ms } = await timed(async () => convertDocx(await docx('<w:tbl>' + row + '</w:tbl>')));
+    expect(result.markdown).toContain('colspan="5000000000" rowspan="2"');
+    expect(ms).toBeLessThan(3000);
+  });
+
+  // Rows whose cells' edges all differ have as many runs of columns as
+  // cells, and each run was read in every row
+  test('leaves merges apart in a table of staggered rows too large to scan', () => {
+    const rows = 2000, perRow = 100;
+    const rawRows: RawRows = Array.from({ length: rows }, (_, r) => ({
+      isHeader: false,
+      cells: Array.from({ length: perRow }, (_, i) => ({ paragraphs: [], colspan: i === 0 ? r + 1 : rows, vMergeType: r === 0 ? 'restart' as const : 'continue' as const })),
+    }));
+    const start = performance.now();
+    const out = computeRowspans(rawRows);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(out.every((row, r) => row.cells.length === rawRows[r].cells.length)).toBe(true);
+  });
+
+  // Each cell read the table's style from the table's children, all its
+  // rows among them, and its column from the cells before it in its row
+  test.each([
+    ['120,000 rows', '<w:tr>' + cell('x') + '</w:tr>', 120000],
+    ['one row of 120,000 cells', cell('x'), 120000],
+  ])('imports a table of %s in linear time', async (_name, unit, n) => {
+    const body = unit.startsWith('<w:tr>') ? '<w:tbl>' + unit.repeat(n) + '</w:tbl>' : '<w:tbl><w:tr>' + unit.repeat(n) + '</w:tr></w:tbl>';
+    const input = await docx(body);
+    const { result, ms } = await timed(() => convertDocx(input));
+    expect(result.markdown.length).toBeGreaterThan(n);
+    expect(ms).toBeLessThan(10000);
+  }, 120000);
+});
+
+describe('pictures', () => {
+  // A picture whose name another's took looked for a free one from -2 on
+  // each time: 16,000 named x.png took 12 s
+  test('names 16,000 pictures of one name in linear time', async () => {
+    const n = 16000;
+    let body = '', rels = '';
+    for (let i = 0; i < n; i++) {
+      body += '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
+        + '<wp:docPr id="' + i + '" name="x.png"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>'
+        + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="p' + i + '"/></pic:blipFill></pic:pic>'
+        + '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+      rels += '<Relationship Id="p' + i + '" Type="' + RELS + 'image" Target="media/d' + i + '/x.png"/>';
+    }
+    const input = await docx(body, {}, rels);
+    const { result, ms } = await timed(() => convertDocx(input));
+    expect(result.markdown).toContain('![](x.png)');
+    expect(result.markdown).toContain('![](x-' + n + '.png)');
+    expect(ms).toBeLessThan(6000);
+  }, 120000);
+
+  test('gives a picture the name its media had before', async () => {
+    const pic = (id: number, name: string, rel: string) => '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
+      + '<wp:docPr id="' + id + '" name="' + name + '"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>'
+      + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="' + rel + '"/></pic:blipFill></pic:pic>'
+      + '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const rels = ['a', 'b', 'c'].map(r => '<Relationship Id="' + r + '" Type="' + RELS + 'image" Target="media/' + r + '/x.png"/>').join('');
+    const { markdown } = await convertDocx(await docx(pic(1, 'x.png', 'a') + pic(2, 'x.png', 'b') + pic(3, 'x.png', 'c') + pic(4, 'x.png', 'b'), {}, rels));
+    expect(markdown.match(/!\[\]\([^)]*\)/g)).toEqual(['![](x.png)', '![](x-2.png)', '![](x-3.png)', '![](x-2.png)']);
+  });
+});
+
+describe('styles', () => {
+  // Each cell's paragraphs walked their style's w:basedOn chain checking
+  // every style before for a loop: a 20,000-deep chain took 18 s for 100 cells
+  test('reads table cells styled at the end of a 20,000-deep chain quickly', async () => {
+    const depth = 20000;
+    let styles = '<w:style w:type="paragraph" w:styleId="s0"><w:name w:val="s0"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style>';
+    for (let i = 1; i < depth; i++) styles += '<w:style w:type="paragraph" w:styleId="s' + i + '"><w:name w:val="s' + i + '"/><w:basedOn w:val="s' + (i - 1) + '"/></w:style>';
+    const styled = '<w:tc><w:p><w:pPr><w:pStyle w:val="s' + (depth - 1) + '"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p></w:tc>';
+    const input = await docx('<w:tbl>' + ('<w:tr>' + styled.repeat(10) + '</w:tr>').repeat(10) + '</w:tbl>',
+      { 'word/styles.xml': '<?xml version="1.0"?><w:styles ' + W + '>' + styles + '</w:styles>' });
+    const { ms } = await timed(() => convertDocx(input));
+    expect(ms).toBeLessThan(5000);
+  }, 120000);
+});
