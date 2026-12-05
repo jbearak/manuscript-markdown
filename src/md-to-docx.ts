@@ -1782,8 +1782,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): v
       type: 'paragraph',
       sourceRange: token.sourceRange,
       runs: [{
-        type: 'image', text: '', imageSrc: 'mermaid-diagram.svg', imageAlt: kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md',
-        imageSource: '```' + info + '\n' + code + '```', diagram: { svg, scene },
+        type: 'image', text: '', imageAlt: kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md', diagram: { svg, scene },
       }],
     };
   }

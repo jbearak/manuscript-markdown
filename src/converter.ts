@@ -7117,17 +7117,28 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
   const plain = (item: ContentItem | undefined): boolean => item?.type === 'para' && !item.headingLevel && !item.listMeta && !item.isTitle
     && !item.blockquoteLevel && !item.listContinuation && !item.itemContinuation && !item.alertType && !item.isCodeBlock && !item.customStyleName
     && item.taskLevel === undefined && item.unnumberedListLevel === undefined && !item.paraMarkRevision;
+  // What can come right before a paragraph of the body's that isn't a para
+  // item: a section's or the bibliography's place, or a table
+  const sectionOrTable = (item: ContentItem) => item.type === 'table' || item.type === 'landscape_open' || item.type === 'landscape_close'
+    || item.type === 'portrait_open' || item.type === 'portrait_close' || item.type === 'bibliography_marker';
   content.forEach((item, i) => {
     if (item.type !== 'image' || item.diagramFence === undefined) return;
     const prev = content[i - 1], next = content[i + 1];
-    if ((i === 0 || plain(prev)) && (next === undefined || next.type === 'para')
+    if ((i === 0 || plain(prev) || sectionOrTable(prev)) && (next === undefined || isStructuralBoundaryItem(next))
       && !item.revision && item.commentIds.size === 0 && !item.href && !item.figure) {
       item.diagram = item.diagramFence;
       fenced.add(item.src);
     }
   });
-  // A file another picture still shows stays
-  for (const item of content) if (item.type === 'image' && item.diagram === undefined) fenced.delete(item.src);
+  // A file another picture still shows stays, as a copy of the diagram in
+  // a table's cell
+  const stillShown = (items: ContentItem[]): void => {
+    for (const item of items) {
+      if (item.type === 'image' && item.diagram === undefined) fenced.delete(item.src);
+      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) stillShown(p);
+    }
+  };
+  stillShown(content);
   if (!fenced.size) return;
   const names = new Set([...fenced].map(src => src.slice(src.lastIndexOf('/') + 1)));
   files.entries = files.entries.filter(e => !names.has(e.outputFilename));
@@ -9053,8 +9064,9 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
  *  paragraph: one Word got from Markdown's syntax, in no link, comment or
  *  tracked change */
 function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<string, string> | null | undefined): item is ContentItem & { type: 'image' } {
+  // Not a diagram's, which writes its fence, with no place for a caption
   return item?.type === 'image' && !item.href && !item.revision && item.commentIds.size === 0 && item.markdown === undefined
-    && imageFormatMapping?.get(item.rId) !== 'html';
+    && item.diagram === undefined && imageFormatMapping?.get(item.rId) !== 'html';
 }
 
 /** A caption's text, its runs as export writes them or import reads them,

@@ -7,7 +7,7 @@
 // style and linkStyle. click/callback lines and accessibility lines are
 // read and dropped. Anything else is an error, with its line.
 
-import { decodeLabel, MermaidError, parseStyle, type StyleProps } from './common';
+import { decodeLabel, MAX_EDGES, MermaidError, parseStyle, type StyleProps } from './common';
 
 export type Direction = 'TB' | 'BT' | 'LR' | 'RL';
 
@@ -227,16 +227,16 @@ const END: Record<string, EdgeEnd> = { '>': 'arrow', x: 'cross', o: 'circle', '<
 /** An arrow, at the reader after a node and spaces */
 function readArrow(r: Reader): Arrow | undefined {
   const rest = r.rest;
-  // A whole arrow: optional start head, a stroke, optional end head. An x
-  // or o head counts at the end only where a space, | or the next node's
-  // start doesn't make it an id's first letter (A --oB is A --o B).
+  // A whole arrow: optional start head, a stroke, optional end head, which
+  // an x or o is even with the next node's id straight after (A---oB is
+  // A ---o B, as Mermaid reads it)
   const whole = /^([<xo]?)(-{2,}|={2,}|-\.+-|~{3,})([>xo]?)/.exec(rest);
   // A label's opening stroke: -- text -->, == text ==>, -. text .->, with
-  // or without spaces around the text (A--text-->B), unless what follows
-  // the stroke is the whole arrow's head (A --x B)
-  const open = /^([<xo]?)(--|==|-\.)(?=[^-=.>])/.exec(rest);
-  const wholeHead = whole?.[3] && !((whole[3] === 'x' || whole[3] === 'o') && ID_CHAR.test(rest[whole[0].length] ?? ''));
-  if (open && !(whole && whole[0].length > open[0].length && wholeHead)) {
+  // or without spaces around the text (A--text-->B). An x or o right after
+  // the stroke is the arrow's head, as Mermaid's lexer takes the longest
+  // arrow: A--oB is A --o B, and A--option-->B is A --o ption --> B.
+  const open = /^([<xo]?)(--|==|-\.)(?=[^-=.>xo])/.exec(rest);
+  if (open) {
     const kind = open[2];
     const closer = kind === '--' ? /\s*(-{2,})([>xo]?)/ : kind === '==' ? /\s*(={2,})([>xo]?)/ : /\s*(\.+-)([>xo]?)/;
     const after = rest.slice(open[0].length);
@@ -251,10 +251,7 @@ function readArrow(r: Reader): Arrow | undefined {
     }
   }
   if (!whole) return undefined;
-  const [, startHead, body] = whole;
-  let [text, , , endHead] = whole;
-  // `---x`-like endings are a cross head only where no id follows straight on
-  if ((endHead === 'x' || endHead === 'o') && ID_CHAR.test(rest[text.length] ?? '')) { text = text.slice(0, -1); endHead = ''; }
+  const [text, startHead, body, endHead] = whole;
   if ((startHead === 'x' || startHead === 'o') && r.pos > 0 && !/\s/.test(r.s[r.pos - 1])) return undefined;
   r.pos += text.length;
   let stroke: EdgeStroke, length: number;
@@ -382,6 +379,7 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
       const right = readGroup(r);
       if (!right) r.fail('Expected a node after the arrow');
       right.forEach(touch);
+      if (chart.edges.length + left.length * right.length > MAX_EDGES) throw new MermaidError('Too many edges to draw (at most ' + MAX_EDGES + ')', st.line);
       for (const a of left) for (const b of right) {
         chart.edges.push({ from: a.id, to: b.id, label: arrow.label, stroke: arrow.stroke, head: arrow.head, tail: arrow.tail, length: arrow.length, style: {} });
       }
