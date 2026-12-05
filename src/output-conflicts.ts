@@ -24,9 +24,17 @@ export function getOutputConflictScenario(
 
 export function getOutputConflictMessage(
 	basePath: string,
-	scenario: OutputConflictScenario
+	scenario: OutputConflictScenario,
+	bibPath?: string,
 ): string {
 	const name = basePath.split(/[/\\]/).pop()!;
+	// The .docx's bibliography: can name a .bib other than <name>.bib, even
+	// one outside this folder; name that one by its full path, so the user
+	// sees which file Replace overwrites.
+	if (bibPath !== undefined && bibPath !== basePath + '.bib' && scenario !== 'md') {
+		const md = scenario === 'both' ? `"${name}.md" already exists in this folder, and ` : '';
+		return `${md}"${bibPath}" already exists. Replace ${scenario === 'both' ? 'them' : 'it'} or save with a new name?`;
+	}
 	if (scenario === 'both') {
 		return `"${name}.md" and "${name}.bib" already exist in this folder. Replace them or save with a new name?`;
 	}

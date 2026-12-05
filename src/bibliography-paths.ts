@@ -1,4 +1,4 @@
-import { join, isAbsolute, dirname } from 'path';
+import { join, isAbsolute, dirname, relative, resolve } from 'path';
 import { normalizeBibPath } from './frontmatter';
 
 export function bibliographyCandidatePaths(
@@ -110,4 +110,16 @@ export async function resolveDocumentBibliographyPath(
     workspaceRoot,
   );
   return resolved?.path;
+}
+
+/** Whether `target` is one of `dirs` or lies under one, by its path as
+ *  written (`..` resolved). Conversion writes a bibliography wherever the
+ *  .docx's own `bibliography:` says, so it asks before a write that this
+ *  says is outside the output folder and the workspace. */
+export function isPathInsideAny(target: string, dirs: readonly string[]): boolean {
+  const t = resolve(target);
+  return dirs.some(dir => {
+    const rel = relative(resolve(dir), t);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  });
 }

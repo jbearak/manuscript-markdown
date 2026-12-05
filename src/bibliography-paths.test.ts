@@ -10,6 +10,7 @@ import {
   resolveBibliographyWritePathForOutput,
   resolveDocumentBibliography,
   resolveDocumentBibliographyPath,
+  isPathInsideAny,
 } from './bibliography-paths';
 
 describe('bibliography path helpers', () => {
@@ -130,5 +131,18 @@ describe('bibliography path helpers', () => {
 
     const unconfigured = await resolveDocumentBibliography(undefined, '/repo/docs/paper', fileExists, '/repo');
     expect(unconfigured).toEqual({ path: '/repo/docs/paper.bib', source: 'fallback' });
+  });
+});
+
+describe('isPathInsideAny', () => {
+  test('a path in or under a folder is inside it', () => {
+    expect(isPathInsideAny('/repo/docs/refs.bib', ['/repo/docs'])).toBe(true);
+    expect(isPathInsideAny('/repo/docs/sub/refs.bib', ['/other', '/repo'])).toBe(true);
+  });
+  test('a path above, beside or elsewhere is not', () => {
+    expect(isPathInsideAny('/repo/refs.bib', ['/repo/docs'])).toBe(false);
+    expect(isPathInsideAny('/repo/docs/../../home/u/thesis.bib', ['/repo/docs'])).toBe(false);
+    expect(isPathInsideAny('/repo/docs-other/refs.bib', ['/repo/docs'])).toBe(false);
+    expect(isPathInsideAny('/Users/u/refs.bib', [])).toBe(false);
   });
 });
