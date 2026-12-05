@@ -2524,7 +2524,8 @@ function citationsRule(state: StateCore): void {
   const html = (at: number) => () => {
     if (!htmls) {
       void citations.bibliography;
-      htmls = clusters.map(cluster => citationHtml(cluster, citations));
+      // As written, where export's pre-scan can't read the document
+      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations)) : [];
     }
     return htmls[at];
   };
@@ -2560,7 +2561,9 @@ function citationsRule(state: StateCore): void {
     if (citations.noteLines.has(line)) tokens.splice(i, 3);
   }
 
-  if (!citations.citesEntries && citations.missingKeys.length === 0) return;
+  // Whether it shows anything is export's pre-scan's to say, which reads
+  // the whole document, so that waits for a render too
+  if (!citations.mayCite) return;
   // Its HTML, made when it is rendered, empty where it shows nothing
   const bibliography = new state.Token('manuscript_style', '', 0);
   bibliography.meta = { manuscriptStyleHtml: () => bibliographyHtml(citations) };

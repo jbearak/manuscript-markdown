@@ -17,7 +17,7 @@ import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths } from '../bibliography-paths';
 import {
   bibliographyShown, citationShown, citationStyleName, citationStyleRevision, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
-  type CitationCluster, type CiteprocEngine,
+  type CitationCluster, type CitationShown, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
 import { parseFrontmatter } from '../frontmatter';
@@ -87,11 +87,20 @@ export interface PreviewCitations {
    *  `entryHtml`, made when first read, as citeproc's work is the most of a
    *  parse's and a parse for the editor's outline and folding shows none */
   bibliography: Array<{ keys: string[]; html: string }>;
-  /** Whether the bibliography may have entries: a cited key of the .bib
-   *  file, with a style to show it in */
-  citesEntries: boolean;
-  /** The keys export notes as missing after the bibliography, in order */
+  /** Whether the document may hold a citation, so the bibliography may show
+   *  something: false only where nothing was read (see previewCitations) */
+  mayCite: boolean;
+  /** Whether export's pre-scan could read the document. Where it couldn't,
+   *  the citations show as written, and the bibliography shows nothing. */
+  readable: boolean;
+  /** The keys export notes as missing after the bibliography, in order:
+   *  read when first asked for, as export's pre-scan, which gives them,
+   *  parses the whole document, and a parse for the editor's outline and
+   *  folding needs none */
   missingKeys: string[];
+  /** What the engine shows of `cluster` (see citationShown), kept while the
+   *  engine has the same keys registered */
+  shown(cluster: CitationCluster): CitationShown;
   /** Whether the bibliography's paragraphs have a hanging indent */
   hangingIndent: boolean;
   /** The lines of the source, from 0, of the missing-key notes export
@@ -147,6 +156,31 @@ const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLine
 // reads its style, which takes a good part of a second for some, so each
 // render registers its keys again with one already made (see updateItems).
 const engineCache = new Map<string, { engine?: CiteprocEngine }>();
+
+// What each engine last rendered, for the keys registered with it, in their
+// order (a numeric style numbers by it, and the set decides what citeproc
+// disambiguates): the bibliography and each citation's field, by what the
+// citation holds. An edit that changes no citation renders none again; one
+// that cites a new key renders all of them, as any may now read differently.
+// A popup's links, which look for files, are made on every render.
+interface EngineRendered {
+  keys: string;
+  bibliography?: Array<{ keys: string[]; html: string }>;
+  fields: Map<string, CitationShown>;
+}
+const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
+const MAX_FIELDS = 10_000;
+
+// How many times export's pre-scan has read a document, for tests
+let prescans = 0;
+export function previewCitationPrescans(): number {
+  return prescans;
+}
+
+/** What tells one citation's field from another's */
+function clusterKey(cluster: CitationCluster): string {
+  return JSON.stringify([cluster.keys, cluster.locators && [...cluster.locators], cluster.suppressAuthorKeys && [...cluster.suppressAuthorKeys], cluster.prefixes]);
+}
 
 function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
   const cached = cache.get(key);
@@ -210,7 +244,7 @@ export function previewCitations(
   // document with none has nothing to show, and the preview reads it no
   // further. An embed, a table in HTML, holds none export reads.
   const none = (noteLines: Set<number>): PreviewCitations =>
-    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], citesEntries: false, missingKeys: [], hangingIndent: true, noteLines });
+    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
   if (!source.includes('@')) return none(new Set());
   const { metadata, body } = parseFrontmatter(source);
   const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
@@ -225,7 +259,21 @@ export function previewCitations(
   // As export: a style only where there's a .bib file, APA where the
   // frontmatter names none and it has entries
   const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
-  const { citedKeys, missingKeys } = citationKeysAsExported(source, entries);
+  // Export's pre-scan, made when the bibliography or a citation is first
+  // rendered. Where it can't read the document, the citations aren't
+  // `readable`: nothing is cited or missing, so the bibliography shows
+  // nothing, and each citation shows as written.
+  let scanned: { citedKeys: string[]; missingKeys: string[]; readable: boolean } | undefined;
+  const scan = () => {
+    if (scanned) return scanned;
+    prescans++;
+    try {
+      scanned = { ...citationKeysAsExported(source, entries), readable: true };
+    } catch {
+      scanned = { citedKeys: [], missingKeys: [], readable: false };
+    }
+    return scanned;
+  };
   // The engine, which reads the style and holds every entry, made when a
   // citation of an entry first needs it: a document that cites none, as one
   // whose only @ is an email address's, makes none
@@ -244,22 +292,51 @@ export function previewCitations(
       () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, lookup, []).engine })).engine;
     // A style not found is looked for again on the next render, as it may be there by then
     if (!engine) engineCache.delete(key);
-    // Registered again on every render, as the engine may be one made before
-    engine?.updateItems(citedKeys);
     return engine;
+  };
+  // The engine with this document's keys registered: again where it, which
+  // may be one made before, or another document's, last had other keys
+  let registered: string | undefined;
+  const registeredEngine = (): CiteprocEngine | undefined => {
+    const made = makeEngine();
+    if (made) {
+      const keys = registered ??= JSON.stringify(scan().citedKeys);
+      if (renderedCache.get(made)?.keys !== keys) {
+        made.updateItems(scan().citedKeys);
+        renderedCache.set(made, { keys, fields: new Map() });
+      }
+    }
+    return made;
   };
   let shown: { bibliography: Array<{ keys: string[]; html: string }>; entryHtml: Map<string, string> } | undefined;
   const bibliographyMade = () => {
     if (shown) return shown;
-    const bibliographyEngine = citedKeys.length > 0 ? makeEngine() : undefined;
-    const bibliography = bibliographyEngine ? bibliographyShown(bibliographyEngine) ?? [] : [];
+    const bibliographyEngine = scan().citedKeys.length > 0 ? registeredEngine() : undefined;
+    const rendered = bibliographyEngine && renderedCache.get(bibliographyEngine);
+    const bibliography = rendered
+      ? rendered.bibliography ??= bibliographyShown(bibliographyEngine) ?? []
+      : [];
     const entryHtml = new Map<string, string>();
     for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
     return shown = { bibliography, entryHtml };
   };
+  const clusterShown = (cluster: CitationCluster): CitationShown => {
+    // The engine only for an entry the .bib file has, as it is made on first use
+    const clusterEngine = cluster.keys?.some(key => entries.has(key)) ? registeredEngine() : undefined;
+    const rendered = clusterEngine && renderedCache.get(clusterEngine);
+    if (!rendered) return citationShown(cluster, entries, clusterEngine);
+    const key = clusterKey(cluster);
+    let field = rendered.fields.get(key);
+    if (!field) {
+      // Started over where the citations edited away since outnumber any document's
+      if (rendered.fields.size >= MAX_FIELDS) rendered.fields.clear();
+      rendered.fields.set(key, field = citationShown(cluster, entries, clusterEngine));
+    }
+    return field;
+  };
   return {
     entries,
-    get engine() { return makeEngine(); },
+    get engine() { return registeredEngine(); },
     bibPath: file?.path,
     bibHref: file && docPath ? relativeHref(dirname(docPath), file.path) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
@@ -267,10 +344,12 @@ export function previewCitations(
     keyLines,
     get entryHtml() { return bibliographyMade().entryHtml; },
     get bibliography() { return bibliographyMade().bibliography; },
-    citesEntries: !!file && !!styleName && citedKeys.length > 0,
-    missingKeys,
+    mayCite: true,
+    get readable() { return scan().readable; },
+    get missingKeys() { return scan().missingKeys; },
     hangingIndent: metadata.bibliographyHangingIndent !== false,
     noteLines,
+    shown: clusterShown,
   };
 }
 
@@ -365,9 +444,7 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
 export function citationHtml(cluster: CitationCluster, citations: PreviewCitations): string {
-  // The engine only for an entry the .bib file has, as it is made on first use
-  const found = cluster.keys?.some(key => citations.entries.has(key));
-  const shown = citationShown(cluster, citations.entries, found ? citations.engine : undefined);
+  const shown = citations.shown(cluster);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);

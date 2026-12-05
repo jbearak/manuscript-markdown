@@ -128,6 +128,8 @@ let previewMd: ManuscriptMarkdownIt | undefined;
 // Shared by both the preview plugin and md-to-docx conversion.
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 const embedCache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
+// The embeds a preview asked for and couldn't read, which it shows once they can be
+const embedMisses = new Set<string>();
 const embedResolver: EmbedResolver = {
 	readFile(absolutePath: string): Uint8Array | null {
 		try {
@@ -144,6 +146,7 @@ const embedResolver: EmbedResolver = {
 			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
 			return content;
 		} catch {
+			embedMisses.add(absolutePath);
 			return null;
 		}
 	},
@@ -1123,14 +1126,6 @@ export function activate(context: vscode.ExtensionContext) {
 	if (vscode.window.activeTextEditor) {
 		updateHighlightDecorations(vscode.window.activeTextEditor);
 	}
-	// Refresh markdown preview when external programs modify .md files on disk
-	const previewRefreshWatcher = vscode.workspace.createFileSystemWatcher('**/*.md');
-	const refreshPreview = () => { vscode.commands.executeCommand('markdown.preview.refresh'); };
-	previewRefreshWatcher.onDidChange(refreshPreview);
-	previewRefreshWatcher.onDidCreate(refreshPreview);
-	previewRefreshWatcher.onDidDelete(refreshPreview);
-	context.subscriptions.push(previewRefreshWatcher);
-
 	context.subscriptions.push(
 		vscode.window.onDidChangeActiveTextEditor(editor => {
 			if (editor) { updateHighlightDecorations(editor); }
@@ -1146,7 +1141,8 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.workspace.onDidChangeTextDocument(e => {
 			const editor = vscode.window.activeTextEditor;
 			if (editor && e.document === editor.document) {
-				scheduleHighlightDecorationsUpdate(editor);
+				// Not for a change of the document's state alone, as a save's, which changes no text
+				if (e.contentChanges.length > 0) scheduleHighlightDecorationsUpdate(editor);
 				if (shouldHideSuggestOnCitekeySemicolon(editor, e)) {
 					setTimeout(() => {
 						void vscode.commands.executeCommand('hideSuggestWidget');
@@ -1169,20 +1165,24 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
-	// File watcher to invalidate embed cache
+	// Refresh the preview when a program writes a file it shows: an embed's,
+	// which it reads from disk (and reads again, once out of the cache), or a
+	// Markdown file's. Not for a Markdown file open in VS Code that no
+	// preview has read, or tried to read, as an embed: the preview shows the open document's
+	// text, which VS Code reads again itself when the file changes, so a
+	// refresh, which renders the whole preview again, would only repeat each
+	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
-	embedWatcher.onDidChange(uri => {
-		embedCache.delete(uri.fsPath);
+	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
+		const missed = embedMisses.delete(uri.fsPath);
+		const embedded = embedCache.delete(uri.fsPath) || missed;
+		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
-	});
-	embedWatcher.onDidCreate(uri => {
-		embedCache.delete(uri.fsPath);
-		void vscode.commands.executeCommand('markdown.preview.refresh');
-	});
-	embedWatcher.onDidDelete(uri => {
-		embedCache.delete(uri.fsPath);
-		void vscode.commands.executeCommand('markdown.preview.refresh');
-	});
+	};
+	embedWatcher.onDidChange(uri => embedFileChanged(uri, true));
+	// A file made or deleted may be an embed no preview could read, or can no more
+	embedWatcher.onDidCreate(uri => embedFileChanged(uri));
+	embedWatcher.onDidDelete(uri => embedFileChanged(uri));
 	context.subscriptions.push(embedWatcher);
 
 	// The preview's citations read the .bib file from disk and the CSL

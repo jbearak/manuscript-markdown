@@ -1,12 +1,13 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
+import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
 import { citationShown } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
@@ -473,6 +474,116 @@ describe('preview citations read only what a document needs', () => {
     const parts = previewParts(html);
     expect(parts.paragraphs[0]).toBe('As shown (Doe, 2019).');
     expect(parts.entries).toHaveLength(1);
+  });
+
+  test('a parse alone runs no pre-scan of export\'s; rendering its tokens runs one', () => {
+    // The pre-scan parses the whole document as export does, the most of
+    // a parse's work once citeproc's waits for a render
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptCitationOptions = citationOptions();
+    md.use(manuscriptMarkdownPlugin);
+    const source = 'As shown [@doe2019], not [@nobody].\n';
+    const before = previewCitationPrescans();
+    const tokens = md.parse(source, { currentDocument: DOC_PATH });
+    expect(previewCitationPrescans()).toBe(before);
+    const html = md.renderer.render(tokens, md.options, { currentDocument: DOC_PATH });
+    expect(previewCitationPrescans()).toBe(before + 1);
+    expect(html).toBe(render(source));
+    const parts = previewParts(html);
+    expect(parts.entries).toHaveLength(1);
+    expect(parts.notes).toHaveLength(1);
+  });
+
+  test('a document that shows no bibliography renders as it did', () => {
+    // The bibliography's token is there for any document that may cite, and empty for these
+    const html = render('See [@fig-map] and write to [a@example.org].\n', citationOptions(null));
+    const empty = render('');
+    expect(html.startsWith(empty)).toBe(true);
+    expect(html.slice(empty.length)).toMatch(/^<p>See .* and write to \[a@example\.org\]\.<\/p>\n$/);
+  });
+
+  test('where export\'s pre-scan can\'t read the document, its citations show as written', () => {
+    const scan = spyOn(mdToDocx, 'citationKeysAsExported').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      const html = render('As shown [@doe2019, p. 4].\n');
+      const empty = render('');
+      expect(html.startsWith(empty)).toBe(true);
+      expect(html.slice(empty.length)).toBe('<p>As shown [@doe2019, p. 4].</p>\n');
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  /** How many times the engine of `source` renders a citation or its
+   *  bibliography while `work` runs */
+  function citeprocCalls(source: string, work: () => void): number {
+    const engine = previewCitations(source, DOC_PATH, citationOptions()).engine!;
+    const { makeCitationCluster, makeBibliography } = engine;
+    let calls = 0;
+    engine.makeCitationCluster = (...args) => { calls++; return makeCitationCluster.apply(engine, args); };
+    engine.makeBibliography = (...args) => { calls++; return makeBibliography.apply(engine, args); };
+    try {
+      work();
+    } finally {
+      engine.makeCitationCluster = makeCitationCluster;
+      engine.makeBibliography = makeBibliography;
+    }
+    return calls;
+  }
+
+  /** `markdown` rendered with nothing kept from a render before */
+  function renderFresh(markdown: string): string {
+    clearPreviewCitationCaches();
+    return render(markdown);
+  }
+
+  test('an edit that changes no citation renders none again', () => {
+    const source = 'As shown [@doe2019] and [@lee2021, p. 4].\n';
+    const edited = source.replace('As shown', 'As was shown');
+    const fresh = renderFresh(edited);
+    clearPreviewCitationCaches();
+    render(source);
+    let html = '';
+    expect(citeprocCalls(source, () => { html = render(edited); })).toBe(0);
+    expect(html).toBe(fresh);
+  });
+
+  test('a new citation of a key already cited renders alone', () => {
+    const source = 'As shown [@doe2019] and [@lee2021].\n';
+    const edited = source + '\nAnd [-@lee2021, p. 9; see @doe2019].\n';
+    const fresh = renderFresh(edited);
+    clearPreviewCitationCaches();
+    render(source);
+    let html = '';
+    expect(citeprocCalls(source, () => { html = render(edited); })).toBeGreaterThan(0);
+    expect(html).toBe(fresh);
+  });
+
+  test('a citation of a new key renders the others again, as they may read differently', () => {
+    const source = 'As shown [@smith2020].\n';
+    const edited = source + '\nAnd [@smith2020b].\n';
+    const fresh = renderFresh(edited);
+    clearPreviewCitationCaches();
+    const first = previewParts(render(source)).paragraphs[0];
+    const html = render(edited);
+    expect(html).toBe(fresh);
+    // The year's suffix, which tells the two apart
+    expect(first).toBe('As shown (Smith & Jones, 2020).');
+    expect(previewParts(html).paragraphs[0]).toBe('As shown (Smith & Jones, 2020a).');
+    // And back, where the key is cited no more
+    expect(render(source)).toBe(renderFresh(source));
+  });
+
+  test('two documents of one .bib file and style each show their own citations', () => {
+    const one = 'One [@smith2020].\n';
+    const two = 'Two [@smith2020b; @smith2020].\n';
+    const freshOne = renderFresh(one);
+    const freshTwo = renderFresh(two);
+    clearPreviewCitationCaches();
+    expect(render(one)).toBe(freshOne);
+    expect(render(two)).toBe(freshTwo);
+    expect(render(one)).toBe(freshOne);
+    expect(previewCitationCacheSizes().engines).toBe(1);
   });
 
   test('a citation export does not register still shows in the style', () => {
