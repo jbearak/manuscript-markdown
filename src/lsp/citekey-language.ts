@@ -638,9 +638,10 @@ export function buildBibFieldLink(fieldName: string, rawValue: string): BibField
 			if (!VALID_URL_RE.test(value)) {
 				return { fieldName: name, value, label: `Invalid URL: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
-			// The url is a hover link's destination, so encode what could end
-			// it and start a link of the hover's own, as to a trusted command
-			return { fieldName: name, value, url: value.replace(/[()[\]<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via URL' };
+			// The url is a hover link's destination, which a parenthesis can end
+			// to start a link of the hover's own, as to a trusted command (and
+			// white space, which VALID_URL_RE rules out), so encode those
+			return { fieldName: name, value, url: value.replace(/[()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via URL' };
 		default:
 			return undefined;
 	}

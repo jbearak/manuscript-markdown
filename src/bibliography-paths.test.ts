@@ -162,4 +162,18 @@ describe('canonicalPath', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test('a dangling symlink resolves to the file it would create', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-')));
+    try {
+      mkdirSync(join(root, 'ws'));
+      mkdirSync(join(root, 'outside'));
+      symlinkSync(join(root, 'outside', 'thesis.bib'), join(root, 'ws', 'refs.bib'));
+      expect(await canonicalPath(join(root, 'ws', 'refs.bib'))).toBe(join(root, 'outside', 'thesis.bib'));
+      symlinkSync('../outside/rel.bib', join(root, 'ws', 'rel.bib'));
+      expect(await canonicalPath(join(root, 'ws', 'rel.bib'))).toBe(join(root, 'outside', 'rel.bib'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

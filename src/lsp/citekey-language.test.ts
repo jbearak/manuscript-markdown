@@ -1059,6 +1059,9 @@ describe('hover link injection', () => {
 		expect(md.match(/\]\(/g)).toHaveLength(1);
 		expect(md).not.toContain(')[');
 	});
+	test('an IPv6 host keeps its brackets', () => {
+		expect(buildBibFieldLink('url', 'https://[2001:db8::1]/x')?.url).toBe('https://[2001:db8::1]/x');
+	});
 	test('a url with balanced parentheses still links to the same address', () => {
 		expect(buildBibFieldLink('url', 'https://en.wikipedia.org/wiki/Foo_(bar)')?.url)
 			.toBe('https://en.wikipedia.org/wiki/Foo_%28bar%29');

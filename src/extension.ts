@@ -1568,10 +1568,11 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
  *  through the bibliography: it carries; before writing it outside the
  *  Markdown's folder and the workspace, ask, naming the full path. */
 async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
-	const dirs = await Promise.all([path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(canonicalPath));
-	if (isPathInsideAny(await canonicalPath(bibUri.fsPath), dirs)) { return true; }
+	const dirs = await Promise.all([path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(dir => canonicalPath(dir)));
+	const target = await canonicalPath(bibUri.fsPath);
+	if (isPathInsideAny(target, dirs)) { return true; }
 	const choice = await vscode.window.showWarningMessage(
-		'The converted document puts its bibliography at "' + bibUri.fsPath + '", outside this folder and the workspace. Write it there?',
+		'The converted document puts its bibliography at "' + target + '", outside this folder and the workspace. Write it there?',
 		{ modal: true },
 		'Write There',
 	);
