@@ -28,6 +28,7 @@ import { escapeXmlAttribute, hasNonXmlCharacter, withoutNonXmlCharacters } from 
 import { WORDPROCESSINGML, elementsIn, isNamed } from './scoped-xml';
 export { preprocessGridTables } from './grid-table-preprocess';
 export { extractHtmlTables } from './html-table-parser';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 
 // --- Implementation notes ---
 // - decodeXmlText(): decode &amp; after other named entities to avoid over-decoding;
@@ -2689,6 +2690,17 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
   // Compute total grid columns by simulating grid occupancy (accounts for
   // columns implicitly occupied by rowspan cells from previous rows).
   const totalCols = tableGridColumns(token.rows);
+  // Each row gets a cell for each grid column it doesn't fill, empty or a
+  // rowspan's continuation, so a few bytes of colspan, rowspan or short rows
+  // under a wide one could have the Word table take gigabytes. Refuse one
+  // whose grid is both past the embed limit and far larger than its cells;
+  // spans and short rows in a real table come nowhere near that.
+  const gridCells = token.rows.length * totalCols;
+  let sourceCells = 0;
+  for (const row of token.rows) sourceCells += row.cells.length;
+  if (gridCells > MAX_EMBED_CELLS && gridCells > 4 * sourceCells) {
+    throw new Error('A table is too large to write to Word: ' + token.rows.length + ' rows by ' + totalCols + ' columns, from ' + sourceCells + ' cells');
+  }
 
   // Compute the table's width in dxa for gridCol w:w attributes (required for Word Online):
   // the page's text width, or the narrowest of the template's columns, which each section

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, test, expect, afterEach } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1355,6 +1355,29 @@ describe('generateParagraph', () => {
     const state = createState();
     const result = generateParagraph(token, state);
     expect(result).toBe('<w:p><w:r><w:t>Line 1</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Line 2</w:t></w:r></w:p>');
+  });
+});
+
+describe('table grid size', () => {
+  // Export pads each row with an empty cell per grid column it doesn't
+  // fill: a 2 KB table whose one cell spanned 100,000 columns took 18 s and
+  // 9 GB, and short rows under one wide row do the same
+  test.each([
+    ['a cell spanning many columns', '<table><tr><td colspan="100000">a</td></tr>' + '<tr><td>b</td></tr>'.repeat(100) + '</table>\n'],
+    ['cells spanning many rows', '<table><tr>' + '<td rowspan="100000">a</td>'.repeat(1000) + '</tr>' + '<tr><td>b</td></tr>'.repeat(1000) + '</table>\n'],
+    ['short rows under a wide one', '<table><tr>' + '<td>a</td>'.repeat(3000) + '</tr>' + '<tr><td>b</td></tr>'.repeat(3000) + '</table>\n'],
+  ])('refuses a table whose grid is far larger than its cells: %s', async (_name, md) => {
+    const start = performance.now();
+    await expect(convertMdToDocx(md)).rejects.toThrow(/too large/);
+    expect(performance.now() - start).toBeLessThan(5000);
+  }, 60000);
+
+  test('writes a table with spans and short rows within the limit', async () => {
+    const md = '<table><tr><td colspan="3">t</td></tr><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>\n';
+    const { docx } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tc>/g)).toHaveLength(7);
   });
 });
 
