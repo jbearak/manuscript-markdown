@@ -2603,8 +2603,21 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
 }
 
 /** A table's grid columns, as its cells and their spans fill them, and the
- *  columns rowspan cells from previous rows occupy, at least one */
+ *  columns rowspan cells from previous rows occupy, at least one.
+ *
+ *  Export writes each row a cell for each grid column it doesn't fill,
+ *  empty or a rowspan's continuation, so a few bytes of colspan, rowspan or
+ *  short rows under a wide one could have the Word table take gigabytes.
+ *  This throws for a grid both past the embed limit and far larger than the
+ *  table's cells, which spans and short rows in a real table come nowhere
+ *  near; as soon as the rows walked show it, as the walk past continuations
+ *  takes time of its own. */
 function tableGridColumns(rows: MdTableRow[]): number {
+  let sourceCells = 0;
+  for (const row of rows) sourceCells += row.cells.length;
+  const limit = Math.max(MAX_EMBED_CELLS, 4 * sourceCells);
+  const tooLarge = () => new Error('A table is too large to write to Word: ' + rows.length + ' rows, from ' + sourceCells + ' cells');
+  let walked = 0;
   let totalCols = 0;
   const simMerge = new Map<number, { remaining: number; colspan: number }>();
   for (const row of rows) {
@@ -2637,7 +2650,10 @@ function tableGridColumns(rows: MdTableRow[]): number {
       pending = simMerge.get(gridCol);
     }
     if (gridCol > totalCols) totalCols = gridCol;
+    walked += gridCol;
+    if (walked > limit) throw tooLarge();
   }
+  if (rows.length * totalCols > limit) throw tooLarge();
   return totalCols || 1;
 }
 
@@ -2690,17 +2706,6 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
   // Compute total grid columns by simulating grid occupancy (accounts for
   // columns implicitly occupied by rowspan cells from previous rows).
   const totalCols = tableGridColumns(token.rows);
-  // Each row gets a cell for each grid column it doesn't fill, empty or a
-  // rowspan's continuation, so a few bytes of colspan, rowspan or short rows
-  // under a wide one could have the Word table take gigabytes. Refuse one
-  // whose grid is both past the embed limit and far larger than its cells;
-  // spans and short rows in a real table come nowhere near that.
-  const gridCells = token.rows.length * totalCols;
-  let sourceCells = 0;
-  for (const row of token.rows) sourceCells += row.cells.length;
-  if (gridCells > MAX_EMBED_CELLS && gridCells > 4 * sourceCells) {
-    throw new Error('A table is too large to write to Word: ' + token.rows.length + ' rows by ' + totalCols + ' columns, from ' + sourceCells + ' cells');
-  }
 
   // Compute the table's width in dxa for gridCol w:w attributes (required for Word Online):
   // the page's text width, or the narrowest of the template's columns, which each section

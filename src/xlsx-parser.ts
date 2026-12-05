@@ -30,7 +30,10 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions): XL
   if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
     checkZipWithinBudgetSync(data, MAX_XLSX_INFLATED);
   }
-  return XLSX.read(data, { ...options, type: 'array' });
+  // A Buffer over the same bytes, whose slices SheetJS's unzip takes as
+  // views: a Uint8Array's it copies, per directory entry, which entries
+  // naming the same part, or many small parts, multiply past the archive
+  return XLSX.read(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { ...options, type: 'buffer' });
 }
 
 const spreadsheetFormatApi = XLSX.SSF as unknown as SpreadsheetFormatApi;

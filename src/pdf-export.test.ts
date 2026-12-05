@@ -195,6 +195,15 @@ describe('PDF export edge cases', () => {
     expect((await PDFDocument.load(pdf)).getPageCount()).toBeGreaterThan(5);
   }, 120000);
 
+  // Characters with no width, as combining marks in Liberation Serif, kept
+  // a split measuring ever longer prefixes: 4,000 of them took 20 s
+  it('splits a word with a long run of characters with no width in linear time', async () => {
+    const { docx } = await convertMdToDocx('---\nfont: Times New Roman\n---\n\n' + 'x'.repeat(60) + '\u0301'.repeat(20000) + 'x'.repeat(200) + '\n');
+    const start = performance.now();
+    await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(10000);
+  }, 120000);
+
   describe("PNGs it doesn't decode", () => {
     const chunk = (type: string, body: Uint8Array) => {
       const out = Buffer.alloc(12 + body.length);
@@ -228,6 +237,14 @@ describe('PDF export edge cases', () => {
       ['declaring more pixels than the budget', Buffer.concat([signature, ihdr(15000), idat, iend])],
       ['with a second IHDR that does', Buffer.concat([signature, ihdr(10), ihdr(15000), idat, iend])],
       ['animated', Buffer.concat([signature, ihdr(5000), chunk('acTL', Buffer.alloc(8)), ...frames, iend])],
+      // Its decoder scanned past the file's end for the zero that ends a
+      // text chunk's keyword, forever
+      ['ending in a text chunk with no zero', (() => {
+        const png = Buffer.concat([signature, ihdr(10), idat, chunk('tEXt', Buffer.from('abc'))]);
+        png.fill(1, png.length - 4); // a CRC with no zero byte either
+        return png;
+      })()],
+      ['with a chunk longer than the file', Buffer.concat([signature, ihdr(10), idat, Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('PLTE')])],
     ])('%s', async (_name, png) => {
       const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
       try {

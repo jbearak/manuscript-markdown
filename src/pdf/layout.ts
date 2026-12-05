@@ -95,6 +95,9 @@ const TRACKED: RGB = [0.62, 0.36, 0];
 type ImageInline = Extract<Inline, { kind: 'image' }>;
 
 /** A header's or footer's page number, as its section formats it, and the page count */
+/** Most characters a split of a word wider than its line puts on a line */
+const MAX_SPLIT = 2000;
+
 export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
 export class Layout {
@@ -333,14 +336,23 @@ export class Layout {
           breakAfter,
           space: isSpace,
           // A word wider than its line breaks between characters
-          // Only prefixes up to a line's are measured, and a long rest takes
-          // its width from the whole's, less its kerning at the cut, as it
-          // splits again: measuring each line's rest took quadratic time
+          // The most characters that fit, at least one, found by galloping
+          // then bisecting over at most MAX_SPLIT of them, as prefixes grow
+          // no narrower; and a long rest takes its width from the whole's,
+          // less its kerning at the cut, as it splits again. Measuring each
+          // line's rest, or each prefix of a run of characters with no
+          // width, took quadratic time.
           split: isSpace ? undefined : room => {
             const widthOf = (prefix: string, n: number) => face ? this.fonts.width(face, prefix, size) : size * 0.8 * n;
-            const next = (at: number) => at + (text.codePointAt(at)! > 0xffff ? 2 : 1);
-            let end = next(0), n = 1;
-            while (end < text.length && widthOf(text.slice(0, next(end)), n + 1) <= room) { end = next(end); n++; }
+            // ends[k]: where the first k + 1 characters end
+            const ends: number[] = [];
+            for (let at = 0; at < text.length && ends.length < MAX_SPLIT;) ends.push(at += text.codePointAt(at)! > 0xffff ? 2 : 1);
+            const fits = (k: number) => widthOf(text.slice(0, ends[k]), k + 1) <= room;
+            let lo = 0, hi = 1;
+            while (hi < ends.length && fits(hi)) { lo = hi; hi = 2 * hi + 1; }
+            hi = Math.min(hi, ends.length);
+            while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fits(mid)) lo = mid; else hi = mid; }
+            const end = ends[lo], n = lo + 1;
             if (end >= text.length) return undefined;
             const rest = text.slice(end);
             const restWidth = !face || rest.length > 1000 ? width - widthOf(text.slice(0, end), n) : undefined;

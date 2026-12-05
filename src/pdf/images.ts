@@ -70,22 +70,36 @@ export function rgbaToPng(width: number, height: number, rgba: Uint8Array): Uint
  *  allocate them all, and a few bytes can declare billions */
 const MAX_IMAGE_PIXELS = 50_000_000;
 
-/** Throws where `data`, a PNG, has an IHDR declaring more than
- *  MAX_IMAGE_PIXELS, or is animated, before pdf-lib decodes it whole. Its
- *  decoder walks the chunks, so this does: an IHDR is read wherever it is,
- *  the last one winning, and each APNG frame gets a canvas of its own,
- *  decoded before pdf-lib refuses an animated PNG. */
+/** Throws where pdf-lib's PNG decoder (@pdf-lib/upng) would hang, or
+ *  decode more than MAX_IMAGE_PIXELS, on `data`, before it runs. It walks
+ *  the chunks, so this does, as it trusts them: each must lie inside the
+ *  file, as it copies a chunk's declared length;
+ *  a tEXt or iTXt chunk must hold the zero bytes it scans for, as its scan
+ *  past the file's end never stops; an IHDR (wherever it is, the last
+ *  winning) and each APNG frame must be within the budget, and there must
+ *  be one frame at most, as each gets a canvas of its own, decoded before
+ *  pdf-lib refuses an animated PNG. */
 export function checkPngSize(data: Uint8Array): void {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  for (let at = 8; at + 8 <= data.length;) {
+  const zeroIn = (from: number, end: number) => { const at = data.indexOf(0, from); return at !== -1 && at < end ? at : -1; };
+  let frames = 0;
+  for (let at = 8; at < data.length;) {
+    if (at + 12 > data.length) throw new Error('PNG truncated');
     const length = view.getUint32(at);
+    const start = at + 8, end = start + length;
+    if (end + 4 > data.length) throw new Error('PNG truncated');
     const type = String.fromCharCode(data[at + 4], data[at + 5], data[at + 6], data[at + 7]);
     if (type === 'IEND') return;
-    if (type === 'acTL' || type === 'fcTL' || type === 'fdAT') throw new Error('Animated PNGs are not supported');
-    if (type === 'IHDR' && at + 16 <= data.length && view.getUint32(at + 8) * view.getUint32(at + 12) > MAX_IMAGE_PIXELS) {
-      throw new Error('PNG too large');
+    const pixels = (offset: number) => length >= offset + 8 ? view.getUint32(start + offset) * view.getUint32(start + offset + 4) : 0;
+    if (type === 'IHDR' && pixels(0) > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
+    if (type === 'fcTL' && (++frames > 1 || pixels(4) > MAX_IMAGE_PIXELS)) throw new Error('Animated PNGs are not supported');
+    if (type === 'tEXt' && zeroIn(start, end) === -1) throw new Error('PNG text unreadable');
+    if (type === 'iTXt') {
+      const keyword = zeroIn(start, end);
+      const tag = keyword === -1 ? -1 : zeroIn(keyword + 3, end);
+      if (tag === -1 || zeroIn(tag + 1, end) === -1) throw new Error('PNG text unreadable');
     }
-    at += 12 + length;
+    at = end + 4;
   }
 }
 
