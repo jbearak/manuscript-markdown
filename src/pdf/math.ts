@@ -382,8 +382,11 @@ export class MathSetter {
         },
       };
     }
-    const cols = maxOf(rows.map(r => r.length), 0);
-    const colWidths = Array.from({ length: cols }, (_, c) => maxOf(rows.map(r => r[c]?.width ?? 0), 0));
+    // One pass over the cells: rows times the widest row would be k² for a
+    // matrix of one row of k cells and k rows of one
+    const colWidths: number[] = [];
+    for (const r of rows) r.forEach((b, c) => { colWidths[c] = Math.max(colWidths[c] ?? 0, b.width); });
+    const cols = colWidths.length;
     const colGap = size * 0.8;
     const rowAsc = rows.map(r => maxOf(r.map(b => b.ascent), 0)), rowDesc = rows.map(r => maxOf(r.map(b => b.descent), 0));
     const total = rows.reduce((sum, _, i) => sum + rowAsc[i] + rowDesc[i], 0) + gap * (rows.length - 1);

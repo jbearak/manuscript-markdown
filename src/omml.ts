@@ -1152,8 +1152,9 @@ function translateDelimiter(children: XmlNode[], sized = false): string {
   const middle = sizedDelimiter(sepChr);
   const right = sizedDelimiter(endChr);
   if (parts.length > 1 && (begChr || endChr) && left && middle && right) {
-    const inner = parts.map(part => part.literal).reduce((latex, part) => appendLatex(appendLatex(latex, '\\middle' + middle), part));
-    return appendLatex('\\left' + left, inner) + '\\right' + right;
+    const inner = new LatexBuilder();
+    parts.forEach((part, i) => { if (i) inner.append('\\middle' + middle); inner.append(part.literal); });
+    return appendLatex('\\left' + left, inner.toString()) + '\\right' + right;
   }
   const bare = !delimiterCommand(begChr) && !delimiterCommand(endChr);
   const shown = bare ? parts.map(part => mapPart(part, bareBracketPart)) : parts;
@@ -1704,14 +1705,71 @@ function translateGroupChr(children: XmlNode[]): string {
  * cross-run counterpart of the guard inside unicodeToLatex(), which can only
  * see letters within a single run.
  */
-function appendLatex(acc: string, chunk: string): string {
-  if (chunk && /\\[A-Za-z]+$/.test(acc) && /^[A-Za-z]/.test(chunk)) {
-    // A \left, \middle or \right delimiter such as \rangle ends with {}
-    // instead, since the space would export as a space. Other commands keep
-    // the space, as Markdown already written with them does.
-    return acc + (/\\(?:left|middle|right)\\[A-Za-z]+$/.test(acc) ? '{}' : ' ') + chunk;
+export function appendLatex(acc: string, chunk: string): string {
+  const latex = new LatexBuilder();
+  latex.add(acc);
+  latex.append(chunk);
+  return latex.toString();
+}
+
+const isAsciiLetter = (code: number) => (code | 32) >= 97 && (code | 32) <= 122;
+
+/**
+ * LaTeX appended piece by piece, as appendLatex appends it. What decides
+ * the separator, whether it ends in a command named with letters, as
+ * /\\[A-Za-z]+$/ finds one, and what's before that command, is kept as
+ * each piece is added: that regex tries every backslash in the string, and
+ * V8 copies a string built with + whole each time its end is read, so
+ * reading the end after each of a long equation's runs was quadratic (80k
+ * runs took 10 s).
+ */
+export class LatexBuilder {
+  private parts: string[] = [];
+  /** The last 8 characters */
+  private end = '';
+  /** How many ASCII letters it ends with */
+  private letters = 0;
+  /** Whether a backslash is before them */
+  private command = false;
+  /** Up to 7 characters before that backslash */
+  private before = '';
+
+  /** Adds `latex` as it is */
+  add(latex: string): void {
+    if (!latex) return;
+    this.parts.push(latex);
+    let i = latex.length;
+    while (i > 0 && isAsciiLetter(latex.charCodeAt(i - 1))) i--;
+    if (i === 0) {
+      // All letters: they go on with the letters before, if any
+      if (this.letters === 0) {
+        this.command = this.end.endsWith('\\');
+        this.before = this.end.slice(0, -1).slice(-7);
+      }
+      this.letters += latex.length;
+    } else {
+      this.letters = latex.length - i;
+      this.command = this.letters > 0 && latex[i - 1] === '\\';
+      if (this.command) this.before = (this.end + latex.slice(Math.max(0, i - 8), i - 1)).slice(-7);
+    }
+    this.end = (this.end + latex.slice(-8)).slice(-8);
   }
-  return acc + chunk;
+
+  /** Adds `chunk` after a separator where the end is a command named with
+   *  letters and `chunk` starts with a letter */
+  append(chunk: string): void {
+    if (chunk && /^[A-Za-z]/.test(chunk)) this.add(this.endsInCommand() ? (/\\(?:left|middle|right)$/.test(this.before) ? '{}' : ' ') : '');
+    this.add(chunk);
+  }
+
+  /** Whether it ends in a command named with letters */
+  endsInCommand(): boolean {
+    return this.letters > 0 && this.command;
+  }
+
+  toString(): string {
+    return this.parts.join('');
+  }
 }
 
 /** Dispatch a single parsed node to the appropriate translator. */
@@ -2055,7 +2113,7 @@ function latexEnvironment(name: string, rows: string[]): string {
 function ommlChildrenToLatex(nodes: XmlNode[]): string {
   if (!Array.isArray(nodes)) return '';
   const children = unwrapped(nodes);
-  let result = '';
+  const result = new LatexBuilder();
   // Whether the last markup's content ends with a command
   let markupEndsInCommand = false;
   // Where Word's text written so far leaves off (see TextEnd). A lone \ at
@@ -2092,7 +2150,12 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
       i = end - 1;
       if (latex) {
         const highlighted = /\\tag\b/.test(latex) ? latex : '{==' + latex + '==}';
-        result = text.lone ? appendLatex(result + heldBackslash(), highlighted) : result + highlighted;
+        if (text.lone) {
+          result.add(heldBackslash());
+          result.append(highlighted);
+        } else {
+          result.add(highlighted);
+        }
         text = TEXT_START;
         markupEndsInCommand = false;
       }
@@ -2117,18 +2180,18 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
       // A letter after \backslash takes {}, not the space appendLatex
       // writes, which export writes as a run of a space that LaTeX would read
       // on into, before which it writes \backslash as text, as before b^2
-      if (text.lone) result += goesOn ? '\\' : heldBackslash() + (/^[A-Za-z]/.test(latex) ? '{}' : '');
+      if (text.lone) result.add(goesOn ? '\\' : heldBackslash() + (/^[A-Za-z]/.test(latex) ? '{}' : ''));
       if (markupEndsInCommand && /^[A-Za-z]/.test(latex)) latex = '{}' + latex;
       markupEndsInCommand = false;
       if (shown === undefined) {
         // Import's LaTeX, in a comment only where one goes on through it, as
         // Word's % before it starts one, or where it ends in one
         text = { lone: false, comment: (text.comment && !latex.includes('\n')) || endsInLatexComment(latex) };
-        result = appendLatex(result, latex);
+        result.append(latex);
         continue;
       }
       text = textEnd(latex, { lone: goesOn && text.lone, comment: text.comment });
-      result = appendLatex(result, text.lone ? latex.slice(0, -1) : latex);
+      result.append(text.lone ? latex.slice(0, -1) : latex);
       continue;
     }
     let contents: string[];
@@ -2147,18 +2210,18 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
       : oldLatex ? '{--' + oldLatex + '--}'
         : newLatex ? '{++' + newLatex + '++}' : '';
     if (!markup) continue;
-    result += heldBackslash();
+    result.add(heldBackslash());
     text = TEXT_START;
     // Accepting or rejecting the change joins what's on either side of the
     // markup to its content, so {} keeps a command from running into a letter
     // there, as in \alpha{}{++x++}. A space would export as a space in both.
-    if (/\\[A-Za-z]+$/.test(result) || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
-      result += '{}';
+    if (result.endsInCommand() || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
+      result.add('{}');
     }
-    result += markup;
+    result.add(markup);
     markupEndsInCommand = contents.some(latex => /\\[A-Za-z]+$/.test(latex));
   }
-  return text.lone ? result + '\\' : result;
+  return result.toString() + (text.lone ? '\\' : '');
 }
 
 /** The LaTeX of a tracked change's content, or '' where it is only runs of

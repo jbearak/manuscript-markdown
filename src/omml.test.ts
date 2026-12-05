@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import fc from 'fast-check';
 import { XMLParser } from 'fast-xml-parser';
 import JSZip from 'jszip';
-import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex } from './omml';
+import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex, appendLatex, LatexBuilder } from './omml';
 import { latexToOmml } from './latex-to-omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
@@ -1517,5 +1517,34 @@ describe('Greek letters', () => {
     const back = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
     const equation = /<m:oMath>([\s\S]*?)<\/m:oMath>/.exec(back)![1];
     expect([...equation.matchAll(/<m:t(?: [^>]*)?>([^<]*)<\/m:t>/g)].map(m => m[1]).join('')).toBe(letters);
+  });
+});
+
+describe('A long equation', () => {
+  // The join appendLatex made before it kept the end apart
+  const regexJoin = (acc: string, chunk: string) => chunk && /\\[A-Za-z]+$/.test(acc) && /^[A-Za-z]/.test(chunk)
+    ? acc + (/\\(?:left|middle|right)\\[A-Za-z]+$/.test(acc) ? '{}' : ' ') + chunk
+    : acc + chunk;
+
+  it('appends as the regex join did, reading only what it keeps of the end', () => {
+    const piece = fc.oneof(fc.constantFrom('', '\\', '{}', ' ', 'é', '\\alpha', '\\left', '\\left\\rangle', '\\middle|', 'le', 'ft', '\\right', 'x'), fc.stringMatching(/^[A-Za-z]{1,80}$/), fc.stringMatching(/^\\[A-Za-z]{1,80}$/));
+    fc.assert(fc.property(fc.array(piece, { maxLength: 20 }), pieces => {
+      const built = new LatexBuilder();
+      for (const p of pieces) built.append(p);
+      const expected = pieces.reduce(regexJoin, '');
+      expect(built.toString()).toBe(expected);
+      expect(pieces.reduce(appendLatex, '')).toBe(expected);
+      expect(built.endsInCommand()).toBe(/\\[A-Za-z]+$/.test(expected));
+    }), { numRuns: 3000 });
+  });
+
+  it('reads an equation of 80,000 runs in linear time', () => {
+    // Each run of α appends \alpha, then b a letter after it: the end was
+    // searched from the start of the equation each time (10 s)
+    const runs = Array.from({ length: 80_000 }, (_, i) => makeRun(i % 2 ? 'b' : 'α'));
+    const start = performance.now();
+    const latex = ommlToLatex(runs);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(latex.startsWith('\\alpha b\\alpha b')).toBe(true);
   });
 });

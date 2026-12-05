@@ -16,7 +16,7 @@
 // Nothing is drawn until every page is known, so a page number field can
 // count them.
 
-import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFImage, type PDFPage, type PDFRef } from 'pdf-lib';
+import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFFont, type PDFImage, type PDFName, type PDFPage, type PDFPageDrawTextOptions, type PDFRef } from 'pdf-lib';
 import { maxOf, pushAll, spliceAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
@@ -362,7 +362,7 @@ export class Layout {
             const y = baseline - rise;
             if (bg) rect(ctx, x, baseline - base.ascent * props.size, width, (base.ascent + base.descent) * props.size, bg);
             if (face) {
-              if (!isSpace) ctx.page.drawText(text, { x, y: ctx.pageHeight - y, size, font: face.pdf, color: color(fg) });
+              if (!isSpace) drawText(ctx.page, text, face.pdf, { x, y: ctx.pageHeight - y, size, color: color(fg) });
             } else {
               drawSymbols(ctx, text, x, y, size, fg);
             }
@@ -814,11 +814,26 @@ function borderExtent(props: ParaProps, width: number) {
   };
 }
 
+// pdf-lib's drawText({ font }) adds the font to the page's resources under
+// a new key on every call, and makes that key by copying all the keys there,
+// so a page of n draws costs n²: an equation, which draws each glyph and
+// never breaks across pages, of 100k glyphs took minutes. Each font gets
+// one key per page instead, set as pdf-lib's setFont would set it.
+const fontKeys = new WeakMap<PDFPage, Map<PDFFont, PDFName>>();
+function drawText(page: PDFPage, text: string, font: PDFFont, options: Omit<PDFPageDrawTextOptions, 'font'>): void {
+  let keys = fontKeys.get(page);
+  if (!keys) fontKeys.set(page, keys = new Map());
+  let key = keys.get(font);
+  if (!key) keys.set(font, key = page.node.newFontDictionary(font.name, font.ref));
+  Object.assign(page, { font, fontKey: key });
+  page.drawText(text, options);
+}
+
 function mathDraw(ctx: DrawCtx) {
   return {
     // Math draws with y up, as the PDF's own coordinates are
     text(text: string, face: Face, size: number, x: number, baseline: number) {
-      ctx.page.drawText(text, { x, y: baseline, size, font: face.pdf, color: rgb(0, 0, 0) });
+      drawText(ctx.page, text, face.pdf, { x, y: baseline, size, color: rgb(0, 0, 0) });
     },
     line(x1: number, y1: number, x2: number, y2: number, thickness: number) {
       ctx.page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness, color: rgb(0, 0, 0) });
