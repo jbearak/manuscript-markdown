@@ -22,7 +22,7 @@ import { formatNumber, type TabStop, type Block, type DocModel, type Inline, typ
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
-import { gifToPng, type ImageFormat } from './images';
+import { checkPngSize, gifToPng, type ImageFormat } from './images';
 import { compileSvg, type CompiledSvg } from './svg';
 
 // --- Drawing ---
@@ -189,6 +189,7 @@ export class Layout {
   private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFImage | undefined> {
     if (!this.images.has(data)) {
       try {
+        if (format === 'png') checkPngSize(data);
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;

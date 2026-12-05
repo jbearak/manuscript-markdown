@@ -66,14 +66,24 @@ export function rgbaToPng(width: number, height: number, rgba: Uint8Array): Uint
   return png;
 }
 
-const MAX_GIF_PIXELS = 50_000_000;
+/** Most pixels an image may have to be decoded: GIF and PNG decoding
+ *  allocate them all, and a few bytes can declare billions */
+const MAX_IMAGE_PIXELS = 50_000_000;
+
+/** Throws where `data`, a PNG, declares more than MAX_IMAGE_PIXELS in its
+ *  IHDR, which pdf-lib would decode whole */
+export function checkPngSize(data: Uint8Array): void {
+  if (data.length < 24) return; // too short for pdf-lib to read either
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (view.getUint32(16) * view.getUint32(20) > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
+}
 
 /** A GIF's first frame, as a PNG, on the transparent canvas its screen size gives it */
 export function gifToPng(data: Uint8Array): Uint8Array {
   const reader = new GifReader(data);
   // A few bytes can declare a huge screen: refuse one past the budget rather than allocate it
   const frame = reader.frameInfo(0);
-  if (reader.width * reader.height > MAX_GIF_PIXELS || frame.width * frame.height > MAX_GIF_PIXELS) throw new Error('GIF too large');
+  if (reader.width * reader.height > MAX_IMAGE_PIXELS || frame.width * frame.height > MAX_IMAGE_PIXELS) throw new Error('GIF too large');
   const rgba = new Uint8Array(reader.width * reader.height * 4);
   reader.decodeAndBlitFrameRGBA(0, rgba);
   return rgbaToPng(reader.width, reader.height, rgba);
