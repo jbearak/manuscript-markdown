@@ -47,7 +47,7 @@ export function escapeAttr(s: string): string {
 
 // Characters XML 1.0 can't hold, which a diagram's text never needs
 // eslint-disable-next-line no-control-regex
-const NON_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+export const NON_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
 function paintAttrs(p: Paint): string {
   let s = ' fill="' + escapeAttr(p.fill ?? 'none') + '"';

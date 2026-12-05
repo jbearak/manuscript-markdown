@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
+import { inflateSync } from 'zlib';
 import MarkdownIt from 'markdown-it';
 import { PDFDocument } from 'pdf-lib';
 import { convertDocx } from '../converter';
@@ -80,10 +81,12 @@ describe('flowchart syntax', () => {
   });
 
   it('reads labels written without spaces, and quoted labels over several lines, as Mermaid does', () => {
-    const c = parseFlowchart('graph TD\nA--text-->B\nC-.maybe.->D\nE==big==>F\nG--option-->H\nI --x J --> K\nL["`one\ntwo`"] --o M');
+    const c = parseFlowchart('graph TD\nA--text-->B\nC-.maybe.->D\nE==big==>F\nG--option-->H\nI --x J --> K\nL["`one\ntwo`"] --o M\nN---oO\nP--xQ');
+    // An x or o right after a stroke is its head, as Mermaid's lexer reads
+    // it, so G--option-->H is G --o ption --> H
     expect(c.edges.map(e => e.from + '>' + e.to + ':' + e.label + ':' + e.stroke + ':' + e.head)).toEqual([
-      'A>B:text:solid:arrow', 'C>D:maybe:dotted:arrow', 'E>F:big:thick:arrow', 'G>H:option:solid:arrow',
-      'I>J::solid:cross', 'J>K::solid:arrow', 'L>M::solid:circle',
+      'A>B:text:solid:arrow', 'C>D:maybe:dotted:arrow', 'E>F:big:thick:arrow', 'G>ption::solid:circle', 'ption>H::solid:arrow',
+      'I>J::solid:cross', 'J>K::solid:arrow', 'L>M::solid:circle', 'N>O::solid:circle', 'P>Q::solid:cross',
     ]);
     expect(c.nodes.get('L')!.label).toBe('one\ntwo');
     expect([...c.nodes.keys()]).not.toContain('text');
@@ -105,6 +108,19 @@ describe('flowchart syntax', () => {
     expect(c.classDefs.get('hot')).toEqual({ fill: '#ff0000', stroke: '#333333', strokeWidth: 3 });
     expect(c.nodes.get('x')!.style.fill).toBe('#add8e6');
     expect(c.edges[0].style.stroke).toBe('#0000ff');
+  });
+
+  it('gives the default class only to nodes with no class of their own, and reads a \\, in a value', () => {
+    const c = parseFlowchart('graph TD\nA:::hot --> B\nclassDef default fill:#0000ff\nclassDef hot fill:#ff0000,stroke-dasharray:5\\,3');
+    expect(c.classDefs.get('hot')).toEqual({ fill: '#ff0000', dash: [5, 3] });
+    const { scene } = draw('graph TD\nA:::hot --> B\nclassDef default fill:#0000ff\nclassDef hot fill:#ff0000');
+    const fills = scene.shapes.filter(s => s.kind === 'rect' && s.w < scene.width - 1).map(s => s.kind === 'rect' && s.paint.fill);
+    expect(fills.sort()).toEqual(['#0000ff', '#ff0000']);
+  });
+
+  it('refuses a fan-out of more edges than it draws before making them', () => {
+    const many = Array.from({ length: 30 }, (_, i) => 'a' + i).join(' & ');
+    expect(() => parseFlowchart('graph TD\n' + many + ' --> ' + many.replace(/a/g, 'b'))).toThrow(/Too many edges/);
   });
 
   it('says which line is wrong', () => {
@@ -163,6 +179,31 @@ describe('drawing', () => {
     }
   });
 
+  it('widens a subgraph for its title without overlapping the one beside it', () => {
+    const { scene } = draw('flowchart TB\n  subgraph a [Review committee initial assessment]\n    x\n  end\n  subgraph b [Review committee final assessment]\n    y\n  end');
+    const boxes = scene.shapes.filter(s => s.kind === 'rect' && s.paint.fill === '#f7f9fc' && !!s.paint.stroke).map(bounds).filter(b => b !== undefined);
+    expect(boxes.length).toBe(2);
+    const [p, q] = boxes.sort((u, v) => u.x0 - v.x0);
+    expect(p.x1).toBeLessThanOrEqual(q.x0);
+  });
+
+  it('ends an arrow into a subgraph from beside it on the box, bottom to top too', () => {
+    for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+      const { scene } = draw('flowchart ' + dir + '\n  subgraph g\n    A --> B --> C\n  end\n  A --> X\n  X --> g');
+      const box = scene.shapes.find(s => s.kind === 'rect' && s.paint.fill === '#f7f9fc' && !!s.paint.stroke)!;
+      if (box.kind !== 'rect') throw new Error();
+      // Each arrowhead's tip is on a node or on the box's edge
+      const tips = scene.shapes.filter(s => s.kind === 'polygon' && s.points.length === 3).map(s => s.kind === 'polygon' ? s.points[0] : [0, 0]);
+      const onBox = tips.some(([x, y]) => (Math.abs(x - box.x) < 1 || Math.abs(x - box.x - box.w) < 1 || Math.abs(y - box.y) < 1 || Math.abs(y - box.y - box.h) < 1)
+        && x >= box.x - 1 && x <= box.x + box.w + 1 && y >= box.y - 1 && y <= box.y + box.h + 1);
+      expect(onBox, dir).toBe(true);
+    }
+  });
+
+  it('draws no picture of an empty diagram', () => {
+    expect(renderMermaid('graph TD')).toEqual({ ok: false, error: 'Empty diagram' });
+  });
+
   it('escapes labels', () => {
     const { svg } = draw('graph TD\n  A["<script>alert(1)</script> & #quot;x#quot;"] -->|"<b>"| B');
     expect(svg).not.toContain('<script');
@@ -212,7 +253,13 @@ describe('the PNG beside the SVG', () => {
   it('paints shapes where they are', () => {
     const scene: Scene = { width: 10, height: 10, background: '#ffffff', shapes: [{ kind: 'rect', x: 2, y: 2, w: 6, h: 6, paint: { fill: '#000000' } }] };
     const png = sceneToPng(scene, 1);
-    expect(png.length).toBeGreaterThan(50);
+    // Its one IDAT's rows, each a filter byte and RGBA pixels
+    const view = new DataView(png.buffer, png.byteOffset);
+    const idat = png.subarray(41, 41 + view.getUint32(33));
+    const raw = inflateSync(idat);
+    const pixel = (x: number, y: number) => raw[y * 41 + 1 + x * 4];
+    expect(pixel(5, 5)).toBe(0);
+    expect(pixel(0, 0)).toBe(255);
   });
 });
 
@@ -255,13 +302,37 @@ describe('Word export and import', () => {
     expect(ids).toEqual(ids.map((_, i) => ids[0] + i));
     const back = await convertDocx(docx);
     expect(back.markdown).toBe(md);
-    expect(back.images ?? []).toEqual([]);
+    expect(back.images?.size ?? 0).toBe(0);
   });
 
   it('reads back each of several diagrams among code blocks, and Quarto\'s fence', async () => {
     const md = doc('```python\nx = 1\n```\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n```{mermaid}\nflowchart TD\n  P --> Q\n```\n\n```r\ny <- 2\n```');
     const back = await convertDocx((await convertMdToDocx(md)).docx);
     expect(back.markdown).toBe(md);
+  });
+
+  it('reads back a diagram before a table or a section\'s fence, or alone in a section', async () => {
+    const fence = '```mermaid\ngraph LR\n  A --> B\n```';
+    for (const md of [
+      'Before.\n\n' + fence + '\n\n| a |\n| --- |\n| x |\n',
+      'Before.\n\n<!-- landscape -->\n\n' + fence + '\n\n<!-- /landscape -->\n\nAfter.\n',
+      'Before.\n\n' + fence + '\n\n<!-- landscape -->\n\nWide.\n\n<!-- /landscape -->\n\nAfter.\n',
+    ]) {
+      const back = await convertDocx((await convertMdToDocx(md)).docx);
+      expect(back.markdown, md).toBe(md);
+    }
+  });
+
+  it('keeps the PNG of a diagram whose copy Word put in a table', async () => {
+    const { docx } = await convertMdToDocx(doc('```mermaid\ngraph LR\n  A --> B\n```\n\n| a |\n| --- |\n| x |'));
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const run = /<w:r><w:drawing>[\s\S]*?<\/w:drawing><\/w:r>/.exec(xml)![0];
+    zip.file('word/document.xml', xml.replace('<w:t>x</w:t></w:r>', '<w:t>x</w:t></w:r>' + run));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).toContain('```mermaid');
+    const src = /!\[Flowchart\]\(([^)]*\.png)\)/.exec(back.markdown)![1];
+    expect([...(back.images ?? new Map()).keys()].map(k => k.slice(k.lastIndexOf('/') + 1))).toContain(src.slice(src.lastIndexOf('/') + 1));
   });
 
   it('writes a diagram it can\'t draw as code, with a warning', async () => {

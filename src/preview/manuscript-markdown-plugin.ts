@@ -3168,7 +3168,9 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
   /** Whether export draws the fence at tokens[at] as a diagram: one at the
    *  top level, not in a list, a quote or a note, and outside style blocks
-   *  (see promoteMermaidDiagrams in md-to-docx.ts) */
+   *  (see promoteMermaidDiagrams in md-to-docx.ts). Style blocks as the
+   *  preview pairs them, which differs from export only where their
+   *  directives nest or don't close */
   const drawsAsExport = (tokens: Token[], at: number): boolean => {
     if (tokens[at].level !== 0) return false;
     let depth = 0;

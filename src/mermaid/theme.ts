@@ -51,6 +51,7 @@ export const THEME = {
     titleLineHeight: 16,
     titleGap: 4,
     titleColor: '#3a4658',
+    fallbackSlack: 1.15,
 
     nodeSep: 32,
     rankSep: 46,

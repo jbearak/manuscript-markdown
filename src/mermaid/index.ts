@@ -106,7 +106,9 @@ function renderUncached(source: string): MermaidResult {
   if (!kind) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
   if (kind !== 'flowchart') return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet; only flowcharts are drawn' };
   try {
-    const scene = renderFlowchart(parseFlowchart(body, firstLine));
+    const chart = parseFlowchart(body, firstLine);
+    if (chart.nodes.size === 0 && chart.subgraphs.size === 0) return { ok: false, error: 'Empty diagram' };
+    const scene = renderFlowchart(chart);
     const svg = sceneToSvg(scene);
     return { ok: true, diagram: { scene, svg, width: scene.width, height: scene.height, kind } };
   } catch (e) {

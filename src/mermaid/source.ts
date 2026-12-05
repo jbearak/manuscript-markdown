@@ -7,13 +7,14 @@
 // none) imports as the picture it is.
 
 import { decodeHtmlCharacterReferences } from '../html-entities';
-import { escapeAttr, escapeText } from './scene';
+import { escapeAttr, escapeText, NON_XML } from './scene';
 
 const NAMESPACE = 'https://github.com/jbearak/manuscript-markdown/mermaid';
 
 /** The <metadata> content holding a fence's info string and code */
 export function diagramMetadata(info: string, code: string): string {
-  return '<mm:diagram xmlns:mm="' + NAMESPACE + '" info="' + escapeAttr(info) + '">' + escapeText(code) + '</mm:diagram>';
+  // Without the characters XML can't hold, which no diagram needs
+  return '<mm:diagram xmlns:mm="' + NAMESPACE + '" info="' + escapeAttr(info.replace(NON_XML, '')) + '">' + escapeText(code.replace(NON_XML, '')) + '</mm:diagram>';
 }
 
 /** The fence's info string and code an SVG export wrote holds, if it is one */

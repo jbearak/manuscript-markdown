@@ -3,6 +3,10 @@
 
 import { decodeHtmlCharacterReferences } from '../html-entities';
 
+/** The most edges a flowchart may have: past these, layout's passes would
+ *  take too long to run on each keystroke */
+export const MAX_EDGES = 500;
+
 /** A diagram that can't be drawn, and the line of its source that says why */
 export class MermaidError extends Error {
   constructor(message: string, readonly line?: number) {
@@ -72,11 +76,13 @@ export function parseColor(value: string): string | undefined {
  *  read (an unknown color, a font) are left out */
 export function parseStyle(spec: string): StyleProps {
   const out: StyleProps = {};
-  for (const part of spec.replace(/;\s*$/, '').split(/[,;](?![^(]*\))/)) {
+  // Split at commas and semicolons, not \, (which Mermaid writes a comma
+  // in a value with, as in stroke-dasharray: 5\, 3) nor those in rgb()
+  for (const part of spec.replace(/;\s*$/, '').split(/(?<!\\)[,;](?![^(]*\))/)) {
     const i = part.indexOf(':');
     if (i < 0) continue;
     const key = part.slice(0, i).trim().toLowerCase();
-    const value = part.slice(i + 1).trim().replace(/\s*!important$/, '');
+    const value = part.slice(i + 1).trim().replace(/\\,/g, ',').replace(/\s*!important$/, '');
     switch (key) {
       case 'fill': case 'background': case 'background-color': { const c = parseColor(value); if (c) out.fill = c; break; }
       case 'stroke': { const c = parseColor(value); if (c) out.stroke = c; break; }

@@ -14,7 +14,6 @@ import { THEME } from './theme';
 /** The most nodes and edges a flowchart may have: past these, layout's
  *  passes would take too long to run on each keystroke */
 export const MAX_NODES = 250;
-export const MAX_EDGES = 500;
 /** The most dummy nodes long edges may add */
 const MAX_SPAN_TOTAL = 4000;
 
@@ -162,7 +161,6 @@ interface Placed { node: FlowNode; geo: Geometry; lines: string[]; style: StyleP
 /** The flowchart as a scene */
 export function renderFlowchart(chart: Flowchart): Scene {
   if (chart.nodes.size > MAX_NODES) throw new MermaidError('Too many nodes to draw (' + chart.nodes.size + '; at most ' + MAX_NODES + ')');
-  if (chart.edges.length > MAX_EDGES) throw new MermaidError('Too many edges to draw (' + chart.edges.length + '; at most ' + MAX_EDGES + ')');
   if (chart.edges.reduce((s, e) => s + e.length, 0) > MAX_SPAN_TOTAL) throw new MermaidError('Edges too long to draw');
   const dir: Direction = chart.direction;
   const vertical = dir === 'TB' || dir === 'BT';
@@ -188,7 +186,9 @@ export function renderFlowchart(chart: Flowchart): Scene {
   const placed = new Map<string, Placed>();
   const selfLoops = new Set(chart.edges.filter(e => e.from === e.to).map(e => e.from));
   for (const node of chart.nodes.values()) {
-    const style = mergeStyle({}, ...node.classes.map(c => chart.classDefs.get(c) ?? {}), chart.classDefs.get('default') ?? {}, node.style);
+    // The default class only where no class of the node's is defined
+    const own = node.classes.filter(c => chart.classDefs.has(c));
+    const style = mergeStyle({}, ...(own.length ? own.map(c => chart.classDefs.get(c)!) : [chart.classDefs.get('default') ?? {}]), node.style);
     const maxW = node.shape === 'diamond' ? T.diamondWrap : T.wrapWidth;
     const lines = wrapText(node.label, T.fontSize, maxW, style.bold);
     const tw = linesWidth(lines, T.fontSize, style.bold), th = lines.length * T.lineHeight;
@@ -241,13 +241,17 @@ export function renderFlowchart(chart: Flowchart): Scene {
       first = false;
     }
   });
+  // A title's room: its width in Calibri, and some to spare for a wider
+  // font where Calibri isn't, as the preview's on macOS or Linux, which a
+  // node's padding gives its label
+  const titleWidth = (lines: string[]) => linesWidth(lines, T.titleFontSize, true) * T.fallbackSlack;
   const titleLines = (id: string) => {
     const t = chart.subgraphs.get(id)!.title;
     return t ? wrapText(t, T.titleFontSize, T.wrapWidth * 1.5, true) : [];
   };
   const layoutClusters: LayoutClusterInput[] = [...chart.subgraphs.values()].map(sg => {
     const lines = titleLines(sg.id);
-    const tw = linesWidth(lines, T.titleFontSize, true), th = lines.length ? lines.length * T.titleLineHeight + T.titleGap : 0;
+    const tw = titleWidth(lines), th = lines.length ? lines.length * T.titleLineHeight + T.titleGap : 0;
     return { id: sg.id, parent: sg.parent, titleWidth: tw, titleHeight: vertical ? th : th };
   });
   const layout = layeredLayout(layoutNodes, layoutEdges, layoutClusters, {
@@ -271,7 +275,7 @@ export function renderFlowchart(chart: Flowchart): Scene {
     const a = tf({ x: b.x, y: b.y }), c = tf({ x: b.x + b.width, y: b.y + b.height });
     let x = Math.min(a.x, c.x), w = Math.abs(c.x - a.x);
     // Wide enough for its title
-    const need = linesWidth(titleLines(id), T.titleFontSize, true) + 2 * T.clusterPad;
+    const need = titleWidth(titleLines(id)) + 2 * T.clusterPad;
     if (w < need) { x -= (need - w) / 2; w = need; }
     boxes.set(id, { x, y: Math.min(a.y, c.y), width: w, height: Math.abs(c.y - a.y) });
   }
@@ -280,16 +284,20 @@ export function renderFlowchart(chart: Flowchart): Scene {
   // Subgraphs, outermost first
   const depth = (id: string): number => { let d = 0; for (let p = chart.subgraphs.get(id)!.parent; p; p = chart.subgraphs.get(p)!.parent) d++; return d; };
   const sgIds = [...boxes.keys()].sort((a, b) => depth(a) - depth(b));
-  // Titles at the top left, where an edge coming in from above (at a
-  // member, most often in the middle) doesn't run through them
+  // Titles at the top left, over the edges, on the box's fill, as an edge
+  // coming in from above, at a member, can run under one
+  const titleShapes: Shape[] = [];
   for (const id of sgIds) {
     const b = boxes.get(id)!, sg = chart.subgraphs.get(id)!;
     const style = mergeStyle({}, ...sg.classes.map(c => chart.classDefs.get(c) ?? {}), sg.style);
-    shapes.push({ kind: 'rect', x: b.x, y: b.y, w: b.width, h: b.height, r: T.clusterRadius, paint: { fill: style.fill ?? T.clusterFill, stroke: style.stroke ?? T.clusterStroke, strokeWidth: style.strokeWidth ?? T.clusterStrokeWidth, dash: style.dash } });
+    const fill = style.fill ?? T.clusterFill;
+    shapes.push({ kind: 'rect', x: b.x, y: b.y, w: b.width, h: b.height, r: T.clusterRadius, paint: { fill, stroke: style.stroke ?? T.clusterStroke, strokeWidth: style.strokeWidth ?? T.clusterStrokeWidth, dash: style.dash } });
     const lines = titleLines(id);
     if (lines.length) {
       const ty = b.y + T.clusterPad * 0.6 + lines.length * T.titleLineHeight / 2;
-      shapes.push({ kind: 'text', x: b.x + T.clusterPad, y: ty, lines, size: T.titleFontSize, bold: true, anchor: 'start', color: style.color ?? T.titleColor, lineHeight: T.titleLineHeight });
+      const w = linesWidth(lines, T.titleFontSize, true), h = lines.length * T.titleLineHeight;
+      if (fill !== 'none') titleShapes.push({ kind: 'rect', x: b.x + T.clusterPad - 3, y: ty - h / 2, w: w + 6, h, r: 2, paint: { fill } });
+      titleShapes.push({ kind: 'text', x: b.x + T.clusterPad, y: ty, lines, size: T.titleFontSize, bold: true, anchor: 'start', color: style.color ?? T.titleColor, lineHeight: T.titleLineHeight });
     }
   }
 
@@ -341,7 +349,9 @@ export function renderFlowchart(chart: Flowchart): Scene {
       const c = boxCenter(id);
       const s = Math.sign(dot({ x: p.x - c.x, y: p.y - c.y }, perp)) || 1;
       const dirn = { x: perp.x * s, y: perp.y * s };
-      return rayExit({ x: c.x + axis.x * (along - dot(c, axis)), y: c.y + axis.y * (along - dot(c, axis)) }, dirn, outlineOf(id).outline.map(([x, y]) => [x + c.x, y + c.y] as const));
+      // On the box's center line across the ranks, level with p
+      const shift = dot(p, axis) - dot(c, axis);
+      return rayExit({ x: c.x + axis.x * shift, y: c.y + axis.y * shift }, dirn, outlineOf(id).outline.map(([x, y]) => [x + c.x, y + c.y] as const));
     };
     const direct0 = beside(e.from, next), direct1 = beside(e.to, prev);
     routes.push({ inner, side0, side1, direct0, direct1 });
@@ -436,6 +446,7 @@ export function renderFlowchart(chart: Flowchart): Scene {
   }
 
   pushAll(shapes, edgeShapes);
+  pushAll(shapes, titleShapes);
   // Nodes
   for (const [id, p] of placed) {
     const c = center.get(id)!;

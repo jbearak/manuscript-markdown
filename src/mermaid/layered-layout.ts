@@ -445,6 +445,24 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
     n.x = (xs[1] + xs[2]) / 2;
   }
 
+  // A cluster as wide as its title, where the title runs across it: one
+  // narrower is widened, those inside it first, and what is beside it
+  // moved apart to make room
+  if (opt.titleSide !== 'order-start') {
+    const byDepth = [...clustersIn].sort((a, b) => ancestors(b.id).length - ancestors(a.id).length);
+    for (const c of byDepth) {
+      const b = borders.get(c.id);
+      if (!b) continue;
+      const left = -maxOf(b.left.map(v => -nodes[v].x)), right = maxOf(b.right.map(v => nodes[v].x));
+      const short = c.titleWidth + 2 * opt.clusterPad - (right - left);
+      if (short <= 0) continue;
+      for (const n of nodes) {
+        if (n.x >= right - 1e-6) n.x += short / 2;
+        else if (n.x <= left + 1e-6) n.x -= short / 2;
+      }
+    }
+  }
+
   // y: ranks' heights, and the room clusters need where they start and end
   const rankHeight = layers.map(l => maxOf(l.map(v => nodes[v].height), 0));
   const startExtra = new Array(maxRank + 2).fill(0), endExtra = new Array(maxRank + 2).fill(0);
