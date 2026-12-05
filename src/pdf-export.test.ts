@@ -185,6 +185,16 @@ describe('PDF export edge cases', () => {
   // pdf-lib decodes a PNG's pixels whole, and each APNG frame's, before it
   // refuses an animated one: a few bytes declaring 15000×15000 took 20 s
   // and 2 GB of the extension host's memory
+  // Each line of a word wider than its line measured all the rest of it:
+  // a 20,000-character word took 6 s, and 100,000 over a minute
+  it('lays out a long word without breaks in linear time', async () => {
+    const { docx } = await convertMdToDocx('x'.repeat(60000) + '\n');
+    const start = performance.now();
+    const { pdf } = await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(10000);
+    expect((await PDFDocument.load(pdf)).getPageCount()).toBeGreaterThan(5);
+  }, 120000);
+
   describe("PNGs it doesn't decode", () => {
     const chunk = (type: string, body: Uint8Array) => {
       const out = Buffer.alloc(12 + body.length);

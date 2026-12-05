@@ -321,8 +321,8 @@ export class Layout {
         const last = pieces[pieces.length - 1];
         if (last && last.face === face) last.text += ch; else pieces.push({ text: ch, face });
       }
-      const makeBox = (text: string, face: Face | undefined, breakAfter: boolean): Box => {
-        const width = face ? this.fonts.width(face, text, size) : size * 0.8 * [...text].length;
+      const makeBox = (text: string, face: Face | undefined, breakAfter: boolean, knownWidth?: number): Box => {
+        const width = knownWidth ?? (face ? this.fonts.width(face, text, size) : size * 0.8 * [...text].length);
         // Text in an installed CJK face makes its line as tall as that face's
         const tall = face && this.systemFaces.get(props.eastAsiaFont ?? '')?.includes(face) ? face : base;
         return {
@@ -333,12 +333,18 @@ export class Layout {
           breakAfter,
           space: isSpace,
           // A word wider than its line breaks between characters
+          // Only prefixes up to a line's are measured, and a long rest takes
+          // its width from the whole's, less its kerning at the cut, as it
+          // splits again: measuring each line's rest took quadratic time
           split: isSpace ? undefined : room => {
-            const chars = [...text];
-            let n = 1;
-            while (n < chars.length && (face ? this.fonts.width(face, chars.slice(0, n + 1).join(''), size) : size * 0.8 * (n + 1)) <= room) n++;
-            if (n >= chars.length) return undefined;
-            return [makeBox(chars.slice(0, n).join(''), face, false), makeBox(chars.slice(n).join(''), face, breakAfter)];
+            const widthOf = (prefix: string, n: number) => face ? this.fonts.width(face, prefix, size) : size * 0.8 * n;
+            const next = (at: number) => at + (text.codePointAt(at)! > 0xffff ? 2 : 1);
+            let end = next(0), n = 1;
+            while (end < text.length && widthOf(text.slice(0, next(end)), n + 1) <= room) { end = next(end); n++; }
+            if (end >= text.length) return undefined;
+            const rest = text.slice(end);
+            const restWidth = !face || rest.length > 1000 ? width - widthOf(text.slice(0, end), n) : undefined;
+            return [makeBox(text.slice(0, end), face, false), makeBox(rest, face, breakAfter, restWidth)];
           },
           draw: (ctx, x, baseline) => {
             const y = baseline - rise;
