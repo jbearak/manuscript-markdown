@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
+import { bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
 import { fastestRun } from './test-timing';
 import { parseAuthors } from './md-to-docx-citations';
 
@@ -2636,4 +2636,20 @@ describe('repeated fields', () => {
     const { ranges } = parseBibtexWithRaw('@article{a, title = {A}}\n@book{b, note = {x}, note = {y}}\n@misc{c, Note = 1, note = 2}');
     expect(ranges.map(range => range.repeatedFields)).toEqual([undefined, ['note'], ['note']]);
   });
+});
+
+describe('BibTeX groups as text in linear time', () => {
+  // A group's tags were read with a regex whose name and what follows it
+  // both took word characters, which went quadratic on a < before a long
+  // word with no > after it, as the citation engine reads every entry of a
+  // .bib for the preview
+  it('reads a group with a < before a long word in linear time', () => {
+    const tex = 'x {<' + 'a'.repeat(200000) + '} y';
+    let text = '';
+    // The regex took about 6 s here
+    expect(fastestRun(() => { text = bibtexGroupsAsText(tex, '<span class="nocase">', '</span>'); }, 1)).toBeLessThan(1000);
+    expect(text).toBe('x <span class="nocase"><' + 'a'.repeat(200000) + '</span> y');
+    expect(bibtexGroupsAsText('{<i>RNA} study</i>', '<b>', '</b>')).toBe('{<i>RNA} study</i>');
+    expect(bibtexGroupsAsText('{<i>RNA</i>} study', '<b>', '</b>')).toBe('<b><i>RNA</i></b> study');
+  }, 60000);
 });

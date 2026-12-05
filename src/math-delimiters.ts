@@ -29,9 +29,10 @@ export function isEscapedAt(content: string, offset: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function dollarRunLength(content: string, offset: number): number {
+/** The length of the run of dollars at `offset`, counted to `max` at most */
+function dollarRunLength(content: string, offset: number, max = Infinity): number {
   let length = 0;
-  while (offset + length < content.length && content.charCodeAt(offset + length) === 0x24) length++;
+  while (length < max && offset + length < content.length && content.charCodeAt(offset + length) === 0x24) length++;
   return length;
 }
 
@@ -49,7 +50,9 @@ function findDollarMathClose(
   for (let i = start; i < content.length; i++) {
     if (content.charCodeAt(i) !== 0x24 || isEscapedAt(content, i) ||
         isExcluded(i, options?.excludedRegions)) continue;
-    const runLength = dollarRunLength(content, i);
+    // A run at least as long as the delimiter, counted no further, which
+    // went over the rest of a long run at each of its closes
+    const runLength = dollarRunLength(content, i, exactRun ? Infinity : delimiterLength);
     if ((exactRun && runLength === delimiterLength) || (!exactRun && runLength >= delimiterLength)) return i;
     i += runLength - 1;
   }
@@ -65,7 +68,9 @@ export function findDollarMathAt(
   if (content.charCodeAt(start) !== 0x24 || isEscapedAt(content, start) ||
       isExcluded(start, options?.excludedRegions)) return undefined;
 
-  const openingRunLength = dollarRunLength(content, start);
+  // Whether it's one, two or more, counted no further, as markdown-it
+  // tries each dollar of a long run
+  const openingRunLength = dollarRunLength(content, start, 3);
   let delimiterLength: DollarDelimiterLength;
   if (openingRunLength === 1) delimiterLength = 1;
   else if (openingRunLength === 2 || (openingRunLength > 2 && options?.displayRun === 'at-least')) delimiterLength = 2;
@@ -105,8 +110,8 @@ export function computeDollarMathRegions(
   const options = excludedRegions?.length || displayRun ? { excludedRegions, displayRun } : undefined;
   for (let i = 0; i < content.length; i++) {
     if (content.charCodeAt(i) !== 0x24) continue;
-    const runLength = dollarRunLength(content, i);
-    if (runLength > 2 && displayRun !== 'at-least') {
+    const runLength = displayRun === 'at-least' ? 0 : dollarRunLength(content, i);
+    if (runLength > 2) {
       i += runLength - 1;
       continue;
     }

@@ -609,7 +609,10 @@ export interface BibFieldLinkInvalid {
 
 export type BibFieldLink = BibFieldLinkValid | BibFieldLinkInvalid;
 
-const BIB_FIELD_LINK_RE = /^\s*(doi|isbn|issn|url)\s*=\s*[{"]\s*([^}"]+?)\s*[}"]/i;
+// The value to the first } or ", which its caller trims: a lazy value
+// between runs of whitespace backtracked cubically on a line of spaces with
+// no } or " to end them, as a hover on it read
+const BIB_FIELD_LINK_RE = /^\s*(doi|isbn|issn|url)\s*=\s*[{"]([^}"]*)[}"]/i;
 
 // DOIs: digits, letters, dots, slashes, hyphens, underscores, colons, semicolons, parens
 const VALID_DOI_RE = /^10\.\d{4,}[/.][A-Za-z0-9./_\-:;()]+$/;
@@ -698,7 +701,8 @@ export interface BibFileEntry {
 	fileName: string; // basename for display
 }
 
-const BIB_FILE_FIELD_RE = /^\s*file\s*=\s*[{"]\s*([^}"]+?)\s*[}"]/i;
+// As BIB_FIELD_LINK_RE, the value untrimmed, which parseFileFieldValue trims
+const BIB_FILE_FIELD_RE = /^\s*file\s*=\s*[{"]([^}"]*)[}"]/i;
 
 /**
  * Split a string on unescaped occurrences of `sep`.

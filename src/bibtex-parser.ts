@@ -333,7 +333,10 @@ export function bibtexTexAsText(tex: string): string {
  *  it closed in it */
 function tagsPair(text: string): boolean {
   const open: string[] = [];
-  for (const [tag, closing, name] of text.matchAll(/<(\/?)([a-zA-Z][\w-]*)[^<>]*>/g)) {
+  // The name's whole run of word characters, which (?![\w-]) pins, so
+  // [^<>]* doesn't take its end back a character at a time, which a long
+  // name with no > after it made quadratic
+  for (const [tag, closing, name] of text.matchAll(/<(\/?)([a-zA-Z][\w-]*)(?![\w-])[^<>]*>/g)) {
     if (tag.endsWith('/>')) continue;
     if (!closing) open.push(name.toLowerCase());
     else if (open.pop() !== name.toLowerCase()) return false;

@@ -19,6 +19,7 @@ import {
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, matchCriticHeadingPrefix } from '../critic-markup';
 import { parseMd } from '../md-to-docx';
 import { fastestRun } from '../test-timing';
+import { GRID_TABLE_PLACEHOLDER_PREFIX } from '../grid-table-preprocess';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -2302,6 +2303,17 @@ describe('Grid table preview', () => {
     expect(html).toContain('<td>');
     expect(html).toContain('A');
   });
+
+  it('renders a grid table of many rows in time linear in their number', () => {
+    // Each cell looked its row up among the body's rows, which went
+    // quadratic in their number
+    const rows = Array.from({ length: 250000 }, () => ({ cells: ['x'], header: false }));
+    const placeholder = GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify({ rows })).toString('base64') + ' -->';
+    let html = '';
+    expect(fastestRun(() => { html = renderWithPlugin(placeholder); }, 1)).toBeLessThan(2000);
+    expect(html.split('<th>').length - 1).toBe(1);
+    expect(html.split('<td>').length - 1).toBe(249999);
+  }, 120000);
 
   it('renders grid table without header', () => {
     const gridMd = [

@@ -129,7 +129,8 @@ export function getCslFieldInfo(text: string): CslFieldInfo | undefined {
 		unquotedEnd = valueEnd - 1;
 	}
 	const leadingWhitespace = rawValue.match(/^\s*/)?.[0].length ?? 0;
-	const trailingWhitespace = rawValue.match(/\s*$/)?.[0].length ?? 0;
+	// (trimEnd, as /\s*$/ rescanned a run of whitespace inside the value from each of its characters)
+	const trailingWhitespace = rawValue.length - rawValue.trimEnd().length;
 	const trimmedStart = Math.min(unquotedStart + leadingWhitespace, unquotedEnd);
 	const trimmedEnd = Math.max(trimmedStart, unquotedEnd - trailingWhitespace);
 	const trimmedValue = rawValue.trim();

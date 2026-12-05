@@ -197,6 +197,21 @@ export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
 	const labels: CrossRefLabelDefinition[] = [];
 	// The caption each of them is of
 	const of: Array<[number, number]> = [];
+	// The first caption of a label on each of its lines, by label, found
+	// once, as a label given many times had each of its matches scan all
+	// its captions
+	const byLine = new Map<string, Map<number, [number, number]>>();
+	const captionAt = (label: string, at: number): [number, number] | undefined => {
+		let lines = byLine.get(label);
+		if (!lines) {
+			lines = new Map();
+			for (const caption of captions.get(label) ?? []) {
+				for (let l = caption[0]; l < caption[1]; l++) if (!lines.has(l)) lines.set(l, caption);
+			}
+			byLine.set(label, lines);
+		}
+		return lines.get(at);
+	};
 	// The line each match is on, counted on from the last
 	let line = 0;
 	let counted = 0;
@@ -205,7 +220,7 @@ export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
 			line++;
 			counted = newline + 1;
 		}
-		const caption = captions.get(match[1])?.find(([first, end]) => line >= first && line < end);
+		const caption = captionAt(match[1], line);
 		if (!caption) continue;
 		if (of[of.length - 1] === caption) {
 			labels.pop();

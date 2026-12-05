@@ -2381,10 +2381,10 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
 
   if (bodyRows.length > 0) {
     state.push('tbody_open', 'tbody', 1);
-    for (const row of bodyRows) {
+    for (const [ri, row] of bodyRows.entries()) {
       state.push('tr_open', 'tr', 1);
       for (const [ci, cellText] of row.cells.entries()) {
-        const tag = headerRows.length === 0 && bodyRows.indexOf(row) === 0 ? 'th' : 'td';
+        const tag = headerRows.length === 0 && ri === 0 ? 'th' : 'td';
         const open = state.push(tag + '_open', tag, 1);
         if (gridColumnAlign(gridData, ci)) open.attrSet('style', 'text-align:' + gridColumnAlign(gridData, ci));
         const inlineTok = state.push('inline', '', 0);

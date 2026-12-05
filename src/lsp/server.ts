@@ -84,7 +84,7 @@ import {
 } from './comment-language';
 import { type Frontmatter, parseFrontmatter, maskFrontmatter } from '../frontmatter';
 import { formatTableNumbers, validateTableNumberFormat } from '../table-number-format';
-import { preprocessGridTablesWithSourceMap, GRID_TABLE_SEPARATOR_RE } from '../grid-table-preprocess';
+import { gridTableSourceAt, preprocessGridTablesWithSourceMap, GRID_TABLE_SEPARATOR_RE } from '../grid-table-preprocess';
 import { BUNDLED_STYLE_LABELS, isCslAvailableAsync } from '../csl-loader';
 import {
 	getFrontmatterLocation,
@@ -824,7 +824,7 @@ function validateTableNumbers(doc: TextDocument): void {
 	const gridInput = preprocessGridTablesWithSourceMap(masked);
 	const gridResult = formatTableNumbers(gridInput.output, documentFormat);
 	const gridWarnings = gridResult.warningDetails.flatMap(warning => {
-		const mapping = gridInput.sourceMap.find(entry => warning.start >= entry.outputStart && warning.end <= entry.outputEnd);
+		const mapping = gridTableSourceAt(gridInput.sourceMap, warning.start, warning.end);
 		return mapping ? [{ message: warning.message, start: mapping.sourceStart, end: mapping.sourceEnd }] : [];
 	});
 	const seen = new Set<string>();
