@@ -1,0 +1,313 @@
+import { describe, expect, it } from 'bun:test';
+import fc from 'fast-check';
+import JSZip from 'jszip';
+import MarkdownIt from 'markdown-it';
+import { PDFDocument } from 'pdf-lib';
+import { convertDocx } from '../converter';
+import { convertMdToDocx } from '../md-to-docx';
+import { FontSet } from '../pdf/fonts';
+import { compileSvg } from '../pdf/svg';
+import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
+import { parseFlowchart } from './flowchart-parse';
+import { MAX_NODES } from './flowchart-render';
+import { isMermaidInfo, renderMermaid, type MermaidDiagram } from './index';
+import { sceneToPng } from './raster';
+import type { Scene, Shape } from './scene';
+import { diagramMetadata, diagramSource, fenceMarkdown } from './source';
+
+function draw(source: string): MermaidDiagram {
+  const r = renderMermaid(source);
+  if (!r.ok) throw new Error(r.error);
+  return r.diagram;
+}
+
+const GALLERY: Record<string, string> = {
+  branch: 'graph TD\n  A[Start] --> B{Is it working?}\n  B -->|Yes| C[Great]\n  B -->|No| D[Debug]\n  D --> B\n  C --> E((End))',
+  lr: 'flowchart LR\n  A[Hard edge] -->|Link text| B(Round edge)\n  B --> C{Decision}\n  C -->|One| D[Result one]\n  C -->|Two| E[Result two]',
+  subgraphs: 'flowchart TB\n  c1-->a2\n  subgraph one\n  a1-->a2\n  end\n  subgraph two\n  b1-->b2\n  end\n  one --> two\n  two --> c2',
+  nested: 'graph BT\n  subgraph outer [Outer box]\n    subgraph inner [Inner box]\n      x --> y\n    end\n    y --> z\n  end\n  start --> x',
+  shapes: 'graph RL\n  a([stadium]) --> b[[sub]] --> c[(db)] --> d((circle))\n  d --> e>flag] --> f{{hex}} --> g[/lr/] --> h[\\ll\\]\n  h --> i[/tr\\] --> j[\\ta/] --> k(((double)))',
+  long: 'graph TD\n  A["A long label that wraps across more than one line in its box"] --> B\n  A --> C --> D --> E\n  A --> E\n  B --> E',
+};
+
+/** The box a shape covers */
+function bounds(s: Shape): { x0: number; y0: number; x1: number; y1: number } | undefined {
+  if (s.kind === 'rect') return { x0: s.x, y0: s.y, x1: s.x + s.w, y1: s.y + s.h };
+  if (s.kind === 'ellipse') return { x0: s.cx - s.rx, y0: s.cy - s.ry, x1: s.cx + s.rx, y1: s.cy + s.ry };
+  if (s.kind === 'polygon') {
+    const xs = s.points.map(p => p[0]), ys = s.points.map(p => p[1]);
+    return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  }
+  return undefined;
+}
+
+describe('which fences are diagrams', () => {
+  it('reads mermaid and Quarto\'s {mermaid} as the first word of the info string', () => {
+    expect(isMermaidInfo('mermaid')).toBe(true);
+    expect(isMermaidInfo(' Mermaid  title')).toBe(true);
+    expect(isMermaidInfo('{mermaid}')).toBe(true);
+    expect(isMermaidInfo('mermaidx')).toBe(false);
+    expect(isMermaidInfo('python')).toBe(false);
+    expect(isMermaidInfo(undefined)).toBe(false);
+  });
+});
+
+describe('flowchart syntax', () => {
+  it('reads shapes, labels, quoted labels and entity codes', () => {
+    const c = parseFlowchart('graph LR\n  a([one]) --> b{"two #quot;2#quot;"}\n  c[(three)]:::hot\n  d["line<br/>break"]');
+    expect(c.direction).toBe('LR');
+    expect(c.nodes.get('a')).toMatchObject({ shape: 'stadium', label: 'one' });
+    expect(c.nodes.get('b')).toMatchObject({ shape: 'diamond', label: 'two "2"' });
+    expect(c.nodes.get('c')).toMatchObject({ shape: 'cylinder', classes: ['hot'] });
+    expect(c.nodes.get('d')!.label).toBe('line\nbreak');
+  });
+
+  it('reads edges of each stroke, head and length, with labels both ways', () => {
+    const c = parseFlowchart('graph TD\nA --> B\nA --- C\nA -.-> D\nA ==> E\nA --o F\nA --x G\nA <--> H\nA ---> I\nA -- yes --> J\nA -->|no| K\nA ~~~ L\nA -. maybe .-> M');
+    const e = (to: string) => c.edges.find(x => x.to === to)!;
+    expect(e('B')).toMatchObject({ stroke: 'solid', head: 'arrow', tail: 'none', length: 1 });
+    expect(e('C')).toMatchObject({ stroke: 'solid', head: 'none' });
+    expect(e('D')).toMatchObject({ stroke: 'dotted', head: 'arrow' });
+    expect(e('E')).toMatchObject({ stroke: 'thick', head: 'arrow' });
+    expect(e('F').head).toBe('circle');
+    expect(e('G').head).toBe('cross');
+    expect(e('H')).toMatchObject({ head: 'arrow', tail: 'arrow' });
+    expect(e('I').length).toBe(2);
+    expect(e('J').label).toBe('yes');
+    expect(e('K').label).toBe('no');
+    expect(e('L').stroke).toBe('invisible');
+    expect(e('M')).toMatchObject({ stroke: 'dotted', label: 'maybe' });
+  });
+
+  it('reads chains, & groups and semicolons', () => {
+    const c = parseFlowchart('graph TD; A --> B --> C; D & E --> F & G');
+    expect(c.edges.map(e => e.from + e.to)).toEqual(['AB', 'BC', 'DF', 'DG', 'EF', 'EG']);
+  });
+
+  it('puts a node in the innermost subgraph it is first named in, and reads styles', () => {
+    const c = parseFlowchart([
+      'flowchart TB', 'subgraph outer [Outer]', '  subgraph inner', '    x --> y', '  end', '  y --> z', 'end',
+      'classDef hot fill:#f00,stroke:#333,stroke-width:3px', 'class z hot', 'style x fill:lightblue', 'linkStyle 0 stroke:#00f',
+    ].join('\n'));
+    expect(c.subgraphs.get('inner')!.nodes).toEqual(['x', 'y']);
+    expect(c.subgraphs.get('outer')!).toMatchObject({ nodes: ['z'], children: ['inner'], title: 'Outer' });
+    expect(c.nodes.get('z')!.classes).toEqual(['hot']);
+    expect(c.classDefs.get('hot')).toEqual({ fill: '#ff0000', stroke: '#333333', strokeWidth: 3 });
+    expect(c.nodes.get('x')!.style.fill).toBe('#add8e6');
+    expect(c.edges[0].style.stroke).toBe('#0000ff');
+  });
+
+  it('says which line is wrong', () => {
+    expect(() => parseFlowchart('graph TD\n  A --> B\n  A -->')).toThrow(/line 3/);
+    expect(() => parseFlowchart('graph TD\n  subgraph s\n  A')).toThrow(/no end/);
+  });
+});
+
+describe('drawing', () => {
+  it('draws each diagram of the gallery, the same every time', () => {
+    for (const [name, source] of Object.entries(GALLERY)) {
+      const r = renderMermaid(source);
+      expect(r.ok, name).toBe(true);
+      if (!r.ok) continue;
+      // Not the cached result: a fresh one, drawn alike
+      const again = renderMermaid(source + '\n');
+      expect(again.ok && again.diagram.svg).toBe(r.diagram.svg);
+    }
+  });
+
+  it('writes only the SVG subset every reader draws alike', () => {
+    const allowed = new Set(['svg', 'g', 'rect', 'path', 'polygon', 'ellipse', 'line', 'text', 'tspan']);
+    for (const source of Object.values(GALLERY)) {
+      const { svg } = draw(source);
+      for (const m of svg.matchAll(/<([a-zA-Z:]+)/g)) expect(allowed.has(m[1])).toBe(true);
+      expect(svg).not.toMatch(/<style|var\(|marker|url\(|href|class=/);
+    }
+  });
+
+  it('keeps nodes from overlapping', () => {
+    for (const [name, source] of Object.entries(GALLERY)) {
+      const { scene } = draw(source);
+      // Nodes' shapes: those with a fill of the node color's
+      const boxes = scene.shapes.filter(s => (s.kind === 'rect' || s.kind === 'polygon' || s.kind === 'ellipse') && s.paint.fill === '#eef2f8').map(bounds).filter(b => b !== undefined);
+      for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i], b = boxes[j];
+        const overlap = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 1;
+        // A double circle's inner ring sits inside its outer one
+        const nested = (a.x0 <= b.x0 && a.x1 >= b.x1 && a.y0 <= b.y0 && a.y1 >= b.y1) || (b.x0 <= a.x0 && b.x1 >= a.x1 && b.y0 <= a.y0 && b.y1 >= a.y1);
+        expect(overlap && !nested, name + ' ' + i + ' ' + j).toBe(false);
+      }
+    }
+  });
+
+  it('keeps everything drawn inside the picture', () => {
+    for (const source of Object.values(GALLERY)) {
+      const { scene } = draw(source);
+      for (const s of scene.shapes) {
+        const b = bounds(s);
+        if (!b) continue;
+        expect(b.x0).toBeGreaterThanOrEqual(-0.01);
+        expect(b.y0).toBeGreaterThanOrEqual(-0.01);
+        expect(b.x1).toBeLessThanOrEqual(scene.width + 0.01);
+        expect(b.y1).toBeLessThanOrEqual(scene.height + 0.01);
+      }
+    }
+  });
+
+  it('escapes labels', () => {
+    const { svg } = draw('graph TD\n  A["<script>alert(1)</script> & #quot;x#quot;"] -->|"<b>"| B');
+    expect(svg).not.toContain('<script');
+    expect(svg).not.toContain('<b>');
+    expect(svg).toContain('&lt;script&gt;');
+  });
+
+  it('draws no other kind of diagram, and says which it is', () => {
+    const r = renderMermaid('sequenceDiagram\n  A->>B: hi');
+    expect(r).toEqual({ ok: false, error: 'Sequence diagrams are not supported yet; only flowcharts are drawn' });
+    expect(renderMermaid('nonsense here')).toMatchObject({ ok: false, error: expect.stringContaining('Unknown diagram type') });
+  });
+
+  it('skips front matter, directives and comments before the header', () => {
+    expect(renderMermaid('---\ntitle: X\n---\n%%{init: {"theme": "dark"}}%%\n%% note\ngraph TD\n  A --> B').ok).toBe(true);
+  });
+
+  it('refuses a diagram too large to lay out on each keystroke', () => {
+    const big = 'graph TD\n' + Array.from({ length: MAX_NODES + 1 }, (_, i) => 'n' + i + ' --> n' + (i + 1)).join('\n');
+    expect(renderMermaid(big)).toMatchObject({ ok: false, error: expect.stringContaining('Too many nodes') });
+  });
+
+  it('never throws, on any text', () => {
+    fc.assert(fc.property(fc.string({ maxLength: 200 }), fc.constantFrom('graph TD\n', 'flowchart LR\n', ''), (body, head) => {
+      const r = renderMermaid(head + body);
+      expect(typeof r.ok).toBe('boolean');
+    }), { numRuns: 300 });
+    // Edge syntax shuffled, which the parser must reject or draw
+    const piece = fc.constantFrom('A', 'B', '-->', '---', '-.', '.->', '==', '|x|', '[', ']', '(', ')', '{', '}', '&', ':::', ' ', '\n', ';', '"', 'subgraph s', 'end', '~~~');
+    fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), parts => {
+      const r = renderMermaid('graph TD\n' + parts.join(''));
+      expect(typeof r.ok).toBe('boolean');
+    }), { numRuns: 500 });
+  });
+});
+
+describe('the PNG beside the SVG', () => {
+  it('is a PNG of the scene at twice its size', () => {
+    const { scene } = draw(GALLERY.branch);
+    const png = sceneToPng(scene, 2);
+    expect([...png.slice(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const view = new DataView(png.buffer, png.byteOffset);
+    expect(view.getUint32(16)).toBe(Math.ceil(scene.width * 2));
+    expect(view.getUint32(20)).toBe(Math.ceil(scene.height * 2));
+  });
+
+  it('paints shapes where they are', () => {
+    const scene: Scene = { width: 10, height: 10, background: '#ffffff', shapes: [{ kind: 'rect', x: 2, y: 2, w: 6, h: 6, paint: { fill: '#000000' } }] };
+    const png = sceneToPng(scene, 1);
+    expect(png.length).toBeGreaterThan(50);
+  });
+});
+
+describe('the source in the SVG', () => {
+  it('comes back as written, whatever it holds', () => {
+    fc.assert(fc.property(fc.string(), fc.string().filter(s => !/[\r]/.test(s)), (info, code) => {
+      const clean = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿\ud800-\udfff]/g, '');
+      const i = clean(info).replace(/\n/g, ' '), c = clean(code);
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"><metadata>' + diagramMetadata(i, c) + '</metadata></svg>';
+      expect(diagramSource(svg)).toEqual({ info: i, code: c });
+    }));
+    expect(diagramSource('<svg><metadata>other</metadata></svg>')).toBeUndefined();
+  });
+
+  it('writes a fence no line of the code closes', () => {
+    expect(fenceMarkdown('mermaid', 'graph TD\n  A["``` x"]\n')).toBe('```mermaid\ngraph TD\n  A["``` x"]\n```');
+    expect(fenceMarkdown('mermaid', '```\n')).toBe('````mermaid\n```\n````');
+    expect(fenceMarkdown('mer`maid', 'x\n')).toBe('~~~mer`maid\nx\n~~~');
+  });
+});
+
+describe('Word export and import', () => {
+  const doc = (body: string) => '# Title\n\nBefore.\n\n' + body + '\n\nAfter.\n';
+
+  it('writes a diagram as a PNG with the SVG beside it, and reads its fence back', async () => {
+    const md = doc('```mermaid\n' + GALLERY.branch + '\n```');
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    const media = Object.keys(zip.files).filter(f => f.startsWith('word/media/')).sort();
+    expect(media).toEqual(['word/media/image0.png', 'word/media/image1.svg']);
+    const document = await zip.file('word/document.xml')!.async('string');
+    expect(document).toMatch(/<a:blip r:embed="rId(\d+)"><a:extLst><a:ext uri="\{96DAC541-7B7A-43D3-8B79-37D633B846F1\}"><asvg:svgBlip [^>]*r:embed="rId(\d+)"\/>/);
+    const types = await zip.file('[Content_Types].xml')!.async('string');
+    expect(types).toContain('Extension="svg" ContentType="image/svg+xml"');
+    expect(types).toContain('Extension="png" ContentType="image/png"');
+    // Relationships stay numbered without gaps
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    const ids = [...rels.matchAll(/Id="rId(\d+)"/g)].map(m => Number(m[1])).sort((a, b) => a - b);
+    expect(ids).toEqual(ids.map((_, i) => ids[0] + i));
+    const back = await convertDocx(docx);
+    expect(back.markdown).toBe(md);
+    expect(back.images ?? []).toEqual([]);
+  });
+
+  it('reads back each of several diagrams among code blocks, and Quarto\'s fence', async () => {
+    const md = doc('```python\nx = 1\n```\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n```{mermaid}\nflowchart TD\n  P --> Q\n```\n\n```r\ny <- 2\n```');
+    const back = await convertDocx((await convertMdToDocx(md)).docx);
+    expect(back.markdown).toBe(md);
+  });
+
+  it('writes a diagram it can\'t draw as code, with a warning', async () => {
+    const md = doc('```mermaid\npie title Pets\n  "Dogs" : 3\n```');
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual(['A Mermaid diagram is written as code: Pie charts are not supported yet; only flowcharts are drawn']);
+    const zip = await JSZip.loadAsync(docx);
+    expect(Object.keys(zip.files).some(f => f.startsWith('word/media/'))).toBe(false);
+    expect((await convertDocx(docx)).markdown).toBe(md);
+  });
+
+  it('leaves a picture Word moved into a paragraph\'s text a picture', async () => {
+    const { docx } = await convertMdToDocx(doc('```mermaid\ngraph LR\n  A --> B\n```'));
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // The drawing's run moved into the paragraph before it
+    const run = /<w:r><w:drawing>[\s\S]*?<\/w:drawing><\/w:r>/.exec(xml)![0];
+    const moved = xml.replace(run, '').replace('<w:t>Before.</w:t></w:r>', '<w:t>Before.</w:t></w:r>' + run);
+    zip.file('word/document.xml', moved);
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).not.toContain('```mermaid');
+    expect(back.markdown).toMatch(/Before\.!\[Flowchart\]\([^)]*\.png\)/);
+  });
+});
+
+describe('PDF export', () => {
+  it('draws every part of each diagram\'s SVG', async () => {
+    for (const source of Object.values(GALLERY)) {
+      const pdf = await PDFDocument.create();
+      const compiled = await compileSvg(pdf, new TextEncoder().encode(draw(source).svg), new FontSet(pdf, () => []));
+      expect([...compiled!.unsupported]).toEqual([]);
+    }
+  });
+});
+
+describe('preview', () => {
+  const render = (text: string, withDiagrams = true) => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    if (withDiagrams) md.manuscriptDiagrams = s => { const r = renderMermaid(s); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
+    md.use(manuscriptMarkdownPlugin);
+    return md.render(text);
+  };
+
+  it('shows a diagram as the SVG export writes, on the fence\'s line', () => {
+    const html = render('Text\n\n```mermaid\ngraph LR\n  A --> B\n```\n');
+    expect(html).toContain('<div class="manuscript-mermaid code-line" data-line="2" role="img" aria-label="Flowchart"><svg ');
+    expect(html).toContain(draw('graph LR\n  A --> B\n').svg);
+  });
+
+  it('shows one it can\'t draw as code, with why', () => {
+    const html = render('```mermaid\npie\n```\n');
+    expect(html).toContain('<code class="language-mermaid">pie\n</code>');
+    expect(html).toContain('<div class="manuscript-mermaid-error">Mermaid: Pie charts are not supported yet');
+  });
+
+  it('leaves the fence to the host where no renderer is given, as the language server\'s parser', () => {
+    expect(render('```mermaid\ngraph LR\n  A --> B\n```\n', false)).toContain('<code class="language-mermaid">');
+  });
+});

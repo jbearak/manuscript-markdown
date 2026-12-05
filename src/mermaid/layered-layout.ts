@@ -20,6 +20,8 @@
 // Everything is bounded by the caller's caps on graph size; no loop here
 // runs more than a fixed number of passes.
 
+import { maxOf } from '../arrays';
+
 export interface LayoutNodeInput { id: string; width: number; height: number; cluster?: string }
 export interface LayoutEdgeInput { from: string; to: string; minlen: number; weight: number; label?: { width: number; height: number } }
 export interface LayoutClusterInput { id: string; parent?: string; titleWidth: number; titleHeight: number }
@@ -152,7 +154,7 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
       }
       if (!moved) break;
     }
-    const min = Math.min(...nodes.map(n => n.rank));
+    const min = -maxOf(nodes.map(n => -n.rank));
     for (const n of nodes) n.rank -= min;
   }
 
@@ -216,7 +218,7 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
   const bPreds: number[][] = nodes.map(() => []), bSuccs: number[][] = nodes.map(() => []);
   for (const [u, v] of chainEdges) { bSuccs[u].push(v); bPreds[v].push(u); }
 
-  const maxRank = Math.max(0, ...nodes.map(n => n.rank));
+  const maxRank = maxOf(nodes.map(n => n.rank), 0);
   const layers: number[][] = Array.from({ length: maxRank + 1 }, () => []);
 
   // --- 5. Order ---
@@ -419,7 +421,7 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
         topo.push(b);
         for (const [s] of blockSuccs.get(b) ?? []) { indeg.set(s, indeg.get(s)! - 1); if (indeg.get(s) === 0) queue.push(s); }
       }
-      for (const b of topo) xs.set(b, Math.max(0, ...(blockPreds.get(b) ?? []).map(([p, s]) => xs.get(p)! + s)));
+      for (const b of topo) xs.set(b, maxOf((blockPreds.get(b) ?? []).map(([p, s]) => xs.get(p)! + s), 0));
       const result = new Map<number, number>();
       for (const l of lyr) for (const v of l) result.set(v, (horiz === 'right' ? -1 : 1) * xs.get(root.get(v)!)!);
       runs.push(result);
@@ -444,7 +446,7 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
   }
 
   // y: ranks' heights, and the room clusters need where they start and end
-  const rankHeight = layers.map(l => Math.max(0, ...l.map(v => nodes[v].height)));
+  const rankHeight = layers.map(l => maxOf(l.map(v => nodes[v].height), 0));
   const startExtra = new Array(maxRank + 2).fill(0), endExtra = new Array(maxRank + 2).fill(0);
   const titleRoom = (c: LayoutClusterInput) => opt.clusterPad + (opt.titleSide === 'order-start' ? 0 : c.titleHeight);
   for (const c of clustersIn) {
@@ -475,7 +477,7 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
   for (const c of clustersIn) {
     const b = borders.get(c.id), range = clusterRanks.get(c.id);
     if (!b || !range) continue;
-    const left = Math.min(...b.left.map(v => nodes[v].x)), right = Math.max(...b.right.map(v => nodes[v].x));
+    const left = -maxOf(b.left.map(v => -nodes[v].x)), right = maxOf(b.right.map(v => nodes[v].x));
     // Its top: above its first rank by its padding and title, and those of
     // the clusters inside it starting on that rank
     let top = rankY[range[0]] - rankHeight[range[0]] / 2, bottom = rankY[range[1]] + rankHeight[range[1]] / 2;

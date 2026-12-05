@@ -240,7 +240,8 @@ function readArrow(r: Reader): Arrow | undefined {
     }
   }
   if (!whole) return undefined;
-  let [text, startHead, body, endHead] = whole;
+  const [, startHead, body] = whole;
+  let [text, , , endHead] = whole;
   // `---x`-like endings are a cross head only where no id follows straight on
   if ((endHead === 'x' || endHead === 'o') && ID_CHAR.test(rest[text.length] ?? '')) { text = text.slice(0, -1); endHead = ''; }
   if ((startHead === 'x' || startHead === 'o') && r.pos > 0 && !/\s/.test(r.s[r.pos - 1])) return undefined;

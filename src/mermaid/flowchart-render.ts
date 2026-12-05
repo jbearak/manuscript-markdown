@@ -3,6 +3,7 @@
 // edges as smooth curves through their dummies' points, clipped to the
 // shapes they join, with explicit heads; subgraphs as titled boxes.
 
+import { pushAll } from '../arrays';
 import { MermaidError, type StyleProps } from './common';
 import type { Direction, FlowEdge, Flowchart, FlowNode, NodeShape } from './flowchart-parse';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
@@ -150,26 +151,10 @@ function rayExit(origin: Point, dir: Point, polygon: ReadonlyArray<readonly [num
   return Number.isFinite(best) ? { x: origin.x + dir.x * best, y: origin.y + dir.y * best } : origin;
 }
 
-/** Where the ray from `c` toward `p` leaves `outline` (around c) */
-function clipToOutline(c: Point, p: Point, outline: ReadonlyArray<readonly [number, number]>): Point {
-  const dx = p.x - c.x, dy = p.y - c.y;
-  if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return c;
-  let best = Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const [ax, ay] = outline[i], [bx, by] = outline[(i + 1) % outline.length];
-    const ex = bx - ax, ey = by - ay;
-    const den = dx * ey - dy * ex;
-    if (Math.abs(den) < 1e-12) continue;
-    const t = (ax * ey - ay * ex) / den;
-    const u = (ax * dy - ay * dx) / den;
-    if (t > 1e-9 && u >= -1e-9 && u <= 1 + 1e-9) best = Math.min(best, t);
-  }
-  if (!Number.isFinite(best)) return c;
-  return { x: c.x + dx * best, y: c.y + dy * best };
-}
-
 function mergeStyle(base: StyleProps, ...over: StyleProps[]): StyleProps {
-  return Object.assign({}, base, ...over);
+  const out = { ...base };
+  for (const o of over) Object.assign(out, o);
+  return out;
 }
 
 interface Placed { node: FlowNode; geo: Geometry; lines: string[]; style: StyleProps; loop: boolean }
@@ -295,6 +280,8 @@ export function renderFlowchart(chart: Flowchart): Scene {
   // Subgraphs, outermost first
   const depth = (id: string): number => { let d = 0; for (let p = chart.subgraphs.get(id)!.parent; p; p = chart.subgraphs.get(p)!.parent) d++; return d; };
   const sgIds = [...boxes.keys()].sort((a, b) => depth(a) - depth(b));
+  // Titles at the top left, where an edge coming in from above (at a
+  // member, most often in the middle) doesn't run through them
   for (const id of sgIds) {
     const b = boxes.get(id)!, sg = chart.subgraphs.get(id)!;
     const style = mergeStyle({}, ...sg.classes.map(c => chart.classDefs.get(c) ?? {}), sg.style);
@@ -302,7 +289,7 @@ export function renderFlowchart(chart: Flowchart): Scene {
     const lines = titleLines(id);
     if (lines.length) {
       const ty = b.y + T.clusterPad * 0.6 + lines.length * T.titleLineHeight / 2;
-      shapes.push({ kind: 'text', x: b.x + b.width / 2, y: ty, lines, size: T.titleFontSize, bold: true, anchor: 'middle', color: style.color ?? T.titleColor, lineHeight: T.titleLineHeight });
+      shapes.push({ kind: 'text', x: b.x + T.clusterPad, y: ty, lines, size: T.titleFontSize, bold: true, anchor: 'start', color: style.color ?? T.titleColor, lineHeight: T.titleLineHeight });
     }
   }
 
@@ -448,18 +435,18 @@ export function renderFlowchart(chart: Flowchart): Scene {
     }
   }
 
-  shapes.push(...edgeShapes);
+  pushAll(shapes, edgeShapes);
   // Nodes
   for (const [id, p] of placed) {
     const c = center.get(id)!;
     const s = p.style;
     const paint: Paint = { fill: s.fill ?? T.nodeFill, stroke: s.stroke ?? T.nodeStroke, strokeWidth: s.strokeWidth ?? T.nodeStrokeWidth, dash: s.dash };
-    shapes.push(...p.geo.draw(c.x, c.y, paint));
+    pushAll(shapes, p.geo.draw(c.x, c.y, paint));
     // A cylinder's label sits below its top's rim
     const ty = p.node.shape === 'cylinder' ? c.y + Math.min(T.cylinderRy, p.geo.width / 6) / 2 : c.y;
     shapes.push({ kind: 'text', x: c.x, y: ty, lines: p.lines, size: T.fontSize, bold: s.bold, italic: s.italic, anchor: 'middle', color: s.color ?? T.textColor, lineHeight: T.lineHeight });
   }
-  shapes.push(...labelShapes);
+  pushAll(shapes, labelShapes);
 
   // The drawing's bounds: everything drawn (a curve within its control
   // points), with a margin
@@ -501,17 +488,6 @@ function translate(s: Shape, dx: number, dy: number): void {
 function unit(p: Point): Point {
   const l = Math.hypot(p.x, p.y);
   return l < 1e-9 ? { x: 0, y: 1 } : { x: p.x / l, y: p.y / l };
-}
-
-/** The direction from a node's center out through a point on its outline;
- *  `fallback` where they coincide */
-function radial(from: Point, to: Point, fallback: Point): Point {
-  const d = { x: to.x - from.x, y: to.y - from.y };
-  return Math.hypot(d.x, d.y) < 1e-6 ? fallback : unit(d);
-}
-
-function blend(a: Point, b: Point): Point {
-  return { x: a.x * 0.5 + b.x * 0.5, y: a.y * 0.5 + b.y * 0.5 };
 }
 
 function midpoint(path: Point[]): Point {

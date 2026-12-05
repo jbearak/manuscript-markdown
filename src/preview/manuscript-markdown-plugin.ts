@@ -44,6 +44,7 @@ import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
+import { isMermaidInfo } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptColors?: ColorScheme;
@@ -58,6 +59,11 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
    *  as the language server's: its citations' spans, read as ever, with no
    *  .bib file read, no export pre-scan and no citation rendered */
   manuscriptCitations?: boolean;
+  /** Draws a Mermaid diagram's source as the SVG export writes, or says why
+   *  it can't (see mermaid/index.ts). Set by the extension, so a parser
+   *  without it, as the language server's, shows the fence as code and
+   *  takes in no renderer */
+  manuscriptDiagrams?: (source: string) => { ok: true; svg: string; kind: string } | { ok: false; error: string };
 }
 
 /** How much of the tracked changes the preview shows, as Word's markup
@@ -3158,6 +3164,25 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
 
   // VS Code's built-in GFM renderer may replace our blockquote renderer, so use
   // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
+  // A Mermaid fence as the diagram export draws, inline, on its white
+  // ground, as the printed figure. One that doesn't draw shows as the code
+  // it is, which export writes too, with why: not handed to the host's
+  // fence rule, which in VS Code 1.121 and later can draw Mermaid itself,
+  // so the preview never shows a diagram export can't write.
+  const hostFence = md.renderer.rules.fence;
+  md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const draw = md.manuscriptDiagrams;
+    if (!draw || !isMermaidInfo(token.info)) return hostFence ? hostFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
+    const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
+    const result = draw(token.content);
+    if (result.ok) {
+      return '<div class="manuscript-mermaid code-line"' + line + ' role="img" aria-label="' + md.utils.escapeHtml(result.kind[0].toUpperCase() + result.kind.slice(1)) + '">' + result.svg + '</div>\n';
+    }
+    return '<pre class="code-line"' + line + '><code class="language-mermaid">' + md.utils.escapeHtml(token.content) + '</code></pre>\n'
+      + '<div class="manuscript-mermaid-error">Mermaid: ' + md.utils.escapeHtml(result.error) + '</div>\n';
+  };
+
   md.core.ruler.push('manuscript_callout_labels_style', (state: StateCore) => {
     if (getPreviewEnvironment(state).calloutLabels !== false) return;
     const token = new state.Token('manuscript_style', '', 0);

@@ -16,12 +16,7 @@ export { MermaidError };
 /** The most characters a diagram's source may have */
 export const MAX_SOURCE_LENGTH = 50_000;
 
-/** Whether a fence's info string makes its block a Mermaid diagram:
- *  `mermaid`, or Quarto's `{mermaid}`, as its first word */
-export function isMermaidInfo(info: string | undefined): boolean {
-  const word = (info ?? '').trim().split(/\s+/)[0] ?? '';
-  return /^(mermaid|\{mermaid\})$/i.test(word);
-}
+export { isMermaidInfo } from './info';
 
 export interface MermaidDiagram {
   scene: Scene;
