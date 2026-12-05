@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import fc from 'fast-check';
 import { XMLParser } from 'fast-xml-parser';
 import JSZip from 'jszip';
-import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex } from './omml';
+import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex, commandAtEnd, MAX_COMMAND_NAME } from './omml';
 import { latexToOmml } from './latex-to-omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
@@ -1517,5 +1517,29 @@ describe('Greek letters', () => {
     const back = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
     const equation = /<m:oMath>([\s\S]*?)<\/m:oMath>/.exec(back)![1];
     expect([...equation.matchAll(/<m:t(?: [^>]*)?>([^<]*)<\/m:t>/g)].map(m => m[1]).join('')).toBe(letters);
+  });
+});
+
+describe('A long equation', () => {
+  it('finds a command at the end as /\\\\[A-Za-z]+$/ does, for names up to MAX_COMMAND_NAME letters', () => {
+    const piece = fc.oneof(fc.constantFrom('\\', '{', '}', ' ', '1', '\\\\', '\\alpha', '\\left\\rangle'), fc.stringMatching(/^[A-Za-z]{1,8}$/));
+    fc.assert(fc.property(fc.array(piece, { maxLength: 12 }), pieces => {
+      const latex = pieces.join('');
+      fc.pre(!/[A-Za-z]{65}$/.test(latex));
+      const match = /\\[A-Za-z]+$/.exec(latex);
+      expect(commandAtEnd(latex)).toBe(match ? match.index : -1);
+    }), { numRuns: 2000 });
+    expect(commandAtEnd('\\' + 'a'.repeat(MAX_COMMAND_NAME))).toBe(0);
+    expect(commandAtEnd('\\' + 'a'.repeat(MAX_COMMAND_NAME + 1))).toBe(-1);
+  });
+
+  it('reads an equation of 80,000 runs in linear time', () => {
+    // Each run of α appends \alpha, then b a letter after it: the end was
+    // searched from the start of the equation each time (10 s)
+    const runs = Array.from({ length: 80_000 }, (_, i) => makeRun(i % 2 ? 'b' : 'α'));
+    const start = performance.now();
+    const latex = ommlToLatex(runs);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(latex.startsWith('\\alpha b\\alpha b')).toBe(true);
   });
 });

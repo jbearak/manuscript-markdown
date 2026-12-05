@@ -1705,13 +1705,32 @@ function translateGroupChr(children: XmlNode[]): string {
  * see letters within a single run.
  */
 function appendLatex(acc: string, chunk: string): string {
-  if (chunk && /\\[A-Za-z]+$/.test(acc) && /^[A-Za-z]/.test(chunk)) {
+  const command = chunk && /^[A-Za-z]/.test(chunk) ? commandAtEnd(acc) : -1;
+  if (command >= 0) {
     // A \left, \middle or \right delimiter such as \rangle ends with {}
     // instead, since the space would export as a space. Other commands keep
     // the space, as Markdown already written with them does.
-    return acc + (/\\(?:left|middle|right)\\[A-Za-z]+$/.test(acc) ? '{}' : ' ') + chunk;
+    return acc + (/\\(?:left|middle|right)$/.test(acc.slice(Math.max(0, command - 7), command)) ? '{}' : ' ') + chunk;
   }
   return acc + chunk;
+}
+
+/** The longest command name commandAtEnd finds */
+export const MAX_COMMAND_NAME = 64;
+
+/**
+ * Where `latex` ends in a command named with letters, as /\\[A-Za-z]+$/
+ * finds one, the index of its backslash, else -1. It looks back from the
+ * end only, as that regex tries every backslash in the string, which made
+ * appending each run of a long equation quadratic (40k runs took 16 s).
+ * A name longer than MAX_COMMAND_NAME letters, which no command has, isn't
+ * one, so a long run of letters is never scanned again on each append.
+ */
+export function commandAtEnd(latex: string): number {
+  let i = latex.length;
+  const stop = Math.max(0, latex.length - MAX_COMMAND_NAME);
+  while (i > stop && /[A-Za-z]/.test(latex[i - 1])) i--;
+  return i < latex.length && i > 0 && latex[i - 1] === '\\' ? i - 1 : -1;
 }
 
 /** Dispatch a single parsed node to the appropriate translator. */
@@ -2152,7 +2171,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     // Accepting or rejecting the change joins what's on either side of the
     // markup to its content, so {} keeps a command from running into a letter
     // there, as in \alpha{}{++x++}. A space would export as a space in both.
-    if (/\\[A-Za-z]+$/.test(result) || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
+    if (commandAtEnd(result) >= 0 || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
       result += '{}';
     }
     result += markup;

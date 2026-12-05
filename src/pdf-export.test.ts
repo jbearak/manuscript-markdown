@@ -1299,6 +1299,16 @@ describe('footnote numbering', () => {
 // Page counts held to LibreOffice's, given its soffice program in
 // MANUSCRIPT_MARKDOWN_SOFFICE (CI has none)
 const soffice = process.env.MANUSCRIPT_MARKDOWN_SOFFICE;
+describe('a long equation', () => {
+  it('names each font once in its page\'s resources', async () => {
+    // pdf-lib names the font anew on each draw it's given, and copies every
+    // name to find a new one: an equation of n glyphs on one page took n²
+    const { doc } = await pdfOf('$' + '$' + 'a+'.repeat(5000) + 'b' + '$' + '$\n');
+    const fonts = doc.getPage(0).node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
+    expect(fonts.keys().length).toBeLessThan(10);
+  });
+});
+
 describe.if(!!soffice)('page counts against LibreOffice', () => {
   it('matches the sample and the docs within tolerance', async () => {
     const { libreOfficePdf, pageCount, tolerance } = await import('../scripts/pdf-page-parity');
