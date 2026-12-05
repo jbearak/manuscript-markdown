@@ -2305,14 +2305,22 @@ describe('Grid table preview', () => {
   });
 
   it('renders a grid table of many rows in time linear in their number', () => {
-    // Each cell looked its row up among the body's rows, which went
-    // quadratic in their number
-    const rows = Array.from({ length: 250000 }, () => ({ cells: ['x'], header: false }));
-    const placeholder = GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify({ rows })).toString('base64') + ' -->';
+    // Each cell of a table without a header looked its row up among the
+    // body's rows, which went quadratic in their number: four times as long
+    // as the same table with a header row, which skipped the lookup. Timed
+    // against that table, as a CI runner several times slower took an
+    // absolute bound past its limit.
+    const table = (header: boolean) => GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify({
+      rows: Array.from({ length: 200000 }, (_, i) => ({ cells: ['x'], header: header && i === 0 })),
+    })).toString('base64') + ' -->';
+    const headerless = table(false);
+    const headed = table(true);
     let html = '';
-    expect(fastestRun(() => { html = renderWithPlugin(placeholder); }, 1)).toBeLessThan(2000);
+    const withHeader = fastestRun(() => renderWithPlugin(headed), 1);
+    const withoutHeader = fastestRun(() => { html = renderWithPlugin(headerless); }, 1);
+    expect(withoutHeader).toBeLessThan(2 * withHeader + 200);
     expect(html.split('<th>').length - 1).toBe(1);
-    expect(html.split('<td>').length - 1).toBe(249999);
+    expect(html.split('<td>').length - 1).toBe(199999);
   }, 120000);
 
   it('renders runs of three dollars, among others, in time linear in their number', () => {
