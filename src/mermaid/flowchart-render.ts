@@ -14,6 +14,9 @@ import { THEME } from './theme';
 /** The most nodes and edges a flowchart may have: past these, layout's
  *  passes would take too long to run on each keystroke */
 export const MAX_NODES = 250;
+/** The most edges layout lays out, an edge to a subgraph counting one
+ *  for each member it runs to */
+const MAX_LAYOUT_EDGES = 2000;
 /** The most dummy nodes long edges may add */
 const MAX_SPAN_TOTAL = 4000;
 
@@ -236,6 +239,8 @@ export function renderFlowchart(chart: Flowchart): Scene {
     const froms = ends(e.from, 'from'), tos = ends(e.to, 'to');
     drawnAs.push(layoutEdges.length);
     let first = true;
+    // An edge to a subgraph is as many as it has ends: those too count
+    if (layoutEdges.length + froms.length * tos.length > MAX_LAYOUT_EDGES) throw new MermaidError('Too many edges to draw, counting those to subgraphs\' members');
     for (const f of froms) for (const t of tos) {
       layoutEdges.push({ from: f, to: t, minlen: e.length, weight: e.stroke === 'invisible' || !first ? 1 : 2, label: first && l ? { width: across(l.width, l.height), height: down(l.width, l.height) } : undefined });
       first = false;

@@ -230,6 +230,22 @@ describe('drawing', () => {
     expect(renderMermaid(big)).toMatchObject({ ok: false, error: expect.stringContaining('Too many nodes') });
   });
 
+  it('refuses layouts whose subgraph edges, long edges or deep subgraphs would take too long', () => {
+    const members = (p: string) => Array.from({ length: 24 }, (_, i) => p + i).join('\n');
+    const groups = 'graph TD\nsubgraph s\n' + members('a') + '\nend\nsubgraph t\n' + members('b') + '\nend\n' + Array.from({ length: 40 }, () => 's --> t').join('\n');
+    expect(renderMermaid(groups)).toMatchObject({ ok: false, error: expect.stringContaining('Too many edges') });
+    const long = 'graph TD\nA ' + '-'.repeat(2000) + '> B\n' + Array.from({ length: 100 }, () => 'A --> B').join('\n');
+    expect(renderMermaid(long)).toMatchObject({ ok: false, error: 'Edges too long to draw' });
+    const deep = 'graph TD\n' + Array.from({ length: 200 }, (_, i) => 'subgraph s' + i).join('\n') + '\nA ' + '-'.repeat(3000) + '> B\n' + 'end\n'.repeat(200);
+    const r = renderMermaid(deep);
+    expect(r.ok).toBe(false);
+  });
+
+  it('rasterizes a dash too small to see without hanging', () => {
+    const scene: Scene = { width: 20, height: 20, background: '#ffffff', shapes: [{ kind: 'line', x1: 0, y1: 10, x2: 20, y2: 10, paint: { stroke: '#000000', dash: [1e-20, 1e-20] } }] };
+    expect(sceneToPng(scene, 1).length).toBeGreaterThan(0);
+  });
+
   it('never throws, on any text', () => {
     fc.assert(fc.property(fc.string({ maxLength: 200 }), fc.constantFrom('graph TD\n', 'flowchart LR\n', ''), (body, head) => {
       const r = renderMermaid(head + body);
@@ -325,6 +341,17 @@ describe('Word export and import', () => {
       const back = await convertDocx((await convertMdToDocx(md)).docx);
       expect(back.markdown, md).toBe(md);
     }
+  });
+
+  it('leaves a picture whose paragraph mark is a tracked change a picture', async () => {
+    const { docx } = await convertMdToDocx(doc('```mermaid\ngraph LR\n  A --> B\n```'));
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const marked = xml.replace(/(<w:p[ >][^>]*>|<w:p>)(<w:r><w:drawing>)/, '$1<w:pPr><w:rPr><w:ins w:id="990" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>$2');
+    expect(marked).not.toBe(xml);
+    zip.file('word/document.xml', marked);
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).not.toContain('```mermaid');
   });
 
   it('keeps the PNG of a diagram whose copy Word put in a table', async () => {

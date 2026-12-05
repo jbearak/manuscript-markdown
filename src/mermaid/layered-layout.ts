@@ -21,6 +21,10 @@
 // runs more than a fixed number of passes.
 
 import { maxOf } from '../arrays';
+import { MermaidError } from './common';
+
+/** The most dummy and border nodes a layout makes */
+const MAX_DUMMIES = 20_000;
 
 export interface LayoutNodeInput { id: string; width: number; height: number; cluster?: string }
 export interface LayoutEdgeInput { from: string; to: string; minlen: number; weight: number; label?: { width: number; height: number } }
@@ -158,6 +162,13 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
     for (const n of nodes) n.rank -= min;
   }
 
+  // The dummies long edges take, and the border nodes clusters take, past
+  // which layout's passes would take too long: counted from the ranks
+  // before any is made
+  let dummies = 0;
+  for (const e of edges) if (e.from !== e.to) dummies += Math.max(0, Math.abs(nodes[e.to].rank - nodes[e.from].rank) - 1);
+  if (dummies > MAX_DUMMIES) throw new MermaidError('Edges too long to draw');
+
   // --- 3. Dummies ---
   const chains: number[][] = []; // per edge: the nodes from its (layout) source to target
   const labelOf = new Map<number, number>(); // edge index -> label dummy
@@ -188,6 +199,9 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
       clusterRanks.set(c, cur ? [Math.min(cur[0], n.rank), Math.max(cur[1], n.rank)] : [n.rank, n.rank]);
     }
   }
+  let borderCount = 0;
+  for (const [, [r0, r1]] of clusterRanks) borderCount += 2 * (r1 - r0 + 1);
+  if (borderCount > MAX_DUMMIES) throw new MermaidError('Subgraphs too deep to draw');
   const borders = new Map<string, { left: number[]; right: number[] }>();
   const chainEdges: Array<[number, number]> = []; // border to the next rank's
   for (const c of clustersIn) {

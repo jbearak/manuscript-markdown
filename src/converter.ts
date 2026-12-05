@@ -7116,7 +7116,7 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
   const fenced = new Set<string>();
   const plain = (item: ContentItem | undefined): boolean => item?.type === 'para' && !item.headingLevel && !item.listMeta && !item.isTitle
     && !item.blockquoteLevel && !item.listContinuation && !item.itemContinuation && !item.alertType && !item.isCodeBlock && !item.customStyleName
-    && item.taskLevel === undefined && item.unnumberedListLevel === undefined && !item.paraMarkRevision;
+    && item.taskLevel === undefined && item.unnumberedListLevel === undefined && !item.paraMarkRevision && !item.generatedListContinuation;
   // What can come right before a paragraph of the body's that isn't a para
   // item: a section's or the bibliography's place, or a table
   const sectionOrTable = (item: ContentItem) => item.type === 'table' || item.type === 'landscape_open' || item.type === 'landscape_close'
@@ -7124,7 +7124,9 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
   content.forEach((item, i) => {
     if (item.type !== 'image' || item.diagramFence === undefined) return;
     const prev = content[i - 1], next = content[i + 1];
-    if ((i === 0 || plain(prev) || sectionOrTable(prev)) && (next === undefined || isStructuralBoundaryItem(next))
+    // Nor where a tracked change joins its paragraph to the one before or after
+    const tracked = (p: ContentItem | undefined) => p?.type === 'para' && !!p.breakRevision;
+    if ((i === 0 || plain(prev) || sectionOrTable(prev)) && (next === undefined || isStructuralBoundaryItem(next)) && !tracked(prev) && !tracked(next)
       && !item.revision && item.commentIds.size === 0 && !item.href && !item.figure) {
       item.diagram = item.diagramFence;
       fenced.add(item.src);

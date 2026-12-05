@@ -218,7 +218,8 @@ function paint(canvas: Canvas, outlines: Array<{ pts: Pt[]; closed: boolean }>, 
   const width = Math.max(0.5, (p.strokeWidth ?? 1) * scale);
   const rings: Pt[][] = [];
   for (const o of outlines) {
-    const parts = p.dash && p.dash.length ? dashes(o.pts, p.dash.map(n => n * scale), o.closed) : [o.pts];
+    // No dash or gap under half a pixel, as each must move along the line
+    const parts = p.dash && p.dash.length ? dashes(o.pts, p.dash.map(n => n === 0 ? 0 : Math.max(0.5, n * scale)), o.closed) : [o.pts];
     for (const part of parts) pushAll(rings, strokeRings(part, width, o.closed && !(p.dash && p.dash.length)));
   }
   canvas.fill(rings, stroke);
