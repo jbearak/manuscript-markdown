@@ -8,7 +8,7 @@ import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
+import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
@@ -1999,10 +1999,14 @@ function styleById(styles: StylesById, id: string | undefined): StyleProperties 
 }
 
 /** A style and its bases, each once, nearest first, as Word reads a
- *  style's own properties before its base's */
+ *  style's own properties before its base's, at most MAX_STYLE_CHAIN */
 function styleChain(styles: StylesById, style: StyleProperties | undefined): StyleProperties[] {
   const chain: StyleProperties[] = [];
-  for (; style && !chain.includes(style); style = styleById(styles, style.basedOn)) chain.push(style);
+  const seen = new Set<StyleProperties>();
+  for (; style && !seen.has(style) && chain.length < MAX_STYLE_CHAIN; style = styleById(styles, style.basedOn)) {
+    seen.add(style);
+    chain.push(style);
+  }
   return chain;
 }
 
@@ -7073,6 +7077,10 @@ export interface ImageExtractionEntry {
 interface ImageFiles {
   entries: ImageExtractionEntry[];
   filenames: Map<string, string>;
+  /** The name each image's own name gave each media, by the two (see imageFilename) */
+  given?: Map<string, string>;
+  /** The number each name's -2, -3 and so on has reached (see imageFilename) */
+  reached?: Map<string, number>;
 }
 
 /** A relationship's media target as its path in the package */
@@ -7086,14 +7094,29 @@ function mediaZipPath(target: string): string {
 }
 
 /** The file name an image's media takes: its own, or where another
- *  media's has it, the first with -2, -3 and so on that none has */
+ *  media's has it, the first with -2, -3 and so on that none has. Names
+ *  are never given up, so the next look for one starts where the last
+ *  ended, and the name a media had before is remembered: a file of 16,000
+ *  pictures all named x.png took 12 s when each looked from x.png on. */
 function imageFilename(files: ImageFiles, filename: string, mediaPath: string): string {
   const media = mediaZipPath(mediaPath);
+  const holder = files.filenames.get(filename);
+  if (holder === undefined || holder === media) return filename;
+  const given = files.given ??= new Map();
+  const reached = files.reached ??= new Map();
+  const key = filename + '\0' + media;
+  const before = given.get(key);
+  if (before !== undefined) return before;
   const dot = filename.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [filename.slice(0, dot), filename.slice(dot)] : [filename, ''];
-  for (let n = 1, name = filename; ; name = stem + '-' + ++n + ext) {
+  for (let n = reached.get(filename) ?? 2; ; n++) {
+    const name = stem + '-' + n + ext;
     const holder = files.filenames.get(name);
-    if (holder === undefined || holder === media) return name;
+    if (holder === undefined || holder === media) {
+      reached.set(filename, n);
+      given.set(key, name);
+      return name;
+    }
   }
 }
 
@@ -7775,6 +7798,10 @@ function tableTextFont(tblChildren: XmlNode[], layouts: StyleLayouts | undefined
   return font && { name: font.value, inherited: font.inherited };
 }
 
+/** The most row-and-column-run places computeRowspans reads for a table's
+ *  merged cells */
+export const MAX_MERGE_SCAN = 10_000_000;
+
 /**
  * Convert raw rows (with vMerge annotations) into clean TableRows with numeric rowspan.
  * Continuation cells (vMerge without val="restart") are removed and the originating
@@ -7783,7 +7810,6 @@ function tableTextFont(tblChildren: XmlNode[], layouts: StyleLayouts | undefined
 export function computeRowspans(
   rawRows: Array<{ isHeader: boolean; cells: Array<{ paragraphs: ContentItem[][]; marks?: (RevisionInfo | undefined)[]; colspan: number; vMergeType?: 'restart' | 'continue'; align?: TableAlign }>; revision?: RevisionInfo }>
 ): TableRow[] {
-  // Build a 2D grid: grid[rowIdx][gridCol] = reference to the raw cell
   const numRows = rawRows.length;
   // Determine total grid columns
   let totalCols = 0;
@@ -7793,43 +7819,57 @@ export function computeRowspans(
     if (cols > totalCols) totalCols = cols;
   }
 
-  // Map (rowIdx, gridCol) -> cell reference
-  type CellRef = { rowIdx: number; cellIdx: number; cell: typeof rawRows[0]['cells'][0] };
-  const grid: (CellRef | undefined)[][] = [];
-  for (let r = 0; r < numRows; r++) {
-    const gridRow: (CellRef | undefined)[] = new Array(totalCols).fill(undefined);
+  // The grid columns from one cell's edge, in any row, to the next are
+  // covered by the same cells in every row, so the scan below reads the
+  // first of each such run only: its work and memory follow the cells, not
+  // the columns a w:gridSpan declares, which a hostile file sets to 10^8
+  // (11 GB for a 1 KB file when this scanned every column)
+  const edges = new Set<number>([0]);
+  for (const row of rawRows) {
     let col = 0;
-    for (let ci = 0; ci < rawRows[r].cells.length; ci++) {
-      const cell = rawRows[r].cells[ci];
-      for (let s = 0; s < cell.colspan && col + s < totalCols; s++) {
-        gridRow[col + s] = { rowIdx: r, cellIdx: ci, cell };
-      }
+    for (const cell of row.cells) {
       col += cell.colspan;
+      if (col < totalCols) edges.add(col);
     }
-    grid.push(gridRow);
   }
+  // Where rows' edges are staggered there are about as many runs as cells,
+  // and the scan reads each in every row: a table past MAX_MERGE_SCAN of
+  // those, which Word's 63 columns keep far from, keeps its merged cells
+  // apart rather than take seconds (9 s for 17 MB of rows)
+  const runStarts = edges.size * numRows <= MAX_MERGE_SCAN ? [...edges].sort((a, b) => a - b) : [];
+  // Each row's cell covering the column the scan is at (`covering`, -1
+  // where none does), found by walking the row's cells as the column grows
+  const cellAt = new Array<number>(numRows).fill(0);
+  const cellStart = new Array<number>(numRows).fill(0);
+  const covering = new Array<number>(numRows).fill(-1);
 
   // For each column, scan downward: when "restart" found, count consecutive "continue" below
   const rowspanMap = new Map<string, number>(); // "rowIdx,cellIdx" -> rowspan
   const continuationCells = new Set<string>(); // "rowIdx,cellIdx" to remove
 
-  for (let col = 0; col < totalCols; col++) {
+  for (const col of runStarts) {
     for (let r = 0; r < numRows; r++) {
-      const ref = grid[r][col];
-      if (!ref) continue;
-      if (ref.cell.vMergeType === 'restart') {
+      const cells = rawRows[r].cells;
+      while (cellAt[r] < cells.length && cellStart[r] + cells[cellAt[r]].colspan <= col) {
+        cellStart[r] += cells[cellAt[r]].colspan;
+        cellAt[r]++;
+      }
+      covering[r] = cellAt[r] < cells.length ? cellAt[r] : -1;
+    }
+    for (let r = 0; r < numRows; r++) {
+      if (covering[r] < 0) continue;
+      if (rawRows[r].cells[covering[r]].vMergeType === 'restart') {
         let span = 1;
         for (let r2 = r + 1; r2 < numRows; r2++) {
-          const ref2 = grid[r2][col];
-          if (ref2 && ref2.cell.vMergeType === 'continue') {
+          if (covering[r2] >= 0 && rawRows[r2].cells[covering[r2]].vMergeType === 'continue') {
             span++;
-            continuationCells.add(r2 + ',' + ref2.cellIdx);
+            continuationCells.add(r2 + ',' + covering[r2]);
           } else {
             break;
           }
         }
         if (span > 1) {
-          rowspanMap.set(r + ',' + ref.cellIdx, span);
+          rowspanMap.set(r + ',' + covering[r], span);
         }
       }
     }

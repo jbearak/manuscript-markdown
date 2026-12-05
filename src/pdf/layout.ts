@@ -699,11 +699,19 @@ export class Layout {
     const total = cols.reduce((a, b) => a + b, 0);
     const offset = t.jc === 'center' ? (width - total) / 2 : t.jc === 'right' ? width - total : t.indent;
     const headers: Item[] = [];
+    // Where each grid column starts (and, last, where the grid ends), so a
+    // cell's place takes no sum over the columns before it: a row of 64,000
+    // cells took 8 s
+    const starts = [0];
+    for (const c of cols) starts.push(starts[starts.length - 1] + c);
     const rows = t.rows.map(row => {
       let col = 0;
       return row.cells.map(cell => {
-        const x = cols.slice(0, col).reduce((a, b) => a + b, 0);
-        const w = cols.slice(col, col + cell.span).reduce((a, b) => a + b, 0) || width / Math.max(row.cells.length, 1);
+        const x = starts[Math.min(col, cols.length)];
+        // (added up, as before, rather than the difference of two starts, which can differ in its last bit)
+        let w = 0;
+        for (let i = col; i < Math.min(col + cell.span, cols.length); i++) w += cols[i];
+        w ||= width / Math.max(row.cells.length, 1);
         const startCol = col;
         col += cell.span;
         const inner = Math.max(w - cell.margins.left - cell.margins.right, 1);

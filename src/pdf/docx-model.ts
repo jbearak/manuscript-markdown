@@ -16,7 +16,7 @@ import { posix } from 'path';
 import { pushAll } from '../arrays';
 import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
-import { xmlTwips } from '../xml-elements';
+import { MAX_STYLE_CHAIN, xmlTwips } from '../xml-elements';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -430,18 +430,18 @@ class Styles {
     }
   }
 
-  /** A style and those it's based on, the furthest first */
+  /** A style and those it's based on, the furthest first, at most MAX_STYLE_CHAIN */
   chain(id: string | undefined): Style[] {
     const out: Style[] = [];
     const seen = new Set<string>();
-    while (id && !seen.has(id)) {
+    while (id && !seen.has(id) && out.length < MAX_STYLE_CHAIN) {
       seen.add(id);
       const style = this.byId.get(id);
       if (!style) break;
-      out.unshift(style);
+      out.push(style);
       id = style.basedOn;
     }
-    return out;
+    return out.reverse();
   }
 }
 
@@ -763,7 +763,8 @@ class Reader {
         const fill = attr(child(tcPr, 'shd'), 'fill');
         const va = attr(child(tcPr, 'vAlign'), 'val');
         row.cells.push({
-          span: num(attr(child(tcPr, 'gridSpan'), 'val')) ?? 1,
+          // (a whole number of grid columns, not below 0, as layout indexes the grid with it)
+          span: Math.max(0, Math.trunc(num(attr(child(tcPr, 'gridSpan'), 'val')) ?? 1)),
           vMerge: vMerge ? (attr(vMerge, 'val') === 'restart' ? 'restart' : 'continue') : undefined,
           blocks: this.blocks(tc),
           borders: cellBorders,

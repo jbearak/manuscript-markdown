@@ -174,6 +174,13 @@ export function xmlTwips(value: string | undefined, signed = false): number | un
   return (signed ? xmlInteger(value) : xmlNumber(value)) ?? universalMeasure(value, signed, TWIPS_PER_UNIT);
 }
 
+/** The most styles a reader of a style's text walks along its w:basedOn,
+ *  the style's own first, as import's styleChain (converter.ts) and PDF
+ *  export's (pdf/docx-model.ts) do for each paragraph or cell: Word's own
+ *  styles go a few deep, and a hostile file's 20,000 took 18 s to import
+ *  and 46 s to lay out */
+export const MAX_STYLE_CHAIN = 100;
+
 // An integer as an xsd:integer is written (see xmlInteger)
 const XML_INTEGER = /^[ \t\r\n]*[+-]?\d+[ \t\r\n]*$/;
 
