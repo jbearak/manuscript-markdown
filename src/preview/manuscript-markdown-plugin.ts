@@ -1347,6 +1347,10 @@ function pushCriticMathParts(state: StateInline, parts: CriticMathPart[]): void 
 /** Parse CriticMarkup inside a single-dollar inline equation before VS Code's math rule consumes it. */
 function parseCriticMarkupInInlineMath(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
+  // A display equation's $$, which this rule leaves, before its close is
+  // looked for: of text of runs of three, with no run of two to close one,
+  // each run's last two looked to the end of the text, quadratic in them
+  if (state.src.charCodeAt(start + 1) === 0x24) return false;
   const match = findDollarMathAt(state.src, start);
   if (!match) return false;
   if (match.kind === 'currency') {
@@ -2381,10 +2385,10 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
 
   if (bodyRows.length > 0) {
     state.push('tbody_open', 'tbody', 1);
-    for (const row of bodyRows) {
+    for (const [ri, row] of bodyRows.entries()) {
       state.push('tr_open', 'tr', 1);
       for (const [ci, cellText] of row.cells.entries()) {
-        const tag = headerRows.length === 0 && bodyRows.indexOf(row) === 0 ? 'th' : 'td';
+        const tag = headerRows.length === 0 && ri === 0 ? 'th' : 'td';
         const open = state.push(tag + '_open', tag, 1);
         if (gridColumnAlign(gridData, ci)) open.attrSet('style', 'text-align:' + gridColumnAlign(gridData, ci));
         const inlineTok = state.push('inline', '', 0);

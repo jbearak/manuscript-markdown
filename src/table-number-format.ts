@@ -45,7 +45,11 @@ export interface TableNumberFormatWarning {
   end: number;
 }
 
-const DIRECTIVE_RE = /^\s*<!--\s*table-(digits|decimal-mark|digit-grouping):\s*(.+?)\s*-->\s*$/i;
+// The directive's name and its value, to the --> that ends its line, with
+// the whitespace around it, which its parser trims (see directiveValue). A
+// lazy value between runs of whitespace backtracked cubically on a run with
+// no --> after it.
+const DIRECTIVE_RE = /^\s*<!--\s*table-(digits|decimal-mark|digit-grouping):([\s\S]*)-->\s*$/i;
 const NUMERIC_TOKEN_RE = /[+-]?(?:\d{1,3}(?:[ ,.\u00a0\u202f]\d{3})+(?!\d)|\d+)(?:[.,\u00b7]\d+)?(?:[eE][+-]?\d+)?(?:[ \u00a0\u202f]?%)?/g;
 const ALLOWED_REMAINDER_RE = /^[\s()[\]{}$\u00a3\u20ac\u00a5+\-\u2013\u2014\u00b1,;:/]*$/;
 const CURRENCY_CODE_RE = /\b(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|NZD|CNY|RMB|INR|KRW|RUB|BRL|MXN|ZAR|SEK|NOK|DKK|PLN|CZK|HUF|TRY|ILS|AED|SAR|SGD|HKD|TWD|THB)\b/;
@@ -68,9 +72,17 @@ interface ParsedTableNumberDirective {
   error?: string;
 }
 
+/** Whether DIRECTIVE_RE's value, with its whitespace, is one: what's in
+ *  it past its whitespace on one line, or, where that's nothing, a space
+ *  or a tab, as the directive's lazy value, (.+?), read it */
+function directiveValue(value: string): boolean {
+  const text = value.trim();
+  return text ? !/[\n\r\u2028\u2029]/.test(text) : /[^\S\n\r\u2028\u2029]/.test(value);
+}
+
 function parseDirective(line: string): ParsedTableNumberDirective | undefined {
   const match = line.match(DIRECTIVE_RE);
-  if (!match) return undefined;
+  if (!match || !directiveValue(match[2])) return undefined;
   const key = match[1].toLowerCase();
   const raw = match[2];
   const value = key === 'digits' ? parseTableDigits(raw)
@@ -1252,7 +1264,9 @@ function formatPipeRow(line: string, format: TableNumberFormat, warnings: string
     // The whitespace after what is left, which a cell of whitespace alone
     // has none of, or it went in twice
     const leading = cell.match(/^\s*/)?.[0] ?? '';
-    const trailing = cell.slice(leading.length).match(/\s*$/)?.[0] ?? '';
+    // (trimEnd, as /\s*$/ rescanned a run of whitespace inside the cell from each of its characters)
+    const rest = cell.slice(leading.length);
+    const trailing = rest.slice(rest.trimEnd().length);
     return leading + formatTextCell(cell.trim(), format, warnings) + trailing;
   });
   return parsed.prefix + cells.join('|') + parsed.suffix;
@@ -1261,7 +1275,11 @@ function formatPipeRow(line: string, format: TableNumberFormat, warnings: string
 function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings: string[]): string {
   const start = line.indexOf(GRID_TABLE_PLACEHOLDER_PREFIX);
   if (start < 0) return line;
-  const encoded = line.slice(start + GRID_TABLE_PLACEHOLDER_PREFIX.length).replace(/\s*-->\s*$/, '').trim();
+  // Without the --> that ends it, found from the end, as /\s*-->\s*$/
+  // rescanned each run of whitespace from each of its characters
+  const rest = line.slice(start + GRID_TABLE_PLACEHOLDER_PREFIX.length);
+  const end = rest.trimEnd();
+  const encoded = (end.endsWith('-->') ? end.slice(0, -3) : rest).trim();
   try {
     const data = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as GridTableData;
     for (const row of data.rows) row.cells = row.cells.map(cell => formatTextCell(cell, format, warnings));

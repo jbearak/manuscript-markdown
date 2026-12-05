@@ -19,6 +19,7 @@ import {
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, matchCriticHeadingPrefix } from '../critic-markup';
 import { parseMd } from '../md-to-docx';
 import { fastestRun } from '../test-timing';
+import { GRID_TABLE_PLACEHOLDER_PREFIX } from '../grid-table-preprocess';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -2302,6 +2303,36 @@ describe('Grid table preview', () => {
     expect(html).toContain('<td>');
     expect(html).toContain('A');
   });
+
+  it('renders a grid table of many rows in time linear in their number', () => {
+    // Each cell of a table without a header looked its row up among the
+    // body's rows, which went quadratic in their number: four times as long
+    // as the same table with a header row, which skipped the lookup. Timed
+    // against that table, as a CI runner several times slower took an
+    // absolute bound past its limit.
+    const table = (header: boolean) => GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify({
+      rows: Array.from({ length: 200000 }, (_, i) => ({ cells: ['x'], header: header && i === 0 })),
+    })).toString('base64') + ' -->';
+    const headerless = table(false);
+    const headed = table(true);
+    let html = '';
+    const withHeader = fastestRun(() => renderWithPlugin(headed), 1);
+    const withoutHeader = fastestRun(() => { html = renderWithPlugin(headerless); }, 1);
+    expect(withoutHeader).toBeLessThan(2 * withHeader + 200);
+    expect(html.split('<th>').length - 1).toBe(1);
+    expect(html.split('<td>').length - 1).toBe(199999);
+  }, 120000);
+
+  it('renders runs of three dollars, among others, in time linear in their number', () => {
+    // Each run's last two looked for a display equation's close, a run of
+    // two exactly, to the text's end: 160 KB took 8 s
+    const d = (n: number) => '$'.repeat(n);
+    for (const unit of [d(3) + ' ', d(3) + ' ' + d(1) + 'a ', 'a' + d(1) + ' ' + d(3) + ' ', d(3) + ' \\' + d(1) + ' ']) {
+      const text = unit.repeat(Math.ceil(200000 / unit.length));
+      expect(fastestRun(() => renderWithPlugin(text), 1)).toBeLessThan(2000);
+    }
+    expect(renderWithPlugin('a ' + d(1) + 'x' + d(1) + ' b')).toContain('x');
+  }, 120000);
 
   it('renders grid table without header', () => {
     const gridMd = [

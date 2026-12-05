@@ -116,6 +116,31 @@ export interface GridTableSourceMapEntry {
   sourceEnd: number;
 }
 
+/** The entry of `sourceMap` whose placeholder holds `start` to `end` in
+ *  the output, found by bisection: its entries are in order and apart, one
+ *  placeholder line each, so a long document's many tables' warnings
+ *  don't each scan them all */
+export function gridTableSourceAt(sourceMap: readonly GridTableSourceMapEntry[], start: number, end: number): GridTableSourceMapEntry | undefined {
+  let lo = 0;
+  let hi = sourceMap.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sourceMap[mid].outputStart <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const entry = sourceMap[lo - 1];
+  return entry && end <= entry.outputEnd ? entry : undefined;
+}
+
+/** `text` without the spaces and tabs at its end, found from the end, as
+ *  /[ \t]+$/ rescanned a run of them inside a cell from each of its
+ *  characters */
+function withoutTrailingBlanks(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+  return text.slice(0, end);
+}
+
 export interface GridTablePreprocessResult {
   output: string;
   sourceMap: GridTableSourceMapEntry[];
@@ -379,7 +404,7 @@ function parseGridTable(lines: string[]): GridTableData | null {
           // line after the first, a paragraph's text after a line end drops,
           // as Markdown reads it, but a comment, or other text Markdown keeps
           // raw, keeps, as in a paragraph
-          const cellLines = lineCells.map((cells, k) => cells[col].replace(k === 0 ? /^[ \t]+/ : /^[ \t]/, '').replace(/[ \t]+$/, ''));
+          const cellLines = lineCells.map((cells, k) => withoutTrailingBlanks(cells[col].replace(k === 0 ? /^[ \t]+/ : /^[ \t]/, '')));
 
           // Blank lines at a cell's end pad it to its row's height, as Pandoc
           // reads them, and aren't line breaks, but a backslash before them

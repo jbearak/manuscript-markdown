@@ -481,6 +481,20 @@ describe('parseBibDataFromText / findBibKeyAtOffset', () => {
 
 
 describe('findBibFieldLinkAtLine', () => {
+	// A lazy value between runs of whitespace backtracked cubically on a
+	// line with no } or " to end it: 4,000 spaces took 8 s on each hover
+	test('reads a line of spaces with no } or " in linear time', () => {
+		// (enough that the cubic regex took seconds)
+		const spaces = ' '.repeat(4000);
+		for (const line of ['doi={' + spaces, 'url = "' + spaces, 'doi={' + spaces + 'x' + spaces + '}']) {
+			expect(fastestRun(() => findBibFieldLinkAtLine(line), 1)).toBeLessThan(1000);
+		}
+		expect(fastestRun(() => findBibFileFieldAtLine('file={' + spaces), 1)).toBeLessThan(1000);
+		expect(findBibFieldLinkAtLine('doi={' + spaces + '}')).toBeUndefined();
+		expect(findBibFieldLinkAtLine('  doi = { 10.1234/test \t},')?.value).toBe('10.1234/test');
+		expect(findBibFileFieldAtLine('  file = { :a.pdf:PDF }')?.[0].filePath).toBe('a.pdf');
+	}, 60000);
+
 	test('detects DOI with brace delimiters', () => {
 		const result = findBibFieldLinkAtLine('  doi = {10.1234/test},');
 		expect(result).toBeDefined();

@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import { getCslCompletionContext, getCslFieldInfo, shouldAutoTriggerSuggestFromChanges } from './csl-language';
 import { isCslAvailable } from '../csl-loader';
+import { fastestRun } from '../test-timing';
 
 describe('getCslCompletionContext', () => {
 	test('returns context when cursor is after "csl: " in frontmatter', () => {
@@ -110,6 +111,16 @@ describe('getCslCompletionContext', () => {
 });
 
 describe('getCslFieldInfo', () => {
+	// /\s*$/ from each character of a run of spaces inside the value, on
+	// each edit, took 2.5 s on 80,000
+	test('reads a value with a long run of spaces inside in linear time', () => {
+		const text = '---\ncsl: a' + ' '.repeat(200000) + 'b \n---\n';
+		let info: ReturnType<typeof getCslFieldInfo>;
+		expect(fastestRun(() => { info = getCslFieldInfo(text); }, 1)).toBeLessThan(1000);
+		expect(info!.valueEnd - info!.valueStart).toBe(200002);
+		expect(info!.value.length).toBe(200002);
+	}, 60000);
+
 	test('extracts style name and range from frontmatter', () => {
 		const text = '---\ncsl: apa\n---\n\nBody.';
 		const info = getCslFieldInfo(text);

@@ -602,6 +602,32 @@ describe('cross-references in linear time', () => {
     // took past the default 5s over all the units; the bounds above are the test
   }, 60000);
 
+  it('reads a label given many times in time linear in its number', () => {
+    // Each of a label's matches scanned all its captions, which took 9 s
+    // on 64,000 figures of one label
+    const text = '![x](a.png){#fig-a}\n\n'.repeat(80000);
+    let problems: ReturnType<typeof findCrossRefProblems> = [];
+    expect(fastestRun(() => { problems = findCrossRefProblems(text); }, 1)).toBeLessThan(4000);
+    expect(problems.length).toBe(79999);
+  }, 120000);
+
+  it('reads many labels on one line in time linear in their number', () => {
+    // Each match searched for the line's end from the line's start
+    const text = '![x](a.png){#fig-a}\n\nx ' + '{#fig-a} '.repeat(200000) + '\n';
+    let labels: ReturnType<typeof scanCrossRefLabels> = [];
+    expect(fastestRun(() => { labels = scanCrossRefLabels(text); }, 1)).toBeLessThan(2000);
+    expect(labels.length).toBe(1);
+  }, 120000);
+
+  it('reads a long run of dollars in time linear in its length', () => {
+    // Each of the run's dollars was counted to the run's end, as an
+    // equation's opening and its close, which took 3.5 s on 80,000
+    const text = '$'.repeat(200000) + '\n\n@fig-a\n';
+    let problems: ReturnType<typeof findCrossRefProblems> = [];
+    expect(fastestRun(() => { problems = findCrossRefProblems(text); }, 1)).toBeLessThan(2000);
+    expect(problems.map(problem => problem.message)).toEqual(['No figure or table is labeled {#fig-a}, so Word gets @fig-a as text.']);
+  }, 120000);
+
   it('finds a citation\'s end in a run of brackets in time linear in its length', () => {
     const md = createMarkdownIt();
     for (const unit of ['[@a ', '[@fig-a ', '[@a @fig-b ']) {

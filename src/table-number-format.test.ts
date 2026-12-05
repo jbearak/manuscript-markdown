@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { applyTableNumberSourceEdits, formatTableNumbers, validateTableNumberFormat } from './table-number-format';
-import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, gridTableSourceAt, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
+import { fastestRun } from './test-timing';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
@@ -853,5 +854,73 @@ describe('table number formatting edits', () => {
       cursor = edit.end;
     }
     expect(made + markdown.slice(cursor)).toBe(output);
+  });
+});
+
+// Regexes over runs of whitespace, each of which the language server ran on
+// every edit, went quadratic or cubic on a long run (see each)
+describe('table numbers on long runs of whitespace', () => {
+  const spaces = ' '.repeat(100000);
+
+  test('reads a directive with a long run of whitespace in linear time', () => {
+    // A lazy value between runs of whitespace with no --> after them: 5,000
+    // spaces took 6 s
+    // (fewer for the cubic case, which the regex took seconds on)
+    expect(fastestRun(() => formatTableNumbers('<!-- table-digits:' + spaces.slice(0, 4000) + '\n', {}), 1)).toBeLessThan(1000);
+    expect(fastestRun(() => formatTableNumbers('<!-- table-digits: x' + spaces + '\n', {}), 1)).toBeLessThan(1000);
+    const table = '\n| a |\n|---|\n| 1.2345 |\n';
+    expect(formatTableNumbers('<!-- table-digits:' + spaces + '2' + spaces + '-->' + table, {}).output).toContain('| 1.23 |');
+    expect(formatTableNumbers('<!-- table-digits: 2 --> -->' + table, {}).warnings).toEqual(['Invalid <!-- table-digits: 2 --> --> directive ignored.']);
+    expect(formatTableNumbers('<!-- table-digits:  -->' + table, {}).warnings).toEqual(['Invalid <!-- table-digits:  --> directive ignored.']);
+    // Not a directive, as before: no value, or a line end in it
+    expect(formatTableNumbers('<!-- table-digits:-->' + table, {}).warnings).toEqual([]);
+    expect(formatTableNumbers('<!-- table-digits: 2\r3 -->' + table, {}).warnings).toEqual([]);
+    expect(formatTableNumbers('<!-- table-digits:\r2 -->' + table, {}).output).toContain('| 1.23 |');
+  });
+
+  test('formats a cell with a long run of whitespace inside in linear time', () => {
+    // /\s*$/ from each of the run's characters took 2.4 s on 80,000
+    const input = '| a |\n|---|\n| a' + spaces + 'b |\n';
+    expect(fastestRun(() => formatTableNumbers(input, { digits: 1 }), 1)).toBeLessThan(1000);
+    expect(formatTableNumbers('| a |\n|---|\n|  1.25 \t |\n', { digits: 1 }).output).toBe('| a |\n|---|\n|  1.3 \t |\n');
+  });
+
+  test('reads a grid table placeholder with a long run of whitespace in linear time', () => {
+    // /\s*-->\s*$/ from each of the run's characters
+    const input = GRID_TABLE_PLACEHOLDER_PREFIX + spaces + '-->x\n';
+    expect(fastestRun(() => formatTableNumbers(input, {}), 1)).toBeLessThan(1000);
+  });
+
+  test('preprocesses a grid table cell with a long run of whitespace inside in linear time', () => {
+    // /[ \t]+$/ from each of the run's characters took 2.7 s on 80,000
+    const input = '+---+\n| a' + spaces + 'b |\n+---+\n';
+    let output = '';
+    expect(fastestRun(() => { output = preprocessGridTables(input); }, 1)).toBeLessThan(1000);
+    expect(output.startsWith(GRID_TABLE_PLACEHOLDER_PREFIX)).toBe(true);
+  });
+});
+
+describe('grid table source map', () => {
+  // The language server found each warning's table by a scan of every
+  // table, which went quadratic in a document of many tables with warnings
+  test('finds a warning\'s table as a scan of every table does', () => {
+    const map = Array.from({ length: 50 }, (_, i) => ({ outputStart: i * 10, outputEnd: i * 10 + 6, sourceStart: i * 20, sourceEnd: i * 20 + 9 }));
+    for (let start = -2; start < 510; start++) {
+      for (const length of [0, 1, 3, 6, 7, 12]) {
+        const end = start + length;
+        expect(gridTableSourceAt(map, start, end)).toBe(map.find(entry => start >= entry.outputStart && end <= entry.outputEnd));
+      }
+    }
+    expect(gridTableSourceAt([], 0, 0)).toBeUndefined();
+  });
+
+  test('maps each table\'s warning back to its table', () => {
+    const markdown = '<!-- table-digits: x -->\n+-----+\n| 1.5 |\n+-----+\n\n'.repeat(3);
+    const grid = preprocessGridTablesWithSourceMap(markdown);
+    const warnings = formatTableNumbers(grid.output, {}).warningDetails;
+    expect(warnings.length).toBe(3);
+    for (const warning of warnings) {
+      expect(gridTableSourceAt(grid.sourceMap, warning.start, warning.end)).toBe(grid.sourceMap.find(entry => warning.start >= entry.outputStart && warning.end <= entry.outputEnd));
+    }
   });
 });
