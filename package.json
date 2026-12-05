@@ -1606,7 +1606,7 @@
   "private": true,
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
-    "@jbearak/dta-parser": "^4.0.0",
+    "@jbearak/dta-parser": "^4.0.1",
     "@pdf-lib/fontkit": "1.1.1",
     "citeproc": "^2.4.63",
     "entities": "^4.5.0",
