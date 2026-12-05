@@ -6,6 +6,7 @@ import { parseMd } from '../md-to-docx';
 import { fastestRun } from '../test-timing';
 import {
 	buildBibFieldLink,
+	escapeMarkdownLinks,
 	canonicalizeFsPath,
 	fileEntryDisplayName,
 	findBibFieldLinkAtLine,
@@ -1046,3 +1047,25 @@ describe('formatFileEntryMarkdown', () => {
 	});
 });
 
+
+// Hovers render as Markdown that may run the extension's trusted commands,
+// so text from a .bib or .md must not be able to start a link of its own.
+describe('hover link injection', () => {
+	const injected = 'https://a.org/x)[Run](command:manuscript-markdown.openBibFile?%5B%22%2Fetc%2Fpasswd%22%5D';
+	test('a url field stays one link', () => {
+		const link = buildBibFieldLink('url', injected);
+		expect(link?.invalid).toBeFalsy();
+		const md = `[${link!.label}](${link!.url})`;
+		expect(md.match(/\]\(/g)).toHaveLength(1);
+		expect(md).not.toContain(')[');
+	});
+	test('a url with balanced parentheses still links to the same address', () => {
+		expect(buildBibFieldLink('url', 'https://en.wikipedia.org/wiki/Foo_(bar)')?.url)
+			.toBe('https://en.wikipedia.org/wiki/Foo_%28bar%29');
+	});
+	test('escapeMarkdownLinks leaves no bracket, angle or backslash unescaped', () => {
+		const out = escapeMarkdownLinks('A [Run](command:x) <command:y> \\[z]');
+		expect(out).toBe('A \\[Run\\](command:x) \\<command:y\\> \\\\\\[z\\]');
+		expect(escapeMarkdownLinks('**Bold** _it_')).toBe('**Bold** _it_');
+	});
+});

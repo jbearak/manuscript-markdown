@@ -74,6 +74,7 @@ import {
 	resolveBibliographyPathAsync,
 	scanCitationUsages,
 	uriToFsPath,
+	escapeMarkdownLinks,
 } from './citekey-language';
 import {
 	findCommentIdAtOffset,
@@ -621,7 +622,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 						return {
 							contents: {
 								kind: MarkupKind.Markdown,
-								value: stripped,
+								value: escapeMarkdownLinks(stripped),
 							},
 						};
 					}
@@ -1422,8 +1423,8 @@ function formatBibAuthorsPlain(raw: string): string {
 
 /** Markdown author string with first author bold, for hover. */
 function formatBibAuthors(raw: string): string {
-	const names = parseBibAuthorNames(raw);
-	if (names.length === 0) return raw;
+	const names = parseBibAuthorNames(raw).map(escapeMarkdownLinks);
+	if (names.length === 0) return escapeMarkdownLinks(raw);
 	names[0] = `**${names[0]}**`;
 	return joinAuthorNames(names);
 }
@@ -1432,8 +1433,12 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 	const lines: string[] = [];
 
 	const author = entry.fields.get('author');
-	const institution = bibtexFieldAsPlainText(entry, 'institution');
-	const year = entry.fields.get('year');
+	// Each field is .bib text in a hover that may run trusted commands
+	// (see escapeMarkdownLinks)
+	const institutionText = bibtexFieldAsPlainText(entry, 'institution');
+	const institution = institutionText && escapeMarkdownLinks(institutionText);
+	const yearText = entry.fields.get('year');
+	const year = yearText && escapeMarkdownLinks(yearText);
 	const formattedAuthors = author ? formatBibAuthors(author) : undefined;
 	const displayName = formattedAuthors || institution;
 	if (displayName && year) {
@@ -1446,12 +1451,12 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 
 	const title = bibtexFieldAsPlainText(entry, 'title');
 	if (title) {
-		lines.push(`**\u201C${title}\u201D**`);
+		lines.push(`**\u201C${escapeMarkdownLinks(title)}\u201D**`);
 	}
 
 	const venue = bibtexFieldAsPlainText(entry, 'journal') ?? bibtexFieldAsPlainText(entry, 'booktitle');
 	if (venue) {
-		lines.push(`*${venue}*`);
+		lines.push(`*${escapeMarkdownLinks(venue)}*`);
 	}
 
 	if (lines.length === 0) {
