@@ -235,9 +235,11 @@ function readArrow(r: Reader): Arrow | undefined {
   // or without spaces around the text (A--text-->B). An x or o right after
   // the stroke is the arrow's head, as Mermaid's lexer takes the longest
   // arrow: A--oB is A --o B, and A--option-->B is A --o ption --> B.
-  const open = /^([<xo]?)(--|==|-\.)(?=[^-=.>xo])/.exec(rest);
+  // (A dotted stroke takes a head only after its closing -, so -.o starts
+  // a label: A-.option.->B.)
+  const open = /^([<xo]?)(?:(--|==)(?=[^-=.>xo])|(-\.)(?=[^-=.>]))/.exec(rest);
   if (open) {
-    const kind = open[2];
+    const kind = open[2] ?? open[3];
     const closer = kind === '--' ? /\s*(-{2,})([>xo]?)/ : kind === '==' ? /\s*(={2,})([>xo]?)/ : /\s*(\.+-)([>xo]?)/;
     const after = rest.slice(open[0].length);
     const m = closer.exec(after);

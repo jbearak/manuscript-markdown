@@ -81,6 +81,7 @@ describe('flowchart syntax', () => {
   });
 
   it('reads labels written without spaces, and quoted labels over several lines, as Mermaid does', () => {
+    expect(parseFlowchart('graph LR\nA-.option.->B\nC-.x.->D').edges.map(e => e.from + '>' + e.to + ':' + e.label + ':' + e.stroke)).toEqual(['A>B:option:dotted', 'C>D:x:dotted']);
     const c = parseFlowchart('graph TD\nA--text-->B\nC-.maybe.->D\nE==big==>F\nG--option-->H\nI --x J --> K\nL["`one\ntwo`"] --o M\nN---oO\nP--xQ');
     // An x or o right after a stroke is its head, as Mermaid's lexer reads
     // it, so G--option-->H is G --o ption --> H
@@ -179,12 +180,15 @@ describe('drawing', () => {
     }
   });
 
-  it('widens a subgraph for its title without overlapping the one beside it', () => {
-    const { scene } = draw('flowchart TB\n  subgraph a [Review committee initial assessment]\n    x\n  end\n  subgraph b [Review committee final assessment]\n    y\n  end');
-    const boxes = scene.shapes.filter(s => s.kind === 'rect' && s.paint.fill === '#f7f9fc' && !!s.paint.stroke).map(bounds).filter(b => b !== undefined);
-    expect(boxes.length).toBe(2);
-    const [p, q] = boxes.sort((u, v) => u.x0 - v.x0);
-    expect(p.x1).toBeLessThanOrEqual(q.x0);
+  it('widens a subgraph for its title without overlapping the one beside it, each way', () => {
+    for (const [dir, edge] of [['TB', ''], ['BT', ''], ['LR', '\n  x --> y'], ['RL', '\n  x --> y'], ['TB', '\n  x --> y']]) {
+      const { scene } = draw('flowchart ' + dir + '\n  subgraph a [Review committee initial assessment]\n    x\n  end\n  subgraph b [Review committee final assessment]\n    y\n  end' + edge);
+      const boxes = scene.shapes.filter(s => s.kind === 'rect' && s.paint.fill === '#f7f9fc' && !!s.paint.stroke).map(bounds).filter(b => b !== undefined);
+      expect(boxes.length).toBe(2);
+      const [p, q] = boxes;
+      const apart = p.x1 <= q.x0 || q.x1 <= p.x0 || p.y1 <= q.y0 || q.y1 <= p.y0;
+      expect(apart, dir + edge).toBe(true);
+    }
   });
 
   it('ends an arrow into a subgraph from beside it on the box, bottom to top too', () => {
