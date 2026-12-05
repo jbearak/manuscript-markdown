@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
@@ -179,6 +180,86 @@ describe('PDF export edge cases', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // pdf-lib decodes a PNG's pixels whole, and each APNG frame's, before it
+  // refuses an animated one: a few bytes declaring 15000×15000 took 20 s
+  // and 2 GB of the extension host's memory
+  // Each line of a word wider than its line measured all the rest of it:
+  // a 20,000-character word took 6 s, and 100,000 over a minute
+  it('lays out a long word without breaks in linear time', async () => {
+    const { docx } = await convertMdToDocx('x'.repeat(60000) + '\n');
+    const start = performance.now();
+    const { pdf } = await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(10000);
+    expect((await PDFDocument.load(pdf)).getPageCount()).toBeGreaterThan(5);
+  }, 120000);
+
+  // Characters with no width, as combining marks in Liberation Serif, kept
+  // a split measuring ever longer prefixes: 4,000 of them took 20 s
+  it('splits a word with a long run of characters with no width in linear time', async () => {
+    const { docx } = await convertMdToDocx('---\nfont: Times New Roman\n---\n\n' + 'x'.repeat(60) + '\u0301'.repeat(20000) + 'x'.repeat(200) + '\n');
+    const start = performance.now();
+    await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(10000);
+  }, 120000);
+
+  describe("PNGs it doesn't decode", () => {
+    const chunk = (type: string, body: Uint8Array) => {
+      const out = Buffer.alloc(12 + body.length);
+      out.writeUInt32BE(body.length, 0);
+      out.write(type, 4, 'latin1');
+      out.set(body, 8);
+      out.writeUInt32BE(zlib.crc32(out.subarray(4, 8 + body.length)) >>> 0, 8 + body.length);
+      return out;
+    };
+    const ihdr = (size: number) => {
+      const body = Buffer.alloc(13);
+      body.writeUInt32BE(size, 0);
+      body.writeUInt32BE(size, 4);
+      body[8] = 8; // bit depth
+      body[9] = 6; // RGBA
+      return chunk('IHDR', body);
+    };
+    const frame = (seq: number, size: number) => {
+      const body = Buffer.alloc(26);
+      body.writeUInt32BE(seq, 0);
+      body.writeUInt32BE(size, 4);
+      body.writeUInt32BE(size, 8);
+      return chunk('fcTL', body);
+    };
+    const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const idat = chunk('IDAT', zlib.deflateSync(Buffer.alloc(1)));
+    const iend = chunk('IEND', new Uint8Array(0));
+    const frames: Buffer[] = [];
+    for (let k = 0; k < 40; k++) frames.push(frame(k, 5000), idat);
+    it.each([
+      ['declaring more pixels than the budget', Buffer.concat([signature, ihdr(15000), idat, iend])],
+      ['with a second IHDR that does', Buffer.concat([signature, ihdr(10), ihdr(15000), idat, iend])],
+      ['animated', Buffer.concat([signature, ihdr(5000), chunk('acTL', Buffer.alloc(8)), ...frames, iend])],
+      // Its decoder scanned past the file's end for the zero that ends a
+      // text chunk's keyword, forever
+      ['ending in a text chunk with no zero', (() => {
+        const png = Buffer.concat([signature, ihdr(10), idat, chunk('tEXt', Buffer.from('abc'))]);
+        png.fill(1, png.length - 4); // a CRC with no zero byte either
+        return png;
+      })()],
+      // Its decoder read the next chunk's header as the size
+      ['with an IHDR too short for its fields', Buffer.concat([signature, chunk('IHDR', new Uint8Array(0)), idat, iend])],
+      ['with a chunk longer than the file', Buffer.concat([signature, ihdr(10), idat, Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('PLTE')])],
+    ])('%s', async (_name, png) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
+      try {
+        writeFileSync(path.join(dir, 'big.png'), png);
+        const { docx } = await convertMdToDocx('![big](big.png){width=10px height=10px}\n', { sourceDir: dir });
+        const start = performance.now();
+        const { warnings } = await convertDocxToPdf(docx);
+        expect(performance.now() - start).toBeLessThan(3000);
+        expect(warnings.some(w => w.includes("isn't drawn"))).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 120000);
   });
 
   describe('SVG and GIF images', () => {

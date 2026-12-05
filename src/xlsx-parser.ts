@@ -1,5 +1,6 @@
 import * as XLSX from '@e965/xlsx';
-import type { HtmlTableMeta, HtmlTableRow, HtmlTableCell, HtmlTableRun, HtmlTableCellSource } from './html-table-parser';
+import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
+import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 
 export interface XlsxParseOptions {
@@ -13,9 +14,27 @@ interface SpreadsheetFormatApi {
 }
 
 /** Most cells an embedded range may hold, blanks included */
-export const MAX_XLSX_CELLS = 100_000;
+export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
 // The last row and column (0-based) an .xlsx sheet can have: 1048576, XFD
 const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
+
+/** Most bytes an embedded workbook's archive may inflate to. SheetJS
+ *  inflates all of it inside XLSX.read, before any cell limit applies, and
+ *  then holds about twice that, so a 1 MB workbook of whitespace could take
+ *  gigabytes of the extension host's or language server's memory. */
+export const MAX_XLSX_INFLATED = 128 * 1024 * 1024;
+
+/** XLSX.read, on a workbook from a document, once its archive (if it is
+ *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED */
+export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions): XLSX.WorkBook {
+  if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
+    checkZipWithinBudgetSync(data, MAX_XLSX_INFLATED);
+  }
+  // A Buffer over the same bytes, whose slices SheetJS's unzip takes as
+  // views: a Uint8Array's it copies, per directory entry, which entries
+  // naming the same part, or many small parts, multiply past the archive
+  return XLSX.read(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { ...options, type: 'buffer' });
+}
 
 const spreadsheetFormatApi = XLSX.SSF as unknown as SpreadsheetFormatApi;
 
@@ -63,7 +82,7 @@ function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | unde
  * Merged cells produce colspan/rowspan on the top-left cell.
  */
 export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTableMeta {
-	const wb = XLSX.read(data, { type: 'array', cellNF: true, cellDates: false });
+	const wb = readWorkbook(data, { cellNF: true, cellDates: false });
   const headerCount = options?.headers ?? 1;
 
   // --- Sheet resolution ---

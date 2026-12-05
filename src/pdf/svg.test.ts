@@ -7,6 +7,7 @@ import * as path from 'path';
 import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
 import { gifToPng, imageFormat } from './images';
+import { fastestRun } from '../test-timing';
 import { compileSvg, fontFamilies, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -81,6 +82,15 @@ describe('SVG values', () => {
     expect(JSON.stringify(root)).not.toContain('boom');
     expect(parseSvg(enc('<html/>'))).toBeUndefined();
   });
+
+  // A regex that dropped it rescanned the text from each <!DOCTYPE [ that
+  // had no ], in quadratic time
+  it('drops a DOCTYPE in linear time', () => {
+    // 350 KB, which the regex took minutes on
+    const svg = enc('<svg xmlns="http://www.w3.org/2000/svg"/>' + '<!DOCTYPE ['.repeat(32000));
+    expect(fastestRun(() => parseSvg(svg), 1)).toBeLessThan(2000);
+    expect(parseSvg(enc('<!doctype svg [<!ENTITY x "a>b">] ><svg xmlns="http://www.w3.org/2000/svg"/>'))?.tag).toBe('svg');
+  }, 60000);
 });
 
 describe('SVG compilation', () => {

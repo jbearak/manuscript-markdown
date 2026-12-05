@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 
 describe('parseCsv', () => {
   it('parses a simple CSV', () => {
@@ -196,5 +197,16 @@ describe('csvToHtmlTableMeta', () => {
     const meta = csvToHtmlTableMeta(rows, 1);
     const text = meta.rows[1].cells[0].runs[0].text;
     expect(text).toBe('<b>bold</b> & "quoted"');
+  });
+});
+
+// A 600 KB file of one-character rows took 4 s and 1.8 GB to embed
+describe('parseCsv size limit', () => {
+  it('refuses more cells than an embedded table may have', () => {
+    expect(() => parseCsv('a,b\n'.repeat(MAX_EMBED_CELLS / 2 + 1), ',')).toThrow(/too large/);
+    expect(() => parseCsv('1\n'.repeat(MAX_EMBED_CELLS + 1), ',')).toThrow(/too large/);
+    expect(parseCsv('1\n'.repeat(MAX_EMBED_CELLS), ',')).toHaveLength(MAX_EMBED_CELLS);
+    // Export pads each row to the widest
+    expect(() => parseCsv('a,'.repeat(999) + 'a\n' + '1\n'.repeat(100), ',')).toThrow(/too large/);
   });
 });

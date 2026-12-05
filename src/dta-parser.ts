@@ -10,6 +10,7 @@ import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
 import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
@@ -147,6 +148,12 @@ function readTableAs(data: Uint8Array, encoding: EncodingName): DtaTable {
       } catch {
         // No more evidence from them.
       }
+    }
+    // Each value becomes a table cell: refuse a file with more than an
+    // embedded table may have before reading any. A row with no variables
+    // still becomes a row, and takes no bytes, so counts as a cell.
+    if (info.nobs * Math.max(variables.length, 1) > MAX_EMBED_CELLS) {
+      throw new Error('The data set is too large to embed (limit ' + MAX_EMBED_CELLS + ' cells)');
     }
     return {
       release: info.release,

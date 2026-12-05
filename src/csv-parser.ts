@@ -1,4 +1,4 @@
-import type { HtmlTableMeta, HtmlTableRow, HtmlTableCell, HtmlTableRun } from './html-table-parser';
+import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun } from './html-table-parser';
 
 /**
  * RFC 4180-compliant CSV/TSV parser.
@@ -11,6 +11,16 @@ export function parseCsv(content: string, delimiter: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let i = 0;
+  // The table's cells, rows times its widest row, as export pads each
+  // row to it: refuse past the embed limit as soon as the parse gets there
+  let widest = 0;
+  const pushField = (field: string) => {
+    row.push(field);
+    if (row.length > widest) widest = row.length;
+    if ((rows.length + 1) * widest > MAX_EMBED_CELLS) {
+      throw new Error('The table is too large to embed (limit ' + MAX_EMBED_CELLS + ' cells)');
+    }
+  };
 
   while (i < content.length) {
     // Skip \r in CRLF
@@ -39,7 +49,7 @@ export function parseCsv(content: string, delimiter: string): string[][] {
           i++;
         }
       }
-      row.push(field);
+      pushField(field);
       // After a quoted field, expect delimiter or newline or end
       if (i < content.length && content[i] === '\r') i++;
       if (i < content.length && content[i] === delimiter) {
@@ -58,7 +68,7 @@ export function parseCsv(content: string, delimiter: string): string[][] {
         field += content[i];
         i++;
       }
-      row.push(field);
+      pushField(field);
       if (i < content.length && content[i] === '\r') i++;
       if (i < content.length && content[i] === delimiter) {
         i++; // skip delimiter

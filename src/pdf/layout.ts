@@ -22,7 +22,7 @@ import { formatNumber, type TabStop, type Block, type DocModel, type Inline, typ
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
-import { gifToPng, type ImageFormat } from './images';
+import { checkPngSize, gifToPng, type ImageFormat } from './images';
 import { compileSvg, type CompiledSvg } from './svg';
 
 // --- Drawing ---
@@ -95,6 +95,9 @@ const TRACKED: RGB = [0.62, 0.36, 0];
 type ImageInline = Extract<Inline, { kind: 'image' }>;
 
 /** A header's or footer's page number, as its section formats it, and the page count */
+/** Most characters a split of a word wider than its line puts on a line */
+const MAX_SPLIT = 2000;
+
 export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
 export class Layout {
@@ -189,6 +192,7 @@ export class Layout {
   private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFImage | undefined> {
     if (!this.images.has(data)) {
       try {
+        if (format === 'png') checkPngSize(data);
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
@@ -320,8 +324,8 @@ export class Layout {
         const last = pieces[pieces.length - 1];
         if (last && last.face === face) last.text += ch; else pieces.push({ text: ch, face });
       }
-      const makeBox = (text: string, face: Face | undefined, breakAfter: boolean): Box => {
-        const width = face ? this.fonts.width(face, text, size) : size * 0.8 * [...text].length;
+      const makeBox = (text: string, face: Face | undefined, breakAfter: boolean, knownWidth?: number): Box => {
+        const width = knownWidth ?? (face ? this.fonts.width(face, text, size) : size * 0.8 * [...text].length);
         // Text in an installed CJK face makes its line as tall as that face's
         const tall = face && this.systemFaces.get(props.eastAsiaFont ?? '')?.includes(face) ? face : base;
         return {
@@ -332,12 +336,27 @@ export class Layout {
           breakAfter,
           space: isSpace,
           // A word wider than its line breaks between characters
+          // The most characters that fit, at least one, found by galloping
+          // then bisecting over at most MAX_SPLIT of them, as prefixes grow
+          // no narrower; and a long rest takes its width from the whole's,
+          // less its kerning at the cut, as it splits again. Measuring each
+          // line's rest, or each prefix of a run of characters with no
+          // width, took quadratic time.
           split: isSpace ? undefined : room => {
-            const chars = [...text];
-            let n = 1;
-            while (n < chars.length && (face ? this.fonts.width(face, chars.slice(0, n + 1).join(''), size) : size * 0.8 * (n + 1)) <= room) n++;
-            if (n >= chars.length) return undefined;
-            return [makeBox(chars.slice(0, n).join(''), face, false), makeBox(chars.slice(n).join(''), face, breakAfter)];
+            const widthOf = (prefix: string, n: number) => face ? this.fonts.width(face, prefix, size) : size * 0.8 * n;
+            // ends[k]: where the first k + 1 characters end
+            const ends: number[] = [];
+            for (let at = 0; at < text.length && ends.length < MAX_SPLIT;) ends.push(at += text.codePointAt(at)! > 0xffff ? 2 : 1);
+            const fits = (k: number) => widthOf(text.slice(0, ends[k]), k + 1) <= room;
+            let lo = 0, hi = 1;
+            while (hi < ends.length && fits(hi)) { lo = hi; hi = 2 * hi + 1; }
+            hi = Math.min(hi, ends.length);
+            while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fits(mid)) lo = mid; else hi = mid; }
+            const end = ends[lo], n = lo + 1;
+            if (end >= text.length) return undefined;
+            const rest = text.slice(end);
+            const restWidth = !face || rest.length > 1000 ? width - widthOf(text.slice(0, end), n) : undefined;
+            return [makeBox(text.slice(0, end), face, false), makeBox(rest, face, breakAfter, restWidth)];
           },
           draw: (ctx, x, baseline) => {
             const y = baseline - rise;

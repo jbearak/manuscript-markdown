@@ -100,10 +100,13 @@ export function readImageDimensions(data: Uint8Array, format: string): { width: 
   
   if (fmt === 'svg') {
     const text = new TextDecoder().decode(data);
-    const svgMatch = text.match(/<svg[^>]*>/);
-    if (!svgMatch) return null;
+    // What /<svg[^>]*>/ matches, found with indexOf, as that regex, tried
+    // from each <svg with no > after it, took quadratic time
+    const tagStart = text.indexOf('<svg');
+    const tagEnd = tagStart === -1 ? -1 : text.indexOf('>', tagStart + 4);
+    if (tagEnd === -1) return null;
     
-    const svgTag = svgMatch[0];
+    const svgTag = text.slice(tagStart, tagEnd + 1);
     const widthMatch = svgTag.match(/width\s*=\s*["']([^"']+)["']/);
     const heightMatch = svgTag.match(/height\s*=\s*["']([^"']+)["']/);
     

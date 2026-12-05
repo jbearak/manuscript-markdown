@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
-import { parseXlsx } from './xlsx-parser';
+import JSZip from 'jszip';
+import { MAX_XLSX_INFLATED, parseXlsx } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
 function buildXlsx(data: string[][], opts?: {
@@ -469,4 +470,14 @@ describe('parseXlsx size limits', () => {
     expect(() => parseXlsx(buf, { range: 'A99999999999999999:A99999999999999999' })).toThrow(/too large/);
     expect(() => parseXlsx(buf, { range: 'XFE1:XFE1' })).toThrow(/too large/);
   });
+
+  // SheetJS inflates the whole archive inside XLSX.read, before any cell
+  // limit, so a 1 MB workbook could take gigabytes of memory
+  it('rejects a workbook that inflates past the budget before SheetJS reads it', async () => {
+    const zip = await JSZip.loadAsync(buildXlsx([['a']]));
+    zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32));
+    const buf = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
+    expect(buf.length).toBeLessThan(2_000_000);
+    expect(() => parseXlsx(buf)).toThrow(/too large/);
+  }, 30000);
 });

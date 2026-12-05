@@ -28,6 +28,7 @@ import { escapeXmlAttribute, hasNonXmlCharacter, withoutNonXmlCharacters } from 
 import { WORDPROCESSINGML, elementsIn, isNamed } from './scoped-xml';
 export { preprocessGridTables } from './grid-table-preprocess';
 export { extractHtmlTables } from './html-table-parser';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 
 // --- Implementation notes ---
 // - decodeXmlText(): decode &amp; after other named entities to avoid over-decoding;
@@ -2602,8 +2603,21 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
 }
 
 /** A table's grid columns, as its cells and their spans fill them, and the
- *  columns rowspan cells from previous rows occupy, at least one */
+ *  columns rowspan cells from previous rows occupy, at least one.
+ *
+ *  Export writes each row a cell for each grid column it doesn't fill,
+ *  empty or a rowspan's continuation, so a few bytes of colspan, rowspan or
+ *  short rows under a wide one could have the Word table take gigabytes.
+ *  This throws for a grid both past the embed limit and far larger than the
+ *  table's cells, which spans and short rows in a real table come nowhere
+ *  near; as soon as the rows walked show it, as the walk past continuations
+ *  takes time of its own. */
 function tableGridColumns(rows: MdTableRow[]): number {
+  let sourceCells = 0;
+  for (const row of rows) sourceCells += row.cells.length;
+  const limit = Math.max(MAX_EMBED_CELLS, 4 * sourceCells);
+  const tooLarge = () => new Error('A table is too large to write to Word: ' + rows.length + ' rows, from ' + sourceCells + ' cells');
+  let walked = 0;
   let totalCols = 0;
   const simMerge = new Map<number, { remaining: number; colspan: number }>();
   for (const row of rows) {
@@ -2636,7 +2650,10 @@ function tableGridColumns(rows: MdTableRow[]): number {
       pending = simMerge.get(gridCol);
     }
     if (gridCol > totalCols) totalCols = gridCol;
+    walked += gridCol;
+    if (walked > limit) throw tooLarge();
   }
+  if (rows.length * totalCols > limit) throw tooLarge();
   return totalCols || 1;
 }
 
