@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import fc from 'fast-check';
 import { XMLParser } from 'fast-xml-parser';
 import JSZip from 'jszip';
-import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex, commandAtEnd, MAX_COMMAND_NAME, appendLatex, LatexBuilder } from './omml';
+import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex, appendLatex, LatexBuilder } from './omml';
 import { latexToOmml } from './latex-to-omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
@@ -1521,25 +1521,21 @@ describe('Greek letters', () => {
 });
 
 describe('A long equation', () => {
-  it('finds a command at the end as /\\\\[A-Za-z]+$/ does, for names up to MAX_COMMAND_NAME letters', () => {
-    const piece = fc.oneof(fc.constantFrom('\\', '{', '}', ' ', '1', '\\\\', '\\alpha', '\\left\\rangle'), fc.stringMatching(/^[A-Za-z]{1,8}$/));
-    fc.assert(fc.property(fc.array(piece, { maxLength: 12 }), pieces => {
-      const latex = pieces.join('');
-      fc.pre(!/[A-Za-z]{65}$/.test(latex));
-      const match = /\\[A-Za-z]+$/.exec(latex);
-      expect(commandAtEnd(latex)).toBe(match ? match.index : -1);
-    }), { numRuns: 2000 });
-    expect(commandAtEnd('\\' + 'a'.repeat(MAX_COMMAND_NAME))).toBe(0);
-    expect(commandAtEnd('\\' + 'a'.repeat(MAX_COMMAND_NAME + 1))).toBe(-1);
-  });
+  // The join appendLatex made before it kept the end apart
+  const regexJoin = (acc: string, chunk: string) => chunk && /\\[A-Za-z]+$/.test(acc) && /^[A-Za-z]/.test(chunk)
+    ? acc + (/\\(?:left|middle|right)\\[A-Za-z]+$/.test(acc) ? '{}' : ' ') + chunk
+    : acc + chunk;
 
-  it('appends as appendLatex does, reading only the end', () => {
-    const piece = fc.oneof(fc.constantFrom('', '\\', '{}', ' ', '\\alpha', '\\left\\rangle', '\\middle|', '\\right', 'x'), fc.stringMatching(/^[A-Za-z]{1,80}$/), fc.stringMatching(/^\\[A-Za-z]{1,70}$/));
+  it('appends as the regex join did, reading only what it keeps of the end', () => {
+    const piece = fc.oneof(fc.constantFrom('', '\\', '{}', ' ', 'é', '\\alpha', '\\left', '\\left\\rangle', '\\middle|', 'le', 'ft', '\\right', 'x'), fc.stringMatching(/^[A-Za-z]{1,80}$/), fc.stringMatching(/^\\[A-Za-z]{1,80}$/));
     fc.assert(fc.property(fc.array(piece, { maxLength: 20 }), pieces => {
       const built = new LatexBuilder();
       for (const p of pieces) built.append(p);
-      expect(built.toString()).toBe(pieces.reduce(appendLatex, ''));
-    }), { numRuns: 2000 });
+      const expected = pieces.reduce(regexJoin, '');
+      expect(built.toString()).toBe(expected);
+      expect(pieces.reduce(appendLatex, '')).toBe(expected);
+      expect(built.endsInCommand()).toBe(/\\[A-Za-z]+$/.test(expected));
+    }), { numRuns: 3000 });
   });
 
   it('reads an equation of 80,000 runs in linear time', () => {

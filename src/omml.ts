@@ -1706,64 +1706,71 @@ function translateGroupChr(children: XmlNode[]): string {
  * see letters within a single run.
  */
 export function appendLatex(acc: string, chunk: string): string {
-  return acc + separatorBefore(acc, chunk) + chunk;
+  const latex = new LatexBuilder();
+  latex.add(acc);
+  latex.append(chunk);
+  return latex.toString();
 }
 
-/** What appendLatex writes between `acc`, or only its last LATEX_TAIL
- *  characters, which decide it, and `chunk` */
-function separatorBefore(acc: string, chunk: string): string {
-  const command = chunk && /^[A-Za-z]/.test(chunk) ? commandAtEnd(acc) : -1;
-  if (command < 0) return '';
-  // A \left, \middle or \right delimiter such as \rangle ends with {}
-  // instead, since the space would export as a space. Other commands keep
-  // the space, as Markdown already written with them does.
-  return /\\(?:left|middle|right)$/.test(acc.slice(Math.max(0, command - 7), command)) ? '{}' : ' ';
-}
+const isAsciiLetter = (code: number) => (code | 32) >= 97 && (code | 32) <= 122;
 
 /**
- * LaTeX appended piece by piece, as appendLatex appends it, with its end
- * kept apart: V8 copies a string built with + whole each time its end is
- * read, so reading it after each of a long equation's runs was quadratic.
+ * LaTeX appended piece by piece, as appendLatex appends it. What decides
+ * the separator, whether it ends in a command named with letters, as
+ * /\\[A-Za-z]+$/ finds one, and what's before that command, is kept as
+ * each piece is added: that regex tries every backslash in the string, and
+ * V8 copies a string built with + whole each time its end is read, so
+ * reading the end after each of a long equation's runs was quadratic (80k
+ * runs took 10 s).
  */
 export class LatexBuilder {
   private parts: string[] = [];
-  /** The last LATEX_TAIL characters, all that commandAtEnd and
-   *  separatorBefore read */
-  tail = '';
+  /** The last 8 characters */
+  private end = '';
+  /** How many ASCII letters it ends with */
+  private letters = 0;
+  /** Whether a backslash is before them */
+  private command = false;
+  /** Up to 7 characters before that backslash */
+  private before = '';
+
+  /** Adds `latex` as it is */
   add(latex: string): void {
     if (!latex) return;
     this.parts.push(latex);
-    this.tail = (latex.length >= LATEX_TAIL ? latex : this.tail + latex).slice(-LATEX_TAIL);
+    let i = latex.length;
+    while (i > 0 && isAsciiLetter(latex.charCodeAt(i - 1))) i--;
+    if (i === 0) {
+      // All letters: they go on with the letters before, if any
+      if (this.letters === 0) {
+        this.command = this.end.endsWith('\\');
+        this.before = this.end.slice(0, -1).slice(-7);
+      }
+      this.letters += latex.length;
+    } else {
+      this.letters = latex.length - i;
+      this.command = this.letters > 0 && latex[i - 1] === '\\';
+      if (this.command) this.before = (this.end + latex.slice(Math.max(0, i - 8), i - 1)).slice(-7);
+    }
+    this.end = (this.end + latex.slice(-8)).slice(-8);
   }
+
+  /** Adds `chunk` after a separator where the end is a command named with
+   *  letters and `chunk` starts with a letter */
   append(chunk: string): void {
-    this.add(separatorBefore(this.tail, chunk) + chunk);
+    if (chunk && /^[A-Za-z]/.test(chunk)) this.add(this.endsInCommand() ? (/\\(?:left|middle|right)$/.test(this.before) ? '{}' : ' ') : '');
+    this.add(chunk);
   }
+
+  /** Whether it ends in a command named with letters */
+  endsInCommand(): boolean {
+    return this.letters > 0 && this.command;
+  }
+
   toString(): string {
     return this.parts.join('');
   }
 }
-
-/** The longest command name commandAtEnd finds */
-export const MAX_COMMAND_NAME = 64;
-
-/**
- * Where `latex` ends in a command named with letters, as /\\[A-Za-z]+$/
- * finds one, the index of its backslash, else -1. It looks back from the
- * end only, as that regex tries every backslash in the string, which made
- * appending each run of a long equation quadratic (40k runs took 16 s).
- * A name longer than MAX_COMMAND_NAME letters, which no command has, isn't
- * one, so a long run of letters is never scanned again on each append.
- */
-export function commandAtEnd(latex: string): number {
-  let i = latex.length;
-  const stop = Math.max(0, latex.length - MAX_COMMAND_NAME);
-  while (i > stop && /[A-Za-z]/.test(latex[i - 1])) i--;
-  return i < latex.length && i > 0 && latex[i - 1] === '\\' ? i - 1 : -1;
-}
-
-/** How much of LaTeX's end commandAtEnd and separatorBefore read: a
- *  command's name, its backslash, and \middle before it */
-const LATEX_TAIL = MAX_COMMAND_NAME + 8;
 
 /** Dispatch a single parsed node to the appropriate translator. */
 function translateNode(node: XmlNode): string {
@@ -2208,7 +2215,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     // Accepting or rejecting the change joins what's on either side of the
     // markup to its content, so {} keeps a command from running into a letter
     // there, as in \alpha{}{++x++}. A space would export as a space in both.
-    if (commandAtEnd(result.tail) >= 0 || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
+    if (result.endsInCommand() || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
       result.add('{}');
     }
     result.add(markup);
