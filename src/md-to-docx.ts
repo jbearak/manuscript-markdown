@@ -1783,7 +1783,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): v
       sourceRange: token.sourceRange,
       runs: [{
         type: 'image', text: '', imageSrc: 'mermaid-diagram.svg', imageAlt: kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md',
-        imageSource: '```' + info + '\n' + code + '```', diagram: { svg, png: sceneToPng(scene), width: scene.width, height: scene.height },
+        imageSource: '```' + info + '\n' + code + '```', diagram: { svg, scene },
       }],
     };
   }
@@ -1801,7 +1801,8 @@ function pageContentHeightPx(state: DocxGenState): number {
 /** A diagram's run: its picture, as Word keeps an SVG, a PNG of it in the
  *  blip and the SVG in the blip's asvg:svgBlip, which Word 2016 and later
  *  draw, and others the PNG. As large as drawn, or less, to fit the text's
- *  width and most of the page's height. */
+ *  width and most of the page's height; the PNG twice the size it's shown
+ *  at, which bounds it whatever the diagram's size. */
 function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state: DocxGenState): string {
   const register = (ext: string, data: Uint8Array): string => {
     const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
@@ -1813,10 +1814,23 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     state.imageRelationships.set('\0diagram:' + mediaPath, { rId, mediaPath });
     return rId;
   };
-  const pngRId = register('png', diagram.png);
+  const { scene } = diagram;
+  const scale = Math.min(1, pageContentWidthPx(state) / scene.width, pageContentHeightPx(state) * 0.85 / scene.height);
+  let png: Uint8Array | undefined;
+  try {
+    png = sceneToPng(scene, 2 * scale);
+  } catch (e) {
+    // The SVG alone, which Word 2016 and later show
+    state.warnings.push('A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
+  }
+  const pngRId = png && register('png', png);
   const svgRId = register('svg', new TextEncoder().encode(diagram.svg));
-  const scale = Math.min(1, pageContentWidthPx(state) / diagram.width, pageContentHeightPx(state) * 0.85 / diagram.height);
-  const cx = pixelsToEmu(diagram.width * scale), cy = pixelsToEmu(diagram.height * scale);
+  const blip = pngRId
+    ? '<a:blip r:embed="' + pngRId + '"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
+      + '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="' + svgRId + '"/>'
+      + '</a:ext></a:extLst></a:blip>'
+    : '<a:blip r:embed="' + svgRId + '"/>';
+  const cx = pixelsToEmu(scene.width * scale), cy = pixelsToEmu(scene.height * scale);
   const docPrId = state.nextImageDocPrId++;
   const name = 'Diagram ' + docPrId;
   return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
@@ -1827,9 +1841,7 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     + '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
     + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
     + '<pic:nvPicPr><pic:cNvPr id="' + docPrId + '" name="' + name + '"/><pic:cNvPicPr/></pic:nvPicPr>'
-    + '<pic:blipFill><a:blip r:embed="' + pngRId + '"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
-    + '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="' + svgRId + '"/>'
-    + '</a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+    + '<pic:blipFill>' + blip + '<a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
     + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>'
     + '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
     + '</pic:pic></a:graphicData></a:graphic>'
