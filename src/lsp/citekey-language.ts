@@ -19,7 +19,24 @@ import { scanCrossRefs } from './crossref-language';
 
 const realpathNativeAsync = promisify(fs.realpath.native);
 
-const CITATION_SEGMENT_RE = /\[[^\]]*@[^\]]*]/g;
+/** The next match at or after `from` of /\[[^\]]*@[^\]]*]/: a [, the
+ *  first ] after it, and an @ between them, as [start, end) or undefined.
+ *  A linear scan, as that regex, tried from each [, took cubic time on a
+ *  run of [@ with no ]. Where a [ has no @ before its ], no [ before that ]
+ *  has one, so the scan goes on past it. */
+function nextCitationSegment(text: string, from: number): [number, number] | undefined {
+	let open = text.indexOf('[', from);
+	let at = -2;
+	while (open !== -1) {
+		const close = text.indexOf(']', open + 1);
+		if (close === -1) return undefined;
+		// The first @ after this [, looked up again only once it's behind
+		if (at !== -1 && at <= open) at = text.indexOf('@', open + 1);
+		if (at !== -1 && at < close) return [open, close + 1];
+		open = text.indexOf('[', close + 1);
+	}
+	return undefined;
+}
 // A segment over more than one line, which export can read as more than one
 // block, as across a blank line, a heading or a blockquote's markers, has
 // its keys read as the server read every key before it read them as export
@@ -246,19 +263,17 @@ function scanBlankedCitationUsages(
 	readMultiline: (inner: string, offset: number) => CitekeyUsage[] = multilineUsages,
 ): CitekeyUsage[] {
 	const usages: CitekeyUsage[] = [];
-	let citationMatch: RegExpExecArray | null;
-
-	CITATION_SEGMENT_RE.lastIndex = 0;
-	while ((citationMatch = CITATION_SEGMENT_RE.exec(scanText)) !== null) {
-		const segment = citationMatch[0];
+	for (let found = nextCitationSegment(scanText, 0); found; found = nextCitationSegment(scanText, found[1])) {
+		const segment = scanText.slice(found[0], found[1]);
+		const segmentStart = found[0];
 		if (LINE_END_RE.test(segment)) {
-			for (const usage of readMultiline(segment.slice(1, -1), citationMatch.index + 1)) usages.push(usage);
+			for (const usage of readMultiline(segment.slice(1, -1), segmentStart + 1)) usages.push(usage);
 			continue;
 		}
 		// The citation's own [, which in `[text [@smith2020]` isn't the
 		// segment's first
-		const close = citationMatch.index + segment.length - 1;
-		const open = citationOpen(scanText, citationMatch.index, close);
+		const close = segmentStart + segment.length - 1;
+		const open = citationOpen(scanText, segmentStart, close);
 		const segmentOffset = open + 1;
 		// Each item's key as export reads it (see readCitationItem), where an
 		// @ marks it

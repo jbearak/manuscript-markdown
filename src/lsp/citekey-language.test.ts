@@ -165,6 +165,17 @@ describe('citation keys as export reads them', () => {
 		expect(time(16000) / time(4000)).toBeLessThan(8);
 	}, 30000);
 
+	// A regex's [^\]]*@[^\]]* tried from each [ ran in cubic time here,
+	// which hung the server on a few KB of text
+	test('reads many [@ with no ] in linear time', () => {
+		const time = (n: number) => {
+			const input = '[@a'.repeat(n);
+			return fastestRun(() => scanCitationUsages(input), 3);
+		};
+		time(500);
+		expect(time(2000) / time(500)).toBeLessThan(8);
+	}, 60000);
+
 	test('finds no usage of a key in a longer one', () => {
 		expect(findUsagesForKey('[@smith.2020]', 'smith')).toEqual([]);
 		expect(findUsagesForKey('[@smith.2020]', 'smith.2020')).toHaveLength(1);
