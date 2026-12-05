@@ -139,6 +139,7 @@ describe('isPathInsideAny', () => {
   test('a path in or under a folder is inside it', () => {
     expect(isPathInsideAny('/repo/docs/refs.bib', ['/repo/docs'])).toBe(true);
     expect(isPathInsideAny('/repo/docs/sub/refs.bib', ['/other', '/repo'])).toBe(true);
+    expect(isPathInsideAny('/repo/docs/..cache/refs.bib', ['/repo/docs'])).toBe(true);
   });
   test('a path above, beside or elsewhere is not', () => {
     expect(isPathInsideAny('/repo/refs.bib', ['/repo/docs'])).toBe(false);

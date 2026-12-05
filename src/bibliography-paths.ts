@@ -1,4 +1,4 @@
-import { join, isAbsolute, dirname, relative, resolve, basename } from 'path';
+import { join, isAbsolute, dirname, relative, resolve, basename, sep } from 'path';
 import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
 
@@ -121,7 +121,7 @@ export function isPathInsideAny(target: string, dirs: readonly string[]): boolea
   const t = resolve(target);
   return dirs.some(dir => {
     const rel = relative(resolve(dir), t);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
   });
 }
 
