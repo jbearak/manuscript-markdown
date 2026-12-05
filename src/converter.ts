@@ -7083,8 +7083,8 @@ export interface ImageExtractionEntry {
 interface ImageFiles {
   entries: ImageExtractionEntry[];
   filenames: Map<string, string>;
-  /** The name each image's own name gave each media, by the two (see imageFilename) */
-  given?: Map<string, string>;
+  /** The lowest -2, -3 and so on of each name each media holds, by the two (see reserveImageFilename) */
+  held?: Map<string, number>;
   /** The number each name's -2, -3 and so on has reached (see imageFilename) */
   reached?: Map<string, number>;
 }
@@ -7100,30 +7100,43 @@ function mediaZipPath(target: string): string {
 }
 
 /** The file name an image's media takes: its own, or where another
- *  media's has it, the first with -2, -3 and so on that none has. Names
- *  are never given up, so the next look for one starts where the last
- *  ended, and the name a media had before is remembered: a file of 16,000
- *  pictures all named x.png took 12 s when each looked from x.png on. */
+ *  media's has it, the first with -2, -3 and so on that none has, or that
+ *  this media has. Names are never given up, so the next look for one
+ *  starts where the last ended, and the lowest of each name's numbered
+ *  ones each media holds is kept (see reserveImageFilename): a file of
+ *  16,000 pictures all named x.png took 12 s when each looked from x.png on. */
 function imageFilename(files: ImageFiles, filename: string, mediaPath: string): string {
   const media = mediaZipPath(mediaPath);
   const holder = files.filenames.get(filename);
   if (holder === undefined || holder === media) return filename;
-  const given = files.given ??= new Map();
   const reached = files.reached ??= new Map();
-  const key = filename + '\0' + media;
-  const before = given.get(key);
-  if (before !== undefined) return before;
+  const from = reached.get(filename) ?? 2;
+  const held = files.held?.get(filename + '\0' + media);
   const dot = filename.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [filename.slice(0, dot), filename.slice(dot)] : [filename, ''];
-  for (let n = reached.get(filename) ?? 2; ; n++) {
+  // (each name before `from` is held, so the media's lowest is the first it may take)
+  if (held !== undefined && held < from) return stem + '-' + held + ext;
+  for (let n = from; ; n++) {
     const name = stem + '-' + n + ext;
     const holder = files.filenames.get(name);
     if (holder === undefined || holder === media) {
       reached.set(filename, n);
-      given.set(key, name);
       return name;
     }
   }
+}
+
+/** `name` as the file of `media`, and, where it's another name's with -2,
+ *  -3 and so on, the lowest of that name's numbered ones the media holds */
+function reserveImageFilename(files: ImageFiles, name: string, media: string): void {
+  files.filenames.set(name, media);
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  const numbered = /^(.+)-([1-9]\d*)$/.exec(stem);
+  if (!numbered) return;
+  const key = numbered[1] + ext + '\0' + media, n = Number(numbered[2]);
+  const held = files.held ??= new Map();
+  if (n >= 2 && !(held.get(key)! <= n)) held.set(key, n);
 }
 
 /**
@@ -7185,7 +7198,7 @@ function drawingImages(
       ...(clickHref ? { href: clickHref, link: hyperlinks!.next() } : {}),
     });
     if (!files.filenames.has(outputFilename)) {
-      files.filenames.set(outputFilename, mediaZipPath(mediaPath));
+      reserveImageFilename(files, outputFilename, mediaZipPath(mediaPath));
       files.entries.push({ rId: blipRId, mediaPath, outputFilename });
     }
   }
@@ -20308,11 +20321,13 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
    *  nearest first, as Word reads them `asWord`: to a style whose elements
    *  Word ignores, which gives nothing, its base neither (see
    *  wordIgnoresStyle). The font style reads past one, as main did and as
-   *  export's reads a template's (see turnsOn in md-to-docx.ts). */
+   *  export's reads a template's (see turnsOn in md-to-docx.ts). At most
+   *  MAX_STYLE_CHAIN: each custom style reads its chain, and 2,000 custom
+   *  styles each based on the one before took 4.7 s. */
   function styleChain(styleId: string, asWord = false): string[] {
     const chain: string[] = [];
     const seen = new Set<string>();
-    for (let id: string | undefined = styleId; id !== undefined && !seen.has(id);) {
+    for (let id: string | undefined = styleId; id !== undefined && !seen.has(id) && chain.length < MAX_STYLE_CHAIN;) {
       seen.add(id);
       const block = styleBlock(id);
       if (block === null || asWord && wordIgnoresStyle(block)) break;

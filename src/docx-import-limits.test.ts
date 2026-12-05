@@ -162,6 +162,9 @@ describe('pictures', () => {
     const rels = ['a', 'b', 'c'].map(r => '<Relationship Id="' + r + '" Type="' + RELS + 'image" Target="media/' + r + '/x.png"/>').join('');
     const { markdown } = await convertDocx(await docx(pic(1, 'x.png', 'a') + pic(2, 'x.png', 'b') + pic(3, 'x.png', 'c') + pic(4, 'x.png', 'b'), {}, rels));
     expect(markdown.match(/!\[\]\([^)]*\)/g)).toEqual(['![](x.png)', '![](x-2.png)', '![](x-3.png)', '![](x-2.png)']);
+    // and the name it had by another's name, numbered, as this one's would be
+    const crossed = await convertDocx(await docx(pic(1, 'x.png', 'a') + pic(2, 'x-2.png', 'b') + pic(3, 'x.png', 'c') + pic(4, 'x.png', 'b'), {}, rels));
+    expect(crossed.markdown.match(/!\[\]\([^)]*\)/g)).toEqual(['![](x.png)', '![](x-2.png)', '![](x-3.png)', '![](x-2.png)']);
   });
 });
 
@@ -177,5 +180,19 @@ describe('styles', () => {
       { 'word/styles.xml': '<?xml version="1.0"?><w:styles ' + W + '>' + styles + '</w:styles>' });
     const { ms } = await timed(() => convertDocx(input));
     expect(ms).toBeLessThan(5000);
+  }, 120000);
+
+  // Each custom style's font and size, for the frontmatter, walked its
+  // whole chain: 2,000 custom styles each based on the one before took 4.7 s
+  test('reads 3,000 chained custom styles quickly', async () => {
+    const n = 3000;
+    let styles = '';
+    for (let i = 0; i < n; i++) {
+      styles += '<w:style w:type="paragraph" w:customStyle="1" w:styleId="c' + i + '"><w:name w:val="Custom: c' + i + '"/>'
+        + (i ? '<w:basedOn w:val="c' + (i - 1) + '"/>' : '<w:rPr><w:sz w:val="30"/></w:rPr>') + '</w:style>';
+    }
+    const input = await docx('<w:p><w:r><w:t>x</w:t></w:r></w:p>', { 'word/styles.xml': '<?xml version="1.0"?><w:styles ' + W + '>' + styles + '</w:styles>' });
+    const { ms } = await timed(() => convertDocx(input));
+    expect(ms).toBeLessThan(4000);
   }, 120000);
 });

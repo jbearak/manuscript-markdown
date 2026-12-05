@@ -1143,6 +1143,9 @@ describe('list numbers', () => {
     expect(formatNumber(10000000000, 'lowerLetter')).toBe('10000000000');
     expect(formatNumber(-100, 'lowerLetter')).toBe('-100');
     expect(formatNumber(32767, 'upperRoman')).toBe('MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMDCCLXVII');
+    // (other formats as before)
+    expect(formatNumber(0, 'decimalZero')).toBe('00');
+    expect(formatNumber(40000, 'none')).toBe('');
   });
 });
 
@@ -1379,6 +1382,15 @@ describe('hostile document parts', () => {
   it('lays out a table row of 100,000 cells in linear time', async () => {
     const n = 100000;
     const docx = await docxOfParts('<w:tbl><w:tblGrid>' + '<w:gridCol w:w="10"/>'.repeat(n) + '</w:tblGrid><w:tr>' + '<w:tc><w:p/></w:tc>'.repeat(n) + '</w:tr></w:tbl>');
+    const start = performance.now();
+    await convertDocxToPdf(docx);
+    expect(performance.now() - start).toBeLessThan(6000);
+  }, 120000);
+
+  // and each row's cell spanning them all added up every column it spans
+  it('lays out 100,000 rows of a cell spanning 200,000 columns in linear time', async () => {
+    const docx = await docxOfParts('<w:tbl><w:tblGrid>' + '<w:gridCol w:w="1"/>'.repeat(200000) + '</w:tblGrid>'
+      + '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="200000"/></w:tcPr><w:p/></w:tc></w:tr>'.repeat(100000) + '</w:tbl>');
     const start = performance.now();
     await convertDocxToPdf(docx);
     expect(performance.now() - start).toBeLessThan(6000);

@@ -343,10 +343,10 @@ function letters(n: number): string {
 }
 
 export function formatNumber(n: number, format: string): string {
-  // Below 1 or past 32767 in decimal, as note numbers are (see
-  // noteNumberText): a list's w:start of 10^9 spelled out in numerals took
-  // 6 s and 1.7 GB, and one below 1 has no letters
-  if (n < 1 || n > 32767) return String(n);
+  // Letters and numerals below 1 or past 32767 in decimal, as note numbers
+  // are (see noteNumberText): a list's w:start of 10^9 spelled out in
+  // numerals took 6 s and 1.7 GB, and one below 1 has no letters
+  if ((n < 1 || n > 32767) && /^(lower|upper)(Letter|Roman)$/.test(format)) return String(n);
   switch (format) {
     case 'lowerLetter': return letters(n);
     case 'upperLetter': return letters(n).toUpperCase();

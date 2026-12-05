@@ -708,9 +708,12 @@ export class Layout {
       let col = 0;
       return row.cells.map(cell => {
         const x = starts[Math.min(col, cols.length)];
-        // (added up, as before, rather than the difference of two starts, which can differ in its last bit)
+        // (up to Word's 63 columns added up, as before, rather than the
+        // difference of two starts, which can differ in its last bit)
+        const end = Math.min(col + cell.span, cols.length);
         let w = 0;
-        for (let i = col; i < Math.min(col + cell.span, cols.length); i++) w += cols[i];
+        if (end - col > 63) w = starts[end] - x;
+        else for (let i = col; i < end; i++) w += cols[i];
         w ||= width / Math.max(row.cells.length, 1);
         const startCol = col;
         col += cell.span;
