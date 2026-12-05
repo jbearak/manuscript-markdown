@@ -1379,21 +1379,23 @@ describe('hostile document parts', () => {
   }
 
   // Each cell's place summed the grid's columns before it: a row of 64,000 took 8 s
-  it('lays out a table row of 100,000 cells in linear time', async () => {
-    const n = 100000;
+  it('lays out a table row of 150,000 cells in linear time', async () => {
+    const n = 150000;
     const docx = await docxOfParts('<w:tbl><w:tblGrid>' + '<w:gridCol w:w="10"/>'.repeat(n) + '</w:tblGrid><w:tr>' + '<w:tc><w:p/></w:tc>'.repeat(n) + '</w:tr></w:tbl>');
     const start = performance.now();
     await convertDocxToPdf(docx);
-    expect(performance.now() - start).toBeLessThan(6000);
+    // (under 1 s here, about 45 s before; CI runs several times slower)
+    expect(performance.now() - start).toBeLessThan(20000);
   }, 120000);
 
   // and each row's cell spanning them all added up every column it spans
-  it('lays out 100,000 rows of a cell spanning 200,000 columns in linear time', async () => {
-    const docx = await docxOfParts('<w:tbl><w:tblGrid>' + '<w:gridCol w:w="1"/>'.repeat(200000) + '</w:tblGrid>'
-      + '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="200000"/></w:tcPr><w:p/></w:tc></w:tr>'.repeat(100000) + '</w:tbl>');
+  it('lays out 100,000 rows of a cell spanning 500,000 columns in linear time', async () => {
+    const docx = await docxOfParts('<w:tbl><w:tblGrid>' + '<w:gridCol w:w="1"/>'.repeat(500000) + '</w:tblGrid>'
+      + '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="500000"/></w:tcPr><w:p/></w:tc></w:tr>'.repeat(100000) + '</w:tbl>');
     const start = performance.now();
     await convertDocxToPdf(docx);
-    expect(performance.now() - start).toBeLessThan(6000);
+    // (1.8 s here, over 200 s before; CI runs several times slower)
+    expect(performance.now() - start).toBeLessThan(20000);
   }, 120000);
 
   it('reads a cell spanning part of a column, or fewer than none, as whole columns', async () => {

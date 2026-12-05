@@ -123,22 +123,23 @@ describe('table spans and merges', () => {
   // Each cell read the table's style from the table's children, all its
   // rows among them, and its column from the cells before it in its row
   test.each([
-    ['120,000 rows', '<w:tr>' + cell('x') + '</w:tr>', 120000],
+    ['200,000 rows', '<w:tr>' + cell('x') + '</w:tr>', 200000],
     ['one row of 120,000 cells', cell('x'), 120000],
   ])('imports a table of %s in linear time', async (_name, unit, n) => {
     const body = unit.startsWith('<w:tr>') ? '<w:tbl>' + unit.repeat(n) + '</w:tbl>' : '<w:tbl><w:tr>' + unit.repeat(n) + '</w:tr></w:tbl>';
     const input = await docx(body);
     const { result, ms } = await timed(() => convertDocx(input));
     expect(result.markdown.length).toBeGreaterThan(n);
-    expect(ms).toBeLessThan(10000);
+    // (2.3 s and 1.1 s here, 60 s and 29 s before; CI runs several times slower)
+    expect(ms).toBeLessThan(40000);
   }, 120000);
 });
 
 describe('pictures', () => {
   // A picture whose name another's took looked for a free one from -2 on
   // each time: 16,000 named x.png took 12 s
-  test('names 16,000 pictures of one name in linear time', async () => {
-    const n = 16000;
+  test('names 24,000 pictures of one name in linear time', async () => {
+    const n = 24000;
     let body = '', rels = '';
     for (let i = 0; i < n; i++) {
       body += '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
@@ -151,7 +152,8 @@ describe('pictures', () => {
     const { result, ms } = await timed(() => convertDocx(input));
     expect(result.markdown).toContain('![](x.png)');
     expect(result.markdown).toContain('![](x-' + n + '.png)');
-    expect(ms).toBeLessThan(6000);
+    // (about 1 s here, 40 s before; CI runs several times slower)
+    expect(ms).toBeLessThan(20000);
   }, 120000);
 
   test('gives a picture the name its media had before', async () => {
@@ -187,8 +189,8 @@ describe('styles', () => {
 
   // Each custom style's font and size, for the frontmatter, walked its
   // whole chain: 2,000 custom styles each based on the one before took 4.7 s
-  test('reads 3,000 chained custom styles quickly', async () => {
-    const n = 3000;
+  test('reads 4,000 chained custom styles quickly', async () => {
+    const n = 4000;
     let styles = '';
     for (let i = 0; i < n; i++) {
       styles += '<w:style w:type="paragraph" w:customStyle="1" w:styleId="c' + i + '"><w:name w:val="Custom: c' + i + '"/>'
@@ -196,6 +198,7 @@ describe('styles', () => {
     }
     const input = await docx('<w:p><w:r><w:t>x</w:t></w:r></w:p>', { 'word/styles.xml': '<?xml version="1.0"?><w:styles ' + W + '>' + styles + '</w:styles>' });
     const { ms } = await timed(() => convertDocx(input));
-    expect(ms).toBeLessThan(4000);
+    // (1 s here, 19 s before)
+    expect(ms).toBeLessThan(14000);
   }, 120000);
 });
