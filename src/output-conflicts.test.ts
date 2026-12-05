@@ -159,4 +159,9 @@ describe('symlink conflict messages', () => {
 	it('names the usual bibliography by its file name', () => {
 		expect(getOutputConflictMessage('/tmp/article', 'bib', '/tmp/article.bib')).toContain('"article.bib" already exists in this folder');
 	});
+	it('names a symlinked bibliography that lies elsewhere by its full path', () => {
+		const msg = getSymlinkConflictMessage('/tmp/article', 'both', ['bib'], '/home/u/thesis.bib');
+		expect(msg).toContain('/home/u/thesis.bib');
+		expect(msg).not.toContain('article.bib');
+	});
 });

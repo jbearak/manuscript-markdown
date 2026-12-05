@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -11,6 +11,7 @@ import {
   resolveDocumentBibliography,
   resolveDocumentBibliographyPath,
   isPathInsideAny,
+  canonicalPath,
 } from './bibliography-paths';
 
 describe('bibliography path helpers', () => {
@@ -144,5 +145,21 @@ describe('isPathInsideAny', () => {
     expect(isPathInsideAny('/repo/docs/../../home/u/thesis.bib', ['/repo/docs'])).toBe(false);
     expect(isPathInsideAny('/repo/docs-other/refs.bib', ['/repo/docs'])).toBe(false);
     expect(isPathInsideAny('/Users/u/refs.bib', [])).toBe(false);
+  });
+});
+
+describe('canonicalPath', () => {
+  test('a new file under a symlinked folder resolves to where it would be written', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-')));
+    try {
+      mkdirSync(join(root, 'ws'));
+      mkdirSync(join(root, 'outside'));
+      symlinkSync(join(root, 'outside'), join(root, 'ws', 'link'));
+      const target = await canonicalPath(join(root, 'ws', 'link', 'new', 'thesis.bib'));
+      expect(target).toBe(join(root, 'outside', 'new', 'thesis.bib'));
+      expect(isPathInsideAny(target, [await canonicalPath(join(root, 'ws'))])).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -48,6 +48,7 @@ import {
 	resolveDocumentBibliographyPath,
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
+	canonicalPath,
 } from './bibliography-paths';
 import {
 	buildEmbedPathTargetUri,
@@ -756,7 +757,7 @@ export function activate(context: vscode.ExtensionContext) {
 						if (mdIsSymlink) symlinkFiles.push('md');
 						if (bibIsSymlink) symlinkFiles.push('bib');
 						choice = await vscode.window.showWarningMessage(
-							getSymlinkConflictMessage(basePath, conflictScenario, symlinkFiles),
+							getSymlinkConflictMessage(basePath, conflictScenario, symlinkFiles, bibUri.fsPath),
 							{ modal: true },
 							'Replace Target',
 							'Replace Symlink',
@@ -1567,8 +1568,8 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
  *  through the bibliography: it carries; before writing it outside the
  *  Markdown's folder and the workspace, ask, naming the full path. */
 async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
-	const dirs = [path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)];
-	if (isPathInsideAny(bibUri.fsPath, dirs)) { return true; }
+	const dirs = await Promise.all([path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(canonicalPath));
+	if (isPathInsideAny(await canonicalPath(bibUri.fsPath), dirs)) { return true; }
 	const choice = await vscode.window.showWarningMessage(
 		'The converted document puts its bibliography at "' + bibUri.fsPath + '", outside this folder and the workspace. Write it there?',
 		{ modal: true },

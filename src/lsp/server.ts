@@ -1460,7 +1460,10 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 	}
 
 	if (lines.length === 0) {
-		lines.push(`\`${entry.key}\``);
+		// A code span longer than any run of backticks in the key, which
+		// the key can't close to add a link (see escapeMarkdownLinks)
+		const fence = '`'.repeat(Math.max(0, ...(entry.key.match(/`+/g) ?? []).map(run => run.length)) + 1);
+		lines.push(`${fence} ${entry.key} ${fence}`);
 	}
 
 	// Access links (DOI, ISBN, ISSN, URL)

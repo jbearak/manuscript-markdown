@@ -459,6 +459,14 @@ describe('parseXlsx size limits', () => {
     expect(performance.now() - start).toBeLessThan(2000);
     // The merge covers every other cell of the range
     expect(meta.rows.map(r => r.cells.length)).toEqual([1, 0]);
-    expect(meta.rows[0].cells[0].colspan).toBe(16384);
+    // Spans are cut to the range, so export pads no row past it
+    expect(meta.rows[0].cells[0].colspan).toBe(2);
+    expect(meta.rows[0].cells[0].rowspan).toBe(2);
+  });
+
+  it('rejects a range past the last row or column a sheet can have', () => {
+    const buf = buildXlsx([['a']]);
+    expect(() => parseXlsx(buf, { range: 'A99999999999999999:A99999999999999999' })).toThrow(/too large/);
+    expect(() => parseXlsx(buf, { range: 'XFE1:XFE1' })).toThrow(/too large/);
   });
 });

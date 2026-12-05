@@ -14,6 +14,8 @@ interface SpreadsheetFormatApi {
 
 /** Most cells an embedded range may hold, blanks included */
 export const MAX_XLSX_CELLS = 100_000;
+// The last row and column (0-based) an .xlsx sheet can have: 1048576, XFD
+const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 
 const spreadsheetFormatApi = XLSX.SSF as unknown as SpreadsheetFormatApi;
 
@@ -79,8 +81,11 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
   // The range comes from the manuscript or the workbook, and each position
   // in it, blank or not, becomes a table cell; so a range like A1:XFD1048576
   // would hang the extension host. Cap it before reading any cell.
+  // A coordinate past the sheet's last row or column (or past 2^53, where
+  // r++ stops counting) is no cell at all.
   const cellCount = (range.e.r - range.s.r + 1) * (range.e.c - range.s.c + 1);
-  if (!(range.s.r >= 0 && range.s.c >= 0 && cellCount > 0 && cellCount <= MAX_XLSX_CELLS)) {
+  const inSheet = range.s.r >= 0 && range.s.c >= 0 && range.e.r <= MAX_XLSX_ROW && range.e.c <= MAX_XLSX_COL;
+  if (!(inSheet && cellCount > 0 && cellCount <= MAX_XLSX_CELLS)) {
     throw new Error('Range ' + rangeRef + ' is too large to embed (limit ' + MAX_XLSX_CELLS + ' cells)');
   }
 
@@ -90,8 +95,10 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
   let mergeWork = 0;
 
   for (const merge of merges) {
-    const colspan = merge.e.c - merge.s.c + 1;
-    const rowspan = merge.e.r - merge.s.r + 1;
+    // A span is cut where the range ends, so the table (and the grid export
+    // pads its rows to) is no wider or longer than the range
+    const colspan = Math.min(merge.e.c, range.e.c) - merge.s.c + 1;
+    const rowspan = Math.min(merge.e.r, range.e.r) - merge.s.r + 1;
     const originKey = XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c });
     if (colspan > 1 || rowspan > 1) {
       const info: { colspan?: number; rowspan?: number } = {};
