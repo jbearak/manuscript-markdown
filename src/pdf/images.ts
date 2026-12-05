@@ -95,8 +95,10 @@ export function checkPngSize(data: Uint8Array): void {
     if (end + 4 > data.length) throw new Error('PNG truncated');
     const type = String.fromCharCode(data[at + 4], data[at + 5], data[at + 6], data[at + 7]);
     if (type === 'IEND') return;
-    if (once.has(type) && seen.has(type)) throw new Error('PNG has more than one ' + type);
-    seen.add(type);
+    if (once.has(type)) {
+      if (seen.has(type)) throw new Error('PNG has more than one ' + type);
+      seen.add(type);
+    }
     if (type in fixed && length !== fixed[type]) throw new Error('PNG ' + type + ' malformed');
     if (type === 'PLTE' && length > 768) throw new Error('PNG palette malformed');
     if (type === 'IHDR' || type === 'fcTL') {
@@ -104,7 +106,10 @@ export function checkPngSize(data: Uint8Array): void {
       const width = view.getUint32(start + offset), height = view.getUint32(start + offset + 4);
       if (width === 0 || height === 0 || width * height > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
     }
-    if (type === 'IHDR' && !(PNG_DEPTHS[data[start + 9]] ?? []).includes(data[start + 8])) throw new Error('PNG header malformed');
+    // Its inflate buffer takes the interlace byte as bytes per row
+    if (type === 'IHDR' && (!(PNG_DEPTHS[data[start + 9]] ?? []).includes(data[start + 8]) || data[start + 12] > 1)) {
+      throw new Error('PNG header malformed');
+    }
     if (type === 'tEXt' && zeroIn(start, end) === -1) throw new Error('PNG text unreadable');
     if (type === 'iTXt') {
       const keyword = zeroIn(start, end);
