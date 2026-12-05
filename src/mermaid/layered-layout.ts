@@ -475,7 +475,8 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
       if (!range) continue;
       let depth = 0;
       for (let r = range[0]; r <= range[1]; r++) depth += rankHeight[r] + (r > range[0] ? opt.rankSep / scale : 0);
-      const short = c.titleWidth + 2 * opt.clusterPad - depth;
+      // The box pads both ends of its ranks, so its ranks need only the title's width
+      const short = c.titleWidth - depth;
       if (short <= 0) continue;
       if (range[0] === range[1]) rankHeight[range[0]] += short;
       else { rankHeight[range[0]] += short / 2; rankHeight[range[1]] += short / 2; }
