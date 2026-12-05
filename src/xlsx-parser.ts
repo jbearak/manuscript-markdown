@@ -12,6 +12,9 @@ interface SpreadsheetFormatApi {
   is_date?: (format: string) => boolean;
 }
 
+/** Most cells an embedded range may hold, blanks included */
+export const MAX_XLSX_CELLS = 100_000;
+
 const spreadsheetFormatApi = XLSX.SSF as unknown as SpreadsheetFormatApi;
 
 function isDateFormat(format: string): boolean {
@@ -73,9 +76,18 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
   const range = XLSX.utils.decode_range(rangeRef);
   const merges = ws['!merges'] || [];
 
+  // The range comes from the manuscript or the workbook, and each position
+  // in it, blank or not, becomes a table cell; so a range like A1:XFD1048576
+  // would hang the extension host. Cap it before reading any cell.
+  const cellCount = (range.e.r - range.s.r + 1) * (range.e.c - range.s.c + 1);
+  if (!(range.s.r >= 0 && range.s.c >= 0 && cellCount > 0 && cellCount <= MAX_XLSX_CELLS)) {
+    throw new Error('Range ' + rangeRef + ' is too large to embed (limit ' + MAX_XLSX_CELLS + ' cells)');
+  }
+
   // Build a set of cells that are "covered" by a merge (not the top-left origin)
   const coveredCells = new Set<string>();
   const mergeMap = new Map<string, { colspan?: number; rowspan?: number }>();
+  let mergeWork = 0;
 
   for (const merge of merges) {
     const colspan = merge.e.c - merge.s.c + 1;
@@ -87,8 +99,18 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
       if (rowspan > 1) info.rowspan = rowspan;
       mergeMap.set(originKey, info);
     }
-    for (let r = merge.s.r; r <= merge.e.r; r++) {
-      for (let c = merge.s.c; c <= merge.e.c; c++) {
+    // Only cells inside the range are read, so mark only those: a merge the
+    // size of the sheet costs no more than the range. Merges don't overlap
+    // in a valid workbook, so together they cover at most the range.
+    const r0 = Math.max(merge.s.r, range.s.r), r1 = Math.min(merge.e.r, range.e.r);
+    const c0 = Math.max(merge.s.c, range.s.c), c1 = Math.min(merge.e.c, range.e.c);
+    if (r0 > r1 || c0 > c1) continue;
+    mergeWork += (r1 - r0 + 1) * (c1 - c0 + 1);
+    if (mergeWork > MAX_XLSX_CELLS) {
+      throw new Error('Merged cells overlap too much to embed');
+    }
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
         if (r === merge.s.r && c === merge.s.c) continue;
         coveredCells.add(XLSX.utils.encode_cell({ r, c }));
       }

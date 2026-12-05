@@ -431,3 +431,34 @@ describe('parseXlsx', () => {
     expect(meta.rows[2].cells[1].runs[0].text).toBe('');
   });
 });
+
+describe('parseXlsx size limits', () => {
+  it('rejects a range larger than the cell limit before reading it', () => {
+    const buf = buildXlsx([['a']]);
+    const start = performance.now();
+    expect(() => parseXlsx(buf, { range: 'A1:XFD1048576' })).toThrow(/too large/);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it('rejects an auto-detected range spanning distant cells', () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([['a']]);
+    ws['Z100000'] = { t: 's', v: 'z' };
+    ws['!ref'] = 'A1:Z100000';
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const buf = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    expect(() => parseXlsx(buf)).toThrow(/too large/);
+  });
+
+  it('reads a small range quickly despite a sheet-sized merge', () => {
+    const buf = buildXlsx([['a', 'b'], ['c', 'd']], {
+      merges: [{ s: { r: 0, c: 0 }, e: { r: 1048575, c: 16383 } }],
+    });
+    const start = performance.now();
+    const meta = parseXlsx(buf, { range: 'A1:B2' });
+    expect(performance.now() - start).toBeLessThan(2000);
+    // The merge covers every other cell of the range
+    expect(meta.rows.map(r => r.cells.length)).toEqual([1, 0]);
+    expect(meta.rows[0].cells[0].colspan).toBe(16384);
+  });
+});
