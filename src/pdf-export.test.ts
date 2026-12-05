@@ -182,37 +182,56 @@ describe('PDF export edge cases', () => {
     }
   });
 
-  // pdf-lib decodes a PNG's pixels whole: a few bytes declaring 15000×15000
-  // took 20 s and 2 GB of the extension host's memory
-  it("doesn't decode a PNG whose header declares more pixels than the budget", async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
-    try {
-      const chunk = (type: string, body: Uint8Array) => {
-        const out = Buffer.alloc(12 + body.length);
-        out.writeUInt32BE(body.length, 0);
-        out.write(type, 4, 'latin1');
-        out.set(body, 8);
-        out.writeUInt32BE(zlib.crc32(out.subarray(4, 8 + body.length)) >>> 0, 8 + body.length);
-        return out;
-      };
-      const ihdr = Buffer.alloc(13);
-      ihdr.writeUInt32BE(15000, 0);
-      ihdr.writeUInt32BE(15000, 4);
-      ihdr[8] = 8; // bit depth
-      ihdr[9] = 6; // RGBA
-      writeFileSync(path.join(dir, 'big.png'), Buffer.concat([
-        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-        chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.alloc(1))), chunk('IEND', new Uint8Array(0)),
-      ]));
-      const { docx } = await convertMdToDocx('![big](big.png){width=10px height=10px}\n', { sourceDir: dir });
-      const start = performance.now();
-      const { warnings } = await convertDocxToPdf(docx);
-      expect(performance.now() - start).toBeLessThan(3000);
-      expect(warnings.some(w => w.includes("isn't drawn"))).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }, 60000);
+  // pdf-lib decodes a PNG's pixels whole, and each APNG frame's, before it
+  // refuses an animated one: a few bytes declaring 15000×15000 took 20 s
+  // and 2 GB of the extension host's memory
+  describe("PNGs it doesn't decode", () => {
+    const chunk = (type: string, body: Uint8Array) => {
+      const out = Buffer.alloc(12 + body.length);
+      out.writeUInt32BE(body.length, 0);
+      out.write(type, 4, 'latin1');
+      out.set(body, 8);
+      out.writeUInt32BE(zlib.crc32(out.subarray(4, 8 + body.length)) >>> 0, 8 + body.length);
+      return out;
+    };
+    const ihdr = (size: number) => {
+      const body = Buffer.alloc(13);
+      body.writeUInt32BE(size, 0);
+      body.writeUInt32BE(size, 4);
+      body[8] = 8; // bit depth
+      body[9] = 6; // RGBA
+      return chunk('IHDR', body);
+    };
+    const frame = (seq: number, size: number) => {
+      const body = Buffer.alloc(26);
+      body.writeUInt32BE(seq, 0);
+      body.writeUInt32BE(size, 4);
+      body.writeUInt32BE(size, 8);
+      return chunk('fcTL', body);
+    };
+    const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const idat = chunk('IDAT', zlib.deflateSync(Buffer.alloc(1)));
+    const iend = chunk('IEND', new Uint8Array(0));
+    const frames: Buffer[] = [];
+    for (let k = 0; k < 40; k++) frames.push(frame(k, 5000), idat);
+    it.each([
+      ['declaring more pixels than the budget', Buffer.concat([signature, ihdr(15000), idat, iend])],
+      ['with a second IHDR that does', Buffer.concat([signature, ihdr(10), ihdr(15000), idat, iend])],
+      ['animated', Buffer.concat([signature, ihdr(5000), chunk('acTL', Buffer.alloc(8)), ...frames, iend])],
+    ])('%s', async (_name, png) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
+      try {
+        writeFileSync(path.join(dir, 'big.png'), png);
+        const { docx } = await convertMdToDocx('![big](big.png){width=10px height=10px}\n', { sourceDir: dir });
+        const start = performance.now();
+        const { warnings } = await convertDocxToPdf(docx);
+        expect(performance.now() - start).toBeLessThan(3000);
+        expect(warnings.some(w => w.includes("isn't drawn"))).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 120000);
+  });
 
   describe('SVG and GIF images', () => {
     const CHART = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><g transform="translate(10,10)">'

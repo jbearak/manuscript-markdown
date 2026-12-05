@@ -70,12 +70,23 @@ export function rgbaToPng(width: number, height: number, rgba: Uint8Array): Uint
  *  allocate them all, and a few bytes can declare billions */
 const MAX_IMAGE_PIXELS = 50_000_000;
 
-/** Throws where `data`, a PNG, declares more than MAX_IMAGE_PIXELS in its
- *  IHDR, which pdf-lib would decode whole */
+/** Throws where `data`, a PNG, has an IHDR declaring more than
+ *  MAX_IMAGE_PIXELS, or is animated, before pdf-lib decodes it whole. Its
+ *  decoder walks the chunks, so this does: an IHDR is read wherever it is,
+ *  the last one winning, and each APNG frame gets a canvas of its own,
+ *  decoded before pdf-lib refuses an animated PNG. */
 export function checkPngSize(data: Uint8Array): void {
-  if (data.length < 24) return; // too short for pdf-lib to read either
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  if (view.getUint32(16) * view.getUint32(20) > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
+  for (let at = 8; at + 8 <= data.length;) {
+    const length = view.getUint32(at);
+    const type = String.fromCharCode(data[at + 4], data[at + 5], data[at + 6], data[at + 7]);
+    if (type === 'IEND') return;
+    if (type === 'acTL' || type === 'fcTL' || type === 'fdAT') throw new Error('Animated PNGs are not supported');
+    if (type === 'IHDR' && at + 16 <= data.length && view.getUint32(at + 8) * view.getUint32(at + 12) > MAX_IMAGE_PIXELS) {
+      throw new Error('PNG too large');
+    }
+    at += 12 + length;
+  }
 }
 
 /** A GIF's first frame, as a PNG, on the transparent canvas its screen size gives it */
