@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -10,6 +10,8 @@ import {
   resolveBibliographyWritePathForOutput,
   resolveDocumentBibliography,
   resolveDocumentBibliographyPath,
+  isPathInsideAny,
+  canonicalPath,
 } from './bibliography-paths';
 
 describe('bibliography path helpers', () => {
@@ -130,5 +132,48 @@ describe('bibliography path helpers', () => {
 
     const unconfigured = await resolveDocumentBibliography(undefined, '/repo/docs/paper', fileExists, '/repo');
     expect(unconfigured).toEqual({ path: '/repo/docs/paper.bib', source: 'fallback' });
+  });
+});
+
+describe('isPathInsideAny', () => {
+  test('a path in or under a folder is inside it', () => {
+    expect(isPathInsideAny('/repo/docs/refs.bib', ['/repo/docs'])).toBe(true);
+    expect(isPathInsideAny('/repo/docs/sub/refs.bib', ['/other', '/repo'])).toBe(true);
+    expect(isPathInsideAny('/repo/docs/..cache/refs.bib', ['/repo/docs'])).toBe(true);
+  });
+  test('a path above, beside or elsewhere is not', () => {
+    expect(isPathInsideAny('/repo/refs.bib', ['/repo/docs'])).toBe(false);
+    expect(isPathInsideAny('/repo/docs/../../home/u/thesis.bib', ['/repo/docs'])).toBe(false);
+    expect(isPathInsideAny('/repo/docs-other/refs.bib', ['/repo/docs'])).toBe(false);
+    expect(isPathInsideAny('/Users/u/refs.bib', [])).toBe(false);
+  });
+});
+
+describe('canonicalPath', () => {
+  test('a new file under a symlinked folder resolves to where it would be written', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-')));
+    try {
+      mkdirSync(join(root, 'ws'));
+      mkdirSync(join(root, 'outside'));
+      symlinkSync(join(root, 'outside'), join(root, 'ws', 'link'));
+      const target = await canonicalPath(join(root, 'ws', 'link', 'new', 'thesis.bib'));
+      expect(target).toBe(join(root, 'outside', 'new', 'thesis.bib'));
+      expect(isPathInsideAny(target!, [(await canonicalPath(join(root, 'ws')))!])).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a path through a dangling symlink has no known destination', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-')));
+    try {
+      mkdirSync(join(root, 'ws'));
+      symlinkSync(join(root, 'outside', 'thesis.bib'), join(root, 'ws', 'refs.bib'));
+      expect(await canonicalPath(join(root, 'ws', 'refs.bib'))).toBeUndefined();
+      symlinkSync(join(root, 'nowhere'), join(root, 'ws', 'gone'));
+      expect(await canonicalPath(join(root, 'ws', 'gone', 'x.bib'))).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

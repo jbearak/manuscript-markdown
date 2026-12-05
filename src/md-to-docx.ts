@@ -1,6 +1,7 @@
 import { citationStyleName, createCitationEngineLocal } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
+import { loadZipWithinBudget } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { readFileSync } from 'fs';
@@ -461,8 +462,7 @@ async function removeCharactersXmlCantHold(zip: import('jszip'), paths = Object.
 }
 
 async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateParts> {
-  const JSZip = (await import('jszip')).default;
-  const zip = await JSZip.loadAsync(templateDocx);
+  const zip = await loadZipWithinBudget(templateDocx);
   const parts = new Map<string, Uint8Array>();
 
   for (const path of ['word/styles.xml', 'word/numbering.xml', 'word/settings.xml']) {

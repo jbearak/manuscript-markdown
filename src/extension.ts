@@ -47,6 +47,8 @@ import {
 	resolveDocumentBibliography,
 	resolveDocumentBibliographyPath,
 	resolveExistingBibliographyPath,
+	isPathInsideAny,
+	canonicalPath,
 } from './bibliography-paths';
 import {
 	buildEmbedPathTargetUri,
@@ -735,6 +737,7 @@ export function activate(context: vscode.ExtensionContext) {
 					? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 					: vscode.Uri.file(basePath + '.bib');
 				const hasBibtex = Boolean(result.bibtex);
+				if (hasBibtex && !await confirmBibliographyTarget(bibUri, mdUri)) { return; }
 				const mdExists = await fileExists(mdUri);
 				const bibExists = hasBibtex ? await fileExists(bibUri) : false;
 				const mdIsSymlink = await isSymlink(mdUri.fsPath);
@@ -754,7 +757,7 @@ export function activate(context: vscode.ExtensionContext) {
 						if (mdIsSymlink) symlinkFiles.push('md');
 						if (bibIsSymlink) symlinkFiles.push('bib');
 						choice = await vscode.window.showWarningMessage(
-							getSymlinkConflictMessage(basePath, conflictScenario, symlinkFiles),
+							getSymlinkConflictMessage(basePath, conflictScenario, symlinkFiles, bibUri.fsPath),
 							{ modal: true },
 							'Replace Target',
 							'Replace Symlink',
@@ -762,7 +765,7 @@ export function activate(context: vscode.ExtensionContext) {
 						);
 					} else {
 						choice = await vscode.window.showWarningMessage(
-							getOutputConflictMessage(basePath, conflictScenario),
+							getOutputConflictMessage(basePath, conflictScenario, bibUri.fsPath),
 							{ modal: true },
 							'Replace',
 							'New Name'
@@ -788,6 +791,7 @@ export function activate(context: vscode.ExtensionContext) {
 						bibUri = resultMetadata.bibliography
 							? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 							: vscode.Uri.file(selectedBasePath + '.bib');
+						if (hasBibtex && !await confirmBibliographyTarget(bibUri, mdUri)) { return; }
 					} else if (choice === 'Replace Symlink') {
 						unlinkBeforeWrite = true;
 					} else if (choice === 'Replace Target') {
@@ -1558,6 +1562,24 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 	);
 	if (resolved === undefined) return undefined;
 	return new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.file(resolved)));
+}
+
+/** The .docx being converted chooses where its bibliography is written,
+ *  through the bibliography: it carries; before writing it outside the
+ *  Markdown's folder and the workspace, ask, naming the full path. */
+async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
+	const dirs = (await Promise.all([path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(dir => canonicalPath(dir))))
+		.filter((dir): dir is string => dir !== undefined);
+	const target = await canonicalPath(bibUri.fsPath);
+	if (target !== undefined && isPathInsideAny(target, dirs)) { return true; }
+	const choice = await vscode.window.showWarningMessage(
+		target === undefined
+			? 'The converted document puts its bibliography at "' + bibUri.fsPath + '", through a symlink to a file that doesn\'t exist. Write it there?'
+			: 'The converted document puts its bibliography at "' + target + '", outside this folder and the workspace. Write it there?',
+		{ modal: true },
+		'Write There',
+	);
+	return choice === 'Write There';
 }
 
 async function resolveBibliographyWriteUriForOutput(bibliography: string, mdDir: string): Promise<vscode.Uri> {

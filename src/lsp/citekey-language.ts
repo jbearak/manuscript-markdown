@@ -605,6 +605,14 @@ const VALID_ISSN_RE = /^\d{4}-?\d{3}[\dXx]$/;
 
 const VALID_URL_RE = /^https?:\/\/\S+$/i;
 
+/** Text from a .bib or .md, escaped for a hover: the hover's Markdown may
+ *  run the extension's trusted commands (openBibFile, revealBibFile), so
+ *  such text must not open a link, autolink or HTML tag of its own. Bold
+ *  and italics still render. */
+export function escapeMarkdownLinks(text: string): string {
+	return text.replace(/[\\[\]<>]/g, '\\$&');
+}
+
 export function buildBibFieldLink(fieldName: string, rawValue: string): BibFieldLink | undefined {
 	const name = fieldName.toLowerCase();
 	const value = rawValue.trim().replace(/^\{+|\}+$/g, '').trim();
@@ -613,24 +621,29 @@ export function buildBibFieldLink(fieldName: string, rawValue: string): BibField
 	switch (name) {
 		case 'doi':
 			if (!VALID_DOI_RE.test(value)) {
-				return { fieldName: name, value, label: `Invalid DOI: ${value}`, invalid: true };
+				return { fieldName: name, value, label: `Invalid DOI: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
 			return { fieldName: name, value, url: 'https://doi.org/' + value.replace(/[()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via DOI' };
 		case 'isbn':
 			if (!VALID_ISBN_RE.test(value)) {
-				return { fieldName: name, value, label: `Invalid ISBN: ${value}`, invalid: true };
+				return { fieldName: name, value, label: `Invalid ISBN: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
 			return { fieldName: name, value, url: 'https://search.worldcat.org/isbn/' + value, label: 'Look up ISBN' };
 		case 'issn':
 			if (!VALID_ISSN_RE.test(value)) {
-				return { fieldName: name, value, label: `Invalid ISSN: ${value}`, invalid: true };
+				return { fieldName: name, value, label: `Invalid ISSN: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
 			return { fieldName: name, value, url: 'https://portal.issn.org/resource/ISSN/' + value, label: 'Look up ISSN' };
 		case 'url':
 			if (!VALID_URL_RE.test(value)) {
-				return { fieldName: name, value, label: `Invalid URL: ${value}`, invalid: true };
+				return { fieldName: name, value, label: `Invalid URL: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
-			return { fieldName: name, value, url: value, label: 'Access via URL' };
+			// The url is a hover link's destination, which a parenthesis or a
+			// backslash escaping one can end, and after which an angle bracket
+			// can start an autolink of the hover's own, as to a trusted command
+			// (white space, which also ends it, VALID_URL_RE rules out); so
+			// encode those. Brackets stay, as an IPv6 host needs them.
+			return { fieldName: name, value, url: value.replace(/[()\\<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via URL' };
 		default:
 			return undefined;
 	}
@@ -788,7 +801,7 @@ function commandArgs(path: string): string {
  */
 export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true): string {
 	const args = commandArgs(absolutePath);
-	const escapedName = displayName.replace(/[[\]\\*_`]/g, '\\$&');
+	const escapedName = displayName.replace(/[[\]\\*_`<>]/g, '\\$&');
 	const openLink = `[Open file](command:manuscript-markdown.openBibFile?${args})`;
 	if (!reveal) return `**${escapedName}** \u2014 ${openLink}`;
 	const revealLink = `[${getRevealLabel()}](command:manuscript-markdown.revealBibFile?${args})`;

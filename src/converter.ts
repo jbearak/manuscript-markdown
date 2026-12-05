@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { loadZipWithinBudget } from './zip-budget';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, symbolFontCharacter, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
@@ -2859,7 +2860,7 @@ export async function styleListMeta(stylesXml: string, numberingXml: string | un
 }
 
 async function loadZip(data: Uint8Array): Promise<JSZip> {
-  return JSZip.loadAsync(data);
+  return loadZipWithinBudget(data);
 }
 
 /** A part's text, in the encoding its BOM or declaration names, as UTF-16,

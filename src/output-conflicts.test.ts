@@ -147,4 +147,21 @@ describe('symlink conflict messages', () => {
 		expect(msg).toContain('"article.docx"');
 		expect(msg).not.toContain('C:\\');
 	});
+	it('names a bibliography that lies elsewhere by its full path', () => {
+		const msg = getOutputConflictMessage('/tmp/article', 'bib', '/home/u/thesis.bib');
+		expect(msg).toContain('/home/u/thesis.bib');
+		expect(msg).not.toContain('article.bib');
+		const both = getOutputConflictMessage('/tmp/article', 'both', '/home/u/thesis.bib');
+		expect(both).toContain('article.md');
+		expect(both).toContain('/home/u/thesis.bib');
+	});
+
+	it('names the usual bibliography by its file name', () => {
+		expect(getOutputConflictMessage('/tmp/article', 'bib', '/tmp/article.bib')).toContain('"article.bib" already exists in this folder');
+	});
+	it('names a symlinked bibliography that lies elsewhere by its full path', () => {
+		const msg = getSymlinkConflictMessage('/tmp/article', 'both', ['bib'], '/home/u/thesis.bib');
+		expect(msg).toContain('/home/u/thesis.bib');
+		expect(msg).not.toContain('article.bib');
+	});
 });

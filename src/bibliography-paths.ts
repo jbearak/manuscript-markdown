@@ -1,4 +1,5 @@
-import { join, isAbsolute, dirname } from 'path';
+import { join, isAbsolute, dirname, relative, resolve, basename, sep } from 'path';
+import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
 
 export function bibliographyCandidatePaths(
@@ -110,4 +111,34 @@ export async function resolveDocumentBibliographyPath(
     workspaceRoot,
   );
   return resolved?.path;
+}
+
+/** Whether `target` is one of `dirs` or lies under one, by its path as
+ *  written (`..` resolved). Conversion writes a bibliography wherever the
+ *  .docx's own `bibliography:` says, so it asks before a write that this
+ *  says is outside the output folder and the workspace. */
+export function isPathInsideAny(target: string, dirs: readonly string[]): boolean {
+  const t = resolve(target);
+  return dirs.some(dir => {
+    const rel = relative(resolve(dir), t);
+    return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+  });
+}
+
+/** `target` with each symlink in it followed: the real path of its deepest
+ *  part that exists, with the rest as written; or undefined when a part is
+ *  a symlink to nothing, as where a write through it lands is then unknown.
+ *  So a .bib written under a symlinked folder is checked (see
+ *  isPathInsideAny) where it lands. */
+export async function canonicalPath(target: string): Promise<string | undefined> {
+  const full = resolve(target);
+  try {
+    return await realpath(full);
+  } catch {
+    if (await lstat(full).then(stat => stat.isSymbolicLink(), () => false)) return undefined;
+    const parent = dirname(full);
+    if (parent === full) return full;
+    const real = await canonicalPath(parent);
+    return real === undefined ? undefined : join(real, basename(full));
+  }
 }

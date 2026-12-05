@@ -395,8 +395,13 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
  * Returns the XML string on success, or throws on failure.
  */
 export async function downloadStyle(name: string, targetDir: string): Promise<string> {
-  validateStyleName(name);
-  const fileName = bundledStyleFileName(name.endsWith('.csl') ? name.slice(0, -4) : name);
+  // The name goes into the URL and the saved file's name, so it must be a
+  // style's name, not a path: "../x.csl" would write outside targetDir.
+  const stem = name.endsWith('.csl') ? name.slice(0, -4) : name;
+  if (!VALID_STYLE_NAME.test(stem)) {
+    throw new Error(`Invalid CSL style name: ${name}`);
+  }
+  const fileName = bundledStyleFileName(stem);
   const url = CSL_STYLES_URL + fileName + '.csl';
   const response = await fetch(url);
   if (!response.ok) {
