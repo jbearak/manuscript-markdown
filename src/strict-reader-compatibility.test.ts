@@ -47,9 +47,9 @@ const BODY = [
   '',
 ].join('\n');
 
-async function partProblems(md: string): Promise<string[]> {
+async function partProblems(md: string, notesPart: string): Promise<string[]> {
   const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
-  const problems: string[] = [];
+  const problems: string[] = zip.file(notesPart) ? [] : ['no ' + notesPart];
   for (const path of Object.keys(zip.files).filter(path => /\.(xml|rels)$/.test(path))) {
     const xml = await zip.file(path)!.async('string');
     problems.push(...documentCompatibilityProblems(xml, STANDARD_NAMESPACES).map(problem => path + ': ' + problem));
@@ -61,7 +61,7 @@ describe('export for a reader of the standard alone', () => {
   it.each([
     ['footnotes', ''],
     ['endnotes', '---\nnotes: endnotes\n---\n\n'],
-  ])('writes no part it must reject, with %s', async (_, frontmatter) => {
-    expect(await partProblems(frontmatter + BODY)).toEqual([]);
+  ])('writes no part it must reject, with %s', async (notes, frontmatter) => {
+    expect(await partProblems(frontmatter + BODY, 'word/' + notes + '.xml')).toEqual([]);
   });
 });
