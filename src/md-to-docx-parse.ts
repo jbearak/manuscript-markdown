@@ -501,7 +501,9 @@ function coloredHighlightRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
-function footnoteRefRule(state: StateInline, silent: boolean): boolean {
+/** A note's reference, [^label], as export reads it, which the preview's
+ *  own rule is too (see preview-footnotes.ts) */
+export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
   const max = state.posMax;
   const src = state.src;
@@ -1325,9 +1327,11 @@ export function compareNoteLabels(a: string, b: string): number {
 
 /** Extract footnote definitions from the markdown source and return cleaned
  *  markdown, and for each of its lines, and one past the last, the line of
- *  the source it comes from (see line-map.ts) */
-export function extractFootnoteDefinitions(markdown: string): { cleaned: string; definitions: Map<string, string>; lines: LineMap } {
+ *  the source it comes from (see line-map.ts), and the line each
+ *  definition starts on, whose body's lines follow it, one for each */
+export function extractFootnoteDefinitions(markdown: string): { cleaned: string; definitions: Map<string, string>; lines: LineMap; starts: Map<string, number> } {
   const definitions = new Map<string, string>();
+  const starts = new Map<string, number>();
   // Its line ends are \n alone (see normalizeNewlines), as convertMdToDocx
   // has them
   const source = markdown;
@@ -1401,6 +1405,7 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
       finishDefinition();
       currentLabel = defMatch[1];
       currentBody = [defMatch[2]];
+      starts.set(currentLabel, i);
       continue;
     }
     finishDefinition();
@@ -1414,7 +1419,7 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
   // none kept, the cleaned text's one empty line comes from the first, as
   // no line before it was kept (see line-map.ts)
   const from = keptLines.map((line, k) => /^[ \t]*$/.test(cleanedLines[k]) ? (k > 0 ? keptLines[k - 1] + 1 : 0) : line);
-  return { cleaned: cleanedLines.join('\n'), definitions, lines: withEnd(from.length > 0 ? from : [0], lines.length) };
+  return { cleaned: cleanedLines.join('\n'), definitions, lines: withEnd(from.length > 0 ? from : [0], lines.length), starts };
 }
 
 /** Mark first/last tokens in contiguous runs of blockquotes for spacing.

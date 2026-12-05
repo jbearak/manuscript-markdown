@@ -41,6 +41,7 @@ function exportSpans(markdown: string): string[] {
       else if (token.type === 'highlight_open') spans.push(highlightSpan((token as Token & { color?: string }).color));
       else if (token.type === 'citation') spans.push('citation');
       else if (token.type === 'cross_reference') spans.push('cross_reference');
+      else if (token.type === 'footnote_ref') spans.push('footnote_ref');
       else if (token.type === 'link_open') spans.push('link');
     }
   }
@@ -94,6 +95,7 @@ function previewSpans(markdown: string): string[] {
       if (type === 'manuscript_markdown_range_marker') spans.push((meta.type === 'start' ? 'range_start#' : 'range_end#') + meta.id);
       else if (type === 'manuscript_citation') spans.push(links > 0 ? CITATION_IN_LINK : 'citation');
       else if (type === 'manuscript_cross_reference') spans.push('cross_reference');
+      else if (type === 'footnote_ref') spans.push('footnote_ref');
       else if (type === 'link_open') spans.push('link');
     }
   }
@@ -106,12 +108,11 @@ const CITATION_IN_LINK = 'citation_in_link';
 
 // Pieces of inline syntax, whole and in part, and of the blocks around it.
 // Not $, which
-// export reads as math and the preview leaves to VS Code's math extension,
-// nor a footnote's reference, which the preview doesn't read.
+// export reads as math and the preview leaves to VS Code's math extension.
 const PIECES = [
   '{++', '++}', '{--', '--}', '{~~', '~>', '~~}', '{==', '==}', '==', '{>>', '<<}',
   '{#a}', '{/a}', '{#a>>', '{#fig-a}', '{red}', '{yellow}', '{', '}', '\\',
-  '[@k]', '[see @k, p. 2]', '[', '](u)', ']', '@fig-a', '[@fig-a]',
+  '[@k]', '[see @k, p. 2]', '[', '](u)', ']', '@fig-a', '[@fig-a]', '[^1]', '[^',
   '*', '`', '<!--', '-->', '<b>', '</b>', 'a', 'b', ' ', '\n', '\n\n', '> ', '- ', '# ',
 ];
 
@@ -135,6 +136,9 @@ describe('preview and export read the same inline syntax', () => {
     '[==[@fig-a]==](u)',
     // In a quote, each of whose lines has its >
     '> [\n> ](u) {++a\n>\n> b++}',
+    // A note's reference in a link's text, and one before a (
+    '[a[^1] b](u)',
+    '[^1](x)',
     // Each kind, whole
     '{++a++} {--b--} {~~c~>d~~} {==e==}{>>f<<} {#x}g{/x}{#x>>h<<} ==i=={red} [@k] [@fig-a]',
   ])('%s', (markdown: string) => {

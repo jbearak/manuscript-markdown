@@ -1,0 +1,124 @@
+import { describe, expect, test } from 'bun:test';
+import { createMarkdownItWithPlugin } from '../test-helpers';
+import type { PreviewMarkup } from './manuscript-markdown-plugin';
+
+function render(markdown: string, markup?: PreviewMarkup): string {
+  const md = createMarkdownItWithPlugin('github');
+  if (markup) md.manuscriptPreviewMarkup = markup;
+  return md.render(markdown).replace(/<style>[\s\S]*?<\/style>\n/g, '');
+}
+
+/** The notes the preview lists, as [number, label] */
+function listed(html: string): Array<[string, string]> {
+  return [...html.matchAll(/<div class="manuscript-markdown-footnote" id="mm-fn-([^"]+)"><a [^>]*>([^<]+)<\/a>/g)].map(m => [m[2], m[1]]);
+}
+
+describe('notes in the preview', () => {
+  test('a reference is a link to its note, listed at the end, and back', () => {
+    const html = render('Text[^1].\n\n[^1]: The *note*.\n');
+    expect(html).toContain('<p>Text<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-1-1" data-footnote="mm-fn-1"><a href="#mm-fn-1">1</a></sup>.</p>');
+    expect(html).toContain('<a class="manuscript-markdown-footnote-backref" href="#mm-fnref-1-1" data-references="mm-fnref-1-1"');
+    expect(html).toContain('<p>The <em>note</em>.</p>');
+    expect(html).not.toContain('[^1]');
+  });
+
+  test('notes are numbered by their first references, as Word numbers them', () => {
+    const html = render('A[^z] b[^a] c[^z].\n\n[^a]: Alpha.\n[^z]: Zed.\n');
+    expect(listed(html)).toEqual([['1', 'z'], ['2', 'a']]);
+    expect(html).toContain('id="mm-fnref-z-2" data-footnote="mm-fn-z"><a href="#mm-fn-z">1</a>');
+  });
+
+  test('a note with several references lists each to go back to', () => {
+    const html = render('A[^n] b[^n] c[^n].\n\n[^n]: Note.\n');
+    expect(html).toContain('href="#mm-fnref-n-1" data-references="mm-fnref-n-1 mm-fnref-n-2 mm-fnref-n-3" title="Back to one of its 3 references"');
+  });
+
+  test('a definition is not a link definition', () => {
+    // markdown-it read [^b]: Bee. as a link definition, and [^b] as its link
+    const html = render('A[^b].\n\n[^b]: Bee.\n');
+    expect(html).not.toContain('href="Bee."');
+    expect(html).toContain('<p>Bee.</p>');
+  });
+
+  test('a note ends with a ↩ back, outside its text', () => {
+    const html = render('A[^1] b[^1].\n\n[^1]: Note.\n');
+    expect(html).toContain('<p>Note.</p>\n</div><a class="manuscript-markdown-footnote-backref manuscript-markdown-footnote-backref-arrow" href="#mm-fnref-1-1" data-references="mm-fnref-1-1 mm-fnref-1-2"');
+  });
+
+  test('an unclosed fence after the definitions doesn\'t take the notes in', () => {
+    const html = render('A[^1].\n\n[^1]: The note.\n\n```\nopen\n');
+    expect(html).toContain('<a href="#mm-fn-1">1</a>');
+    expect(html).toContain('<p>The note.</p>');
+    expect(html).not.toContain('\uE0F1');
+  });
+
+  test('a reference in an image\'s alt text stays as written, as export writes it', () => {
+    expect(render('![See[^a]](a.png)\n\n[^a]: Note.\n')).toContain('alt="See[^a]"');
+  });
+
+  test('a note goes on over indented paragraphs', () => {
+    const html = render('A[^1].\n\n[^1]: One.\n\n    Two.\n\nAfter.\n');
+    expect(html).toMatch(/<p>One\.<\/p>\n<p>Two\.<\/p>\n<\/div><a class="manuscript-markdown-footnote-backref manuscript-markdown-footnote-backref-arrow"/);
+    expect(html.indexOf('<p>After.</p>')).toBeLessThan(html.indexOf('manuscript-markdown-footnotes'));
+  });
+
+  test('a reference with no definition is marked missing, and a note with no reference is not listed', () => {
+    const html = render('A[^gone].\n\n[^spare]: Spare.\n');
+    expect(html).toContain('<span class="mm-missing-value" title="No note is defined as [^gone]">[^gone]</span>');
+    expect(html).not.toContain('Spare.');
+    expect(html).not.toContain('manuscript-markdown-footnotes');
+  });
+
+  test('a note\'s references to notes are numbered after the body\'s', () => {
+    const html = render('A[^1].\n\n[^1]: See[^2].\n[^2]: Inner.\n');
+    expect(listed(html)).toEqual([['1', '1'], ['2', '2']]);
+  });
+
+  test('notes that refer to each other are each listed once', () => {
+    const html = render('A[^1].\n\n[^1]: See[^2].\n[^2]: See[^1].\n');
+    expect(listed(html)).toEqual([['1', '1'], ['2', '2']]);
+  });
+
+  test('endnotes are numbered in lowercase roman numerals, as Word numbers them', () => {
+    const html = render('---\nnotes: endnotes\n---\n\nA[^a] b[^b].\n\n[^a]: One.\n[^b]: Two.\n');
+    expect(listed(html)).toEqual([['i', 'a'], ['ii', 'b']]);
+  });
+
+  test('a reference in a link\'s text holds no link of its own', () => {
+    const html = render('[see[^1] this](https://example.com)\n\n[^1]: Note.\n');
+    expect(html).toContain('<a href="https://example.com">see<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-1-1" data-footnote="mm-fn-1">1</sup> this</a>');
+  });
+
+  test('a definition in fenced code stays code', () => {
+    const html = render('A[^1].\n\n```\n[^1]: code\n```\n');
+    expect(html).toContain('<code>[^1]: code\n</code>');
+    expect(html).toContain('[^1]</span>');
+  });
+
+  test('a markup view numbers the references it shows', () => {
+    const markdown = 'A{++[^new]++} b{--[^old]--}.\n\n[^new]: New.\n[^old]: Old.\n';
+    expect(listed(render(markdown, 'all'))).toEqual([['1', 'new'], ['2', 'old']]);
+    expect(listed(render(markdown, 'simple'))).toEqual([['1', 'new']]);
+    expect(listed(render(markdown, 'none'))).toEqual([['1', 'new']]);
+    expect(listed(render(markdown, 'original'))).toEqual([['1', 'old']]);
+  });
+
+  test('an unclosed CriticMarkup opener in the body reaches no note', () => {
+    const html = render('A[^n] {++open.\n\n[^n]: Note ++}.\n');
+    expect(html).toContain('<a href="#mm-fn-n">1</a>');
+    expect(html).toContain('Note ++}.');
+  });
+
+  test('a tracked change in a note shows as one', () => {
+    const html = render('A[^1].\n\n[^1]: Note {++added++}.\n');
+    expect(html).toContain('<p>Note <ins class="manuscript-markdown-addition">added</ins>.</p>');
+  });
+
+  test('a note\'s blocks keep the lines they have in the source', () => {
+    const md = createMarkdownItWithPlugin('github');
+    const markdown = '---\ntitle: x\n---\n\nOne[^a].\n\n[^a]: Note\n    goes on\n\n    Second.\n\nTwo.\n';
+    const lines = md.parse(markdown, {}).filter(token => token.type === 'paragraph_open').map(token => token.map![0]);
+    // One, Two, then the note's paragraphs, on the source's lines 6 and 9
+    expect(lines).toEqual([4, 11, 6, 9]);
+  });
+});

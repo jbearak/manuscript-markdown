@@ -132,6 +132,134 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-citation-entry-missing {
   font-style: italic;
 }
+/* Notes: each reference a superscript number, as in Word, which shows its
+   note's text on hover (in the citation popup) and goes to it on a click;
+   the notes the text refers to listed at the end, each number going back */
+.manuscript-markdown-footnote-ref {
+  cursor: pointer;
+  line-height: 0;
+}
+.manuscript-markdown-footnote-ref a {
+  text-decoration: none;
+}
+.manuscript-markdown-footnotes {
+  margin-top: 2em;
+  font-size: 0.9em;
+}
+.manuscript-markdown-footnotes-rule {
+  width: 33%;
+  margin-left: 0;
+  border: none;
+  border-top: 1px solid var(--vscode-textSeparator-foreground, var(--vscode-editorWidget-border, currentColor));
+}
+.manuscript-markdown-footnote {
+  display: flex;
+  gap: 0.5em;
+  border-radius: 3px;
+  scroll-margin-top: 2em;
+}
+.manuscript-markdown-footnote-backref {
+  flex: none;
+  align-self: flex-start;
+  min-width: 1.5em;
+  padding-top: 0.15em;
+  text-align: right;
+  text-decoration: none;
+  font-size: 0.85em;
+}
+.manuscript-markdown-footnote-body {
+  flex: 1;
+  min-width: 0;
+}
+/* The ↩ after the note's text, at the end of its last line */
+.manuscript-markdown-footnote-backref.manuscript-markdown-footnote-backref-arrow {
+  min-width: 0;
+  align-self: flex-end;
+  /* A larger target than the glyph, in the same place */
+  padding: 0.2em 0.35em;
+  margin: -0.2em -0.35em calc(1em - 0.2em);
+  line-height: 1;
+  font-size: 1em;
+}
+.manuscript-markdown-footnote-backref:hover {
+  text-decoration: underline;
+}
+.manuscript-markdown-footnote-body > :first-child {
+  margin-top: 0;
+}
+.manuscript-markdown-footnote + .manuscript-markdown-footnote {
+  margin-top: 0.4em;
+}
+/* Where a click on a reference or a note lands, shown a moment */
+.manuscript-markdown-footnote-target {
+  animation: manuscript-markdown-footnote-target 1.6s ease-out;
+}
+@keyframes manuscript-markdown-footnote-target {
+  0%, 40% { background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33)); }
+  100% { background-color: transparent; }
+}
+/* A reference, a small mark, with a ring around it too */
+.manuscript-markdown-footnote-ref.manuscript-markdown-footnote-target {
+  border-radius: 2px;
+  animation-name: manuscript-markdown-footnote-ref-target;
+}
+@keyframes manuscript-markdown-footnote-ref-target {
+  0%, 40% {
+    background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+    box-shadow: 0 0 0 5px var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+/* A note's text in the popup, without its paragraphs' outer margins */
+.manuscript-markdown-citation-hover > :first-child {
+  margin-top: 0;
+}
+.manuscript-markdown-citation-hover > :last-child {
+  margin-bottom: 0;
+}
+/* The references a note with several offers to go back to */
+.manuscript-markdown-footnote-menu {
+  position: fixed;
+  z-index: 10002;
+  max-width: min(480px, calc(100vw - 16px));
+  max-height: 60vh;
+  overflow: auto;
+  padding: 4px 0;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.4;
+  background: var(--vscode-editorHoverWidget-background, #2d2d30);
+  color: var(--vscode-editorHoverWidget-foreground, #cccccc);
+  border: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+.manuscript-markdown-footnote-menu-heading {
+  padding: 2px 10px 4px;
+  color: var(--vscode-descriptionForeground, inherit);
+  font-size: 12px;
+}
+.manuscript-markdown-footnote-menu-item {
+  display: block;
+  padding: 4px 10px;
+  color: inherit;
+  text-decoration: none;
+}
+.manuscript-markdown-footnote-menu-item + .manuscript-markdown-footnote-menu-item {
+  border-top: 1px solid color-mix(in srgb, var(--vscode-editorHoverWidget-border, #454545) 60%, transparent);
+}
+.manuscript-markdown-footnote-menu-item:hover,
+.manuscript-markdown-footnote-menu-item:focus {
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.1));
+  color: inherit;
+  outline: none;
+}
+.manuscript-markdown-footnote-menu-item sup {
+  color: var(--vscode-textLink-foreground, inherit);
+  font-weight: 600;
+}
 .manuscript-markdown-citation-source {
   display: inline-block;
   margin-top: 2px;

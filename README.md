@@ -58,6 +58,7 @@ manuscript-markdown paper.md      # Markdown → DOCX
 - **Citations**: Full Zotero roundtrip with BibTeX export and field code reconstruction
 - **Bibliographies**: Format citations according to any [CSL style](https://citationstyles.org/) (APA, Chicago, BMJ, IEEE, etc.); bundles 18 common styles for offline use and downloads others as needed
 - **Citations in the preview**: The preview formats citations and the bibliography as Word export does; hover over a citation for its entry and a link to it in the `.bib` file
+- **Footnotes in the preview**: The preview numbers footnotes in the order of their first references, as Word does unless a note's first reference is a tracked change and a later one isn't, and lists them at the end; hover over a reference to read its note, click it to go to the note, and click the note's number or its ↩ to go back (with a choice of references when the note has several)
 - **Equations**: LaTeX equation support (inline and display math), automatically converted to/from Word OMML
 - **Figure captions**: Quarto's `![Caption](map.png){#fig-map}` becomes a numbered Word caption, and Word's figure captions come back as figures
 - **Table captions**: Quarto's `: Caption {#tbl-rates}` after a table becomes a numbered Word caption above it, and Word's table captions come back so

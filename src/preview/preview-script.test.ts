@@ -17,8 +17,31 @@ function page(body: string) {
     const el = document.querySelector(selector) as HTMLElement | null;
     return el && el.style.display !== 'none' ? el.textContent ?? '' : undefined;
   };
-  return { hover, tooltip: () => shown('.manuscript-markdown-tooltip'), popup: () => shown('.manuscript-markdown-citation-hover') };
+  const scrolledTo: string[] = [];
+  (window.HTMLElement.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = function (this: HTMLElement) {
+    if (this.id) scrolledTo.push(this.id);
+  };
+  // The last element focused, which linkedom doesn't track
+  let focused: HTMLElement | null = null;
+  (window.HTMLElement.prototype as unknown as { focus: () => void }).focus = function (this: HTMLElement) {
+    focused = this;
+  };
+  const click = (selector: string) => {
+    const event = new window.Event('click', { bubbles: true, cancelable: true });
+    document.querySelector(selector)!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  return { window, document, hover, click, focused: () => focused, scrolledTo, tooltip: () => shown('.manuscript-markdown-tooltip'), popup: () => shown('.manuscript-markdown-citation-hover'), menu: () => shown('.manuscript-markdown-footnote-menu') };
 }
+
+// A note with two references, as the plugin writes them (see preview-footnotes.ts)
+const NOTES = '<p>First claim<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-a-1" data-footnote="mm-fn-a"><a href="#mm-fn-a">1</a></sup> here.</p>'
+  + '<p>Second claim<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-a-2" data-footnote="mm-fn-a"><a href="#mm-fn-a">1</a></sup> there.</p>'
+  + '<p>Third<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-b-1" data-footnote="mm-fn-b"><a href="#mm-fn-b">2</a></sup>.</p>'
+  + '<section class="manuscript-markdown-footnotes">'
+  + '<div class="manuscript-markdown-footnote" id="mm-fn-a"><a class="manuscript-markdown-footnote-backref" href="#mm-fnref-a-1" data-references="mm-fnref-a-1 mm-fnref-a-2">1</a><div class="manuscript-markdown-footnote-body"><p>The note on <em>both</em>.</p></div></div>'
+  + '<div class="manuscript-markdown-footnote" id="mm-fn-b"><a class="manuscript-markdown-footnote-backref" href="#mm-fnref-b-1" data-references="mm-fnref-b-1">2</a><div class="manuscript-markdown-footnote-body"><p>Only one.</p></div></div>'
+  + '</section>';
 
 const POPUP = '<span class="manuscript-markdown-citation-popup"><span class="manuscript-markdown-citation-item">Doe, J. (2019). A book.</span></span>';
 
@@ -47,5 +70,70 @@ describe('preview hover script', () => {
     const p = page('<p><mark data-comment="Plain note">text</mark></p>');
     p.hover('mark');
     expect(p.tooltip()).toBe('Plain note');
+  });
+});
+
+describe('preview note script', () => {
+  test('a reference shows its note\'s text on hover, without the note\'s IDs', () => {
+    const p = page(NOTES);
+    p.hover('#mm-fnref-a-2');
+    expect(p.popup()).toBe('The note on both.');
+    expect(p.document.querySelectorAll('[id="mm-fn-a"]').length).toBe(1);
+  });
+
+  test('a click on a reference goes to its note', () => {
+    const p = page(NOTES);
+    expect(p.click('#mm-fnref-a-2 a')).toBe(true);
+    expect(p.scrolledTo).toEqual(['mm-fn-a']);
+  });
+
+  test('a click on a note\'s number goes back to its one reference', () => {
+    const p = page(NOTES);
+    expect(p.click('#mm-fn-b .manuscript-markdown-footnote-backref')).toBe(true);
+    expect(p.scrolledTo).toEqual(['mm-fnref-b-1']);
+    expect(p.menu()).toBeUndefined();
+  });
+
+  test('a note with several references offers each, with its text, to go back to', () => {
+    const p = page(NOTES);
+    expect(p.click('#mm-fn-a .manuscript-markdown-footnote-backref')).toBe(true);
+    expect(p.scrolledTo).toEqual([]);
+    const items = [...p.document.querySelectorAll('.manuscript-markdown-footnote-menu-item')].map(item => item.textContent);
+    expect(items).toEqual(['First claim1 here.', 'Second claim1 there.']);
+    expect(p.click('.manuscript-markdown-footnote-menu-item[data-reference="mm-fnref-a-2"]')).toBe(true);
+    expect(p.scrolledTo).toEqual(['mm-fnref-a-2']);
+    expect(p.menu()).toBeUndefined();
+  });
+
+  test('the menu starts on the reference the last click came from', () => {
+    const p = page(NOTES);
+    p.click('#mm-fnref-a-2 a');
+    p.click('#mm-fn-a .manuscript-markdown-footnote-backref');
+    expect(p.focused()?.getAttribute('data-reference')).toBe('mm-fnref-a-2');
+  });
+
+  test('Escape closes the menu, back on the number that opened it', () => {
+    const p = page(NOTES);
+    p.click('#mm-fn-a .manuscript-markdown-footnote-backref');
+    const escape = Object.assign(new p.window.Event('keydown', { bubbles: true }), { key: 'Escape' });
+    p.document.dispatchEvent(escape);
+    expect(p.menu()).toBeUndefined();
+    expect(p.focused()).toBe(p.document.querySelector('#mm-fn-a .manuscript-markdown-footnote-backref'));
+  });
+
+  test('going back by keyboard to a reference in a link\'s text focuses that link', () => {
+    const p = page('<p><a href="https://example.com">see<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-c-1" data-footnote="mm-fn-c">1</sup></a></p>'
+      + '<div class="manuscript-markdown-footnote" id="mm-fn-c"><a class="manuscript-markdown-footnote-backref" href="#mm-fnref-c-1" data-references="mm-fnref-c-1">1</a><div class="manuscript-markdown-footnote-body"><p>C.</p></div></div>');
+    p.click('#mm-fn-c .manuscript-markdown-footnote-backref');
+    expect(p.scrolledTo).toEqual(['mm-fnref-c-1']);
+    expect(p.focused()).toBe(p.document.querySelector('a[href="https://example.com"]'));
+  });
+
+  test('a new render of the page closes the menu', () => {
+    const p = page(NOTES);
+    p.click('#mm-fn-a .manuscript-markdown-footnote-backref');
+    expect(p.menu()).toBeDefined();
+    p.window.dispatchEvent(new p.window.Event('vscode.markdown.updateContent'));
+    expect(p.menu()).toBeUndefined();
   });
 });

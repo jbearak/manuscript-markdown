@@ -1,6 +1,7 @@
-// Manuscript Markdown Preview — Comment Tooltip and Citation Popup Script
-// Injected via markdown.previewScripts to show comment tooltips and
-// citations' bibliography entries on hover
+// Manuscript Markdown Preview — Comment Tooltip, Citation and Note Popup Script
+// Injected via markdown.previewScripts to show comment tooltips, and
+// citations' bibliography entries and notes' text on hover, and to move
+// between a note and its references on a click
 
 (function () {
   'use strict';
@@ -58,9 +59,11 @@
       target = target.parentElement;
     }
     if (!target || target === document.body) return;
-    // A citation's popup shows in its place, with these comments (see below)
+    // A citation's popup shows in its place, with these comments (see below),
+    // as a note's reference's does
     var cited = e.target.closest && e.target.closest('.manuscript-markdown-citation');
     if (cited && cited.querySelector('.manuscript-markdown-citation-popup')) return;
+    if (e.target.closest && noteOf(e.target.closest('.manuscript-markdown-footnote-ref'))) return;
 
     var comments = collectComments(target);
     if (comments.length === 0) return;
@@ -132,10 +135,18 @@
     }
   }
 
+  /** The note a reference refers to, where the page has it */
+  function noteOf(reference) {
+    var id = reference && reference.getAttribute('data-footnote');
+    return id ? document.getElementById(id) : null;
+  }
+
+  // A citation's popup, or a note's reference's: the note's text
   function showCitationPopup(citation) {
     keepCitationPopup();
     if (citationShown === citation) return;
-    var content = citation.querySelector('.manuscript-markdown-citation-popup');
+    var note = citation.classList.contains('manuscript-markdown-footnote-ref') ? noteOf(citation) : null;
+    var content = note ? note.querySelector('.manuscript-markdown-footnote-body') : citation.querySelector('.manuscript-markdown-citation-popup');
     if (!content) return;
     tooltip.style.display = 'none';
     citationPopup.textContent = '';
@@ -165,6 +176,13 @@
       link.textContent = sources[k].textContent;
       sources[k].parentNode.replaceChild(link, sources[k]);
     }
+    // No ID twice in the page, as a note's text, whose references have them
+    // A reference keeps its ID as data, the reference a click on it came from
+    var withIds = citationPopup.querySelectorAll('[id]');
+    for (var d = 0; d < withIds.length; d++) {
+      withIds[d].setAttribute('data-reference-id', withIds[d].id);
+      withIds[d].removeAttribute('id');
+    }
     citationPopup.style.display = 'block';
     citationShown = citation;
     var rect = citation.getBoundingClientRect();
@@ -185,7 +203,7 @@
       keepCitationPopup();
       return;
     }
-    var citation = target.closest('.manuscript-markdown-citation');
+    var citation = target.closest('.manuscript-markdown-citation, .manuscript-markdown-footnote-ref');
     if (citation) showCitationPopup(citation);
   });
 
@@ -204,6 +222,164 @@
   window.addEventListener('scroll', function (e) {
     if (citationShown && !(e.target && e.target.nodeType === 1 && citationPopup.contains(e.target))) hideCitationPopup();
   }, true);
+
+  // A note's reference goes to the note on a click, and the note's number
+  // back to its reference, or, where it has several, offers each, with the
+  // text around it. Each is a #link the preview follows without this too.
+  var referenceMenu = document.createElement('div');
+  referenceMenu.className = 'manuscript-markdown-footnote-menu';
+  referenceMenu.setAttribute('role', 'menu');
+  referenceMenu.setAttribute('aria-label', 'Go back to');
+  // The note's number or arrow that opened the menu, which focus goes back
+  // to as it closes, and the reference the last click came from, which the
+  // menu starts on
+  var menuOpener = null;
+  var cameFrom = null;
+  referenceMenu.style.display = 'none';
+  if (document.body) {
+    document.body.appendChild(referenceMenu);
+  } else {
+    document.addEventListener('DOMContentLoaded', function () {
+      document.body.appendChild(referenceMenu);
+    });
+  }
+
+  function hideReferenceMenu(refocus) {
+    if (refocus && menuOpener && document.contains(menuOpener) && menuOpener.focus) menuOpener.focus({ preventScroll: true });
+    referenceMenu.style.display = 'none';
+    referenceMenu.textContent = '';
+    menuOpener = null;
+  }
+
+  // `byKeyboard`, where a key, not the pointer, clicked, focus goes there too
+  function goTo(el, byKeyboard) {
+    hideCitationPopup();
+    hideReferenceMenu();
+    tooltip.style.display = 'none';
+    el.scrollIntoView({ block: 'center' });
+    // As on its link, so the keyboard goes on from it
+    // or the link a reference in a link's text is in
+    var link = byKeyboard && (el.tagName === 'A' ? el : el.querySelector('a') || el.closest('a'));
+    if (link && link.focus) link.focus({ preventScroll: true });
+    el.classList.remove('manuscript-markdown-footnote-target');
+    // Once more from the start, where it was already shown
+    void el.offsetWidth;
+    el.classList.add('manuscript-markdown-footnote-target');
+    setTimeout(function () { el.classList.remove('manuscript-markdown-footnote-target'); }, 1600);
+  }
+
+  /** The text before and after a reference, in its paragraph or other
+   *  block, without popups' text or other references' numbers */
+  function contextOf(reference) {
+    var block = reference.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, figcaption, dd, dt') || reference.parentNode;
+    var copy = block.cloneNode(true);
+    var mark = copy.querySelector('[id="' + reference.id + '"]');
+    if (mark) mark.parentNode.replaceChild(document.createTextNode('\u0000'), mark);
+    var hidden = copy.querySelectorAll('.manuscript-markdown-citation-popup, .manuscript-markdown-footnote-ref');
+    for (var i = 0; i < hidden.length; i++) hidden[i].parentNode.removeChild(hidden[i]);
+    var parts = copy.textContent.replace(/\s+/g, ' ').split('\u0000');
+    var b = parts[0].replace(/^\s+/, ''), a = (parts[1] || '').replace(/\s+$/, '');
+    return { before: b.length > 60 ? '\u2026' + b.slice(-60) : b, after: a.length > 30 ? a.slice(0, 30) + '\u2026' : a };
+  }
+
+  function showReferenceMenu(backref, references) {
+    hideCitationPopup();
+    referenceMenu.textContent = '';
+    var heading = document.createElement('div');
+    heading.className = 'manuscript-markdown-footnote-menu-heading';
+    heading.textContent = 'Go back to';
+    heading.setAttribute('aria-hidden', 'true');
+    referenceMenu.appendChild(heading);
+    for (var i = 0; i < references.length; i++) {
+      var reference = document.getElementById(references[i]);
+      if (!reference) continue;
+      var context = contextOf(reference);
+      var item = document.createElement('a');
+      item.className = 'manuscript-markdown-footnote-menu-item';
+      item.setAttribute('role', 'menuitem');
+      item.setAttribute('href', '#' + references[i]);
+      item.setAttribute('data-reference', references[i]);
+      item.appendChild(document.createTextNode(context.before));
+      var mark = document.createElement('sup');
+      mark.textContent = reference.textContent;
+      item.appendChild(mark);
+      item.appendChild(document.createTextNode(context.after));
+      referenceMenu.appendChild(item);
+    }
+    referenceMenu.style.display = 'block';
+    var rect = backref.getBoundingClientRect();
+    var menuRect = referenceMenu.getBoundingClientRect();
+    var left = rect.left;
+    var top = rect.bottom + 4;
+    if (left + menuRect.width > window.innerWidth) left = window.innerWidth - menuRect.width - 8;
+    if (left < 4) left = 4;
+    if (top + menuRect.height > window.innerHeight) top = Math.max(4, rect.top - menuRect.height - 4);
+    referenceMenu.style.left = left + 'px';
+    referenceMenu.style.top = top + 'px';
+    menuOpener = backref;
+    var first = (cameFrom && referenceMenu.querySelector('[data-reference="' + cameFrom + '"]')) || referenceMenu.querySelector('a');
+    if (first && first.focus) {
+      first.focus({ preventScroll: true });
+      // In view in the menu, where it scrolls
+      if (first.scrollIntoView) first.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // Before the preview's own handling of links, which would follow the #link
+  window.addEventListener('click', function (e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+    var item = target.closest('.manuscript-markdown-footnote-menu-item');
+    if (item) {
+      e.preventDefault();
+      e.stopPropagation();
+      var picked = document.getElementById(item.getAttribute('data-reference'));
+      if (picked) goTo(picked, !e.detail);
+      return;
+    }
+    if (!referenceMenu.contains(target)) hideReferenceMenu();
+    var reference = target.closest('.manuscript-markdown-footnote-ref');
+    var note = noteOf(reference);
+    if (note) {
+      e.preventDefault();
+      e.stopPropagation();
+      cameFrom = reference.id || reference.getAttribute('data-reference-id') || null;
+      goTo(note, !e.detail);
+      return;
+    }
+    var backref = target.closest('.manuscript-markdown-footnote-backref');
+    if (!backref) return;
+    var references = (backref.getAttribute('data-references') || '').split(' ').filter(function (id) { return document.getElementById(id); });
+    if (references.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (references.length === 1) goTo(document.getElementById(references[0]), !e.detail);
+    else showReferenceMenu(backref, references);
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (referenceMenu.style.display === 'none') return;
+    if (e.key === 'Escape') {
+      hideReferenceMenu(true);
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    var items = referenceMenu.querySelectorAll('a');
+    var at = Array.prototype.indexOf.call(items, document.activeElement);
+    var next = items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
+    if (next) {
+      e.preventDefault();
+      next.focus();
+    }
+  });
+  window.addEventListener('scroll', function (e) {
+    if (referenceMenu.style.display !== 'none' && !(e.target && e.target.nodeType === 1 && referenceMenu.contains(e.target))) hideReferenceMenu();
+  }, true);
+  // A new render of the page, whose references the menu may no longer name
+  window.addEventListener('vscode.markdown.updateContent', function () {
+    hideReferenceMenu();
+    hideCitationPopup();
+  });
 
   // Color scheme support for alert callouts and blockquotes.
   // VS Code's built-in GFM alert renderer overrides our blockquote_open renderer,

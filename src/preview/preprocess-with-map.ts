@@ -14,6 +14,7 @@ import { wrapBareLatexEnvironmentsWithLines } from '../latex-env-preprocess';
 import { paragraphsExportEnds } from '../block-preprocess';
 import { preprocessCriticMarkupWithLines } from '../critic-markup';
 import { lineCount, withEnd } from '../line-map';
+import { withNotesApart } from './preview-footnotes';
 
 /** Preprocess grid tables and return the output with a line map. */
 export function preprocessGridTablesWithMap(src: string): { output: string; map: LineMap } {
@@ -24,16 +25,17 @@ export function preprocessGridTablesWithMap(src: string): { output: string; map:
 
 /** Preprocess bare LaTeX environments and return the output with a line
  *  map, leaving those in a quote's paragraph export ends the quote inside,
- *  which export leaves (see paragraphsExportEnds) */
+ *  which export leaves (see paragraphsExportEnds), in the body, and in each
+ *  note's body on its own, as export reads a note's, whose quotes and items
+ *  it reads as main does (see withNotesApart in preview-footnotes.ts) */
 export function wrapBareLatexEnvironmentsWithMap(src: string): { output: string; map: LineMap } {
-  const { output, lines } = wrapBareLatexEnvironmentsWithLines(src, { lazy: paragraphsExportEnds(src) });
-  if (output === src) return { output, map: LineMap.identity() };
-  return { output, map: LineMap.fromLineMappings(withEnd(lines, lineCount(src))) };
+  if (!src.includes('\\begin{')) return { output: src, map: LineMap.identity() };
+  return withNotesApart(src, (text, inNote) => wrapBareLatexEnvironmentsWithLines(text, inNote ? { inNote } : { lazy: paragraphsExportEnds(text) }));
 }
 
-/** Preprocess CriticMarkup and return the output with a line map. */
+/** Preprocess CriticMarkup and return the output with a line map, in the
+ *  body and in each note's body on its own, as export preprocesses a note's,
+ *  so no span goes from one to another (see withNotesApart) */
 export function preprocessCriticMarkupWithMap(src: string): { output: string; map: LineMap } {
-  const { output, lines } = preprocessCriticMarkupWithLines(src);
-  if (output === src) return { output, map: LineMap.identity() };
-  return { output, map: LineMap.fromLineMappings(lines) };
+  return withNotesApart(src, text => preprocessCriticMarkupWithLines(text));
 }

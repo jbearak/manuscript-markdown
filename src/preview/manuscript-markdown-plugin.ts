@@ -43,6 +43,7 @@ import type { CitationCluster } from '../citation-engine';
 import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
+import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptColors?: ColorScheme;
@@ -2908,11 +2909,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     }
     // Embed preprocessing runs first so embedded .md files with grid tables get
     // processed by the subsequent grid table preprocessor.
+    // Notes' definitions go after the body first, as export takes them out
+    // of it before anything else (see preview-footnotes.ts)
+    (env as { manuscriptFootnotes?: FootnoteEnvironment }).manuscriptFootnotes = { endnotes: metadata.notes === 'endnotes' };
+    const rNotes = preprocessFootnotesWithMap(state.src);
     const embedResolver = md.manuscriptEmbedResolver;
     const embedOptions = md.manuscriptEmbedOptions;
     const r0 = (embedResolver && docPath)
-      ? preprocessEmbedsWithMap(state.src, embedResolver, docPath, embedOptions)
-      : { output: state.src, map: LineMap.identity() };
+      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions)
+      : { output: rNotes.output, map: LineMap.identity() };
     const r1 = preprocessGridTablesWithMap(r0.output);
     const numberResult = formatTableNumbers(r1.output, {
       digits: metadata.tableDigits,
@@ -2923,7 +2928,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const r2 = wrapBareLatexEnvironmentsWithMap(rNumber.output);
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;
-    env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(r0.map, r1.map), rNumber.map), r2.map), r3.map);
+    env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(rNotes.map, r0.map), r1.map), rNumber.map), r2.map), r3.map);
   });
 
   // The frontmatter VS Code's preview reads, as YAML it can parse (see
@@ -3133,6 +3138,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Word whichever way it's resolved
   md.core.ruler.before('manuscript_markdown_resolve_changes', 'manuscript_citations', citationsRule);
 
+  // Notes, each reference by export's rule, numbered once a markup view has
+  // resolved the changes, and listed at the end (see preview-footnotes.ts)
+  footnotesPlugin(md, 'manuscript_markdown_resolve_changes');
+
   // Inject a hidden marker element so the preview script can apply the color scheme
   // class to alert elements (needed because VS Code's built-in GFM alert renderer
   // overrides our blockquote_open renderer and doesn't include our color class).
@@ -3174,13 +3183,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // heading IDs and an image's alt text are made of text tokens alone.
   // Whatever the source holds, as a grid table's cells, which preprocessing
   // writes as a placeholder, have tokens of their own. So is a
-  // cross-reference in an image's alt text, its content as written, which
-  // export writes there too, as of `![See @fig-map](map.png)`, though not
+  // cross-reference or a note's reference in an image's alt text, its
+  // content as written, which export writes there too, as of
+  // `![See @fig-map](map.png)`, though not
   // in a figure's caption, which captionsRule copied from it.
   md.core.ruler.push('manuscript_citation_text', (state: StateCore) => {
     const citationsAsText = (tokens: Token[] | null, inImage: boolean): void => {
       for (const token of tokens ?? []) {
-        if (token.type === 'manuscript_citation' || inImage && token.type === 'manuscript_cross_reference') token.type = 'text';
+        if (token.type === 'manuscript_citation' || inImage && (token.type === 'manuscript_cross_reference' || token.type === 'footnote_ref')) token.type = 'text';
         citationsAsText(token.children, inImage || token.type === 'image');
       }
     };
