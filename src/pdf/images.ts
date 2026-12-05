@@ -75,14 +75,19 @@ const MAX_IMAGE_PIXELS = 50_000_000;
  *  the chunks, so this does, as it trusts them: each must lie inside the
  *  file, as it copies a chunk's declared length;
  *  a tEXt or iTXt chunk must hold the zero bytes it scans for, as its scan
- *  past the file's end never stops; an IHDR (wherever it is, the last
- *  winning) and each APNG frame must be within the budget, and there must
+ *  past the file's end never stops; the IHDR (wherever it is) and
+ *  each APNG frame must be within the budget, and there must
  *  be one frame at most, as each gets a canvas of its own, decoded before
- *  pdf-lib refuses an animated PNG. */
+ *  pdf-lib refuses an animated PNG; and the chunks it reads at fixed
+ *  offsets, or does work over for each copy, must be whole and single. */
 export function checkPngSize(data: Uint8Array): void {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const zeroIn = (from: number, end: number) => { const at = data.indexOf(0, from); return at !== -1 && at < end ? at : -1; };
-  let frames = 0;
+  // Chunks the decoder reads at fixed offsets or does work per copy of:
+  // each has its exact length, or at most, and may appear once
+  const fixed: Record<string, number> = { IHDR: 13, acTL: 8, fcTL: 26 };
+  const once = new Set(['IHDR', 'acTL', 'fcTL', 'PLTE', 'hIST']);
+  const seen = new Set<string>();
   for (let at = 8; at < data.length;) {
     if (at + 12 > data.length) throw new Error('PNG truncated');
     const length = view.getUint32(at);
@@ -90,9 +95,16 @@ export function checkPngSize(data: Uint8Array): void {
     if (end + 4 > data.length) throw new Error('PNG truncated');
     const type = String.fromCharCode(data[at + 4], data[at + 5], data[at + 6], data[at + 7]);
     if (type === 'IEND') return;
-    const pixels = (offset: number) => length >= offset + 8 ? view.getUint32(start + offset) * view.getUint32(start + offset + 4) : 0;
-    if (type === 'IHDR' && pixels(0) > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
-    if (type === 'fcTL' && (++frames > 1 || pixels(4) > MAX_IMAGE_PIXELS)) throw new Error('Animated PNGs are not supported');
+    if (once.has(type) && seen.has(type)) throw new Error('PNG has more than one ' + type);
+    seen.add(type);
+    if (type in fixed && length !== fixed[type]) throw new Error('PNG ' + type + ' malformed');
+    if (type === 'PLTE' && length > 768) throw new Error('PNG palette malformed');
+    if (type === 'IHDR' || type === 'fcTL') {
+      const offset = type === 'IHDR' ? 0 : 4;
+      const width = view.getUint32(start + offset), height = view.getUint32(start + offset + 4);
+      if (width === 0 || height === 0 || width * height > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
+    }
+    if (type === 'IHDR' && !(PNG_DEPTHS[data[start + 9]] ?? []).includes(data[start + 8])) throw new Error('PNG header malformed');
     if (type === 'tEXt' && zeroIn(start, end) === -1) throw new Error('PNG text unreadable');
     if (type === 'iTXt') {
       const keyword = zeroIn(start, end);
@@ -102,6 +114,9 @@ export function checkPngSize(data: Uint8Array): void {
     at = end + 4;
   }
 }
+
+/** The bit depths each PNG color type allows */
+const PNG_DEPTHS: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
 
 /** A GIF's first frame, as a PNG, on the transparent canvas its screen size gives it */
 export function gifToPng(data: Uint8Array): Uint8Array {

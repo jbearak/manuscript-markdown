@@ -244,6 +244,8 @@ describe('PDF export edge cases', () => {
         png.fill(1, png.length - 4); // a CRC with no zero byte either
         return png;
       })()],
+      // Its decoder read the next chunk's header as the size
+      ['with an IHDR too short for its fields', Buffer.concat([signature, chunk('IHDR', new Uint8Array(0)), idat, iend])],
       ['with a chunk longer than the file', Buffer.concat([signature, ihdr(10), idat, Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('PLTE')])],
     ])('%s', async (_name, png) => {
       const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
