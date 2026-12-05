@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
+import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
 import { citationShown } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
@@ -499,6 +500,18 @@ describe('preview citations read only what a document needs', () => {
     const empty = render('');
     expect(html.startsWith(empty)).toBe(true);
     expect(html.slice(empty.length)).toMatch(/^<p>See .* and write to \[a@example\.org\]\.<\/p>\n$/);
+  });
+
+  test('where export\'s pre-scan can\'t read the document, its citations show as written', () => {
+    const scan = spyOn(mdToDocx, 'citationKeysAsExported').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      const html = render('As shown [@doe2019, p. 4].\n');
+      const empty = render('');
+      expect(html.startsWith(empty)).toBe(true);
+      expect(html.slice(empty.length)).toBe('<p>As shown [@doe2019, p. 4].</p>\n');
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   /** How many times the engine of `source` renders a citation or its
