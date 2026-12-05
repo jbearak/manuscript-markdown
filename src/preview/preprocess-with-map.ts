@@ -33,9 +33,9 @@ export function wrapBareLatexEnvironmentsWithMap(src: string): { output: string;
   return withNotesApart(src, (text, inNote) => wrapBareLatexEnvironmentsWithLines(text, inNote ? { inNote } : { lazy: paragraphsExportEnds(text) }));
 }
 
-/** Preprocess CriticMarkup and return the output with a line map. */
+/** Preprocess CriticMarkup and return the output with a line map, in the
+ *  body and in each note's body on its own, as export preprocesses a note's,
+ *  so no span goes from one to another (see withNotesApart) */
 export function preprocessCriticMarkupWithMap(src: string): { output: string; map: LineMap } {
-  const { output, lines } = preprocessCriticMarkupWithLines(src);
-  if (output === src) return { output, map: LineMap.identity() };
-  return { output, map: LineMap.fromLineMappings(lines) };
+  return withNotesApart(src, text => preprocessCriticMarkupWithLines(text));
 }

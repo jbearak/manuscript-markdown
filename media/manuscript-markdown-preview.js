@@ -177,8 +177,12 @@
       sources[k].parentNode.replaceChild(link, sources[k]);
     }
     // No ID twice in the page, as a note's text, whose references have them
+    // A reference keeps its ID as data, the reference a click on it came from
     var withIds = citationPopup.querySelectorAll('[id]');
-    for (var d = 0; d < withIds.length; d++) withIds[d].removeAttribute('id');
+    for (var d = 0; d < withIds.length; d++) {
+      withIds[d].setAttribute('data-reference-id', withIds[d].id);
+      withIds[d].removeAttribute('id');
+    }
     citationPopup.style.display = 'block';
     citationShown = citation;
     var rect = citation.getBoundingClientRect();
@@ -339,7 +343,7 @@
     if (note) {
       e.preventDefault();
       e.stopPropagation();
-      cameFrom = reference.id || null;
+      cameFrom = reference.id || reference.getAttribute('data-reference-id') || null;
       goTo(note, !e.detail);
       return;
     }

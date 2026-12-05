@@ -103,6 +103,12 @@ describe('notes in the preview', () => {
     expect(listed(render(markdown, 'original'))).toEqual([['1', 'old']]);
   });
 
+  test('an unclosed CriticMarkup opener in the body reaches no note', () => {
+    const html = render('A[^n] {++open.\n\n[^n]: Note ++}.\n');
+    expect(html).toContain('<a href="#mm-fn-n">1</a>');
+    expect(html).toContain('Note ++}.');
+  });
+
   test('a tracked change in a note shows as one', () => {
     const html = render('A[^1].\n\n[^1]: Note {++added++}.\n');
     expect(html).toContain('<p>Note <ins class="manuscript-markdown-addition">added</ins>.</p>');
