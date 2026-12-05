@@ -156,14 +156,14 @@ describe('preview citations match Word export', () => {
       const word = await wordParts(markdown);
       const preview = previewParts(render(markdown));
       // The paragraphs Word has, with citations as its fields show them;
-      // the preview leaves the note's definition as a paragraph, as it
-      // shows no notes, and the table's cell is no paragraph there
-      const previewParagraphs = preview.paragraphs.filter(p => !p.startsWith('[^n]:'));
+      // the preview lists the note after the bibliography, and the table's
+      // cell is no paragraph there
+      const previewParagraphs = preview.paragraphs;
       const wordParagraphs = word.paragraphs.filter(p => p !== 'Source' && p !== 'Note' && p !== 'a table cell' && !p.startsWith('Cited in a note'));
       const previewCell = render(markdown).match(/<td>([\s\S]*?)<\/td>/)![1];
       const wordCell = word.paragraphs[word.paragraphs.indexOf('Note') + 1];
-      // Word's note reference is its number, which the preview shows as written
-      expect(previewParagraphs.map(p => p.replace('[^n]', '¹'))).toEqual(wordParagraphs.filter(p => p !== wordCell).map(p => p.replace(/note(\d)? whose/, 'note¹ whose')));
+      // Word's note reference is its number, as the preview's is
+      expect(previewParagraphs.map(p => p.replace('note1 whose', 'note¹ whose'))).toEqual(wordParagraphs.filter(p => p !== wordCell).map(p => p.replace(/note(\d)? whose/, 'note¹ whose')));
       expect(shownText(previewCell)).toBe(wordCell);
       expect(preview.entries).toEqual(word.entries);
       expect(preview.notes).toEqual(word.notes);
@@ -186,10 +186,13 @@ Note first[^a], then [@doe2019] and [@smith2020].
 `;
     const word = await wordParts(markdown);
     const preview = previewParts(render(markdown));
-    expect(preview.paragraphs[0]).toBe('Note first[^a], then [2] and [3].');
+    expect(preview.paragraphs[0]).toBe('Note first1, then [2] and [3].');
     expect(word.paragraphs[0].endsWith('then [2] and [3].')).toBe(true);
     expect(preview.entries).toEqual(word.entries);
     expect(preview.entries[0].startsWith('[1]')).toBe(true);
+    // The note, listed after the bibliography, with its citation first
+    const notes = render(markdown).split('class="manuscript-markdown-footnotes"')[1];
+    expect(shownText(notes.match(/<p>([\s\S]*?)<\/p>/)![1])).toBe('In the note [1].');
   });
 
   test('without a style named, APA, as export defaults to', async () => {

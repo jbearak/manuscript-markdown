@@ -23,7 +23,7 @@ import {
   type CriticBreakKind,
 } from '../critic-markup';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, gridColumnAlign } from '../grid-table-preprocess';
-import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
+import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsInNotesWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
@@ -43,6 +43,7 @@ import type { CitationCluster } from '../citation-engine';
 import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
+import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptColors?: ColorScheme;
@@ -2908,11 +2909,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     }
     // Embed preprocessing runs first so embedded .md files with grid tables get
     // processed by the subsequent grid table preprocessor.
+    // Notes' definitions go after the body first, as export takes them out
+    // of it before anything else (see preview-footnotes.ts)
+    (env as { manuscriptFootnotes?: FootnoteEnvironment }).manuscriptFootnotes = { endnotes: metadata.notes === 'endnotes' };
+    const rNotes = preprocessFootnotesWithMap(state.src);
     const embedResolver = md.manuscriptEmbedResolver;
     const embedOptions = md.manuscriptEmbedOptions;
     const r0 = (embedResolver && docPath)
-      ? preprocessEmbedsWithMap(state.src, embedResolver, docPath, embedOptions)
-      : { output: state.src, map: LineMap.identity() };
+      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions)
+      : { output: rNotes.output, map: LineMap.identity() };
     const r1 = preprocessGridTablesWithMap(r0.output);
     const numberResult = formatTableNumbers(r1.output, {
       digits: metadata.tableDigits,
@@ -2920,10 +2925,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       digitGrouping: metadata.tableDigitGrouping,
     });
     const rNumber = { output: numberResult.output, map: LineMap.identity() };
-    const r2 = wrapBareLatexEnvironmentsWithMap(rNumber.output);
+    const r2 = wrapBareLatexEnvironmentsInNotesWithMap(rNumber.output);
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;
-    env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(r0.map, r1.map), rNumber.map), r2.map), r3.map);
+    env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(rNotes.map, r0.map), r1.map), rNumber.map), r2.map), r3.map);
   });
 
   // The frontmatter VS Code's preview reads, as YAML it can parse (see
@@ -3132,6 +3137,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // view resolves the changes, as a deleted citation is deleted text in
   // Word whichever way it's resolved
   md.core.ruler.before('manuscript_markdown_resolve_changes', 'manuscript_citations', citationsRule);
+
+  // Notes, each reference by export's rule, numbered once a markup view has
+  // resolved the changes, and listed at the end (see preview-footnotes.ts)
+  footnotesPlugin(md, 'manuscript_markdown_resolve_changes');
 
   // Inject a hidden marker element so the preview script can apply the color scheme
   // class to alert elements (needed because VS Code's built-in GFM alert renderer
