@@ -1695,7 +1695,7 @@ export type ContentItem =
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
   // it, which pictureMarkdown writes as Quarto's, ![Caption](map.png){#fig-map}
-  | { type: 'image'; rId: string; src: string; alt: string; widthPx: number; heightPx: number; commentIds: Set<string>; revision?: RevisionInfo; markdown?: string; href?: string; link?: number; figure?: FigureCaption; diagram?: string }
+  | { type: 'image'; rId: string; src: string; alt: string; widthPx: number; heightPx: number; commentIds: Set<string>; revision?: RevisionInfo; markdown?: string; href?: string; link?: number; figure?: FigureCaption; diagram?: string; diagramFence?: string }
   | { type: 'landscape_open' }
   | { type: 'landscape_close' }
   | { type: 'portrait_open' }
@@ -7107,19 +7107,24 @@ async function readDiagrams(zip: JSZip): Promise<Map<string, string>> {
   return out;
 }
 
-/** Where a picture of a diagram is all of its paragraph, as export writes
- *  one, its fence, which import writes in its place; elsewhere, as Word
- *  can move it into text, the picture. A diagram's picture that writes its
- *  fence writes no image file. */
+/** A diagram's picture (diagramFence) that is all of a plain paragraph of
+ *  the body, as export writes one, writes its fence, which import writes
+ *  in its place (diagram), and no image file. Elsewhere, as where Word
+ *  moved it into text, a list, a quote, a table or a note, it stays the
+ *  picture it is. */
 function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
   const fenced = new Set<string>();
+  const plain = (item: ContentItem | undefined): boolean => item?.type === 'para' && !item.headingLevel && !item.listMeta && !item.isTitle
+    && !item.blockquoteLevel && !item.listContinuation && !item.itemContinuation && !item.alertType && !item.isCodeBlock && !item.customStyleName
+    && item.taskLevel === undefined && item.unnumberedListLevel === undefined && !item.paraMarkRevision;
   content.forEach((item, i) => {
-    if (item.type !== 'image' || item.diagram === undefined) return;
+    if (item.type !== 'image' || item.diagramFence === undefined) return;
     const prev = content[i - 1], next = content[i + 1];
-    const alone = (i === 0 || prev.type === 'para') && (next === undefined || next.type === 'para')
-      && !item.revision && item.commentIds.size === 0 && !item.href && !item.figure;
-    if (alone) fenced.add(item.src);
-    else delete item.diagram;
+    if ((i === 0 || plain(prev)) && (next === undefined || next.type === 'para')
+      && !item.revision && item.commentIds.size === 0 && !item.href && !item.figure) {
+      item.diagram = item.diagramFence;
+      fenced.add(item.src);
+    }
   });
   // A file another picture still shows stays
   for (const item of content) if (item.type === 'image' && item.diagram === undefined) fenced.delete(item.src);
@@ -7237,12 +7242,14 @@ function drawingImages(
     const widthPx = cx > 0 ? emuToPixels(cx) : 0;
     const heightPx = cy > 0 ? emuToPixels(cy) : 0;
     const clickHref = !extra.href && clickRId ? hyperlinks?.relationships.get(clickRId) : undefined;
-    const svgPath = svgRId ? relationships.get(svgRId) : undefined;
+    // Word's SVG beside a PNG, or the blip's own, as export writes one it
+    // has no PNG of
+    const svgPath = svgRId ? relationships.get(svgRId) : /\.svg$/i.test(mediaPath) ? mediaPath : undefined;
     const diagram = svgPath !== undefined ? files.diagrams?.get(mediaZipPath(svgPath)) : undefined;
     images.push({
       type: 'image', rId: blipRId, src, alt, widthPx, heightPx, ...extra, commentIds: new Set(extra.commentIds),
       ...(clickHref ? { href: clickHref, link: hyperlinks!.next() } : {}),
-      ...(diagram !== undefined ? { diagram } : {}),
+      ...(diagram !== undefined ? { diagramFence: diagram } : {}),
     });
     if (!files.filenames.has(outputFilename)) {
       reserveImageFilename(files, outputFilename, mediaZipPath(mediaPath));

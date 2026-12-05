@@ -79,6 +79,16 @@ describe('flowchart syntax', () => {
     expect(e('M')).toMatchObject({ stroke: 'dotted', label: 'maybe' });
   });
 
+  it('reads labels written without spaces, and quoted labels over several lines, as Mermaid does', () => {
+    const c = parseFlowchart('graph TD\nA--text-->B\nC-.maybe.->D\nE==big==>F\nG--option-->H\nI --x J --> K\nL["`one\ntwo`"] --o M');
+    expect(c.edges.map(e => e.from + '>' + e.to + ':' + e.label + ':' + e.stroke + ':' + e.head)).toEqual([
+      'A>B:text:solid:arrow', 'C>D:maybe:dotted:arrow', 'E>F:big:thick:arrow', 'G>H:option:solid:arrow',
+      'I>J::solid:cross', 'J>K::solid:arrow', 'L>M::solid:circle',
+    ]);
+    expect(c.nodes.get('L')!.label).toBe('one\ntwo');
+    expect([...c.nodes.keys()]).not.toContain('text');
+  });
+
   it('reads chains, & groups and semicolons', () => {
     const c = parseFlowchart('graph TD; A --> B --> C; D & E --> F & G');
     expect(c.edges.map(e => e.from + e.to)).toEqual(['AB', 'BC', 'DF', 'DG', 'EF', 'EG']);
@@ -275,6 +285,23 @@ describe('Word export and import', () => {
     expect(back.markdown).not.toContain('```mermaid');
     expect(back.markdown).toMatch(/Before\.!\[Flowchart\]\([^)]*\.png\)/);
   });
+
+  it('leaves a picture Word moved into a table cell, a list item or a quote a picture', async () => {
+    for (const body of ['| a |\n|---|\n| x |', '- item', '> quote']) {
+      const { docx } = await convertMdToDocx(doc('```mermaid\ngraph LR\n  A --> B\n```\n\n' + body));
+      const zip = await JSZip.loadAsync(docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      const run = /<w:r><w:drawing>[\s\S]*?<\/w:drawing><\/w:r>/.exec(xml)![0];
+      // The picture's run moved to after the last text's run
+      const text = body.includes('|') ? '<w:t>x</w:t></w:r>' : body.includes('item') ? '<w:t>item</w:t></w:r>' : '<w:t>quote</w:t></w:r>';
+      const moved = xml.replace(run, '').replace(text, text + run);
+      expect(moved, body).toContain(run);
+      zip.file('word/document.xml', moved);
+      const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+      expect(back.markdown, body).not.toContain('```mermaid');
+      expect(back.markdown, body).toMatch(/!\[Flowchart\]\([^)]*\.png\)/);
+    }
+  });
 });
 
 describe('PDF export', () => {
@@ -305,6 +332,19 @@ describe('preview', () => {
     const html = render('```mermaid\npie\n```\n');
     expect(html).toContain('<code class="language-mermaid">pie\n</code>');
     expect(html).toContain('<div class="manuscript-mermaid-error">Mermaid: Pie charts are not supported yet');
+  });
+
+  it('draws no diagram where export draws none: in a list, a quote, a note or a style block', () => {
+    for (const text of [
+      '- item\n\n  ```mermaid\n  graph LR\n    A --> B\n  ```\n',
+      '> ```mermaid\n> graph LR\n>   A --> B\n> ```\n',
+      'Text[^1]\n\n[^1]: Note\n\n    ```mermaid\n    graph LR\n      A --> B\n    ```\n',
+      '<!-- style: Box -->\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n<!-- /style -->\n',
+    ]) {
+      const html = render(text);
+      expect(html, text).not.toContain('<svg');
+      expect(html, text).toContain('<code class="language-mermaid">');
+    }
   });
 
   it('leaves the fence to the host where no renderer is given, as the language server\'s parser', () => {

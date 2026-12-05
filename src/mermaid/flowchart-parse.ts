@@ -85,13 +85,20 @@ const ID_CHAR = /[\p{L}\p{N}_]/u;
 /** A statement's text, its line in the source (1-based) */
 interface Statement { text: string; line: number }
 
-/** The source's statements: its lines, split at semicolons outside quotes
- *  and labels, without comments */
+/** The source's statements: its lines, a quoted label running over
+ *  several as one, split at semicolons outside quotes and labels, without
+ *  comments */
 function statements(lines: readonly string[], firstLine: number): Statement[] {
   const out: Statement[] = [];
-  lines.forEach((raw, i) => {
+  const logical: Array<{ raw: string; line: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*%%/.test(lines[i])) continue;
+    let raw = lines[i];
     const line = firstLine + i;
-    if (/^\s*%%/.test(raw)) return;
+    while ((raw.split('"').length - 1) % 2 === 1 && i + 1 < lines.length) raw += '\n' + lines[++i];
+    logical.push({ raw, line });
+  }
+  logical.forEach(({ raw, line }) => {
     let start = 0, quote = false, depth = 0, pipe = false;
     for (let j = 0; j < raw.length; j++) {
       const c = raw[j];
@@ -224,18 +231,22 @@ function readArrow(r: Reader): Arrow | undefined {
   // or o head counts at the end only where a space, | or the next node's
   // start doesn't make it an id's first letter (A --oB is A --o B).
   const whole = /^([<xo]?)(-{2,}|={2,}|-\.+-|~{3,})([>xo]?)/.exec(rest);
-  // A label's opening stroke: -- text -->, == text ==>, -. text .->
-  const open = /^([<xo]?)(--|==|-\.)(?=\s)/.exec(rest);
-  if (open && !(whole && whole[0].length > open[0].length && whole[3])) {
+  // A label's opening stroke: -- text -->, == text ==>, -. text .->, with
+  // or without spaces around the text (A--text-->B), unless what follows
+  // the stroke is the whole arrow's head (A --x B)
+  const open = /^([<xo]?)(--|==|-\.)(?=[^-=.>])/.exec(rest);
+  const wholeHead = whole?.[3] && !((whole[3] === 'x' || whole[3] === 'o') && ID_CHAR.test(rest[whole[0].length] ?? ''));
+  if (open && !(whole && whole[0].length > open[0].length && wholeHead)) {
     const kind = open[2];
-    const closer = kind === '--' ? /\s(-{2,})([>xo]?)/ : kind === '==' ? /\s(={2,})([>xo]?)/ : /\s(\.+-)([>xo]?)/;
+    const closer = kind === '--' ? /\s*(-{2,})([>xo]?)/ : kind === '==' ? /\s*(={2,})([>xo]?)/ : /\s*(\.+-)([>xo]?)/;
     const after = rest.slice(open[0].length);
     const m = closer.exec(after);
-    if (m) {
+    if (m && after.slice(0, m.index).trim() !== '') {
       const label = decodeLabel(stripQuotes(after.slice(0, m.index).trim()));
       r.pos += open[0].length + m.index + m[0].length;
       const stroke: EdgeStroke = kind === '--' ? 'solid' : kind === '==' ? 'thick' : 'dotted';
-      const length = stroke === 'dotted' ? m[1].length - 1 : m[1].length - 1;
+      // -- text --> and -- text --- span one rank; each - (or . or =) more, one more
+      const length = stroke === 'dotted' ? m[1].length - 1 : m[2] ? m[1].length - 1 : m[1].length - 2;
       return { stroke, head: END[m[2]] ?? 'none', tail: open[1] ? END[open[1]] : 'none', length: Math.max(1, length), label };
     }
   }

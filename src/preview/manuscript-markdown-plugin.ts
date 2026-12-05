@@ -3113,6 +3113,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
           const safeName = fence.style.replace(/[^a-zA-Z0-9-]/g, '-');
           const divOpen = new state.Token('html_block', '', 0);
           divOpen.content = '<div class="ms-custom-style ms-custom-style-' + safeName + '">\n';
+          divOpen.meta = { manuscriptStyleBlock: 'open' };
           tokens.splice(i, 1, divOpen);
         }
       }
@@ -3121,6 +3122,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     for (const ci of pairedCloses) {
       const divClose = new state.Token('html_block', '', 0);
       divClose.content = '</div>\n';
+      divClose.meta = { manuscriptStyleBlock: 'close' };
       tokens.splice(ci, 1, divClose);
     }
   });
@@ -3164,6 +3166,19 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
 
   // VS Code's built-in GFM renderer may replace our blockquote renderer, so use
   // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
+  /** Whether export draws the fence at tokens[at] as a diagram: one at the
+   *  top level, not in a list, a quote or a note, and outside style blocks
+   *  (see promoteMermaidDiagrams in md-to-docx.ts) */
+  const drawsAsExport = (tokens: Token[], at: number): boolean => {
+    if (tokens[at].level !== 0) return false;
+    let depth = 0;
+    for (let i = 0; i < at; i++) {
+      const style = tokens[i].meta?.manuscriptStyleBlock;
+      if (style === 'open') depth++;
+      else if (style === 'close') depth = Math.max(0, depth - 1);
+    }
+    return depth === 0;
+  };
   // A Mermaid fence as the diagram export draws, inline, on its white
   // ground, as the printed figure. One that doesn't draw shows as the code
   // it is, which export writes too, with why: not handed to the host's
@@ -3175,7 +3190,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const draw = md.manuscriptDiagrams;
     if (!draw || !isMermaidInfo(token.info)) return hostFence ? hostFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    const result = draw(token.content);
+    const result = drawsAsExport(tokens, idx) ? draw(token.content)
+      : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     if (result.ok) {
       return '<div class="manuscript-mermaid code-line"' + line + ' role="img" aria-label="' + md.utils.escapeHtml(result.kind[0].toUpperCase() + result.kind.slice(1)) + '">' + result.svg + '</div>\n';
     }
