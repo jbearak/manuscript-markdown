@@ -354,6 +354,11 @@ describe('Word export and import', () => {
     expect(back.markdown).not.toContain('```mermaid');
   });
 
+  it('reads back a diagram with a Sources node, which is no bibliography\'s heading', async () => {
+    const md = doc('```mermaid\ngraph TD\nSources\nSources --> B\n```');
+    expect((await convertDocx((await convertMdToDocx(md)).docx)).markdown).toBe(md);
+  });
+
   it('keeps the PNG of a diagram whose copy Word put in a table', async () => {
     const { docx } = await convertMdToDocx(doc('```mermaid\ngraph LR\n  A --> B\n```\n\n| a |\n| --- |\n| x |'));
     const zip = await JSZip.loadAsync(docx);

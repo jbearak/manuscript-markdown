@@ -7173,7 +7173,8 @@ function imageFilename(files: ImageFiles, filename: string, mediaPath: string): 
   const dot = filename.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [filename.slice(0, dot), filename.slice(dot)] : [filename, ''];
   // (each name before `from` is held, so the media's lowest is the first it may take)
-  if (held !== undefined && held < from) return stem + '-' + held + ext;
+  // (and still its: a diagram's name import wrote no file for is given up, see settleDiagrams)
+  if (held !== undefined && held < from && files.filenames.get(stem + '-' + held + ext) === media) return stem + '-' + held + ext;
   for (let n = from; ; n++) {
     const name = stem + '-' + n + ext;
     const holder = files.filenames.get(name);
@@ -21625,11 +21626,19 @@ export async function convertDocx(
 
   // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
   // from a line not indented, as in a note, or in an HTML block, as the
-  // HTML around a table is
+  // HTML around a table is, or in a fenced block, as a diagram's node is
   if (!zoteroBiblData) {
     const lines = markdown.split('\n');
     let inHtml: Set<number> | undefined;
-    const sourcesIdx = lines.findIndex((l, k) => SOURCES_HEADING_RE.test(l) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
+    const inFence = new Set<number>();
+    for (let k = 0, fence: string | undefined; k < lines.length; k++) {
+      const m = /^ {0,3}(`{3,}|~{3,})/.exec(lines[k]);
+      if (fence !== undefined) {
+        inFence.add(k);
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[k].trim() === m[1]) fence = undefined;
+      } else if (m) { fence = m[1]; inFence.add(k); }
+    }
+    const sourcesIdx = lines.findIndex((l, k) => SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
       .flatMap(block => Array.from({ length: block.end - block.start }, (_, n) => block.start + n)))).has(k));
     if (sourcesIdx >= 0) {
       markdown = lines.slice(0, sourcesIdx).join('\n');
