@@ -468,3 +468,21 @@ body.vscode-dark .color-scheme-guttmacher.markdown-alert-warning .markdown-alert
 body.vscode-dark .color-scheme-guttmacher.markdown-alert-caution { border-left-color: #F06040; background: rgba(240, 96, 64, 0.10); }
 body.vscode-dark .color-scheme-guttmacher.markdown-alert-caution .markdown-alert-title { color: #F06040; }
 
+
+/* Mermaid diagrams: the SVG export writes, on its white ground, at its
+   size or narrower, never wider than the preview */
+.manuscript-mermaid {
+  margin: 1em 0;
+  overflow-x: auto;
+}
+.manuscript-mermaid > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+.manuscript-mermaid-error {
+  margin: -0.5em 0 1em;
+  font-size: 0.9em;
+  color: var(--vscode-editorWarning-foreground, #9a6700);
+}

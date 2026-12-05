@@ -21,6 +21,7 @@ import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from '
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
+import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { parseEmbedDirective } from './embed-preprocess';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
@@ -1694,7 +1695,7 @@ export type ContentItem =
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
   // it, which pictureMarkdown writes as Quarto's, ![Caption](map.png){#fig-map}
-  | { type: 'image'; rId: string; src: string; alt: string; widthPx: number; heightPx: number; commentIds: Set<string>; revision?: RevisionInfo; markdown?: string; href?: string; link?: number; figure?: FigureCaption }
+  | { type: 'image'; rId: string; src: string; alt: string; widthPx: number; heightPx: number; commentIds: Set<string>; revision?: RevisionInfo; markdown?: string; href?: string; link?: number; figure?: FigureCaption; diagram?: string; diagramFence?: string }
   | { type: 'landscape_open' }
   | { type: 'landscape_close' }
   | { type: 'portrait_open' }
@@ -6079,6 +6080,7 @@ function pictureRunsAfter(item: ContentItem & { type: 'image' }, after: RunsAfte
 /** An image's Markdown as imageMarkdown writes it, without its link, its
  *  alt text escaped for the Markdown `after` it, where that's known */
 function pictureMarkdown(item: ContentItem & { type: 'image' }, imageFormatMapping?: Map<string, string>, after?: RunsAfter): string {
+  if (item.diagram !== undefined) return syntaxText(item.diagram);
   if (item.markdown !== undefined) return syntaxText(unembeddedImageMarkdown(item.markdown));
   if (imageFormatMapping?.get(item.rId) === 'html') {
     return syntaxText('<img src="' + escapeHtmlAttr(item.src) + '" alt="' + escapeHtmlAttr(item.alt) + '"'
@@ -7087,6 +7089,60 @@ interface ImageFiles {
   held?: Map<string, number>;
   /** The number each name's -2, -3 and so on has reached (see imageFilename) */
   reached?: Map<string, number>;
+  /** The Mermaid diagrams' fences, by the package path of the SVG export
+   *  wrote each in (see readDiagrams) */
+  diagrams?: Map<string, string>;
+}
+
+/** The fence of each Mermaid diagram export wrote, by its SVG's path in
+ *  the package: an SVG under word/media holding the diagram's source (see
+ *  mermaid/source.ts) */
+async function readDiagrams(zip: JSZip): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const name of Object.keys(zip.files)) {
+    if (!/^word\/media\/[^/]+\.svg$/i.test(name)) continue;
+    const source = diagramSource(await zip.file(name)!.async('string'));
+    if (source) out.set(name, fenceMarkdown(source.info, source.code));
+  }
+  return out;
+}
+
+/** A diagram's picture (diagramFence) that is all of a plain paragraph of
+ *  the body, as export writes one, writes its fence, which import writes
+ *  in its place (diagram), and no image file. Elsewhere, as where Word
+ *  moved it into text, a list, a quote, a table or a note, it stays the
+ *  picture it is. */
+function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
+  const fenced = new Set<string>();
+  const plain = (item: ContentItem | undefined): boolean => item?.type === 'para' && !item.headingLevel && !item.listMeta && !item.isTitle
+    && !item.blockquoteLevel && !item.listContinuation && !item.itemContinuation && !item.alertType && !item.isCodeBlock && !item.customStyleName
+    && item.taskLevel === undefined && item.unnumberedListLevel === undefined && !item.paraMarkRevision;
+  // What can come right before a paragraph of the body's that isn't a para
+  // item: a section's or the bibliography's place, or a table
+  const sectionOrTable = (item: ContentItem) => item.type === 'table' || item.type === 'landscape_open' || item.type === 'landscape_close'
+    || item.type === 'portrait_open' || item.type === 'portrait_close' || item.type === 'bibliography_marker';
+  content.forEach((item, i) => {
+    if (item.type !== 'image' || item.diagramFence === undefined) return;
+    const prev = content[i - 1], next = content[i + 1];
+    if ((i === 0 || plain(prev) || sectionOrTable(prev)) && (next === undefined || isStructuralBoundaryItem(next))
+      && !item.revision && item.commentIds.size === 0 && !item.href && !item.figure) {
+      item.diagram = item.diagramFence;
+      fenced.add(item.src);
+    }
+  });
+  // A file another picture still shows stays, as a copy of the diagram in
+  // a table's cell
+  const stillShown = (items: ContentItem[]): void => {
+    for (const item of items) {
+      if (item.type === 'image' && item.diagram === undefined) fenced.delete(item.src);
+      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) stillShown(p);
+    }
+  };
+  stillShown(content);
+  if (!fenced.size) return;
+  const names = new Set([...fenced].map(src => src.slice(src.lastIndexOf('/') + 1)));
+  files.entries = files.entries.filter(e => !names.has(e.outputFilename));
+  for (const n of names) files.filenames.delete(n);
 }
 
 /** A relationship's media target as its path in the package */
@@ -7157,7 +7213,7 @@ function drawingImages(
     if (!inlineOrAnchor) continue;
     const elements = asXmlNodes(inlineOrAnchor);
     // Extract extent, docPr, and blip from the inline/anchor element
-    let cx = 0, cy = 0, alt = '', docPrName = '', blipRId = '', clickRId = '';
+    let cx = 0, cy = 0, alt = '', docPrName = '', blipRId = '', clickRId = '', svgRId = '';
     for (const el of elements) {
       if (el['wp:extent'] !== undefined) {
         cx = xmlInteger(getAttr(el, 'cx')) ?? 0;
@@ -7175,6 +7231,10 @@ function drawingImages(
           for (const blip of blips) {
             const embed = blip?.[':@']?.['@_r:embed'] ?? getAttr(blip, 'embed');
             if (embed) blipRId = embed;
+            // Word's SVG beside the blip's PNG
+            const svgBlip = findAllDeep([blip], 'asvg:svgBlip')[0];
+            const svgEmbed = svgBlip && (svgBlip[':@']?.['@_r:embed'] ?? getAttr(svgBlip, 'embed'));
+            if (svgEmbed) svgRId = svgEmbed;
           }
         }
       }
@@ -7193,9 +7253,14 @@ function drawingImages(
     const widthPx = cx > 0 ? emuToPixels(cx) : 0;
     const heightPx = cy > 0 ? emuToPixels(cy) : 0;
     const clickHref = !extra.href && clickRId ? hyperlinks?.relationships.get(clickRId) : undefined;
+    // Word's SVG beside a PNG, or the blip's own, as export writes one it
+    // has no PNG of
+    const svgPath = svgRId ? relationships.get(svgRId) : /\.svg$/i.test(mediaPath) ? mediaPath : undefined;
+    const diagram = svgPath !== undefined ? files.diagrams?.get(mediaZipPath(svgPath)) : undefined;
     images.push({
       type: 'image', rId: blipRId, src, alt, widthPx, heightPx, ...extra, commentIds: new Set(extra.commentIds),
       ...(clickHref ? { href: clickHref, link: hyperlinks!.next() } : {}),
+      ...(diagram !== undefined ? { diagramFence: diagram } : {}),
     });
     if (!files.filenames.has(outputFilename)) {
       reserveImageFilename(files, outputFilename, mediaZipPath(mediaPath));
@@ -7987,7 +8052,7 @@ export async function extractDocumentContent(
   const imageFolder = options?.imageFolder ?? '';
   const styleLayouts = options?.styleLayouts ?? await parseStyleLayouts(zip);
   useBuiltInStyleIds(parsed, styleLayouts.builtInIds);
-  const imageFiles: ImageFiles = options?.imageFiles ?? { entries: [], filenames: new Map() };
+  const imageFiles: ImageFiles = options?.imageFiles ?? { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
 
   // Build a lookup: instrText index -> ZoteroCitation (in order of appearance)
   let citationIdx = 0;
@@ -8904,6 +8969,7 @@ export async function extractDocumentContent(
     const fence = templatePageSections?.has(sectionBreakOrdinal) ? undefined : sectionFenceOf(asXmlNodes(bodySectPr['w:sectPr']), sectionBreakOrdinal);
     endSection(content, fence, sectionBreakOrdinal);
   }
+  settleDiagrams(content, imageFiles);
   return { content, zoteroBiblData, imageEntries: imageFiles.entries.length > 0 ? imageFiles.entries : undefined, leadingBlankParagraphs, ...(captionParagraphs.size > 0 ? { captionParagraphs } : {}) };
 }
 
@@ -8998,8 +9064,9 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
  *  paragraph: one Word got from Markdown's syntax, in no link, comment or
  *  tracked change */
 function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<string, string> | null | undefined): item is ContentItem & { type: 'image' } {
+  // Not a diagram's, which writes its fence, with no place for a caption
   return item?.type === 'image' && !item.href && !item.revision && item.commentIds.size === 0 && item.markdown === undefined
-    && imageFormatMapping?.get(item.rId) !== 'html';
+    && item.diagram === undefined && imageFormatMapping?.get(item.rId) !== 'html';
 }
 
 /** A caption's text, its runs as export writes them or import reads them,
@@ -19933,7 +20000,7 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
   const keyMap = buildCitationKeyMap(allCitations, format);
   // One set of image files for the document and its notes, whose images'
   // relationships are each part's own
-  const imageFiles: ImageFiles = { entries: [], filenames: new Map() };
+  const imageFiles: ImageFiles = { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
   // Without custom properties, the frontmatter takes the custom styles from
   // the styles part, by their names there, which their paragraphs take too
   // A custom style Word gave an ID of its own takes its name from there

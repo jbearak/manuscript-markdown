@@ -8,6 +8,7 @@ import {
 import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
+import { renderMermaid } from './mermaid';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
@@ -1217,6 +1218,10 @@ export function activate(context: vscode.ExtensionContext) {
 				.getConfiguration('manuscriptMarkdown')
 				.get<number>('embedDtaMaxFileSize', 10_485_760);
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
+			md.manuscriptDiagrams = source => {
+				const result = renderMermaid(source);
+				return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
+			};
 			// Citations as export shows them: its .bib file, found as export
 			// finds it, and its CSL style, bundled or downloaded
 			md.manuscriptCitationOptions = {

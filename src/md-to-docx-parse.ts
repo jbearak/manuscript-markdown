@@ -3,6 +3,7 @@
 // MdToken and MdRun, that md-to-docx.ts writes WordprocessingML from. What
 // the parsers read is decided with the preview, in inline-syntax.ts, so the
 // preview shows what export writes. Split out of md-to-docx.ts.
+import type { Scene } from './mermaid/scene';
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
 import { type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
@@ -193,6 +194,7 @@ export interface MdRun {
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
   imageSource?: string;     // the image as written, which export hides in the text when it can't embed the image
+  diagram?: { svg: string; scene: Scene }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
     attributes: FigureAttributes;
