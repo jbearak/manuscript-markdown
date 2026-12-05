@@ -19,7 +19,7 @@ function page(body: string) {
   };
   const scrolledTo: string[] = [];
   (window.HTMLElement.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = function (this: HTMLElement) {
-    scrolledTo.push(this.id);
+    if (this.id) scrolledTo.push(this.id);
   };
   // The last element focused, which linkedom doesn't track
   let focused: HTMLElement | null = null;
@@ -119,6 +119,14 @@ describe('preview note script', () => {
     p.document.dispatchEvent(escape);
     expect(p.menu()).toBeUndefined();
     expect(p.focused()).toBe(p.document.querySelector('#mm-fn-a .manuscript-markdown-footnote-backref'));
+  });
+
+  test('going back by keyboard to a reference in a link\'s text focuses that link', () => {
+    const p = page('<p><a href="https://example.com">see<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-c-1" data-footnote="mm-fn-c">1</sup></a></p>'
+      + '<div class="manuscript-markdown-footnote" id="mm-fn-c"><a class="manuscript-markdown-footnote-backref" href="#mm-fnref-c-1" data-references="mm-fnref-c-1">1</a><div class="manuscript-markdown-footnote-body"><p>C.</p></div></div>');
+    p.click('#mm-fn-c .manuscript-markdown-footnote-backref');
+    expect(p.scrolledTo).toEqual(['mm-fnref-c-1']);
+    expect(p.focused()).toBe(p.document.querySelector('a[href="https://example.com"]'));
   });
 
   test('a new render of the page closes the menu', () => {

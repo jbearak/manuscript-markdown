@@ -254,7 +254,8 @@
     tooltip.style.display = 'none';
     el.scrollIntoView({ block: 'center' });
     // As on its link, so the keyboard goes on from it
-    var link = byKeyboard && (el.tagName === 'A' ? el : el.querySelector('a'));
+    // or the link a reference in a link's text is in
+    var link = byKeyboard && (el.tagName === 'A' ? el : el.querySelector('a') || el.closest('a'));
     if (link && link.focus) link.focus({ preventScroll: true });
     el.classList.remove('manuscript-markdown-footnote-target');
     // Once more from the start, where it was already shown
@@ -313,7 +314,11 @@
     referenceMenu.style.top = top + 'px';
     menuOpener = backref;
     var first = (cameFrom && referenceMenu.querySelector('[data-reference="' + cameFrom + '"]')) || referenceMenu.querySelector('a');
-    if (first && first.focus) first.focus({ preventScroll: true });
+    if (first && first.focus) {
+      first.focus({ preventScroll: true });
+      // In view in the menu, where it scrolls
+      if (first.scrollIntoView) first.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // Before the preview's own handling of links, which would follow the #link

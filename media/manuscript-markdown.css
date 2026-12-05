@@ -175,8 +175,10 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-footnote-backref.manuscript-markdown-footnote-backref-arrow {
   min-width: 0;
   align-self: flex-end;
-  padding-top: 0;
-  margin-bottom: 1em;
+  /* A larger target than the glyph, in the same place */
+  padding: 0.2em 0.35em;
+  margin: -0.2em -0.35em calc(1em - 0.2em);
+  line-height: 1;
   font-size: 1em;
 }
 .manuscript-markdown-footnote-backref:hover {
