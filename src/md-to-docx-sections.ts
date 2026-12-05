@@ -190,9 +190,18 @@ function sectPrNamespaces(sectPr: XmlNode): string {
     .map(([key, value]) => ' ' + key.slice('@_'.length) + '="' + escapeXmlAttribute(value) + '"').join('');
 }
 
+/** The start tag of a part's root element, `name`, that holds paragraphs
+ *  export builds: the document's, and its footnotes' and endnotes', which
+ *  hold the same markup, w14:paraId on each paragraph among it. Each binds
+ *  EXPORT_NAMESPACES and makes EXPORT_IGNORABLE ignorable, so a reader
+ *  that doesn't understand Word's extensions, as Send to Kindle's
+ *  converter, ignores them rather than reject the part (ECMA-376 Part 3) */
+export const exportRootStart = (name: string): string =>
+  '<' + name + [...EXPORT_NAMESPACES].map(([prefix, namespace]) => ' xmlns:' + prefix + '="' + namespace + '"').join('') + ' mc:Ignorable="' + EXPORT_IGNORABLE.join(' ') + '">';
+
 // The start of export's document, whose namespaces, EXPORT_NAMESPACES, a
 // template's sectPr, which goes in it, is read with
-export const DOCUMENT_START = '<w:document' + [...EXPORT_NAMESPACES].map(([prefix, namespace]) => ' xmlns:' + prefix + '="' + namespace + '"').join('') + ' mc:Ignorable="' + EXPORT_IGNORABLE.join(' ') + '">';
+export const DOCUMENT_START = exportRootStart('w:document');
 
 /** A sectPr, parsed, as Word reads it in export's document (see
  *  effectiveSectPr): under export's prefixes, with each of markup

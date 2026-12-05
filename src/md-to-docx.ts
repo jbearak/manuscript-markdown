@@ -127,7 +127,7 @@ import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup } from './cr
 import { crossRefLabel } from './citation-syntax';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
 import { normalizeNewlines } from './newlines';
-import { DOCUMENT_START, bodyClosingSectPrXml, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
+import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
 import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHUB_BLOCKQUOTE_BORDER_COLOR, GITHUB_BLOCKQUOTE_BORDER_SIZE, GITHUB_BLOCKQUOTE_BORDER_SPACE, GITHUB_BLOCKQUOTE_INDENT, MANUSCRIPT_STYLES, RAW_HTML_STYLE_ID, SINGLE_LINE_SPACING, applyAlertColorsToTemplate, applyLineSpacingToTemplate, codeFontName, customOwnStyle, customStyleId, ensureManuscriptStyles, extractNormalStyleSizeHp, holdsRawHtmlLineEnd, rawHtmlTextElements, resolveAtIndex, resolveFontOverrides, resolveLineSpacingTwips, stylesXml, tableFontOnRuns, tableRFonts, templateStyleIds, templateWithFontOverrides, withCaptionStyle, withStyleReferences, withStylesOnce, withTemplateStyleIds, withoutInheritedSizes } from './md-to-docx-styles';
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
@@ -3045,7 +3045,7 @@ function commentsXml(comments: CommentEntry[]): string {
 
 function footnotesXml(entries: FootnoteEntry[]): string {
   let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  xml += '<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\">';
+  xml += exportRootStart('w:footnotes');
   // Separator (id=-1)
   xml += '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>';
   // Continuation separator (id=0)
@@ -3059,7 +3059,7 @@ function footnotesXml(entries: FootnoteEntry[]): string {
 
 function endnotesXml(entries: FootnoteEntry[]): string {
   let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  xml += '<w:endnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\">';
+  xml += exportRootStart('w:endnotes');
   // Separator (id=-1)
   xml += '<w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>';
   // Continuation separator (id=0)
