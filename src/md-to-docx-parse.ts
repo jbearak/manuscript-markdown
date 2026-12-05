@@ -193,6 +193,7 @@ export interface MdRun {
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
   imageSource?: string;     // the image as written, which export hides in the text when it can't embed the image
+  diagram?: { svg: string; png: Uint8Array; width: number; height: number }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
     attributes: FigureAttributes;

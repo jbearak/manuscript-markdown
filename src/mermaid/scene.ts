@@ -37,11 +37,11 @@ export function num(n: number): string {
   return Object.is(r, -0) ? '0' : String(r);
 }
 
-function escapeText(s: string): string {
+export function escapeText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function escapeAttr(s: string): string {
+export function escapeAttr(s: string): string {
   return escapeText(s).replace(/"/g, '&quot;');
 }
 
@@ -87,11 +87,13 @@ function shapeSvg(s: Shape): string {
   }
 }
 
-/** The SVG of `scene`: its size in px, and the scene on its background */
-export function sceneToSvg(scene: Scene): string {
+/** The SVG of `scene`: its size in px, and the scene on its background,
+ *  with `metadata` (XML) in its <metadata> where given */
+export function sceneToSvg(scene: Scene, metadata?: string): string {
   const w = num(scene.width), h = num(scene.height);
   return '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '"'
     + ' font-family="' + DIAGRAM_FONT_FAMILY + '">'
+    + (metadata ? '<metadata>' + metadata + '</metadata>' : '')
     + '<rect x="0" y="0" width="' + w + '" height="' + h + '" fill="' + escapeAttr(scene.background) + '"/>'
     + scene.shapes.map(shapeSvg).join('')
     + '</svg>';

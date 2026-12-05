@@ -33,6 +33,8 @@ import * as path from 'path';
 import { PDFDict, PDFName, type PDFContext, type PDFDocument, type PDFFont, type PDFRef } from 'pdf-lib';
 import { pushAll } from '../arrays';
 import { embeddedPdfFonts } from './embedded-fonts';
+import { bundledFontPath } from './font-files';
+export { bundledFontPath };
 
 export type FaceStyle = 'Regular' | 'Bold' | 'Italic' | 'BoldItalic';
 export type BundledFamily = 'Carlito' | 'LiberationSerif' | 'LiberationMono';
@@ -59,16 +61,6 @@ export function bundledFontNotices(): string[] {
   return [];
 }
 
-function bundledFontPath(fileName: string): string {
-  const embedded = embeddedPdfFonts()?.bundledPdfFonts.get(fileName);
-  if (embedded) return embedded;
-  // src/pdf/fonts.ts → src/pdf-fonts; out/extension.js → out/pdf-fonts
-  for (const dir of [path.join(__dirname, '..', 'pdf-fonts'), path.join(__dirname, 'pdf-fonts')]) {
-    const candidate = path.join(dir, fileName);
-    if (existsSync(candidate)) return candidate;
-  }
-  throw new Error('PDF export font missing: ' + fileName);
-}
 
 // Fonts whose metrics a bundled face has, or the nearest of the bundled
 const METRIC_FACES: Record<string, BundledFamily> = {
