@@ -14,11 +14,8 @@ describe('readImageDimensions', () => {
   // A regex that found the tag rescanned the text from each <svg with no >,
   // in quadratic time, as export read an SVG with no size given
   it('finds the root tag in linear time', () => {
-    const time = (n: number) => {
-      const svg = enc('<svg'.repeat(n));
-      return fastestRun(() => readImageDimensions(svg, 'svg'), 3);
-    };
-    time(4000);
-    expect(time(64000) / time(4000)).toBeLessThan(64);
+    // 1 MB, which the regex took minutes on
+    const svg = enc('<svg'.repeat(250000));
+    expect(fastestRun(() => readImageDimensions(svg, 'svg'), 1)).toBeLessThan(1000);
   }, 60000);
 });

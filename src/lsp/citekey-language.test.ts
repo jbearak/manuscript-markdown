@@ -168,12 +168,9 @@ describe('citation keys as export reads them', () => {
 	// A regex's [^\]]*@[^\]]* tried from each [ ran in cubic time here,
 	// which hung the server on a few KB of text
 	test('reads many [@ with no ] in linear time', () => {
-		const time = (n: number) => {
-			const input = '[@a'.repeat(n);
-			return fastestRun(() => scanCitationUsages(input), 3);
-		};
-		time(500);
-		expect(time(2000) / time(500)).toBeLessThan(8);
+		// 90 KB, which the regex would have taken hours on
+		const input = '[@a'.repeat(30000);
+		expect(fastestRun(() => scanCitationUsages(input), 1)).toBeLessThan(1000);
 	}, 60000);
 
 	test('finds no usage of a key in a longer one', () => {

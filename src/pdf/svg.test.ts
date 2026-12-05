@@ -86,12 +86,9 @@ describe('SVG values', () => {
   // A regex that dropped it rescanned the text from each <!DOCTYPE [ that
   // had no ], in quadratic time
   it('drops a DOCTYPE in linear time', () => {
-    const time = (n: number) => {
-      const svg = enc('<svg xmlns="http://www.w3.org/2000/svg"/>' + '<!DOCTYPE ['.repeat(n));
-      return fastestRun(() => parseSvg(svg), 3);
-    };
-    time(2000);
-    expect(time(32000) / time(2000)).toBeLessThan(64);
+    // 350 KB, which the regex took minutes on
+    const svg = enc('<svg xmlns="http://www.w3.org/2000/svg"/>' + '<!DOCTYPE ['.repeat(32000));
+    expect(fastestRun(() => parseSvg(svg), 1)).toBeLessThan(2000);
     expect(parseSvg(enc('<!doctype svg [<!ENTITY x "a>b">] ><svg xmlns="http://www.w3.org/2000/svg"/>'))?.tag).toBe('svg');
   }, 60000);
 });
