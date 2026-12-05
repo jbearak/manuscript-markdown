@@ -16,7 +16,7 @@ import { posix } from 'path';
 import { pushAll } from '../arrays';
 import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
-import { xmlTwips } from '../xml-elements';
+import { MAX_STYLE_CHAIN, xmlTwips } from '../xml-elements';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -304,9 +304,16 @@ function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
 
 interface Level { start: number; format: string; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
 
+/** Whether `ilvl` is a list level Word has, 0 to 8: Numbering.next counts
+ *  every level up to a paragraph's, and one of 3 × 10^8 took 7 s and 4 GB */
+const isListLevel = (ilvl: number) => Number.isInteger(ilvl) && ilvl >= 0 && ilvl <= 8;
+
 function readLevels(abstract: XmlNode): Map<number, Level> {
   const levels = new Map<number, Level>();
-  for (const lvl of childrenNamed(abstract, 'lvl')) levels.set(num(attr(lvl, 'ilvl')) ?? 0, readLevel(lvl));
+  for (const lvl of childrenNamed(abstract, 'lvl')) {
+    const ilvl = num(attr(lvl, 'ilvl')) ?? 0;
+    if (isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
+  }
   return levels;
 }
 
@@ -336,6 +343,10 @@ function letters(n: number): string {
 }
 
 export function formatNumber(n: number, format: string): string {
+  // Letters and numerals below 1 or past 32767 in decimal, as note numbers
+  // are (see noteNumberText): a list's w:start of 10^9 spelled out in
+  // numerals took 6 s and 1.7 GB, and one below 1 has no letters
+  if ((n < 1 || n > 32767) && /^(lower|upper)(Letter|Roman)$/.test(format)) return String(n);
   switch (format) {
     case 'lowerLetter': return letters(n);
     case 'upperLetter': return letters(n).toUpperCase();
@@ -368,7 +379,7 @@ class Numbering {
         const start = num(attr(child(override, 'startOverride'), 'val'));
         if (start !== undefined) starts.set(ilvl, start);
         const lvl = child(override, 'lvl');
-        if (lvl) levels.set(ilvl, readLevel(lvl));
+        if (lvl && isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
       }
       this.nums.set(attr(n, 'numId') ?? '', { levels, starts });
     }
@@ -430,18 +441,18 @@ class Styles {
     }
   }
 
-  /** A style and those it's based on, the furthest first */
+  /** A style and those it's based on, the furthest first, at most MAX_STYLE_CHAIN */
   chain(id: string | undefined): Style[] {
     const out: Style[] = [];
     const seen = new Set<string>();
-    while (id && !seen.has(id)) {
+    while (id && !seen.has(id) && out.length < MAX_STYLE_CHAIN) {
       seen.add(id);
       const style = this.byId.get(id);
       if (!style) break;
-      out.unshift(style);
+      out.push(style);
       id = style.basedOn;
     }
-    return out;
+    return out.reverse();
   }
 }
 
@@ -763,7 +774,8 @@ class Reader {
         const fill = attr(child(tcPr, 'shd'), 'fill');
         const va = attr(child(tcPr, 'vAlign'), 'val');
         row.cells.push({
-          span: num(attr(child(tcPr, 'gridSpan'), 'val')) ?? 1,
+          // (a whole number of grid columns, not below 0, as layout indexes the grid with it)
+          span: Math.max(0, Math.trunc(num(attr(child(tcPr, 'gridSpan'), 'val')) ?? 1)),
           vMerge: vMerge ? (attr(vMerge, 'val') === 'restart' ? 'restart' : 'continue') : undefined,
           blocks: this.blocks(tc),
           borders: cellBorders,
