@@ -7132,7 +7132,7 @@ function reserveImageFilename(files: ImageFiles, name: string, media: string): v
   files.filenames.set(name, media);
   const dot = name.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
-  const numbered = /^(.+)-([1-9]\d*)$/.exec(stem);
+  const numbered = /^(.+)-([1-9]\d*)$/s.exec(stem);
   if (!numbered) return;
   const key = numbered[1] + ext + '\0' + media, n = Number(numbered[2]);
   const held = files.held ??= new Map();

@@ -165,6 +165,9 @@ describe('pictures', () => {
     // and the name it had by another's name, numbered, as this one's would be
     const crossed = await convertDocx(await docx(pic(1, 'x.png', 'a') + pic(2, 'x-2.png', 'b') + pic(3, 'x.png', 'c') + pic(4, 'x.png', 'b'), {}, rels));
     expect(crossed.markdown.match(/!\[\]\([^)]*\)/g)).toEqual(['![](x.png)', '![](x-2.png)', '![](x-3.png)', '![](x-2.png)']);
+    // (a name of any characters, a line separator among them)
+    const odd = await convertDocx(await docx(pic(1, 'x\u2028.png', 'a') + pic(2, 'x\u2028-2.png', 'b') + pic(3, 'x\u2028.png', 'c') + pic(4, 'x\u2028.png', 'b'), {}, rels));
+    expect(odd.markdown.match(/!\[\]\([^)]*\)/g)).toEqual(['![](<x\u2028.png>)', '![](<x\u2028-2.png>)', '![](<x\u2028-3.png>)', '![](<x\u2028-2.png>)']);
   });
 });
 
