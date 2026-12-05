@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import fc from 'fast-check';
 import { XMLParser } from 'fast-xml-parser';
 import JSZip from 'jszip';
-import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex, commandAtEnd, MAX_COMMAND_NAME } from './omml';
+import { unicodeToLatex, escapeLatex, isMultiLetter, ommlToLatex, commandAtEnd, MAX_COMMAND_NAME, appendLatex, LatexBuilder } from './omml';
 import { latexToOmml } from './latex-to-omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
@@ -1531,6 +1531,15 @@ describe('A long equation', () => {
     }), { numRuns: 2000 });
     expect(commandAtEnd('\\' + 'a'.repeat(MAX_COMMAND_NAME))).toBe(0);
     expect(commandAtEnd('\\' + 'a'.repeat(MAX_COMMAND_NAME + 1))).toBe(-1);
+  });
+
+  it('appends as appendLatex does, reading only the end', () => {
+    const piece = fc.oneof(fc.constantFrom('', '\\', '{}', ' ', '\\alpha', '\\left\\rangle', '\\middle|', '\\right', 'x'), fc.stringMatching(/^[A-Za-z]{1,80}$/), fc.stringMatching(/^\\[A-Za-z]{1,70}$/));
+    fc.assert(fc.property(fc.array(piece, { maxLength: 20 }), pieces => {
+      const built = new LatexBuilder();
+      for (const p of pieces) built.append(p);
+      expect(built.toString()).toBe(pieces.reduce(appendLatex, ''));
+    }), { numRuns: 2000 });
   });
 
   it('reads an equation of 80,000 runs in linear time', () => {
