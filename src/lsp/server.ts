@@ -76,6 +76,7 @@ import {
 	uriToFsPath,
 	escapeMarkdownLinks,
 } from './citekey-language';
+import { maxOf } from '../arrays';
 import {
 	findCommentIdAtOffset,
 	findRangeTextForId,
@@ -1462,7 +1463,7 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 	if (lines.length === 0) {
 		// A code span longer than any run of backticks in the key, which
 		// the key can't close to add a link (see escapeMarkdownLinks)
-		const fence = '`'.repeat(Math.max(0, ...(entry.key.match(/`+/g) ?? []).map(run => run.length)) + 1);
+		const fence = '`'.repeat(maxOf((entry.key.match(/`+/g) ?? []).map(run => run.length), 0) + 1);
 		lines.push(`${fence} ${entry.key} ${fence}`);
 	}
 
