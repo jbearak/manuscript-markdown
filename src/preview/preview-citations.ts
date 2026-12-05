@@ -169,6 +169,7 @@ interface EngineRendered {
   fields: Map<string, CitationShown>;
 }
 const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
+const MAX_FIELDS = 10_000;
 
 // How many times export's pre-scan has read a document, for tests
 let prescans = 0;
@@ -326,7 +327,11 @@ export function previewCitations(
     if (!rendered) return citationShown(cluster, entries, clusterEngine);
     const key = clusterKey(cluster);
     let field = rendered.fields.get(key);
-    if (!field) rendered.fields.set(key, field = citationShown(cluster, entries, clusterEngine));
+    if (!field) {
+      // Started over where the citations edited away since outnumber any document's
+      if (rendered.fields.size >= MAX_FIELDS) rendered.fields.clear();
+      rendered.fields.set(key, field = citationShown(cluster, entries, clusterEngine));
+    }
     return field;
   };
   return {

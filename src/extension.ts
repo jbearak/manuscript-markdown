@@ -128,6 +128,8 @@ let previewMd: ManuscriptMarkdownIt | undefined;
 // Shared by both the preview plugin and md-to-docx conversion.
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 const embedCache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
+// The embeds a preview asked for and couldn't read, which it shows once they can be
+const embedMisses = new Set<string>();
 const embedResolver: EmbedResolver = {
 	readFile(absolutePath: string): Uint8Array | null {
 		try {
@@ -144,6 +146,7 @@ const embedResolver: EmbedResolver = {
 			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
 			return content;
 		} catch {
+			embedMisses.add(absolutePath);
 			return null;
 		}
 	},
@@ -1165,13 +1168,14 @@ export function activate(context: vscode.ExtensionContext) {
 	// Refresh the preview when a program writes a file it shows: an embed's,
 	// which it reads from disk (and reads again, once out of the cache), or a
 	// Markdown file's. Not for a Markdown file open in VS Code that no
-	// preview has read as an embed: the preview shows the open document's
+	// preview has read, or tried to read, as an embed: the preview shows the open document's
 	// text, which VS Code reads again itself when the file changes, so a
 	// refresh, which renders the whole preview again, would only repeat each
 	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
-		const embedded = embedCache.delete(uri.fsPath);
+		const missed = embedMisses.delete(uri.fsPath);
+		const embedded = embedCache.delete(uri.fsPath) || missed;
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
