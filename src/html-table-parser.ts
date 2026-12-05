@@ -10,6 +10,12 @@ import {
   type TableDigitGrouping,
 } from './table-metadata';
 
+/** Most cells a table embedded from a file (.xlsx range, .csv, .tsv,
+ *  .dta) may have, blanks included: each one becomes a cell in the preview
+ *  and in Word, so a small file of short rows could otherwise take seconds
+ *  and gigabytes to embed */
+export const MAX_EMBED_CELLS = 100_000;
+
 export interface HtmlTableRun {
   type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment'; // paragraph: the gap between two of a cell's <p>s
   text: string;

@@ -4,6 +4,7 @@ import { join } from 'path';
 import JSZip from 'jszip';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { parseDta } from './dta-parser';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 import { convertMdToDocx } from './md-to-docx';
 import type { EmbedResolver } from './embed-preprocess';
 
@@ -78,6 +79,20 @@ describe('parseDta', () => {
     expect(html).toContain('<tr><td data-mm-kind="label">Yes</td><td data-mm-kind="label">Agree</td>');
     expect(html).toContain('<tr><td data-mm-kind="label">No</td><td data-mm-kind="missing"><span class="mm-missing-value">Don\'t know</span>');
   });
+
+  // A 0.8 MB file of 800,000 one-byte rows took 19 s and 4 GB to embed
+  it('refuses more cells than an embedded table may have, before reading them', () => {
+    const rows = MAX_EMBED_CELLS / 2 + 1;
+    const data = writeDta({
+      variables: [
+        { name: 'a', type: 'byte', values: new Array(rows).fill(1) },
+        { name: 'b', type: 'byte', values: new Array(rows).fill(1) },
+      ],
+    });
+    expect(() => parseDta(data, { path: 'data.dta' })).toThrow(/too large/);
+    const fits = writeDta({ variables: [{ name: 'a', type: 'byte', values: new Array(MAX_EMBED_CELLS).fill(1) }] });
+    expect(parseDta(fits, { path: 'data.dta' })).toContain('<table');
+  }, 30000);
 
   it('shows a %w.0g number with the digits its width has room for', () => {
     const data = writeDta({

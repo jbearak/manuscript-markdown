@@ -1,5 +1,5 @@
 import * as XLSX from '@e965/xlsx';
-import type { HtmlTableMeta, HtmlTableRow, HtmlTableCell, HtmlTableRun, HtmlTableCellSource } from './html-table-parser';
+import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 
@@ -14,7 +14,7 @@ interface SpreadsheetFormatApi {
 }
 
 /** Most cells an embedded range may hold, blanks included */
-export const MAX_XLSX_CELLS = 100_000;
+export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
 // The last row and column (0-based) an .xlsx sheet can have: 1048576, XFD
 const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 
