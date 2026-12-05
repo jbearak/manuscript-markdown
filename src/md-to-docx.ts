@@ -14,6 +14,10 @@ import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
 import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
+import { isMermaidInfo, renderMermaid } from './mermaid';
+import { sceneToPng } from './mermaid/raster';
+import { sceneToSvg } from './mermaid/scene';
+import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { preprocessEmbedsTracked } from './embed-preprocess';
@@ -1748,6 +1752,101 @@ function withoutCommentMarkers(xml: string, ids: ReadonlySet<number>): string {
     (marker: string, rangeId: string | undefined, referenceId: string | undefined) => ids.has(Number(rangeId ?? referenceId)) ? '' : marker);
 }
 
+/**
+ * Mermaid diagrams: each ```mermaid fence (or Quarto's ```{mermaid}) at
+ * the top level, outside style blocks, that draws becomes a paragraph of
+ * its picture, as an image alone in its paragraph is, before anything
+ * counts blocks or paragraphs, so export counts it as import reads it: a
+ * picture's paragraph. Its SVG carries its source (see mermaid/source.ts),
+ * from which import writes the fence back. One that doesn't draw stays the
+ * code block it is, with a warning saying why. A fence in a list or a
+ * quote, which export doesn't write as code, or in a note, stays as it is.
+ */
+export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): void {
+  let styleDepth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.customStyleOpen) styleDepth++;
+    else if (token.customStyleClose) styleDepth = Math.max(0, styleDepth - 1);
+    if (token.type !== 'code_block' || !isMermaidInfo(token.language) || styleDepth > 0 || token.listContinuation) continue;
+    const code = token.runs[0]?.text ?? '';
+    const result = renderMermaid(code);
+    if (!result.ok) {
+      warnings.push('A Mermaid diagram is written as code: ' + result.error);
+      continue;
+    }
+    const { scene, kind } = result.diagram;
+    const info = token.language ?? 'mermaid';
+    const svg = sceneToSvg(scene, diagramMetadata(info, code));
+    tokens[i] = {
+      type: 'paragraph',
+      sourceRange: token.sourceRange,
+      runs: [{
+        type: 'image', text: '', imageAlt: kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md', diagram: { svg, scene },
+      }],
+    };
+  }
+}
+
+/** The page's height inside its margins, in px */
+function pageContentHeightPx(state: DocxGenState): number {
+  const pgSz = parseTemplatePgSz(state.templateSectPr);
+  const margins = parseTemplateMargins(state.templateSectPr);
+  const twips = (name: string) => Number(new RegExp('\\bw:' + name + '="(-?\\d+)"').exec(margins)?.[1] ?? 1440);
+  const pageHeight = sectionIsLandscape(state) ? pgSz.w : pgSz.h;
+  return Math.max(96, (pageHeight - Math.abs(twips('top')) - Math.abs(twips('bottom'))) / 15);
+}
+
+/** A diagram's run: its picture, as Word keeps an SVG, a PNG of it in the
+ *  blip and the SVG in the blip's asvg:svgBlip, which Word 2016 and later
+ *  draw, and others the PNG. As large as drawn, or less, to fit the text's
+ *  width and most of the page's height; the PNG twice the size it's shown
+ *  at, which bounds it whatever the diagram's size. */
+function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state: DocxGenState): string {
+  const register = (ext: string, data: Uint8Array): string => {
+    const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
+    state.imageMediaPaths.set('\0diagram:' + mediaPath, mediaPath);
+    state.imageBinaries.set(mediaPath, data);
+    state.imageExtensions.add(ext);
+    const rId = 'rId' + (state.nextRId + state.rIdOffset);
+    state.nextRId++;
+    state.imageRelationships.set('\0diagram:' + mediaPath, { rId, mediaPath });
+    return rId;
+  };
+  const { scene } = diagram;
+  const scale = Math.min(1, pageContentWidthPx(state) / scene.width, pageContentHeightPx(state) * 0.85 / scene.height);
+  let png: Uint8Array | undefined;
+  try {
+    png = sceneToPng(scene, 2 * scale);
+  } catch (e) {
+    // The SVG alone, which Word 2016 and later show
+    state.warnings.push('A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
+  }
+  const pngRId = png && register('png', png);
+  const svgRId = register('svg', new TextEncoder().encode(diagram.svg));
+  const blip = pngRId
+    ? '<a:blip r:embed="' + pngRId + '"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
+      + '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="' + svgRId + '"/>'
+      + '</a:ext></a:extLst></a:blip>'
+    : '<a:blip r:embed="' + svgRId + '"/>';
+  const cx = pixelsToEmu(scene.width * scale), cy = pixelsToEmu(scene.height * scale);
+  const docPrId = state.nextImageDocPrId++;
+  const name = 'Diagram ' + docPrId;
+  return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+    + '<wp:extent cx="' + cx + '" cy="' + cy + '"/>'
+    + '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+    + '<wp:docPr id="' + docPrId + '" name="' + name + '" descr="' + escapeXmlAttribute(run.imageAlt || '') + '"/>'
+    + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+    + '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+    + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+    + '<pic:nvPicPr><pic:cNvPr id="' + docPrId + '" name="' + name + '"/><pic:cNvPicPr/></pic:nvPicPr>'
+    + '<pic:blipFill>' + blip + '<a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+    + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>'
+    + '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+    + '</pic:pic></a:graphicData></a:graphic>'
+    + '</wp:inline></w:drawing></w:r>';
+}
+
 /** An image's run: its drawing, or if export can't embed the image, its
  *  Markdown hidden in the text, deleted text in a deletion */
 function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions | undefined, deleted = false): string {
@@ -1756,6 +1855,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     state.uncaptionedLabels.add(label);
     state.warnings.push('The image labeled {#' + label + '} is no figure, so Word gets no caption for it: a figure is an image alone in its paragraph, not in a list, a quote, a table, a note, a link, a style block or a tracked change.');
   }
+  if (run.diagram) return diagramRunXml(run, run.diagram, state);
   const src = run.imageSrc || '';
   const alt = run.imageAlt || '';
   const syntax = run.imageSyntax || 'md';
@@ -4828,6 +4928,7 @@ export async function convertMdToDocx(
     : 0;
   const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written) },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
+  promoteMermaidDiagrams(tokens, parseWarnings);
 
   // Number quote groups and collect the source spacing parseMd recorded on them
   annotateBlockquoteGroupIndices(tokens);

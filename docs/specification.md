@@ -947,6 +947,33 @@ PNG, JPG/JPEG, GIF, and SVG.
 
 When converting from DOCX, extracted images are saved to a folder named after the Markdown file's basename. For example, `paper.docx` produces `paper.md` with images in `paper/`.
 
+## Mermaid Diagrams
+
+A fenced code block whose info string starts with `mermaid` (or Quarto's `{mermaid}`) is a [Mermaid](https://mermaid.js.org/) diagram:
+
+````markdown
+```mermaid
+flowchart TD
+  A[Screened] --> B{Eligible?}
+  B -->|Yes| C[Randomized]
+  B -->|No| D[Excluded]
+```
+````
+
+The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. Word export embeds the diagram as an SVG picture with a PNG copy for Word versions that can't show SVG, scaled down to fit the page if needed. PDF export draws the SVG.
+
+The picture carries its source. Converting the `.docx` back to Markdown writes the fence again, as long as the picture is still alone in its paragraph. A picture that was replaced or moved into a paragraph's text in Word comes back as an image.
+
+**Supported:** flowcharts (`graph` / `flowchart`) in every direction (`TB`/`TD`, `BT`, `LR`, `RL`):
+
+- Node shapes: `[ ]`, `( )`, `([ ])`, `[[ ]]`, `[( )]`, `(( ))`, `((( )))`, `{ }`, `{{ }}`, `>]`, `[/ /]`, `[\ \]`, `[/ \]`, `[\ /]`
+- Edges: `-->`, `---`, `-.->`, `==>`, `~~~`, `--o`, `--x` and `<-->`, with longer forms like `--->`. Labels can be written `-- text -->` or `-->|text|`. Edges can be chained (`A --> B --> C`) or fanned out (`A & B --> C`).
+- Subgraphs, including nested ones, with titles. Edges can point to a subgraph.
+- `classDef`, `class`, `:::`, `style` and `linkStyle`, for fill, stroke, stroke width, dashes and text color
+- Quoted labels, `<br>` line breaks and entity codes like `#quot;`
+
+Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored. Other diagram types (sequence, class, state, Gantt, pie and so on) aren't drawn yet. They stay code blocks: the preview notes why, and export gives a warning. A diagram in a list, a quote, a footnote or a custom style block also stays code.
+
 ## CriticMarkup
 
 Five annotation operations for tracking changes. See [CriticMarkup Syntax](criticmarkup.md) for details.
