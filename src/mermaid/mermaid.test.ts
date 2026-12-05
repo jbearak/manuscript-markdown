@@ -181,7 +181,7 @@ describe('drawing', () => {
   });
 
   it('widens a subgraph for its title without overlapping the one beside it, each way', () => {
-    for (const [dir, edge] of [['TB', ''], ['BT', ''], ['LR', '\n  x --> y'], ['RL', '\n  x --> y'], ['TB', '\n  x --> y']]) {
+    for (const [dir, edge] of ['TB', 'BT', 'LR', 'RL'].flatMap(d => [[d, ''], [d, '\n  x --> y']])) {
       const { scene } = draw('flowchart ' + dir + '\n  subgraph a [Review committee initial assessment]\n    x\n  end\n  subgraph b [Review committee final assessment]\n    y\n  end' + edge);
       const boxes = scene.shapes.filter(s => s.kind === 'rect' && s.paint.fill === '#f7f9fc' && !!s.paint.stroke).map(bounds).filter(b => b !== undefined);
       expect(boxes.length).toBe(2);
