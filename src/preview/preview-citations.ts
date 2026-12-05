@@ -93,12 +93,10 @@ export interface PreviewCitations {
   /** Whether export's pre-scan could read the document. Where it couldn't,
    *  the citations show as written, and the bibliography shows nothing. */
   readable: boolean;
-  /** Whether the bibliography may have entries: a cited key of the .bib
-   *  file, with a style to show it in. Like `missingKeys`, read when first
-   *  asked for, as export's pre-scan, which gives both, parses the whole
-   *  document, and a parse for the editor's outline and folding needs neither */
-  citesEntries: boolean;
-  /** The keys export notes as missing after the bibliography, in order */
+  /** The keys export notes as missing after the bibliography, in order:
+   *  read when first asked for, as export's pre-scan, which gives them,
+   *  parses the whole document, and a parse for the editor's outline and
+   *  folding needs none */
   missingKeys: string[];
   /** What the engine shows of `cluster` (see citationShown), kept while the
    *  engine has the same keys registered */
@@ -245,7 +243,7 @@ export function previewCitations(
   // document with none has nothing to show, and the preview reads it no
   // further. An embed, a table in HTML, holds none export reads.
   const none = (noteLines: Set<number>): PreviewCitations =>
-    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, citesEntries: false, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
+    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
   if (!source.includes('@')) return none(new Set());
   const { metadata, body } = parseFrontmatter(source);
   const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
@@ -293,21 +291,26 @@ export function previewCitations(
       () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, lookup, []).engine })).engine;
     // A style not found is looked for again on the next render, as it may be there by then
     if (!engine) engineCache.delete(key);
-    // Registered again where the engine, which may be one made before, or
-    // another document's, last had other keys
-    if (engine) {
-      const keys = JSON.stringify(scan().citedKeys);
-      if (renderedCache.get(engine)?.keys !== keys) {
-        engine.updateItems(scan().citedKeys);
-        renderedCache.set(engine, { keys, fields: new Map() });
+    return engine;
+  };
+  // The engine with this document's keys registered: again where it, which
+  // may be one made before, or another document's, last had other keys
+  let registered: string | undefined;
+  const registeredEngine = (): CiteprocEngine | undefined => {
+    const made = makeEngine();
+    if (made) {
+      const keys = registered ??= JSON.stringify(scan().citedKeys);
+      if (renderedCache.get(made)?.keys !== keys) {
+        made.updateItems(scan().citedKeys);
+        renderedCache.set(made, { keys, fields: new Map() });
       }
     }
-    return engine;
+    return made;
   };
   let shown: { bibliography: Array<{ keys: string[]; html: string }>; entryHtml: Map<string, string> } | undefined;
   const bibliographyMade = () => {
     if (shown) return shown;
-    const bibliographyEngine = scan().citedKeys.length > 0 ? makeEngine() : undefined;
+    const bibliographyEngine = scan().citedKeys.length > 0 ? registeredEngine() : undefined;
     const rendered = bibliographyEngine && renderedCache.get(bibliographyEngine);
     const bibliography = rendered
       ? rendered.bibliography ??= bibliographyShown(bibliographyEngine) ?? []
@@ -318,7 +321,7 @@ export function previewCitations(
   };
   const clusterShown = (cluster: CitationCluster): CitationShown => {
     // The engine only for an entry the .bib file has, as it is made on first use
-    const clusterEngine = cluster.keys?.some(key => entries.has(key)) ? makeEngine() : undefined;
+    const clusterEngine = cluster.keys?.some(key => entries.has(key)) ? registeredEngine() : undefined;
     const rendered = clusterEngine && renderedCache.get(clusterEngine);
     if (!rendered) return citationShown(cluster, entries, clusterEngine);
     const key = clusterKey(cluster);
@@ -328,7 +331,7 @@ export function previewCitations(
   };
   return {
     entries,
-    get engine() { return makeEngine(); },
+    get engine() { return registeredEngine(); },
     bibPath: file?.path,
     bibHref: file && docPath ? relativeHref(dirname(docPath), file.path) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
@@ -338,7 +341,6 @@ export function previewCitations(
     get bibliography() { return bibliographyMade().bibliography; },
     mayCite: true,
     get readable() { return scan().readable; },
-    get citesEntries() { return !!file && !!styleName && scan().citedKeys.length > 0; },
     get missingKeys() { return scan().missingKeys; },
     hangingIndent: metadata.bibliographyHangingIndent !== false,
     noteLines,

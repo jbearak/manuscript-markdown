@@ -1170,14 +1170,15 @@ export function activate(context: vscode.ExtensionContext) {
 	// refresh, which renders the whole preview again, would only repeat each
 	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
-	const embedFileChanged = (uri: vscode.Uri) => {
+	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
 		const embedded = embedCache.delete(uri.fsPath);
-		if (!embedded && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
+		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
-	embedWatcher.onDidChange(embedFileChanged);
-	embedWatcher.onDidCreate(embedFileChanged);
-	embedWatcher.onDidDelete(embedFileChanged);
+	embedWatcher.onDidChange(uri => embedFileChanged(uri, true));
+	// A file made or deleted may be an embed no preview could read, or can no more
+	embedWatcher.onDidCreate(uri => embedFileChanged(uri));
+	embedWatcher.onDidDelete(uri => embedFileChanged(uri));
 	context.subscriptions.push(embedWatcher);
 
 	// The preview's citations read the .bib file from disk and the CSL
