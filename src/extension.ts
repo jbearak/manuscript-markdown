@@ -1123,14 +1123,6 @@ export function activate(context: vscode.ExtensionContext) {
 	if (vscode.window.activeTextEditor) {
 		updateHighlightDecorations(vscode.window.activeTextEditor);
 	}
-	// Refresh markdown preview when external programs modify .md files on disk
-	const previewRefreshWatcher = vscode.workspace.createFileSystemWatcher('**/*.md');
-	const refreshPreview = () => { vscode.commands.executeCommand('markdown.preview.refresh'); };
-	previewRefreshWatcher.onDidChange(refreshPreview);
-	previewRefreshWatcher.onDidCreate(refreshPreview);
-	previewRefreshWatcher.onDidDelete(refreshPreview);
-	context.subscriptions.push(previewRefreshWatcher);
-
 	context.subscriptions.push(
 		vscode.window.onDidChangeActiveTextEditor(editor => {
 			if (editor) { updateHighlightDecorations(editor); }
@@ -1146,7 +1138,8 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.workspace.onDidChangeTextDocument(e => {
 			const editor = vscode.window.activeTextEditor;
 			if (editor && e.document === editor.document) {
-				scheduleHighlightDecorationsUpdate(editor);
+				// Not for a change of the document's state alone, as a save's, which changes no text
+				if (e.contentChanges.length > 0) scheduleHighlightDecorationsUpdate(editor);
 				if (shouldHideSuggestOnCitekeySemicolon(editor, e)) {
 					setTimeout(() => {
 						void vscode.commands.executeCommand('hideSuggestWidget');
@@ -1169,20 +1162,22 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
-	// File watcher to invalidate embed cache
+	// Refresh the preview when a program writes a file it shows: an embed's,
+	// which it reads from disk (and reads again, once out of the cache), or a
+	// Markdown file's. Not for a Markdown file open in VS Code that no
+	// preview has read as an embed: the preview shows the open document's
+	// text, which VS Code reads again itself when the file changes, so a
+	// refresh, which renders the whole preview again, would only repeat each
+	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
-	embedWatcher.onDidChange(uri => {
-		embedCache.delete(uri.fsPath);
+	const embedFileChanged = (uri: vscode.Uri) => {
+		const embedded = embedCache.delete(uri.fsPath);
+		if (!embedded && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
-	});
-	embedWatcher.onDidCreate(uri => {
-		embedCache.delete(uri.fsPath);
-		void vscode.commands.executeCommand('markdown.preview.refresh');
-	});
-	embedWatcher.onDidDelete(uri => {
-		embedCache.delete(uri.fsPath);
-		void vscode.commands.executeCommand('markdown.preview.refresh');
-	});
+	};
+	embedWatcher.onDidChange(embedFileChanged);
+	embedWatcher.onDidCreate(embedFileChanged);
+	embedWatcher.onDidDelete(embedFileChanged);
 	context.subscriptions.push(embedWatcher);
 
 	// The preview's citations read the .bib file from disk and the CSL

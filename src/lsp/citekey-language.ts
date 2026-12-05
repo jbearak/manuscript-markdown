@@ -363,11 +363,6 @@ export function getCompletionContextAtOffset(text: string, offset: number): Comp
 		return undefined;
 	}
 
-	const codeRegions = computeCodeRegions(text);
-	if (isInsideCodeRegion(offset, codeRegions)) {
-		return undefined;
-	}
-
 	let replaceStart = offset;
 	while (replaceStart > 0 && isCitationKeyChar(text.charAt(replaceStart - 1))) {
 		replaceStart--;
@@ -375,6 +370,11 @@ export function getCompletionContextAtOffset(text: string, offset: number): Comp
 
 	const atOffset = replaceStart - 1;
 	if (atOffset < 0 || text.charAt(atOffset) !== '@') {
+		return undefined;
+	}
+	// After the @, which most offsets have none at: the code regions are
+	// read from the whole text, and the editor asks at each character typed
+	if (isInsideCodeRegion(offset, computeCodeRegions(text))) {
 		return undefined;
 	}
 	if (!isInsideCitationSegmentAtOffset(text, atOffset) && !isBareCitationContext(text, atOffset)) {
