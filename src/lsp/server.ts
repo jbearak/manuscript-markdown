@@ -882,9 +882,9 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						// For XLSX, validate sheet and range params
 						if (ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
-								const XLSX = require('@e965/xlsx');
+								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
 								const data = new Uint8Array(await fsp.readFile(absPath));
-								const wb = XLSX.read(data, { type: 'array' });
+								const wb = readWorkbook(data, {});
 
 								if (directive.sheet) {
 									const idx = Number(directive.sheet);
