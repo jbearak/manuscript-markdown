@@ -611,6 +611,14 @@ describe('cross-references in linear time', () => {
     expect(problems.length).toBe(79999);
   }, 120000);
 
+  it('reads many labels on one line in time linear in their number', () => {
+    // Each match searched for the line's end from the line's start
+    const text = '![x](a.png){#fig-a}\n\nx ' + '{#fig-a} '.repeat(200000) + '\n';
+    let labels: ReturnType<typeof scanCrossRefLabels> = [];
+    expect(fastestRun(() => { labels = scanCrossRefLabels(text); }, 1)).toBeLessThan(2000);
+    expect(labels.length).toBe(1);
+  }, 120000);
+
   it('reads a long run of dollars in time linear in its length', () => {
     // Each of the run's dollars was counted to the run's end, as an
     // equation's opening and its close, which took 3.5 s on 80,000

@@ -40,6 +40,15 @@ function isExcluded(offset: number, regions?: readonly CodeRegion[]): boolean {
   return regions !== undefined && regions.length > 0 && isInsideCodeRegion(offset, regions);
 }
 
+// The last search for an exact run's close: where it started, at no $, and
+// what it found. A search from a later start at no $, which the earlier
+// one passed through, as it went to every character but a run's later $s,
+// finds the same close, if that's not before its start. The preview tries
+// each $ of a text, and a run of three's last two open a display equation
+// whose close is a run of two exactly, so text of runs of three with no
+// run of two had each search go to its end, quadratic in its runs.
+let lastExactClose: { content: string; start: number; delimiterLength: number; excluded: readonly CodeRegion[] | undefined; close: number } | undefined;
+
 function findDollarMathClose(
   content: string,
   start: number,
@@ -47,6 +56,24 @@ function findDollarMathClose(
   options?: DollarMathOptions,
 ): number {
   const exactRun = delimiterLength === 1 || options?.displayRun !== 'at-least';
+  const reusable = exactRun && content.charCodeAt(start) !== 0x24;
+  const last = lastExactClose;
+  if (reusable && last && last.content === content && last.delimiterLength === delimiterLength &&
+      last.excluded === options?.excludedRegions && last.start <= start && (last.close === -1 || last.close >= start)) {
+    return last.close;
+  }
+  const close = searchDollarMathClose(content, start, delimiterLength, exactRun, options);
+  if (reusable) lastExactClose = { content, start, delimiterLength, excluded: options?.excludedRegions, close };
+  return close;
+}
+
+function searchDollarMathClose(
+  content: string,
+  start: number,
+  delimiterLength: DollarDelimiterLength,
+  exactRun: boolean,
+  options?: DollarMathOptions,
+): number {
   for (let i = start; i < content.length; i++) {
     if (content.charCodeAt(i) !== 0x24 || isEscapedAt(content, i) ||
         isExcluded(i, options?.excludedRegions)) continue;

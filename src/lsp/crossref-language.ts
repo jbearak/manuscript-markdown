@@ -214,11 +214,13 @@ export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
 	};
 	// The line each match is on, counted on from the last
 	let line = 0;
-	let counted = 0;
+	// The first line end not counted yet, kept, as a search for it from the
+	// line's start at each match went quadratic on a long line of them
+	let newline = scan.indexOf('\n');
 	for (const match of scan.matchAll(LABEL_RE)) {
-		for (let newline = scan.indexOf('\n', counted); newline !== -1 && newline < match.index; newline = scan.indexOf('\n', counted)) {
+		while (newline !== -1 && newline < match.index) {
 			line++;
-			counted = newline + 1;
+			newline = scan.indexOf('\n', newline + 1);
 		}
 		const caption = captionAt(match[1], line);
 		if (!caption) continue;
