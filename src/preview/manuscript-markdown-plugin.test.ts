@@ -2315,6 +2315,17 @@ describe('Grid table preview', () => {
     expect(html.split('<td>').length - 1).toBe(249999);
   }, 120000);
 
+  it('renders runs of three dollars, among others, in time linear in their number', () => {
+    // Each run's last two looked for a display equation's close, a run of
+    // two exactly, to the text's end: 160 KB took 8 s
+    const d = (n: number) => '$'.repeat(n);
+    for (const unit of [d(3) + ' ', d(3) + ' ' + d(1) + 'a ', 'a' + d(1) + ' ' + d(3) + ' ', d(3) + ' \\' + d(1) + ' ']) {
+      const text = unit.repeat(Math.ceil(200000 / unit.length));
+      expect(fastestRun(() => renderWithPlugin(text), 1)).toBeLessThan(2000);
+    }
+    expect(renderWithPlugin('a ' + d(1) + 'x' + d(1) + ' b')).toContain('x');
+  }, 120000);
+
   it('renders grid table without header', () => {
     const gridMd = [
       '+------+------+',

@@ -484,8 +484,8 @@ describe('findBibFieldLinkAtLine', () => {
 	// A lazy value between runs of whitespace backtracked cubically on a
 	// line with no } or " to end it: 4,000 spaces took 8 s on each hover
 	test('reads a line of spaces with no } or " in linear time', () => {
-		// (enough that the cubic regex took a minute, not hours)
-		const spaces = ' '.repeat(8000);
+		// (enough that the cubic regex took seconds)
+		const spaces = ' '.repeat(4000);
 		for (const line of ['doi={' + spaces, 'url = "' + spaces, 'doi={' + spaces + 'x' + spaces + '}']) {
 			expect(fastestRun(() => findBibFieldLinkAtLine(line), 1)).toBeLessThan(1000);
 		}

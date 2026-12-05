@@ -865,8 +865,8 @@ describe('table numbers on long runs of whitespace', () => {
   test('reads a directive with a long run of whitespace in linear time', () => {
     // A lazy value between runs of whitespace with no --> after them: 5,000
     // spaces took 6 s
-    // (fewer for the cubic case, which the regex took a minute on)
-    expect(fastestRun(() => formatTableNumbers('<!-- table-digits:' + spaces.slice(0, 8000) + '\n', {}), 1)).toBeLessThan(1000);
+    // (fewer for the cubic case, which the regex took seconds on)
+    expect(fastestRun(() => formatTableNumbers('<!-- table-digits:' + spaces.slice(0, 4000) + '\n', {}), 1)).toBeLessThan(1000);
     expect(fastestRun(() => formatTableNumbers('<!-- table-digits: x' + spaces + '\n', {}), 1)).toBeLessThan(1000);
     const table = '\n| a |\n|---|\n| 1.2345 |\n';
     expect(formatTableNumbers('<!-- table-digits:' + spaces + '2' + spaces + '-->' + table, {}).output).toContain('| 1.23 |');

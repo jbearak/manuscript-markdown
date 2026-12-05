@@ -1347,6 +1347,10 @@ function pushCriticMathParts(state: StateInline, parts: CriticMathPart[]): void 
 /** Parse CriticMarkup inside a single-dollar inline equation before VS Code's math rule consumes it. */
 function parseCriticMarkupInInlineMath(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
+  // A display equation's $$, which this rule leaves, before its close is
+  // looked for: of text of runs of three, with no run of two to close one,
+  // each run's last two looked to the end of the text, quadratic in them
+  if (state.src.charCodeAt(start + 1) === 0x24) return false;
   const match = findDollarMathAt(state.src, start);
   if (!match) return false;
   if (match.kind === 'currency') {

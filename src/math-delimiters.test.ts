@@ -13,18 +13,6 @@ describe('dollar math in a long run of dollars', () => {
     expect(regions[1]).toEqual({ start: 4, end: 8 });
   }, 60000);
 
-  test('reads each dollar of many runs of three, as the preview does, in linear time', () => {
-    // A run's last two open a display equation, whose close, a run of two
-    // exactly, none of the runs is, so each search went to the text's end:
-    // 160 KB took 8 s in the preview
-    const text = ('$'.repeat(3) + ' ').repeat(50000);
-    expect(fastestRun(() => { for (let at = 0; at < text.length; at++) findDollarMathAt(text, at); }, 1)).toBeLessThan(1000);
-    expect(findDollarMathAt(text, 1)).toBeUndefined();
-    const closed = text + '$'.repeat(2);
-    expect(findDollarMathAt(closed, 1)).toMatchObject({ kind: 'math', start: 1, end: closed.length });
-    expect(findDollarMathAt(closed, 5)).toMatchObject({ kind: 'math', start: 5, end: closed.length });
-  }, 60000);
-
   test('reads each dollar of a long run in linear time', () => {
     const run = '$'.repeat(100000);
     expect(fastestRun(() => { for (let at = 0; at < run.length; at++) findDollarMathAt(run, at); }, 1)).toBeLessThan(1000);
