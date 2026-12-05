@@ -50,11 +50,42 @@ function toNodes(ordered: Array<Record<string, unknown>>): SvgNode[] {
   return out;
 }
 
+/** `xml` without the first match of /<!DOCTYPE(?:[^[>]|\[[\s\S]*?\])*>/i,
+ *  found in linear time, as that regex, tried from each <!DOCTYPE [ with no
+ *  ] after it, took quadratic time. Past `<!DOCTYPE`, a [ skips to the first
+ *  ] after it and the first > outside them ends the match; whether that
+ *  succeeds from a position outside brackets doesn't depend on the start,
+ *  so each start stops where an earlier one failed. */
+function dropDoctype(xml: string): string {
+  const starts = /<!DOCTYPE/gi;
+  let match = starts.exec(xml);
+  if (!match) return xml;
+  const nextClose = new Int32Array(xml.length + 1).fill(-1);
+  for (let k = xml.length - 1; k >= 0; k--) nextClose[k] = xml[k] === ']' ? k : nextClose[k + 1];
+  const failed = new Uint8Array(xml.length + 1);
+  for (; match; starts.lastIndex = match.index + 1, match = starts.exec(xml)) {
+    const visited: number[] = [];
+    for (let at = match.index + match[0].length; at < xml.length && !failed[at];) {
+      visited.push(at);
+      if (xml[at] === '>') return xml.slice(0, match.index) + xml.slice(at + 1);
+      if (xml[at] === '[') {
+        const close = nextClose[at + 1];
+        if (close === -1) break;
+        at = close + 1;
+      } else {
+        at++;
+      }
+    }
+    for (const at of visited) failed[at] = 1;
+  }
+  return xml;
+}
+
 /** The SVG's root element, or none where the bytes aren't an SVG's XML */
 export function parseSvg(data: Uint8Array): SvgNode | undefined {
   let xml = new TextDecoder().decode(data).replace(/^\uFEFF/, '');
   // A DOCTYPE, with any internal subset, is dropped: its entities aren't read
-  xml = xml.replace(/<!DOCTYPE(?:[^[>]|\[[\s\S]*?\])*>/i, '');
+  xml = dropDoctype(xml);
   try {
     const root = toNodes(PARSER.parse(xml)).find(n => n.tag !== '#text');
     return root && local(root.tag) === 'svg' ? root : undefined;
