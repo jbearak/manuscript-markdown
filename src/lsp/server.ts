@@ -923,7 +923,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 									}
 								}
 							} catch (e) {
-								if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range'))) {
+								if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
 									diagnostics.push({
 										severity: DiagnosticSeverity.Error,
 										range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),

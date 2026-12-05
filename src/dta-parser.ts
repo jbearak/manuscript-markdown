@@ -150,8 +150,9 @@ function readTableAs(data: Uint8Array, encoding: EncodingName): DtaTable {
       }
     }
     // Each value becomes a table cell: refuse a file with more than an
-    // embedded table may have before reading any
-    if (info.nobs * variables.length > MAX_EMBED_CELLS) {
+    // embedded table may have before reading any. A row with no variables
+    // still becomes a row, and takes no bytes, so counts as a cell.
+    if (info.nobs * Math.max(variables.length, 1) > MAX_EMBED_CELLS) {
       throw new Error('The data set is too large to embed (limit ' + MAX_EMBED_CELLS + ' cells)');
     }
     return {

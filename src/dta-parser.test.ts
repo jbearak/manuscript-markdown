@@ -90,6 +90,11 @@ describe('parseDta', () => {
       ],
     });
     expect(() => parseDta(data, { path: 'data.dta' })).toThrow(/too large/);
+    // With no variables a row takes no bytes: a 555-byte file declaring
+    // 20 million of them took 4 GB
+    const empty = Buffer.from(writeDta({ variables: [] }));
+    empty.writeBigUInt64LE(BigInt(MAX_EMBED_CELLS + 1), empty.indexOf('<N>') + 3);
+    expect(() => parseDta(new Uint8Array(empty), { path: 'data.dta' })).toThrow(/too large/);
     const fits = writeDta({ variables: [{ name: 'a', type: 'byte', values: new Array(MAX_EMBED_CELLS).fill(1) }] });
     expect(parseDta(fits, { path: 'data.dta' })).toContain('<table');
   }, 30000);
