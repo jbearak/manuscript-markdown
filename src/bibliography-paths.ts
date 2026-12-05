@@ -1,5 +1,5 @@
 import { join, isAbsolute, dirname, relative, resolve, basename } from 'path';
-import { realpath, readlink } from 'fs/promises';
+import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
 
 export function bibliographyCandidatePaths(
@@ -126,18 +126,19 @@ export function isPathInsideAny(target: string, dirs: readonly string[]): boolea
 }
 
 /** `target` with each symlink in it followed: the real path of its deepest
- *  part that exists, with the rest as written, and a dangling symlink as the
- *  file it would create. So a .bib written under a symlinked folder, or
- *  through a symlink, is checked (see isPathInsideAny) where it lands. */
-export async function canonicalPath(target: string, hops = 0): Promise<string> {
+ *  part that exists, with the rest as written; or undefined when a part is
+ *  a symlink to nothing, as where a write through it lands is then unknown.
+ *  So a .bib written under a symlinked folder is checked (see
+ *  isPathInsideAny) where it lands. */
+export async function canonicalPath(target: string): Promise<string | undefined> {
   const full = resolve(target);
   try {
     return await realpath(full);
   } catch {
+    if (await lstat(full).then(stat => stat.isSymbolicLink(), () => false)) return undefined;
     const parent = dirname(full);
     if (parent === full) return full;
-    const link = hops < 40 ? await readlink(full).catch(() => undefined) : undefined;
-    if (link !== undefined) return canonicalPath(resolve(parent, link), hops + 1);
-    return join(await canonicalPath(parent, hops), basename(full));
+    const real = await canonicalPath(parent);
+    return real === undefined ? undefined : join(real, basename(full));
   }
 }

@@ -157,21 +157,20 @@ describe('canonicalPath', () => {
       symlinkSync(join(root, 'outside'), join(root, 'ws', 'link'));
       const target = await canonicalPath(join(root, 'ws', 'link', 'new', 'thesis.bib'));
       expect(target).toBe(join(root, 'outside', 'new', 'thesis.bib'));
-      expect(isPathInsideAny(target, [await canonicalPath(join(root, 'ws'))])).toBe(false);
+      expect(isPathInsideAny(target!, [(await canonicalPath(join(root, 'ws')))!])).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test('a dangling symlink resolves to the file it would create', async () => {
+  test('a path through a dangling symlink has no known destination', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-')));
     try {
       mkdirSync(join(root, 'ws'));
-      mkdirSync(join(root, 'outside'));
       symlinkSync(join(root, 'outside', 'thesis.bib'), join(root, 'ws', 'refs.bib'));
-      expect(await canonicalPath(join(root, 'ws', 'refs.bib'))).toBe(join(root, 'outside', 'thesis.bib'));
-      symlinkSync('../outside/rel.bib', join(root, 'ws', 'rel.bib'));
-      expect(await canonicalPath(join(root, 'ws', 'rel.bib'))).toBe(join(root, 'outside', 'rel.bib'));
+      expect(await canonicalPath(join(root, 'ws', 'refs.bib'))).toBeUndefined();
+      symlinkSync(join(root, 'nowhere'), join(root, 'ws', 'gone'));
+      expect(await canonicalPath(join(root, 'ws', 'gone', 'x.bib'))).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

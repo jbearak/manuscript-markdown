@@ -1059,6 +1059,15 @@ describe('hover link injection', () => {
 		expect(md.match(/\]\(/g)).toHaveLength(1);
 		expect(md).not.toContain(')[');
 	});
+	test('a backslash or angle bracket in a url field adds no link', () => {
+		const MarkdownIt = require('markdown-it');
+		for (const value of ['https://a.org/x\\', 'https://a.org/x\\<https://b.org/>', 'https://a.org/<command:x>']) {
+			const link = buildBibFieldLink('url', value)!;
+			const html: string = new MarkdownIt().renderInline(`[${link.label}](${link.url})`);
+			expect(html.match(/<a /g)).toHaveLength(1);
+			expect(html.startsWith('<a href="https://a.org/')).toBe(true);
+		}
+	});
 	test('an IPv6 host keeps its brackets', () => {
 		expect(buildBibFieldLink('url', 'https://[2001:db8::1]/x')?.url).toBe('https://[2001:db8::1]/x');
 	});
