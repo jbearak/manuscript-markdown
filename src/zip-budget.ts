@@ -84,7 +84,9 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): void 
     for (let at = start; at <= end - 4;) {
       const type = u16(at), size = u16(at + 2);
       if (type === 0x0001) {
-        const word = (k: number) => at + 4 + k + 4 <= data.length ? view.getUint32(at + 4 + k, true) : 0;
+        // A size the field is too short for reads as NaN, as SheetJS reads
+        // past the field's slice, so the header's size stands
+        const word = (k: number) => at + 4 + k + 4 <= end ? view.getUint32(at + 4 + k, true) : NaN;
         found = { usz: word(4) * 2 ** 32 + word(0), csz: word(12) * 2 ** 32 + word(8) };
       }
       at += 4 + size;

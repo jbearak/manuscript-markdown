@@ -1,5 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
+import { deflateRawSync } from 'zlib';
 import { checkZipWithinBudgetSync, loadZipWithinBudget } from './zip-budget';
 
 async function zipOf(parts: Record<string, Uint8Array | string>): Promise<Uint8Array> {
@@ -58,6 +59,13 @@ describe('checkZipWithinBudgetSync', () => {
     expect(() => checkZipWithinBudgetSync(data, 1_000_000)).toThrow(/too large/);
   });
 
+  test('keeps the declared size where a ZIP64 field is too short to hold one', () => {
+    // SheetJS reads such a field's size as NaN and allocates the header's
+    const short = new Uint8Array([0x01, 0x00, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00]);
+    expect(() => checkZipWithinBudgetSync(oneDeflatedPart(0xF0000000, short), 1_000_000)).toThrow(/too large/);
+    checkZipWithinBudgetSync(oneDeflatedPart(5, short), 1_000_000);
+  });
+
   test('rejects an archive it cannot walk', () => {
     const data = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
     expect(() => checkZipWithinBudgetSync(data, 1_000_000)).toThrow();
@@ -80,4 +88,33 @@ function repeatCentralEntry(data: Uint8Array, n: number): Uint8Array {
   outView.setUint16(outEocd + 10, n, true);
   outView.setUint32(outEocd + 12, cdSize * n, true);
   return out;
+}
+
+/** A one-part archive by hand: 'small' deflated, its local header declaring
+ *  `size` uncompressed and holding the extra field `extra` */
+function oneDeflatedPart(size: number, extra: Uint8Array): Uint8Array {
+  const body = deflateRawSync(Buffer.from('small'));
+  const name = Buffer.from('a.xml');
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(8, 8); // deflate
+  local.writeUInt32LE(body.length, 18);
+  local.writeUInt32LE(size, 22);
+  local.writeUInt16LE(name.length, 26);
+  local.writeUInt16LE(extra.length, 28);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(body.length, 20);
+  central.writeUInt32LE(size, 24);
+  central.writeUInt16LE(name.length, 28);
+  const localPart = Buffer.concat([local, name, extra, body]);
+  const centralPart = Buffer.concat([central, name]);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralPart.length, 12);
+  eocd.writeUInt32LE(localPart.length, 16);
+  return new Uint8Array(Buffer.concat([localPart, centralPart, eocd]));
 }
