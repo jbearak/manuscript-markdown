@@ -595,4 +595,40 @@ describe('git graphs: as Mermaid reads and places them', () => {
     expect(error(src + '\n')).toBe('');
     expect(Date.now() - start).toBeLessThan(100);
   });
+
+  it('moves a commit only where its marker stays clear of earlier ids and tags, and its own of earlier markers', () => {
+    // How far (x, y) is from convex outline `poly`: 0 inside it
+    const distance = (poly: ReadonlyArray<readonly [number, number]>, x: number, y: number) => {
+      let inside = true, best = Infinity;
+      for (let i = 0; i < poly.length; i++) {
+        const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % poly.length];
+        const dx = x2 - x1, dy = y2 - y1, len = dx * dx + dy * dy;
+        const t = len ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len)) : 0;
+        best = Math.min(best, Math.hypot(x - x1 - t * dx, y - y1 - t * dy));
+        if ((x - x1) * dy - (y - y1) * dx > 0) inside = false;
+      }
+      // Corners may run either way round: inside if on one side of all edges
+      let other = true;
+      for (let i = 0; i < poly.length; i++) {
+        const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % poly.length];
+        if ((x - x1) * (y2 - y1) - (y - y1) * (x2 - x1) < 0) other = false;
+      }
+      return inside || other ? 0 : best;
+    };
+    const outlines = (s: Scene) => s.shapes.flatMap(x => {
+      if (x.kind === 'rect' && x.paint.fill === G.labelFill) return [[[x.x, x.y], [x.x + x.w, x.y], [x.x + x.w, x.y + x.h], [x.x, x.y + x.h]] as Array<[number, number]>];
+      if (x.kind === 'polygon' && (x.paint.fill === G.labelFill || x.paint.fill === G.tagFill)) return [x.points];
+      return [];
+    });
+    const sources = [
+      'gitGraph TB:\ncommit id:"a"\nbranch feature\ncheckout main\ncommit id:"b" tag:"second-release-candidate"\ncheckout feature\ncommit id:"c"',
+      'gitGraph BT:\ncommit id:"a"\nbranch feature\ncheckout main\ncommit id:"b" tag:"second-release-candidate"\ncheckout feature\ncommit id:"c"',
+      'gitGraph\ncommit id:"a"\nbranch feature\ncommit id:"f"\ncheckout main\ncommit id:"a much longer commit id that runs down a long way"',
+      'gitGraph\ncommit id:"base"\nbranch feature\ncheckout main\ncommit id:"release-candidate-2026.12"\ncheckout feature\ncommit id:"preview" tag:"client-desktop-preview-2026.12.06" tag:"v2.1"',
+    ];
+    for (const src of sources) {
+      const s = draw(src);
+      for (const b of bullets(s)) for (const o of outlines(s)) expect(distance(o, b.cx, b.cy), src).toBeGreaterThanOrEqual(G.commitRadius - 0.01);
+    }
+  });
 });

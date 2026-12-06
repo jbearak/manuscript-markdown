@@ -107,15 +107,22 @@ function layout(graph: GitGraph): Layout {
     rank.push(graph.parallelCommits ? 1 + maxOf(c.parents.map(p => rank[p]), -1) : i);
   }
   const ranks = maxOf(rank, -1) + 1;
-  // Each commit is a step along from the one before, or further where its
-  // id's or tags' outlines would cross those of a commit placed before it,
-  // on any branch. Outlines are taken with the way commits run as x (bottom
+  // Each commit is a step along from the one before, or further where the
+  // outlines of its marker, id or tags would cross those of a commit placed
+  // before it, on any branch. Outlines are taken with the way commits run as x (bottom
   // up, flipped) and branches across as y.
   const turn = ([x, y]: readonly [number, number]): readonly [number, number] =>
     graph.direction === 'LR' ? [x, y] : graph.direction === 'TB' ? [y, x] : [-y, x];
   const outlines = graph.commits.map(c => {
-    const b = lane.get(c.branch)!;
-    return marks(graph, c, vertical ? b : 0, vertical ? 0 : b).outlines.map(o => {
+    const b = lane.get(c.branch)!, x = vertical ? b : 0, y = vertical ? 0 : b;
+    // Its marker too: a highlight's square, or an octagon round its circle
+    const sides = c.shape === 'HIGHLIGHT' ? 4 : 8;
+    const r = (c.shape === 'HIGHLIGHT' ? G.highlightOuter / 2 : G.commitRadius) / Math.cos(Math.PI / sides);
+    const marker: Outline = Array.from({ length: sides }, (_, k) => {
+      const a = (k + 0.5) * 2 * Math.PI / sides;
+      return [x + r * Math.cos(a), y + r * Math.sin(a)] as const;
+    });
+    return [marker, ...marks(graph, c, x, y).outlines].map(o => {
       const pts = o.map(turn), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
       return { pts, x0: -maxOf(xs.map(v => -v)), x1: maxOf(xs), y0: -maxOf(ys.map(v => -v)), y1: maxOf(ys) };
     });
