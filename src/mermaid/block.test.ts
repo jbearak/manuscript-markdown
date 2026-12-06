@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import { maxOf } from '../arrays';
 import { MAX_BLOCK_CELLS, MAX_BLOCK_DEPTH, parseBlockDiagram, type BlockDiagram } from './block-parse';
 import { renderBlockDiagram } from './block-render';
 import { MAX_EDGES } from './common';
@@ -423,6 +424,28 @@ describe('block diagrams: layout', () => {
         expect(bx.x0, link).toBeGreaterThanOrEqual(a.x1 - 0.01);
         expect(bx.x1, link).toBeLessThanOrEqual(b.x0 + 0.01);
       }
+    }
+  });
+
+  it('draws an edge between a block and its composite from the block to the composite\'s inside, either way', () => {
+    for (const [edge, toFrame] of [['A --> g', true], ['g --> A', false]] as const) {
+      const s = scene('block\n  block:g\n    A B\n  end\n  ' + edge);
+      const a = boxOf(s, 'A');
+      const frame = s.shapes.find((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.paint.fill === F.clusterFill)!;
+      const [line] = strokes(s);
+      expect(line, edge).toBeDefined();
+      const n = numbers(line.d);
+      // A is left of g's middle: the edge runs between A's left side and g's
+      const [x0, x1] = toFrame ? [n[0], n[2]] : [n[2], n[0]];
+      expect(x0, edge).toBeLessThanOrEqual(a.x0 + 0.01);
+      expect(x1, edge).toBeGreaterThanOrEqual(frame.x - 0.01);
+      const [head] = heads(s);
+      const hb = boxOfShape(head)!;
+      expect(hb.x0, edge).toBeGreaterThanOrEqual(frame.x - 0.01);
+      expect(hb.x1, edge).toBeLessThanOrEqual(a.x0 + 0.01);
+      // Its head at its end: g's side for A --> g, A's for g --> A
+      const tip = toFrame ? -maxOf(head.points.map(p => -p[0])) : maxOf(head.points.map(p => p[0]));
+      expect(tip, edge).toBeCloseTo(toFrame ? frame.x : a.x0, 0);
     }
   });
 

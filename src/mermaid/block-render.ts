@@ -11,7 +11,9 @@
 // arrow, which keep their own size, centered (a block arrow spanning
 // columns runs across them). Shapes are the flowchart's. Edges run
 // straight from one block's center to the other's, cut at their outlines,
-// with a label at the middle of the centers, drawn over the blocks; an
+// with a label at the middle of the centers, drawn over the blocks (one
+// between a block and a composite it's in from the block to the
+// composite's side, out the way the block is from its middle); an
 // edge from a block to itself is a loop beside it, with its label, where
 // Mermaid's runs from the block's center to its center.
 //
@@ -184,6 +186,12 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   const shapes: Shape[] = [];
   /** Each block's center and outline, where edges end */
   const placed = new Map<string, { c: Point; outline: Array<readonly [number, number]> }>();
+  /** The composite each block is in */
+  const parentOf = new Map<string, string>();
+  const within = (inner: string, outer: string) => {
+    for (let p = parentOf.get(inner); p !== undefined; p = parentOf.get(p)) if (p === outer) return true;
+    return false;
+  };
 
   /** `b` drawn in `box`, and a composite's cells in it */
   function place(b: Block, box: Rect): void {
@@ -208,6 +216,7 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
       for (const h of m.rows) { rowTop.push(y); y += h + extra + pad; }
       const cw = (box.width - pad - g.columns * pad) / g.columns;
       for (const cell of g.cells) {
+        parentOf.set(cell.id, b.id);
         const rowH = m.rows[cell.row] + extra, h = extra > 1e-9 ? rowH : m.heights.get(cell.id)!;
         place(block(cell.id), { x: box.x + pad + cell.col * (cw + pad), y: rowTop[cell.row] + (rowH - h) / 2, width: cell.span * cw + (cell.span - 1) * pad, height: h });
       }
@@ -271,10 +280,25 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   for (const e of d.edges) {
     const a = placed.get(e.from), z = placed.get(e.to);
     if (!a || !z || e.from === e.to) continue;
-    const dx = z.c.x - a.c.x, dy = z.c.y - a.c.y, len = Math.hypot(dx, dy);
-    if (len < 1e-6) continue;
-    const dir = { x: dx / len, y: dy / len }, back = { x: -dir.x, y: -dir.y };
-    const start = rayExit(a.c, dir, a.outline), end = rayExit(z.c, back, z.outline);
+    let start: Point, end: Point, dir: Point;
+    const out = within(e.from, e.to), into = within(e.to, e.from);
+    if (out || into) {
+      // Between a block and a composite it's in: from the block's outline
+      // to the composite's inside, out the way the block is from the
+      // composite's middle (down where it's at the middle)
+      const child = out ? a : z, box = out ? z : a;
+      const ox = child.c.x - box.c.x, oy = child.c.y - box.c.y, ol = Math.hypot(ox, oy);
+      const away = ol < 1e-6 ? { x: 0, y: 1 } : { x: ox / ol, y: oy / ol };
+      const p = rayExit(child.c, away, child.outline), f = rayExit(child.c, away, box.outline);
+      [start, end, dir] = out ? [p, f, away] : [f, p, { x: -away.x, y: -away.y }];
+    } else {
+      const dx = z.c.x - a.c.x, dy = z.c.y - a.c.y, len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+      dir = { x: dx / len, y: dy / len };
+      start = rayExit(a.c, dir, a.outline);
+      end = rayExit(z.c, { x: -dir.x, y: -dir.y }, z.outline);
+    }
+    const back = { x: -dir.x, y: -dir.y };
     const width = edgeWidth(e);
     // The marks shrink to fit the gap between the blocks, where it's
     // shorter than they are, so the line never runs back past itself
@@ -292,7 +316,8 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
       pushHead(shapes, e.head, end, dir, T.edgeColor, width, headSize, k);
       pushHead(shapes, e.tail, start, back, T.edgeColor, width, headSize, k);
     }
-    if (e.label) pushLabel(edgeLabel(e.label), { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 });
+    const mid = out || into ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 } : { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 };
+    if (e.label) pushLabel(edgeLabel(e.label), mid);
   }
   pushAll(shapes, labels);
   const { width, height } = fitShapes(shapes, B.margin);
