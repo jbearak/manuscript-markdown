@@ -59,7 +59,10 @@ export function findNoteAt(text: string, offset: number): NoteAt | undefined {
 			return { label: definition.label, start: definition.start, end: definition.end, kind: 'definition' };
 		}
 	}
-	const reference = scanNoteReferences(text).find(found => offset >= found.start && offset <= found.end);
+	// One that starts at `offset` before one that ends there, as of
+	// `[^a][^b]` at the second's [
+	const references = scanNoteReferences(text);
+	const reference = references.find(found => offset >= found.start && offset < found.end) ?? references.find(found => offset === found.end);
 	return reference && { ...reference, kind: 'reference' };
 }
 

@@ -60,6 +60,12 @@ describe('notes in the LSP', () => {
 		expect(refs[1].start).toBe(at(crlf, '[^b]', 1));
 	});
 
+	test('between two references, the one that starts there', () => {
+		const text = 'Text[^a][^b].\n\n[^a]: A.\n\n[^b]: B.';
+		expect(findNoteAt(text, at(text, '[^b]'))!.label).toBe('b');
+		expect(findNoteAt(text, at(text, '[^b]') + 4)!.label).toBe('b');
+	});
+
 	test('an escaped bracket is no reference', () => {
 		const text = 'Not \\[^a] but [^a].\n\n[^a]: Note.';
 		expect(findNoteReferences(text, 'a').map(r => r.start)).toEqual([at(text, '[^a].')]);
