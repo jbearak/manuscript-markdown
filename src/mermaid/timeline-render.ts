@@ -23,7 +23,7 @@
 import { maxOf } from '../arrays';
 import { legibleText, mixColor } from './common';
 import { num, type Scene, type Shape } from './scene';
-import { textWidth, wrapText } from './text-metrics';
+import { wrapText } from './text-metrics';
 import { THEME } from './theme';
 import type { Timeline, TimelineSection } from './timeline-parse';
 
@@ -71,28 +71,26 @@ function colors(sections: TimelineSection[]): { section: string[]; period: strin
 }
 
 export function renderTimeline(t: Timeline): Scene {
-  const title = t.title ? t.title.split('\n') : undefined;
-  const titleWidth = title ? maxOf(title.map(l => textWidth(l, T.titleFontSize, true)), 0) : 0;
+  const draw = (top: number) => t.direction === 'TD' ? drawDown(t.sections, top) : drawAcross(t.sections, top);
+  // The title wrapped to the diagram's width, which its top doesn't change,
+  // or to the column's where that is less, so it never widens the picture
+  const { width } = draw(0);
+  const title = t.title ? wrapText(t.title, T.titleFontSize, Math.min(width, T.fitWidth) - 2 * T.margin, true, true) : undefined;
   const top = T.margin + (title ? title.length * T.titleLineHeight + T.titleGap : 0);
-  const draw = (dx: number) => t.direction === 'TD' ? drawDown(t.sections, top, dx) : drawAcross(t.sections, top, dx);
-  let drawn = draw(0);
-  // A title wider than the diagram: the diagram moved right, under its middle
-  if (titleWidth + 2 * T.margin > drawn.width) drawn = draw((titleWidth + 2 * T.margin - drawn.width) / 2);
-  const { width, height, shapes } = drawn;
-  const w = Math.max(width, titleWidth + 2 * T.margin);
+  const { height, shapes } = draw(top);
   if (title) {
     shapes.push({
-      kind: 'text', x: w / 2, y: T.margin + title.length * T.titleLineHeight / 2, lines: title,
+      kind: 'text', x: width / 2, y: T.margin + title.length * T.titleLineHeight / 2, lines: title,
       size: T.titleFontSize, lineHeight: T.titleLineHeight, color: T.textColor, anchor: 'middle', bold: true,
     });
   }
-  return { width: w, height, background: THEME.background, shapes };
+  return { width, height, background: THEME.background, shapes };
 }
 
 interface Drawn { width: number; height: number; shapes: Shape[] }
 
-/** The diagram left to right, `dx` right of where it would be */
-function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn {
+/** The diagram left to right, `top` down */
+function drawAcross(sections: TimelineSection[], top: number): Drawn {
   const periods = sections.flatMap(s => s.periods);
   const titled = sections.filter(s => s.title !== undefined);
   const slots = sections.reduce((n, s) => n + Math.max(1, s.periods.length), 0);
@@ -111,7 +109,7 @@ function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn
   const connectorEnd = eventsY + maxOf(periods.map(p => stack(p.events)), 0) + T.connectorTail;
 
   const lines: Shape[] = [], boxes: Shape[] = [];
-  const left = dx + T.margin + T.axisLead;
+  const left = T.margin + T.axisLead;
   let x = left;
   sections.forEach((s, si) => {
     const span = Math.max(1, s.periods.length) * step - T.gap;
@@ -132,7 +130,7 @@ function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn
     x += span + T.gap;
   });
   const axisEnd = x - T.gap + T.axisTail;
-  lines.push({ kind: 'line', x1: dx + T.margin, y1: axisY, x2: axisEnd, y2: axisY, paint: { stroke: T.axisColor, strokeWidth: T.axisWidth } });
+  lines.push({ kind: 'line', x1: T.margin, y1: axisY, x2: axisEnd, y2: axisY, paint: { stroke: T.axisColor, strokeWidth: T.axisWidth } });
   lines.push(arrowhead(axisEnd + T.axisArrowLength, axisY, 1, 0, T.axisArrowLength, T.axisArrowWidth, T.axisColor));
   return {
     width: axisEnd + T.axisArrowLength + T.margin,
@@ -142,8 +140,8 @@ function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn
   };
 }
 
-/** The diagram top down, `dx` right of where it would be */
-function drawDown(sections: TimelineSection[], top: number, dx: number): Drawn {
+/** The diagram top down, `top` down */
+function drawDown(sections: TimelineSection[], top: number): Drawn {
   const periods = sections.flatMap(s => s.periods);
   const titled = sections.filter(s => s.title !== undefined);
   const PW = T.periodWidth, EW = T.eventWidth;
@@ -153,7 +151,7 @@ function drawDown(sections: TimelineSection[], top: number, dx: number): Drawn {
 
   const sectionHeight = maxOf(titled.map(s => boxHeight(wrap(s.title!, full).length)), 0);
   const periodHeight = maxOf(periods.map(p => boxHeight(wrap(p.label, PW).length)), 0);
-  const axisX = dx + T.margin + PW + T.periodToAxis;
+  const axisX = T.margin + PW + T.periodToAxis;
   const eventX = axisX + T.axisToEvent;
   const contentTop = top + T.axisLead;
 
@@ -161,13 +159,13 @@ function drawDown(sections: TimelineSection[], top: number, dx: number): Drawn {
   let y = contentTop, bottom = contentTop;
   sections.forEach((s, si) => {
     if (s.title !== undefined) {
-      box(boxes, dx + T.margin, y, full, sectionHeight, wrap(s.title, full), fills.section[si]);
+      box(boxes, T.margin, y, full, sectionHeight, wrap(s.title, full), fills.section[si]);
       bottom = y + sectionHeight;
       y = bottom + T.sectionGap;
     }
     s.periods.forEach((p, pi) => {
       const fill = fills.period[si][pi];
-      box(boxes, dx + T.margin, y, PW, periodHeight, wrap(p.label, PW), fill);
+      box(boxes, T.margin, y, PW, periodHeight, wrap(p.label, PW), fill);
       let ey = y;
       for (const e of p.events) {
         const ls = wrap(e, EW), h = boxHeight(ls.length);
@@ -188,7 +186,7 @@ function drawDown(sections: TimelineSection[], top: number, dx: number): Drawn {
     arrowhead(axisX, axisEnd + T.axisArrowLength, 0, 1, T.axisArrowLength, T.axisArrowWidth, T.axisColor),
   );
   return {
-    width: dx + T.margin + full + T.margin,
+    width: T.margin + full + T.margin,
     height: axisEnd + T.axisArrowLength + T.margin,
     shapes: lines.concat(boxes),
   };

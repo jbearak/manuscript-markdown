@@ -284,12 +284,17 @@ describe('timelines: drawing left to right', () => {
     expectInside(scene(SECTIONS));
   });
 
-  it('centers the diagram under a title wider than it, both ways', () => {
-    for (const dir of ['', ' TD']) {
-      const s = scene('timeline' + dir + '\n  title ' + 'A very long title '.repeat(6) + '\n  2002 : LinkedIn');
-      const all = boxes(s);
-      const x0 = Math.min(...all.map(b => b.x0)), x1 = Math.max(...all.map(b => b.x1));
-      expect(x0, dir).toBeCloseTo(s.width - x1 - (dir ? 0 : T.axisTail + T.axisArrowLength - T.axisLead), 1);
+  it('wraps a long title to the diagram\'s width, or the column\'s where that is less, both ways', () => {
+    const long = 'A rather long title for a timeline, ' .repeat(5) + 'https://example.org/a-title-with-a-very-long-address-in-it';
+    for (const [dir, body] of [['', '\n  2002 : LinkedIn'], [' TD', '\n  2002 : LinkedIn'], ['', SOCIAL.slice(SOCIAL.indexOf('\n    2002')) + '\n  2007 : a\n  2008 : b\n  2009 : c\n  2010 : d']] as const) {
+      const bare = scene('timeline' + dir + body);
+      const s = scene('timeline' + dir + '\n  title ' + long + body);
+      expect(s.width, dir).toBe(bare.width);
+      const title = texts(s).find(t => t.bold)!;
+      expect(title.lines.length).toBeGreaterThan(1);
+      for (const l of title.lines) expect(textWidth(l, T.titleFontSize, true)).toBeLessThanOrEqual(Math.min(s.width, T.fitWidth) - 2 * T.margin + 0.01);
+      expect(title.x).toBeCloseTo(s.width / 2, 5);
+      for (const b of boxes(s)) expect(title.y + title.lines.length * T.titleLineHeight / 2).toBeLessThanOrEqual(b.y0);
       expectInside(s);
     }
   });
