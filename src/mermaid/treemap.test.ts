@@ -265,6 +265,8 @@ describe('treemaps: drawing', () => {
     expect(fill('#ff000033')).toBe('#fff0f0');
     expect(fill('rgba(255, 0, 0, 0.2)')).toBe('#fff0f0');
     expect(fill('#f003')).toBe('#fff0f0');
+    // Its commas escaped, as Mermaid writes them in a classDef
+    expect(fill('rgba(255\\, 0\\, 0\\, 0.2)')).toBe('#fff0f0');
     expect(fill('#ff0000')).toBe('#ffb3b3');
     // A later fill, its alpha with it, over an earlier one
     expect(rects(scene('"hot": 1:::hot\nclassDef hot fill:#ff000033\nclassDef hot fill:#ff0000'))[0].paint.fill).toBe('#ffb3b3');

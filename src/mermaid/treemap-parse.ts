@@ -98,7 +98,8 @@ function fillAlpha(spec: string): number {
   let alpha = 1;
   for (const part of spec.split(/(?<!\\)[,;](?![^(]*\))/)) {
     const m = /^\s*(?:fill|background|background-color)\s*:(.*)$/i.exec(part);
-    const value = m?.[1].trim().replace(/\s*!important$/, '');
+    // Read as parseStyle reads it: \, as a comma, and !important dropped
+    const value = m?.[1].trim().replace(/\\,/g, ',').replace(/\s*!important$/, '');
     if (value && parseColor(value)) alpha = colorAlpha(value);
   }
   return alpha;
