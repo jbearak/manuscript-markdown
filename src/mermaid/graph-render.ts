@@ -3,11 +3,13 @@
 // directions), edges as smooth curves through their dummies' points,
 // clipped to the shapes they join, with explicit heads and labels;
 // clusters as boxes the caller draws. Flowcharts and state diagrams are
-// drawn by it; each says only what its nodes and clusters look like.
+// drawn by it; each says only what its nodes and clusters look like. An
+// edge may instead run in straight lines (a linear or step curve), and a
+// node may ask that edges and loops meet its outline itself (onOutline).
 
 import { maxOf, pushAll } from '../arrays';
 import { MermaidError } from './common';
-import { fitShapes, midpoint, rayExit, smoothPath } from './drawing';
+import { fitShapes, midpoint, outerExit, rayExit, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
 import { num, type Paint, type Scene, type Shape } from './scene';
 import { linesWidth, wrapText } from './text-metrics';
@@ -41,6 +43,12 @@ export interface GraphNode {
   beside?: { before: number; after: number; depth: number };
   /** Its shapes, its shape centered at (cx, cy) */
   draw: (cx: number, cy: number) => Shape[];
+  /** Edges end where they cross its outline furthest out (outerExit), not
+   *  where a ray from inside first does, and its loops leave and come back
+   *  on its outline, not its box's side, short by their own end mark: for
+   *  a shape whose box stands off its outline (a triangle) or whose outline
+   *  turns in (an hourglass, a bolt) */
+  onOutline?: boolean;
 }
 
 export interface GraphEdge {
@@ -57,6 +65,10 @@ export interface GraphEdge {
   labelColor?: string;
   head: EdgeEnd;   // at `to`
   tail: EdgeEnd;   // at `from`
+  /** The curve its source names: linear and the step curves (d3's names)
+   *  are drawn in straight runs; any other as the default smooth one,
+   *  which is close to them */
+  curve?: string;
 }
 
 export interface GraphCluster {
@@ -317,7 +329,7 @@ export function renderGraph(graph: Graph): Scene {
       const origin = { x: c.x + perp.x * offset, y: c.y + perp.y * offset };
       const dirn = { x: axis.x * end.side, y: axis.y * end.side };
       const abs = outline.map(([x, y]) => [x + c.x, y + c.y] as const);
-      ports.set(end.edge + end.at, rayExit(origin, dirn, abs));
+      ports.set(end.edge + end.at, (placed.get(id)?.onOutline ? outerExit : rayExit)(origin, dirn, abs));
     });
   }
   const edgeShapes: Shape[] = [], labelShapes: Shape[] = [];
@@ -336,14 +348,18 @@ export function renderGraph(graph: Graph): Scene {
       const s = (Math.sign(dot({ x: p.x - c.x, y: p.y - c.y }, perp)) || 1) * sign;
       return { x: perp.x * s, y: perp.y * s };
     };
-    const tStart = direct0 ? acrossOf(direct0, e.from, 1) : { x: axis.x * side0, y: axis.y * side0 };
-    const tEnd = direct1 ? acrossOf(direct1, e.to, -1) : { x: -axis.x * side1, y: -axis.y * side1 };
-    // Shorten each end with a head so the line stops at the head's base
+    // A linear or step edge runs in straight lines from port to port
+    // through layout's points, its heads along its first and last runs
+    const lines = polyline(e.curve, [start, ...inner, end]);
+    const tStart = lines ? lines.t0 : direct0 ? acrossOf(direct0, e.from, 1) : { x: axis.x * side0, y: axis.y * side0 };
+    const tEnd = lines ? lines.t1 : direct1 ? acrossOf(direct1, e.to, -1) : { x: -axis.x * side1, y: -axis.y * side1 };
+    // Shorten each end with a head so the line stops at the head's base; a
+    // straight-line edge along its runs, which may be shorter than a head
     const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 : 0;
     const a = { x: start.x + tStart.x * cut(e.tail), y: start.y + tStart.y * cut(e.tail) };
     const z = { x: end.x - tEnd.x * cut(e.head), y: end.y - tEnd.y * cut(e.head) };
-    const path = [a, ...inner, z];
-    edgeShapes.push({ kind: 'path', d: smoothPath(path, tStart, tEnd, axis), paint });
+    const path = lines ? trimLines(lines.pts, cut(e.tail), cut(e.head)) : [a, ...inner, z];
+    edgeShapes.push({ kind: 'path', d: lines ? linesPath(path) : smoothPath(path, tStart, tEnd, axis), paint });
     pushHead(edgeShapes, e.head, end, tEnd, color, width, headSize);
     pushHead(edgeShapes, e.tail, start, { x: -tStart.x, y: -tStart.y }, color, width, headSize);
     const l = labels[i];
@@ -402,12 +418,27 @@ export function renderGraph(graph: Graph): Scene {
       const offset = (k - (loops.edges.length - 1) / 2) * step;
       c = vertical ? { x: c.x, y: c.y + offset } : { x: c.x + offset, y: c.y };
     }
-    const out = vertical ? { x: c.x + sgn * w / 2, y: c.y - qy } : { x: c.x + qx, y: c.y + sgn * h / 2 };
-    const back = vertical ? { x: c.x + sgn * w / 2, y: c.y + qy } : { x: c.x - qx, y: c.y + sgn * h / 2 };
+    let out = vertical ? { x: c.x + sgn * w / 2, y: c.y - qy } : { x: c.x + qx, y: c.y + sgn * h / 2 };
+    let back = vertical ? { x: c.x + sgn * w / 2, y: c.y + qy } : { x: c.x - qx, y: c.y + sgn * h / 2 };
     const dir = vertical ? { x: -sgn, y: 0 } : { x: 0, y: -sgn };
-    const tip = { x: back.x - dir.x * headSize * 0.85, y: back.y - dir.y * headSize * 0.85 };
+    // On a node's outline where it asks (its box may stand well off it),
+    // and short of it by its own end mark's length, none for a headless
+    // loop; others keep an arrowhead's room either way
+    const exact = !cluster && !!n!.onOutline;
+    if (exact) {
+      const abs = n!.outline.map(([x, y]) => [x + c.x, y + c.y] as const);
+      const side = { x: -dir.x, y: -dir.y };
+      out = outerExit(vertical ? { x: c.x, y: out.y } : { x: out.x, y: c.y }, side, abs);
+      back = outerExit(vertical ? { x: c.x, y: back.y } : { x: back.x, y: c.y }, side, abs);
+    }
+    const room = !exact || e.head === 'arrow' ? headSize * 0.85 : e.head === 'circle' ? T.circleHead * 2 : 0;
+    const tip = { x: back.x - dir.x * room, y: back.y - dir.y * room };
     const k = vertical ? { x: sgn * s * 1.6, y: 0 } : { x: 0, y: sgn * s * 1.6 };
-    const d = 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + k.x + g.x) + ' ' + num(tip.y + k.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
+    // In straight lines for a linear or step curve: out, across, and back
+    const far = vertical ? sgn * Math.max(sgn * out.x, sgn * tip.x) + sgn * s : sgn * Math.max(sgn * out.y, sgn * tip.y) + sgn * s;
+    const d = polyline(e.curve, [out, tip])
+      ? linesPath(vertical ? [out, { x: far, y: out.y }, { x: far, y: tip.y }, tip] : [out, { x: out.x, y: far }, { x: tip.x, y: far }, tip])
+      : 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + k.x + g.x) + ' ' + num(tip.y + k.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
     edgeShapes.push({ kind: 'path', d, paint: { fill: 'none', stroke: color, strokeWidth: width, dash: e.dash } });
     pushHead(edgeShapes, e.head, back, dir, color, width, headSize);
     const l = labels[i];
@@ -426,6 +457,55 @@ export function renderGraph(graph: Graph): Scene {
 
   const { width, height } = fitShapes(shapes, M);
   return { width, height, background: THEME.background, shapes };
+}
+
+/** An edge's points as d3's linear or step curve joins them (step turning
+ *  halfway across, stepBefore at its start, stepAfter at its end, each in
+ *  the picture's x then y), without corners a run of no length leaves, and
+ *  the way it leaves its first point and enters its last; undefined for a
+ *  smooth curve, or none */
+function polyline(curve: string | undefined, points: Point[]): { pts: Point[]; t0: Point; t1: Point } | undefined {
+  if (curve !== 'linear' && curve !== 'step' && curve !== 'stepBefore' && curve !== 'stepAfter') return undefined;
+  const pts: Point[] = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i - 1], q = points[i];
+    if (curve === 'step') { const mx = (p.x + q.x) / 2; pts.push({ x: mx, y: p.y }, { x: mx, y: q.y }); }
+    else if (curve === 'stepBefore') pts.push({ x: p.x, y: q.y });
+    else if (curve === 'stepAfter') pts.push({ x: q.x, y: p.y });
+    pts.push(q);
+  }
+  for (let i = pts.length - 1; i > 0; i--) if (Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) < 1e-6) pts.splice(i, 1);
+  const dirOf = (from: Point, to: Point): Point | undefined => {
+    const l = Math.hypot(to.x - from.x, to.y - from.y);
+    return l > 1e-6 ? { x: (to.x - from.x) / l, y: (to.y - from.y) / l } : undefined;
+  };
+  let t0: Point | undefined, t1: Point | undefined;
+  for (let i = 1; i < pts.length && !t0; i++) t0 = dirOf(pts[0], pts[i]);
+  for (let i = pts.length - 2; i >= 0 && !t1; i--) t1 = dirOf(pts[i], pts[pts.length - 1]);
+  return { pts, t0: t0 ?? { x: 0, y: 1 }, t1: t1 ?? { x: 0, y: 1 } };
+}
+
+/** The line through `pts` with d0 cut from its start and d1 from its end,
+ *  along its runs */
+function trimLines(pts: Point[], d0: number, d1: number): Point[] {
+  const cutFrom = (list: Point[], d: number): Point[] => {
+    const out = [...list];
+    while (d > 0 && out.length > 2) {
+      const l = Math.hypot(out[1].x - out[0].x, out[1].y - out[0].y);
+      if (l > d) break;
+      d -= l;
+      out.shift();
+    }
+    const l = Math.hypot(out[1].x - out[0].x, out[1].y - out[0].y) || 1;
+    const k = Math.min(d, l) / l;
+    out[0] = { x: out[0].x + (out[1].x - out[0].x) * k, y: out[0].y + (out[1].y - out[0].y) * k };
+    return out;
+  };
+  return cutFrom(cutFrom(pts, d0).reverse(), d1).reverse();
+}
+
+function linesPath(pts: Point[]): string {
+  return pts.map((p, k) => (k ? ' L' : 'M') + num(p.x) + ' ' + num(p.y)).join('');
 }
 
 /** An edge's end mark at `tip`, pointing along `dir` */

@@ -4,16 +4,33 @@
 // and semicolons; nodes with an id, a shape and a label; edges of every
 // stroke, head and length, with labels, chained (A --> B --> C) and fanned
 // (A & B --> C); subgraphs, nested, with titles; classDef, class, :::,
-// style and linkStyle. click/callback lines and accessibility lines are
-// read and dropped. Anything else is an error, with its line.
+// style and linkStyle; a node's metadata (A@{ shape: doc, label: "…" },
+// read by flowchart-metadata.ts) and an edge's id (A e1@--> B) with its own
+// metadata (e1@{ curve: linear }). click/callback lines and accessibility
+// lines are read and dropped. Anything else is an error, with its line.
 
 import { decodeLabel, MAX_EDGES, MermaidError, parseStyle, type StyleProps } from './common';
+import { readMetadata, shapeDataEnd, shapeNamed, type Metadata, type MetaShape } from './flowchart-metadata';
 
 export type Direction = 'TB' | 'BT' | 'LR' | 'RL';
 
 export type NodeShape =
   | 'rect' | 'rounded' | 'stadium' | 'subroutine' | 'cylinder' | 'circle' | 'doublecircle'
-  | 'diamond' | 'hexagon' | 'flag' | 'lean-right' | 'lean-left' | 'trapezoid' | 'trapezoid-alt';
+  | 'diamond' | 'hexagon' | 'flag' | 'lean-right' | 'lean-left' | 'trapezoid' | 'trapezoid-alt'
+  | MetaShape;
+
+/** What an icon or image node (@{ icon: … } / @{ img: … }) holds: the
+ *  box drawn in its place, as neither an icon pack nor a fetched image is
+ *  at hand, its size and where its label goes */
+export interface FlowAsset {
+  kind: 'icon' | 'image';
+  /** An icon's background: square, circle or rounded; none where absent */
+  form?: string;
+  /** The label above the box (t) or below it (b) */
+  pos: 't' | 'b';
+  width?: number;
+  height?: number;
+}
 
 export interface FlowNode {
   id: string;
@@ -21,6 +38,7 @@ export interface FlowNode {
   shape: NodeShape;
   classes: string[];
   style: StyleProps;
+  asset?: FlowAsset;
 }
 
 export type EdgeStroke = 'solid' | 'dotted' | 'thick' | 'invisible';
@@ -36,6 +54,10 @@ export interface FlowEdge {
   /** Ranks the edge spans at least: 1, more for a longer arrow (--->) */
   length: number;
   style: StyleProps;
+  /** Its id, where the source gives one (A e1@--> B) */
+  id?: string;
+  /** The curve its metadata names (e1@{ curve: linear }) */
+  curve?: string;
 }
 
 export interface FlowSubgraph {
@@ -59,6 +81,12 @@ export interface Flowchart {
   rootSubgraphs: string[];
   classDefs: Map<string, StyleProps>;
 }
+
+/** The dashes of an animated edge (Mermaid's stroke-dasharray: 9,5) */
+const ANIMATED_DASH = [9, 5];
+/** The largest an icon's or image's box may be, so a hostile w or h can't
+ *  make a picture too big to draw */
+const MAX_ASSET_SIZE = 600;
 
 const DIRECTIONS: Record<string, Direction> = { TB: 'TB', TD: 'TB', BT: 'BT', LR: 'LR', RL: 'RL' };
 
@@ -95,7 +123,7 @@ function statements(lines: readonly string[], firstLine: number): Statement[] {
     if (/^\s*%%/.test(lines[i])) continue;
     let raw = lines[i];
     const line = firstLine + i;
-    while ((raw.split('"').length - 1) % 2 === 1 && i + 1 < lines.length) raw += '\n' + lines[++i];
+    while (((raw.split('"').length - 1) % 2 === 1 || openMetadata(raw)) && i + 1 < lines.length) raw += '\n' + lines[++i];
     logical.push({ raw, line });
   }
   logical.forEach(({ raw, line }) => {
@@ -117,6 +145,42 @@ function statements(lines: readonly string[], firstLine: number): Statement[] {
     if (t) out.push({ text: t, line });
   });
   return out;
+}
+
+/** Statements whose text isn't read as nodes and edges */
+const UNREAD = /^\s*(click|callback|href|accTitle|accDescr|classDef|class|style|linkStyle|subgraph)\b/i;
+
+/** Whether `raw` ends inside a node's @{ … }: one outside quotes, a
+ *  node's labels (in its brackets, a flag's >…]), an edge's label (|…|,
+ *  -- … -->, == … ==>, -. … .->) and statements whose text isn't read
+ *  (click, classDef and the like), each statement after a ; on its own */
+function openMetadata(raw: string): boolean {
+  let quote = false, inside = false, pipe = false, depth = 0, unread = UNREAD.test(raw);
+  /** The closer of the edge label being read, if one is */
+  let closer = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === '"') quote = !quote;
+    else if (quote) continue;
+    else if (inside) inside = c !== '}';
+    // A statement ends where statements() splits the line
+    else if (c === ';' && !depth && !pipe) { closer = ''; unread = UNREAD.test(raw.slice(i + 1)); }
+    else if (c === '|') pipe = !pipe;
+    else if (pipe) continue;
+    else if ('[({'.includes(c)) depth++;
+    else if (')]}'.includes(c)) depth = Math.max(0, depth - 1);
+    else if (depth || unread) continue;
+    else if (closer) { if (raw.startsWith(closer, i)) { closer = ''; i += 1; } }
+    // A flag's label opens at a > straight after its id, and closes at ]
+    else if (c === '>' && i > 0 && ID_CHAR.test(raw[i - 1])) depth++;
+    else if (c === '@' && raw[i + 1] === '{') { inside = true; i++; }
+    else if (raw[i - 1] !== c && raw[i - 1] !== '-') {
+      // An edge label's opening stroke, as readArrow reads one
+      const open = /^(?:(--|==)(?=[^-=.>xo])|-\.(?=[^-=.>]))/.exec(raw.slice(i));
+      if (open) { closer = open[1] ?? '.-'; i += open[0].length - 1; }
+    }
+  }
+  return inside;
 }
 
 class Reader {
@@ -172,7 +236,7 @@ function readLabel(r: Reader, closer: string): string {
   return decodeLabel(text.trim());
 }
 
-interface NodeRef { id: string; label?: string; shape?: NodeShape; classes: string[] }
+interface NodeRef { id: string; label?: string; shape?: NodeShape; classes: string[]; meta?: Metadata }
 
 function readNode(r: Reader): NodeRef | undefined {
   const id = readId(r);
@@ -201,6 +265,15 @@ function readNode(r: Reader): NodeRef | undefined {
     ref.classes.push(m[0]);
     r.pos += m[0].length;
   }
+  // Its metadata, after spaces or tabs: A@{ shape: doc }, A[Text] @{ … }
+  const meta = /^[ \t]*@\{/.exec(r.rest);
+  if (meta) {
+    const from = r.pos + meta[0].length;
+    const end = shapeDataEnd(r.s, from);
+    if (end < 0) r.fail('Expected } to close @{');
+    ref.meta = readMetadata(r.s.slice(from, end), r.line);
+    r.pos = end + 1;
+  }
   return ref;
 }
 
@@ -224,8 +297,9 @@ interface Arrow { stroke: EdgeStroke; head: EdgeEnd; tail: EdgeEnd; length: numb
 
 const END: Record<string, EdgeEnd> = { '>': 'arrow', x: 'cross', o: 'circle', '<': 'arrow' };
 
-/** An arrow, at the reader after a node and spaces */
-function readArrow(r: Reader): Arrow | undefined {
+/** An arrow, at the reader after a node and spaces, or straight after an
+ *  edge's id (`afterId`), which ends a word as a space does */
+function readArrow(r: Reader, afterId = false): Arrow | undefined {
   const rest = r.rest;
   // A whole arrow: optional start head, a stroke, optional end head, which
   // an x or o is even with the next node's id straight after (A---oB is
@@ -254,7 +328,7 @@ function readArrow(r: Reader): Arrow | undefined {
   }
   if (!whole) return undefined;
   const [text, startHead, body, endHead] = whole;
-  if ((startHead === 'x' || startHead === 'o') && r.pos > 0 && !/\s/.test(r.s[r.pos - 1])) return undefined;
+  if ((startHead === 'x' || startHead === 'o') && !afterId && r.pos > 0 && !/\s/.test(r.s[r.pos - 1])) return undefined;
   r.pos += text.length;
   let stroke: EdgeStroke, length: number;
   if (body[0] === '~') { stroke = 'invisible'; length = body.length - 2; }
@@ -307,8 +381,20 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
   const pendingStyles: Array<{ id: string; style: StyleProps; line: number }> = [];
   const linkStyles: Array<{ which: number[] | 'default'; style: StyleProps }> = [];
   let subgraphCount = 0;
+  /** Edges by the ids the source gives them, and the metadata of each node
+   *  and edge, merged over its statements as Mermaid merges it */
+  const edgeIds = new Map<string, FlowEdge>();
+  const nodeMeta = new Map<string, Metadata>();
+  const edgeMeta = new Map<FlowEdge, Metadata>();
+  const edgeClasses = new Map<FlowEdge, string[]>();
+  const merge = <K>(into: Map<K, Metadata>, key: K, meta: Metadata) => into.set(key, new Map([...(into.get(key) ?? []), ...meta]));
 
-  const touch = (ref: NodeRef): void => {
+  const touch = (ref: NodeRef, line: number): void => {
+    // Metadata on a subgraph's id is the subgraph's, not a node's
+    if (ref.meta && chart.subgraphs.has(ref.id)) {
+      if (ref.meta.get('view') === 'collapsed') throw new MermaidError('A collapsed subgraph (view: collapsed) isn\'t drawn yet', line);
+      return;
+    }
     let node = chart.nodes.get(ref.id);
     if (!node) {
       node = { id: ref.id, label: ref.id, shape: 'rect', classes: [], style: {} };
@@ -317,9 +403,26 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
     if (ref.label !== undefined) node.label = ref.label;
     if (ref.shape) node.shape = ref.shape;
     for (const c of ref.classes) if (!node.classes.includes(c)) node.classes.push(c);
+    if (ref.meta) applyNodeMeta(node, ref.meta, line);
     // A node is in the innermost subgraph it is first named in
     const top = stack[stack.length - 1];
     if (top && !nodeOwner.has(ref.id) && !chart.subgraphs.has(ref.id)) nodeOwner.set(ref.id, top);
+  };
+
+  // What Mermaid's flowDb.addVertex takes from a node's metadata: its
+  // shape, its label (where not empty), and an icon's or image's settings.
+  // Other keys (w and h but for an icon or image, constraint, priority,
+  // labelType, and row and column, which only a grid layout reads) don't
+  // change what is drawn here.
+  const applyNodeMeta = (node: FlowNode, meta: Metadata, line: number): void => {
+    const shape = meta.get('shape');
+    if (shape) node.shape = shapeNamed(String(shape), line);
+    const label = meta.get('label');
+    // A YAML block's final line break draws no empty line
+    if (label) node.label = decodeLabel(String(label).replace(/\n+$/, ''));
+    // An icon or image with no label of its own shows none, not its id
+    if ((meta.get('icon') || meta.get('img')) && !String(label ?? '').trim() && node.label === node.id) node.label = '';
+    merge(nodeMeta, node.id, meta);
   };
 
   for (const st of stmts) {
@@ -372,18 +475,46 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
     const r: Reader = new Reader(t, st.line);
     let left = readGroup(r);
     if (!left) r.fail('Expected a node');
-    left.forEach(touch);
+    r.skipSpace();
+    // An edge's id alone, or with its metadata (e1@{ curve: linear }),
+    // names the edge, not a node
+    const edge = r.done && left.length === 1 && left[0].label === undefined && !left[0].shape && !left[0].classes.length ? edgeIds.get(left[0].id) : undefined;
+    if (edge) {
+      if (left[0].meta) merge(edgeMeta, edge, left[0].meta);
+      continue;
+    }
+    left.forEach(ref => touch(ref, st.line));
     for (;;) {
       r.skipSpace();
       if (r.done) break;
-      const arrow = readArrow(r);
-      if (!arrow) r.fail('Expected an arrow or the end of the line, at "' + r.rest.slice(0, 20) + '"');
+      // An arrow, or an edge's id straight before its arrow: A e1@--> B.
+      // An arrow is read first, so A --send@example.com--> B keeps its
+      // label whole
+      const save = r.pos;
+      let arrow = readArrow(r);
+      const idm = arrow ? null : /^([^\s"[\](){}|]+)@(?=[^{"])/.exec(r.rest);
+      if (idm) {
+        r.pos += idm[0].length;
+        r.skipSpace();
+        arrow = readArrow(r, true);
+      }
+      if (!arrow) {
+        r.pos = save;
+        r.fail('Expected an arrow or the end of the line, at "' + r.rest.slice(0, 20) + '"');
+      }
       const right = readGroup(r);
       if (!right) r.fail('Expected a node after the arrow');
-      right.forEach(touch);
+      right.forEach(ref => touch(ref, st.line));
       if (chart.edges.length + left.length * right.length > MAX_EDGES) throw new MermaidError('Too many edges to draw (at most ' + MAX_EDGES + ')', st.line);
       for (const a of left) for (const b of right) {
-        chart.edges.push({ from: a.id, to: b.id, label: arrow.label, stroke: arrow.stroke, head: arrow.head, tail: arrow.tail, length: arrow.length, style: {} });
+        const e: FlowEdge = { from: a.id, to: b.id, label: arrow.label, stroke: arrow.stroke, head: arrow.head, tail: arrow.tail, length: arrow.length, style: {} };
+        // In A & B e1@--> C & D the id is B to C's, as Mermaid has it; an id
+        // already taken names no other edge
+        if (idm && a === left[left.length - 1] && b === right[0] && !edgeIds.has(idm[1])) {
+          e.id = idm[1];
+          edgeIds.set(e.id, e);
+        }
+        chart.edges.push(e);
       }
       left = right;
     }
@@ -398,7 +529,25 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
   for (const { ids, cls } of pendingClasses) for (const id of ids) {
     const target = chart.nodes.get(id) ?? chart.subgraphs.get(id);
     if (target && !target.classes.includes(cls)) target.classes.push(cls);
+    const edge = edgeIds.get(id);
+    if (edge) edgeClasses.set(edge, [...(edgeClasses.get(edge) ?? []), cls]);
   }
+  for (const [id, meta] of nodeMeta) {
+    const node = chart.nodes.get(id);
+    if (!node) continue;
+    // An image's box before an icon's, as flowDb's getTypeFromVertex has it
+    const kind = meta.get('img') ? 'image' : meta.get('icon') ? 'icon' : undefined;
+    if (!kind) continue;
+    const size = (key: string): number | undefined => {
+      const n = Number(meta.get(key));
+      return meta.get(key) && Number.isFinite(n) && n > 0 ? Math.min(n, MAX_ASSET_SIZE) : undefined;
+    };
+    const form = meta.get('form');
+    node.shape = kind;
+    node.asset = { kind, pos: meta.get('pos') === 't' ? 't' : 'b', width: size('w'), height: size('h'), ...(kind === 'icon' && form ? { form: String(form) } : {}) };
+  }
+  // An edge's classes' styles, under its linkStyle's (applied below)
+  for (const [edge, classes] of edgeClasses) for (const c of classes) Object.assign(edge.style, chart.classDefs.get(c));
   for (const { id, style, line } of pendingStyles) {
     const target = chart.nodes.get(id) ?? chart.subgraphs.get(id);
     if (!target) throw new MermaidError('style names no node: ' + id, line);
@@ -407,6 +556,15 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
   for (const { which, style } of linkStyles) {
     const edges = which === 'default' ? chart.edges : which.map(n => chart.edges[n]).filter(Boolean);
     for (const e of edges) Object.assign(e.style, style);
+  }
+  for (const [edge, meta] of edgeMeta) {
+    const curve = meta.get('curve');
+    if (curve) edge.curve = String(curve);
+    // An animated edge's dashes, which Mermaid's edge-animation-fast and
+    // -slow classes give it over any style of its own (the dashes' motion
+    // isn't drawn); another animation names no class Mermaid styles
+    const animation = meta.get('animation') ? String(meta.get('animation')) : meta.get('animate') ? 'fast' : '';
+    if (animation === 'fast' || animation === 'slow') edge.style.dash = [...ANIMATED_DASH];
   }
   return chart;
 }

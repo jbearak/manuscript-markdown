@@ -24,6 +24,25 @@ export function rayExit(origin: Point, dir: Point, polygon: ReadonlyArray<readon
   return Number.isFinite(best) ? { x: origin.x + dir.x * best, y: origin.y + dir.y * best } : origin;
 }
 
+/** Where the line through `origin` along `dir` crosses `polygon` furthest
+ *  along `dir`: the side an edge coming in against `dir` meets first. The
+ *  whole line counts, not only what is ahead of `origin`, which an edge's
+ *  port, off the middle of a narrow shape (a bolt), can stand outside of.
+ *  `origin` where the line misses it */
+export function outerExit(origin: Point, dir: Point, polygon: ReadonlyArray<readonly [number, number]>): Point {
+  let best = -Infinity;
+  for (let i = 0; i < polygon.length; i++) {
+    const [ax, ay] = polygon[i], [bx, by] = polygon[(i + 1) % polygon.length];
+    const ex = bx - ax, ey = by - ay;
+    const den = dir.x * ey - dir.y * ex;
+    if (Math.abs(den) < 1e-12) continue;
+    const ox = ax - origin.x, oy = ay - origin.y;
+    const t = (ox * ey - oy * ex) / den, u = (ox * dir.y - oy * dir.x) / den;
+    if (u >= -1e-9 && u <= 1 + 1e-9) best = Math.max(best, t);
+  }
+  return Number.isFinite(best) ? { x: origin.x + dir.x * best, y: origin.y + dir.y * best } : origin;
+}
+
 function unit(p: Point): Point {
   const l = Math.hypot(p.x, p.y);
   return l < 1e-9 ? { x: 0, y: 1 } : { x: p.x / l, y: p.y / l };
