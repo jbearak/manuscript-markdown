@@ -16,14 +16,16 @@
 // them by twice the font size), and a pair of bones starts left of
 // everything the pair before drew (Mermaid starts it at that pair's
 // leftmost text) and further left where its boxes would meet that pair's.
-// The head's curve is two cubic Béziers, as the PNG and PDF drawers read
-// paths of M, L, C and Z only.
+// The head is wide enough that each line of the effect fits inside its
+// curve at that line's height (Mermaid's is as wide as the text's box,
+// which a line at the top or bottom can cross). Its curve is two cubic
+// Béziers, as the PNG and PDF drawers read paths of M, L, C and Z only.
 
 import { pushAll } from '../arrays';
 import type { IshikawaDiagram, IshikawaNode } from './ishikawa-parse';
 import { fitShapes, translate } from './drawing';
 import { num, type Scene, type Shape } from './scene';
-import { linesWidth, wrapText } from './text-metrics';
+import { linesWidth, textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
 const K = THEME.ishikawa;
@@ -146,7 +148,17 @@ export function renderIshikawa(diagram: IshikawaDiagram): Scene {
   // The head: a flat side on the spine's end, curved to the right
   const headLines = wrapText(root.text, K.fontSize, K.headWrap, true);
   const tw = linesWidth(headLines, K.fontSize, true), th = headLines.length * K.lineHeight;
-  const w = Math.max(K.headMinWidth, tw + 6), h = Math.max(K.headMinHeight, 2 * th + K.headPadY);
+  const h = Math.max(K.headMinHeight, 2 * th + K.headPadY);
+  // Wide enough that each line, centered at w/2 + 3, ends inside the
+  // curve, which at height y is 1.2w (1 - (2y/h)^2) across, at the line's
+  // edge furthest from the spine, clear of the outline's stroke
+  const inset = K.spineWidth / 2 + 0.5;
+  let w = Math.max(K.headMinWidth, tw + 6);
+  headLines.forEach((l, i) => {
+    const edge = Math.abs((i + 0.5) * K.lineHeight - th / 2) + K.lineHeight / 2;
+    const k = 1 - (2 * edge / h) ** 2;
+    w = Math.max(w, (3 + textWidth(l, K.fontSize, true) / 2 + inset) / (1.2 * k - 0.5));
+  });
   const head: Shape[] = [
     {
       kind: 'path',

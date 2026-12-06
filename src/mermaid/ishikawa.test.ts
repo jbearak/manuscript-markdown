@@ -226,6 +226,31 @@ describe('Ishikawa diagrams: drawing', () => {
     expect(arrowheads(s).some(a => a.points.some(([x, y]) => Math.abs(x - slant.x1) < 0.01 && Math.abs(y - slant.y1) < 0.01))).toBe(true);
   });
 
+  it('fits each line of the effect inside the head\'s outline at its own height', () => {
+    const long = 'Production outage after planned warehouse management system upgrade and emergency database migration interrupted ordering across multiple distribution centers for three business days';
+    for (const effect of [long, 'Blurry Photo', 'A rather long effect that wraps over several lines in its head', 'Supercalifragilisticexpialidocious', 'x']) {
+      const s = scene('ishikawa\n  ' + effect + '\n  People\n  Process');
+      // The outline: a flat side, and a curve whose x at height y is
+      // x0 + (xr - x0) * (1 - (2 (y - cy) / h)^2), as its two halves are
+      // exactly Mermaid's quadratic curve
+      const n = numbers(head(s).d);
+      const x0 = n[0], top = n[1], bottom = n[3], xr = n[8];
+      const cy = (top + bottom) / 2, h = bottom - top;
+      const right = (y: number) => x0 + (xr - x0) * (1 - (2 * (y - cy) / h) ** 2);
+      const t = texts(s).find(x => x.bold)!;
+      expect(t.lines.join(' ')).toBe(effect);
+      t.lines.forEach((l, i) => {
+        const w = textWidth(l, t.size, true);
+        const mid = t.y - t.lines.length * t.lineHeight / 2 + (i + 0.5) * t.lineHeight;
+        for (const y of [mid - t.lineHeight / 2, mid + t.lineHeight / 2]) {
+          expect(t.x - w / 2, effect + ': ' + l).toBeGreaterThanOrEqual(x0 + I.spineWidth / 2);
+          expect(t.x + w / 2, effect + ': ' + l).toBeLessThanOrEqual(right(y) - I.spineWidth / 2);
+        }
+      });
+      expectClean(s);
+    }
+  });
+
   it('keeps labels apart, bones off labels, and everything inside the picture', () => {
     expectClean(scene(BLURRY));
     expectClean(scene(DEEP));
