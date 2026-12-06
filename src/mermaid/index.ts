@@ -20,6 +20,8 @@ import { renderRequirementDiagram } from './requirement-render';
 import { parseGantt } from './gantt-parse';
 import { renderGantt } from './gantt-render';
 import { wallClockNow } from './clock';
+import { parseQuadrantChart } from './quadrant-parse';
+import { renderQuadrantChart } from './quadrant-render';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { parseState } from './state-parse';
@@ -134,7 +136,13 @@ const KINDS: DiagramKind[] = [
       return chart.slices.length === 0 ? undefined : renderPie(chart);
     },
   },
-  { header: /^quadrantChart\b/, kind: 'quadrant chart' },
+  {
+    header: /^quadrantChart\b/, kind: 'quadrant chart', draw: (body, firstLine) => {
+      const chart = parseQuadrantChart(body, firstLine);
+      const empty = !chart.title && !chart.points.length && ![chart.x.left, chart.x.right, chart.y.bottom, chart.y.top, ...chart.quadrants].some(Boolean);
+      return empty ? undefined : renderQuadrantChart(chart);
+    },
+  },
   {
     header: /^requirementDiagram\b/, kind: 'requirement diagram', draw: (body, firstLine) => {
       const chart = parseRequirementDiagram(body, firstLine);

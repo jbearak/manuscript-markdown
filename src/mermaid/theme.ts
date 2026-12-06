@@ -290,6 +290,48 @@ export const THEME = {
     legendTextGap: 6,
     legendGap: 16,
   },
+  quadrant: {
+    /** The picture's size, as Mermaid's, the quadrants taking what the
+     *  title and axis labels leave; it grows where a point's circle
+     *  reaches past the quadrants' edge, or the quadrants would be smaller
+     *  than minPlot. 500 px is about 5.2 inches, inside a 6.5-inch column */
+    width: 500,
+    height: 500,
+    minPlot: 160,
+    margin: 8,
+    /** The least room between the quadrants and the axis labels or the
+     *  picture's edge */
+    quadrantPad: 5,
+
+    /** quadrant-1 (top right) to quadrant-4 (bottom right): light tints of
+     *  the categorical green, blue, yellow and orange, told apart in print
+     *  and holding text in textColor */
+    fills: ['#dff2ee', '#e1eaf4', '#faf2df', '#fbeae2'] as readonly string[],
+    textColor: '#1b2430',
+    borderColor: '#50617d',
+    outerBorderWidth: 2,
+    innerBorderWidth: 1,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 12,
+    quadrantFontSize: 14,
+    quadrantLineHeight: 18,
+    quadrantTextPad: 5,
+    axisFontSize: 14,
+    axisLineHeight: 18,
+    axisPad: 5,
+
+    pointRadius: 5,
+    pointFill: '#34497a',
+    /** The largest circle and widest stroke a point is drawn with */
+    maxRadius: 100,
+    maxStrokeWidth: 20,
+    pointLabelFontSize: 12,
+    pointLabelLineHeight: 15,
+    pointLabelGap: 3,
+    pointLabelWrap: 150,
+  },
   class: {
     nameFontSize: 14,
     nameLineHeight: 18,
