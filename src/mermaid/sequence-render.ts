@@ -146,8 +146,8 @@ export function renderSequence(chart: SequenceChart): Scene {
       const boxes = (e.destroysFrom ? textEdge(a, dir, t!.h) - half : 0) + (e.creates || e.destroysTo ? textEdge(b, -dir as -1 | 1, t!.h) - half : 0);
       if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered + inset(a < b ? from : to) + boxes);
       else {
-        // A two-way one's number left of its head
-        const badge = e.number !== undefined && (e.both || e.reverse) ? badgeRadius(e.number) + S.badgeGap : 0;
+        // A two-way one's number left of its head, or of its () dot
+        const badge = e.number !== undefined && (e.both || e.reverse || e.centralFrom) ? badgeRadius(e.number) + S.badgeGap + (e.centralFrom ? 2 * S.centralRadius : 0) : 0;
         const reach = half + inset(Math.max(from, to)) + badge + Math.max(S.selfLoopWidth, S.labelGap + t!.w) + S.labelPadX;
         if (a + 1 < n) require(a, a + 1, reach);
         else extraRight = Math.max(extraRight, reach);
@@ -275,16 +275,19 @@ export function renderSequence(chart: SequenceChart): Scene {
           const x0 = edge(a, 1), y1 = arrowY + S.selfLoopHeight;
           if (e.activate) open[b].push(y1);
           // A head at its start, and a number: the number on the bar's edge,
-          // the head right of it, as Mermaid has it
+          // the head right of it, as Mermaid has it. A () dot at its start
+          // on the lifeline, or past the number, the loop leaving the dot's
+          // edge; one at its end on the lifeline, the loop back to its edge
           const startHead = e.both || e.reverse;
-          const xStart = x0 + (startHead && e.number !== undefined ? badgeRadius(e.number) + S.badgeGap : 0);
-          const xBack = edge(a, 1), x1 = Math.max(xStart, xBack) + S.selfLoopWidth;
+          const dotFrom = e.number !== undefined ? x0 + badgeRadius(e.number) + S.badgeGap + S.centralRadius : xs[a];
+          const xStart = e.centralFrom ? dotFrom + S.centralRadius : x0 + (startHead && e.number !== undefined ? badgeRadius(e.number) + S.badgeGap : 0);
+          const xBack = e.centralTo ? xs[a] + S.centralRadius : edge(a, 1), x1 = Math.max(xStart, xBack) + S.selfLoopWidth;
           text(shapes.messages, Math.max(xStart, xs[a] + half) + S.labelGap, y + t!.h / 2, t!.lines, S.messageFontSize, S.messageLineHeight, S.textColor, 'start');
           shapes.messages.push({ kind: 'path', d: 'M' + num(xStart) + ' ' + num(arrowY) + ' C' + num(x1) + ' ' + num(arrowY) + ' ' + num(x1) + ' ' + num(y1) + ' ' + num(xBack + (e.reverse ? 0 : headRoom(e.head))) + ' ' + num(y1), paint });
           if (!e.reverse) pushHead(shapes.messages, e.head, xBack, y1, -1, 1);
           if (startHead) pushHead(shapes.messages, e.head, xStart, arrowY, -1, 1);
           if (e.number !== undefined) pushNumber(shapes.messages, e.number, x0, arrowY);
-          if (e.centralFrom) pushDot(shapes.messages, xs[a], arrowY);
+          if (e.centralFrom) pushDot(shapes.messages, dotFrom, arrowY);
           if (e.centralTo) pushDot(shapes.messages, xs[a], y1);
           reach(xs[a] - half, Math.max(x1, Math.max(xStart, xs[a] + half) + S.labelGap + t!.w));
           // Where it comes back, which a deactivate after it ends a bar at

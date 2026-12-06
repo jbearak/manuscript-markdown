@@ -533,4 +533,22 @@ describe('sequence diagrams: review round 2', () => {
     const dy = messageLines(s.shapes)[0].y1 - circle.cy;
     expect(circle.cx - Math.sqrt(circle.rx * circle.rx - dy * dy) - head.points[0][0]).toBeCloseTo(S.createGap, 5);
   });
+
+  it('ends a self message\'s () return at its dot, over the sender\'s bars', () => {
+    const s = scene('  participant A\n  activate A\n  activate A\n  A->>()A: call');
+    const dot = s.shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.messageColor)!;
+    const head = s.shapes.find((x): x is Polygon => x.kind === 'polygon' && x.paint.fill === S.messageColor)!;
+    expect(head.points[0][1]).toBeCloseTo(dot.cy, 5);
+    expect(head.points[0][0]).toBeCloseTo(dot.cx + dot.rx, 5);
+  });
+
+  it('puts a numbered self message\'s () dot clear of its number, the loop leaving the dot', () => {
+    const s = scene('  autonumber\n  A()->>A: call');
+    const badge = s.shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.numberFill)!;
+    const dot = s.shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.messageColor)!;
+    expect(dot.cx - dot.rx).toBeGreaterThanOrEqual(badge.cx + badge.rx);
+    expect(dot.cy).toBeCloseTo(badge.cy, 5);
+    const loop = s.shapes.find((x): x is Extract<Shape, { kind: 'path' }> => x.kind === 'path')!;
+    expect(Number(/^M(-?[\d.]+)/.exec(loop.d)![1])).toBeCloseTo(dot.cx + dot.rx, 1);
+  });
 });
