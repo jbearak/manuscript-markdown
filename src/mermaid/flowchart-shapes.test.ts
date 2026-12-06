@@ -388,6 +388,16 @@ describe('flowchart metadata shapes: drawing', () => {
     }
   });
 
+  it('ends a step edge with a run straight into the node\'s side, its head clear of the node', () => {
+    const s = scene('flowchart TB\nStart e1@--> Approve\nStart --> Reject\ne1@{ curve: stepBefore }');
+    const path = s.shapes.find(x => x.kind === 'path' && !x.d.includes('C'))!;
+    if (path.kind !== 'path') throw new Error();
+    const pts = pathPoints(path.d);
+    const [a, b] = pts.slice(-2);
+    expect(Math.abs(a[0] - b[0])).toBeLessThan(0.01);
+    expect(b[1]).toBeGreaterThan(a[1]);
+  });
+
   it('draws a straight self-loop for a linear curve', () => {
     const paths = scene('flowchart TD\n  A e1@--> A\n  e1@{ curve: linear }').shapes.filter(x => x.kind === 'path');
     expect(paths.length).toBe(1);

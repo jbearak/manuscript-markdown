@@ -348,14 +348,22 @@ export function renderGraph(graph: Graph): Scene {
       const s = (Math.sign(dot({ x: p.x - c.x, y: p.y - c.y }, perp)) || 1) * sign;
       return { x: perp.x * s, y: perp.y * s };
     };
-    // A linear or step edge runs in straight lines from port to port
-    // through layout's points, its heads along its first and last runs
-    const lines = polyline(e.curve, [start, ...inner, end]);
-    const tStart = lines ? lines.t0 : direct0 ? acrossOf(direct0, e.from, 1) : { x: axis.x * side0, y: axis.y * side0 };
-    const tEnd = lines ? lines.t1 : direct1 ? acrossOf(direct1, e.to, -1) : { x: -axis.x * side1, y: -axis.y * side1 };
+    const n0 = direct0 ? acrossOf(direct0, e.from, 1) : { x: axis.x * side0, y: axis.y * side0 };
+    const n1 = direct1 ? acrossOf(direct1, e.to, -1) : { x: -axis.x * side1, y: -axis.y * side1 };
     // Shorten each end with a head so the line stops at the head's base; a
     // straight-line edge along its runs, which may be shorter than a head
     const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 : 0;
+    // A linear or step edge runs in straight lines from port to port
+    // through layout's points, its heads along its first and last runs. A
+    // step edge leaves and enters straight out of its node's side, for a
+    // run longer than its head, so its head isn't laid along the side
+    const stepped = e.curve === 'step' || e.curve === 'stepBefore' || e.curve === 'stepAfter';
+    const stub0 = cut(e.tail) + headSize, stub1 = cut(e.head) + headSize;
+    const lines = polyline(e.curve, stepped
+      ? [start, { x: start.x + n0.x * stub0, y: start.y + n0.y * stub0 }, ...inner, { x: end.x - n1.x * stub1, y: end.y - n1.y * stub1 }, end]
+      : [start, ...inner, end]);
+    const tStart = lines ? lines.t0 : n0;
+    const tEnd = lines ? lines.t1 : n1;
     const a = { x: start.x + tStart.x * cut(e.tail), y: start.y + tStart.y * cut(e.tail) };
     const z = { x: end.x - tEnd.x * cut(e.head), y: end.y - tEnd.y * cut(e.head) };
     const path = lines ? trimLines(lines.pts, cut(e.tail), cut(e.head)) : [a, ...inner, z];
