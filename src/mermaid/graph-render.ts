@@ -5,7 +5,7 @@
 // clusters as boxes the caller draws. Flowcharts and state diagrams are
 // drawn by it; each says only what its nodes and clusters look like.
 
-import { pushAll } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { MermaidError } from './common';
 import { fitShapes, midpoint, rayExit, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
@@ -91,7 +91,8 @@ export interface Graph {
   margin?: number;
   /** Whether an edge from a cluster back to it is a loop beside its box,
    *  with room kept for it and its label (a flowchart lays it out as edges
-   *  between its members) */
+   *  between its members), and a node's several loops back to it each
+   *  have a place of their own along its side (a flowchart's share one) */
   clusterLoops?: boolean;
 }
 
@@ -99,6 +100,13 @@ export interface Graph {
 export function edgeLabel(label: string): { lines: string[]; width: number; height: number } {
   const lines = wrapText(label, T.labelFontSize, T.wrapWidth);
   return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
+}
+
+/** How far apart along a side `side` long a node's (or cluster's) several
+ *  loops are, their labels as deep along it as `labelDepth` at most, where
+ *  the graph spreads them (clusterLoops) */
+export function loopStep(labelDepth: number, side: number): number {
+  return Math.max(2 * Math.min(side / 4, T.loopSize) + T.portGap, labelDepth + T.labelPadY * 2);
 }
 
 /** The graph as a scene */
@@ -363,12 +371,34 @@ export function renderGraph(graph: Graph): Scene {
     // where the node says, around, and back in; a cluster's no bigger
     // than a node's would be
     const sgn = (cluster ? clusters.get(e.from)!.loopSide : n!.loopSide) === 'before' ? -1 : 1;
-    const qx = cluster ? Math.min(w / 4, s) : w / 4, qy = cluster ? Math.min(h / 4, s) : h / 4;
+    let qx = cluster ? Math.min(w / 4, s) : w / 4, qy = cluster ? Math.min(h / 4, s) : h / 4;
+    // A node's several loops, where the graph spreads them: each in a
+    // place of its own along its side, loopStep apart, as a cluster's; on a
+    // side too short for that, each leaves a stretch of the side of its own
+    // and fans out to its label, the labels loopStep apart
+    let fan = 0, open = 0;
+    const nodeLoops = !cluster && graph.clusterLoops ? graph.edges.map((x, j) => x.from === e.from && x.to === e.from ? j : -1).filter(j => j >= 0) : [];
+    if (nodeLoops.length > 1) {
+      const count = nodeLoops.length, at = nodeLoops.indexOf(i) - (count - 1) / 2;
+      const side = vertical ? h : w;
+      const step = loopStep(maxOf(nodeLoops.map(j => labels[j] ? down(labels[j]!.width, labels[j]!.height) : 0), 0), side);
+      const stretch = Math.min(step, side / count);
+      if (stretch < step) {
+        if (vertical) qy = stretch * 0.35; else qx = stretch * 0.35;
+        // Its far end opened out, so it reads as a loop
+        open = s * 0.4;
+      } else if (vertical) qy = Math.min(qy, s); else qx = Math.min(qx, s);
+      c = vertical ? { x: c.x, y: c.y + at * stretch } : { x: c.x + at * stretch, y: c.y };
+      fan = at * (step - stretch);
+    }
+    // Its control points moved along the side: toward its label, and apart
+    const f = vertical ? { x: 0, y: fan - open } : { x: fan - open, y: 0 };
+    const g = vertical ? { x: 0, y: fan + open } : { x: fan + open, y: 0 };
     // A cluster's loops one after another along its side, each with room
     // for its own and its label
     if (cluster) {
       const loops = loopsOf.get(e.from)!, k = loops.edges.indexOf(i);
-      const step = Math.max(2 * (vertical ? qy : qx) + T.portGap, loops.labelDepth + T.labelPadY * 2);
+      const step = loopStep(loops.labelDepth, vertical ? h : w);
       const offset = (k - (loops.edges.length - 1) / 2) * step;
       c = vertical ? { x: c.x, y: c.y + offset } : { x: c.x + offset, y: c.y };
     }
@@ -377,12 +407,12 @@ export function renderGraph(graph: Graph): Scene {
     const dir = vertical ? { x: -sgn, y: 0 } : { x: 0, y: -sgn };
     const tip = { x: back.x - dir.x * headSize * 0.85, y: back.y - dir.y * headSize * 0.85 };
     const k = vertical ? { x: sgn * s * 1.6, y: 0 } : { x: 0, y: sgn * s * 1.6 };
-    const d = 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x) + ' ' + num(out.y + k.y) + ' ' + num(tip.x + k.x) + ' ' + num(tip.y + k.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
+    const d = 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + k.x + g.x) + ' ' + num(tip.y + k.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
     edgeShapes.push({ kind: 'path', d, paint: { fill: 'none', stroke: color, strokeWidth: width, dash: e.dash } });
     pushHead(edgeShapes, e.head, back, dir, color, width, headSize);
     const l = labels[i];
     if (l) {
-      const at = vertical ? { x: c.x + sgn * w / 2 + sgn * s * 1.25 + sgn * l.width / 2, y: c.y } : { x: c.x, y: c.y + sgn * h / 2 + sgn * s * 1.25 + sgn * l.height / 2 };
+      const at = vertical ? { x: c.x + sgn * w / 2 + sgn * s * 1.25 + sgn * l.width / 2, y: c.y + fan } : { x: c.x + fan, y: c.y + sgn * h / 2 + sgn * s * 1.25 + sgn * l.height / 2 };
       labelShapes.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
       labelShapes.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: e.labelColor ?? T.labelColor, lineHeight: T.labelLineHeight });
     }

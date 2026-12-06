@@ -65,7 +65,7 @@ interface Ref { id: string; classes: string[] }
 type Stmt =
   | { t: 'ref'; ref: Ref; descr?: string; line: number }
   | { t: 'rel'; a: Ref; b: Ref; label: string; line: number }
-  | { t: 'decl'; id: string; kind: StateKind; descriptions: string[]; doc?: Stmt[]; line: number }
+  | { t: 'decl'; id: string; kind: StateKind; descriptions: string[]; classes: string[]; doc?: Stmt[]; line: number }
   | { t: 'note'; id: string; side: 'left' | 'right'; text: string; line: number }
   | { t: 'divider'; line: number }
   | { t: 'dir'; value: Direction };
@@ -103,6 +103,15 @@ class Reader {
 
   skipLine(): void { this.pos += this.line.length; }
 
+  /** What is left of the current line, up to a `}` that closes the
+   *  composite `open` where that was opened on this line */
+  lineIn(open?: { brace: number }): string {
+    const line = this.line;
+    if (!open || this.lineAt(open.brace) !== this.lineAt(this.pos)) return line;
+    const close = line.indexOf('}');
+    return close < 0 ? line : line.slice(0, close);
+  }
+
   skipInline(): void { while (this.pos < this.s.length && (this.s[this.pos] === ' ' || this.s[this.pos] === '\t' || this.s[this.pos] === '\r')) this.pos++; }
 
   /** Takes `re` (anchored with ^) at the reader, or nothing */
@@ -115,7 +124,7 @@ class Reader {
   unexpected(): never { this.fail('Unexpected "' + this.line.trim().slice(0, 30) + '"'); }
 
   /** A body's statements, up to its closing } (or the end, at the top) */
-  doc(depth: number, open?: { id: string; pos: number }): Stmt[] {
+  doc(depth: number, open?: { id: string; pos: number; brace: number }): Stmt[] {
     const out: Stmt[] = [];
     for (;;) {
       while (this.pos < this.s.length && /\s/.test(this.s[this.pos])) this.pos++;
@@ -139,7 +148,9 @@ class Reader {
         const value = DIRECTIONS[m[1].toUpperCase()];
         if (!value) this.fail('Unknown direction ' + m[1]);
         out.push({ t: 'dir', value });
-        this.skipLine();
+        // Up to the line's end or the composite's }
+        if (open) this.pos += /^[^}\n]*/.exec(this.line)![0].length;
+        else this.skipLine();
         continue;
       }
       if ((m = this.take(/^classDef\s+(\w+)[ \t]*/i))) {
@@ -149,7 +160,7 @@ class Reader {
         continue;
       }
       if ((m = this.take(/^class\s+(\w+(?:\s*,\s*\w+)*)[ \t]*/i))) {
-        const cls = this.line.trim();
+        const cls = this.line.split('%%')[0].trim();
         if (!/^[\w-]+$/.test(cls)) this.fail('Expected a class name after class ' + m[1]);
         this.classes.push({ ids: m[1].split(',').map(x => x.trim()), cls });
         this.skipLine();
@@ -186,10 +197,10 @@ class Reader {
         this.skipInline();
         if (!this.line.trim()) this.fail('Expected a state after -->');
         const b = this.ref();
-        out.push({ t: 'rel', a, b, label: this.descr() ?? '', line });
+        out.push({ t: 'rel', a, b, label: this.descr(open) ?? '', line });
         continue;
       }
-      out.push({ t: 'ref', ref: a, descr: this.descr(), line });
+      out.push({ t: 'ref', ref: a, descr: this.descr(open), line });
     }
   }
 
@@ -219,56 +230,63 @@ class Reader {
     return { id, classes };
   }
 
-  /** A description after a colon, to the line's end */
-  descr(): string | undefined {
+  /** A description after a colon, to the line's end (or the } of a
+   *  composite opened on the line) */
+  descr(open?: { brace: number }): string | undefined {
     this.skipInline();
     if (this.s[this.pos] !== ':' || this.s.startsWith(':::', this.pos)) return undefined;
-    const text = this.line.slice(1).trim();
-    this.skipLine();
-    return text;
+    const rest = this.lineIn(open);
+    this.pos += rest.length;
+    return rest.slice(1).trim();
   }
 
-  /** What follows `state `: a kind, a described state, or a composite */
+  /** What follows `state `: a described state, a kind, or a composite */
   state(depth: number, line: number, start: number): Stmt {
-    const rest = this.line;
-    const kind = /^(.*?)\s*(?:<<|\[\[)(fork|join|choice)(?:>>|\]\])/i.exec(rest);
-    if (kind) {
-      const id = kind[1].trim();
-      if (!id) this.fail('Expected a name before <<' + kind[2] + '>>');
-      this.pos += kind[0].length;
-      return { t: 'decl', id, kind: kind[2].toLowerCase() as StateKind, descriptions: [], line };
-    }
     let id: string;
-    const descriptions: string[] = [];
-    if (rest.startsWith('"')) {
+    let kind: StateKind = 'state';
+    const descriptions: string[] = [], classes: string[] = [];
+    // A class after the id: `A:::hot`, `"T" as A ::: hot`
+    const classAfter = () => {
+      const m = this.take(/^[ \t]*:::[ \t]*([\w-]+)/);
+      if (m) classes.push(m[1]);
+    };
+    if (this.s[this.pos] === '"') {
       const end = this.s.indexOf('"', this.pos + 1);
       if (end < 0) this.fail('Unclosed quote');
       const text = this.s.slice(this.pos + 1, end).trim();
       this.pos = end + 1;
       if (!this.take(/^\s*as\s+/i)) this.fail('Expected as and an id after "' + text + '"');
-      const m = /^[^\n{]*/.exec(this.line)!;
-      const raw = m[0].split('%%')[0];
-      this.pos += raw.length;
+      const m = /^(?:(?!:::)[^\n{:%])*(?:%(?!%)(?:(?!:::)[^\n{:%])*)*/.exec(this.line)!;
+      id = m[0].trim();
+      this.pos += m[0].length;
+      if (!id) this.fail('Expected an id after as');
       // Decoded where they're given to the state
       descriptions.push(text);
-      const colon = raw.indexOf(':');
-      id = (colon < 0 ? raw : raw.slice(0, colon)).trim();
-      if (colon >= 0 && raw.slice(colon + 1).trim()) descriptions.push(raw.slice(colon + 1).trim());
-      if (!id) this.fail('Expected an id after as');
+      classAfter();
+      // `"Title" as id:Body`: a second description
+      if (this.s[this.pos] === ':' && !this.s.startsWith(':::', this.pos)) {
+        const body = /^:([^\n{]*)/.exec(this.line)![1].split('%%')[0];
+        this.pos += 1 + body.length;
+        if (body.trim()) descriptions.push(body.trim());
+      }
     } else {
-      const words = /^\w+\s+\w+.*?(?=\{)/.exec(rest);
+      const words = /^\w+\s+\w+.*?(?=\{)/.exec(this.line);
       if (words) this.fail('A state\'s name is one word: "' + words[0].trim() + '"');
-      const m = /^[^\s{]+/.exec(rest);
+      const m = /^(?:(?!<<|\[\[|:::)[^\s{])+/.exec(this.line);
       if (!m) this.unexpected();
       id = m[0];
       this.pos += id.length;
+      classAfter();
+      // A kind right after the id
+      const k = this.take(/^[ \t]*(?:<<|\[\[)(fork|join|choice)(?:>>|\]\])/i);
+      if (k) kind = k[1].toLowerCase() as StateKind;
     }
     this.skipInline();
-    if (this.s[this.pos] !== '{') return { t: 'decl', id, kind: 'state', descriptions, line };
+    if (kind !== 'state' || this.s[this.pos] !== '{') return { t: 'decl', id, kind, descriptions, classes, line };
     if (depth >= MAX_DEPTH) this.fail('Composite states nested too deep to draw (at most ' + MAX_DEPTH + ')');
     this.pos++;
-    const doc = this.doc(depth + 1, { id, pos: start });
-    return { t: 'decl', id, kind: 'state', descriptions, doc, line };
+    const doc = this.doc(depth + 1, { id, pos: start, brace: this.pos - 1 });
+    return { t: 'decl', id, kind: 'state', descriptions, classes, doc, line };
   }
 
   /** What follows `note `: a note beside a state, or a floating one (none) */
@@ -289,7 +307,7 @@ class Reader {
       if (!text) this.fail('Expected the note\'s text after the colon');
       this.skipLine();
     } else {
-      const end = /\n[ \t]*end note/i.exec(this.s.slice(this.pos));
+      const end = /\n[ \t]*end note(?=\s|$)/i.exec(this.s.slice(this.pos));
       if (!end) this.fail('note ' + side[1] + ' of ' + id + ' has no end note', start);
       text = this.s.slice(this.pos, this.pos + end.index).split('\n').map(l => l.trim()).join('\n').trim();
       this.pos += end.index + end[0].length;
@@ -373,6 +391,7 @@ export function parseState(source: string, firstLine = 1): StateDiagram {
         case 'decl': {
           const s = touch(st.id, scope, 'state', st.line);
           if (st.kind !== 'state') s.kind = st.kind;
+          for (const c of st.classes) if (!s.classes.includes(c)) s.classes.push(c);
           for (const text of st.descriptions) describe(s, text, st.line);
           if (st.doc) {
             const c = d.composites.get(st.id) ?? { regions: [] };

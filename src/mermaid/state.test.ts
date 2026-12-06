@@ -151,6 +151,66 @@ describe('state diagrams: reading', () => {
   });
 });
 
+describe('state diagrams: review fixes', () => {
+  it('draws a composite drawn round its states inside a composite laid out on its own', () => {
+    const r = renderMermaid('stateDiagram-v2\n  state Outer {\n    state Inner {\n      a --> b\n    }\n    b --> c\n  }');
+    expect(r.ok ? '' : r.error).toBe('');
+  });
+
+  it('leaves a one-line composite\'s } after direction, a class line\'s comment, and a label', () => {
+    const d = parse('  state C { direction LR }\n  state E { A --> B : go }\n  classDef hot fill:#f00\n  class A hot %% a comment');
+    expect(d.composites.get('C')!.direction).toBe('LR');
+    expect(d.transitions).toEqual([{ from: 'A', to: 'B', label: 'go' }]);
+    expect(d.states.get('B')!.parent).toBe('E');
+    expect(d.states.get('A')!.classes).toEqual(['hot']);
+    // A label at the top level keeps a }
+    expect(parse('  A --> B : {x}').transitions[0].label).toBe('{x}');
+  });
+
+  it('reads a quoted description before any <<kind>>, and a kind only after an unquoted id', () => {
+    const d = parse('  state "Wait <<choice>>" as A\n  state C { state D <<choice>> }\n  state F<<fork>>');
+    expect(d.states.get('A')!).toMatchObject({ kind: 'state', descriptions: ['Wait <<choice>>'] });
+    expect(d.states.get('D')!).toMatchObject({ kind: 'choice', parent: 'C' });
+    expect(d.states.get('F')!.kind).toBe('fork');
+    expect(d.composites.has('C')).toBe(true);
+  });
+
+  it('reads a class after the id of a state declaration', () => {
+    const d = parse('  state "Ready" as A:::hot\n  state B:::cold\n  state "Title" as C:Body\n  state "T" as E ::: warm {\n    x\n  }');
+    expect(d.states.get('A')!).toMatchObject({ descriptions: ['Ready'], classes: ['hot'] });
+    expect(d.states.get('B')!.classes).toEqual(['cold']);
+    expect(d.states.get('C')!.descriptions).toEqual(['Title', 'Body']);
+    expect(d.states.get('E')!.classes).toEqual(['warm']);
+    expect(d.states.get('x')!.parent).toBe('E');
+  });
+
+  it('ends a note only at end note as words of their own', () => {
+    const d = parse('  note right of A\n    end note-taking here\n  end note');
+    expect(d.states.get('A')!.notes).toEqual([{ side: 'right', text: 'end note-taking here' }]);
+  });
+
+  it('dashes fork, join and end states where their style says', () => {
+    const s = scene('  state f <<fork>>\n  [*] --> f\n  f --> A\n  A --> [*]\n  style f stroke-dasharray:4\n  classDef d stroke-dasharray:3\n  class A d');
+    expect(rects(s).find(r => r.paint.fill === S.special)!.paint.dash).toEqual([4]);
+    const end = parse('  A --> [*]\n  classDef d stroke-dasharray:3');
+    const endId = [...end.states.values()].find(x => x.kind === 'end')!.id;
+    end.states.get(endId)!.classes.push('d');
+    const ring = renderState(end).shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.rx === S.endRadius)!;
+    expect(ring.paint.dash).toEqual([3]);
+  });
+
+  it('gives each of a state\'s loops back to it its own place and label', () => {
+    for (const src of ['  A --> A : Retry\n  A --> A : Abort\n  A --> B', '  state C {\n    x --> y\n  }\n  C --> C : Retry\n  C --> C : Abort\n  C --> B']) {
+      const s = scene(src);
+      const boxes = ['Retry', 'Abort'].map(t => { const l = textOf(s, t); return rects(s).find(r => r.paint.fill === THEME.flowchart.labelFill && r.x <= l.x && r.x + r.w >= l.x && r.y <= l.y && r.y + r.h >= l.y)!; });
+      expect(overlaps(boxes[0], boxes[1]), src).toBe(false);
+      const loops = s.shapes.filter((x): x is Extract<Shape, { kind: 'path' }> => x.kind === 'path' && x.paint.stroke === THEME.flowchart.edgeColor && /^M[^C]*C/.test(x.d) && x.d.split(' C').length === 2);
+      expect(new Set(loops.map(x => x.d)).size, src).toBe(loops.length);
+      for (const b of boxes) for (const id of ['B']) expect(overlaps(b, boxOf(s, id))).toBe(false);
+    }
+  });
+});
+
 describe('state diagrams: errors', () => {
   it('names the line of what it can\'t read', () => {
     expect(error('stateDiagram-v2\n  A --> B\n  A -> B')).toMatch(/\(line 3\)$/);

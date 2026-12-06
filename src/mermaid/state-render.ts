@@ -16,7 +16,7 @@
 import { maxOf, pushAll } from '../arrays';
 import type { StyleProps } from './common';
 import { translate } from './drawing';
-import { edgeLabel, renderGraph, type Box, type Direction, type Graph, type GraphCluster, type GraphEdge, type GraphNode } from './graph-render';
+import { edgeLabel, loopStep, renderGraph, type Box, type Direction, type Graph, type GraphCluster, type GraphEdge, type GraphNode } from './graph-render';
 import { num, type Scene, type Shape } from './scene';
 import type { StateDiagram, StateNode } from './state-parse';
 import { linesWidth, wrapText } from './text-metrics';
@@ -82,7 +82,8 @@ export function renderState(d: StateDiagram): Scene {
     const add = (id: string, cluster?: GraphCluster) => {
       members.add(id);
       if (isContainer(id) && !closed(id)) {
-        const gc = clusterFor(id, vertical);
+        // In the cluster round it in this graph, if any
+        const gc = clusterFor(id, vertical, cluster?.id);
         clusters.push(gc);
         cluster?.children.push(id);
         for (const ch of children.get(id) ?? []) add(ch, gc);
@@ -111,10 +112,10 @@ export function renderState(d: StateDiagram): Scene {
   }
 
   /** A composite or region whose states are laid out with those round it */
-  function clusterFor(id: string, vertical: boolean): GraphCluster {
+  function clusterFor(id: string, vertical: boolean, parent: string | undefined): GraphCluster {
     if (d.regions.has(id)) {
       return {
-        id, parent: parentOf(id), nodes: [], children: [], titleWidth: 0, titleHeight: 0,
+        id, parent, nodes: [], children: [], titleWidth: 0, titleHeight: 0,
         draw: b => ({ under: [{ kind: 'rect', x: b.x, y: b.y, w: b.width, h: b.height, paint: { fill: S.regionFill, stroke: S.regionStroke, strokeWidth: 1, dash: S.regionDash } }], over: [] }),
       };
     }
@@ -124,7 +125,7 @@ export function renderState(d: StateDiagram): Scene {
     // on, as a state's
     const notes = new Notes(s.notes, vertical), loopSide = loopSideOf(s);
     return {
-      id, parent: parentOf(id), nodes: [], children: [],
+      id, parent, nodes: [], children: [],
       titleWidth: linesWidth(lines, S.fontSize, style.bold) + 2 * S.padX, titleHeight: bandH,
       beside: { before: notes.room('before'), after: notes.room('after') }, loopSide,
       draw: (b, loopRoom) => {
@@ -154,9 +155,17 @@ export function renderState(d: StateDiagram): Scene {
     // A loop back to it on the side no note is on (after it where both or
     // neither have one), with room for its label
     const loops = d.transitions.filter(t => t.from === id && t.to === id);
-    const loop = loops.length ? { side: loopSideOf(s), room: T.loopSize * 1.25 + T.labelPadX + maxOf(loops.map(t => t.label ? (vertical ? edgeLabel(t.label).width : edgeLabel(t.label).height) : 0), 0) } as const : undefined;
+    const labelSize = (t: { label: string }, across: boolean) => {
+      if (!t.label) return 0;
+      const l = edgeLabel(t.label);
+      return across === vertical ? l.width : l.height;
+    };
+    const loop = loops.length ? {
+      side: loopSideOf(s), room: T.loopSize * 1.25 + T.labelPadX + maxOf(loops.map(t => labelSize(t, true)), 0),
+      count: loops.length, labelDepth: maxOf(loops.map(t => labelSize(t, false)), 0),
+    } as const : undefined;
     const withNote = (n: GraphNode): GraphNode => s.notes.length || loop ? besideNotes(n, s.notes, loop, vertical) : n;
-    const special = { fill: style.fill ?? S.special, stroke: style.stroke ?? S.special, strokeWidth: style.strokeWidth ?? 1 };
+    const special = { fill: style.fill ?? S.special, stroke: style.stroke ?? S.special, strokeWidth: style.strokeWidth ?? 1, dash: style.dash };
     if (d.composites.has(id)) {
       const c = d.composites.get(id)!;
       const inner = renderGraph(graphOf(id, c.direction ?? 'TB', S.innerPad));
@@ -180,7 +189,7 @@ export function renderState(d: StateDiagram): Scene {
         const r = S.endRadius;
         return withNote({
           id, width: 2 * r, height: 2 * r, outline: circle(r), portSpan: 0.7 * r, draw: (cx, cy) => [
-            { kind: 'ellipse', cx, cy, rx: r, ry: r, paint: { fill: THEME.background, stroke: style.stroke ?? S.special, strokeWidth: style.strokeWidth ?? S.endStrokeWidth } },
+            { kind: 'ellipse', cx, cy, rx: r, ry: r, paint: { fill: THEME.background, stroke: style.stroke ?? S.special, strokeWidth: style.strokeWidth ?? S.endStrokeWidth, dash: style.dash } },
             { kind: 'ellipse', cx, cy, rx: S.endInner, ry: S.endInner, paint: { fill: style.fill ?? S.special, stroke: style.fill ?? S.special, strokeWidth: 1 } },
           ],
         });
@@ -312,13 +321,15 @@ class Notes {
 
 /** `n` with its notes beside it, and room for a loop back to it, where it
  *  has one, next to it, the notes on that side beyond it */
-function besideNotes(n: GraphNode, list: StateNode['notes'], loop: { side: Side; room: number } | undefined, vertical: boolean): GraphNode {
+function besideNotes(n: GraphNode, list: StateNode['notes'], loop: { side: Side; room: number; count: number; labelDepth: number } | undefined, vertical: boolean): GraphNode {
   const notes = new Notes(list, vertical);
   const loopRoom = (side: Side) => loop?.side === side ? loop.room : 0;
+  // Several loops one after another along its side (see loopStep)
+  const loopsDepth = loop && loop.count > 1 ? loop.count * loopStep(loop.labelDepth, vertical ? n.height : n.width) : 0;
   return {
     ...n,
     loopSide: loop?.side,
-    beside: { before: loopRoom('before') + notes.room('before'), after: loopRoom('after') + notes.room('after'), depth: notes.depth },
+    beside: { before: loopRoom('before') + notes.room('before'), after: loopRoom('after') + notes.room('after'), depth: Math.max(notes.depth, loopsDepth) },
     draw: (cx, cy) => [...n.draw(cx, cy), ...notes.draw(cx, cy, n.width, n.height, loopRoom)],
   };
 }
