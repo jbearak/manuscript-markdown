@@ -64,7 +64,7 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
    *  it can't (see mermaid/index.ts). Set by the extension, so a parser
    *  without it, as the language server's, shows the fence as code and
    *  takes in no renderer */
-  manuscriptDiagrams?: (source: string) => { ok: true; svg: string; kind: string } | { ok: false; error: string };
+  manuscriptDiagrams?: (source: string, font?: string) => { ok: true; svg: string; kind: string } | { ok: false; error: string };
 }
 
 /** How much of the tracked changes the preview shows, as Word's markup
@@ -92,6 +92,8 @@ interface PreviewEnvironment {
   manuscriptInlineSourceBase?: number;
   /** The document's citations, as export shows them (see preview-citations.ts) */
   citations?: PreviewCitations;
+  /** The frontmatter's diagram-font, which diagrams' text is in */
+  diagramFont?: string;
 }
 
 function getPreviewEnvironment(state: StateCore): PreviewEnvironment {
@@ -2616,7 +2618,7 @@ function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; l
   const figure = diagramFigure(fence.content);
   if (figure.label === undefined || figure.labelLine === undefined) return undefined;
   const draw = (state.md as ManuscriptMarkdownIt).manuscriptDiagrams;
-  if (draw && !draw(fence.content).ok) return undefined;
+  if (draw && !draw(fence.content, getPreviewEnvironment(state).diagramFont).ok) return undefined;
   const text = figure.caption ?? '';
   if (/[\r\n]/.test(text)) return undefined;
   const parsed: Token[] = [];
@@ -2948,6 +2950,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const env = getPreviewEnvironment(state);
     env.calloutLabels = metadata.calloutLabels ?? true;
     env.captions = captionOptions(metadata);
+    env.diagramFont = metadata.diagramFont;
     env.colorScheme = metadata.colors || defaultScheme;
     md.set({ breaks: metadata.breaks ?? false });
     // The document's citations, as export reads them from the source as written
@@ -3199,6 +3202,17 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // overrides our blockquote_open renderer and doesn't include our color class).
   // Keep in sync with ColorScheme in frontmatter.ts and CSS in manuscript-markdown.css.
   const ALLOWED_PREVIEW_SCHEMES = new Set<ColorScheme>(['guttmacher']);
+  // Each Mermaid fence keeps the frontmatter's diagram-font, as VS Code
+  // draws the tokens with an environment of its own, not the one they were
+  // parsed with
+  md.core.ruler.push('manuscript_diagram_font', (state: StateCore) => {
+    const font = getPreviewEnvironment(state).diagramFont;
+    if (font === undefined) return;
+    // A figure's in its inline token's children
+    for (const token of state.tokens.flatMap(t => t.type === 'inline' && t.children ? t.children : [t])) {
+      if (token.type === 'fence' && isMermaidInfo(token.info)) token.meta = { ...token.meta, manuscriptDiagramFont: font };
+    }
+  });
   md.core.ruler.push('manuscript_color_scheme_marker', (state: StateCore) => {
     const scheme = getPreviewEnvironment(state).colorScheme;
     if (scheme && ALLOWED_PREVIEW_SCHEMES.has(scheme)) {
@@ -3236,7 +3250,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const draw = md.manuscriptDiagrams;
     if (!draw || !isMermaidInfo(token.info)) return hostFence ? hostFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    const result = drawsAsExport(tokens, idx) ? draw(token.content)
+    const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     if (result.ok) {
       // In a figure, whose element has the fence's line, none of its own

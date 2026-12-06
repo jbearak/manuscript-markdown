@@ -218,6 +218,8 @@ export const FRONTMATTER_SCHEMA: readonly FieldDef[] = [
 		description: 'Font size(s) for the title block in points.\n\n**Accepted values:** Positive number, or `[28, 24]`.' },
 	{ key: 'title-font-style', kind: 'font-style', arrayField: true,
 		description: 'Font style for the title block.\n\n**Accepted values:** `bold`, `italic`, `underline`, `smallcaps`, `allcaps`, `center`, `normal` \u2014 combine with `-` (e.g. `bold-italic`). `smallcaps` and `allcaps` are mutually exclusive.' },
+	{ key: 'diagram-font', kind: 'font',
+		description: 'Font family for the text of Mermaid diagrams, in the preview and in Word and PDF export. Default: Calibri.\n\n**Accepted values:** Font family name.' },
 	{ key: 'table-font', kind: 'font',
 		description: 'Font family for table cell content.\n\n**Accepted values:** Font family name.' },
 	{ key: 'table-font-size', kind: 'number',

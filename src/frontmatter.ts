@@ -73,7 +73,7 @@ export const SINGLE_VALUE_KEYS: ReadonlySet<string> = new Set([
   'table-font', 'table-font-size', 'pipe-table-max-line-width', 'grid-table-max-line-width',
   'table-borders', 'table-digits', 'table-decimal-mark', 'table-digit-grouping',
   'blockquote-style', 'callout-labels', 'colors', 'breaks', 'line-spacing', 'paragraph-indent',
-  'bibliography-hanging-indent', 'fig-cap-location', 'tbl-cap-location',
+  'bibliography-hanging-indent', 'fig-cap-location', 'tbl-cap-location', 'diagram-font',
 ]);
 
 /** The keys parseFrontmatter reads, each of which import writes from what the Word document has */
@@ -530,6 +530,8 @@ export interface Frontmatter {
   gridTableMaxLineWidth?: number;
   tableFont?: string;
   tableFontSize?: number;
+  /** The font Mermaid diagrams' text is in (see mermaid/typeface.ts) */
+  diagramFont?: string;
   tableColWidths?: number[] | 'equal' | 'auto';
   tableBorders?: 'horizontal' | 'solid' | 'none';
   tableDigits?: TableDigits;
@@ -904,6 +906,9 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
       case 'table-font':
         if (value) metadata.tableFont = value;
         break;
+      case 'diagram-font':
+        if (value) metadata.diagramFont = value;
+        break;
       case 'table-font-size': {
         const n = parseFloat(value);
         if (isFinite(n) && n > 0) metadata.tableFontSize = n;
@@ -1270,6 +1275,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
     'title-font-size': () => emitArr('title-font-size', metadata.titleFontSize),
     'title-font-style': () => emitArr('title-font-style', metadata.titleFontStyle),
     'table-font': () => { if (metadata.tableFont) lines.push('table-font: ' + metadata.tableFont); },
+    'diagram-font': () => { if (metadata.diagramFont) lines.push('diagram-font: ' + metadata.diagramFont); },
     'table-font-size': () => { if (metadata.tableFontSize !== undefined) lines.push('table-font-size: ' + metadata.tableFontSize); },
     'table-col-widths': () => { if (metadata.tableColWidths) lines.push('table-col-widths: ' + (typeof metadata.tableColWidths === 'string' ? metadata.tableColWidths : metadata.tableColWidths.join(' '))); },
     'table-borders': () => { if (metadata.tableBorders) lines.push('table-borders: ' + metadata.tableBorders); },
@@ -1330,7 +1336,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
     'pipe-table-max-line-width', 'grid-table-max-line-width',
     'blockquote-style', 'callout-labels', 'colors', 'styles', 'breaks',
     'line-spacing', 'paragraph-indent', 'bibliography-hanging-indent',
-    'crossref', 'fig-cap-location', 'tbl-cap-location',
+    'crossref', 'fig-cap-location', 'tbl-cap-location', 'diagram-font',
   ];
 
   const aliasToCanonical = KEY_ALIASES;

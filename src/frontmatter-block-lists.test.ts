@@ -78,6 +78,7 @@ describe('a block list in frontmatter', () => {
     ['blockquote-style', 'Quote'], ['callout-labels', 'false'], ['colors', 'guttmacher'],
     ['breaks', 'true'], ['line-spacing', 'double'], ['paragraph-indent', '0.3'],
     ['bibliography-hanging-indent', 'false'], ['fig-cap-location', 'top'], ['tbl-cap-location', 'bottom'],
+    ['diagram-font', 'Georgia'],
   ];
 
   it('checks each key that takes one value', () => {

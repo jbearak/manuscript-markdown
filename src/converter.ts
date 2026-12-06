@@ -21797,6 +21797,7 @@ export async function convertDocx(
     fm.blockquoteStyle ??= storedSettings.blockquoteStyle;
     fm.colors ??= storedSettings.colors;
     fm.breaks ??= storedSettings.breaks;
+    fm.diagramFont ??= storedSettings.diagramFont;
   }
   // The captions' title, delimiter and place, as the figures' show them,
   // or else as stored: the stored one where it's what they show, as one

@@ -29,6 +29,7 @@ export const FRONTMATTER_MENU_SETTINGS: readonly FrontmatterMenuSetting[] = [
 	{ key: 'callout-labels', label: 'Callout Labels', group: 'typography' },
 	{ key: 'colors', label: 'Color Scheme', group: 'typography' },
 	{ key: 'styles', label: 'Custom Styles', group: 'typography' },
+	{ key: 'diagram-font', label: 'Diagram Font', group: 'typography' },
 
 	{ key: 'table-font', label: 'Table Font', group: 'tables' },
 	{ key: 'table-font-size', label: 'Table Font Size', group: 'tables' },

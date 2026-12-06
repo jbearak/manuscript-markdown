@@ -7,7 +7,7 @@
 // markers (an arrowhead is a polygon), no ids or references, colors as hex.
 // Text is placed by its baseline, as no dominant-baseline is read alike.
 
-import { CAP_HEIGHT, DIAGRAM_FONT_FAMILY } from './text-metrics';
+import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
 
 export interface Paint {
   fill?: string;          // a color, or 'none'
@@ -29,6 +29,8 @@ export interface Scene {
   height: number;
   background: string;
   shapes: Shape[];
+  /** The typeface its text is in, Calibri where none is given */
+  typeface?: Typeface;
 }
 
 /** A number as the SVG has it: at most two decimals, no trailing zeros */
@@ -58,7 +60,7 @@ function paintAttrs(p: Paint): string {
   return s;
 }
 
-function shapeSvg(s: Shape): string {
+function shapeSvg(s: Shape, capHeight: number): string {
   switch (s.kind) {
     case 'rect':
       return '<rect x="' + num(s.x) + '" y="' + num(s.y) + '" width="' + num(s.w) + '" height="' + num(s.h) + '"'
@@ -77,7 +79,7 @@ function shapeSvg(s: Shape): string {
       const top = s.y - s.lines.length * s.lineHeight / 2;
       const attrs = ' font-size="' + num(s.size) + '"' + (s.bold ? ' font-weight="bold"' : '') + (s.italic ? ' font-style="italic"' : '')
         + ' text-anchor="' + s.anchor + '" fill="' + escapeAttr(s.color) + '"';
-      const baseline = (i: number) => top + (i + 0.5) * s.lineHeight + s.size * CAP_HEIGHT / 2;
+      const baseline = (i: number) => top + (i + 0.5) * s.lineHeight + s.size * capHeight / 2;
       if (s.lines.length === 1) {
         return '<text x="' + num(s.x) + '" y="' + num(baseline(0)) + '"' + attrs + '>' + escapeText(s.lines[0].replace(NON_XML, '')) + '</text>';
       }
@@ -91,10 +93,11 @@ function shapeSvg(s: Shape): string {
  *  with `metadata` (XML) in its <metadata> where given */
 export function sceneToSvg(scene: Scene, metadata?: string): string {
   const w = num(scene.width), h = num(scene.height);
+  const typeface = scene.typeface ?? DEFAULT_TYPEFACE;
   return '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '"'
-    + ' font-family="' + DIAGRAM_FONT_FAMILY + '">'
+    + ' font-family="' + escapeAttr(typeface.family) + '">'
     + (metadata ? '<metadata>' + metadata + '</metadata>' : '')
     + '<rect x="0" y="0" width="' + w + '" height="' + h + '" fill="' + escapeAttr(scene.background) + '"/>'
-    + scene.shapes.map(shapeSvg).join('')
+    + scene.shapes.map(s => shapeSvg(s, typeface.metrics.capHeight)).join('')
     + '</svg>';
 }

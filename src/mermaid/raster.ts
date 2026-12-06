@@ -6,14 +6,16 @@
 // with four sub-scanlines a pixel and exact coverage across, so edges are
 // smooth. A stroke is filled as the union of its segments' quads and round
 // joins; a dashed one's dashes are stroked apart. Text is drawn from the
-// bundled Carlito faces' glyph outlines, as PDF export draws it.
+// bundled faces' glyph outlines, Carlito's or the Liberation face its
+// typeface names, as PDF export draws it.
 
 import { readFileSync } from 'fs';
 import { pushAll } from '../arrays';
 import { bundledFontPath } from '../pdf/font-files';
 import { rgbaToPng } from '../pdf/images';
-import { CAP_HEIGHT } from './text-metrics';
 import type { Paint, Scene, Shape } from './scene';
+import { textWidth, withTypeface } from './text-metrics';
+import { DEFAULT_TYPEFACE, type RasterFace, type Typeface } from './typeface';
 
 type Pt = [number, number];
 
@@ -24,8 +26,8 @@ interface Face {
 }
 
 const faces = new Map<string, Face>();
-function face(bold: boolean, italic: boolean): Face {
-  const name = 'Carlito-' + (bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular') + '.ttf';
+function face(family: RasterFace, bold: boolean, italic: boolean): Face {
+  const name = family + '-' + (bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular') + '.ttf';
   let f = faces.get(name);
   if (!f) {
     // fontkit loaded when a diagram is first drawn, not with export, as
@@ -225,26 +227,33 @@ function paint(canvas: Canvas, outlines: Array<{ pts: Pt[]; closed: boolean }>, 
   canvas.fill(rings, stroke);
 }
 
-function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: number): void {
+function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: number, typeface: Typeface): void {
   const color = rgb(s.color);
   if (!color) return;
-  const f = face(!!s.bold, !!s.italic);
+  const f = face(typeface.raster, !!s.bold, !!s.italic);
   const k = s.size / f.unitsPerEm * scale;
   const top = s.y - s.lines.length * s.lineHeight / 2;
   const rings: Pt[][] = [];
   s.lines.forEach((line, li) => {
     const run = f.layout(line);
-    const total = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
+    // Narrowed where the face draws it wider than the font it was measured
+    // in (Carlito for Arial, say), so it fits the room laid out for it; not
+    // for the hundredths of a pixel that kerning or the width tables'
+    // rounding make
+    const drawn = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
+    const room = withTypeface(typeface, () => textWidth(line, s.size, !!s.bold)) * scale;
+    const kx = drawn > room * 1.01 ? k * room / drawn : k;
+    const total = drawn * kx / k;
     let x = s.x * scale - (s.anchor === 'middle' ? total / 2 : s.anchor === 'end' ? total : 0);
-    const baseline = (top + (li + 0.5) * s.lineHeight + s.size * CAP_HEIGHT / 2) * scale;
+    const baseline = (top + (li + 0.5) * s.lineHeight + s.size * typeface.metrics.capHeight / 2) * scale;
     run.glyphs.forEach((g, gi) => {
       const pos = run.positions[gi];
-      const ox = x + pos.xOffset * k, oy = baseline - pos.yOffset * k;
+      const ox = x + pos.xOffset * kx, oy = baseline - pos.yOffset * k;
       let ring: Pt[] = [];
       let last: Pt = [ox, oy];
       for (const c of g.path.commands) {
         const a = c.args;
-        const P = (i: number): Pt => [ox + a[i] * k, oy - a[i + 1] * k];
+        const P = (i: number): Pt => [ox + a[i] * kx, oy - a[i + 1] * k];
         if (c.command === 'moveTo') { if (ring.length > 2) rings.push(ring); ring = [P(0)]; last = P(0); }
         else if (c.command === 'lineTo') { last = P(0); ring.push(last); }
         else if (c.command === 'quadraticCurveTo') {
@@ -258,7 +267,7 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
         } else if (c.command === 'closePath') { if (ring.length > 2) rings.push(ring); ring = []; }
       }
       if (ring.length > 2) rings.push(ring);
-      x += pos.xAdvance * k;
+      x += pos.xAdvance * kx;
     });
   });
   canvas.fill(rings, color);
@@ -281,7 +290,7 @@ export function sceneToPng(scene: Scene, scale = 2): Uint8Array {
       case 'polygon': paint(canvas, [{ pts: s.points.map(([x, y]) => [x * scale, y * scale] as Pt), closed: true }], s.paint, scale); break;
       case 'line': paint(canvas, [{ pts: [[s.x1 * scale, s.y1 * scale], [s.x2 * scale, s.y2 * scale]], closed: false }], { ...s.paint, fill: 'none' }, scale); break;
       case 'path': paint(canvas, flattenPath(s.d, scale), s.paint, scale); break;
-      case 'text': drawText(canvas, s, scale); break;
+      case 'text': drawText(canvas, s, scale, scene.typeface ?? DEFAULT_TYPEFACE); break;
     }
   }
   return rgbaToPng(W, H, canvas.data);

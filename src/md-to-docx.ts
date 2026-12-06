@@ -1762,8 +1762,9 @@ function withoutCommentMarkers(xml: string, ids: ReadonlySet<number>): string {
  * from which import writes the fence back. One that doesn't draw stays the
  * code block it is, with a warning saying why. A fence in a list or a
  * quote, which export doesn't write as code, or in a note, stays as it is.
+ * Its text is in `font`, the frontmatter's diagram-font, or else Calibri.
  */
-export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): void {
+export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string): void {
   let styleDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -1771,7 +1772,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): v
     else if (token.customStyleClose) styleDepth = Math.max(0, styleDepth - 1);
     if (token.type !== 'code_block' || !isMermaidInfo(token.language) || styleDepth > 0 || token.listContinuation) continue;
     const code = token.runs[0]?.text ?? '';
-    const result = renderMermaid(code);
+    const result = renderMermaid(code, font);
     if (!result.ok) {
       warnings.push('A Mermaid diagram is written as code: ' + result.error);
       continue;
@@ -4936,7 +4937,7 @@ export async function convertMdToDocx(
     : 0;
   const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written) },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
-  promoteMermaidDiagrams(tokens, parseWarnings);
+  promoteMermaidDiagrams(tokens, parseWarnings, frontmatter.diagramFont);
 
   // Number quote groups and collect the source spacing parseMd recorded on them
   annotateBlockquoteGroupIndices(tokens);
