@@ -358,7 +358,11 @@ export function renderGraph(graph: Graph): Scene {
     // step edge leaves and enters straight out of its node's side, for a
     // run longer than its head, so its head isn't laid along the side
     const stepped = e.curve === 'step' || e.curve === 'stepBefore' || e.curve === 'stepAfter';
-    const stub0 = cut(e.tail) + headSize, stub1 = cut(e.head) + headSize;
+    // Each run no longer than half the room before the next point (the
+    // other end where none is between), so the edge never turns back
+    const next = inner[0] ?? end, prev = inner[inner.length - 1] ?? start;
+    const stub0 = Math.min(cut(e.tail) + headSize, Math.max(0, dot({ x: next.x - start.x, y: next.y - start.y }, n0)) / 2);
+    const stub1 = Math.min(cut(e.head) + headSize, Math.max(0, dot({ x: end.x - prev.x, y: end.y - prev.y }, n1)) / 2);
     const lines = polyline(e.curve, stepped
       ? [start, { x: start.x + n0.x * stub0, y: start.y + n0.y * stub0 }, ...inner, { x: end.x - n1.x * stub1, y: end.y - n1.y * stub1 }, end]
       : [start, ...inner, end]);

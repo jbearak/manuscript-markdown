@@ -450,6 +450,16 @@ describe('flowchart metadata shapes: drawing', () => {
     }
   });
 
+  it('never turns a step edge back on itself where its ends are close', () => {
+    for (const curve of ['stepBefore', 'step', 'stepAfter']) {
+      const s = scene('flowchart TB\nsubgraph Intake\n  A\nend\nsubgraph Review\n  B\nend\nIntake e1@==> Review\nIntake --> Reject\ne1@{ curve: ' + curve + ' }');
+      const path = s.shapes.find(x => x.kind === 'path' && !x.d.includes('C'))!;
+      if (path.kind !== 'path') throw new Error();
+      const ys = samplePath(path.d).map(p => p[1]);
+      for (let i = 1; i < ys.length; i++) expect(ys[i], curve).toBeGreaterThanOrEqual(ys[i - 1] - 0.01);
+    }
+  });
+
   it('ends a step edge with a run straight into the node\'s side, its head clear of the node', () => {
     const s = scene('flowchart TB\nStart e1@--> Approve\nStart --> Reject\ne1@{ curve: stepBefore }');
     const path = s.shapes.find(x => x.kind === 'path' && !x.d.includes('C'))!;
