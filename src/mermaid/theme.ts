@@ -511,6 +511,74 @@ export const THEME = {
     titleLineHeight: 20,
     titleGap: 10,
   },
+  /** A user journey: sizes smaller than Mermaid's (whose tasks are 150 px
+   *  wide, 50 apart) so five tasks and a short legend, as in Mermaid's
+   *  example, fit a 6.5-inch column (624 px) */
+  journey: {
+    margin: 8,
+    fontSize: 13,
+    lineHeight: 16,
+    taskWidth: 98,
+    taskGap: 10,
+    padX: 6,
+    padY: 8,
+    taskMinHeight: 40,
+    sectionMinHeight: 30,
+    sectionPadY: 6,
+    /** Between the section row and the task row, where the dots stand */
+    rowGap: 10,
+    radius: 3,
+    textColor: '#1b2430',
+    lightText: '#ffffff',
+    /** A task before any section, which has no section's color */
+    plainFill: '#d4d8df',
+
+    actorRadius: 6,
+    actorStroke: '#1b2430',
+    actorStrokeWidth: 1,
+    /** A task's first dot from its left edge, and the next so far on */
+    dotInset: 14,
+    dotStep: 10,
+
+    legendFontSize: 13,
+    legendLineHeight: 16,
+    legendRow: 20,
+    legendWrap: 120,
+    legendTextGap: 6,
+    legendGap: 20,
+    legendTextColor: '#3a4352',
+
+    axisColor: '#2f3a4a',
+    axisWidth: 2.5,
+    arrowLength: 11,
+    arrowWidth: 10,
+    /** From the tasks' bottom down to the axis */
+    axisGap: 26,
+    /** How far past the last task the arrow's tip reaches */
+    axisOverrun: 14,
+
+    lineColor: '#7a8291',
+    lineWidth: 1,
+    lineDash: [4, 2] as number[],
+    /** How far past the lowest face the dashed lines run */
+    lineOverrun: 10,
+
+    faceRadius: 13,
+    /** Between the faces of scores one apart */
+    faceStep: 28,
+    /** From the axis down to the top of a 5's face */
+    faceGap: 20,
+    faceFill: '#fff6d6',
+    faceStroke: '#9a9488',
+    faceStrokeWidth: 1.5,
+    featureColor: '#4a5260',
+    eyeRadius: 1.8,
+    mouthWidth: 1.5,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 10,
+  },
   er: {
     nameFontSize: 14,
     nameLineHeight: 18,
