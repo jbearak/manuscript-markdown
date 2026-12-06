@@ -218,7 +218,7 @@ describe('timelines: drawing left to right', () => {
     expect(boxOf(s, '2000').fill).toBe(THEME.categorical[0]);
   });
 
-  it('wraps text to its box, and widens boxes for a word too wide to break', () => {
+  it('wraps text to its box', () => {
     const s = scene(SECTIONS);
     const wrapped = texts(s).find(t => t.lines[0].startsWith('Electricity'))!;
     expect(wrapped.lines.length).toBeGreaterThan(2);
@@ -228,10 +228,26 @@ describe('timelines: drawing left to right', () => {
       expect(t.y - t.lines.length * t.lineHeight / 2).toBeGreaterThanOrEqual(b.y0);
       expect(t.y + t.lines.length * t.lineHeight / 2).toBeLessThanOrEqual(b.y1);
     }
-    const wide = scene('timeline\n  Internationalization : Pneumonoultramicroscopicsilicovolcanoconiosis');
-    const b = boxOf(wide, 'Pneumonoultramicroscopicsilicovolcanoconiosis');
-    expect(b.x1 - b.x0).toBeGreaterThanOrEqual(textWidth('Pneumonoultramicroscopicsilicovolcanoconiosis', T.fontSize) + 2 * T.padX);
-    expect(boxOf(wide, 'Internationalization').x1 - boxOf(wide, 'Internationalization').x0).toBe(b.x1 - b.x0);
+  });
+
+  it('breaks a word too wide for its box across lines inside it, keeping boxes at their fitted width', () => {
+    const url = 'https://example.org/a/very/long/path/to/the-release-notes-of-version-2.html';
+    for (const dir of ['', ' TD']) {
+      const s = scene('timeline' + dir + '\n  2002 : LinkedIn\n  2004 : ' + url + '\n  2005 : YouTube\n  2006 : Twitter');
+      const t = texts(s).find(x => x.lines.join('') === url)!;
+      expect(t.lines.length, dir).toBeGreaterThan(1);
+      const b = boxes(s).find(x => t.x >= x.x0 && t.x <= x.x1 && t.y >= x.y0 && t.y <= x.y1)!;
+      expect(b.x1 - b.x0, dir).toBe(dir ? T.eventWidth : T.boxWidth);
+      for (const l of t.lines) expect(textWidth(l, T.fontSize)).toBeLessThanOrEqual(b.x1 - b.x0 - 2 * T.padX + 0.01);
+      expect(s.width).toBeLessThanOrEqual(T.fitWidth);
+      expectInside(s);
+    }
+  });
+
+  it('wraps a section\'s title to its whole span, not one period\'s width', () => {
+    const s = scene('timeline\n  section Industrialization-and-urbanization\n  a\n  b\n  c');
+    expect(boxOf(s, 'a').x1 - boxOf(s, 'a').x0).toBe(T.boxWidth);
+    expect(textOf(s, 'Industrialization-and-urbanization').lines).toHaveLength(1);
   });
 
   it('writes text in a color legible on its box, in each of the palette\'s colors and the plain one', () => {

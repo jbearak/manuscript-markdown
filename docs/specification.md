@@ -1085,7 +1085,7 @@ A relationship's label without quotes is the rest of its line, so it can be seve
 - Time periods with their events: `period : event`, several on a line (`: event : event`) or on lines of their own that start with `:`. A period may have no events.
 - `section` lines, which group the periods after them. A section with no periods is drawn as its box, as in Mermaid.
 - `title`
-- `<br>` line breaks and entity codes like `#amp;`. Long text wraps to its box.
+- `<br>` line breaks and entity codes like `#amp;`. Long text wraps to its box, and a word too long for it, such as a URL, breaks across lines.
 
 Left to right, the periods are in a row along a line with an arrow, each one's events in a column below it, joined to it by a dashed line, and each section's box is above its periods, across them. Boxes narrow, down to a least width, for the row to fit a 6.5-inch column; more periods than that make a picture Word scales down. Top down, the periods are down the left of a line with an arrow, each one's events to its right, and each section's box spans the width above its periods. A section's periods and events are in its color; without sections, each period and its events have their own, taken in turn from the twelve colors pie charts use. Periods written before the first section, which Mermaid leaves out, are drawn in a plain color with no section box.
 

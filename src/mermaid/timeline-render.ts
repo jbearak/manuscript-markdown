@@ -16,9 +16,9 @@
 // periods and events are in its color; without sections each period and
 // its events have their own; both from the categorical palette, in turn.
 // Periods before the first section, which Mermaid leaves out, are drawn
-// in a plain color with no section box. Text is wrapped to its box, and a
-// word too wide to break widens all boxes of its kind. The lines are drawn
-// before the boxes, so none crosses a box's text.
+// in a plain color with no section box. Text is wrapped to its box, a word
+// too wide for it broken across lines, so boxes keep their width. The
+// lines are drawn before the boxes, so none crosses a box's text.
 
 import { maxOf } from '../arrays';
 import { legibleText, mixColor } from './common';
@@ -31,13 +31,6 @@ const T = THEME.timeline;
 
 /** The height of a box of `n` lines */
 const boxHeight = (n: number) => n * T.lineHeight + 2 * T.padY + T.accentHeight;
-
-/** The widest word of `texts`, and the room a box needs around it */
-function widestWord(texts: Iterable<string>): number {
-  let max = 0;
-  for (const t of texts) for (const w of t.split(/\s+/)) max = Math.max(max, textWidth(w, T.fontSize));
-  return max + 2 * T.padX;
-}
 
 /** A box of `lines`, filled with `fill`, and its text */
 function box(out: Shape[], x: number, y: number, w: number, h: number, lines: string[], fill: string): void {
@@ -104,9 +97,9 @@ function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn
   const titled = sections.filter(s => s.title !== undefined);
   const slots = sections.reduce((n, s) => n + Math.max(1, s.periods.length), 0);
   const fit = (T.fitWidth - 2 * T.margin - T.axisLead - T.axisTail - T.axisArrowLength + T.gap) / slots - T.gap;
-  const W = Math.max(Math.min(T.boxWidth, Math.max(T.minBoxWidth, fit)), widestWord(periods.flatMap(p => [p.label, ...p.events]).concat(titled.map(s => s.title!))));
+  const W = Math.min(T.boxWidth, Math.max(T.minBoxWidth, fit));
   const step = W + T.gap;
-  const wrap = (text: string, width = W) => wrapText(text, T.fontSize, width - 2 * T.padX);
+  const wrap = (text: string, width = W) => wrapText(text, T.fontSize, width - 2 * T.padX, false, true);
   const fills = colors(sections);
 
   const sectionHeight = maxOf(titled.map(s => boxHeight(wrap(s.title!, Math.max(1, s.periods.length) * step - T.gap).length)), 0);
@@ -153,12 +146,9 @@ function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn
 function drawDown(sections: TimelineSection[], top: number, dx: number): Drawn {
   const periods = sections.flatMap(s => s.periods);
   const titled = sections.filter(s => s.title !== undefined);
-  const PW = Math.max(T.periodWidth, widestWord(periods.map(p => p.label)));
-  let EW = Math.max(T.eventWidth, widestWord(periods.flatMap(p => p.events)));
-  const across = () => PW + T.periodToAxis + T.axisToEvent + EW;
-  EW += Math.max(0, widestWord(titled.map(s => s.title!)) - across());
-  const full = across();
-  const wrap = (text: string, width: number) => wrapText(text, T.fontSize, width - 2 * T.padX);
+  const PW = T.periodWidth, EW = T.eventWidth;
+  const full = PW + T.periodToAxis + T.axisToEvent + EW;
+  const wrap = (text: string, width: number) => wrapText(text, T.fontSize, width - 2 * T.padX, false, true);
   const fills = colors(sections);
 
   const sectionHeight = maxOf(titled.map(s => boxHeight(wrap(s.title!, full).length)), 0);
