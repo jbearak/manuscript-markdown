@@ -238,6 +238,23 @@ describe('packet diagrams: drawing', () => {
     }
   });
 
+  it('leaves out a label where even one of its characters can\'t fit its box', () => {
+    const s = scene('\n  0: "RW"\n  1-7: "Rest"', 'config:\n  packet:\n    bitsPerRow: 8\n    bitWidth: 8\n    paddingX: 5');
+    expect(labels(s).map(t => t.lines.join(' '))).toEqual(['Rest']);
+    // Every label drawn, at any size, fits its box
+    fc.assert(fc.property(fc.integer({ min: 4, max: 40 }), fc.integer({ min: 0, max: 6 }), fc.integer({ min: 8, max: 60 }), fc.string({ minLength: 1, maxLength: 30 }), (bitWidth, paddingX, rowHeight, text) => {
+      if (paddingX >= bitWidth) return;
+      const fm = 'config:\n  packet:\n    bitsPerRow: 8\n    bitWidth: ' + bitWidth + '\n    paddingX: ' + paddingX + '\n    rowHeight: ' + rowHeight;
+      const sc = scene('\n  0: ' + JSON.stringify(text.replace(/["\\]/g, 'x')) + '\n  1-2: "AB CD"', fm);
+      const b = blocks(sc);
+      for (const t of labels(sc)) {
+        const box = textBox(t), r = b.find(x => Math.abs(x.x + x.w / 2 - t.x) < 0.01)!;
+        expect(box.x0).toBeGreaterThanOrEqual(r.x - 0.01);
+        expect(box.x1).toBeLessThanOrEqual(r.x + r.w + 0.01);
+      }
+    }), { numRuns: 300 });
+  });
+
   it('keeps a single bit\'s number inside the picture where it\'s wider than the bit', () => {
     const s = scene('\n  0-1022: "a"\n  1023: "b"', 'config:\n  packet:\n    bitsPerRow: 64\n    bitWidth: 8\n    paddingX: 1');
     for (const t of bitNumbers(s)) {

@@ -12,7 +12,8 @@
 //
 // Unlike Mermaid, whose labels run past narrow boxes, a label wraps, and
 // shrinks to no less than minLabelFontSize, to fit its box; one that
-// still doesn't is cut short with an ellipsis. A title wider than the
+// still doesn't is cut short with an ellipsis, and one whose box can't
+// hold even a character at that size is left out. A title wider than the
 // picture wraps, its band growing, and a single bit's number wider than
 // its column stays inside the picture.
 
@@ -25,8 +26,9 @@ const K = THEME.packet;
 
 /** `text` in lines that fit a box `w` by `h`, at the largest size from
  *  labelFontSize down that fits it without breaking a word, else the
- *  largest that fits it with words broken */
-function fitLabel(text: string, w: number, h: number): { lines: string[]; size: number; lineHeight: number } {
+ *  largest that fits it with words broken; none where even a character
+ *  at the least size doesn't fit */
+function fitLabel(text: string, w: number, h: number): { lines: string[]; size: number; lineHeight: number } | undefined {
   const maxW = Math.max(1, w - 2 * K.labelPadX), maxH = h - 2 * K.labelPadY;
   for (const breakWords of [false, true]) {
     for (let size = K.labelFontSize; size >= K.minLabelFontSize; size -= 0.5) {
@@ -44,6 +46,7 @@ function fitLabel(text: string, w: number, h: number): { lines: string[]; size: 
     while (chars.length && textWidth(chars.join('') + '…', size) > maxW) chars.pop();
     lines[lines.length - 1] = chars.join('') + '…';
   }
+  if (size > maxH || linesWidth(lines, size) > maxW) return undefined;
   return { lines, size, lineHeight };
 }
 
@@ -66,7 +69,7 @@ export function renderPacket(chart: PacketChart): Scene {
       shapes.push({ kind: 'rect', x, y: top, w, h: rowHeight, paint: { fill: K.blockFill, stroke: K.blockStroke, strokeWidth: K.blockStrokeWidth } });
       if (part.label.trim()) {
         const fit = fitLabel(part.label, w, rowHeight);
-        shapes.push({ kind: 'text', x: x + w / 2, y: top + rowHeight / 2, lines: fit.lines, size: fit.size, lineHeight: fit.lineHeight, color: K.textColor, anchor: 'middle' });
+        if (fit) shapes.push({ kind: 'text', x: x + w / 2, y: top + rowHeight / 2, lines: fit.lines, size: fit.size, lineHeight: fit.lineHeight, color: K.textColor, anchor: 'middle' });
       }
       if (!showBits) continue;
       const y = top - 1 - K.bitLineHeight / 2;
