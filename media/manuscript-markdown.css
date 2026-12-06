@@ -472,14 +472,46 @@ body.vscode-dark .color-scheme-guttmacher.markdown-alert-caution .markdown-alert
 /* Mermaid diagrams: the SVG export writes, on its white ground, at its
    size or narrower, never wider than the preview */
 .manuscript-mermaid {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
   margin: 1em 0;
   overflow-x: auto;
 }
-.manuscript-mermaid > svg {
+.manuscript-mermaid > [role="img"] > svg {
   display: block;
   max-width: 100%;
   height: auto;
   border-radius: 4px;
+}
+/* Open Diagram, in the diagram's corner, where the pointer or the
+   keyboard is on it */
+.manuscript-mermaid-open {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  color: #3a4352;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 1px rgba(80, 97, 125, 0.35);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.manuscript-mermaid:hover > .manuscript-mermaid-open,
+.manuscript-mermaid-open:focus-visible {
+  opacity: 1;
+}
+.manuscript-mermaid-open:hover {
+  color: #1b2430;
+  background: #eef2f8;
+}
+@media print {
+  .manuscript-mermaid-open { display: none; }
 }
 .manuscript-mermaid-error {
   margin: -0.5em 0 1em;

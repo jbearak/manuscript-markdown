@@ -8,6 +8,8 @@ import {
 import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
+import { randomBytes } from 'crypto';
+import { diagramPageHtml, diagramRequestFromContext, diagramRequestOf, type DiagramRequest } from './diagram-view';
 import { renderMermaid } from './mermaid';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
@@ -473,7 +475,16 @@ export function activate(context: vscode.ExtensionContext) {
 	// PreviewBibliographyActions)
 	context.subscriptions.push(
 		vscode.window.registerUriHandler({
-			handleUri: uri => handleBibliographyActionUri(uri),
+			handleUri: uri => uri.path === '/diagram' ? openDiagramFromUri(uri) : handleBibliographyActionUri(uri),
+		})
+	);
+
+	// Open Diagram, from a diagram's right-click menu in the preview (see
+	// diagram-view.ts)
+	context.subscriptions.push(
+		vscode.commands.registerCommand('manuscript-markdown.openDiagram', (arg?: unknown) => {
+			const request = diagramRequestFromContext(arg);
+			if (request) openDiagram(request);
 		})
 	);
 
@@ -1218,6 +1229,7 @@ export function activate(context: vscode.ExtensionContext) {
 				.getConfiguration('manuscriptMarkdown')
 				.get<number>('embedDtaMaxFileSize', 10_485_760);
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
+			md.manuscriptDiagramLinkBase = vscode.env.uriScheme + '://' + context.extension.id;
 			md.manuscriptDiagrams = (source, font) => {
 				const result = renderMermaid(source, font);
 				return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
@@ -2078,6 +2090,41 @@ async function handleBibliographyActionUri(uri: vscode.Uri): Promise<void> {
 			await vscode.commands.executeCommand('vscode.open', fileUri);
 			return;
 	}
+}
+
+/** Opens the diagram a preview's Open Diagram button links to */
+function openDiagramFromUri(uri: vscode.Uri): void {
+	const request = diagramRequestOf(uri.query);
+	if (!request) {
+		vscode.window.showErrorMessage('Not a diagram link: ' + uri.toString(true).slice(0, 200));
+		return;
+	}
+	openDiagram(request);
+}
+
+/** The tabs Open Diagram opened, by what they draw, so the same diagram
+ *  opened again shows its tab */
+const diagramPanels = new Map<string, vscode.WebviewPanel>();
+
+/** A diagram in a tab of its own, as export draws it, with zoom and pan,
+ *  beside the tabs of the group the preview is in */
+function openDiagram(request: DiagramRequest): void {
+	const key = JSON.stringify([request.source, request.font ?? '', request.title]);
+	const open = diagramPanels.get(key);
+	if (open) {
+		open.reveal();
+		return;
+	}
+	// Kept while hidden, so its zoom and scroll stay as they were
+	const panel = vscode.window.createWebviewPanel('manuscriptMarkdown.diagram', request.title, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
+	diagramPanels.set(key, panel);
+	panel.onDidDispose(() => diagramPanels.delete(key));
+	const result = renderMermaid(request.source, request.font);
+	panel.webview.html = diagramPageHtml({
+		...(result.ok ? { svg: result.diagram.svg } : { error: result.error }),
+		title: request.title,
+		nonce: randomBytes(16).toString('base64'),
+	});
 }
 
 /** Whether the active tab is a Markdown preview, dynamic or static */

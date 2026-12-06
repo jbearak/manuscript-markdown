@@ -475,6 +475,10 @@
       {
         "command": "manuscript-markdown.formatHighlight_black",
         "title": "Black"
+      },
+      {
+        "command": "manuscript-markdown.openDiagram",
+        "title": "Open Diagram"
       }
     ],
     "submenus": [
@@ -595,6 +599,10 @@
         },
         {
           "command": "manuscript-markdown.choosePreviewMarkup.original",
+          "when": "false"
+        },
+        {
+          "command": "manuscript-markdown.openDiagram",
           "when": "false"
         }
       ],
@@ -1361,6 +1369,13 @@
           "command": "manuscript-markdown.addBibtexEntry.misc",
           "when": "editorLangId == bibtex || resourceExtname =~ /^\\.bib$/i",
           "group": "2_add@6"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "manuscript-markdown.openDiagram",
+          "when": "webviewSection == 'manuscriptDiagram' && (webviewId == 'markdown.preview' || webviewId == 'vscode.markdown.preview.editor')",
+          "group": "navigation@1"
         }
       ]
     },

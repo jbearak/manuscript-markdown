@@ -961,7 +961,7 @@ flowchart TD
 ```
 ````
 
-The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. Its text is in Calibri, or in the frontmatter's `diagram-font`:
+The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. To see it larger, right-click it and choose **Open Diagram**, or click the button in its corner: it opens in a tab of its own, as export draws it, with zoom (the toolbar, or Ctrl or Cmd with the mouse wheel) and dragging to pan. The button is a link to the extension, which VS Code asks you to allow the first time. Its text is in Calibri, or in the frontmatter's `diagram-font`:
 
 ```yaml
 ---
