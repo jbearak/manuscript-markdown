@@ -19,7 +19,7 @@
 // a curve of listed values is kept as written, though one whose number of
 // values isn't the number of axes isn't drawn. The last of each option
 // wins; ticks are at most 32. A title in the front matter is the title
-// unless a title line follows.
+// unless the last title line has text.
 //
 // Config under `config: radar:` in the front matter that changes what is
 // drawn is honored: width, height, the four margins, axisScaleFactor,
@@ -221,6 +221,8 @@ export function parseRadar(source: string, firstLine = 1, frontMatter?: string):
   }
   const chart: RadarChart = { axes: [], curves: [], showLegend: true, ticks: 5, min: 0, graticule: 'circle', config };
   if (fm.title) chart.title = display(fm.title);
+  /** The last title line's text, '' where it has none */
+  let titleLine = '';
   /** Curves keyed by axis, resolved once all axes are read */
   const keyed: Array<{ curve: RadarCurve; entries: Array<{ axis: string; value: number }>; line: number }> = [];
 
@@ -232,7 +234,7 @@ export function parseRadar(source: string, firstLine = 1, frontMatter?: string):
     if (t.kind === 'EOF') break;
     if (t.kind === 'NEWLINE') continue;
     if (t.kind === 'TITLE' || t.kind === 'ACC') {
-      if (t.kind === 'TITLE') chart.title = display(/title([\t ][^\n\r]*|)/.exec(t.text)![1]);
+      if (t.kind === 'TITLE') titleLine = /title([\t ][^\n\r]*|)/.exec(t.text)![1].trim();
       if (peek().kind !== 'NEWLINE' && peek().kind !== 'EOF') fail(peek());
       continue;
     }
@@ -298,6 +300,7 @@ export function parseRadar(source: string, firstLine = 1, frontMatter?: string):
     }
   }
 
+  if (titleLine) chart.title = display(titleLine);
   for (const { curve, entries, line } of keyed) {
     if (!chart.axes.length) throw new MermaidError('Curve "' + curve.label + '" is keyed by axis, but there are no axes', line);
     curve.values = chart.axes.map(a => {
