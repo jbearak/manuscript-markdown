@@ -80,8 +80,10 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
   for (;;) {
     while (i < lines.length && (lines[i].trim() === '' || /^\s*%%/.test(lines[i]))) {
       // A directive may run over lines: skip to its closing }%%
-      if (/^\s*%%\{/.test(lines[i]) && !/\}%%\s*$/.test(lines[i])) {
-        while (i < lines.length && !/\}%%\s*$/.test(lines[i])) i++;
+      // (a %% comment may follow it)
+      const closes = (l: string) => /\}%%\s*(?:%%.*)?$/.test(l);
+      if (/^\s*%%\{/.test(lines[i]) && !closes(lines[i])) {
+        while (i < lines.length && !closes(lines[i])) i++;
       }
       i++;
     }

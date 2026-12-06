@@ -261,6 +261,10 @@ describe('drawing', () => {
     expect(renderMermaid('---\ntitle: X\n---\n%%{init: {"theme": "dark"}}%%\n%% note\ngraph TD\n  A --> B').ok).toBe(true);
   });
 
+  it('skips a directive over several lines whose close a comment follows', () => {
+    expect(renderMermaid('%%{init: {\n  "theme": "dark"\n}}%% %% a comment\ngraph TD\n  A --> B').ok).toBe(true);
+  });
+
   it('reads front matter after a figure\'s %%| options, which Quarto drops before Mermaid reads the code', () => {
     // Tasks that don't overlap, so compact mode puts them on one row
     const gantt = 'gantt\n  dateFormat YYYY-MM-DD\n  todayMarker off\n  A :a, 2014-01-01, 3d\n  B :b, 2014-01-10, 3d';
