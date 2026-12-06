@@ -60,6 +60,8 @@ const GALLERY: Record<string, string> = {
   requirementLR: 'requirementDiagram\n  direction LR\n  designConstraint "c one":::hot {\n    risk: low\n  }\n  element e {\n  }\n  e - verifies -> "c one"\n  "c one" - refines -> e\n  classDef hot fill:#ffe0e0\n  style e stroke:#c00',
   mindmap: 'mindmap\n  root((mindmap))\n    Origins\n      Long history\n      ::icon(fa fa-book)\n      Popularisation\n        British popular psychology author Tony Buzan\n    Research\n      On effectiveness<br/>and features\n      On Automatic creation\n        Uses\n            Creative techniques\n            Strategic planning\n    Tools\n      Pen and paper\n      Mermaid',
   mindmapShapes: 'mindmap\n  %% each shape\n  id1["`**Shapes** of\nnodes`"]\n    a[Square]\n      b(Rounded)\n    c((Circle))\n    d))Bang((\n      e)Cloud(\n    f{{Hexagon}}\n    :::urgent large\n    Default #9829;',
+  sankey: 'sankey\n\n%% source,target,value\nSolar,Grid,60\nWind,Grid,290\nGas,"Thermal, gas",150\n"Thermal, gas",Grid,95\n"Thermal, gas",Losses,55\nGrid,Homes,250\nGrid,Industry,195',
+  sankeyConfig: '---\nconfig:\n  sankey:\n    showValues: false\n    linkColor: source\n    nodeAlignment: left\n    labelStyle: outlined\n---\nsankey-beta\nA,B,10\nA,C,4\nB,D,6\nC,D,3',
 };
 
 /** The box a shape covers */
