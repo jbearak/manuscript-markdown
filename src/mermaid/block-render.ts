@@ -2,10 +2,11 @@
 // the diagram itself) places its cells left to right in rows of its
 // columns, or in one row where it has none; a block spans the columns it
 // asks for, cut to what is left of its row. Within a composite every
-// column is as wide as the widest block (by the columns it spans) and
-// every row as tall as the tallest, with the padding between cells and
-// around them; a composite is sized from its cells, and where its own
-// cell is larger its cells grow to fill it. A block's shape fills its
+// column is as wide as the widest block (by the columns it spans), with
+// the padding between cells and around them; every block but a composite
+// is as tall as the tallest, and a row as tall as its tallest cell (see
+// measure). A composite is sized from its cells; where its own cell is
+// larger its cells grow to fill it. A block's shape fills its
 // cell, as Mermaid's do, but for a stadium, circle, diamond and block
 // arrow, which keep their own size, centered (a block arrow spanning
 // columns runs across them). Shapes are the flowchart's. Edges run
@@ -104,20 +105,51 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   /** The band a composite's label takes above its cells */
   const band = (b: Block) => b.kind === 'composite' && linesOf(b).length ? linesOf(b).length * T.lineHeight + pad : 0;
 
-  /** A composite's cells, and its grid's columns and rows */
-  const gridOf = (b: Block): { cells: Cell[]; columns: number; rows: number } => {
+  /** A composite's cells, its grid's columns and rows, and the rows with
+   *  an empty cell */
+  const gridOf = (b: Block): { cells: Cell[]; columns: number; rows: number; spaceRows: Set<number> } => {
     const cols = b.columns;
-    const cells: Cell[] = [];
+    const cells: Cell[] = [], spaceRows = new Set<number>();
     let at = 0;
     for (const id of b.children) {
       let span = id === null ? 1 : block(id).span;
       const col = cols ? at % cols : at, row = cols ? Math.floor(at / cols) : 0;
       if (cols) span = Math.min(span, cols - col);
       if (id !== null) cells.push({ id, col, row, span });
+      else spaceRows.add(row);
       at += span;
     }
-    return { cells, columns: cols ? Math.min(cols, at) : at, rows: cols ? Math.ceil(at / cols) : at ? 1 : 0 };
+    return { cells, columns: cols ? Math.min(cols, at) : at, rows: cols ? Math.ceil(at / cols) : at ? 1 : 0, spaceRows };
   };
+
+  /** A composite's grid measured: its columns' width, and each cell's
+   *  height and each row's, unstretched. Every block but a composite is
+   *  as tall as the tallest block in the composite, as is an empty cell; a
+   *  composite is as tall as its own blocks make it, or as that tallest
+   *  where it's narrower than a column, as Mermaid sizes them; a row is as
+   *  tall as its tallest cell */
+  const measured = new Map<string, { columnWidth: number; heights: Map<string, number>; rows: number[] }>();
+  function measure(b: Block) {
+    const known = measured.get(b.id);
+    if (known) return known;
+    const g = gridOf(b);
+    let columnWidth = 0, tallest = 0;
+    for (const c of g.cells) {
+      const s = natural(block(c.id));
+      columnWidth = Math.max(columnWidth, s.width / c.span);
+      tallest = Math.max(tallest, s.height);
+    }
+    const heights = new Map<string, number>();
+    for (const c of g.cells) {
+      const child = block(c.id), s = natural(child);
+      heights.set(c.id, child.kind === 'composite' && s.width >= columnWidth ? s.height : tallest);
+    }
+    const rows = Array.from({ length: g.rows }, (_, r) => g.spaceRows.has(r) ? tallest : 0);
+    for (const c of g.cells) rows[c.row] = Math.max(rows[c.row], heights.get(c.id)!);
+    const out = { columnWidth, heights, rows };
+    measured.set(b.id, out);
+    return out;
+  }
 
   const sizes = new Map<string, Size>();
   /** A block's own size: its shape's around its label, or a composite's
@@ -127,17 +159,11 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     if (known) return known;
     let size: Size;
     if (b.kind === 'composite') {
-      const g = gridOf(b);
-      let cw = 0, ch = 0;
-      for (const c of g.cells) {
-        const s = natural(block(c.id));
-        cw = Math.max(cw, s.width / c.span);
-        ch = Math.max(ch, s.height);
-      }
+      const g = gridOf(b), m = measure(b);
       const { tw } = textSize(b);
       size = {
-        width: Math.max(g.columns * (cw + pad) + pad, b.label ? tw + 2 * pad : 0),
-        height: g.rows * (ch + pad) + pad + band(b),
+        width: Math.max(g.columns * (m.columnWidth + pad) + pad, b.label ? tw + 2 * pad : 0),
+        height: m.rows.reduce((sum, h) => sum + h + pad, pad) + band(b),
       };
     } else if (b.kind === 'arrow') {
       // Its outline's size, tips and all, as Mermaid measures it
@@ -169,12 +195,19 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
         placed.set(b.id, { c, outline: [[box.x, box.y], [box.x + box.width, box.y], [box.x + box.width, box.y + box.height], [box.x, box.y + box.height]] });
         if (linesOf(b).length) shapes.push(text(box.y + pad + linesOf(b).length * T.lineHeight / 2));
       }
-      const g = gridOf(b);
+      const g = gridOf(b), m = measure(b);
       if (!g.cells.length) return;
-      const top = box.y + band(b);
-      const cw = (box.width - pad - g.columns * pad) / g.columns, ch = (box.height - band(b) - pad - g.rows * pad) / g.rows;
+      // A composite taller than its blocks make it shares the extra among
+      // its rows, and each cell fills its row; otherwise each is its own
+      // height, centered in its row
+      const extra = Math.max(0, box.height - natural(b).height) / g.rows;
+      const rowTop: number[] = [];
+      let y = box.y + band(b) + pad;
+      for (const h of m.rows) { rowTop.push(y); y += h + extra + pad; }
+      const cw = (box.width - pad - g.columns * pad) / g.columns;
       for (const cell of g.cells) {
-        place(block(cell.id), { x: box.x + pad + cell.col * (cw + pad), y: top + pad + cell.row * (ch + pad), width: cell.span * cw + (cell.span - 1) * pad, height: ch });
+        const rowH = m.rows[cell.row] + extra, h = extra > 1e-9 ? rowH : m.heights.get(cell.id)!;
+        place(block(cell.id), { x: box.x + pad + cell.col * (cw + pad), y: rowTop[cell.row] + (rowH - h) / 2, width: cell.span * cw + (cell.span - 1) * pad, height: h });
       }
       return;
     }

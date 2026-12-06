@@ -321,6 +321,16 @@ describe('block diagrams: layout', () => {
     expect(row[6].x1 - row[0].x0).toBeCloseTo(width(a) - 2 * P);
   });
 
+  it('makes each row of composites as tall as its own, not stretching their blocks', () => {
+    const s = scene('block\n  columns 1\n  block:short\n    a\n  end\n  block:tall\n    columns 1\n    b c\n  end');
+    const [a, b, c] = ['a', 'b', 'c'].map(l => boxOf(s, l));
+    const leaf = height(boxOf(scene('block\n  a'), 'a'));
+    for (const x of [a, b, c]) expect(height(x)).toBeCloseTo(leaf);
+    const frames = s.shapes.filter((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.paint.fill === F.clusterFill);
+    expect(frames.map(f => f.h)).toEqual([leaf + 2 * P, 2 * leaf + 3 * P]);
+    expect(frames[1].y - (frames[0].y + frames[0].h)).toBeCloseTo(P);
+  });
+
   it('puts a composite\'s label in a band above its blocks', () => {
     const s = scene('block\n  block:e["Group title"]\n    f g\n  end');
     const title = textOf(s, 'Group title'), f = boxOf(s, 'f');
