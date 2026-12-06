@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'bun:test';
+import { convertDocx } from '../converter';
+import { convertMdToDocx } from '../md-to-docx';
+import { renderMermaid } from './index';
+import type { Shape } from './scene';
+import { fillColor, MAX_PARTICIPANTS, parseSequence, type SequenceEvent } from './sequence-parse';
+import { renderSequence } from './sequence-render';
+import { THEME } from './theme';
+
+const S = THEME.sequence;
+const parse = (body: string) => parseSequence('sequenceDiagram\n' + body);
+const messages = (body: string) => parse(body).events.filter((e): e is Extract<SequenceEvent, { kind: 'message' }> => e.kind === 'message');
+const scene = (body: string) => renderSequence(parse(body));
+const texts = (shapes: Shape[]) => shapes.flatMap(s => s.kind === 'text' ? s.lines : []);
+
+describe('sequence diagrams: reading', () => {
+  it('reads participants in order, with aliases, actors and those only messages name', () => {
+    const chart = parse('  participant B as Bob<br>Smith\n  actor A\n  A->>C: hi');
+    expect([...chart.participants.values()]).toEqual([
+      { id: 'B', label: 'Bob\nSmith', kind: 'participant' },
+      { id: 'A', label: 'A', kind: 'actor' },
+      { id: 'C', label: 'C', kind: 'participant' },
+    ]);
+    // Names with spaces, as Mermaid's
+    expect([...parse('  Web server->>Data base: q').participants.keys()]).toEqual(['Web server', 'Data base']);
+  });
+
+  it('reads every arrow, and activation shorthands', () => {
+    const arrows = ['->', '-->', '->>', '-->>', '-x', '--x', '-)', '--)', '<<->>', '<<-->>'];
+    expect(messages(arrows.map(a => '  A' + a + 'B: m').join('\n')).map(m => [m.line, m.head, m.both])).toEqual([
+      ['solid', 'none', false], ['dotted', 'none', false], ['solid', 'arrow', false], ['dotted', 'arrow', false],
+      ['solid', 'cross', false], ['dotted', 'cross', false], ['solid', 'open', false], ['dotted', 'open', false],
+      ['solid', 'arrow', true], ['dotted', 'arrow', true],
+    ]);
+    expect(messages('  A->>+B: go\n  B-->>-A: back\n  A->>B').map(m => [m.from, m.to, m.text, m.activate, m.deactivate]))
+      .toEqual([['A', 'B', 'go', true, false], ['B', 'A', 'back', false, true], ['A', 'B', '', false, false]]);
+  });
+
+  it('numbers messages from autonumber on, with a start and a step, until off', () => {
+    expect(messages('  A->>B: a\n  autonumber\n  A->>B: b\n  A->>B: c\n  autonumber 10 5\n  A->>B: d\n  A->>B: e\n  autonumber off\n  A->>B: f').map(m => m.number))
+      .toEqual([undefined, 1, 2, 10, 15, undefined]);
+  });
+
+  it('reads notes, blocks and their sections, boxes, a title, and semicolons outside entity codes', () => {
+    const chart = parse('  title: Flow\n  box rgba(0, 0, 255, 0.1) Team\n  participant A\n  end\n  note right of A: x\n  Note over A,B: y #59; z; loop Daily\n  A->>B: m\n  end\n  alt One\n  A->>B: m\n  else Two\n  B->>A: n\n  end');
+    expect(chart.title).toBe('Flow');
+    expect(chart.boxes).toEqual([{ title: 'Team', fill: '#e6e6ff', members: ['A'] }]);
+    expect(chart.events.map(e => e.kind === 'note' ? e.placement + ':' + e.actors.join() + ':' + e.text : e.kind === 'start' ? e.block + ':' + e.text : e.kind === 'section' ? 'section:' + e.text : e.kind))
+      .toEqual(['right:A:x', 'over:A,B:y ; z', 'loop:Daily', 'message', 'end', 'alt:One', 'message', 'section:Two', 'message', 'end']);
+  });
+
+  it('blends a fill with an alpha onto white', () => {
+    expect(fillColor('rgba(0, 0, 255, .1)')).toBe('#e6e6ff');
+    expect(fillColor('#ff000080')).toBe('#ff7f7f');
+    expect(fillColor('Aqua')).toBe('#00ffff');
+  });
+
+  it('says what it can\'t read, and on which line', () => {
+    const error = (body: string) => { const r = renderMermaid('sequenceDiagram\n' + body); return r.ok ? '' : r.error; };
+    expect(error('  A->>B: x\n  end')).toBe('end without a block (line 3)');
+    expect(error('  else no')).toBe('else outside alt (line 2)');
+    expect(error('  loop x\n  A->>B: m')).toBe('A loop block has no end (line 3)');
+    expect(error('  A->>B: m\n  what is this')).toBe('Unexpected "what is this" (line 3)');
+    expect(error('  create participant C')).toContain('not supported yet');
+    expect(error('  participant A@{ "type": "database" }')).toContain('not supported yet');
+    expect(error(Array.from({ length: MAX_PARTICIPANTS + 1 }, (_, i) => '  participant P' + i).join('\n'))).toContain('Too many participants');
+    expect(error('')).toBe('Empty diagram');
+  });
+});
+
+describe('sequence diagrams: drawing', () => {
+  it('draws each participant at the top and bottom, and every message and note text', () => {
+    const s = scene('  actor U as User\n  participant W as Web\n  U->>W: Open\n  W-->>U: Page\n  Note over W: Busy');
+    const t = texts(s.shapes);
+    expect(t.filter(l => l === 'User')).toHaveLength(2);
+    expect(t.filter(l => l === 'Web')).toHaveLength(2);
+    expect(t).toContain('Open');
+    expect(t).toContain('Page');
+    expect(t).toContain('Busy');
+  });
+
+  it('spaces lifelines apart to fit a message\'s text between them', () => {
+    const lifelines = (body: string) => scene(body).shapes.filter(s => s.kind === 'line' && s.paint.stroke === S.lifelineColor).map(s => s.kind === 'line' ? s.x1 : 0);
+    const [a, b] = lifelines('  A->>B: hi');
+    const [c, d] = lifelines('  A->>B: ' + 'a much longer message than the boxes are wide');
+    expect(d - c).toBeGreaterThan(b - a);
+    expect(d - c).toBeGreaterThan(260);
+  });
+
+  it('ends an arrow at the activation bar it goes to, and draws each bar', () => {
+    const s = scene('  A->>+B: go\n  B-->>-A: back');
+    const bars = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === S.activationFill);
+    expect(bars).toHaveLength(1);
+    const bar = bars[0] as Extract<Shape, { kind: 'rect' }>;
+    const heads = s.shapes.filter(x => x.kind === 'polygon' && x.paint.fill === S.messageColor) as Array<Extract<Shape, { kind: 'polygon' }>>;
+    // The first arrow's tip at the bar's left edge
+    expect(heads[0].points[0][0]).toBeCloseTo(bar.x, 5);
+  });
+
+  it('frames a block around what\'s in it, with its kind and condition', () => {
+    const s = scene('  participant A\n  participant B\n  participant C\n  loop Every day\n  B->>C: ping\n  end');
+    const t = texts(s.shapes);
+    expect(t).toContain('loop');
+    expect(t).toContain('[Every day]');
+    const frame = s.shapes.find(x => x.kind === 'rect' && x.paint.stroke === S.blockStroke) as Extract<Shape, { kind: 'rect' }>;
+    const lifeline = (i: number) => (s.shapes.filter(x => x.kind === 'line' && x.paint.stroke === S.lifelineColor)[i] as Extract<Shape, { kind: 'line' }>).x1;
+    // Around B and C, not A
+    expect(frame.x).toBeGreaterThan(lifeline(0));
+    expect(frame.x).toBeLessThan(lifeline(1));
+    expect(frame.x + frame.w).toBeGreaterThan(lifeline(2));
+  });
+
+  it('draws a self message as a loop back to its lifeline', () => {
+    const s = scene('  A->>A: think');
+    expect(s.shapes.some(x => x.kind === 'path' && / C/.test(x.d))).toBe(true);
+    expect(texts(s.shapes)).toContain('think');
+  });
+
+  it('numbers autonumbered messages in discs', () => {
+    const s = scene('  autonumber\n  A->>B: a\n  B->>A: b');
+    expect(s.shapes.filter(x => x.kind === 'ellipse' && x.paint.fill === S.numberFill)).toHaveLength(2);
+    expect(texts(s.shapes)).toEqual(expect.arrayContaining(['1', '2']));
+  });
+});
+
+describe('sequence diagrams: export', () => {
+  it('exports to Word as a picture that reads back as its fence', async () => {
+    const md = 'Before.\n\n```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n  Bob-->>Alice: Hello\n```\n\nAfter.\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    expect((await convertDocx(docx)).markdown).toBe(md);
+  });
+
+  it('gives the picture its kind as alt text', () => {
+    const r = renderMermaid('sequenceDiagram\n  A->>B: x');
+    expect(r.ok && r.diagram.kind).toBe('sequence diagram');
+  });
+});
