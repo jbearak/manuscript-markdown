@@ -53,20 +53,57 @@ export function textWidth(text: string, size: number, bold = false): number {
   return total * slack * size / 1000;
 }
 
+// Where a word too wide for its line breaks best: after these, as in a URL
+const BREAK_AFTER = new Set(['/', '-', '.', '_', '?', '&', '=', '#']);
+
+/** `word` in pieces that each fit `maxWidth` (a character wider than that
+ *  is a piece alone), each broken after the last of BREAK_AFTER in it where
+ *  one is past its middle, else between characters */
+function breakWord(word: string, size: number, maxWidth: number, bold: boolean): string[] {
+  const chars = Array.from(word);
+  const out: string[] = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = start, width = 0;
+    while (end < chars.length) {
+      const w = textWidth(chars[end], size, bold);
+      if (end > start && width + w > maxWidth) break;
+      width += w;
+      end++;
+    }
+    if (end < chars.length) {
+      for (let k = end - 1; k > start && k + 1 > start + (end - start) / 2; k--) {
+        if (BREAK_AFTER.has(chars[k])) { end = k + 1; break; }
+      }
+    }
+    out.push(chars.slice(start, end).join(''));
+    start = end;
+  }
+  return out;
+}
+
 /** `text`'s lines: its own, split at newlines, each broken between words
- *  to fit `maxWidth` where it can be (a word wider than that stays whole) */
-export function wrapText(text: string, size: number, maxWidth: number, bold = false): string[] {
+ *  to fit `maxWidth` where it can be. A word wider than that stays whole,
+ *  or with `breakWords` is broken across lines (see breakWord) */
+export function wrapText(text: string, size: number, maxWidth: number, bold = false, breakWords = false): string[] {
   const out: string[] = [];
   for (const line of text.split('\n')) {
     const words = line.split(/ +/).filter(w => w !== '');
     if (words.length === 0) { out.push(''); continue; }
-    let current = words[0];
-    for (const word of words.slice(1)) {
-      const next = current + ' ' + word;
-      if (textWidth(next, size, bold) <= maxWidth) current = next;
+    let current: string | undefined;
+    for (const word of words) {
+      if (breakWords && textWidth(word, size, bold) > maxWidth) {
+        if (current !== undefined) out.push(current);
+        const pieces = breakWord(word, size, maxWidth, bold);
+        for (const piece of pieces.slice(0, -1)) out.push(piece);
+        current = pieces[pieces.length - 1];
+        continue;
+      }
+      const next = current === undefined ? word : current + ' ' + word;
+      if (current === undefined || textWidth(next, size, bold) <= maxWidth) current = next;
       else { out.push(current); current = word; }
     }
-    out.push(current);
+    out.push(current!);
   }
   return out;
 }
