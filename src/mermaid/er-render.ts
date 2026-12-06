@@ -167,9 +167,10 @@ export function renderErDiagram(d: ErDiagram): Scene {
   for (const e of d.entities.values()) {
     const style = mergeStyle(d.classDefs.get('default') ?? {}, ...e.classes.map(k => d.classDefs.get(k) ?? {}), e.style);
     const loopSide = (loopsOf.get(e.id)?.length ?? 0) * T.loopBand;
-    // Wide enough across the ranks for the ends on its busier face (its
-    // relationships out, or in) to be portGapMin apart
-    const ends = Math.max(rels.filter(r => r.from === e.id && r.to !== e.id).length, rels.filter(r => r.to === e.id && r.from !== e.id).length);
+    // Wide enough across the ranks for its relationships' ends to be
+    // portGapMin apart, all of them on one face: those in and out can be,
+    // where layout reverses some to break a cycle
+    const ends = rels.filter(r => (r.from === e.id) !== (r.to === e.id)).length;
     const portSide = ends > 1 ? (ends - 1) * T.portGapMin / T.portSpan : 0;
     nodes.set(e.id, entityBox(e, style, vertical ? portSide : loopSide, vertical ? loopSide : portSide));
   }
