@@ -160,7 +160,24 @@ describe('quadrant charts: reading', () => {
       const r = renderMermaid(source);
       expect(r.ok).toBe(true);
       expect(performance.now() - start).toBeLessThan(2000);
+      if (!r.ok) continue;
+      // A picture of a size its PNG can be drawn at
+      expect(r.diagram.width).toBeLessThan(1000);
+      expect(r.diagram.height).toBeLessThan(1500);
     }
+  });
+
+  it('draws the PNG of the largest points it allows quickly, and refuses points whose circles cover too much', () => {
+    const big = (n: number, style: string) => 'quadrantChart\n' + Array.from({ length: n }, (_, i) => '  p' + i + ': [0.' + (i % 10) + ', 0.5] ' + style).join('\n');
+    for (const source of [big(MAX_POINTS, ''), big(20, 'radius: 100, stroke-width: 20px'), big(MAX_POINTS, 'radius: 7, stroke-width: 4px')]) {
+      const r = renderMermaid(source);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      const start = performance.now();
+      sceneToPng(r.diagram.scene);
+      expect(performance.now() - start).toBeLessThan(3000);
+    }
+    expect(error(big(100, 'radius: 100'))).toMatch(/^Points too large to draw/);
   });
 
   it('refuses too many points', () => {
@@ -168,10 +185,30 @@ describe('quadrant charts: reading', () => {
     expect(error('quadrantChart\n' + many)).toBe('Too many points to draw (at most ' + MAX_POINTS + ') (line ' + (MAX_POINTS + 2) + ')');
   });
 
-  it('draws no picture of a chart with nothing in it, and draws one with text only', () => {
-    expect(renderMermaid('quadrantChart')).toEqual({ ok: false, error: 'Empty diagram' });
-    expect(renderMermaid('quadrantChart\n  accTitle: nothing\n  classDef c radius: 3')).toEqual({ ok: false, error: 'Empty diagram' });
-    expect(renderMermaid('quadrantChart\n  quadrant-1 Plan').ok).toBe(true);
+  it('draws the empty four quadrants of a chart with nothing in it, as Mermaid does', () => {
+    for (const source of ['quadrantChart', 'quadrantChart\n  accTitle: nothing\n  accDescr: none\n  classDef c radius: 3']) {
+      const r = renderMermaid(source);
+      expect(r.ok, source).toBe(true);
+      if (!r.ok) continue;
+      expect(quadrants(r.diagram.scene).every(Boolean)).toBe(true);
+      expect(texts(r.diagram.scene)).toEqual([]);
+    }
+  });
+
+  it('reads a classDef color ended by a semicolon, as Mermaid does', () => {
+    expect(parse('classDef c color:#f00;\nA:::c: [0.5, 0.5]').points[0].style).toEqual({ color: '#ff0000' });
+    expect(parse('classDef c color: #00ff00, radius: 3;\nA:::c: [0.5, 0.5]').points[0].style).toEqual({ color: '#00ff00', radius: 3 });
+  });
+
+  it('keeps an axis\'s other label where a later line gives one, as Mermaid does', () => {
+    expect(parse('x-axis Low --> High\nx-axis Cheap').x).toEqual({ left: 'Cheap', right: 'High' });
+    expect(parse('y-axis Low --> High\ny-axis Small -->').y).toEqual({ bottom: 'Small →', top: 'High' });
+  });
+
+  it('skips a directive over several lines after the header, its lines still counted', () => {
+    const src = 'quadrantChart\n%%{init: {\n  "theme": "forest",\n  "quadrantChart": {"chartWidth": 400}\n}}%%\n  quadrant-1 Plan\n  A: [2, 0]';
+    expect(error(src)).toMatch(/\(line 7\)$/);
+    expect(parseQuadrantChart(src.replace('  A: [2, 0]', '')).quadrants[0]).toBe('Plan');
   });
 
   it('never throws but a MermaidError, on any text', () => {
@@ -287,21 +324,21 @@ describe('quadrant charts: drawing', () => {
     expect(s.shapes[i + 1]).toBe(textOf(s, 'Campaign A'));
   });
 
-  it('draws points\' styles: radius, color and a stroke only where it has a width', () => {
+  it('draws points\' styles: radius, color and a stroke only where it has a width, a stroke as its disc under the fill\'s', () => {
     const s = scene(STYLED);
-    const c = circles(s).reverse();
-    expect(c.map(e => e.rx)).toEqual([12, 10, 25, 15, 10, 10]);
-    expect(c.map(e => e.paint.fill)).toEqual([P.pointFill, '#ff3300', '#00ff33', '#ff33f0', '#908342', '#0000ff']);
-    expect(c[2].paint.stroke).toBeUndefined();
-    expect(c[3].paint).toMatchObject({ stroke: '#00ff0f', strokeWidth: 5 });
-    expect(c[4].paint).toMatchObject({ stroke: '#310085', strokeWidth: 10 });
+    // F, E, D, C, B, A: D's and E's strokes as the disc their outer edge
+    // bounds, their fills' inside their inner edge
+    expect(circles(s).map(e => [e.rx, e.paint.fill])).toEqual([
+      [10, '#0000ff'], [15, '#310085'], [5, '#908342'], [17.5, '#00ff0f'], [12.5, '#ff33f0'], [25, '#00ff33'], [10, '#ff3300'], [12, P.pointFill],
+    ]);
+    expect(circles(s).every(e => e.rx === e.ry && !e.paint.stroke)).toBe(true);
   });
 
   it('keeps points at the edges, big circles and their labels inside the picture, a label at the bottom above its point', () => {
     const s = scene('  x-axis Left side\n  y-axis Bottom side\n  Corner: [0, 0] radius: 30, stroke-width: 6px\n  Top: [1, 1]\n  Huge: [0.5, 0.5] radius: 100000, stroke-width: 1000px');
     expectInside(s);
     const b = plot(s);
-    const corner = circles(s).find(e => e.rx === 30)!;
+    const corner = circles(s).find(e => e.rx === 33)!;
     const label = textBox(textOf(s, 'Corner'));
     expect(label.y1).toBeLessThan(corner.cy - corner.ry);
     expect(within(label, b)).toBe(true);
@@ -309,7 +346,25 @@ describe('quadrant charts: drawing', () => {
     for (const t of ['Left side', 'Bottom side']) {
       expect(overlaps(textBox(textOf(s, t)), { x0: corner.cx - 33, y0: corner.cy - 33, x1: corner.cx + 33, y1: corner.cy + 33 }), t).toBe(false);
     }
-    expect(Math.max(...circles(s).map(e => e.rx))).toBe(P.maxRadius);
+    expect(Math.max(...circles(s).map(e => e.rx))).toBe(P.maxRadius + P.maxStrokeWidth / 2);
+  });
+
+  it('makes room for a point\'s label above or below its circle, inside the quadrants', () => {
+    const long = 'A label a good deal longer than any quadrant is wide, so that it has to wrap onto several lines';
+    const s = scene('  title ' + [long, long, long].join(' ') + '\n  x-axis Low --> High\n  "' + long + ' ' + long + '": [0.5, 0.5] radius: 100, stroke-width: 20px');
+    expectInside(s);
+    const b = plot(s), c = circles(s)[0];
+    const label = textBox(texts(s).find(t => t.size === P.pointLabelFontSize)!);
+    expect(within(label, b)).toBe(true);
+    expect(label.y0 >= c.cy + c.ry - 0.01 || label.y1 <= c.cy - c.ry + 0.01).toBe(true);
+  });
+
+  it('draws no circle for a point of radius 0, stroke or not, as Mermaid draws none', () => {
+    const s = scene('  A: [0, 0] radius: 0, stroke-width: 6px\n  B: [0.5, 0.5] radius: 0');
+    expect(circles(s)).toEqual([]);
+    // Nothing reaches past the quadrants, so the picture keeps its size
+    expect(s.width).toBe(P.width);
+    expect(texts(s).length).toBe(2);
   });
 
   it('wraps long labels, keeping them inside their quadrant, half or picture, and apart', () => {

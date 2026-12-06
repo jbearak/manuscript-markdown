@@ -331,6 +331,12 @@ export const THEME = {
     pointLabelLineHeight: 15,
     pointLabelGap: 3,
     pointLabelWrap: 150,
+    /** The most lines any text takes, the last cut short with … past them,
+     *  so a hostile one can't grow the picture without end */
+    maxLines: 6,
+    /** The most px² the points' discs may cover in all (a stroked point is
+     *  two, see quadrant-render.ts), so the PNG is quick to draw */
+    maxPointArea: 1_500_000,
   },
   class: {
     nameFontSize: 14,

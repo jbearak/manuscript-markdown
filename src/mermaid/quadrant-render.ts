@@ -18,18 +18,21 @@
 //
 // Unlike Mermaid: every text wraps to the room it has (a quadrant, an
 // axis's half, the picture's width; a point's label to pointLabelWrap), a
-// word too long for it broken; a point's label sits below its circle, not
-// over a large one, above it where it would leave the quadrants, and kept
-// inside them across; a circle reaching past the quadrants' edge pushes the
-// axis labels and the picture's edge out rather than covering them, its
-// radius and stroke held to maxRadius and maxStrokeWidth; and the
-// quadrants grow to hold their labels. An axis's arrow (a `-->` ending
-// the line, see quadrant-parse.ts) is →, which Calibri has, not Mermaid's ⟶.
+// word too long for it broken, in at most maxLines lines; a point's label
+// sits below its circle, not over a large one, above it where it would
+// leave the quadrants, and kept inside them across; a circle reaching past
+// the quadrants' edge pushes the axis labels and the picture's edge out
+// rather than covering them, its radius and stroke held to maxRadius and
+// maxStrokeWidth, and points whose circles cover more than maxPointArea in
+// all are refused; and the quadrants grow to hold their labels, and each
+// point's label above or below it. An axis's arrow (a `-->` ending the
+// line, see quadrant-parse.ts) is →, which Calibri has, not Mermaid's ⟶.
 
 import { maxOf } from '../arrays';
+import { MermaidError } from './common';
 import type { QuadrantChart } from './quadrant-parse';
 import type { Scene, Shape } from './scene';
-import { linesWidth, wrapTextBreakingWords } from './text-metrics';
+import { linesWidth, textWidth, wrapTextBreakingWords } from './text-metrics';
 import { THEME } from './theme';
 
 const P = THEME.quadrant;
@@ -39,7 +42,16 @@ type Text = Extract<Shape, { kind: 'text' }>;
 const text = (x: number, y: number, lines: string[], size: number, lineHeight: number, anchor: Text['anchor'], extra: Partial<Text> = {}): Text =>
   ({ kind: 'text', x, y, lines, size, lineHeight, anchor, color: P.textColor, ...extra });
 
-const wrap = (s: string, size: number, width: number, bold = false) => s ? wrapTextBreakingWords(s, size, Math.max(1, width), bold) : [];
+/** `s` wrapped to `width`, in at most maxLines lines, the last ending in
+ *  … where there's more */
+function wrap(s: string, size: number, width: number, bold = false): string[] {
+  if (!s) return [];
+  const lines = wrapTextBreakingWords(s, size, Math.max(1, width), bold);
+  if (lines.length <= P.maxLines) return lines;
+  const last = [...lines[P.maxLines - 1]];
+  while (last.length && textWidth(last.join('') + '…', size, bold) > width) last.pop();
+  return [...lines.slice(0, P.maxLines - 1), last.join('').trimEnd() + '…'];
+}
 
 /** An axis's labels wrapped to the quadrants' length along it: each to its
  *  half, where there are two */
@@ -59,30 +71,41 @@ export function renderQuadrantChart(chart: QuadrantChart): Scene {
     return n ? n * P.axisLineHeight + 2 * P.axisPad : 0;
   };
 
-  // The quadrants' size, the axis labels' and quadrants' labels' wrapping
-  // and the bands the axis labels take, worked out together: each band
-  // takes from the quadrants, whose size the labels wrap to
+  // The points' circles: none at radius 0, stroke or not, as Mermaid's
+  // circle of radius 0 shows nothing
+  const circles = chart.points.map(p => {
+    const r = Math.min(p.style.radius ?? P.pointRadius, P.maxRadius);
+    const strokeWidth = r > 0 ? Math.min(p.style.strokeWidth ?? 0, P.maxStrokeWidth) : 0;
+    return { p, r, strokeWidth, reach: r + strokeWidth / 2 };
+  });
+  const area = circles.reduce((a, c) => a + Math.PI * (c.reach ** 2 + (c.strokeWidth > 0 ? Math.max(0, c.r - c.strokeWidth / 2) ** 2 : 0)), 0);
+  if (area > P.maxPointArea) throw new MermaidError('Points too large to draw: their circles cover ' + Math.round(area) + ' px² in all (at most ' + P.maxPointArea + ')');
+
+  // The quadrants' size, the axis labels', quadrants' labels' and points'
+  // labels' wrapping and the bands the axis labels take, worked out
+  // together: each band takes from the quadrants, whose size the labels
+  // wrap to; the quadrants are high enough for their labels, and for each
+  // point's label to fit above or below its circle
   let qw = P.width - 2 * m - 2 * pad, qh = P.height - 2 * m - titleBlock - 2 * pad;
   let xLabels: [string[], string[]] = [[], []], yLabels: [string[], string[]] = [[], []];
-  let quadrantLabels: string[][] = [];
+  let quadrantLabels: string[][] = [], pointLabels: string[][] = [];
   for (let pass = 0; pass < 10; pass++) {
     xLabels = axisLines(chart.x.left, chart.x.right, qw);
     yLabels = axisLines(chart.y.bottom, chart.y.top, qh);
     quadrantLabels = chart.quadrants.map(q => wrap(q, P.quadrantFontSize, qw / 2 - 2 * P.quadrantTextPad));
     const labelsHigh = maxOf(quadrantLabels.map(l => l.length), 0) * P.quadrantLineHeight + 2 * P.quadrantTextPad;
+    pointLabels = circles.map(c => wrap(c.p.label, P.pointLabelFontSize, Math.min(P.pointLabelWrap, qw)));
+    // Room below a point at y for its label: y of the height; above it, 1 - y
+    const forPoints = maxOf(circles.map((c, i) => pointLabels[i].length
+      ? (c.reach + P.pointLabelGap + pointLabels[i].length * P.pointLabelLineHeight) / Math.max(c.p.y, 1 - c.p.y) : 0), 0);
     const w = Math.max(P.minPlot, P.width - 2 * m - band(yLabels) - 2 * pad);
-    const h = Math.max(P.minPlot, 2 * labelsHigh, P.height - 2 * m - titleBlock - band(xLabels) - 2 * pad);
+    const h = Math.max(P.minPlot, 2 * labelsHigh, forPoints, P.height - 2 * m - titleBlock - band(xLabels) - 2 * pad);
     if (w === qw && h === qh) break;
     [qw, qh] = [w, h];
   }
   const xBand = band(xLabels), yBand = band(yLabels);
 
-  // The points' circles, and how far past each edge of the quadrants they reach
-  const circles = chart.points.map(p => {
-    const r = Math.min(p.style.radius ?? P.pointRadius, P.maxRadius);
-    const strokeWidth = Math.min(p.style.strokeWidth ?? 0, P.maxStrokeWidth);
-    return { p, r, strokeWidth, reach: r + strokeWidth / 2 };
-  });
+  // How far past each edge of the quadrants the points' circles reach
   const past = (f: (c: typeof circles[number]) => number) => Math.max(pad, maxOf(circles.map(f), 0));
   const edgeL = past(c => c.reach - c.p.x * qw), edgeR = past(c => c.reach - (1 - c.p.x) * qw);
   const edgeT = past(c => c.reach - (1 - c.p.y) * qh), edgeB = past(c => c.reach - c.p.y * qh);
@@ -110,16 +133,21 @@ export function renderQuadrantChart(chart: QuadrantChart): Scene {
   shapes.push({ kind: 'line', x1: xm, y1: y0, x2: xm, y2: y1, paint: inner });
   shapes.push({ kind: 'line', x1: x0, y1: ym, x2: x1, y2: ym, paint: inner });
 
-  // The points, last written first, each a circle and its label
-  for (const { p, r, strokeWidth, reach } of [...circles].reverse()) {
+  // The points, last written first, each a circle and its label. A
+  // stroked circle is drawn as the disc its stroke's outer edge bounds, in
+  // the stroke's color, and its fill's disc inside the stroke's inner edge:
+  // the same picture, but two fills the PNG draws quickly, where it would
+  // build a large circle's stroke of hundreds of pieces
+  for (let i = circles.length - 1; i >= 0; i--) {
+    const { p, r, strokeWidth, reach } = circles[i];
     const cx = x0 + p.x * qw, cy = y1 - p.y * qh;
-    if (reach > 0) {
-      shapes.push({
-        kind: 'ellipse', cx, cy, rx: r, ry: r,
-        paint: strokeWidth > 0 ? { fill: p.style.color ?? P.pointFill, stroke: p.style.strokeColor ?? P.pointFill, strokeWidth } : { fill: p.style.color ?? P.pointFill },
-      });
-    }
-    const lines = wrap(p.label, P.pointLabelFontSize, Math.min(P.pointLabelWrap, qw));
+    const fill = p.style.color ?? P.pointFill;
+    const disc = (radius: number, color: string): Shape => ({ kind: 'ellipse', cx, cy, rx: radius, ry: radius, paint: { fill: color } });
+    if (strokeWidth > 0) {
+      shapes.push(disc(reach, p.style.strokeColor ?? P.pointFill));
+      if (r > strokeWidth / 2) shapes.push(disc(r - strokeWidth / 2, fill));
+    } else if (r > 0) shapes.push(disc(r, fill));
+    const lines = pointLabels[i];
     if (!lines.length) continue;
     const h = lines.length * P.pointLabelLineHeight, w = linesWidth(lines, P.pointLabelFontSize);
     const below = cy + reach + P.pointLabelGap, above = cy - reach - P.pointLabelGap;

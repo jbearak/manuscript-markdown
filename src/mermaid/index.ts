@@ -137,11 +137,8 @@ const KINDS: DiagramKind[] = [
     },
   },
   {
-    header: /^quadrantChart\b/, kind: 'quadrant chart', draw: (body, firstLine) => {
-      const chart = parseQuadrantChart(body, firstLine);
-      const empty = !chart.title && !chart.points.length && ![chart.x.left, chart.x.right, chart.y.bottom, chart.y.top, ...chart.quadrants].some(Boolean);
-      return empty ? undefined : renderQuadrantChart(chart);
-    },
+    // Drawn with nothing in it too: the empty quadrants, as Mermaid draws them
+    header: /^quadrantChart\b/, kind: 'quadrant chart', draw: (body, firstLine) => renderQuadrantChart(parseQuadrantChart(body, firstLine)),
   },
   {
     header: /^requirementDiagram\b/, kind: 'requirement diagram', draw: (body, firstLine) => {

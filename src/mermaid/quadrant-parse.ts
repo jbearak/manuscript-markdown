@@ -10,13 +10,18 @@
 // inside a text (`subtitle`, `x-axis`) ends it; a point's values are 0, 1,
 // or 0 and a decimal fraction (`1.0` and `.5` are refused); and a comment
 // takes the character before its %% with it.
-// One addition: an entity code (#quot;, #9829;) is one piece of text, as
-// Mermaid reads them before its lexer does, so its ; doesn't end the line.
+// Before its lexer, Mermaid takes out %%{…}%% directives, over several
+// lines or not (their lines kept here, so errors name the right one); takes
+// the last ; off a line with `classDef`, a colon and a # (`classDef c
+// color:#f00;`), and from one with `style`; and reads entity codes (#quot;,
+// #9829;), so here an entity code is one piece of text and its ; doesn't
+// end the line.
 //
 // What the database does: texts are trimmed; an axis written with `-->`
 // and nothing after it gets an arrow after its first text (→, which
 // Calibri has, not Mermaid's ⟶); a later statement replaces an earlier
-// one; a point's style is its class's (defined anywhere, the last
+// one, but an axis line with one text keeps the second text an earlier one
+// gave; a point's style is its class's (defined anywhere, the last
 // definition winning) with its own written over it, each value checked as
 // Mermaid checks it.
 
@@ -204,7 +209,10 @@ function readStyles(styles: string[], line: number): QuadrantPointStyle {
 
 /** The quadrant chart `source` holds, its header on line `firstLine` */
 export function parseQuadrantChart(source: string, firstLine = 1): QuadrantChart {
-  const src = source.replace(/\r\n?/g, '\n');
+  const src = source.replace(/\r\n?/g, '\n')
+    .replace(/%%\{[\s\S]*?\}%%/g, d => d.replace(/[^\n]/g, ''))
+    .replace(/style.*:\S*#.*;/g, s => s.slice(0, -1))
+    .replace(/classDef.*:\S*#.*;/g, s => s.slice(0, -1));
   const tokens = tokenize(src, firstLine);
   let k = 0;
   const peek = () => tokens[k];
@@ -245,13 +253,14 @@ export function parseQuadrantChart(source: string, firstLine = 1): QuadrantChart
   const classes = new Map<string, QuadrantPointStyle>();
   const written: Array<{ label: string; x: number; y: number; className?: string; style: QuadrantPointStyle }> = [];
 
-  /** An axis's two texts: the first, and the second after --> (or an
-   *  arrow after the first, where --> ends the line) */
-  const axis = (): [string, string] => {
+  /** An axis's texts: the first, and the second after --> (or an arrow
+   *  after the first, where --> ends the line); the second undefined where
+   *  not given, as an earlier line's is kept then */
+  const axis = (): [string, string | undefined] => {
     const first = text();
-    if (peek().type !== 'ARROW') return [first, ''];
+    if (peek().type !== 'ARROW') return [first, undefined];
     k++;
-    return EOL.has(peek().type) ? [first + ' →', ''] : [first, text()];
+    return EOL.has(peek().type) ? [first + ' →', undefined] : [first, text()];
   };
 
   // Blank lines and spaces, then the header
@@ -266,8 +275,8 @@ export function parseQuadrantChart(source: string, firstLine = 1): QuadrantChart
       case 'TITLE': k++; chart.title = decodeLabel(expect('TITLE_VALUE').text.trim()).trim(); break;
       case 'ACC_TITLE': case 'ACC_DESCR': k++; expect('ACC_VALUE'); break;
       case 'ACC_DESCR_MULTILINE': k++; break;
-      case 'X_AXIS': { k++; const [left, right] = axis(); chart.x = { left, right }; break; }
-      case 'Y_AXIS': { k++; const [bottom, top] = axis(); chart.y = { bottom, top }; break; }
+      case 'X_AXIS': { k++; const [left, right] = axis(); chart.x = { left, right: right ?? chart.x.right }; break; }
+      case 'Y_AXIS': { k++; const [bottom, top] = axis(); chart.y = { bottom, top: top ?? chart.y.top }; break; }
       case 'QUADRANT_1': case 'QUADRANT_2': case 'QUADRANT_3': case 'QUADRANT_4':
         k++;
         chart.quadrants[Number(t.type.slice(-1)) - 1] = text();
