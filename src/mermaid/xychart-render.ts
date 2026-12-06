@@ -252,7 +252,11 @@ export function renderXYChart(chart: XYChart): Scene {
     for (const sr of chart.series) {
       if (sr.type !== 'bar') continue;
       const at = drawn(sr).map(p => along(p.x));
-      for (let i = 1; i < at.length; i++) barWidth = Math.min(barWidth, Math.abs(at[i] - at[i - 1]) * (1 - P.barGap));
+      for (let i = 1; i < at.length; i++) {
+        // Points at one place (an axis of one value) are drawn over each other, at full width
+        const gap = Math.abs(at[i] - at[i - 1]);
+        if (gap > 1e-9) barWidth = Math.min(barWidth, gap * (1 - P.barGap));
+      }
     }
   }
 

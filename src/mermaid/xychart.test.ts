@@ -528,3 +528,14 @@ function inkBox(png: Uint8Array): { x: number; y: number; w: number; h: number }
   }
   return Number.isFinite(x0) ? { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } : undefined;
 }
+
+describe('XY charts: a numeric x-axis of one value', () => {
+  it('still draws bars that share a place, either way', () => {
+    for (const head of ['', ' horizontal']) {
+      const s = renderXYChart(parseXYChart('xychart' + head + '\n  x-axis 5 --> 5\n  bar [1, 2]'));
+      const b = bars(s);
+      expect(b.length).toBe(2);
+      for (const r of b) expect(Math.min(r.w, r.h)).toBeGreaterThan(1);
+    }
+  });
+});
