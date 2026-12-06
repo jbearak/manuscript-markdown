@@ -191,7 +191,6 @@ export const THEME = {
     regionFill: '#f6f8fb',
     regionStroke: '#9aa5b6',
     regionDash: [6, 4] as number[],
-    regionGap: 12,
 
     noteFontSize: 13,
     noteLineHeight: 16,
@@ -199,6 +198,8 @@ export const THEME = {
     notePadX: 10,
     notePadY: 6,
     noteGap: 24,
+    /** Between notes on one side of a state */
+    noteStack: 8,
     noteFill: '#fcf5d7',
     noteStroke: '#cdb76d',
     noteStrokeWidth: 1,

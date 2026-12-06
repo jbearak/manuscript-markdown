@@ -77,8 +77,31 @@ describe('state diagrams: reading', () => {
 
   it('reads notes on one line and over several', () => {
     const d = parse('  State1: The state with a note\n  note right of State1\n    Important information! You can write\n    notes.\n  end note\n  State1 --> State2\n  note left of State2 : This is the note to the left.');
-    expect(d.states.get('State1')!.note).toEqual({ side: 'right', text: 'Important information! You can write\nnotes.' });
-    expect(d.states.get('State2')!.note).toEqual({ side: 'left', text: 'This is the note to the left.' });
+    expect(d.states.get('State1')!.notes).toEqual([{ side: 'right', text: 'Important information! You can write\nnotes.' }]);
+    expect(d.states.get('State2')!.notes).toEqual([{ side: 'left', text: 'This is the note to the left.' }]);
+  });
+
+  it('keeps every note on a state, each on its side', () => {
+    const d = parse('  note left of A : one\n  note right of A : two\n  note right of A : three');
+    expect(d.states.get('A')!.notes).toEqual([{ side: 'left', text: 'one' }, { side: 'right', text: 'two' }, { side: 'right', text: 'three' }]);
+  });
+
+  it('reads spaces around :::, as Mermaid does', () => {
+    const d = parse('  A ::: green --> B\n  C :::blue');
+    expect(d.states.get('A')!.classes).toEqual(['green']);
+    expect(d.states.get('C')!.classes).toEqual(['blue']);
+    expect(d.transitions.map(t => t.from + '>' + t.to)).toEqual(['A>B']);
+  });
+
+  it('merges a classDef written twice, in the order written', () => {
+    const d = parse('  classDef c fill:#f00,stroke:#0f0\n  classDef c stroke:#00f');
+    expect(d.classDefs.get('c')).toEqual({ fill: '#ff0000', stroke: '#0000ff' });
+  });
+
+  it('decodes a quoted description once', () => {
+    const d = parse('  state "Literal #lt;br#gt; tag" as A\n  state "x" as B:#lt;br#gt; too');
+    expect(d.states.get('A')!.descriptions).toEqual(['Literal <br> tag']);
+    expect(d.states.get('B')!.descriptions).toEqual(['x', '<br> too']);
   });
 
   it('splits a composite at -- into concurrent regions, each with its own start', () => {
@@ -284,6 +307,45 @@ describe('state diagrams: drawing', () => {
     // A to B comes into B's left side, below the note
     const tip = s.shapes.filter((x): x is Polygon => x.kind === 'polygon' && x.points.length === 3).map(p => p.points[0]).find(([x]) => Math.abs(x - boxOf(s, 'B').x) < 0.5)!;
     expect(tip[1]).toBeGreaterThan(note('over').y + note('over').h);
+  });
+
+  it('loops a transition from a composite drawn round its states back to it beside its box, its label clear', () => {
+    const s = scene('  [*] --> a\n  state Active {\n    a --> b\n  }\n  Active --> Active : LOG\n  b --> c');
+    const frame = rects(s).find(r => r.paint.stroke === S.compositeStroke)!;
+    const right = frame.x + frame.w;
+    const label = textOf(s, 'LOG');
+    const labelBox = rects(s).find(r => r.paint.fill === THEME.flowchart.labelFill && r.x <= label.x && r.x + r.w >= label.x)!;
+    expect(labelBox.x).toBeGreaterThan(right);
+    const tips = s.shapes.filter((x): x is Polygon => x.kind === 'polygon' && x.points.length === 3).map(p => p.points[0]);
+    const tip = tips.find(([x, y]) => Math.abs(x - right) < 0.5 && y > frame.y && y < frame.y + frame.h)!;
+    expect(tip).toBeDefined();
+    // Nothing else beside it on that side
+    for (const id of ['a', 'b', 'c']) expect(overlaps(boxOf(s, id), labelBox)).toBe(false);
+    expect(labelBox.x + labelBox.w).toBeLessThanOrEqual(s.width);
+  });
+
+  it('loops a transition back to its state on the side its note isn\'t, its label clear of the note', () => {
+    for (const [side, dir] of [['right', 'TB'], ['left', 'TB'], ['right', 'LR']]) {
+      const s = scene('  direction ' + dir + '\n  A --> A : Retry\n  note ' + side + ' of A : Caution\n  A --> B');
+      const note = rects(s).find(r => r.paint.fill === S.noteFill)!;
+      const label = textOf(s, 'Retry');
+      const labelBox = rects(s).find(r => r.paint.fill === THEME.flowchart.labelFill && r.x <= label.x && r.x + r.w >= label.x)!;
+      expect(overlaps(note, labelBox), side + dir).toBe(false);
+      const a = boxOf(s, 'A');
+      if (dir === 'TB') expect(side === 'right' ? labelBox.x + labelBox.w <= a.x : labelBox.x >= a.x + a.w, side + dir).toBe(true);
+      else expect(labelBox.y + labelBox.h <= a.y, side + dir).toBe(true);
+    }
+  });
+
+  it('draws every note on a state, none over another or the state', () => {
+    const s = scene('  note left of A : one\n  note right of A : two\n  note right of A : three\n  A --> B');
+    const notes = rects(s).filter(r => r.paint.fill === S.noteFill);
+    expect(notes).toHaveLength(3);
+    const all = [...notes, boxOf(s, 'A'), boxOf(s, 'B')];
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) expect(overlaps(all[i], all[j])).toBe(false);
+    const a = boxOf(s, 'A');
+    expect(notes.filter(n => n.x >= a.x + a.w)).toHaveLength(2);
+    expect(notes.filter(n => n.x + n.w <= a.x)).toHaveLength(1);
   });
 
   it('styles states from classDef, class, ::: and style', () => {

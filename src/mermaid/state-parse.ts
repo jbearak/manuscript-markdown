@@ -42,7 +42,8 @@ export interface StateNode {
   parent?: string;
   classes: string[];
   style: StyleProps;
-  note?: { side: 'left' | 'right'; text: string };
+  /** Its notes, in order, each on the side it names */
+  notes: Array<{ side: 'left' | 'right'; text: string }>;
 }
 
 export interface Transition { from: string; to: string; label: string }
@@ -142,7 +143,8 @@ class Reader {
         continue;
       }
       if ((m = this.take(/^classDef\s+(\w+)[ \t]*/i))) {
-        this.classDefs.set(m[1], parseStyle(this.line.trim()));
+        // A class defined again takes the new properties over its old ones
+        this.classDefs.set(m[1], { ...this.classDefs.get(m[1]), ...parseStyle(this.line.trim()) });
         this.skipLine();
         continue;
       }
@@ -202,8 +204,13 @@ class Reader {
       this.pos += id.length;
     }
     const classes: string[] = [];
-    if (this.s.startsWith(':::', this.pos)) {
+    // Spaces may stand round the :::
+    const before = this.pos;
+    this.skipInline();
+    if (!this.s.startsWith(':::', this.pos)) this.pos = before;
+    else {
       this.pos += 3;
+      this.skipInline();
       const m = /^[\w-]+/.exec(this.line);
       if (!m) this.fail('Expected a class name after :::');
       classes.push(m[0]);
@@ -242,10 +249,11 @@ class Reader {
       const m = /^[^\n{]*/.exec(this.line)!;
       const raw = m[0].split('%%')[0];
       this.pos += raw.length;
-      descriptions.push(decodeLabel(text));
+      // Decoded where they're given to the state
+      descriptions.push(text);
       const colon = raw.indexOf(':');
       id = (colon < 0 ? raw : raw.slice(0, colon)).trim();
-      if (colon >= 0 && raw.slice(colon + 1).trim()) descriptions.push(decodeLabel(raw.slice(colon + 1).trim()));
+      if (colon >= 0 && raw.slice(colon + 1).trim()) descriptions.push(raw.slice(colon + 1).trim());
       if (!id) this.fail('Expected an id after as');
     } else {
       const words = /^\w+\s+\w+.*?(?=\{)/.exec(rest);
@@ -308,7 +316,7 @@ export function parseState(source: string, firstLine = 1): StateDiagram {
     let s = d.states.get(id);
     if (!s) {
       if (d.states.size >= MAX_STATES) throw new MermaidError('Too many states to draw (at most ' + MAX_STATES + ')', line);
-      s = { id, kind, descriptions: [], classes: [], style: {} };
+      s = { id, kind, descriptions: [], classes: [], style: {}, notes: [] };
       d.states.set(id, s);
     }
     // In the scope it's named in, unless that is inside it
@@ -375,7 +383,7 @@ export function parseState(source: string, firstLine = 1): StateDiagram {
           break;
         }
         case 'note':
-          touch(st.id, scope, 'state', st.line).note = { side: st.side, text: st.text };
+          touch(st.id, scope, 'state', st.line).notes.push({ side: st.side, text: st.text });
           break;
       }
     }
