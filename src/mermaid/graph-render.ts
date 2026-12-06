@@ -101,10 +101,10 @@ export interface Graph {
   clusters: GraphCluster[];
   /** Space around the drawing; the flowchart's margin where none is given */
   margin?: number;
-  /** Whether an edge from a cluster back to it is a loop beside its box,
-   *  with room kept for it and its label (a flowchart lays it out as edges
-   *  between its members), and a node's several loops back to it each
-   *  have a place of their own along its side (a flowchart's share one) */
+  /** Whether a node's several loops back to it each have a place of their
+   *  own along its side (a flowchart's share one). An edge from a cluster
+   *  back to it is a loop beside its box either way, with room kept for it
+   *  and its label */
   clusterLoops?: boolean;
 }
 
@@ -184,7 +184,7 @@ export function renderGraph(graph: Graph): Scene {
   const drawnAs: number[] = [];
   /** A cluster's loops: their room after its box (the loop's reach and
    *  its label), the edges, and their labels' greatest depth along it */
-  const clusterLoop = (e: GraphEdge) => !!graph.clusterLoops && e.from === e.to && clusters.has(e.from);
+  const clusterLoop = (e: GraphEdge) => e.from === e.to && clusters.has(e.from);
   const loopRoom = new Map<string, number>();
   const loopsOf = new Map<string, { edges: number[]; labelDepth: number }>();
   graph.edges.forEach((e, i) => {
@@ -466,6 +466,7 @@ export function renderGraph(graph: Graph): Scene {
  *  smooth curve, or none */
 function polyline(curve: string | undefined, points: Point[]): { pts: Point[]; t0: Point; t1: Point } | undefined {
   if (curve !== 'linear' && curve !== 'step' && curve !== 'stepBefore' && curve !== 'stepAfter') return undefined;
+  if (points.length < 2) return undefined;
   const pts: Point[] = [points[0]];
   for (let i = 1; i < points.length; i++) {
     const p = points[i - 1], q = points[i];
@@ -475,6 +476,8 @@ function polyline(curve: string | undefined, points: Point[]): { pts: Point[]; t
     pts.push(q);
   }
   for (let i = pts.length - 1; i > 0; i--) if (Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) < 1e-6) pts.splice(i, 1);
+  // Ends that meet leave no run to draw: the smooth curve draws it
+  if (pts.length < 2) return undefined;
   const dirOf = (from: Point, to: Point): Point | undefined => {
     const l = Math.hypot(to.x - from.x, to.y - from.y);
     return l > 1e-6 ? { x: (to.x - from.x) / l, y: (to.y - from.y) / l } : undefined;
@@ -490,6 +493,7 @@ function polyline(curve: string | undefined, points: Point[]): { pts: Point[]; t
 function trimLines(pts: Point[], d0: number, d1: number): Point[] {
   const cutFrom = (list: Point[], d: number): Point[] => {
     const out = [...list];
+    if (out.length < 2) return out;
     while (d > 0 && out.length > 2) {
       const l = Math.hypot(out[1].x - out[0].x, out[1].y - out[0].y);
       if (l > d) break;

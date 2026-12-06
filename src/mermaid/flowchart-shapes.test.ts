@@ -372,6 +372,17 @@ describe('flowchart metadata shapes: drawing', () => {
     expect(ends('flowchart TD\n  A@{ shape: tri } --- A')).toEqual([true, true]);
   });
 
+  it('draws a subgraph\'s loop back to itself beside its box, straight or curved', () => {
+    for (const curve of ['linear', 'basis', 'step']) {
+      const s = scene('flowchart TB\nsubgraph Review\n  Draft\nend\nReview retry@-->|Try again| Review\nretry@{ curve: ' + curve + ' }');
+      const box = s.shapes.find(x => x.kind === 'rect' && x.paint.fill === '#f7f9fc' && !!x.paint.stroke)!;
+      const loop = s.shapes.find(x => x.kind === 'path')!;
+      if (box.kind !== 'rect' || loop.kind !== 'path') throw new Error();
+      const pts = pathPoints(loop.d);
+      expect(Math.max(...pts.map(p => p[0])), curve).toBeGreaterThan(box.x + box.w + 10);
+    }
+  });
+
   it('draws a straight self-loop for a linear curve', () => {
     const paths = scene('flowchart TD\n  A e1@--> A\n  e1@{ curve: linear }').shapes.filter(x => x.kind === 'path');
     expect(paths.length).toBe(1);
