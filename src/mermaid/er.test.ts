@@ -235,6 +235,11 @@ describe('entity relationship diagrams: reading', () => {
     expect(d.classDefs.get('cold')).toEqual({ stroke: '#0000ff' });
   });
 
+  it('merges a classDef defined twice, the later properties winning', () => {
+    const d = parse('  A:::hot\n  classDef hot fill:#f00,stroke:#00f\n  classDef hot fill:#0f0,color:#fff');
+    expect(d.classDefs.get('hot')).toEqual({ fill: '#00ff00', stroke: '#0000ff', color: '#ffffff' });
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {

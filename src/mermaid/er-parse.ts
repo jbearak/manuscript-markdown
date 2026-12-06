@@ -326,7 +326,8 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
       case 'classDef': {
         k++;
         const style = parseStyle(tok.spec);
-        for (const id of tok.ids) d.classDefs.set(id, style);
+        // A class defined again keeps what it had, the later properties winning
+        for (const id of tok.ids) d.classDefs.set(id, { ...d.classDefs.get(id), ...style });
         break;
       }
       case 'class': { k++; const ids = idList(); classes.push({ ids, names: idList() }); break; }
