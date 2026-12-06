@@ -1069,7 +1069,18 @@ Times are wall-clock times, so daylight saving never moves a bar, and a date giv
 
 A composite state no transition crosses into or out of is laid out on its own, in the `direction` written inside it, or top to bottom where none is, as Mermaid does; one a transition crosses is laid out with the states around it, in their direction, and a `direction` inside it is ignored. `accTitle`, `accDescr`, `click`, `scale`, `hide empty description`, floating notes (`note "text" as N1`), comments (`%%` and `#`), directives (`%%{init}%%`) and front matter are ignored. A `;` is an error, as in Mermaid.
 
-Export doesn't draw other diagram types (entity relationship, timelines and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**Entity relationship diagrams** (`erDiagram`), in every direction (`direction TB`, `BT`, `LR`, `RL`):
+
+- Entities named alone, with an alias (`p[Person]`, `a["Customer Account"]`) or in a relationship. One with no attributes is drawn as a box with its name; one with a `{ … }` block of attributes as its name over a table, a row per attribute, in columns of type, name, keys and comment. The keys and comment columns are left out where no attribute has one.
+- Attributes: a type (with `[]`, `()`, a trailing `?` or a generic type like `List~int~`, shown as `List<int>`), a name (which may start with `*`, or be in backticks), keys (`PK`, `FK`, `UK`, several separated by commas) and a comment in quotes
+- Relationships, from the first entity to the second, with a label after a colon, in quotes or not. Each end's cardinality is drawn in crow's-foot notation: `||` exactly one (two bars), `|o` / `o|` zero or one (a bar and a circle), `}|` / `|{` one or more (a bar and a crow's foot), `}o` / `o{` zero or more (a circle and a crow's foot), and the words Mermaid allows for each (`only one`, `1`, `zero or one`, `one or zero`, `one or more`, `one or many`, `many(1)`, `1+`, `zero or more`, `zero or many`, `many(0)`, `many`, `0+`). `--` and `to` make a solid line (identifying); `..`, `.-`, `-.` and `optionally to` a dashed one.
+- Quoted entity names, with spaces and any characters but `%`, `\` and line breaks; names that are numbers; markdown emphasis in names and labels, shown as plain text
+- `subgraph` blocks, nested, with an id and a title (`subgraph id [Title]`), drawn as titled boxes. A relationship can name a subgraph's id; it's drawn to the subgraph's box.
+- `style`, `classDef` (with `default`, which every entity takes before its own classes), `class` and `:::`, for fill, stroke, stroke width, dashes and text color. An entity's fill colors its name and every other row.
+
+A relationship's label is the rest of its line, so it can be several words without quotes; Mermaid reads one word there. Mermaid's parent cardinality (`u`) is read and has no mark, as in Mermaid. Statements can share a line, as in Mermaid. A subgraph's own `direction` is ignored, as are accessibility lines, the front matter's configuration (including `layout: elk` or `grid` and a grid's placements) and theme variables; every entity is in the one palette, not Mermaid's color per entity.
+
+Export doesn't draw other diagram types (timelines, user journeys and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 

@@ -9,6 +9,8 @@
 import { parseClassDiagram } from './class-parse';
 import { renderClassDiagram } from './class-render';
 import { MermaidError } from './common';
+import { parseErDiagram } from './er-parse';
+import { renderErDiagram } from './er-render';
 import { parseFlowchart } from './flowchart-parse';
 import { renderFlowchart } from './flowchart-render';
 import { parsePie } from './pie-parse';
@@ -107,7 +109,12 @@ const KINDS: DiagramKind[] = [
       return chart.states.size === 0 ? undefined : renderState(chart);
     },
   },
-  { header: /^erDiagram\b/, kind: 'entity relationship diagram' },
+  {
+    header: /^erDiagram\b/, kind: 'entity relationship diagram', draw: (body, firstLine) => {
+      const chart = parseErDiagram(body, firstLine);
+      return chart.entities.size + chart.subgraphs.size === 0 ? undefined : renderErDiagram(chart);
+    },
+  },
   { header: /^journey\b/, kind: 'user journey' },
   {
     header: /^gantt\b/, kind: 'Gantt chart', clock: true, draw: (body, firstLine, frontMatter) => {
