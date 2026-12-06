@@ -3208,7 +3208,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.core.ruler.push('manuscript_diagram_font', (state: StateCore) => {
     const font = getPreviewEnvironment(state).diagramFont;
     if (font === undefined) return;
-    for (const token of state.tokens) {
+    // A figure's in its inline token's children
+    for (const token of state.tokens.flatMap(t => t.type === 'inline' && t.children ? t.children : [t])) {
       if (token.type === 'fence' && isMermaidInfo(token.info)) token.meta = { ...token.meta, manuscriptDiagramFont: font };
     }
   });

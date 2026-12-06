@@ -83,9 +83,11 @@ describe('diagram typeface', () => {
     const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
     md.manuscriptDiagrams = (s, font) => { const r = renderMermaid(s, font); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
     md.use(manuscriptMarkdownPlugin);
-    const tokens = md.parse('---\ndiagram-font: Times New Roman\n---\n\n```mermaid\n' + FLOW + '\n```\n', {});
+    // And a diagram that's a figure
+    const tokens = md.parse('---\ndiagram-font: Times New Roman\n---\n\n```mermaid\n' + FLOW + '\n```\n\n```mermaid\n%%| label: fig-x\n%%| fig-cap: X\n' + FLOW + '\n```\n', {});
     const html = md.renderer.render(tokens, md.options, {});
-    expect(html).toContain('font-family="Times New Roman, Liberation Serif, serif"');
+    expect(html).toContain('<figure');
+    expect(html.match(/font-family="[^"]*"/g)).toEqual(['font-family="Times New Roman, Liberation Serif, serif"', 'font-family="Times New Roman, Liberation Serif, serif"']);
   });
 
   it('quotes a font name CSS doesn\'t read as words', () => {
