@@ -456,6 +456,20 @@ describe('entity relationship diagrams: drawing', () => {
     }
   });
 
+  it('keeps self-relationships\' labels of different lengths off the entities beside them', () => {
+    for (const dir of ['LR', 'TB']) {
+      const s = scene('  direction ' + dir + '\n  A ||--|| A : z0\n  A ||--|| A : z1\n  A ||--|| A : "LONG label for one of these loops here"\n  A ||--|| A : z3\n  A ||--|| D : r\n  B ||--|| D : r');
+      const boxes = outlines(s.shapes);
+      for (const l of ['z0', 'z1', 'LONG label for one of these loops here', 'z3']) {
+        const t = textOf(s.shapes, l);
+        const r = s.shapes.find((x): x is Rect => x.kind === 'rect' && x.paint.fill === E.labelFill && Math.abs(x.x + x.w / 2 - t.x) < 0.5 && Math.abs(x.y + x.h / 2 - t.y) < 0.5)!;
+        for (const b of boxes) {
+          expect(Math.min(r.x + r.w, b.x + b.w) - Math.max(r.x, b.x) > 0 && Math.min(r.y + r.h, b.y + b.h) - Math.max(r.y, b.y) > 0, dir + ' ' + l).toBe(false);
+        }
+      }
+    }
+  });
+
   it('keeps entities and labels apart and inside the picture, and draws alike each time', () => {
     const src = '  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER }|..|{ DELIVERY-ADDRESS : uses\n  PRODUCT ||--o{ LINE-ITEM : "appears in"\n  CUSTOMER {\n    string name\n    string email PK\n  }\n  ORDER {\n    int id PK\n    date placedAt "when"\n  }';
     for (const dir of ['TB', 'LR']) {

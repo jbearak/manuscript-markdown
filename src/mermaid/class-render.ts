@@ -224,7 +224,7 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
   const down = (w: number, h: number) => vertical ? h : w;
   const layoutNodes: LayoutNodeInput[] = [];
   for (const [id, p] of nodes) {
-    const { out, along } = selfLoopRoom(loopsOf.has(id) ? loopLabels(id) : [], vertical, T.loopSize);
+    const { out, along } = selfLoopRoom(loopsOf.has(id) ? loopLabels(id) : [], vertical, T.loopSize, vertical ? p.h : p.w);
     layoutNodes.push({ id, width: across(p.w, p.h) + 2 * out, height: Math.max(down(p.w, p.h), along), cluster: p.cluster });
   }
   const layoutEdges: LayoutEdgeInput[] = links.map((l, i) => {

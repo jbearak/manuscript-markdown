@@ -70,21 +70,34 @@ export interface Size { width: number; height: number }
 // side where the ranks run down (`vertical`), its bottom where they run
 // across. Each loop has a band of the side of its own, from the side's top
 // (left) in the loops' order, its label beside it; where the bands are too
-// narrow for the labels, the labels spread along the side about its middle.
+// narrow for the labels, the labels go back to back along the side about
+// its middle.
 // `labels` holds the node's loops' labels in order, undefined for none.
 
 /** A label's size out from the side, and along it with a gap */
 const labelOut = (l: Size | undefined, vertical: boolean) => l ? (vertical ? l.width : l.height) : 0;
 const labelAlong = (l: Size | undefined, vertical: boolean) => l ? (vertical ? l.height : l.width) + 4 : 0;
 
+/** Where along a side `len` long, from its middle, each loop's label goes */
+function labelSpots(labels: ReadonlyArray<Size | undefined>, vertical: boolean, len: number): Array<number | undefined> {
+  const band = len / labels.length;
+  if (band >= maxOf(labels.map(l => labelAlong(l, vertical)), 0)) return labels.map((l, k) => l ? -len / 2 + band * (k + 0.5) : undefined);
+  let at = -labels.reduce((sum, l) => sum + labelAlong(l, vertical), 0) / 2;
+  return labels.map(l => {
+    if (!l) return undefined;
+    const a = labelAlong(l, vertical);
+    at += a;
+    return at - a / 2;
+  });
+}
+
 /** The room a node needs for its loops and their labels: out from each of
  *  its sides across the ranks (as layout centers the box), and along the
- *  side, for the labels' spread */
-export function selfLoopRoom(labels: ReadonlyArray<Size | undefined>, vertical: boolean, loopSize: number): { out: number; along: number } {
+ *  side, `len` long, for the labels where they're drawn */
+export function selfLoopRoom(labels: ReadonlyArray<Size | undefined>, vertical: boolean, loopSize: number, len: number): { out: number; along: number } {
   const out = labels.length ? loopSize * 1.25 + maxOf(labels.map(l => labelOut(l, vertical)), 0) + 4 : 0;
-  // As selfLoop spreads them: each as far from the next as the largest
-  const withLabel = labels.filter(Boolean);
-  const along = withLabel.length * maxOf(withLabel.map(l => labelAlong(l, vertical)), 0);
+  const spots = labelSpots(labels, vertical, len);
+  const along = 2 * maxOf(labels.map((l, k) => l ? Math.abs(spots[k]!) + labelAlong(l, vertical) / 2 : 0), 0);
   return { out, along };
 }
 
@@ -98,13 +111,7 @@ export function selfLoop(c: Point, w: number, h: number, k: number, labels: Read
   const len = vertical ? h : w, band = len / labels.length, b0 = -len / 2 + band * k;
   const on = (t: number, out: number): Point => ({ x: mid.x + u.x * t + o.x * out, y: mid.y + u.y * t + o.y * out });
   const lb = labels[k];
-  let label: Point | undefined;
-  if (lb) {
-    const withLabel = labels.map((_, i) => i).filter(i => labels[i]);
-    const step = maxOf(withLabel.map(i => labelAlong(labels[i], vertical)), 0);
-    const at = band < step ? (withLabel.indexOf(k) - (withLabel.length - 1) / 2) * step : -len / 2 + band * (k + 0.5);
-    label = on(at, loopSize * 1.25 + labelOut(lb, vertical) / 2);
-  }
+  const label = lb ? on(labelSpots(labels, vertical, len)[k]!, loopSize * 1.25 + labelOut(lb, vertical) / 2) : undefined;
   return { start: on(b0 + band * 0.2, 0), back: on(b0 + band * 0.8, 0), out: o, reach: { x: o.x * loopSize * 1.6, y: o.y * loopSize * 1.6 }, label };
 }
 
