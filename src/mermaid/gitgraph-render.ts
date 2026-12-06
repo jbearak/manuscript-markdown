@@ -119,7 +119,9 @@ function layout(graph: GitGraph): Layout {
     graph.commits.forEach((c, i) => {
       const apart = (from: Map<string, number>, d: (a: GitCommit) => number) => {
         const p = from.get(c.branch);
-        if (p !== undefined && d(graph.commits[p]) + G.gap > G.commitStep) {
+        // Only from one placed before it: a head found by an id a later
+        // commit took may be further along than the commit after it
+        if (p !== undefined && rank[p] < rank[i] && d(graph.commits[p]) + G.gap > G.commitStep) {
           if (!need.has(rank[i])) need.set(rank[i], []);
           need.get(rank[i])!.push([rank[p], d(graph.commits[p]) + G.gap]);
         }

@@ -518,4 +518,33 @@ describe('git graphs: as Mermaid reads and places them', () => {
     expect(error('gitGraph\n  commit\n  branch a order: 1 order: 2')).toBe('Unexpected "order:" (line 3)');
     expect(error('gitGraph\n  commit\n  branch a order: 0\n  branch "123" order: 10\n  branch v1.0.2')).toBe('');
   });
+
+  it('draws only finite numbers, a later commit reusing an id on a shorter branch too', () => {
+    const finite = (s: Scene) => {
+      const ok = (n: number) => Number.isFinite(n);
+      expect(ok(s.width) && ok(s.height)).toBe(true);
+      for (const x of s.shapes) {
+        const nums = x.kind === 'path' ? numbers(x.d) : x.kind === 'polygon' ? x.points.flat()
+          : Object.values(x).filter((v): v is number => typeof v === 'number');
+        for (const n of nums) expect(ok(n), x.kind).toBe(true);
+        if (x.kind === 'path') expect(x.d).not.toMatch(/NaN|Infinity/);
+      }
+    };
+    const duplicate = '%%{init: {"gitGraph":{"parallelCommits":true}}}%%\ngitGraph\ncommit id:"base"\nbranch feature\ncheckout main\ncommit id:"prep"\ncommit id:"test"\ncommit id:"release" tag:"release-candidate-2026.12.06"\ncheckout feature\ncommit id:"release"\ncheckout main\ncommit id:"publish" tag:"production-release-2026.12.06"';
+    finite(draw(duplicate));
+    // publish follows the later release, as in Mermaid
+    const g = parseGitGraph(duplicate.slice(duplicate.indexOf('\ngitGraph') + 1), 1, diagramConfig('gitGraph', undefined, duplicate));
+    expect(g.commits[5].parents).toEqual([4]);
+    expect(sceneToPng(draw(duplicate)).length).toBeGreaterThan(1000);
+    const piece = fc.constantFrom('commit', 'commit id:"a"', 'commit id:"b" tag:"a long tag name"', 'commit tag:"t"', 'branch b', 'branch c',
+      'checkout main', 'checkout b', 'checkout c', 'merge b', 'merge c', 'merge main', 'cherry-pick id:"a"', 'cherry-pick id:"b"');
+    const header = fc.constantFrom('gitGraph', 'gitGraph TB:', 'gitGraph BT:');
+    const settings = fc.record({ parallelCommits: fc.boolean(), rotateCommitLabel: fc.boolean(), showBranches: fc.boolean() });
+    fc.assert(fc.property(header, settings, fc.array(piece, { maxLength: 25 }), (head, set, parts) => {
+      const r = renderMermaid('%%{init: {"gitGraph": ' + JSON.stringify(set) + '}}%%\n' + head + '\n' + parts.join('\n'));
+      if (r.ok) finite(r.diagram.scene);
+    }), { numRuns: 300 });
+  });
+
+
 });
