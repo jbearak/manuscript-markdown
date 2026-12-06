@@ -23,7 +23,7 @@
 // white or near-black, whichever reads on it.
 //
 // Mermaid's fixed steps are kept, but left to right commits are spaced
-// further where flat labels or tags side by side would overlap, and
+// further where the flat labels or tags of commits on one branch would overlap, and
 // branches where flat labels below one would meet tags above the next;
 // top down, branches are spaced so their names and flat labels keep apart.
 // Turned labels are left to run as long as they are, as Mermaid's do.
@@ -107,19 +107,31 @@ function layout(graph: GitGraph): Layout {
     rank.push(graph.parallelCommits ? 1 + maxOf(c.parents.map(p => rank[p]), -1) : i);
   }
   const ranks = maxOf(rank, -1) + 1;
+  // Left to right, a commit is far enough along from the last one on its
+  // branch with a flat label, and the last with tags, for theirs not to
+  // overlap; those on other branches don't meet
+  const need = new Map<number, Array<readonly [number, number]>>();
+  if (!vertical) {
+    const half = (c: GitCommit) => labelW(c) / 2 + G.labelPad;
+    const right = (c: GitCommit) => tagsW(c) / 2 + G.tagPad;
+    const left = (c: GitCommit) => tagsW(c) / 2 + G.tagPad + G.tagPoint;
+    const lastLabel = new Map<string, number>(), lastTags = new Map<string, number>();
+    graph.commits.forEach((c, i) => {
+      const apart = (from: Map<string, number>, d: (a: GitCommit) => number) => {
+        const p = from.get(c.branch);
+        if (p !== undefined && d(graph.commits[p]) + G.gap > G.commitStep) {
+          if (!need.has(rank[i])) need.set(rank[i], []);
+          need.get(rank[i])!.push([rank[p], d(graph.commits[p]) + G.gap]);
+        }
+        from.set(c.branch, i);
+      };
+      if (!rotate && labelled(c)) apart(lastLabel, a => half(a) + half(c));
+      if (c.tags.length) apart(lastTags, a => right(a) + left(c));
+    });
+  }
   const along = [vertical ? 40 : 10];
-  for (let r = 0; r + 1 < ranks; r++) {
-    let step: number = G.commitStep;
-    if (!vertical) {
-      const at = (k: number) => graph.commits.filter((_, i) => rank[i] === k);
-      const here = at(r), there = at(r + 1);
-      const half = (c: GitCommit) => !rotate && labelled(c) ? labelW(c) / 2 + G.labelPad : 0;
-      step = Math.max(step, maxOf(here.map(half), 0) + maxOf(there.map(half), 0) + G.gap);
-      const right = (c: GitCommit) => c.tags.length ? tagsW(c) / 2 + G.tagPad : 0;
-      const left = (c: GitCommit) => c.tags.length ? tagsW(c) / 2 + G.tagPad + G.tagPoint : 0;
-      step = Math.max(step, maxOf(here.map(right), 0) + maxOf(there.map(left), 0) + G.gap);
-    }
-    along.push(along[r] + step);
+  for (let r = 1; r < ranks; r++) {
+    along.push(maxOf((need.get(r) ?? []).map(([from, d]) => along[from] + d), along[r - 1] + G.commitStep));
   }
   const last = along[along.length - 1];
   // Mermaid places commits bottom up with parallelCommits 20 px higher, the

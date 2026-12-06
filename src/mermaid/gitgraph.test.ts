@@ -499,4 +499,15 @@ describe('git graphs: as Mermaid reads and places them', () => {
     const start = Math.min(...s.shapes.filter((x): x is Extract<Shape, { kind: 'line' }> => x.kind === 'line' && !!x.paint.dash).map(l => Math.min(l.y1, l.y2)));
     expect(start - top).toBeCloseTo(10, 1);
   });
+
+  it('spaces commits further only for tags or labels on the same branch', () => {
+    const s = draw('gitGraph\n  commit id:"base"\n  branch feature\n  commit id:"start"\n  checkout main\n  commit id:"release" tag:"release-candidate-2026.12"\n  checkout feature\n  commit id:"preview" tag:"preview-candidate-2026.12"');
+    const xs = bullets(s).map(b => b.cx);
+    for (let i = 1; i < xs.length; i++) expect(xs[i] - xs[i - 1]).toBeCloseTo(G.commitStep, 5);
+    // On one branch, a tag two commits on still keeps clear of the first
+    const t = draw('gitGraph\n  commit tag:"release-candidate-2026.12"\n  branch b\n  commit\n  checkout main\n  commit tag:"release-candidate-2026.13"');
+    const tags = t.shapes.filter((x): x is Extract<Shape, { kind: 'polygon' }> => x.kind === 'polygon' && x.paint.fill === G.tagFill)
+      .map(x => [Math.min(...x.points.map(p => p[0])), Math.max(...x.points.map(p => p[0]))]).sort((a, b) => a[0] - b[0]);
+    expect(tags[1][0]).toBeGreaterThanOrEqual(tags[0][1]);
+  });
 });
