@@ -286,7 +286,8 @@ function assetShape(asset: FlowAsset, tw: number, th: number, hasLabel: boolean)
       { kind: 'ellipse', cx: bw * 0.18, cy: -bh * 0.2, rx: m * 0.08, ry: m * 0.08, role: 'solid' },
     );
   }
-  if (!hasLabel) return { parts, outline: rectPts(-bw / 2, -bh / 2, bw, bh), noLabel: true };
+  // Edges end on a circle icon's circle, on a square's or a frame's box
+  if (!hasLabel) return { parts, outline: asset.kind === 'icon' && asset.form === 'circle' ? circlePts(0, 0, bw / 2) : rectPts(-bw / 2, -bh / 2, bw, bh), noLabel: true };
   // The outline steps out around a label wider than the box
   const lw = Math.max(tw, bw) / 2, gap = ASSET_GAP;
   const below = asset.pos !== 't';

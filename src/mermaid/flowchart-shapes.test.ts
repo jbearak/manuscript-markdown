@@ -355,6 +355,17 @@ describe('flowchart metadata shapes: drawing', () => {
     expect(s.shapes.some(x => x.kind === 'ellipse')).toBe(true);
   });
 
+  it('ends an edge on an unlabelled circle icon\'s circle, not its square', () => {
+    for (const dir of ['TD', 'LR']) {
+      const s = scene('flowchart ' + dir + '\n  X & Y & Z --> A@{ icon: "fa:x", form: "circle" }');
+      const ring = s.shapes.find(x => x.kind === 'ellipse' && x.paint.fill === '#eef2f8')!;
+      if (ring.kind !== 'ellipse') throw new Error();
+      const tips = s.shapes.filter(x => x.kind === 'polygon' && x.points.length === 3).map(x => x.kind === 'polygon' ? x.points[0] : [0, 0]);
+      expect(tips.length).toBe(3);
+      for (const [x, y] of tips) expect(Math.abs(Math.hypot(x - ring.cx, y - ring.cy) - ring.rx), dir).toBeLessThan(0.6);
+    }
+  });
+
   it('draws a linear edge straight, and other curves as the default', () => {
     const paths = scene('flowchart LR\n  A e1@--> B\n  A e2@--> C\n  e1@{ curve: linear }\n  e2@{ curve: natural }').shapes.filter(s => s.kind === 'path');
     expect(paths.some(p => p.kind === 'path' && !p.d.includes('C'))).toBe(true);
