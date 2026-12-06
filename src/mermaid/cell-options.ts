@@ -113,7 +113,10 @@ export function withFigureOptions(code: string, figure: { label: string; caption
  *  start of the code; else `code` as written */
 export function withoutOptionsBeforeFrontMatter(code: string): string {
   const lines = code.split('\n');
-  let i = 0;
-  while (i < lines.length && (lines[i].trim() === '' || /^[ \t]*%%\|/.test(lines[i]))) i++;
-  return i > 0 && lines[i]?.trim() === '---' ? lines.slice(i).join('\n') : code;
+  let i = 0, options = false;
+  for (; i < lines.length; i++) {
+    if (/^[ \t]*%%\|/.test(lines[i])) options = true;
+    else if (lines[i].trim() !== '') break;
+  }
+  return options && lines[i]?.trim() === '---' ? lines.slice(i).join('\n') : code;
 }

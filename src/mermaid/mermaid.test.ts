@@ -262,10 +262,14 @@ describe('drawing', () => {
   });
 
   it('reads front matter after a figure\'s %%| options, which Quarto drops before Mermaid reads the code', () => {
-    const gantt = 'gantt\n  dateFormat YYYY-MM-DD\n  A :a, 2014-01-01, 3d\n  B :b, 2014-01-02, 3d';
-    const plain = renderMermaid('---\ndisplayMode: compact\n---\n' + gantt);
+    // Tasks that don't overlap, so compact mode puts them on one row
+    const gantt = 'gantt\n  dateFormat YYYY-MM-DD\n  todayMarker off\n  A :a, 2014-01-01, 3d\n  B :b, 2014-01-10, 3d';
+    const normal = renderMermaid(gantt);
+    const compact = renderMermaid('---\ndisplayMode: compact\n---\n' + gantt);
     const captioned = renderMermaid('%%| label: fig-plan\n%%| fig-cap: "The plan"\n---\ndisplayMode: compact\n---\n' + gantt);
-    expect(captioned.ok && plain.ok && captioned.diagram.svg).toBe(plain.ok && plain.diagram.svg);
+    if (!normal.ok || !compact.ok || !captioned.ok) throw new Error('not drawn');
+    expect(compact.diagram.height).toBeLessThan(normal.diagram.height);
+    expect(captioned.diagram.svg).toBe(compact.diagram.svg);
   });
 
   it('refuses a diagram too large to lay out on each keystroke', () => {
@@ -509,6 +513,10 @@ describe('preview', () => {
     const code = '%%| label: fig-plan\n%%| fig-cap: "The plan"\n---\ndisplayMode: compact\n---\ngantt\n  A :a, 2014-01-01, 3d\n';
     expect(md.render('```mermaid\n' + code + '```\n')).toContain('<host/>');
     expect(seen).toEqual(['---\ndisplayMode: compact\n---\ngantt\n  A :a, 2014-01-01, 3d\n']);
+    // Blank lines alone before front matter are left as written
+    seen.length = 0;
+    md.render('```mermaid\n\n---\ntitle: T\n---\ngraph LR\n  A --> B\n```\n');
+    expect(seen).toEqual(['\n---\ntitle: T\n---\ngraph LR\n  A --> B\n']);
     // Without front matter after them, the host has the code as written
     seen.length = 0;
     md.render('```mermaid\n%%| label: fig-flow\ngraph LR\n  A --> B\n```\n');
