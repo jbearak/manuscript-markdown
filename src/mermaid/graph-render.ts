@@ -434,8 +434,9 @@ export function renderGraph(graph: Graph): Scene {
     const room = !exact || e.head === 'arrow' ? headSize * 0.85 : e.head === 'circle' ? T.circleHead * 2 : 0;
     const tip = { x: back.x - dir.x * room, y: back.y - dir.y * room };
     const k = vertical ? { x: sgn * s * 1.6, y: 0 } : { x: 0, y: sgn * s * 1.6 };
-    // In straight lines for a linear or step curve: out, across, and back
-    const far = vertical ? sgn * Math.max(sgn * out.x, sgn * tip.x) + sgn * s : sgn * Math.max(sgn * out.y, sgn * tip.y) + sgn * s;
+    // In straight lines for a linear or step curve: out, across, and back,
+    // its far run a loop's size past the side, short of its label
+    const far = (vertical ? c.x + sgn * w / 2 : c.y + sgn * h / 2) + sgn * s;
     const d = polyline(e.curve, [out, tip])
       ? linesPath(vertical ? [out, { x: far, y: out.y }, { x: far, y: tip.y }, tip] : [out, { x: out.x, y: far }, { x: tip.x, y: far }, tip])
       : 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + k.x + g.x) + ' ' + num(tip.y + k.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);

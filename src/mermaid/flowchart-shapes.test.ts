@@ -372,7 +372,7 @@ describe('flowchart metadata shapes: drawing', () => {
     expect(ends('flowchart TD\n  A@{ shape: tri } --- A')).toEqual([true, true]);
   });
 
-  it('draws a subgraph\'s loop back to itself beside its box, straight or curved', () => {
+  it('draws a subgraph\'s loop back to itself beside its box, straight or curved, with its label clear of it', () => {
     for (const curve of ['linear', 'basis', 'step']) {
       const s = scene('flowchart TB\nsubgraph Review\n  Draft\nend\nReview retry@-->|Try again| Review\nretry@{ curve: ' + curve + ' }');
       const box = s.shapes.find(x => x.kind === 'rect' && x.paint.fill === '#f7f9fc' && !!x.paint.stroke)!;
@@ -380,6 +380,11 @@ describe('flowchart metadata shapes: drawing', () => {
       if (box.kind !== 'rect' || loop.kind !== 'path') throw new Error();
       const pts = pathPoints(loop.d);
       expect(Math.max(...pts.map(p => p[0])), curve).toBeGreaterThan(box.x + box.w + 10);
+      // The label's ground covers no point of the loop
+      const label = s.shapes.find(x => x.kind === 'rect' && x.paint.fill === '#ffffff' && !x.paint.stroke)!;
+      if (label.kind !== 'rect') throw new Error();
+      const sampled = curve === 'basis' ? pts : pts.flatMap((p, i) => i ? Array.from({ length: 20 }, (_, k) => [pts[i - 1][0] + (p[0] - pts[i - 1][0]) * k / 20, pts[i - 1][1] + (p[1] - pts[i - 1][1]) * k / 20]) : [p]);
+      for (const [x, y] of sampled) expect(x > label.x && x < label.x + label.w && y > label.y && y < label.y + label.h, curve).toBe(false);
     }
   });
 
