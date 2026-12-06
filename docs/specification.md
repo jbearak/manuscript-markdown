@@ -1009,14 +1009,18 @@ Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `dir
 **Sequence diagrams** (`sequenceDiagram`):
 
 - Participants (`participant`) and actors (`actor`, drawn as a figure), with aliases (`participant A as Alice`), in the order they're declared or first named, shown at the top and bottom of their lifelines
+- Participant types: `participant A@{ "type": "database" }`, with `boundary` (a circle with a bar), `control` (a circle with an arrowhead), `entity` (a circle on a line), `database` (a standing cylinder), `collections` (a box with a copy behind it), `queue` (a cylinder on its side), `actor` and `participant`. The settings may give an `"alias"`; `as` after them wins over it. They may run over several lines.
+- `create participant B` (or `create actor B`) before the message to B that creates it: B's box is drawn at that message's row and its lifeline starts there. `destroy B` before a message from or to B: B's bottom box is drawn at that message's row and its lifeline ends there. Either message stops at the box's edge.
 - Messages: `->`, `-->`, `->>`, `-->>`, `-x`, `--x`, `-)`, `--)`, `<<->>` and `<<-->>`, to another participant or to the same one, with text after a colon
+- Half heads: `-|\` and `-|/` (a filled half), `-\\` and `-//` (one stroke), each with `--` for a dotted line, and their reverse forms with the head at the sender (`/|-`, `\|-`, `//-`, `\\-`, and `/|--` and so on). A top half is above the line when it runs left to right, and below when it runs right to left, as Mermaid turns its marker with the line.
+- Central connections: `()` after the sender or before the receiver (`A->>()B`, `A()->>B`) draws a dot on that lifeline, the message ending at it
 - Activations: `activate` / `deactivate`, or `+` / `-` before a message's receiver, nested
 - Notes: `Note left of A`, `Note right of A`, `Note over A` and `Note over A,B`
-- Blocks: `loop`, `alt` / `else`, `opt`, `par` / `and`, `critical` / `option`, `break` and `rect` with a color, nested
-- `box` around participants, with a color and a title; `autonumber` (with a start and a step, or `off`); `title`
+- Blocks: `loop`, `alt` / `else`, `opt`, `par` / `and` (`par_over` is drawn as `par`, as Mermaid draws it), `critical` / `option`, `break` and `rect` with a color, nested
+- `box` around participants, with a color (a name, `rgb()`, `rgba()`, `hsl()` or `hsla()`) and a title; `autonumber` (with a start and a step, or `off`); `title`
 - `<br>` line breaks and entity codes like `#59;`. A color with transparency, as `rgba(0, 0, 255, 0.1)`, is drawn as it shows on white.
 
-Lifelines are spaced to fit the text of the messages and notes between them. Participants created or destroyed partway (`create`, `destroy`) and participant types (`@{ "type": … }`) aren't drawn yet; `link`, `links` and `properties` lines are ignored.
+Lifelines are spaced to fit the text of the messages and notes between them. A two-way self message's number sits on its lifeline, with the head at its start just right of it. `link`, `links`, `properties` and `details` lines and `accTitle` / `accDescr` (on one line or in braces) are ignored. A `create` with no message after it to that participant, or a `destroy` with no message after it from or to that participant, is an error, as is creating a participant already named.
 
 **Pie charts** (`pie`):
 

@@ -80,6 +80,14 @@ export const THEME = {
     textColor: '#1b2430',
     figureHeight: 36,
     figureGap: 4,
+    /** A collections box's copy behind it, up and right by this */
+    stackOffset: 6,
+    /** A database's cylinder, as wide as this times its height */
+    cylinderWidthRatio: 1.1,
+    /** The dot a central connection (->>()) puts on a lifeline */
+    centralRadius: 5,
+    /** How far short of a created or destroyed participant a message stops */
+    createGap: 3,
 
     lifelineColor: '#aab3c1',
     lifelineWidth: 1,
@@ -147,6 +155,8 @@ export const THEME = {
     numberFill: '#50617d',
     numberColor: '#ffffff',
     numberFontSize: 10,
+    /** Between a two-way self message's number and its head */
+    badgeGap: 2,
 
     titleFontSize: 16,
     titleLineHeight: 20,
