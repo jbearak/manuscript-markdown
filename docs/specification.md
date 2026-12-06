@@ -1054,7 +1054,21 @@ A relation runs from its first class to its second, so `A <|-- B` puts A above B
 
 Times are wall-clock times, so daylight saving never moves a bar, and a date given with an offset (`Z`) is taken to UTC. The ticks are those d3 picks, as Mermaid's are, but as few as leave each date room beside the next; a `tickInterval` that would make more than 1,000 ticks, or none in the chart, falls back to them. A `tickInterval` whose dates don't fit side by side keeps its grid lines and labels every second, third or later one. The chart is 624 px wide, a 6.5-inch text column, so Word shows it at the size it's drawn. `click`, `call`, `href`, `accTitle` and `accDescr` lines and `%%` comments are ignored. A chart may have at most 500 tasks.
 
-Export doesn't draw other diagram types (state, entity relationship and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**State diagrams** (`stateDiagram` / `stateDiagram-v2`), in every direction (`direction TB`, `BT`, `LR`, `RL`):
+
+- States by id, with a description written `state "Description" as id` or `id : Description`. One description shows in place of the id; a second (`id : more`, or `state "Title" as id:more`) shows under the first, below a divider.
+- Transitions `-->`, with text after a colon
+- `[*]` as a start (a filled dot) where a transition leaves it and as an end (a ringed dot) where one reaches it: one start and one end for the diagram, and one for each composite state and region
+- Composite states (`state Name { … }`), nested, as boxes with their title in a band at the top. Transitions can point to a composite state.
+- `<<choice>>` (a diamond), `<<fork>>` and `<<join>>` (bars across the way the diagram runs), or `[[choice]]`, `[[fork]]` and `[[join]]`
+- Notes: `note left of A : text`, `note right of A : text`, and the form over several lines ending in `end note`. A note is beside its state, joined by a dashed line: left or right of it in a diagram that runs down or up, above (left of) or below (right of) it in one that runs across, as Mermaid places them.
+- Concurrent regions: `--` inside a composite state splits it into regions, drawn as dashed boxes side by side
+- `classDef`, `class`, `:::` and `style`, for fill, stroke, stroke width, dashes, text color, bold and italic, on any state, start and end states and composite states too
+- `<br>` line breaks and entity codes like `#quot;`
+
+A composite state no transition crosses into or out of is laid out on its own, in the `direction` written inside it, or top to bottom where none is, as Mermaid does; one a transition crosses is laid out with the states around it, in their direction, and a `direction` inside it is ignored. A note on a composite state of that kind is placed after it, joined by a dashed line. `accTitle`, `accDescr`, `click`, `scale`, `hide empty description`, floating notes (`note "text" as N1`), comments (`%%` and `#`), directives (`%%{init}%%`) and front matter are ignored. A `;` is an error, as in Mermaid.
+
+Export doesn't draw other diagram types (entity relationship, timelines and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 

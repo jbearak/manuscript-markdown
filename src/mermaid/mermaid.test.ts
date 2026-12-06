@@ -42,6 +42,8 @@ const GALLERY: Record<string, string> = {
   pieWhole: 'pie\n  accTitle: One slice\n  "All of it" : 99.5\n  "A sliver" : 0.4 %% under 1%, in the legend only',
   classes: 'classDiagram\n  note "From Duck till Zebra"\n  Animal <|-- Duck\n  note for Duck "can fly<br>can swim"\n  Animal <|-- Fish\n  Animal : +int age\n  Animal: +isMammal()\n  class Duck{\n    <<bird>>\n    +String beakColor\n    +swim()$\n    +quack()* bool\n  }\n  Duck "1" *-- "2" Wing : has\n  Fish o-- Fin\n  Fish ..> Water\n  Fish ..|> Swimmer\n  Wing -- Feather\n  Fin .. Scale\n  Swimmer --() Diving',
   classNamespaces: 'classDiagram\n  direction LR\n  namespace Shop["Online shop"] {\n    class Customer {\n      +String name\n    }\n    class Order~T~ {\n      +total() Money\n    }\n  }\n  namespace Pay.Cards {\n    class Card\n  }\n  Customer "1" --> "*" Order : places\n  Order --> Card : paid by\n  Card <|--|> Order\n  class Order:::hot\n  classDef hot fill:#ffe0e0',
+  state: 'stateDiagram-v2\n  [*] --> Draft\n  Draft --> Submitted : submit\n  state Review {\n    [*] --> Screening\n    state Decide <<choice>>\n    Screening --> Decide\n  }\n  Submitted --> Review\n  Review --> Published : approved\n  note right of Published : Public now\n  Published --> [*]',
+  stateConcurrent: 'stateDiagram\n  direction LR\n  state fork_state <<fork>>\n  [*] --> fork_state\n  fork_state --> Active\n  state Active {\n    a1 --> a2\n    --\n    b1 --> b2\n  }\n  s1 : Title\n  s1 : Body\n  fork_state --> s1\n  s1 --> x\n  state Outer {\n    x --> y\n  }\n  classDef hot fill:#f96\n  class y hot',
 };
 
 /** The box a shape covers */
