@@ -4,10 +4,14 @@
 // of boxes along the shorter side, adding a box to a row while that
 // brings the row's boxes nearer square. A section keeps a band at its top
 // for its header (25 px) and 10 px round its rows, which are `padding`
-// apart; coordinates are rounded to whole pixels, as Mermaid's are. The
-// canvas is Mermaid's, nodeWidth by nodeHeight times ten (1000 by 400 by
-// default), scaled down to fit a 6.5-inch column where it's wider; the
-// picture is cropped to what's drawn, with diagramPadding round it, as
+// apart; coordinates are rounded to whole pixels, as Mermaid's are. It's
+// laid out on Mermaid's canvas, nodeWidth by nodeHeight times ten (1000 by
+// 400 by default), with Mermaid's paddings, so its boxes are Mermaid's;
+// then the boxes, their outlines and the header band are scaled down to
+// fit a 6.5-inch column where the canvas is wider, the text not. A
+// section or leaf with a value above 0 that rounds to no width or height
+// is drawn as a hairline, never left out. The picture is cropped to
+// what's drawn, with diagramPadding (in the picture's px) round it, as
 // Mermaid's viewBox is, and the title centered above.
 //
 // What's drawn, in Mermaid's order: each section (but the root, which is
@@ -44,7 +48,7 @@ import type { TreemapChart, TreemapNode } from './treemap-parse';
 const T = THEME.treemap;
 const PHI = (1 + Math.sqrt(5)) / 2;
 
-/** A node laid out: its box, in the canvas's px, and its palette color */
+/** A node laid out: its box, in px of Mermaid's canvas, and its palette color */
 export interface PlacedNode {
   node: TreemapNode;
   /** 1 for the rows indented least */
@@ -64,7 +68,9 @@ export interface TreemapLayout {
   /** Sections by depth, the larger first at each, then leaves in the order
    *  of the tree: the order they're drawn in */
   nodes: PlacedNode[];
-  /** Where a canvas point (x, y) is in the picture: (x + dx, y + dy) */
+  /** Where a canvas point (x, y) is in the picture: (x * scale + dx,
+   *  y * scale + dy) */
+  scale: number;
   dx: number;
   dy: number;
   width: number;
@@ -175,9 +181,11 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   for (const c of root.children) c.parent = undefined;
   if (!Number.isFinite(root.value)) throw new MermaidError('The treemap\'s values are too large to draw');
   const canvasW = chart.nodeWidth * 10, canvasH = chart.nodeHeight * 10;
-  const scale = Math.min(1, T.fitWidth / canvasW);
-  root.x1 = Math.max(60, canvasW * scale);
-  root.y1 = Math.max(60, Math.min(2000, canvasH * scale));
+  // Laid out at Mermaid's size, with its paddings, then scaled, so that the
+  // boxes are Mermaid's; a picture at most 2000 px tall
+  root.x1 = Math.max(60, canvasW);
+  const scale = Math.min(1, T.fitWidth / root.x1);
+  root.y1 = Math.max(60, Math.min(2000 / scale, canvasH));
   tile(root, chart.padding);
 
   // Sections breadth first, each depth's the larger first, as d3 gives them
@@ -195,19 +203,19 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   for (const p of leaves) p.color = p.parent ? p.parent.color : T.plainColor;
 
   const nodes = [...sections, ...leaves];
-  const drawn = nodes.filter(p => p.x1 > p.x0 && p.y1 > p.y0);
+  const drawn = nodes.filter(p => p.value > 0);
   const box = drawn.length
     ? { x0: -maxOf(drawn.map(p => -p.x0)), y0: -maxOf(drawn.map(p => -p.y0)), x1: maxOf(drawn.map(p => p.x1)), y1: maxOf(drawn.map(p => p.y1)) }
     : { x0: 0, y0: 0, x1: root.x1, y1: root.y1 };
   // Room for the outlines, which reach half their width past their boxes
-  const reach = maxOf(drawn.map(p => (p.node.style.strokeWidth ?? (isSection(p) ? T.sectionStrokeWidth : T.leafStrokeWidth)) / 2), 0);
-  const pad = Math.max(chart.diagramPadding, reach);
-  const mapW = box.x1 - box.x0;
+  const reach = maxOf(drawn.map(p => (p.node.style.strokeWidth ?? (isSection(p) ? T.sectionStrokeWidth : T.leafStrokeWidth)) * scale / 2), 0);
+  const pad = Math.max(chart.diagramPadding, reach + T.hairline / 2);
+  const mapW = (box.x1 - box.x0) * scale;
   const titleLines = chart.title ? wrapText(chart.title, T.titleFontSize, mapW, true) : [];
   const titleW = linesWidth(titleLines, T.titleFontSize, true);
   const width = Math.max(mapW + 2 * pad, titleW + 2 * T.margin);
   const top = titleLines.length ? Math.max(pad, T.margin) + titleLines.length * T.titleLineHeight + T.titleGap : pad;
-  return { nodes, dx: (width - mapW) / 2 - box.x0, dy: top - box.y0, width, height: top + (box.y1 - box.y0) + pad, titleLines };
+  return { nodes, scale, dx: (width - mapW) / 2 - box.x0 * scale, dy: top - box.y0 * scale, width, height: top + (box.y1 - box.y0) * scale + pad, titleLines };
 }
 
 /** How a valueFormat writes a value: d3-format's specifier, or one of
@@ -241,7 +249,7 @@ function ellipsize(text: string, size: number, bold: boolean, room: number): str
 
 export function renderTreemap(chart: TreemapChart): Scene {
   const layout = layoutTreemap(chart);
-  const { nodes, dx, dy } = layout;
+  const { nodes, scale, dx, dy } = layout;
   const format = valueFormatter(chart.valueFormat);
   const shapes: Shape[] = [];
   const fills = new Map<PlacedNode, string>();
@@ -263,34 +271,38 @@ export function renderTreemap(chart: TreemapChart): Scene {
     // A class's fill with its own alpha, at the section's or leaf's opacity
     const fill = base === 'none' ? behind : mixColor(behind, base, (section ? T.sectionTint : T.leafTint) * (p.node.fillAlpha ?? 1));
     fills.set(p, fill);
-    const w = p.x1 - p.x0, h = p.y1 - p.y0;
-    if (w <= 0 || h <= 0) continue;
-    const x = p.x0 + dx, y = p.y0 + dy;
+    if (!(p.value > 0)) continue;
+    // One too small to round to a pixel is a hairline, never left out
+    let w = (p.x1 - p.x0) * scale, h = (p.y1 - p.y0) * scale;
+    let x = p.x0 * scale + dx, y = p.y0 * scale + dy;
+    if (w < T.hairline) { x -= (T.hairline - w) / 2; w = T.hairline; }
+    if (h < T.hairline) { y -= (T.hairline - h) / 2; h = T.hairline; }
     const ownStroke = style.stroke && style.stroke !== 'none' ? style.stroke : undefined;
     const stroke = section
       ? mixColor(behind, ownStroke ?? mixColor(pastel(p.color), '#000000', T.peerShade), T.sectionStrokeTint)
       : ownStroke ?? pastel(p.color);
     shapes.push({
       kind: 'rect', x, y, w, h,
-      paint: { fill, stroke: style.stroke === 'none' ? 'none' : stroke, strokeWidth: style.strokeWidth ?? (section ? T.sectionStrokeWidth : T.leafStrokeWidth), dash: style.dash },
+      paint: { fill, stroke: style.stroke === 'none' ? 'none' : stroke, strokeWidth: (style.strokeWidth ?? (section ? T.sectionStrokeWidth : T.leafStrokeWidth)) * scale, dash: style.dash },
     });
     const color = textColor(fill, style.color);
     const value = chart.showValues && p.value ? format(p.value) : '';
 
     if (section) {
       // No header in a section too short for its band
-      if (h < T.headerHeight) continue;
-      const cy = y + T.headerHeight / 2;
+      const band = T.headerHeight * scale, labelX = T.sectionLabelX * scale, valueRight = T.sectionValueRight * scale;
+      if (h < band) continue;
+      const cy = y + band / 2;
       const valueW = value ? textWidth(value, T.sectionValueFontSize) : 0;
-      const showValue = value !== '' && T.sectionLabelX + T.sectionValueRight + valueW <= w;
-      const room = w - T.sectionLabelX - (showValue ? T.sectionValueRight + valueW + T.labelValueGap : T.sectionLabelX);
+      const showValue = value !== '' && labelX + valueRight + valueW <= w;
+      const room = w - labelX - (showValue ? valueRight + valueW + T.labelValueGap * scale : labelX);
       const bold = style.bold ?? true;
       const label = ellipsize(p.node.name, T.sectionFontSize, bold, room);
       if (label) {
-        shapes.push({ kind: 'text', x: x + T.sectionLabelX, y: cy, lines: [label], size: T.sectionFontSize, lineHeight: T.sectionFontSize * 1.25, bold, italic: style.italic, anchor: 'start', color });
+        shapes.push({ kind: 'text', x: x + labelX, y: cy, lines: [label], size: T.sectionFontSize, lineHeight: T.sectionFontSize * 1.25, bold, italic: style.italic, anchor: 'start', color });
       }
       if (showValue) {
-        shapes.push({ kind: 'text', x: x + w - T.sectionValueRight, y: cy, lines: [value], size: T.sectionValueFontSize, lineHeight: T.sectionValueFontSize * 1.25, italic: true, bold: style.bold, anchor: 'end', color });
+        shapes.push({ kind: 'text', x: x + w - valueRight, y: cy, lines: [value], size: T.sectionValueFontSize, lineHeight: T.sectionValueFontSize * 1.25, italic: true, bold: style.bold, anchor: 'end', color });
       }
       continue;
     }

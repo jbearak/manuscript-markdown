@@ -177,15 +177,15 @@ describe('treemaps: layout', () => {
 describe('treemaps: drawing', () => {
   it('draws each section with its name at the left of its header band and its total at the right', () => {
     const s = scene(BASIC);
-    const { nodes, dx, dy } = layoutTreemap(parse(BASIC));
+    const { nodes, dx, dy, scale } = layoutTreemap(parse(BASIC));
     for (const name of ['Category A', 'Category B']) {
       const p = nodes.find(n => n.node.name === name)!;
       const label = text(s, name)!;
       expect(label.bold).toBe(true);
       expect(label.anchor).toBe('start');
-      expect(label.x).toBeGreaterThan(dx + p.x0);
-      expect(label.y - label.size / 2).toBeGreaterThan(dy + p.y0);
-      expect(label.y + label.size / 2).toBeLessThan(dy + p.y0 + T.headerHeight);
+      expect(label.x).toBeGreaterThan(dx + p.x0 * scale);
+      expect(label.y - label.size / 2).toBeGreaterThan(dy + p.y0 * scale);
+      expect(label.y + label.size / 2).toBeLessThan(dy + (p.y0 + T.headerHeight) * scale);
       const value = text(s, name === 'Category A' ? '30' : '40')!;
       expect(value.anchor).toBe('end');
       expect(value.italic).toBe(true);
@@ -202,12 +202,13 @@ describe('treemaps: drawing', () => {
       expect(val.size).toBeLessThan(label.size);
     }
     // No leaf's text is wider or taller than its box
-    const { nodes, dx, dy } = layoutTreemap(parse(HIERARCHY));
+    const { nodes, dx, dy, scale } = layoutTreemap(parse(HIERARCHY));
     for (const p of nodes.filter(n => !n.node.children)) {
-      for (const t of texts(s).filter(t => t.anchor === 'middle' && Math.abs(t.x - (dx + (p.x0 + p.x1) / 2)) < 0.01 && t.y > dy + p.y0 && t.y < dy + p.y1)) {
-        expect(textWidth(t.lines[0], t.size, t.bold)).toBeLessThanOrEqual(p.x1 - p.x0);
-        expect(t.y - t.size / 2).toBeGreaterThanOrEqual(dy + p.y0);
-        expect(t.y + t.size / 2).toBeLessThanOrEqual(dy + p.y1);
+      const [x0, y0, x1, y1] = [dx + p.x0 * scale, dy + p.y0 * scale, dx + p.x1 * scale, dy + p.y1 * scale];
+      for (const t of texts(s).filter(t => t.anchor === 'middle' && Math.abs(t.x - (x0 + x1) / 2) < 0.01 && t.y > y0 && t.y < y1)) {
+        expect(textWidth(t.lines[0], t.size, t.bold)).toBeLessThanOrEqual(x1 - x0);
+        expect(t.y - t.size / 2).toBeGreaterThanOrEqual(y0);
+        expect(t.y + t.size / 2).toBeLessThanOrEqual(y1);
       }
     }
   });
@@ -251,7 +252,8 @@ describe('treemaps: drawing', () => {
     const styled = scene('"S":::sec\n  "a": 1:::leaf\n  "b": 2\nclassDef leaf fill:#ff0000,stroke:#00ff00,stroke-width:5px\nclassDef sec fill:#0000ff');
     const leafA = (s: Scene) => rects(s)[rects(s).length - 1];
     expect(leafA(styled).paint.fill).not.toBe(leafA(plain).paint.fill);
-    expect(leafA(styled).paint).toMatchObject({ stroke: '#00ff00', strokeWidth: 5 });
+    // Its stroke width in px of Mermaid's canvas, scaled with the boxes
+    expect(leafA(styled).paint).toMatchObject({ stroke: '#00ff00', strokeWidth: 5 * T.fitWidth / 1000 });
     // Tinted, as Mermaid draws a leaf at 30% over its section and a section at 60%
     expect(leafA(styled).paint.fill).toMatch(/^#[0-9a-f]{6}$/);
     const section = (s: Scene) => rects(s)[0];
@@ -266,6 +268,28 @@ describe('treemaps: drawing', () => {
     expect(fill('#ff0000')).toBe('#ffb3b3');
     // A later fill, its alpha with it, over an earlier one
     expect(rects(scene('"hot": 1:::hot\nclassDef hot fill:#ff000033\nclassDef hot fill:#ff0000'))[0].paint.fill).toBe('#ffb3b3');
+  });
+
+  it('lays out on Mermaid\'s canvas with its paddings, then scales the picture, so a small leaf keeps its tile', () => {
+    const { nodes, scale } = layoutTreemap(parse('"Budget"\n  "Payroll": 98500\n  "Supplies": 1500'));
+    const supplies = nodes.find(n => n.node.name === 'Supplies')!;
+    // d3's tile at Mermaid's 1000 by 400
+    expect([supplies.x1 - supplies.x0, supplies.y1 - supplies.y0]).toEqual([5, 310]);
+    expect(scale).toBeCloseTo(T.fitWidth / 1000, 6);
+    expect(rects(scene('"Budget"\n  "Payroll": 98500\n  "Supplies": 1500'))).toHaveLength(3);
+  });
+
+  it('draws every section and leaf with a value above 0, as a hairline at least', () => {
+    // A leaf too small to round to a pixel, and a section the padding closes up
+    expect(rects(scene('"S"\n  "big": 1000000\n  "tiny": 0.001'))).toHaveLength(3);
+    expect(rects(scene('"Big": 1000000\n"S"\n  "a": 0.001\n  "b": 0.002'))).toHaveLength(4);
+    const leaf = fc.integer({ min: 1, max: 1_000_000 });
+    fc.assert(fc.property(fc.array(fc.array(leaf, { minLength: 1, maxLength: 8 }), { minLength: 1, maxLength: 5 }), groups => {
+      const body = groups.map((g, i) => '"S' + i + '"\n' + g.map((v, j) => '  "l' + j + '": ' + v).join('\n')).join('\n');
+      const drawn = rects(scene(body));
+      expect(drawn).toHaveLength(groups.length + groups.flat().length);
+      for (const r of drawn) expect(Math.min(r.w, r.h)).toBeGreaterThan(0);
+    }), { numRuns: 100 });
   });
 
   it('formats values with valueFormat, and hides them with showValues: false', () => {
@@ -283,8 +307,8 @@ describe('treemaps: drawing', () => {
   it('puts the title above and keeps diagramPadding round the treemap', () => {
     const s = scene('title Where the money goes\n' + BASIC);
     const title = text(s, 'Where the money goes')!;
-    const { nodes, dy } = layoutTreemap(parse('title Where the money goes\n' + BASIC));
-    const top = Math.min(...nodes.filter(n => n.depth === 1).map(n => n.y0)) + dy;
+    const { nodes, dy, scale } = layoutTreemap(parse('title Where the money goes\n' + BASIC));
+    const top = Math.min(...nodes.filter(n => n.depth === 1).map(n => n.y0)) * scale + dy;
     expect(title.y).toBeLessThan(s.height / 2);
     expect(top).toBeGreaterThanOrEqual(title.y + T.titleLineHeight / 2 + T.titleGap);
     expect(rects(s).every(r => r.y >= top)).toBe(true);

@@ -247,7 +247,8 @@ export const THEME = {
     /** Mermaid's canvas (nodeWidth by nodeHeight, times ten) is scaled to
      *  this width where it's wider, a 6.5-inch column */
     fitWidth: 624,
-    /** A section's header band, and the room round its rows */
+    /** A section's header band, and the room round its rows, in px of
+     *  Mermaid's canvas, as are the strokes and header offsets below */
     headerHeight: 25,
     sectionPad: 10,
     /** A palette color is first lightened to this share of itself, as
@@ -262,6 +263,8 @@ export const THEME = {
     sectionStrokeTint: 0.4,
     sectionStrokeWidth: 2,
     leafStrokeWidth: 3,
+    /** The least width or height a box with a value is drawn at */
+    hairline: 0.5,
     /** Leaves at the top level, outside any section */
     plainColor: '#50617d',
     textColor: '#1b2430',
