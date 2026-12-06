@@ -417,3 +417,24 @@ describe('class diagrams: review round 1', () => {
     expect(d.interfaces.map(i => i.label)).toEqual(['D']);
   });
 });
+
+describe('class diagrams: review round 2', () => {
+  it('reads braces in a quoted field as text, and closes each namespace a body\'s line ends', () => {
+    const d = parse('  namespace N { note "{" }\n  namespace M { class `x{y` }\n  namespace A { namespace B { class C { +x }}}\n  namespace P {\n    namespace Q {\n      class R {\n        +y\n      }}}\n  class Outside');
+    expect(d.notes.map(n => [n.text, n.namespace])).toEqual([['{', 'N']]);
+    expect(d.classes.get('x{y')!.namespace).toBe('M');
+    expect(d.classes.get('C')!).toMatchObject({ namespace: 'A.B', attributes: [{ text: '+x', classifier: '' }] });
+    expect(d.classes.get('R')!.namespace).toBe('P.Q');
+    expect(d.classes.get('Outside')!.namespace).toBeUndefined();
+    expect(error('  namespace A { class C { +x }}}')).toBe('} without a namespace (line 2)');
+  });
+
+  it('reads a dependency mark spelled either way round, and a backtick name after an o', () => {
+    const d = parse('  A -- < B\n  C > -- D\n  E -- <| F\n  G |> .. H\n  I -- o`other`');
+    expect(d.relations.map(r => [r.from, r.tail, r.head, r.to])).toEqual([
+      ['A', 'none', 'dependency', 'B'], ['C', 'dependency', 'none', 'D'], ['E', 'none', 'extension', 'F'],
+      ['G', 'extension', 'none', 'H'], ['I', 'none', 'aggregation', 'other'],
+    ]);
+    expect(parse('  P -- obj').relations[0]).toMatchObject({ head: 'none', to: 'obj' });
+  });
+});

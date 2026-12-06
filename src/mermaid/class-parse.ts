@@ -91,8 +91,9 @@ const LABEL = String.raw`\[\s*"([^"]*)"\s*\]`;
 const CLASS_RE = new RegExp('^class\\s+(' + NAME + ')\\s*(?:' + LABEL + ')?\\s*(?::::([\\w-]+))?\\s*(?:<<\\s*(.*?)\\s*>>)?\\s*(\\{.*)?$', 'u');
 const RELATION_RE = new RegExp('^(' + NAME + ')\\s*(?:"([^"]*)"\\s*)?'
   // A mark may stand apart from its line, as Mermaid's lexer reads it; an o
-  // apart from it only where a space or quote follows (-- obj is a class)
-  + '(<\\||\\*|(?<![\\p{L}\\p{N}_])o|<|\\(\\))?\\s*(--|\\.\\.)\\s*(\\|>|\\*|>|\\(\\)|(?<=[-.])o|o(?=[\\s"]))?'
+  // apart from it only where a space, quote or backtick follows (-- obj is
+  // a class). Its lexer reads < and > alike, and <| and |>, at either end.
+  + '(<\\||\\|>|\\*|(?<![\\p{L}\\p{N}_])o|<|>|\\(\\))?\\s*(--|\\.\\.)\\s*(\\|>|<\\||\\*|>|<|\\(\\)|(?<=[-.])o|o(?=[\\s"`]))?'
   + '\\s*(?:"([^"]*)"\\s*)?(' + NAME + ')\\s*(?::(.*))?$', 'u');
 const MEMBER_RE = new RegExp('^(' + NAME + ')\\s*:(.*)$', 'u');
 const BARE_RE = new RegExp('^' + NAME + '$', 'u');
@@ -100,8 +101,7 @@ const ANNOTATION_RE = new RegExp('^<<\\s*(.*?)\\s*>>\\s*(' + NAME + ')$', 'u');
 const NOTE_FOR_RE = new RegExp('^note\\s+for\\s+(' + NAME + ')\\s*"([^"]*)"$', 'u');
 const NAMESPACE_RE = new RegExp('^namespace\\s+(`[^`]+`|' + WORD + ')\\s*(?:' + LABEL + ')?\\s*\\{(.*)$', 'u');
 
-const START: Record<string, RelationEnd> = { '<|': 'extension', '*': 'composition', o: 'aggregation', '<': 'dependency', '()': 'lollipop' };
-const END: Record<string, RelationEnd> = { '|>': 'extension', '*': 'composition', o: 'aggregation', '>': 'dependency', '()': 'lollipop' };
+const MARKS: Record<string, RelationEnd> = { '<|': 'extension', '|>': 'extension', '*': 'composition', o: 'aggregation', '<': 'dependency', '>': 'dependency', '()': 'lollipop' };
 
 /** A name's id and generic type: `Square~Shape~` is Square and Shape */
 function splitName(raw: string): { id: string; type: string } {
@@ -202,6 +202,11 @@ function scan(line: string): { text: string; open: boolean } {
   return { text, open: quote };
 }
 
+/** `t` without its quoted fields and backtick names, whose braces are text */
+function structure(t: string): string {
+  return t.replace(/"[^"]*"|`[^`]*`/g, '');
+}
+
 const DIRECTIONS = new Set(['TB', 'BT', 'LR', 'RL']);
 
 /** The class diagram in `source`, whose first line is its header */
@@ -239,11 +244,14 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
   };
   const noteText = (s: string) => decodeLabel(s).replace(/\\n/g, '\n');
 
-  /** After a class body's }: nothing, or the } of the namespace it's in */
+  /** After a class body's }: nothing, or the }s of the namespaces it's in */
   const afterBody = (tail: string, line: number) => {
-    if (!tail) return;
-    if (tail === '}' && stack.length) { stack.pop(); return; }
-    throw new MermaidError('Unexpected "' + tail + '" after a class\'s body', line);
+    if (!/^[\s}]*$/.test(tail)) throw new MermaidError('Unexpected "' + tail + '" after a class\'s body', line);
+    for (const c of tail) {
+      if (c !== '}') continue;
+      if (!stack.length) throw new MermaidError('} without a namespace', line);
+      stack.pop();
+    }
   };
 
   const statement = (t: string, line: number): void => {
@@ -256,7 +264,7 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
       return;
     }
     // In a namespace, a } may end the line of its last statement
-    if (ns && t.endsWith('}') && !t.includes('{')) {
+    if (ns && t.endsWith('}') && !structure(t).includes('{')) {
       statement(t.slice(0, -1).trim(), line);
       statement('}', line);
       return;
@@ -323,7 +331,7 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
     if ((m = RELATION_RE.exec(t))) {
       const [, a, card1, start, stroke, end, card2, b, label] = m;
       if (d.relations.length >= MAX_EDGES) throw new MermaidError('Too many relations to draw (at most ' + MAX_EDGES + ')', line);
-      const tail = start ? START[start] : 'none', head = end ? END[end] : 'none';
+      const tail = start ? MARKS[start] : 'none', head = end ? MARKS[end] : 'none';
       let from: string, to: string;
       // A lollipop facing a plain end is an interface of its own
       const iface = (raw: string) => {
