@@ -446,4 +446,11 @@ describe('git graphs: as Mermaid reads and places them', () => {
       .toEqual([['showCommitLabel', 'false'], ['showBranches', 'false']]);
     expect(texts(draw('%%{init: {"config":{"showBranches":false},"gitGraph":{"showBranches":true}}}%%\ngitGraph\n  commit id: "a"')).map(t => t.lines[0])).toEqual(['a']);
   });
+
+  it('finds a branch\'s head by its id, as Mermaid does, so a later commit with the same id is that head', () => {
+    expect(error('gitGraph\n  commit id:"root"\n  branch feature\n  commit id:"root"\n  checkout main\n  merge feature')).toMatch(/\(line 6\)$/);
+    const g = parseGitGraph('gitGraph\n  commit id:"root"\n  branch feature\n  commit id:"root"\n  checkout main\n  commit id: "next"');
+    // Both commits named root are drawn; main's head is the later one
+    expect(g.commits.map(c => [c.id, c.branch, c.parents])).toEqual([['root', 'main', []], ['root', 'feature', [0]], ['next', 'main', [1]]]);
+  });
 });

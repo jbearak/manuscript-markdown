@@ -25,7 +25,8 @@
 // merge's id already taken, and a cherry-pick of a commit that doesn't
 // exist, is on the current branch, or is a merge without its parent:.
 // Two commits may have the same id, as in Mermaid's own example: each is
-// drawn, and the id refers to the later one, as Mermaid's map of ids does.
+// drawn, and the id refers to the later one, as Mermaid's map of ids does,
+// a branch's head too, since Mermaid keeps a head as its id.
 // A commit without an id gets one as Mermaid's do, its number, a dash and
 // seven hex digits, here the same each time.
 
@@ -168,17 +169,22 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
 
   // The database
   const branchOrder = new Map<string, number>([[mainName, mainOrder]]);
-  const heads = new Map<string, number | undefined>([[mainName, undefined]]);
+  // Each branch's head by its id, found when used, as Mermaid finds it, so
+  // the latest commit with that id is the head
+  const heads = new Map<string, string | undefined>([[mainName, undefined]]);
   const byId = new Map<string, number>();
   let current = mainName;
-  const headOf = (branch: string) => heads.get(branch);
+  const headOf = (branch: string) => {
+    const id = heads.get(branch);
+    return id === undefined ? undefined : byId.get(id);
+  };
   const add = (c: Omit<GitCommit, 'id'> & { id?: string }, at: number): void => {
     if (graph.commits.length >= MAX_COMMITS) throw new MermaidError('Too many commits to draw (at most ' + MAX_COMMITS + ')', at);
     const seq = graph.commits.length;
     const commit = { ...c, id: c.id ?? madeUpId(seq) };
     graph.commits.push(commit);
     byId.set(commit.id, seq);
-    heads.set(current, seq);
+    heads.set(current, commit.id);
   };
 
   for (const stmt of lines) {
@@ -228,7 +234,7 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
         const { out } = options(['order'], 2);
         if (heads.has(branch)) throw new MermaidError('Branch "' + branch + '" already exists: switch to it with "checkout ' + branch + '"', at);
         if (heads.size >= MAX_BRANCHES) throw new MermaidError('Too many branches to draw (at most ' + MAX_BRANCHES + ')', at);
-        heads.set(branch, headOf(current));
+        heads.set(branch, heads.get(current));
         branchOrder.set(branch, Number(last(out, 'order') ?? 0));
         current = branch;
         break;
