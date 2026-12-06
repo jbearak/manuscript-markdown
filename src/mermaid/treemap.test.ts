@@ -1,0 +1,320 @@
+import { describe, expect, it } from 'bun:test';
+import fc from 'fast-check';
+import { convertDocx } from '../converter';
+import { convertMdToDocx } from '../md-to-docx';
+import { contrastRatio, MermaidError } from './common';
+import { renderMermaid } from './index';
+import { sceneToPng } from './raster';
+import type { Scene, Shape } from './scene';
+import { textWidth } from './text-metrics';
+import { THEME } from './theme';
+import { MAX_TREEMAP_NODES, parseTreemap, type TreemapNode } from './treemap-parse';
+import { layoutTreemap, renderTreemap, type PlacedNode } from './treemap-render';
+
+const T = THEME.treemap;
+const parse = (body: string, frontMatter?: string) => parseTreemap('treemap-beta\n' + body, 1, frontMatter);
+const scene = (body: string, frontMatter?: string) => renderTreemap(parse(body, frontMatter));
+const error = (source: string) => { const r = renderMermaid(source); return r.ok ? '' : r.error; };
+type Rect = Extract<Shape, { kind: 'rect' }>;
+type Text = Extract<Shape, { kind: 'text' }>;
+const rects = (s: Scene) => s.shapes.filter((x): x is Rect => x.kind === 'rect');
+const texts = (s: Scene) => s.shapes.filter((x): x is Text => x.kind === 'text');
+const text = (s: Scene, line: string) => texts(s).find(t => t.lines.join(' ') === line);
+/** A node as names and values, for comparing trees */
+const shape = (n: TreemapNode): unknown => n.children ? { [n.name]: n.children.map(shape) } : { [n.name]: n.value };
+
+const BASIC = '"Category A"\n    "Item A1": 10\n    "Item A2": 20\n"Category B"\n    "Item B1": 15\n    "Item B2": 25';
+const HIERARCHY = '"Products"\n    "Electronics"\n        "Phones": 50\n        "Computers": 30\n        "Accessories": 20\n    "Clothing"\n        "Men\'s": 40\n        "Women\'s": 40';
+
+describe('treemaps: reading', () => {
+  it('nests sections and leaves by their indentation, as the docs\' syntax example has them', () => {
+    const chart = parse('"Section 1"\n    "Leaf 1.1": 12\n    "Section 1.2"\n      "Leaf 1.2.1": 12\n"Section 2"\n    "Leaf 2.1": 20\n    "Leaf 2.2": 25');
+    expect(chart.nodes.map(shape)).toEqual([
+      { 'Section 1': [{ 'Leaf 1.1': 12 }, { 'Section 1.2': [{ 'Leaf 1.2.1': 12 }] }] },
+      { 'Section 2': [{ 'Leaf 2.1': 20 }, { 'Leaf 2.2': 25 }] },
+    ]);
+    expect(chart.title).toBeUndefined();
+  });
+
+  it('reads `treemap` as well, tabs as indentation, and a line indented less as a sibling of what is above it at that depth', () => {
+    const chart = parseTreemap('treemap\n"A"\n\t"a1": 1\n\t"B"\n\t\t"b1": 2\n\t"a2": 3\n"C": 4');
+    expect(chart.nodes.map(shape)).toEqual([{ A: [{ a1: 1 }, { B: [{ b1: 2 }] }, { a2: 3 }] }, { C: 4 }]);
+    // A row under a leaf belongs to the leaf's section, as Mermaid builds the tree
+    expect(parse('"A"\n  "a": 1\n    "b": 2').nodes.map(shape)).toEqual([{ A: [{ a: 1 }, { b: 2 }] }]);
+  });
+
+  it('reads a title, accessibility lines, comments, blank lines, single quotes, a comma and spaces around the separator', () => {
+    const chart = parse('title Budget  2025 %% a note\naccTitle: Budget\naccDescr: Where it goes\naccDescr {\n  over two\n  lines\n}\n%% a comment\n%%{init: {"theme": "dark"}}%%\n\n\'Ops\'\n    "Pay" : 1,200.5\n    "Kit",30   %% trailing\n    "Rent" :7');
+    expect(chart.title).toBe('Budget  2025');
+    expect(chart.nodes.map(shape)).toEqual([{ Ops: [{ Pay: 1200.5 }, { Kit: 30 }, { Rent: 7 }] }]);
+  });
+
+  it('reads classDef and :::, on sections and leaves, a classDef after its use and one written twice', () => {
+    const chart = parse('"Section 1":::hot\n    "Leaf 1.1": 12:::cool\n    "Leaf 1.2": 3:::nothing\nclassDef hot fill:red,color:blue,stroke:#FFD600;\nclassDef cool fill:#f96\n  classDef cool stroke-width:2px; %% merged');
+    const [section] = chart.nodes;
+    expect(section.style).toEqual({ fill: '#ff0000', color: '#0000ff', stroke: '#ffd600' });
+    expect(section.children![0].style).toEqual({ fill: '#ff9966', strokeWidth: 2 });
+    // A class never defined adds nothing
+    expect(section.children![1].style).toEqual({});
+  });
+
+  it('reads entity codes and line breaks in a name as one line of text', () => {
+    expect(parse('"A #amp; B<br>C": 1').nodes[0].name).toBe('A & B C');
+    expect(parse('"": 1').nodes[0].name).toBe('');
+  });
+
+  it('reads the settings that change the drawing from the front matter, and its title where the chart has none', () => {
+    const fm = 'title: From front matter\nconfig:\n  theme: forest\n  treemap:\n    padding: 4\n    diagramPadding: 20\n    showValues: false\n    nodeWidth: 50\n    nodeHeight: 30\n    valueFormat: \'$0,0\'';
+    const chart = parse('"A": 1', fm);
+    expect(chart).toMatchObject({ title: 'From front matter', padding: 4, diagramPadding: 20, showValues: false, nodeWidth: 50, nodeHeight: 30, valueFormat: '$0,0' });
+    expect(parse('title Own\n"A": 1', fm).title).toBe('Own');
+    // Mermaid's defaults where none is given, or one can't be read
+    expect(parse('"A": 1', 'config:\n  treemap:\n    padding: lots\n    showValues: maybe')).toMatchObject({ padding: 10, diagramPadding: 8, showValues: true, nodeWidth: 100, nodeHeight: 40, valueFormat: ',' });
+  });
+
+  it('refuses what Mermaid\'s grammar has no place for, on its line', () => {
+    expect(error('treemap-beta\n"A"\n  "b": x')).toBe('Expected a number after "b": (line 3)');
+    expect(error('treemap-beta\n"A"\n  "b": -1')).toBe('Expected a number after "b": (line 3)');
+    expect(error('treemap-beta\n"A"\n  "b": .')).toBe('"b" has a value that isn\'t a number, "." (line 3)');
+    expect(error('treemap-beta\n"A"\n  b: 1')).toBe('Unexpected "b: 1" (line 3)');
+    expect(error('treemap-beta\n"A"\n  "b: 1')).toBe('Unexpected ""b: 1" (line 3)');
+    expect(error('treemap-beta\n"A" 5')).toBe('Unexpected "5" (line 2)');
+    expect(error('treemap-beta\n"A": 5 6')).toBe('Unexpected "6" (line 2)');
+    expect(error('treemap-beta\n"A":::')).toBe('Expected a class name after ::: (line 2)');
+    expect(error('treemap-beta\nclassDef\n"A": 1')).toBe('Expected a class name after classDef (line 2)');
+    expect(error('treemap-betax\n"A": 1')).toBe('Unexpected "x" (line 1)');
+    // Counted from the source's own first line
+    expect(error('---\ntitle: x\n---\n%% note\ntreemap-beta\n  "a": nope')).toMatch(/\(line 6\)$/);
+  });
+
+  it('draws no picture of a treemap with nothing in it, or nothing above 0, and refuses too many nodes', () => {
+    expect(renderMermaid('treemap-beta\ntitle Nothing yet')).toEqual({ ok: false, error: 'Empty diagram' });
+    expect(renderMermaid('treemap-beta\n"A"\n  "b": 0')).toEqual({ ok: false, error: 'Empty diagram' });
+    const many = Array.from({ length: MAX_TREEMAP_NODES + 1 }, (_, i) => '  "n' + i + '": 1').join('\n');
+    expect(error('treemap-beta\n' + many)).toBe('Too many sections and leaves to draw (at most ' + MAX_TREEMAP_NODES + ') (line ' + (MAX_TREEMAP_NODES + 2) + ')');
+  });
+
+  it('never throws but a MermaidError, on any text', () => {
+    const piece = fc.constantFrom('"a"', "'b'", ':', ': ', ',', ':::', 'hot', '1', '2.5', '1,000', '.', '-3', 'title x', 'accTitle: t', 'accDescr {', '}', 'classDef hot fill:red', 'classDef', '%%', '\n', '\n  ', '\n\t', ' ', '"');
+    fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), fc.string({ maxLength: 40 }), (parts, noise) => {
+      for (const body of [parts.join(''), noise]) {
+        try {
+          parseTreemap('treemap-beta\n' + body);
+        } catch (e) {
+          expect(e).toBeInstanceOf(MermaidError);
+        }
+        expect(() => renderMermaid('treemap-beta\n' + body)).not.toThrow();
+      }
+    }), { numRuns: 400 });
+  });
+});
+
+/** The placed nodes of a chart, laid out as it's drawn */
+const placed = (body: string, frontMatter?: string) => layoutTreemap(parse(body, frontMatter));
+const area = (p: PlacedNode) => (p.x1 - p.x0) * (p.y1 - p.y0);
+const overlaps = (a: PlacedNode, b: PlacedNode) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+describe('treemaps: layout', () => {
+  it('gives each leaf an area in proportion to its value, larger first', () => {
+    const { nodes } = placed('"S"\n  "a": 10\n  "b": 40\n  "c": 20\n  "d": 30');
+    const leaves = nodes.filter(p => !p.node.children);
+    expect(leaves.map(p => p.node.name)).toEqual(['b', 'd', 'c', 'a']);
+    const total = leaves.reduce((s, p) => s + area(p), 0);
+    // Rounded to whole pixels, as Mermaid's are
+    for (const p of leaves) expect(area(p) / total).toBeCloseTo(p.node.value! / 100, 1);
+    for (const p of nodes) for (const v of [p.x0, p.y0, p.x1, p.y1]) expect(Number.isInteger(v)).toBe(true);
+  });
+
+  it('keeps siblings apart by the padding, and children inside their section, below its header band', () => {
+    for (const padding of [10, 3]) {
+      const { nodes } = placed(HIERARCHY, 'config:\n  treemap:\n    padding: ' + padding);
+      for (const p of nodes) {
+        const parent = p.parent;
+        if (parent && parent.depth > 0) {
+          expect(p.x0).toBeGreaterThanOrEqual(parent.x0 + T.sectionPad);
+          expect(p.x1).toBeLessThanOrEqual(parent.x1 - T.sectionPad);
+          expect(p.y0).toBeGreaterThanOrEqual(parent.y0 + T.headerHeight + T.sectionPad);
+          expect(p.y1).toBeLessThanOrEqual(parent.y1 - T.sectionPad);
+        }
+        for (const q of nodes) {
+          if (q === p || q.parent !== p.parent) continue;
+          expect(overlaps(p, q)).toBe(false);
+          // At least the padding between them, give or take rounding
+          const gap = Math.max(q.x0 - p.x1, p.x0 - q.x1, q.y0 - p.y1, p.y0 - q.y1);
+          expect(gap).toBeGreaterThanOrEqual(padding - 1);
+        }
+      }
+    }
+  });
+
+  it('lays out on Mermaid\'s canvas, nodeWidth by nodeHeight tens of px, scaled to fit a 6.5-inch column', () => {
+    const wide = renderTreemap(parse(BASIC));
+    expect(wide.width).toBeLessThanOrEqual(T.fitWidth + 2 * 8 + 1);
+    const ratio = (s: Scene) => s.width / s.height;
+    const tall = renderTreemap(parse(BASIC, 'config:\n  treemap:\n    nodeWidth: 50\n    nodeHeight: 50'));
+    expect(ratio(tall)).toBeLessThan(ratio(wide));
+    expect(tall.width).toBeLessThan(wide.width);
+  });
+});
+
+describe('treemaps: drawing', () => {
+  it('draws each section with its name at the left of its header band and its total at the right', () => {
+    const s = scene(BASIC);
+    const { nodes, dx, dy } = layoutTreemap(parse(BASIC));
+    for (const name of ['Category A', 'Category B']) {
+      const p = nodes.find(n => n.node.name === name)!;
+      const label = text(s, name)!;
+      expect(label.bold).toBe(true);
+      expect(label.anchor).toBe('start');
+      expect(label.x).toBeGreaterThan(dx + p.x0);
+      expect(label.y - label.size / 2).toBeGreaterThan(dy + p.y0);
+      expect(label.y + label.size / 2).toBeLessThan(dy + p.y0 + T.headerHeight);
+      const value = text(s, name === 'Category A' ? '30' : '40')!;
+      expect(value.anchor).toBe('end');
+      expect(value.italic).toBe(true);
+      expect(Math.abs(value.y - label.y)).toBeLessThan(1);
+    }
+  });
+
+  it('labels each leaf with its name and value, centered, fitted to its box', () => {
+    const s = scene(HIERARCHY);
+    for (const [name, value] of [['Phones', '50'], ['Computers', '30'], ["Men's", '40']]) {
+      const label = text(s, name)!, val = text(s, value)!;
+      expect(label.anchor).toBe('middle');
+      expect(val.y).toBeGreaterThan(label.y);
+      expect(val.size).toBeLessThan(label.size);
+    }
+    // No leaf's text is wider or taller than its box
+    const { nodes, dx, dy } = layoutTreemap(parse(HIERARCHY));
+    for (const p of nodes.filter(n => !n.node.children)) {
+      for (const t of texts(s).filter(t => t.anchor === 'middle' && Math.abs(t.x - (dx + (p.x0 + p.x1) / 2)) < 0.01 && t.y > dy + p.y0 && t.y < dy + p.y1)) {
+        expect(textWidth(t.lines[0], t.size, t.bold)).toBeLessThanOrEqual(p.x1 - p.x0);
+        expect(t.y - t.size / 2).toBeGreaterThanOrEqual(dy + p.y0);
+        expect(t.y + t.size / 2).toBeLessThanOrEqual(dy + p.y1);
+      }
+    }
+  });
+
+  it('shrinks a long leaf name to fit, and leaves the name out of a box too small for it', () => {
+    const s = scene('"S"\n  "A very long leaf name that will not fit at the largest size": 50\n  "other": 50\n  "tiny": 0.2');
+    const long = texts(s).find(t => t.lines[0].startsWith('A very long'));
+    expect(long).toBeDefined();
+    expect(long!.size).toBeLessThan(T.leafFontSize);
+    expect(text(s, 'tiny')).toBeUndefined();
+  });
+
+  it('gives sections the palette\'s colors in turn, the larger first, a section of a name used before its color, and leaves their section\'s', () => {
+    const { nodes } = layoutTreemap(parse(BASIC));
+    // Category B (40) is larger, so it comes first
+    expect(nodes.find(n => n.node.name === 'Category B')!.color).toBe(THEME.categorical[0]);
+    expect(nodes.find(n => n.node.name === 'Category A')!.color).toBe(THEME.categorical[1]);
+    for (const p of nodes.filter(n => !n.node.children)) expect(p.color).toBe(p.parent!.color);
+    const twice = layoutTreemap(parse('"X"\n  "Same"\n    "a": 1\n"Same"\n  "b": 2'));
+    const same = twice.nodes.filter(n => n.node.name === 'Same');
+    expect(same).toHaveLength(2);
+    expect(same[0].color).toBe(same[1].color);
+  });
+
+  it('writes each label in a color legible on its box, or the class\'s color', () => {
+    const s = scene(HIERARCHY + '\n"Lots"\n' + THEME.categorical.map((_, i) => '  "S' + i + '"\n    "l' + i + '": ' + (i + 1)).join('\n'));
+    const fills = rects(s).map(r => r.paint.fill!);
+    for (const t of texts(s)) {
+      // On the box most nearly behind it: the last drawn that holds its middle
+      const behind = rects(s).filter(r => t.x >= r.x - 0.01 && t.x <= r.x + r.w + 0.01 && t.y >= r.y && t.y <= r.y + r.h).pop();
+      if (!behind) continue;
+      expect(contrastRatio(behind.paint.fill!, t.color), t.lines[0] + ' on ' + behind.paint.fill).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(fills.length).toBeGreaterThan(0);
+    const styled = scene('"S"\n  "a": 1:::blue\nclassDef blue color:#0000ff');
+    expect(text(styled, 'a')!.color).toBe('#0000ff');
+  });
+
+  it('draws a class\'s fill, stroke and stroke width over the palette\'s', () => {
+    const plain = scene('"S"\n  "a": 1\n  "b": 2');
+    const styled = scene('"S":::sec\n  "a": 1:::leaf\n  "b": 2\nclassDef leaf fill:#ff0000,stroke:#00ff00,stroke-width:5px\nclassDef sec fill:#0000ff');
+    const leafA = (s: Scene) => rects(s)[rects(s).length - 1];
+    expect(leafA(styled).paint.fill).not.toBe(leafA(plain).paint.fill);
+    expect(leafA(styled).paint).toMatchObject({ stroke: '#00ff00', strokeWidth: 5 });
+    // Tinted, as Mermaid draws a leaf at 30% over its section and a section at 60%
+    expect(leafA(styled).paint.fill).toMatch(/^#[0-9a-f]{6}$/);
+    const section = (s: Scene) => rects(s)[0];
+    expect(section(styled).paint.fill).not.toBe(section(plain).paint.fill);
+  });
+
+  it('formats values with valueFormat, and hides them with showValues: false', () => {
+    const budget = '"Budget"\n  "Salaries": 700000\n  "Supplies": 100000';
+    expect(text(scene(budget, 'config:\n  treemap:\n    valueFormat: \'$0,0\''), '$800,000')).toBeDefined();
+    expect(text(scene(budget, 'config:\n  treemap:\n    valueFormat: "$,.2f"'), '$700,000.00')).toBeDefined();
+    expect(text(scene('"Share"\n  "A": 0.35\n  "B": 0.65', 'config:\n  treemap:\n    valueFormat: \'$.1%\''), '$35.0%')).toBeDefined();
+    // The default groups thousands; one d3 can't read falls back to it, as Mermaid's does
+    expect(text(scene(budget), '700,000')).toBeDefined();
+    expect(text(scene(budget, 'config:\n  treemap:\n    valueFormat: nonsense'), '700,000')).toBeDefined();
+    const hidden = scene(budget, 'config:\n  treemap:\n    showValues: false');
+    expect(texts(hidden).map(t => t.lines[0]).sort()).toEqual(['Budget', 'Salaries', 'Supplies']);
+  });
+
+  it('puts the title above and keeps diagramPadding round the treemap', () => {
+    const s = scene('title Where the money goes\n' + BASIC);
+    const title = text(s, 'Where the money goes')!;
+    const { nodes, dy } = layoutTreemap(parse('title Where the money goes\n' + BASIC));
+    const top = Math.min(...nodes.filter(n => n.depth === 1).map(n => n.y0)) + dy;
+    expect(title.y).toBeLessThan(s.height / 2);
+    expect(top).toBeGreaterThanOrEqual(title.y + T.titleLineHeight / 2 + T.titleGap);
+    expect(rects(s).every(r => r.y >= top)).toBe(true);
+    const padded = scene(BASIC, 'config:\n  treemap:\n    diagramPadding: 50');
+    const near = scene(BASIC);
+    expect(padded.width - near.width).toBeCloseTo(2 * (50 - 8), 0);
+    const first = (s: Scene) => rects(s)[0];
+    expect(first(padded).x).toBeCloseTo(50, 0);
+  });
+
+  it('draws leaves at the top level, outside any section, in a plain color', () => {
+    const s = scene('"Alone": 3\n"S"\n  "a": 1');
+    const { nodes } = layoutTreemap(parse('"Alone": 3\n"S"\n  "a": 1'));
+    expect(nodes.find(n => n.node.name === 'Alone')!.color).toBe(T.plainColor);
+    expect(text(s, 'Alone')).toBeDefined();
+    expectInside(s);
+  });
+
+  it('keeps every shape and label inside the picture, and draws alike each time, with a PNG', () => {
+    for (const body of [BASIC, HIERARCHY, 'title A title much wider than the treemap itself would be at its narrowest\n"A": 1', '"S"\n' + Array.from({ length: 40 }, (_, i) => '  "leaf ' + i + '": ' + (i % 7 + 1)).join('\n')]) {
+      expectInside(scene(body));
+      expectInside(scene(body, 'config:\n  treemap:\n    nodeWidth: 30\n    nodeHeight: 60\n    diagramPadding: 0'));
+    }
+    const src = 'treemap-beta\ntitle Pets\n' + BASIC;
+    const a = renderMermaid(src), b = renderMermaid(src + '\n');
+    expect(a.ok && b.ok && a.diagram.svg === b.diagram.svg).toBe(true);
+    if (!a.ok) return;
+    expect(a.diagram.kind).toBe('treemap');
+    expect(sceneToPng(a.diagram.scene).length).toBeGreaterThan(1000);
+  });
+
+  it('exports to Word as a picture that reads back as its fence', async () => {
+    const md = 'Before.\n\n```mermaid\ntreemap-beta\n' + BASIC + '\n```\n\nAfter.\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    expect((await convertDocx(docx)).markdown).toBe(md);
+  });
+});
+
+/** Every shape and text of `s` within its picture */
+function expectInside(s: Scene) {
+  const inside = (x: number, y: number) => {
+    expect(x).toBeGreaterThanOrEqual(-0.01);
+    expect(y).toBeGreaterThanOrEqual(-0.01);
+    expect(x).toBeLessThanOrEqual(s.width + 0.01);
+    expect(y).toBeLessThanOrEqual(s.height + 0.01);
+  };
+  for (const x of s.shapes) {
+    if (x.kind === 'rect') {
+      const half = x.paint.stroke && x.paint.stroke !== 'none' ? (x.paint.strokeWidth ?? 1) / 2 : 0;
+      inside(x.x - half, x.y - half);
+      inside(x.x + x.w + half, x.y + x.h + half);
+    } else if (x.kind === 'text') {
+      const w = Math.max(...x.lines.map(l => textWidth(l, x.size, x.bold)));
+      const left = x.anchor === 'start' ? x.x : x.anchor === 'middle' ? x.x - w / 2 : x.x - w;
+      inside(left, x.y - x.lines.length * x.lineHeight / 2);
+      inside(left + w, x.y + x.lines.length * x.lineHeight / 2);
+    }
+  }
+}

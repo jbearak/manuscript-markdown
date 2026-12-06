@@ -71,6 +71,8 @@ const GALLERY: Record<string, string> = {
   radar: 'radar-beta\n  title Restaurant Comparison\n  axis food["Food Quality"], service["Service"], price["Price"]\n  axis ambiance["Ambiance"]\n  curve a["Restaurant A"]{4, 3, 2, 4}\n  curve b["Restaurant B"]{3, 4, 3, 3}\n  curve c{ ambiance: 1, food: 5, price: 2, service: 3 }\n  max 5',
   radarPolygon: '---\nconfig:\n  radar:\n    axisScaleFactor: 0.8\n    curveTension: 0.1\n---\nradar-beta\n  axis a, b, c, d, e\n  curve c1{1,2,3,4,5}, c2{5,4,3,2,1}\n  graticule polygon\n  ticks 4\n  showLegend false',
   ishikawa: 'ishikawa-beta\n  Blurry Photo\n  Process\n    Out of focus\n    Shutter speed too slow\n  User\n    Shaky hands\n  Equipment\n    LENS\n      Inappropriate lens\n      Dirty lens\n    SENSOR\n      Dirty sensor\n  Environment',
+  treemap: 'treemap-beta\n  title Budget\n"Operations"\n    "Salaries": 700000\n    "Equipment": 200000\n    "Supplies": 100000\n"Marketing"\n    "Advertising": 400000\n    "Events": 100000\n"Reserve": 50000',
+  treemapStyled: '---\nconfig:\n  treemap:\n    valueFormat: "$,.0f"\n    padding: 6\n---\ntreemap\n"Section 1"\n    "Leaf 1.1": 12\n    "Section 1.2":::class1\n      "Leaf 1.2.1": 12\n"Section 2"\n    "Leaf 2.1": 20:::class1\n    "Leaf 2.2", 25\nclassDef class1 fill:red,color:blue,stroke:#FFD600;',
 };
 
 /** The box a shape covers */
