@@ -35,6 +35,8 @@ describe('diagram typeface', () => {
     expect(diagramTypeface('Microsoft Sans Serif').family).toContain('sans-serif');
     // A name an object has a property of is a font like any other
     expect(diagramTypeface('constructor').family).toBe('constructor, Liberation Sans, Arial, sans-serif');
+    // In quotes where a word starts with a digit, as CSS reads no name so
+    expect(diagramTypeface('Example 2').family).toBe("'Example 2', Liberation Sans, Arial, sans-serif");
   });
 
   it('keeps a font name from breaking out of its attribute', () => {

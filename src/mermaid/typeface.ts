@@ -72,9 +72,12 @@ function familyName(name: string): string {
 
 /** The typeface of the font named `name`, or the default without one */
 export function diagramTypeface(name: string | undefined): Typeface {
-  const font = name === undefined ? '' : familyName(name);
-  if (!font) return DEFAULT_TYPEFACE;
-  const k = key(font);
+  const written = name === undefined ? '' : familyName(name);
+  if (!written) return DEFAULT_TYPEFACE;
+  const k = key(written);
+  // In quotes where a word of it starts with a digit, which CSS reads as
+  // no name, and with it the whole list
+  const font = /(?:^|\s)-?\d/.test(written) ? "'" + written + "'" : written;
   if (k === 'calibri') return DEFAULT_TYPEFACE;
   // Its own keys only, not an object's, as constructor
   const exact = Object.hasOwn(EXACT, k) ? EXACT[k] : undefined;
