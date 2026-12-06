@@ -262,8 +262,8 @@ export const THEME = {
     axisTitlePad: 5,
 
     lineWidth: 2,
-    /** How much of the room between categories a category's bars take, and
-     *  the gap between them, as Mermaid's bars take */
+    /** How much of the room between categories a bar takes, and the share
+     *  of that left as a gap, as Mermaid's bars take */
     barShare: 0.7,
     barGap: 0.05,
     pointLabelFontSize: 12,

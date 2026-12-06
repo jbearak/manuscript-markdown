@@ -13,19 +13,20 @@
 // span. Categories are spread evenly from one end of their axis to the
 // other, kept in from the plot's ends by half the widest label (at most a
 // fifth of the plot), or more where there are bars, so a category's bars
-// fit; a lone category sits in the middle. Bars rise from the plot's edge,
-// not from zero, so the lowest value of a range gives a short bar, not
-// none. Lines join their points straight. A plot's color is the
+// fit; a lone category sits in the middle. Plots are drawn in the order
+// written, each over those before: every bar plot's bars stand at their
+// category, all the same width, so a later plot's bars cover an earlier
+// one's. Bars rise from the plot's edge, not from zero, so the lowest
+// value of a range gives a short bar, not none. Lines join their points
+// straight. A plot's color is the
 // categorical palette's, by its place among all plots, bars and lines
 // alike; the legend, right of the plot, lists the plots with titles.
 //
-// Unlike Mermaid: the bars of several plots stand side by side in their
-// category, not over each other; category labels wrap to the room between
-// them; values outside a given range are cut off at the plot's edge, not
+// Unlike Mermaid: category labels wrap to the room between them; values outside a given range are cut off at the plot's edge, not
 // drawn over the axes; a line of one point is a dot; a point's label is
 // in the text color, and kept inside the plot.
 
-import { maxOf, pushAll } from '../arrays';
+import { maxOf } from '../arrays';
 import { linearScale, niceTicks } from './axis';
 import { num, type Scene, type Shape } from './scene';
 import { linesWidth, textWidth, wrapText } from './text-metrics';
@@ -77,7 +78,7 @@ export function renderXYChart(chart: XYChart): Scene {
   const valueTicks = niceTicks(vMin, vMax);
   const valueLabels = valueTicks.map(tickLabel);
   const xTicks = x.kind === 'linear' ? niceTicks(x.min, x.max) : [];
-  const barSeries = chart.series.filter(s => s.type === 'bar');
+  const hasBars = chart.series.some(s => s.type === 'bar');
   let width: number = P.width, height: number = P.height;
   const m = P.margin;
 
@@ -101,7 +102,7 @@ export function renderXYChart(chart: XYChart): Scene {
    *  are bars so a category's bars fit, as Mermaid widens it */
   const forBars = (p: number, length: number) => {
     const tickDistance = (length - 2 * p) / Math.max(1, ticksAlong);
-    return barSeries.length && P.barShare * tickDistance > 2 * p ? Math.floor(P.barShare * tickDistance / 2) : p;
+    return hasBars && P.barShare * tickDistance > 2 * p ? Math.floor(P.barShare * tickDistance / 2) : p;
   };
 
   let plotX0: number, plotX1: number, plotY0: number, plotY1: number;
@@ -165,7 +166,7 @@ export function renderXYChart(chart: XYChart): Scene {
   // The category axis: from its start (left, or top) to its end
   const [c0, c1] = horizontal ? [plotY0, plotY1] : [plotX0, plotX1];
   pad = forBars(pad, c1 - c0);
-  const groupWidth = Math.min(2 * pad, (c1 - c0 - 2 * pad) / Math.max(1, ticksAlong)) * (1 - P.barGap);
+  const barWidth = Math.min(2 * pad, (c1 - c0 - 2 * pad) / Math.max(1, ticksAlong)) * (1 - P.barGap);
   const along: (v: number) => number = x.kind === 'band'
     ? (i => n > 1 ? c0 + pad + i * (c1 - c0 - 2 * pad) / (n - 1) : (c0 + c1) / 2)
     // A numeric x-axis on the left runs bottom to top, as Mermaid's does
@@ -183,48 +184,44 @@ export function renderXYChart(chart: XYChart): Scene {
     shapes.push(text(cx, m + title.length * P.titleLineHeight / 2, title, P.titleFontSize, P.titleLineHeight, 'middle', { bold: true }));
   }
 
-  // Bars, side by side in their category, in the order written
-  barSeries.forEach((s, j) => {
-    const fill = colors[chart.series.indexOf(s) % colors.length];
-    const w = groupWidth / barSeries.length;
-    for (const p of drawn(s)) {
-      const start = along(p.x) - groupWidth / 2 + j * w;
-      const end = clampValue(value(p.value));
-      const base = horizontal ? plotX0 : plotY1;
-      const length = Math.abs(end - base);
-      if (length < 1e-9) continue;
-      shapes.push(horizontal
-        ? { kind: 'rect', x: base, y: start, w: length, h: w, paint: { fill } }
-        : { kind: 'rect', x: start, y: end, w, h: length, paint: { fill } });
-    }
-  });
-
-  // Lines, and their points' labels
-  const pointLabels: Shape[] = [];
+  // The plots in the order written, each over those before it: a bar
+  // plot's bars at its category, the same width for every plot, as
+  // Mermaid draws them; a line and its points' labels
+  const inside = ([px, py]: readonly [number, number]) => px >= plotX0 - 1e-9 && px <= plotX1 + 1e-9 && py >= plotY0 - 1e-9 && py <= plotY1 + 1e-9;
   chart.series.forEach((s, i) => {
-    if (s.type !== 'line') return;
-    const stroke = colors[i % colors.length];
+    const color = colors[i % colors.length];
+    if (s.type === 'bar') {
+      for (const p of drawn(s)) {
+        const start = along(p.x) - barWidth / 2;
+        const end = clampValue(value(p.value));
+        const base = horizontal ? plotX0 : plotY1;
+        const length = Math.abs(end - base);
+        if (length < 1e-9) continue;
+        shapes.push(horizontal
+          ? { kind: 'rect', x: base, y: start, w: length, h: barWidth, paint: { fill: color } }
+          : { kind: 'rect', x: start, y: end, w: barWidth, h: length, paint: { fill: color } });
+      }
+      return;
+    }
     const pts = drawn(s).map(p => ({ at: place(along(p.x), value(p.value)), label: p.label }));
-    const inside = ([px, py]: readonly [number, number]) => px >= plotX0 - 1e-9 && px <= plotX1 + 1e-9 && py >= plotY0 - 1e-9 && py <= plotY1 + 1e-9;
     if (pts.length === 1) {
-      if (inside(pts[0].at)) shapes.push({ kind: 'ellipse', cx: pts[0].at[0], cy: pts[0].at[1], rx: P.lineWidth * 1.5, ry: P.lineWidth * 1.5, paint: { fill: stroke } });
+      if (inside(pts[0].at)) shapes.push({ kind: 'ellipse', cx: pts[0].at[0], cy: pts[0].at[1], rx: P.lineWidth * 1.5, ry: P.lineWidth * 1.5, paint: { fill: color } });
     } else {
       const d = clippedPath(pts.map(p => p.at), plotX0, plotY0, plotX1, plotY1);
-      if (d) shapes.push({ kind: 'path', d, paint: { stroke, strokeWidth: P.lineWidth } });
+      if (d) shapes.push({ kind: 'path', d, paint: { stroke: color, strokeWidth: P.lineWidth } });
     }
     for (const { at: [px, py], label } of pts) {
       if (!label || !inside([px, py])) continue;
       const w = textWidth(label, P.pointLabelFontSize);
       if (horizontal) {
         const right = px + P.pointLabelOffset + w <= plotX1;
-        pointLabels.push(text(right ? px + P.pointLabelOffset : px - P.pointLabelOffset, py, [label], P.pointLabelFontSize, P.pointLabelLineHeight, right ? 'start' : 'end'));
+        shapes.push(text(right ? px + P.pointLabelOffset : px - P.pointLabelOffset, py, [label], P.pointLabelFontSize, P.pointLabelLineHeight, right ? 'start' : 'end'));
       } else {
         const cx = Math.min(Math.max(px, plotX0 + w / 2), plotX1 - w / 2);
-        pointLabels.push(text(cx, py - P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
+        shapes.push(text(cx, py - P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
       }
     }
   });
-  pushAll(shapes, pointLabels);
 
   // The legend, down the plot's middle
   let rowTop = (plotY0 + plotY1) / 2 - legendHeight / 2;

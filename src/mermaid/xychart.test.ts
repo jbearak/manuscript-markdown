@@ -255,22 +255,24 @@ describe('XY charts: drawing', () => {
     expect(rects[6].y).toBeCloseTo(top.y, 1);
   });
 
-  it('sets bars of several plots side by side in each category, not over each other', () => {
+  it('draws bars of several plots in the same place in each category, later ones over earlier ones, as Mermaid does', () => {
     const s = scene('\n  x-axis [a, b, c]\n  bar [3, 5, 2]\n  line [1, 1, 1]\n  bar [4, 1, 6]');
     const rects = bars(s);
     expect(rects).toHaveLength(6);
     expect(rects.slice(0, 3).every(r => r.paint.fill === THEME.categorical[0])).toBe(true);
     // The third plot takes the third color though the second is a line
     expect(rects.slice(3).every(r => r.paint.fill === THEME.categorical[2])).toBe(true);
-    const box = (r: Rect) => ({ x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h });
-    for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) expect(overlaps(box(rects[i]), box(rects[j]))).toBe(false);
-    // Each pair centered on its category's label
+    // Each category's bars the same width, centered on its label
     const labels = textsOfSize(s, P.labelFontSize).filter(t => t.anchor === 'middle');
     for (let k = 0; k < 3; k++) {
-      const pair = [rects[k], rects[3 + k]];
-      expect((pair[0].x + pair[1].x + pair[1].w) / 2).toBeCloseTo(labels[k].x, 5);
-      expect(pair[0].x + pair[0].w).toBeLessThanOrEqual(pair[1].x + 1e-9);
+      const [first, later] = [rects[k], rects[3 + k]];
+      expect(later.x).toBe(first.x);
+      expect(later.w).toBe(first.w);
+      expect(first.x + first.w / 2).toBeCloseTo(labels[k].x, 5);
     }
+    // Drawn in the order written: the first plot's bars, the line, then the third plot's bars over both
+    const order = s.shapes.filter(x => (x.kind === 'rect' && rects.includes(x)) || seriesPaths(s).includes(x as Path));
+    expect(order.map(x => x.kind)).toEqual(['rect', 'rect', 'rect', 'path', 'rect', 'rect', 'rect']);
   });
 
   it('turns the y-axis title a quarter turn left of the axis, and centers the x-axis title below', () => {
