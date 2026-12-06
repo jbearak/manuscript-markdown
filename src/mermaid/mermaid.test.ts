@@ -34,6 +34,8 @@ const GALLERY: Record<string, string> = {
   nested: 'graph BT\n  subgraph outer [Outer box]\n    subgraph inner [Inner box]\n      x --> y\n    end\n    y --> z\n  end\n  start --> x',
   shapes: 'graph RL\n  a([stadium]) --> b[[sub]] --> c[(db)] --> d((circle))\n  d --> e>flag] --> f{{hex}} --> g[/lr/] --> h[\\ll\\]\n  h --> i[/tr\\] --> j[\\ta/] --> k(((double)))',
   long: 'graph TD\n  A["A long label that wraps across more than one line in its box"] --> B\n  A --> C --> D --> E\n  A --> E\n  B --> E',
+  sequence: 'sequenceDiagram\n  title Login\n  autonumber\n  actor U as User\n  participant W as Web app\n  U->>+W: Open\n  W-->>-U: Form\n  U-)W: Submit\n  activate W\n  W->>W: Check\n  Note right of W: Hash and compare\n  alt Valid\n    W-->>U: Welcome\n  else Invalid\n    W--xU: Error\n  end\n  deactivate W\n  Note over U,W: One hour',
+  sequenceBlocks: 'sequenceDiagram\n  participant C as Clinic\n  box rgba(0, 160, 255, 0.12) Central\n  participant R as Registry\n  participant S as Statistician\n  end\n  rect rgb(230, 240, 255)\n  C->>R: Result\n  end\n  par Notify\n    R->>C: Report\n  and Analyse\n    R->>S: Extract\n  end\n  loop Daily\n    opt Outlier\n      Note left of C: Checked<br>twice\n    end\n  end\n  critical Lock\n    S->>R: Freeze\n  option Timeout\n    S->>S: Retry\n  end\n  break Missing\n    R--)C: Again\n  end\n  C<<-->>S: Sync',
 };
 
 /** The box a shape covers */
@@ -221,8 +223,8 @@ describe('drawing', () => {
   });
 
   it('draws no other kind of diagram, and says which it is', () => {
-    const r = renderMermaid('sequenceDiagram\n  A->>B: hi');
-    expect(r).toEqual({ ok: false, error: 'Sequence diagrams are not supported yet; only flowcharts are drawn' });
+    const r = renderMermaid('classDiagram\n  A <|-- B');
+    expect(r).toEqual({ ok: false, error: 'Class diagrams are not supported yet; only flowcharts and sequence diagrams are drawn' });
     expect(renderMermaid('nonsense here')).toMatchObject({ ok: false, error: expect.stringContaining('Unknown diagram type') });
   });
 
@@ -379,7 +381,7 @@ describe('Word export and import', () => {
   it('writes a diagram it can\'t draw as code, with a warning', async () => {
     const md = doc('```mermaid\npie title Pets\n  "Dogs" : 3\n```');
     const { docx, warnings } = await convertMdToDocx(md);
-    expect(warnings).toEqual(['A Mermaid diagram is written as code: Pie charts are not supported yet; only flowcharts are drawn']);
+    expect(warnings).toEqual(['A Mermaid diagram is written as code: Pie charts are not supported yet; only flowcharts and sequence diagrams are drawn']);
     const zip = await JSZip.loadAsync(docx);
     expect(Object.keys(zip.files).some(f => f.startsWith('word/media/'))).toBe(false);
     expect((await convertDocx(docx)).markdown).toBe(md);

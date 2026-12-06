@@ -2,13 +2,16 @@
 // that decides whether a fenced block is a diagram and what it looks like.
 // The preview shows its SVG inline; Word export embeds the same SVG (with
 // a PNG of it for Word versions without SVG); PDF export draws what the
-// .docx holds. Supported: flowcharts (graph / flowchart). Any other
+// .docx holds. Supported: flowcharts (graph / flowchart) and sequence
+// diagrams (sequenceDiagram). Any other
 // diagram, or one that can't be read, is shown as the code it is, with
 // the reason.
 
 import { MermaidError } from './common';
 import { parseFlowchart } from './flowchart-parse';
 import { renderFlowchart } from './flowchart-render';
+import { parseSequence } from './sequence-parse';
+import { renderSequence } from './sequence-render';
 import { sceneToSvg, type Scene } from './scene';
 
 export { MermaidError };
@@ -104,11 +107,18 @@ function renderUncached(source: string): MermaidResult {
   const first = body.split('\n')[0].trim();
   const kind = KINDS.find(([re]) => re.test(first))?.[1];
   if (!kind) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
-  if (kind !== 'flowchart') return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet; only flowcharts are drawn' };
+  if (kind !== 'flowchart' && kind !== 'sequence diagram') return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet; only flowcharts and sequence diagrams are drawn' };
   try {
-    const chart = parseFlowchart(body, firstLine);
-    if (chart.nodes.size === 0 && chart.subgraphs.size === 0) return { ok: false, error: 'Empty diagram' };
-    const scene = renderFlowchart(chart);
+    let scene: Scene;
+    if (kind === 'flowchart') {
+      const chart = parseFlowchart(body, firstLine);
+      if (chart.nodes.size === 0 && chart.subgraphs.size === 0) return { ok: false, error: 'Empty diagram' };
+      scene = renderFlowchart(chart);
+    } else {
+      const chart = parseSequence(body, firstLine);
+      if (chart.participants.size === 0) return { ok: false, error: 'Empty diagram' };
+      scene = renderSequence(chart);
+    }
     const svg = sceneToSvg(scene);
     return { ok: true, diagram: { scene, svg, width: scene.width, height: scene.height, kind } };
   } catch (e) {

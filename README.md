@@ -63,7 +63,7 @@ manuscript-markdown paper.md      # Markdown → DOCX
 - **Figure captions**: Quarto's `![Caption](map.png){#fig-map}` becomes a numbered Word caption, and Word's figure captions come back as figures
 - **Table captions**: Quarto's `: Caption {#tbl-rates}` after a table becomes a numbered Word caption above it, and Word's table captions come back so
 - **Cross-references**: Quarto's `@fig-map` and `@tbl-rates` become Word cross-references that show `Figure 1` and `Table 1` and update with the captions, and come back as `@fig-map`; the preview shows and links them, and the editor completes and checks their labels
-- **Mermaid diagrams**: ```` ```mermaid ```` flowcharts show in the preview and export to Word and PDF as diagrams. The extension draws them itself. Quarto's `%%| label:` and `%%| fig-cap:` make one a numbered figure. Converting from Word restores the source (see [Mermaid Diagrams](docs/specification.md#mermaid-diagrams))
+- **Mermaid diagrams**: ```` ```mermaid ```` flowcharts and sequence diagrams show in the preview and export to Word and PDF as diagrams. The extension draws them itself. Quarto's `%%| label:` and `%%| fig-cap:` make one a numbered figure. Converting from Word restores the source (see [Mermaid Diagrams](docs/specification.md#mermaid-diagrams))
 
 ### Formatting & Authoring
 

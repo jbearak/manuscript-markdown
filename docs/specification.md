@@ -983,7 +983,7 @@ A diagram with `fig-cap` but no `fig-` label, or whose caption has a line break 
 
 Converting the `.docx` back writes Word's caption into the options: the lines stay as written where the label and caption are the same, change where they were edited in Word, and are added at the top where Word added a caption. Where the caption was deleted in Word, the `label` and `fig-cap` lines go too.
 
-**Supported:** flowcharts (`graph` / `flowchart`) in every direction (`TB`/`TD`, `BT`, `LR`, `RL`):
+**Flowcharts** (`graph` / `flowchart`), in every direction (`TB`/`TD`, `BT`, `LR`, `RL`):
 
 - Node shapes: `[ ]`, `( )`, `([ ])`, `[[ ]]`, `[( )]`, `(( ))`, `((( )))`, `{ }`, `{{ }}`, `>]`, `[/ /]`, `[\ \]`, `[/ \]`, `[\ /]`
 - Edges: `-->`, `---`, `-.->`, `==>`, `~~~`, `--o`, `--x` and `<-->`, with longer forms like `--->`. Labels can be written `-- text -->` or `-->|text|`. Edges can be chained (`A --> B --> C`) or fanned out (`A & B --> C`).
@@ -991,7 +991,21 @@ Converting the `.docx` back writes Word's caption into the options: the lines st
 - `classDef`, `class`, `:::`, `style` and `linkStyle`, for fill, stroke, stroke width, dashes and text color
 - Quoted labels, `<br>` line breaks and entity codes like `#quot;`
 
-Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored. Other diagram types (sequence, class, state, Gantt, pie and so on) aren't drawn yet. They stay code blocks: the preview notes why, and export gives a warning. A diagram in a list, a quote, a footnote or a custom style block also stays code.
+Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored.
+
+**Sequence diagrams** (`sequenceDiagram`):
+
+- Participants (`participant`) and actors (`actor`, drawn as a figure), with aliases (`participant A as Alice`), in the order they're declared or first named, shown at the top and bottom of their lifelines
+- Messages: `->`, `-->`, `->>`, `-->>`, `-x`, `--x`, `-)`, `--)`, `<<->>` and `<<-->>`, to another participant or to the same one, with text after a colon
+- Activations: `activate` / `deactivate`, or `+` / `-` before a message's receiver, nested
+- Notes: `Note left of A`, `Note right of A`, `Note over A` and `Note over A,B`
+- Blocks: `loop`, `alt` / `else`, `opt`, `par` / `and`, `critical` / `option`, `break` and `rect` with a color, nested
+- `box` around participants, with a color and a title; `autonumber` (with a start and a step, or `off`); `title`
+- `<br>` line breaks and entity codes like `#59;`. A color with transparency, as `rgba(0, 0, 255, 0.1)`, is drawn as it shows on white.
+
+Lifelines are spaced to fit the text of the messages and notes between them. Participants created or destroyed partway (`create`, `destroy`) and participant types (`@{ "type": … }`) aren't drawn yet; `link`, `links` and `properties` lines are ignored.
+
+Other diagram types (class, state, Gantt, pie and so on) aren't drawn yet. They stay code blocks: the preview notes why, and export gives a warning. A diagram in a list, a quote, a footnote or a custom style block also stays code.
 
 ## CriticMarkup
 
