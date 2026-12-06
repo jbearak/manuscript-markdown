@@ -22,7 +22,7 @@
 // plots, bars and lines alike; the legend, right of the plot, lists the
 // plots with titles.
 //
-// Unlike Mermaid, no two axis labels overlap: category labels wrap to the
+// Unlike Mermaid, an axis's labels never overlap each other: category labels wrap to the
 // room between them, all turn a quarter turn where a word is still too wide
 // (as Mermaid's labelRotation turns them), and only every so many are shown
 // where even turned ones can't stand apart; a numeric axis takes fewer than
