@@ -16,7 +16,7 @@ export const MAX_NODES = 250;
 /** The most dummy nodes long edges may add */
 const MAX_SPAN_TOTAL = 4000;
 
-type Geometry = {
+export type Geometry = {
   width: number;
   height: number;
   /** Its outline, around its center, which edges are clipped to */
@@ -47,9 +47,14 @@ function arc(cx: number, cy: number, rx: number, ry: number, a0: number, a1: num
 
 const K = 0.5522847498; // a quarter ellipse as a cubic
 
-function geometry(shape: NodeShape, tw: number, th: number, dir: Direction, asset?: FlowAsset): Geometry {
+/** A node's shape around a label `tw` by `th`, at the size the label
+ *  gives it; or, for a shape that stretches (all but a stadium, a circle
+ *  and a diamond), at `cell`'s size where given, as a block diagram draws
+ *  a block in its cell */
+export function geometry(shape: NodeShape, tw: number, th: number, dir: Direction = 'TB', asset?: FlowAsset, cell?: { width: number; height: number }): Geometry {
   const px = T.padX, py = T.padY;
   let w = Math.max(T.minWidth, tw + 2 * px), h = th + 2 * py;
+  if (cell && !['stadium', 'circle', 'doublecircle', 'diamond'].includes(shape)) ({ width: w, height: h } = cell);
   const rect = (rw: number, rh: number): Array<[number, number]> => [[-rw / 2, -rh / 2], [rw / 2, -rh / 2], [rw / 2, rh / 2], [-rw / 2, rh / 2]];
   const shift = (pts: Array<[number, number]>, cx: number, cy: number) => pts.map(([x, y]) => [x + cx, y + cy] as [number, number]);
   switch (shape) {
@@ -64,7 +69,7 @@ function geometry(shape: NodeShape, tw: number, th: number, dir: Direction, asse
       return { width: w, height: h, outline, draw: (cx, cy, paint) => [{ kind: 'rect', x: cx - w / 2, y: cy - h / 2, w, h, r, paint }] };
     }
     case 'subroutine': {
-      w += 2 * T.subroutineInset;
+      if (!cell) w += 2 * T.subroutineInset;
       const i = T.subroutineInset;
       return {
         width: w, height: h, outline: rect(w, h), draw: (cx, cy, paint) => [
@@ -76,7 +81,7 @@ function geometry(shape: NodeShape, tw: number, th: number, dir: Direction, asse
     }
     case 'cylinder': {
       const ry = Math.min(T.cylinderRy, w / 6);
-      h += 2 * ry;
+      if (!cell) h += 2 * ry;
       return {
         width: w, height: h, outline: rect(w, h), draw: (cx, cy, paint) => {
           const l = cx - w / 2, r = cx + w / 2, top = cy - h / 2 + ry, bot = cy + h / 2 - ry, rx = w / 2;
@@ -118,19 +123,19 @@ function geometry(shape: NodeShape, tw: number, th: number, dir: Direction, asse
     }
     case 'hexagon': {
       const i = h / 4;
-      w += 2 * i;
+      if (!cell) w += 2 * i;
       const pts: Array<[number, number]> = [[-w / 2 + i, -h / 2], [w / 2 - i, -h / 2], [w / 2, 0], [w / 2 - i, h / 2], [-w / 2 + i, h / 2], [-w / 2, 0]];
       return { width: w, height: h, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: shift(pts, cx, cy), paint }] };
     }
     case 'flag': {
       const i = h / 4;
-      w += i;
+      if (!cell) w += i;
       const pts: Array<[number, number]> = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2], [-w / 2 + i, 0]];
       return { width: w, height: h, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: shift(pts, cx, cy), paint }] };
     }
     case 'lean-right': case 'lean-left': case 'trapezoid': case 'trapezoid-alt': {
       const s = h * 0.35;
-      w += s * (shape.startsWith('lean') ? 1 : 2);
+      if (!cell) w += s * (shape.startsWith('lean') ? 1 : 2);
       const pts: Array<[number, number]> =
         shape === 'lean-right' ? [[-w / 2 + s, -h / 2], [w / 2, -h / 2], [w / 2 - s, h / 2], [-w / 2, h / 2]]
           : shape === 'lean-left' ? [[-w / 2, -h / 2], [w / 2 - s, -h / 2], [w / 2, h / 2], [-w / 2 + s, h / 2]]

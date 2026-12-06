@@ -6,6 +6,8 @@
 // a Scene (see KINDS). A kind not drawn yet, or a diagram that can't be
 // read, is shown as the code it is, with the reason.
 
+import { parseBlockDiagram } from './block-parse';
+import { renderBlockDiagram } from './block-render';
 import { parseClassDiagram } from './class-parse';
 import { renderClassDiagram } from './class-render';
 import { directiveEnds, MermaidError } from './common';
@@ -234,7 +236,12 @@ const KINDS: DiagramKind[] = [
       return chart.series.length === 0 ? undefined : renderXYChart(chart);
     },
   },
-  { header: /^block(-beta)?\b/, kind: 'block diagram' },
+  {
+    header: /^block(-beta)?\b/, kind: 'block diagram', draw: (body, firstLine, frontMatter) => {
+      const chart = parseBlockDiagram(body, firstLine, frontMatter);
+      return chart.blocks.size === 0 ? undefined : renderBlockDiagram(chart);
+    },
+  },
   {
     header: /^packet(-beta)?\b/, kind: 'packet diagram', draw: (body, firstLine, frontMatter, source) => {
       const chart = parsePacket(body, firstLine, frontMatter, source);

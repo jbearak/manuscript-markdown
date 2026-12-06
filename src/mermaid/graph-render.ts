@@ -563,7 +563,7 @@ function linesPath(pts: Point[]): string {
 }
 
 /** An edge's end mark at `tip`, pointing along `dir` */
-function pushHead(out: Shape[], kind: EdgeEnd, tip: Point, dir: Point, color: string, width: number, size: number): void {
+export function pushHead(out: Shape[], kind: EdgeEnd, tip: Point, dir: Point, color: string, width: number, size: number): void {
   const n = { x: -dir.y, y: dir.x };
   if (kind === 'arrow') {
     const half = size * T.arrowWidthRatio / 2;

@@ -1,0 +1,218 @@
+// A block diagram drawn, laid out on Mermaid's grid. Each composite (and
+// the diagram itself) places its cells left to right in rows of its
+// columns, or in one row where it has none; a block spans the columns it
+// asks for, cut to what is left of its row. Within a composite every
+// column is as wide as the widest block (by the columns it spans) and
+// every row as tall as the tallest, with the padding between cells and
+// around them; a composite is sized from its cells, and where its own
+// cell is larger its cells grow to fill it. A block's shape fills its
+// cell, as Mermaid's do, but for a stadium, circle, diamond and block
+// arrow, which keep their own size, centered (a block arrow spanning
+// columns runs across them). Shapes are the flowchart's. Edges run
+// straight from one block's center to the other's, cut at their outlines,
+// with a label at the middle of the centers, drawn over the blocks.
+//
+// Unlike Mermaid, a composite's label is in a band above its cells, not
+// behind them at its middle.
+
+import { pushAll } from '../arrays';
+import { MermaidError, type StyleProps } from './common';
+import type { Block, BlockDiagram, ArrowDirection } from './block-parse';
+import { fitShapes, rayExit } from './drawing';
+import { geometry } from './flowchart-render';
+import { edgeLabel, pushHead, type EdgeEnd, type Point } from './graph-render';
+import { num, type Paint, type Scene, type Shape } from './scene';
+import { linesWidth, wrapText } from './text-metrics';
+import { THEME } from './theme';
+
+const T = THEME.flowchart;
+const B = THEME.block;
+
+interface Size { width: number; height: number }
+interface Rect { x: number; y: number; width: number; height: number }
+interface Cell { id: string; col: number; row: number; span: number }
+
+/** A block arrow's outline in a box `w` by `h`: x from its left, y up
+ *  from its bottom (so negative), `m` half its height, `p` its shaft's
+ *  inset from the box. By its directions, in the order right, left, up,
+ *  down, as Mermaid draws each set */
+const ARROWS: Record<string, (w: number, h: number, m: number, p: number) => Array<[number, number]>> = {
+  'right': (w, h, m, p) => [[m, -p], [w - m, -p], [w - m, 0], [w, -h / 2], [w - m, -h], [w - m, -h + p], [m, -h + p]],
+  'left': (w, h, m, p) => [[m, 0], [m, -p], [w - m, -p], [w - m, -h + p], [m, -h + p], [m, -h], [0, -h / 2]],
+  'up': (w, h, m, p) => [[m, -p], [m, -h + p], [0, -h + p], [w / 2, -h], [w, -h + p], [w - m, -h + p], [w - m, -p]],
+  'down': (w, h, m, p) => [[w / 2, 0], [0, -p], [m, -p], [m, -h + p], [w - m, -h + p], [w - m, -p], [w, -p]],
+  'right|left': (w, h, m, p) => [[m, 0], [m, -p], [w - m, -p], [w - m, 0], [w, -h / 2], [w - m, -h], [w - m, -h + p], [m, -h + p], [m, -h], [0, -h / 2]],
+  'up|down': (w, h, m, p) => [[w / 2, 0], [0, -p], [m, -p], [m, -h + p], [0, -h + p], [w / 2, -h], [w, -h + p], [w - m, -h + p], [w - m, -p], [w, -p]],
+  'right|up': (w, h, m) => [[0, 0], [w, -m], [0, -h]],
+  'right|down': (w, h) => [[0, 0], [w, 0], [0, -h]],
+  'left|up': (w, h, m) => [[w, 0], [0, -m], [w, -h]],
+  'left|down': (w, h) => [[w, 0], [0, 0], [w, -h]],
+  'right|left|up': (w, h, m) => [[m, 0], [w - m, 0], [w, -h / 2], [w - m, -h], [m, -h], [0, -h / 2]],
+  'right|left|down': (w, h, m) => [[0, 0], [m, -h], [w - m, -h], [w, 0]],
+  'right|up|down': (w, h, m) => [[0, 0], [w, -m], [w, -h + m], [0, -h]],
+  'left|up|down': (w, h, m) => [[w, 0], [0, -m], [0, -h + m], [w, -h]],
+  'right|left|up|down': (w, h, m, p) => [
+    [0, 0], [m, 0], [w / 2, 2 * p], [w - m, 0], [w, 0], [w, -h / 3], [w + 2 * p, -h / 2], [w, -2 * h / 3], [w, -h],
+    [w - m, -h], [w / 2, -h - 2 * p], [m, -h], [0, -h], [0, -2 * h / 3], [-2 * p, -h / 2], [0, -h / 3],
+  ],
+};
+
+function arrowOutline(directions: ArrowDirection[], w: number, h: number): Array<[number, number]> {
+  const make = ARROWS[directions.join('|')] ?? ARROWS.right;
+  return make(w, h, h / 2, B.arrowPad / 2).map(([x, y]) => [x - w / 2, y + h / 2]);
+}
+
+/** The block diagram as a scene */
+export function renderBlockDiagram(d: BlockDiagram): Scene {
+  const pad = d.padding;
+  const block = (id: string) => d.blocks.get(id)!;
+
+  /** A block's style: its classes' (or the default class where it has
+   *  none defined), then its own */
+  const styleOf = (b: Block): StyleProps => {
+    const own = b.classes.filter(c => d.classDefs.has(c));
+    const out: StyleProps = {};
+    for (const c of own.length ? own : ['default']) Object.assign(out, d.classDefs.get(c));
+    return Object.assign(out, b.style);
+  };
+
+  const labelLines = new Map<string, string[]>();
+  const linesOf = (b: Block): string[] => {
+    let lines = labelLines.get(b.id);
+    if (!lines) {
+      lines = b.label === '' ? [] : wrapText(b.label, T.fontSize, b.shape === 'diamond' && b.kind === 'shape' ? T.diamondWrap : T.wrapWidth, styleOf(b).bold);
+      labelLines.set(b.id, lines);
+    }
+    return lines;
+  };
+  const textSize = (b: Block) => {
+    const lines = linesOf(b);
+    return { tw: linesWidth(lines, T.fontSize, styleOf(b).bold), th: Math.max(1, lines.length) * T.lineHeight };
+  };
+  /** The band a composite's label takes above its cells */
+  const band = (b: Block) => b.kind === 'composite' && linesOf(b).length ? linesOf(b).length * T.lineHeight + pad : 0;
+
+  /** A composite's cells, and its grid's columns and rows */
+  const gridOf = (b: Block): { cells: Cell[]; columns: number; rows: number } => {
+    const cols = b.columns;
+    const cells: Cell[] = [];
+    let at = 0;
+    for (const id of b.children) {
+      let span = id === null ? 1 : block(id).span;
+      const col = cols ? at % cols : at, row = cols ? Math.floor(at / cols) : 0;
+      if (cols) span = Math.min(span, cols - col);
+      if (id !== null) cells.push({ id, col, row, span });
+      at += span;
+    }
+    return { cells, columns: cols ? Math.min(cols, at) : at, rows: cols ? Math.ceil(at / cols) : at ? 1 : 0 };
+  };
+
+  const sizes = new Map<string, Size>();
+  /** A block's own size: its shape's around its label, or a composite's
+   *  around its grid */
+  function natural(b: Block): Size {
+    const known = sizes.get(b.id);
+    if (known) return known;
+    let size: Size;
+    if (b.kind === 'composite') {
+      const g = gridOf(b);
+      let cw = 0, ch = 0;
+      for (const c of g.cells) {
+        const s = natural(block(c.id));
+        cw = Math.max(cw, s.width / c.span);
+        ch = Math.max(ch, s.height);
+      }
+      const { tw } = textSize(b);
+      size = {
+        width: Math.max(g.columns * (cw + pad) + pad, b.label ? tw + 2 * pad : 0),
+        height: g.rows * (ch + pad) + pad + band(b),
+      };
+    } else if (b.kind === 'arrow') {
+      const { tw, th } = textSize(b);
+      const h = th + 2 * B.arrowPad;
+      // Its shaft as long as the label and the padding either side: a
+      // little more than Mermaid's, which has the label touch its ends
+      size = { width: tw + h + 2 * B.arrowPad, height: h };
+    } else {
+      const { tw, th } = textSize(b);
+      const g = geometry(b.shape, tw, th);
+      size = { width: g.width, height: g.height };
+    }
+    sizes.set(b.id, size);
+    return size;
+  }
+
+  const shapes: Shape[] = [];
+  /** Each block's center and outline, where edges end */
+  const placed = new Map<string, { c: Point; outline: Array<readonly [number, number]> }>();
+
+  /** `b` drawn in `box`, and a composite's cells in it */
+  function place(b: Block, box: Rect): void {
+    const style = styleOf(b);
+    const c = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const color = style.color ?? T.textColor;
+    const text = (y: number): Shape => ({ kind: 'text', x: c.x, y, lines: linesOf(b), size: T.fontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color, lineHeight: T.lineHeight });
+    if (b.kind === 'composite') {
+      if (b !== d.root) {
+        shapes.push({ kind: 'rect', x: box.x, y: box.y, w: box.width, h: box.height, r: T.clusterRadius, paint: { fill: style.fill ?? T.clusterFill, stroke: style.stroke ?? T.clusterStroke, strokeWidth: style.strokeWidth ?? T.clusterStrokeWidth, dash: style.dash } });
+        placed.set(b.id, { c, outline: [[box.x, box.y], [box.x + box.width, box.y], [box.x + box.width, box.y + box.height], [box.x, box.y + box.height]] });
+        if (linesOf(b).length) shapes.push(text(box.y + pad + linesOf(b).length * T.lineHeight / 2));
+      }
+      const g = gridOf(b);
+      if (!g.cells.length) return;
+      const top = box.y + band(b);
+      const cw = (box.width - pad - g.columns * pad) / g.columns, ch = (box.height - band(b) - pad - g.rows * pad) / g.rows;
+      for (const cell of g.cells) {
+        place(block(cell.id), { x: box.x + pad + cell.col * (cw + pad), y: top + pad + cell.row * (ch + pad), width: cell.span * cw + (cell.span - 1) * pad, height: ch });
+      }
+      return;
+    }
+    const paint: Paint = { fill: style.fill ?? T.nodeFill, stroke: style.stroke ?? T.nodeStroke, strokeWidth: style.strokeWidth ?? T.nodeStrokeWidth, dash: style.dash };
+    if (b.kind === 'arrow') {
+      const own = natural(b);
+      const w = b.span > 1 && box.width > own.width ? box.width : own.width;
+      const outline = arrowOutline(b.directions, w, own.height).map(([x, y]) => [x + c.x, y + c.y] as [number, number]);
+      shapes.push({ kind: 'polygon', points: outline, paint }, text(c.y));
+      placed.set(b.id, { c, outline });
+      return;
+    }
+    const { tw, th } = textSize(b);
+    const geo = geometry(b.shape, tw, th, 'TB', undefined, { width: box.width, height: box.height });
+    pushAll(shapes, geo.draw(c.x, c.y, paint));
+    // A cylinder's label sits below its top's rim
+    shapes.push(text(b.shape === 'cylinder' ? c.y + Math.min(T.cylinderRy, geo.width / 6) / 2 : c.y));
+    placed.set(b.id, { c, outline: geo.outline.map(([x, y]) => [x + c.x, y + c.y] as const) });
+  }
+
+  const size = natural(d.root);
+  if (size.width * size.height > 1e8) throw new MermaidError('Diagram too large to draw');
+  place(d.root, { x: 0, y: 0, ...size });
+
+  const labels: Shape[] = [];
+  for (const e of d.edges) {
+    const a = placed.get(e.from), z = placed.get(e.to);
+    if (!a || !z || e.from === e.to) continue;
+    const dx = z.c.x - a.c.x, dy = z.c.y - a.c.y, len = Math.hypot(dx, dy);
+    if (len < 1e-6) continue;
+    const dir = { x: dx / len, y: dy / len }, back = { x: -dir.x, y: -dir.y };
+    const start = rayExit(a.c, dir, a.outline), end = rayExit(z.c, back, z.outline);
+    const width = e.stroke === 'thick' ? T.thickWidth : T.edgeWidth;
+    const headSize = T.arrowLength * Math.max(1, Math.sqrt(width / T.edgeWidth));
+    // The line stops at a head's base
+    const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 : 0;
+    const p0 = { x: start.x + dir.x * cut(e.tail), y: start.y + dir.y * cut(e.tail) };
+    const p1 = { x: end.x - dir.x * cut(e.head), y: end.y - dir.y * cut(e.head) };
+    shapes.push({ kind: 'path', d: 'M' + num(p0.x) + ' ' + num(p0.y) + ' L' + num(p1.x) + ' ' + num(p1.y), paint: { fill: 'none', stroke: T.edgeColor, strokeWidth: width, dash: e.stroke === 'dotted' ? T.dottedDash : undefined } });
+    pushHead(shapes, e.head, end, dir, T.edgeColor, width, headSize);
+    pushHead(shapes, e.tail, start, back, T.edgeColor, width, headSize);
+    if (e.label) {
+      const l = edgeLabel(e.label);
+      const at = { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 };
+      labels.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
+      labels.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: T.labelColor, lineHeight: T.labelLineHeight });
+    }
+  }
+  pushAll(shapes, labels);
+  const { width, height } = fitShapes(shapes, B.margin);
+  return { width, height, background: THEME.background, shapes };
+}
