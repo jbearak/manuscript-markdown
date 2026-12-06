@@ -307,11 +307,13 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
     let all = true;
     for (const r of raws) {
       const start = startOf(r);
-      const end = start === undefined ? undefined : endOf(r, start);
-      if (start === undefined || end === undefined) { all = false; continue; }
+      if (start === undefined) { all = false; continue; }
+      // Kept at once, for an until in another task while this end waits
+      r.start = start;
+      const end = endOf(r, start);
+      if (end === undefined) { all = false; continue; }
       const manual = parseDate(r.endText, 'YYYY-MM-DD', chart.now) !== undefined;
       [r.end, r.renderEnd] = chart.excludes.length && !manual ? skipExcluded(r, start, end) : [end, undefined];
-      r.start = start;
     }
     if (all) return;
   }

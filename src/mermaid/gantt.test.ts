@@ -135,6 +135,14 @@ describe('Gantt charts: reading', () => {
     expect(task(c, 'cherry')).toMatchObject({ active: true });
   });
 
+  it('lets until use a start worked out while that task\'s end waits on others', () => {
+    const c = parse('A :a, 2014-01-01, until b\nB :b, 2014-01-05, until c\nBuffer :buf, after a, 2d\nC :c, after buf, 1d');
+    expect(span(c, 'A')).toEqual(['2014-01-01T00:00', '2014-01-05T00:00']);
+    expect(span(c, 'Buffer')).toEqual(['2014-01-05T00:00', '2014-01-07T00:00']);
+    expect(span(c, 'B')).toEqual(['2014-01-05T00:00', '2014-01-07T00:00']);
+    expect(span(c, 'C')).toEqual(['2014-01-07T00:00', '2014-01-08T00:00']);
+  });
+
   it('reads tags in any order before the dates, and every duration unit, with decimals', () => {
     const c = parse('dateFormat YYYY-MM-DDTHH:mm\nA :crit, done, milestone, a, 2014-01-31T00:00, 1M\nB :vert, 2016-02-29T00:00, 1y\nC :2014-01-01T00:00, 1.5d\nD :2014-01-01T00:00, 1.5w\nE :2014-01-01T00:00, 1.5h\nF :2014-01-01T00:00, 30m\nG :2014-01-01T00:00, 30s\nH :2014-01-01T00:00, 500ms\nI :2014-01-01T00:00, 1.5M\nJ :2014-01-01T00:00, 3dX');
     expect(task(c, 'A')).toMatchObject({ crit: true, done: true, milestone: true, id: 'a', end: t('2014-02-28') });
