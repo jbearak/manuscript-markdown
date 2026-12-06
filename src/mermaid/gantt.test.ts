@@ -214,6 +214,14 @@ describe('Gantt charts: reading', () => {
     expect(r.ok).toBe(true);
   });
 
+  it('reads a quoted front-matter value, a # in it no comment', () => {
+    const body = 'A :2014-01-01, 1d';
+    expect(parse(body, 'title: "Release #1"').title).toBe('Release #1');
+    expect(parse(body, "title: 'It''s #2' # a comment").title).toBe("It's #2");
+    expect(parse(body, 'title: Plan # a comment').title).toBe('Plan');
+    expect(parse(body, 'config:\n  gantt:\n    displayMode: "compact"').compact).toBe(true);
+  });
+
   it('reads keywords in any case, and a section name with a colon', () => {
     const c = parse('DateFormat YYYY-MM-DD\nSECTION Phase: one\nA :2014-01-01, 1d');
     expect(c.sections).toEqual(['Phase: one']);

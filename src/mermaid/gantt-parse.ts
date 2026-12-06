@@ -12,6 +12,7 @@
 // line.
 
 import { wallClockNow } from './clock';
+import { yamlScalar } from '../frontmatter';
 import { decodeLabel, MermaidError } from './common';
 import { addDuration, DAY_MS, DAY_NAMES, formatDate, parseDate, parseDuration, parseIsoDate, startOfDay, weekdayOf } from './gantt-dates';
 import type { TickUnit, Weekday } from './time-scale';
@@ -91,7 +92,8 @@ function frontMatterSettings(yaml: string | undefined): { top: Map<string, strin
     const indent = m[1].length;
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
     const path = stack.map(s => s.key).join('.');
-    const value = (m[3] ?? '').replace(/(^|\s)#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
+    // A scalar as YAML reads it on its line: quoted, or to a comment
+    const value = yamlScalar(m[3] ?? '') ?? '';
     if (path === '') top.set(m[2], value);
     else if (path === 'config.gantt') gantt.set(m[2], value);
     stack.push({ indent, key: m[2] });
