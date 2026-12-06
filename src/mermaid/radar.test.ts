@@ -355,6 +355,16 @@ describe('radar charts: drawing', () => {
     expect(cs.y - textBox(math).y1).toBeGreaterThanOrEqual(R0 * 1.3);
   });
 
+  it('spaces fractional ticks out to the radius, never past it', () => {
+    const R = Math.min(P.width, P.height) / 2;
+    const tiny = scene('\n  axis Cost, Quality, Delivery\n  curve Actual{3,4,5}\n  max 5\n  ticks 0.1');
+    expect((rings(tiny) as Ellipse[]).map(r => r.rx)).toEqual([R]);
+    expect(tiny.width).toBeLessThan(700);
+    const radii = (rings(scene(GRADES + '\n  ticks 2.5')) as Ellipse[]).map(r => r.rx);
+    expect(radii.length).toBe(3);
+    expect(Math.max(...radii)).toBeCloseTo(R, 6);
+  });
+
   it('is deterministic, and its SVG and PNG are written', () => {
     expect(sceneToSvg(scene(GRADES))).toBe(sceneToSvg(scene(GRADES)));
     const png = sceneToPng(scene(RESTAURANTS), 1);
