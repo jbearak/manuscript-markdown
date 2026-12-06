@@ -14,13 +14,15 @@
 // it. There is no other statement: accTitle, accDescr and title lines are
 // causes, as Mermaid draws them. A line starting with the header word is
 // an error, as Mermaid's lexer reads it as the header; one where the word
-// runs on into a longer one (`ishikawa_analysis`) is text. Labels' entity
-// codes and <br> are read (decodeLabel).
+// runs on into a longer one (`ishikawa_analysis`) is text. A label's <br>
+// is a line break and its entity codes (#amp;, #9829;) are read, and the
+// rest is shown as written (see display).
 //
 // The front matter's config: ishikawa: diagramPadding is the picture's
 // margin; it is read here with a few lines of its own.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeHtmlCharacterReferences } from '../html-entities';
+import { MermaidError } from './common';
 
 export interface IshikawaNode {
   text: string;
@@ -40,6 +42,20 @@ export const MAX_CAUSES = 500;
 // As Mermaid's lexer reads the header word: jison gives a literal rule
 // ending in a letter a \b, so `ishikawa_x` is text, `ishikawa-x` the word
 const HEADER = /^\s*ishikawa(?:-beta\b|\b)/i;
+
+/** A label as Mermaid shows it: <br> a line break, then its entity codes
+ *  read, as Mermaid reads them before parsing. Not markdown, nor HTML's
+ *  character references, nor a written \n, which it shows as written */
+function display(raw: string): string {
+  return raw.replace(/<br\s*\/?>/gi, '\n').replace(/#(\w+);/g, (m, code: string) => {
+    if (/^\d+$/.test(code)) {
+      const n = Number(code);
+      return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : m;
+    }
+    const decoded = decodeHtmlCharacterReferences('&' + code + ';');
+    return decoded === '&' + code + ';' ? m : decoded;
+  });
+}
 
 /** config: ishikawa: diagramPadding in front matter `yaml`, a number of 0
  *  or more */
@@ -78,7 +94,7 @@ export function parseIshikawa(source: string, firstLine = 1, frontMatter?: strin
     const indent = /^\s*/.exec(raw)![0].length;
     const text = raw.trim();
     if (HEADER.test(text)) throw new MermaidError('Unexpected "' + text + '"', line);
-    const node: IshikawaNode = { text: decodeLabel(text), children: [] };
+    const node: IshikawaNode = { text: display(text), children: [] };
     if (!diagram.root) {
       diagram.root = node;
       stack = [{ level: 0, node }];

@@ -116,6 +116,12 @@ describe('Ishikawa diagrams: reading', () => {
 
   it('reads entity codes and <br> in a label', () => {
     expect(root('ishikawa\n  Fish #amp; chips<br>gone cold\n  Too #quot;slow#quot;')).toEqual(['Fish & chips\ngone cold', ['Too "slow"']]);
+    expect(root('ishikawa\n  A<BR/>B<br />C #9829; #nosuch;')).toEqual(['A\nB\nC \u2665 #nosuch;']);
+  });
+
+  it('shows backticks, markdown marks, a written \\n and HTML references as written, as Mermaid doesn\'t read them', () => {
+    const cause = '`printf "%s\\n" "' + '$' + 'record"`';
+    expect(root('ishikawa\n  Effect\n  ' + cause + '\n  **bold** _under_ *star*\n  a &amp; b')).toEqual(['Effect', [cause], ['**bold** _under_ *star*'], ['a &amp; b']]);
   });
 
   it('reads accTitle, accDescr and title as causes, as Mermaid\'s grammar has no place for them', () => {
