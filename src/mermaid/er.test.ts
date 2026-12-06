@@ -443,6 +443,19 @@ describe('entity relationship diagrams: drawing', () => {
     }
   });
 
+  it('spaces the ends on a side of a box far enough apart for their marks', () => {
+    for (const dir of ['LR', 'TB']) {
+      const s = scene('  direction ' + dir + '\n  A1 ||--|| B : r\n  A2 ||--|| B : r\n  A3 ||--|| B : r\n  A4 ||--|| B : r\n  A5 ||--|| B : r');
+      const b = boxOf(s.shapes, 'B');
+      // The bars by B's face its relationships come in through, and the ports they mark
+      const bars = s.shapes.filter((l): l is Extract<Shape, { kind: 'line' }> => l.kind === 'line' && l.paint.stroke === E.edgeColor
+        && (dir === 'LR' ? l.x1 < b.x && l.x1 > b.x - 20 : l.y1 < b.y && l.y1 > b.y - 20));
+      const ports = [...new Set(bars.map(l => Math.round(dir === 'LR' ? (l.y1 + l.y2) / 2 : (l.x1 + l.x2) / 2)))].sort((p, q) => p - q);
+      expect(ports).toHaveLength(5);
+      for (let i = 1; i < ports.length; i++) expect(ports[i] - ports[i - 1], dir).toBeGreaterThanOrEqual(2 * E.barSpread + 2);
+    }
+  });
+
   it('keeps entities and labels apart and inside the picture, and draws alike each time', () => {
     const src = '  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER }|..|{ DELIVERY-ADDRESS : uses\n  PRODUCT ||--o{ LINE-ITEM : "appears in"\n  CUSTOMER {\n    string name\n    string email PK\n  }\n  ORDER {\n    int id PK\n    date placedAt "when"\n  }';
     for (const dir of ['TB', 'LR']) {

@@ -432,6 +432,10 @@ export const THEME = {
     rankSep: 80,
     edgeSep: 16,
     portGap: 44,
+    /** The least gap between ends on a face, for their marks */
+    portGapMin: 22,
+    /** How much of a face its ends spread over */
+    portSpan: 0.8,
     margin: 8,
   },
 } as const;

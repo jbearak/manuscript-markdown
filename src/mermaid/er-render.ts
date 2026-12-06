@@ -167,7 +167,11 @@ export function renderErDiagram(d: ErDiagram): Scene {
   for (const e of d.entities.values()) {
     const style = mergeStyle(d.classDefs.get('default') ?? {}, ...e.classes.map(k => d.classDefs.get(k) ?? {}), e.style);
     const loopSide = (loopsOf.get(e.id)?.length ?? 0) * T.loopBand;
-    nodes.set(e.id, entityBox(e, style, vertical ? 0 : loopSide, vertical ? loopSide : 0));
+    // Wide enough across the ranks for the ends on its busier face (its
+    // relationships out, or in) to be portGapMin apart
+    const ends = Math.max(rels.filter(r => r.from === e.id && r.to !== e.id).length, rels.filter(r => r.to === e.id && r.from !== e.id).length);
+    const portSide = ends > 1 ? (ends - 1) * T.portGapMin / T.portSpan : 0;
+    nodes.set(e.id, entityBox(e, style, vertical ? portSide : loopSide, vertical ? loopSide : portSide));
   }
 
   // A subgraph's entities, and those of the subgraphs in it; an empty one
@@ -323,7 +327,7 @@ export function renderErDiagram(d: ErDiagram): Scene {
   for (const [key, list] of faces) {
     const id = key.slice(0, key.indexOf('\u0001'));
     const b = boxOf(id), c = mid(id);
-    const span = (vertical ? b.w : b.h) * 0.8;
+    const span = (vertical ? b.w : b.h) * T.portSpan;
     list.sort((p, q) => p.toward - q.toward || p.edge - q.edge);
     const gap = list.length > 1 ? Math.min(T.portGap, span / (list.length - 1)) : 0;
     list.forEach((end, k) => {
