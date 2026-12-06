@@ -58,7 +58,7 @@ function classBox(c: ClassNode, style: StyleProps): Placed {
   const members = (ms: ClassMember[]) => ms.map(m => ({ member: m, lines: m.text.split('\n') }));
   const attrs = members(c.attributes), methods = members(c.methods);
   let tw = Math.max(linesWidth(ann, T.annotationFontSize), linesWidth(name, T.nameFontSize, true));
-  for (const m of [...attrs, ...methods]) tw = Math.max(tw, linesWidth(m.lines, T.memberFontSize));
+  for (const m of [...attrs, ...methods]) tw = Math.max(tw, linesWidth(m.lines, T.memberFontSize, style.bold));
   const w = Math.max(T.minWidth, tw + 2 * T.padX);
   const top = 2 * T.padY + ann.length * T.annotationLineHeight + name.length * T.nameLineHeight;
   const section = (ms: typeof attrs) => ms.length ? 2 * T.padY + ms.reduce((s, m) => s + m.lines.length * T.memberLineHeight, 0) : T.emptyCompartment;
@@ -240,7 +240,9 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
     // Room for the loops and their labels on both sides, as the box is
     // centered, and for their labels' spread along the side
     const out = list.length ? T.loopSize * 1.25 + maxOf(list.map(labelOut), 0) + 4 : 0;
-    const spread = list.filter(i => labels[i]).reduce((sum, i) => sum + labelAlong(i), 0);
+    // As loopLabelAt spreads them: each as far from the next as the largest
+    const withLabel = list.filter(i => labels[i]);
+    const spread = withLabel.length * maxOf(withLabel.map(labelAlong), 0);
     layoutNodes.push({ id, width: across(p.w, p.h) + 2 * out, height: Math.max(down(p.w, p.h), spread), cluster: p.cluster });
   }
   const layoutEdges: LayoutEdgeInput[] = links.map((l, i) => {

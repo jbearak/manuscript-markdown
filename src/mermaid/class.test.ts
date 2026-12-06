@@ -439,3 +439,27 @@ describe('class diagrams: review round 2', () => {
     expect(parse('  P -- obj').relations[0]).toMatchObject({ head: 'none', to: 'obj' });
   });
 });
+
+describe('class diagrams: code review', () => {
+  it('reads a comment after a body\'s closing brace, as Mermaid\'s lexer does', () => {
+    expect(error('  class A {\n    +x\n  } %% end of A\n  A --> B')).toBe('');
+    expect(error('  namespace N {\n  class A {\n    +x\n  }} %% end of N')).toBe('');
+  });
+
+  it('sizes a box for its members in bold', () => {
+    const member = '+aRatherLongMemberNameInBold : Type';
+    const s = scene('  class A {\n    ' + member + '\n  }\n  style A font-weight:bold');
+    expect(boxOf(s.shapes, 'A').w).toBeGreaterThanOrEqual(linesWidth([member], C.memberFontSize, true) + 2 * C.padX - 0.01);
+  });
+
+  it('keeps loops\' labels of different heights clear of the next class', () => {
+    // The labels are spaced by the tallest, so room for their sum is too little
+    const s = scene('  A --> A : one\n  A --> A : one\n  A --> A : one\n  A --> A : one\n  A --> A : two<br>lines<br>and<br>more<br>tall\n  A --> B');
+    const b = boxOf(s.shapes, 'B');
+    for (const t of s.shapes) {
+      if (t.kind !== 'text' || !/two|one/.test(t.lines[0])) continue;
+      const bottom = t.y + t.lines.length * t.lineHeight / 2;
+      expect(bottom).toBeLessThanOrEqual(b.y);
+    }
+  });
+});

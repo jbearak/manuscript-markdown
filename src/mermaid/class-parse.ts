@@ -363,7 +363,8 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
       addMember(body.cls, close < 0 ? lines[i] : lines[i].slice(0, close));
       if (close >= 0) {
         body = undefined;
-        afterBody(lines[i].slice(close + 1).trim(), line);
+        // Past the body, a %% comment is one again
+        afterBody(scan(lines[i].slice(close + 1)).text.trim(), line);
       }
       continue;
     }

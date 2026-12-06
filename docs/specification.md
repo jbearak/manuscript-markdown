@@ -1040,7 +1040,7 @@ As in Mermaid, a slice under 1% of the whole isn't drawn but is in the legend, a
 - `style`, `classDef` (with `default`), `cssClass` and `:::`, for fill, stroke, stroke width, dashes and text color
 - `<br>` line breaks, markdown strings and entity codes like `#quot;`
 
-A relation runs from its first class to its second, so `A <|-- B` puts A above B, as in Mermaid. `click`, `link`, `callback` and accessibility lines are ignored, as is `hideEmptyMembersBox` and the rest of the front matter's configuration.
+A relation runs from its first class to its second, so `A <|-- B` puts A above B top to bottom (below it in `BT`, left of it in `LR`), as in Mermaid. `click`, `link`, `callback` and accessibility lines are ignored, as is `hideEmptyMembersBox` and the rest of the front matter's configuration.
 
 Export doesn't draw other diagram types (state, Gantt and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
