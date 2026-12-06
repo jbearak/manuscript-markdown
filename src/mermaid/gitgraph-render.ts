@@ -56,6 +56,14 @@ interface Layout {
 
 const colorOf = (L: Layout, branch: string) => THEME.categorical[(L.index.get(branch) ?? 0) % THEME.categorical.length];
 const tagHeight = G.tagLineHeight + 4;
+/** A branch's name in lines, broken where Mermaid breaks it: at a line
+ *  break, a written \n or <br> */
+const nameLines = (name: string) => name.split(/\\n|\n|<br\s*\/?>/i).map(l => l.trim());
+/** The size of a branch's name box */
+const nameBox = (name: string) => {
+  const lines = nameLines(name);
+  return { w: maxOf(lines.map(l => textWidth(l, G.branchFontSize)), 0) + 2 * G.branchPadX, h: lines.length * G.branchLineHeight + 2 * G.branchPadY };
+};
 const labelHeight = G.labelLineHeight + 2 * G.labelPad;
 
 function layout(graph: GitGraph): Layout {
@@ -76,8 +84,8 @@ function layout(graph: GitGraph): Layout {
     if (!next) return;
     let step = G.laneStep + (rotate ? G.turnedLabelRoom : 0);
     if (vertical) {
-      const boxW = (name: string) => textWidth(name, G.branchFontSize) + 2 * G.branchPadX;
-      step += textWidth(b.name, G.branchFontSize) / 2;
+      const boxW = (name: string) => nameBox(name).w;
+      step += (boxW(b.name) - 2 * G.branchPadX) / 2;
       if (graph.showBranches) step = Math.max(step, (boxW(b.name) + boxW(next.name)) / 2 + G.gap);
       const flat = onLane[i + 1].filter(labelled);
       if (!rotate && flat.length) step = Math.max(step, maxOf(flat.map(labelW), 0) + 16 + G.labelPad + G.commitRadius + G.gap);
@@ -159,13 +167,14 @@ function drawGraph(graph: GitGraph, L: Layout, ox: number, oy: number): Shape[] 
     }
     for (const b of graph.branches) {
       const lane = L.lane.get(b.name)!, fill = colorOf(L, b.name);
-      const w = textWidth(b.name, G.branchFontSize) + 2 * G.branchPadX, h = G.branchLineHeight + 2 * G.branchPadY;
+      const { w, h } = nameBox(b.name);
+      // Top down, a name over lines rises from where one line's box ends
       const box = graph.direction === 'LR' ? { x: -5 - (rotate ? 30 : 0) - w, y: lane - h / 2 }
-        : { x: lane - w / 2, y: graph.direction === 'TB' ? 0 : L.lineEnd };
+        : { x: lane - w / 2, y: graph.direction === 'TB' ? G.branchLineHeight + 2 * G.branchPadY - h : L.lineEnd };
       const at = P(box);
       out.push({ kind: 'rect', x: at.x, y: at.y, w, h, r: G.branchRadius, paint: { fill } });
       out.push({
-        kind: 'text', x: at.x + w / 2, y: at.y + h / 2, lines: [b.name], size: G.branchFontSize, lineHeight: G.branchLineHeight,
+        kind: 'text', x: at.x + w / 2, y: at.y + h / 2, lines: nameLines(b.name), size: G.branchFontSize, lineHeight: G.branchLineHeight,
         anchor: 'middle', color: legibleText(fill, G.textColor, G.lightText),
       });
     }

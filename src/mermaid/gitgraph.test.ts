@@ -464,4 +464,18 @@ describe('git graphs: as Mermaid reads and places them', () => {
     expect(error('gitGraph\n' + '%%{init:\n'.repeat(5000) + '  commit')).toBe('');
     expect(Date.now() - start).toBeLessThan(300);
   });
+
+  it('draws a branch name over lines at \\n or <br>, its box sized to fit', () => {
+    for (const dir of ['LR', 'TB', 'BT']) {
+      const s = draw('gitGraph ' + dir + ':\n  commit\n  branch "release\\ncandidate"\n  commit\n  branch "next<br/>one"\n  commit\n  checkout "release\\ncandidate"\n  commit');
+      for (const lines of [['release', 'candidate'], ['next', 'one']]) {
+        const t = texts(s).find(x => x.lines.join('|') === lines.join('|'))!;
+        expect(t, dir).toBeDefined();
+        const box = s.shapes.find((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.r === G.branchRadius && x.x <= t.x && x.x + x.w >= t.x && x.y <= t.y && x.y + x.h >= t.y)!;
+        expect(box.h).toBeGreaterThanOrEqual(2 * G.branchLineHeight);
+        expect(box.w).toBeGreaterThanOrEqual(Math.max(...lines.map(l => textWidth(l, G.branchFontSize))));
+      }
+      expectInside(s);
+    }
+  });
 });

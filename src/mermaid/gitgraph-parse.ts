@@ -93,6 +93,13 @@ const STRING = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/y;
 const KEY = /(id|msg|tag|type|order|parent):/y;
 const WORD = /\w(?:[-./\w]*[-\w])?/y;
 
+/** A quoted string's text, its escapes read as Langium reads them: \n a
+ *  line break and so on, any other character itself */
+function unescape(text: string): string {
+  const named: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', 0: '\0' };
+  return text.replace(/\\([\s\S])/g, (_, c: string) => named[c] ?? c);
+}
+
 /** Seven hex digits for commit `seq`, the same each time */
 function madeUpId(seq: number): string {
   let h = (seq + 1) * 0x9e3779b1;
@@ -141,7 +148,7 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
     } else if (!tokens.length && (take(ACC_TITLE) || take(ACC_DESCR))) {
       // Read and dropped
     } else if ((m = take(STRING))) {
-      tokens.push({ kind: 'string', text: m[0], value: m[0].slice(1, -1).replace(/\\(.)/g, '$1'), line: at });
+      tokens.push({ kind: 'string', text: m[0], value: unescape(m[0].slice(1, -1)), line: at });
     } else if ((m = take(KEY))) {
       tokens.push({ kind: 'key', text: m[0], value: m[1], line: at });
     } else if ((m = take(WORD))) {
