@@ -1,0 +1,177 @@
+// Mermaid mind map source (`mindmap`) read into its tree, as Mermaid 12's
+// mindmap grammar and database read it:
+//
+// - One node to a line; its indentation (each blank, tab or space, one
+//   column) says where it goes. The first node is the root; each later one
+//   is a child of the nearest node above it indented less, so an unclear
+//   indent (less than the row above's, more than its parent's) still finds
+//   a parent. A node indented no more than the root has none: an error, as
+//   there is one root.
+// - A node is text (`Long history`), or an optional id and a shape around
+//   its text: [square], (rounded), ((circle)), ))bang((, )cloud(, {{hexagon}}.
+//   The shape is told by the opening mark, and for `(` by the closing one
+//   (`(…)` rounded, `(…((` a cloud), as Mermaid's getType tells it; `-)`
+//   and `(-` open the default shape. Text in a shape stops at the first
+//   ( ) [ ] or }, unless quoted ("…" or "`…`"); it may run over lines.
+// - Every label is read as Mermaid reads it, as markdown: line breaks and
+//   <br> break it, ** and * mark emphasis (drawn plain), entity codes are
+//   decoded.
+// - `::icon(…)` and `:::classes` on their own line belong to the node
+//   before them.
+// - A line that starts with %% is a comment; so is %% after a shape's
+//   closing mark. After plain text, as in Mermaid, it is part of the text.
+// Anything else is an error, with its line.
+
+import { decodeLabel, MermaidError } from './common';
+
+export type MindShape = 'default' | 'rect' | 'rounded' | 'circle' | 'cloud' | 'bang' | 'hexagon';
+
+export interface MindNode {
+  id: string;
+  /** As shown: its lines split at \n */
+  label: string;
+  shape: MindShape;
+  /** The icon's classes (`fa fa-book`); not drawn, as icon fonts aren't there */
+  icon?: string;
+  /** CSS classes, which Mermaid's page styles give meaning; not drawn */
+  classes: string[];
+  children: MindNode[];
+  /** The line the node starts on */
+  line: number;
+}
+
+export interface MindMap {
+  root?: MindNode;
+}
+
+/** The most nodes a mind map may have */
+export const MAX_NODES = 500;
+
+// The marks that open and close a shape, each list in the order Mermaid's
+// lexer tries them
+const OPENS = ['-)', '(-', '))', ')', '((', '{{', '(', '['];
+const CLOSES = ['))', ')', ']', '}}', '(-', '-)', '((', '('];
+
+function shapeOf(open: string, close: string): MindShape {
+  switch (open) {
+    case '[': return 'rect';
+    case '(': return close === ')' ? 'rounded' : 'cloud';
+    case '((': return 'circle';
+    case ')': return 'cloud';
+    case '))': return 'bang';
+    case '{{': return 'hexagon';
+    default: return 'default';
+  }
+}
+
+/** A label as shown: read as markdown, each line's blanks collapsed */
+function display(text: string): string {
+  return decodeLabel('`' + text + '`').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n');
+}
+
+/** The mind map `source` holds, its header on line `firstLine` */
+export function parseMindmap(source: string, firstLine = 1): MindMap {
+  const src = source.replace(/\r\n?/g, '\n');
+  let pos = 0, line = firstLine;
+  const moveTo = (to: number) => {
+    for (let i = pos; i < to; i++) if (src.charCodeAt(i) === 10) line++;
+    pos = to;
+  };
+  const lineEnd = () => { const e = src.indexOf('\n', pos); return e < 0 ? src.length : e; };
+  /** What `re` (sticky) reads at the cursor */
+  const match = (re: RegExp): RegExpExecArray | null => { re.lastIndex = pos; return re.exec(src); };
+
+  const header = match(/\s*mindmap/iy);
+  if (!header) throw new MermaidError('Expected "mindmap"', line);
+  moveTo(pos + header[0].length);
+
+  const placed: Array<{ node: MindNode; level: number }> = [];
+  let base = 0;
+  const add = (level: number, node: MindNode) => {
+    if (placed.length >= MAX_NODES) throw new MermaidError('Too many nodes to draw (at most ' + MAX_NODES + ')', node.line);
+    if (placed.length === 0) {
+      base = level;
+      placed.push({ node, level: 0 });
+      return;
+    }
+    const rel = level - base;
+    let parent: MindNode | undefined;
+    for (let i = placed.length - 1; i >= 0; i--) if (placed[i].level < rel) { parent = placed[i].node; break; }
+    if (!parent) throw new MermaidError('There can be only one root: "' + node.label.replace(/\n/g, ' ') + '" has no parent', node.line);
+    parent.children.push(node);
+    placed.push({ node, level: rel });
+  };
+  const last = () => {
+    if (!placed.length) throw new MermaidError('An icon or class comes after the node it is for', line);
+    return placed[placed.length - 1].node;
+  };
+  /** The rest of the line, which may hold only blanks and a comment */
+  const endOfStatement = (what: string) => {
+    const rest = src.slice(pos, lineEnd());
+    if (!/^\s*(%%.*)?$/.test(rest)) throw new MermaidError('Unexpected "' + rest.trim() + '" after ' + what, line);
+    moveTo(lineEnd());
+  };
+
+  // Each statement: its line's indentation, then what it holds. The
+  // header line may hold the root after it.
+  let first = true;
+  while (pos < src.length) {
+    if (!first) moveTo(pos + 1);
+    first = false;
+    const rest = src.slice(pos, lineEnd());
+    if (/^\s*(%%.*)?$/.test(rest)) { moveTo(lineEnd()); continue; }
+    const level = /^[^\S\n]*/.exec(rest)![0].length;
+    moveTo(pos + level);
+    const at = line;
+    if (src.startsWith(':::', pos)) {
+      last().classes = src.slice(pos + 3, lineEnd()).trim().split(/\s+/).filter(Boolean);
+      moveTo(lineEnd());
+      continue;
+    }
+    if (src.startsWith('::icon(', pos)) {
+      const close = src.indexOf(')', pos);
+      if (close < 0 || close > lineEnd()) throw new MermaidError('Expected ")" to end the icon', at);
+      const icon = src.slice(pos + 7, close).trim();
+      const node = last();
+      if (icon) node.icon = icon;
+      moveTo(close + 1);
+      endOfStatement('the icon');
+      continue;
+    }
+    if (match(/mindmap/iy)) throw new MermaidError('Unexpected "mindmap"', at);
+    let id: string | undefined;
+    let open = OPENS.find(o => src.startsWith(o, pos));
+    if (!open) {
+      const m = match(/[^()[\]{}\n]+/y);
+      if (!m) throw new MermaidError('Unexpected "' + src[pos] + '"', at);
+      id = m[0];
+      moveTo(pos + m[0].length);
+      open = OPENS.find(o => src.startsWith(o, pos));
+      if (!open && (src[pos] === '{' || src[pos] === '}')) throw new MermaidError('Unexpected "' + src[pos] + '" after "' + id.trim() + '"', at);
+    }
+    if (!open) {
+      add(level, { id: id!.trim(), label: display(id!), shape: 'default', classes: [], children: [], line: at });
+      continue;
+    }
+    moveTo(pos + open.length);
+    let text: string | undefined;
+    if (src[pos] === '"') {
+      // A markdown string can't hold a backtick or a quote, a plain one a quote
+      const quoted = src.startsWith('"`', pos) ? match(/"`([^`"]+)`"/y) : match(/"([^"]+)"/y);
+      if (!quoted) throw new MermaidError('A string in a node is never closed, or holds nothing', at);
+      text = quoted[1];
+      moveTo(pos + quoted[0].length);
+    } else if (!CLOSES.some(c => src.startsWith(c, pos))) {
+      const m = match(/[^)\]([}]+/y);
+      if (m) { text = m[0]; moveTo(pos + m[0].length); }
+    }
+    if (text === undefined) throw new MermaidError('A node\'s shape holds no text', at);
+    const close = CLOSES.find(c => src.startsWith(c, pos));
+    if (!close) throw new MermaidError('The shape of "' + text.trim().replace(/\s+/g, ' ') + '" is never closed', at);
+    moveTo(pos + close.length);
+    const label = display(text);
+    endOfStatement('a node');
+    add(level, { id: (id ?? text).trim(), label, shape: shapeOf(open, close), classes: [], children: [], line: at });
+  }
+  return { root: placed[0]?.node };
+}

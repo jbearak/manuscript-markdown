@@ -57,7 +57,9 @@ const GALLERY: Record<string, string> = {
   quadrantText: 'quadrantChart\n  accTitle: Priorities\n  x-axis Urgent --> Not Urgent\n  y-axis "Not important" --> "Important ❤"\n  quadrant-1 Plan\n  quadrant-2 Do\n  quadrant-3 Delegate\n  quadrant-4 Delete',
   xychartHorizontal: 'xychart-beta horizontal\n  accTitle: Doses\n  x-axis "Dose (mg)" 0 --> 50\n  y-axis "Response"\n  bar [2.3, 45, .98, -3.4]\n  line [1 "low", 20, 30 "high", 4]',
   requirement: 'requirementDiagram\n  requirement test_req {\n    id: 1\n    text: the test text.\n    risk: high\n    verifymethod: test\n  }\n  functionalRequirement test_req2 {\n    id: 1.1\n    text: "the **second** test text."\n  }\n  element test_entity {\n    type: simulation\n    docRef: reqs/test_entity\n  }\n  test_entity - satisfies -> test_req2\n  test_req - contains -> test_req2\n  test_req <- copies - test_entity\n  test_req - traces -> test_req',
-  requirementLR: 'requirementDiagram\n  direction LR\n  designConstraint "c one":::hot {\n    risk: low\n  }\n  element e {\n  }\n  e - verifies -> "c one"\n  "c one" - refines -> e\n  classDef hot fill:#ffe0e0\n  style e stroke:#c00'
+  requirementLR: 'requirementDiagram\n  direction LR\n  designConstraint "c one":::hot {\n    risk: low\n  }\n  element e {\n  }\n  e - verifies -> "c one"\n  "c one" - refines -> e\n  classDef hot fill:#ffe0e0\n  style e stroke:#c00',
+  mindmap: 'mindmap\n  root((mindmap))\n    Origins\n      Long history\n      ::icon(fa fa-book)\n      Popularisation\n        British popular psychology author Tony Buzan\n    Research\n      On effectiveness<br/>and features\n      On Automatic creation\n        Uses\n            Creative techniques\n            Strategic planning\n    Tools\n      Pen and paper\n      Mermaid',
+  mindmapShapes: 'mindmap\n  %% each shape\n  id1["`**Shapes** of\nnodes`"]\n    a[Square]\n      b(Rounded)\n    c((Circle))\n    d))Bang((\n      e)Cloud(\n    f{{Hexagon}}\n    :::urgent large\n    Default #9829;',
 };
 
 /** The box a shape covers */
