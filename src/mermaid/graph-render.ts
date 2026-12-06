@@ -446,13 +446,33 @@ export function renderGraph(graph: Graph): Scene {
     const tailRoom = cluster ? markRoom(e.tail) : 0;
     const start = out;
     out = { x: out.x - dir.x * tailRoom, y: out.y - dir.y * tailRoom };
-    const k = vertical ? { x: sgn * s * 1.6, y: 0 } : { x: 0, y: sgn * s * 1.6 };
+    let k = vertical ? { x: sgn * s * 1.6, y: 0 } : { x: 0, y: sgn * s * 1.6 };
+    let kTip = k;
+    // A cluster's curve reaches no further from its side than its label
+    // stands (1.25 loop sizes), less a little: its control points as far out
+    // as each other, brought in until the curve as drawn is short of it
+    if (cluster) {
+      const a0 = tailRoom, a3 = room, target = s * 1.25 - 2;
+      let reach = s * 1.6;
+      const peak = (kk: number) => {
+        let m = 0;
+        for (let j = 1; j < 40; j++) {
+          const t = j / 40, u = 1 - t;
+          m = Math.max(m, u * u * u * a0 + 3 * u * u * t * kk + 3 * u * t * t * kk + t * t * t * a3);
+        }
+        return m;
+      };
+      for (let j = 0; j < 8 && peak(reach) > target; j++) reach *= target / peak(reach);
+      const nrm = { x: -dir.x, y: -dir.y };
+      k = { x: nrm.x * (reach - a0), y: nrm.y * (reach - a0) };
+      kTip = { x: nrm.x * (reach - a3), y: nrm.y * (reach - a3) };
+    }
     // In straight lines for a linear or step curve: out, across, and back,
     // its far run a loop's size past the side, short of its label
     const far = (vertical ? c.x + sgn * w / 2 : c.y + sgn * h / 2) + sgn * s;
     const d = polyline(e.curve, [out, tip])
       ? linesPath(vertical ? [out, { x: far, y: out.y }, { x: far, y: tip.y }, tip] : [out, { x: out.x, y: far }, { x: tip.x, y: far }, tip])
-      : 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + k.x + g.x) + ' ' + num(tip.y + k.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
+      : 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + kTip.x + g.x) + ' ' + num(tip.y + kTip.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
     edgeShapes.push({ kind: 'path', d, paint: { fill: 'none', stroke: color, strokeWidth: width, dash: e.dash } });
     pushHead(edgeShapes, e.head, back, dir, color, width, headSize);
     if (cluster) pushHead(edgeShapes, e.tail, start, dir, color, width, headSize);

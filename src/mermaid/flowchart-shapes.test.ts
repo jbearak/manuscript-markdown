@@ -419,6 +419,16 @@ describe('flowchart metadata shapes: drawing', () => {
     }
   });
 
+  it('keeps a subgraph loop\'s label clear of the curve as drawn, each way', () => {
+    for (const curve of ['basis', '']) for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+      const s = scene('flowchart ' + dir + '\nsubgraph Review\n  Draft\nend\nReview retry@-->|Try again| Review' + (curve ? '\nretry@{ curve: ' + curve + ' }' : ''));
+      const loop = s.shapes.find(x => x.kind === 'path')!;
+      const label = s.shapes.find(x => x.kind === 'rect' && x.paint.fill === '#ffffff' && !x.paint.stroke)!;
+      if (loop.kind !== 'path' || label.kind !== 'rect') throw new Error();
+      for (const [x, y] of samplePath(loop.d)) expect(x > label.x && x < label.x + label.w && y > label.y && y < label.y + label.h, curve + dir).toBe(false);
+    }
+  });
+
   it('ends a step edge with a run straight into the node\'s side, its head clear of the node', () => {
     const s = scene('flowchart TB\nStart e1@--> Approve\nStart --> Reject\ne1@{ curve: stepBefore }');
     const path = s.shapes.find(x => x.kind === 'path' && !x.d.includes('C'))!;
