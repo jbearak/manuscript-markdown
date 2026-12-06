@@ -32,7 +32,7 @@ import { maxOf } from '../arrays';
 import { MermaidError } from './common';
 import type { QuadrantChart } from './quadrant-parse';
 import type { Scene, Shape } from './scene';
-import { linesWidth, textWidth, wrapTextBreakingWords } from './text-metrics';
+import { linesWidth, textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
 const P = THEME.quadrant;
@@ -46,7 +46,7 @@ const text = (x: number, y: number, lines: string[], size: number, lineHeight: n
  *  … where there's more */
 function wrap(s: string, size: number, width: number, bold = false): string[] {
   if (!s) return [];
-  const lines = wrapTextBreakingWords(s, size, Math.max(1, width), bold);
+  const lines = wrapText(s, size, Math.max(1, width), bold, true);
   if (lines.length <= P.maxLines) return lines;
   // Characters off its end till it fits with the …, its width taken down
   // by each one's, as textWidth sums them

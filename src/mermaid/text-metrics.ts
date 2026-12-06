@@ -118,21 +118,3 @@ export function linesWidth(lines: readonly string[], size: number, bold = false)
   for (const l of lines) max = Math.max(max, textWidth(l, size, bold));
   return max;
 }
-
-/** `text`'s lines as wrapText breaks them, a word wider than `maxWidth`
- *  broken between characters too, so no line is wider than that (but a
- *  single character that is) */
-export function wrapTextBreakingWords(text: string, size: number, maxWidth: number, bold = false): string[] {
-  const out: string[] = [];
-  for (const line of wrapText(text, size, maxWidth, bold)) {
-    if (textWidth(line, size, bold) <= maxWidth) { out.push(line); continue; }
-    // Widths add up character by character, as textWidth sums them
-    let current = '', width = 0;
-    for (const ch of line) {
-      const w = textWidth(ch, size, bold);
-      if (current && width + w > maxWidth) { out.push(current); current = ch; width = w; } else { current += ch; width += w; }
-    }
-    out.push(current);
-  }
-  return out;
-}
