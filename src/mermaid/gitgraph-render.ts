@@ -133,8 +133,11 @@ function layout(graph: GitGraph): Layout {
         // Apart across, or already clear past it
         if (a.y0 >= b.y1 || b.y0 >= a.y1 || at + a.x0 >= from + b.x1 + G.gap) continue;
         const hit = crossing(b.pts, a.pts);
-        if (hit && at - from > hit[0] - G.gap && at - from < hit[1] + G.gap) {
-          at = from + hit[1] + G.gap;
+        // Moved past it, by more than rounding, or a pass would repeat
+        // with nothing moving
+        const past = from + (hit ? hit[1] : 0) + G.gap;
+        if (hit && at - from > hit[0] - G.gap && past > at + 1e-6) {
+          at = past;
           moved = true;
         }
       }

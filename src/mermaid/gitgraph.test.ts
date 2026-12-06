@@ -587,4 +587,12 @@ describe('git graphs: as Mermaid reads and places them', () => {
       for (let i = 1; i < xs.length; i++) expect(xs[i] - xs[i - 1]).toBeCloseTo(G.commitStep, 5);
     }
   });
+
+  it('places many tagged commits quickly, each settling in a few passes', () => {
+    const src = 'gitGraph TB:\n' + Array.from({ length: 100 }, (_, n) => 'commit id:"' + n + '" tag:"release-candidate-' + n + '" tag:"staging-' + n + '" tag:"production-' + n + '"').join('\n');
+    renderMermaid(src);
+    const start = Date.now();
+    expect(error(src + '\n')).toBe('');
+    expect(Date.now() - start).toBeLessThan(100);
+  });
 });
