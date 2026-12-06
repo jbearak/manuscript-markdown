@@ -109,15 +109,24 @@ export function renderRadar(chart: RadarChart): Scene {
   });
   for (const c of curveShapes) push(c?.line);
 
-  // Axis labels, out past their spot, anchored away from the center
-  const labels: Text[] = chart.axes.map((a, i) => {
+  // Axis labels, out past their spot, anchored away from the center; each
+  // in turn moved further out along its axis till it's clear of those
+  // placed before it, as axes spread apart further out
+  const labels: Text[] = [];
+  const boxes: Array<ReturnType<typeof shapesBounds>> = [];
+  const clear = (b: ReturnType<typeof shapesBounds>) => boxes.every(o =>
+    b.maxX + P.labelGap <= o.minX || o.maxX + P.labelGap <= b.minX || b.maxY + P.labelGap <= o.minY || o.maxY + P.labelGap <= b.minY);
+  chart.axes.forEach((a, i) => {
     const cos = Math.cos(angle(i)), sin = Math.sin(angle(i));
-    const r = R * cfg.axisLabelFactor + P.labelPad;
     const lines = wrapText(a.label, P.labelFontSize, P.labelWrap);
     const h = lines.length * P.labelLineHeight;
     const anchor = cos > 0.01 ? 'start' : cos < -0.01 ? 'end' : 'middle';
-    const y = r * sin + (sin > 0.01 ? h / 2 : sin < -0.01 ? -h / 2 : 0);
-    return text(r * cos, y, lines, P.labelFontSize, P.labelLineHeight, anchor);
+    const at = (r: number) => text(r * cos, r * sin + (sin > 0.01 ? h / 2 : sin < -0.01 ? -h / 2 : 0), lines, P.labelFontSize, P.labelLineHeight, anchor);
+    let r = R * cfg.axisLabelFactor + P.labelPad;
+    let label = at(r);
+    for (let step = 0; step < 2000 && !clear(shapesBounds([label])); step++) label = at(r += 2);
+    labels.push(label);
+    boxes.push(shapesBounds([label]));
   });
   const chartShapes: Shape[] = [...geometry, ...labels];
   const contentTop = shapesBounds(chartShapes).minY;
