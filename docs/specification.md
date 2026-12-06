@@ -1027,7 +1027,22 @@ Lifelines are spaced to fit the text of the messages and notes between them. Par
 
 As in Mermaid, a slice under 1% of the whole isn't drawn but is in the legend, and a label written twice keeps its first value. A negative value is an error. Slices take their colors in turn from a set of twelve, starting over past the twelfth as Mermaid's do, chosen to stay distinct in color, including for readers with red-green color blindness, though not all in grayscale; each percentage is in white or near-black, whichever reads better on its slice. `accTitle` and `accDescr` lines are ignored, and so is the `pie` configuration (`textPosition`, `donutHole`, `legendPosition`, `highlightSlice`) and theme variables, in front matter or a directive.
 
-Export doesn't draw other diagram types (class, state, Gantt and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**Class diagrams** (`classDiagram`, `classDiagram-v2`), in every direction (`direction TB`, `BT`, `LR`, `RL`):
+
+- Classes declared with `class`, with a `{ … }` body, by `Class : member` lines or by a relation, each drawn as a box of three compartments: its name (bold), its attributes and its methods, the last two drawn even when empty
+- Labels (`class Animal["An animal"]`), backtick names (`` class `Animal Class!` ``) and generic types (`Square~Shape~`, nested as `List~List~int~~`), shown as `Square<Shape>`
+- Members: a member with `()` is a method; visibility (`+`, `-`, `#`, `~`); a return type after the `)`, shown after a colon; `$` at the end underlines a static member, `*` sets an abstract one in italics
+- Annotations (`<<interface>>`) in a body, after `class Name` or on a line of their own, shown as «interface» above the name (the first one, as Mermaid shows)
+- Relations: `<|--` (inheritance, a hollow triangle), `*--` (composition, a filled diamond), `o--` (aggregation, a hollow diamond), `-->` (association, an arrow), `--` (link), `..>` (dependency), `..|>` (realization) and `..` (dashed link), either way round and two-way (`<|--|>`), with labels after a colon and cardinalities in quotes at either end (`"1" --> "*"`)
+- Lollipop interfaces (`bar ()-- foo`, `foo --() bar`), each its name with a circle at its end of the line
+- `namespace` blocks, nested or with a dotted name (`namespace A.B`), and with labels (`namespace Auth["Authentication"]`), drawn as titled boxes
+- Notes (`note "…"`, `note for Class "…"`), the second linked to its class by a dashed line
+- `style`, `classDef` (with `default`), `cssClass` and `:::`, for fill, stroke, stroke width, dashes and text color
+- `<br>` line breaks, markdown strings and entity codes like `#quot;`
+
+A relation runs from its first class to its second, so `A <|-- B` puts A above B top to bottom (below it in `BT`, left of it in `LR`), as in Mermaid. `click`, `link`, `callback` and accessibility lines are ignored, as is `hideEmptyMembersBox` and the rest of the front matter's configuration.
+
+Export doesn't draw other diagram types (state, Gantt and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 

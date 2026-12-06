@@ -6,6 +6,8 @@
 // a Scene (see KINDS). A kind not drawn yet, or a diagram that can't be
 // read, is shown as the code it is, with the reason.
 
+import { parseClassDiagram } from './class-parse';
+import { renderClassDiagram } from './class-render';
 import { MermaidError } from './common';
 import { parseFlowchart } from './flowchart-parse';
 import { renderFlowchart } from './flowchart-render';
@@ -82,7 +84,12 @@ const KINDS: DiagramKind[] = [
       return chart.participants.size === 0 ? undefined : renderSequence(chart);
     },
   },
-  { header: /^classDiagram(-v2)?\b/, kind: 'class diagram' },
+  {
+    header: /^classDiagram(-v2)?\b/, kind: 'class diagram', draw: (body, firstLine) => {
+      const chart = parseClassDiagram(body, firstLine);
+      return chart.classes.size + chart.interfaces.length + chart.notes.length === 0 ? undefined : renderClassDiagram(chart);
+    },
+  },
   { header: /^stateDiagram(-v2)?\b/, kind: 'state diagram' },
   { header: /^erDiagram\b/, kind: 'entity relationship diagram' },
   { header: /^journey\b/, kind: 'user journey' },
