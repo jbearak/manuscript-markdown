@@ -124,7 +124,8 @@ const isSpace = (c: string) => c === '' || /\s/u.test(c);
 const isPunct = (c: string) => /[\p{P}\p{S}]/u.test(c);
 
 /** `s` without markdown's emphasis delimiters, paired as CommonMark pairs
- *  them: runs of * or _, which open where left-flanking and close where
+ *  them: runs of * or _ (not one escaped by a backslash, which is the character
+ *  itself), which open where left-flanking and close where
  *  right-flanking (a run of _ inside a word does neither); a closer takes
  *  the latest opener of its character that the rule of three allows, two
  *  of each run where both have two, again while it has any left, and
@@ -134,7 +135,9 @@ const isPunct = (c: string) => /[\p{P}\p{S}]/u.test(c);
 function plain(s: string): string {
   interface Run { char: string; at: number; size: number; rest: number; open: boolean; close: boolean }
   const runs: Run[] = [];
-  for (const m of s.matchAll(/\*+|_+/g)) {
+  for (const m of s.matchAll(/\\[*_]|\*+|_+/g)) {
+    // An escaped * or _ is that character, opening and closing nothing
+    if (m[0][0] === '\\') { runs.push({ char: m[0][1], at: m.index, size: 2, rest: 1, open: false, close: false }); continue; }
     const before = s[m.index - 1] ?? '', after = s[m.index + m[0].length] ?? '', char = m[0][0];
     const left = !isSpace(after) && (!isPunct(after) || isSpace(before) || isPunct(before));
     const right = !isSpace(before) && (!isPunct(before) || isSpace(after) || isPunct(after));
@@ -232,8 +235,9 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
     const line = firstLine + i;
     const text = lines[i].replace(/\r$/, '').trim();
     if (text === '' || text.startsWith('%%') || text.startsWith('#')) continue;
-    if (/^acc(Title|Descr)\s*:/.test(text)) continue;
-    if (/^accDescr\s*\{/.test(text)) {
+    // Keywords in any case, as Mermaid's lexer reads them
+    if (/^acc(Title|Descr)\s*:/i.test(text)) continue;
+    if (/^accDescr\s*\{/i.test(text)) {
       while (i < lines.length && !lines[i].includes('}')) i++;
       continue;
     }

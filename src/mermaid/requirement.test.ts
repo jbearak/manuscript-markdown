@@ -114,6 +114,8 @@ describe('requirement diagrams: reading', () => {
   it('ignores accessibility lines and comments, and keeps the first of a name defined twice as one kind', () => {
     const d = parse('  accTitle: My title\n  accDescr: My description\n  accDescr {\n    over lines\n  }\n  %% a comment\n  # another\n  element a {\n    type: one\n  }\n  element a {\n    type: two\n  }');
     expect([...d.nodes.values()].map(n => n.fields)).toEqual([[['Type', 'one']]]);
+    // In any case, as Mermaid's lexer reads them
+    expect(parse('  ACCTITLE: Example\n  AccDescr: More\n  ACCDESCR {\n    over lines\n  }\n  element a {\n  }').nodes.size).toBe(1);
   });
 
   it('keeps a requirement and an element of the same name apart, as Mermaid does, the name meaning the requirement', () => {
@@ -171,6 +173,9 @@ describe('requirement diagrams: reading', () => {
     expect(label('*a **b** c*')).toBe('a b c');
     expect(label('*foo**bar**baz*')).toBe('foobarbaz');
     expect(label('*foo**bar*')).toBe('foo**bar');
+    // An escaped star or underscore is the character itself, as in markdown
+    expect(label('\\*literal\\*')).toBe('*literal*');
+    expect(label('a \\_b\\_ *c*')).toBe('a _b_ c');
   });
 
   it('refuses a % in a style, classDef or class line, as Mermaid does', () => {
