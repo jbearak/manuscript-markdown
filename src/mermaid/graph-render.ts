@@ -431,7 +431,8 @@ export function renderGraph(graph: Graph): Scene {
     const dir = vertical ? { x: -sgn, y: 0 } : { x: 0, y: -sgn };
     // On a node's outline where it asks (its box may stand well off it),
     // and short of it by its own end mark's length, none for a headless
-    // loop; others keep an arrowhead's room either way
+    // loop, as a cluster's, whose loop also draws its tail; a node's keeps
+    // an arrowhead's room either way
     const exact = !cluster && !!n!.onOutline;
     if (exact) {
       const abs = n!.outline.map(([x, y]) => [x + c.x, y + c.y] as const);
@@ -439,8 +440,12 @@ export function renderGraph(graph: Graph): Scene {
       out = outerExit(vertical ? { x: c.x, y: out.y } : { x: out.x, y: c.y }, side, abs);
       back = outerExit(vertical ? { x: c.x, y: back.y } : { x: back.x, y: c.y }, side, abs);
     }
-    const room = !exact || e.head === 'arrow' ? headSize * 0.85 : e.head === 'circle' ? T.circleHead * 2 : 0;
+    const markRoom = (m: EdgeEnd) => m === 'arrow' ? headSize * 0.85 : m === 'circle' ? T.circleHead * 2 : 0;
+    const room = exact || cluster ? markRoom(e.head) : headSize * 0.85;
     const tip = { x: back.x - dir.x * room, y: back.y - dir.y * room };
+    const tailRoom = cluster ? markRoom(e.tail) : 0;
+    const start = out;
+    out = { x: out.x - dir.x * tailRoom, y: out.y - dir.y * tailRoom };
     const k = vertical ? { x: sgn * s * 1.6, y: 0 } : { x: 0, y: sgn * s * 1.6 };
     // In straight lines for a linear or step curve: out, across, and back,
     // its far run a loop's size past the side, short of its label
@@ -450,6 +455,7 @@ export function renderGraph(graph: Graph): Scene {
       : 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + k.x + g.x) + ' ' + num(tip.y + k.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
     edgeShapes.push({ kind: 'path', d, paint: { fill: 'none', stroke: color, strokeWidth: width, dash: e.dash } });
     pushHead(edgeShapes, e.head, back, dir, color, width, headSize);
+    if (cluster) pushHead(edgeShapes, e.tail, start, dir, color, width, headSize);
     const l = labels[i];
     if (l) {
       const at = vertical ? { x: c.x + sgn * w / 2 + sgn * s * 1.25 + sgn * l.width / 2, y: c.y + fan } : { x: c.x + fan, y: c.y + sgn * h / 2 + sgn * s * 1.25 + sgn * l.height / 2 };

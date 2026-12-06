@@ -81,6 +81,24 @@ function near(p: readonly number[], poly: ReadonlyArray<readonly [number, number
 
 const pathPoints = (d: string) => [...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
 
+/** Points along a path as drawn: its lines and cubics sampled finely */
+function samplePath(d: string): number[][] {
+  const out: number[][] = [];
+  let cur = [0, 0];
+  for (const m of d.matchAll(/([MLC])([^MLCZ]*)/g)) {
+    const n = m[2].trim().split(/[\s,]+/).map(Number);
+    if (m[1] === 'M') { cur = [n[0], n[1]]; out.push(cur); continue; }
+    for (let k = 1; k <= 40; k++) {
+      const t = k / 40, u = 1 - t;
+      out.push(m[1] === 'L'
+        ? [cur[0] + (n[0] - cur[0]) * t, cur[1] + (n[1] - cur[1]) * t]
+        : [u * u * u * cur[0] + 3 * u * u * t * n[0] + 3 * u * t * t * n[2] + t * t * t * n[4], u * u * u * cur[1] + 3 * u * u * t * n[1] + 3 * u * t * t * n[3] + t * t * t * n[5]]);
+    }
+    cur = m[1] === 'L' ? [n[0], n[1]] : [n[4], n[5]];
+  }
+  return out;
+}
+
 function inside(pt: readonly [number, number], poly: ReadonlyArray<readonly [number, number]>): boolean {
   let c = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -385,6 +403,19 @@ describe('flowchart metadata shapes: drawing', () => {
       if (label.kind !== 'rect') throw new Error();
       const sampled = curve === 'basis' ? pts : pts.flatMap((p, i) => i ? Array.from({ length: 20 }, (_, k) => [pts[i - 1][0] + (p[0] - pts[i - 1][0]) * k / 20, pts[i - 1][1] + (p[1] - pts[i - 1][1]) * k / 20]) : [p]);
       for (const [x, y] of sampled) expect(x > label.x && x < label.x + label.w && y > label.y && y < label.y + label.h, curve).toBe(false);
+    }
+  });
+
+  it('draws both ends of a subgraph\'s two-headed loop, and ends a headless one on its box', () => {
+    for (const dir of ['TB', 'LR']) {
+      const s = scene('flowchart ' + dir + '\nsubgraph Review\n  Draft\nend\nReview <-->|Retry| Review');
+      expect(s.shapes.filter(x => x.kind === 'polygon' && x.points.length === 3).length, dir).toBe(2);
+      const t = scene('flowchart ' + dir + '\nsubgraph Review\n  Draft\nend\nReview --- Review');
+      const box = t.shapes.find(x => x.kind === 'rect' && x.paint.fill === '#f7f9fc' && !!x.paint.stroke)!;
+      const loop = t.shapes.find(x => x.kind === 'path')!;
+      if (box.kind !== 'rect' || loop.kind !== 'path') throw new Error();
+      const pts = samplePath(loop.d), end = pts[pts.length - 1];
+      expect(dir === 'TB' ? Math.abs(end[0] - (box.x + box.w)) : Math.abs(end[1] - (box.y + box.h)), dir).toBeLessThan(0.5);
     }
   });
 
