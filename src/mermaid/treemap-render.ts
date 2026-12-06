@@ -283,7 +283,7 @@ export function renderTreemap(chart: TreemapChart): Scene {
       : ownStroke ?? pastel(p.color);
     shapes.push({
       kind: 'rect', x, y, w, h,
-      paint: { fill, stroke: style.stroke === 'none' ? 'none' : stroke, strokeWidth: (style.strokeWidth ?? (section ? T.sectionStrokeWidth : T.leafStrokeWidth)) * scale, dash: style.dash },
+      paint: { fill, stroke: style.stroke === 'none' ? 'none' : stroke, strokeWidth: (style.strokeWidth ?? (section ? T.sectionStrokeWidth : T.leafStrokeWidth)) * scale, dash: style.dash?.map(d => d * scale) },
     });
     const color = textColor(fill, style.color);
     const value = chart.showValues && p.value ? format(p.value) : '';

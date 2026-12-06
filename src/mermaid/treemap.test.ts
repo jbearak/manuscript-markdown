@@ -254,6 +254,9 @@ describe('treemaps: drawing', () => {
     expect(leafA(styled).paint.fill).not.toBe(leafA(plain).paint.fill);
     // Its stroke width in px of Mermaid's canvas, scaled with the boxes
     expect(leafA(styled).paint).toMatchObject({ stroke: '#00ff00', strokeWidth: 5 * T.fitWidth / 1000 });
+    // Its dashes too, with the outline
+    const dashed = scene('"S"\n  "a": 1:::dash\nclassDef dash stroke-dasharray:10 5');
+    expect(leafA(dashed).paint.dash).toEqual([10 * T.fitWidth / 1000, 5 * T.fitWidth / 1000]);
     // Tinted, as Mermaid draws a leaf at 30% over its section and a section at 60%
     expect(leafA(styled).paint.fill).toMatch(/^#[0-9a-f]{6}$/);
     const section = (s: Scene) => rects(s)[0];
