@@ -424,3 +424,17 @@ describe('git graphs: as a whole', () => {
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });
+
+describe('git graphs: as Mermaid reads and places them', () => {
+  it('reads flow-style maps and quoted keys in front matter', () => {
+    expect([...diagramConfig('gitGraph', 'config: {gitGraph: {showBranches: false, showCommitLabel: false}}', 'gitGraph').settings])
+      .toEqual([['showBranches', 'false'], ['showCommitLabel', 'false']]);
+    const nested = diagramConfig('gitGraph', 'title: {not: read}\nconfig: {\n  "gitGraph": {mainBranchName: \'a, b}\', other: [1, {x: 2}], "mainBranchOrder": 2},\n  theme: base}', '');
+    expect([...nested.settings]).toEqual([['mainBranchName', 'a, b}'], ['mainBranchOrder', '2']]);
+    expect(nested.title).toBeUndefined();
+    expect(diagramConfig('gitGraph', 'config:\n  "gitGraph":\n    "mainBranchName": trunk', '').settings.get('mainBranchName')).toBe('trunk');
+    expect(diagramConfig('gitGraph', '\'title\': "Quoted"', '').title).toBe('Quoted');
+    expect(error('---\nconfig:\n  "gitGraph":\n    "mainBranchName": trunk\n---\ngitGraph\n  commit\n  checkout trunk')).toBe('');
+    expect(texts(draw('---\nconfig: {gitGraph: {showBranches: false, showCommitLabel: false}}\n---\ngitGraph\n  commit id: "a"'))).toEqual([]);
+  });
+});

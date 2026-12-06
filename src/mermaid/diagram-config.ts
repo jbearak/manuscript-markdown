@@ -1,5 +1,6 @@
 // A diagram type's configuration, where Mermaid reads it: the front
-// matter's `config:` → `<type>:` block (and its top-level `title:`), and
+// matter's `config:` → `<type>:` map (and its top-level `title:`), in
+// block style or flow style ({…}), keys plain or quoted, and
 // %%{init: …}%% (or %%{initialize: …}%%) directives anywhere in the
 // source, whose `<type>` object (or `config` object, which Mermaid gives
 // the diagram's own type) wins over the front matter, a later directive
@@ -20,20 +21,31 @@ export interface DiagramConfig {
  *  matter's YAML `frontMatter` and the directives in `source` */
 export function diagramConfig(type: string, frontMatter: string | undefined, source: string): DiagramConfig {
   const config: DiagramConfig = { settings: new Map() };
-  // Block-style YAML, by indentation: values as YAML reads them on their line
+  const visit = (path: string[], value: string) => {
+    if (value === '') return;
+    if (path.length === 1 && path[0] === 'title') config.title = value;
+    else if (path.length === 3 && path[0] === 'config' && path[1] === type) config.settings.set(path[2], value);
+  };
+  // Block-style YAML, by indentation, keys plain or quoted: values as YAML
+  // reads them on their line, or a flow map ({…}), which may run on
   const stack: Array<{ indent: number; key: string }> = [];
-  for (const line of (frontMatter ?? '').split('\n')) {
-    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(line);
+  const lines = (frontMatter ?? '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(lines[i]);
     if (!m) continue;
+    const key = /^["']/.test(m[2]) ? yamlScalar(m[2]) ?? '' : m[2];
     const indent = m[1].length;
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-    const path = stack.map(s => s.key).join('.');
-    const value = m[3] === undefined ? undefined : yamlScalar(m[3]);
-    if (value !== undefined && value !== '') {
-      if (path === '' && m[2] === 'title') config.title = value;
-      else if (path === 'config.' + type) config.settings.set(m[2], value);
+    const path = [...stack.map(s => s.key), key];
+    if (m[3]?.startsWith('{')) {
+      const rest = [m[3], ...lines.slice(i + 1)].join('\n');
+      const text = rest.slice(0, flowEnd(rest));
+      i += text.split('\n').length - 1;
+      flowMap(text, 0, path, visit);
+    } else if (m[3] !== undefined) {
+      visit(path, yamlScalar(m[3]) ?? '');
     }
-    stack.push({ indent, key: m[2] });
+    stack.push({ indent, key });
   }
   for (const m of source.matchAll(/%%\{\s*(?:init|initialize)\s*:([\s\S]*?)\}%%/g)) {
     let args: unknown;
@@ -52,4 +64,69 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
     }
   }
   return config;
+}
+
+/** Where the flow collection `text` starts with closes, past quotes: just
+ *  after its close, or the end where it doesn't */
+function flowEnd(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
+      close.lastIndex = i;
+      if (!close.test(text)) return text.length;
+      i = close.lastIndex - 1;
+    } else if (c === '{' || c === '[') {
+      depth++;
+    } else if ((c === '}' || c === ']') && --depth === 0) {
+      return i + 1;
+    }
+  }
+  return text.length;
+}
+
+/** The scalars of the YAML flow map at text[at], a `{`, each given to
+ *  `visit` with its keys after `path`; where it ends, or undefined where
+ *  it isn't one we read. A flow sequence's values are skipped. */
+function flowMap(text: string, at: number, path: string[], visit: (path: string[], value: string) => void): number | undefined {
+  const take = (re: RegExp): string | undefined => {
+    re.lastIndex = at;
+    const m = re.exec(text);
+    if (!m) return undefined;
+    at = re.lastIndex;
+    return m[0];
+  };
+  const blank = /\s*/y, quoted = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/y;
+  at++;
+  for (;;) {
+    take(blank);
+    if (text[at] === '}') return at + 1;
+    const rawKey = take(quoted) ?? take(/[^\s:,{}[\]"'][^:,{}[\]\n]*?(?=\s*:)/y);
+    if (rawKey === undefined) return undefined;
+    const key = /^["']/.test(rawKey) ? yamlScalar(rawKey) ?? '' : rawKey.trim();
+    take(blank);
+    if (!take(/:/y)) return undefined;
+    take(blank);
+    if (text[at] === '{') {
+      const end = flowMap(text, at, [...path, key], visit);
+      if (end === undefined) return undefined;
+      at = end;
+    } else if (text[at] === '[') {
+      // Skipped to its close, past quotes
+      let depth = 0;
+      for (; at < text.length; at++) {
+        if (text[at] === '"' || text[at] === "'") { if (take(quoted) === undefined) return undefined; at--; continue; }
+        if (text[at] === '[' || text[at] === '{') depth++;
+        else if ((text[at] === ']' || text[at] === '}') && --depth === 0) { at++; break; }
+      }
+    } else {
+      const raw = take(quoted) ?? take(/[^,{}[\]\n]*/y) ?? '';
+      visit([...path, key], yamlScalar(raw) ?? '');
+    }
+    take(blank);
+    if (take(/,/y)) continue;
+    if (text[at] === '}') return at + 1;
+    return undefined;
+  }
 }
