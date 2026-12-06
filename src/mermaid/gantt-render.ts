@@ -41,7 +41,8 @@ function todayPaint(style: string): Paint | undefined {
   const s = parseStyle(style);
   if (s.stroke === 'none' || s.strokeWidth === 0) return undefined;
   let stroke = s.stroke ?? G.todayColor;
-  const opacity = /(?:^|[;,])\s*opacity\s*:\s*([\d.]+)/.exec(style);
+  // CSS's last declaration wins, its name read in any case
+  const opacity = [...style.matchAll(/(?:^|[;,])\s*opacity\s*:\s*([\d.]+)/gi)].pop();
   if (opacity) {
     const a = Math.max(0, Math.min(1, Number(opacity[1])));
     if (!(a > 0)) return undefined;

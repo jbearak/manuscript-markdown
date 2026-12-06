@@ -399,7 +399,7 @@ describe('Gantt charts: drawing', () => {
     expect(today(scene('todayMarker stroke-width:5px,stroke:#0f0,opacity:0.5\n' + chart))[0].paint).toMatchObject({ stroke: '#80ff80', strokeWidth: 5 });
     expect(today(scene('todayMarker stroke:rgb(0, 0, 255),stroke-dasharray:4 2\n' + chart))[0].paint).toMatchObject({ stroke: '#0000ff', dash: [4, 2] });
     // Nothing to see: no marker
-    for (const style of ['opacity:0', 'stroke:none', 'stroke-width:0', 'stroke:transparent']) expect(today(scene('todayMarker ' + style + '\n' + chart)), style).toHaveLength(0);
+    for (const style of ['opacity:0', 'OPACITY:0', 'opacity:0.5,opacity:0', 'stroke:none', 'stroke-width:0', 'stroke:transparent']) expect(today(scene('todayMarker ' + style + '\n' + chart)), style).toHaveLength(0);
   });
 
   it('puts compact mode\'s tasks side by side, one band a row', () => {
