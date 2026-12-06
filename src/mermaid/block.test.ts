@@ -168,6 +168,8 @@ describe('block diagrams: reading', () => {
     expect(d.blocks.get('A')!.classes).toEqual(['blue']);
     expect(d.blocks.get('C')!.classes).toEqual(['blue']);
     expect(d.blocks.get('B')!.style).toEqual({ fill: '#bbbbff', stroke: '#ff6666', strokeWidth: 2, color: '#ffffff', dash: [5, 5] });
+    // A later style replaces an earlier one, as in Mermaid
+    expect(parse('block\n  A\n  style A fill:#f00,stroke:#090\n  style A fill:#00f').blocks.get('A')!.style).toEqual({ fill: '#0000ff' });
     // A style written before its block is read once the block is
     expect(parse('block\n  style a fill:#f00\n  a').blocks.get('a')!.style.fill).toBe('#ff0000');
     // A property without a colon is left out, as Mermaid's CSS would be

@@ -322,7 +322,7 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
     for (const id of ids) {
       const b = blocks.get(id);
       if (!b) throw new MermaidError('No block ' + id + ' to style', line);
-      b.style = { ...b.style, ...parseStyle(spec) };
+      b.style = parseStyle(spec);
     }
   }
   return { root, blocks, edges, classDefs, padding: frontMatterPadding(frontMatter) ?? THEME.block.padding };
