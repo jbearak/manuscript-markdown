@@ -361,4 +361,81 @@ export const THEME = {
     titleLineHeight: 20,
     titleGap: 10,
   },
+  er: {
+    nameFontSize: 14,
+    nameLineHeight: 18,
+    namePadY: 7,
+    attrFontSize: 13,
+    attrLineHeight: 17,
+    rowPadY: 4,
+    /** Each side of a column's text */
+    cellPadX: 8,
+    /** Round the name of an entity with no attributes */
+    plainPadX: 14,
+    plainPadY: 14,
+    minWidth: 100,
+
+    headerFill: '#eef2f8',
+    rowOdd: '#ffffff',
+    rowEven: '#f4f6fa',
+    boxStroke: '#50617d',
+    boxStrokeWidth: 1.25,
+    dividerWidth: 0.75,
+    textColor: '#1b2430',
+    commentColor: '#3a4658',
+
+    edgeColor: '#5b6576',
+    edgeWidth: 1.25,
+    dashed: [6, 4] as number[],
+    /** The crow's-foot marks, each so far back from the box along its line */
+    markWidth: 1.1,
+    barSpread: 8,
+    crowLength: 16,
+    crowSpread: 8,
+    circleRadius: 5,
+    oneBars: [8, 14] as number[],
+    zeroOrOneBar: 8,
+    zeroOrOneCircle: 19,
+    oneOrMoreBar: 22,
+    zeroOrMoreCircle: 27,
+    /** How far back from the box the marks reach, the line straight there */
+    markReach: 34,
+    /** The least room past the straight part for the line to bend in */
+    stubSlack: 8,
+    loopSize: 40,
+    /** The least length of a box's side each loop on it has, so the marks
+     *  of its ends and its neighbours' stay apart (ends are 0.4 of a band
+     *  from the next loop's) */
+    loopBand: 50,
+
+    labelFontSize: 12.5,
+    labelLineHeight: 16,
+    labelPadX: 5,
+    labelPadY: 2,
+    labelFill: '#ffffff',
+    labelColor: '#3a4352',
+    wrapWidth: 200,
+
+    placeholderSize: 24,
+    clusterFill: '#f7f9fc',
+    clusterStroke: '#c5cdd9',
+    clusterStrokeWidth: 1,
+    clusterRadius: 6,
+    clusterPad: 14,
+    titleFontSize: 12.5,
+    titleLineHeight: 16,
+    titleGap: 4,
+    titleColor: '#3a4658',
+    fallbackSlack: 1.15,
+
+    nodeSep: 50,
+    rankSep: 80,
+    edgeSep: 16,
+    portGap: 44,
+    /** The least gap between ends on a face, for their marks */
+    portGapMin: 22,
+    /** How much of a face its ends spread over */
+    portSpan: 0.8,
+    margin: 8,
+  },
 } as const;

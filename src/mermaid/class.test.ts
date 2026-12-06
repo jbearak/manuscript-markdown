@@ -305,6 +305,17 @@ describe('class diagrams: drawing', () => {
     expect(color('Mineral')).toBe('#ff0000');
   });
 
+  it('keeps loops\' labels of different lengths off the classes beside them', () => {
+    for (const dir of ['LR', 'TB']) {
+      const s = scene('  direction ' + dir + '\n  A --> A : z0\n  A --> A : z1\n  A --> A : LONG label for one of these loops here\n  A --> A : z3\n  A --> D\n  B --> D');
+      const labels = s.shapes.filter((x): x is Rect => x.kind === 'rect' && x.paint.fill === C.labelFill && x.r === 3);
+      expect(labels).toHaveLength(4);
+      for (const l of labels) for (const b of boxes(s.shapes)) {
+        expect(Math.min(l.x + l.w, b.x + b.w) - Math.max(l.x, b.x) > 0 && Math.min(l.y + l.h, b.y + b.h) - Math.max(l.y, b.y) > 0, dir).toBe(false);
+      }
+    }
+  });
+
   it('draws a relation from a class to itself as a loop', () => {
     const s = scene('  Node --> Node : next');
     expect(s.shapes.some(x => x.kind === 'path' && / C/.test(x.d))).toBe(true);

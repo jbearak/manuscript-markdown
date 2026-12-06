@@ -12,12 +12,12 @@
 // a hollow circle (lollipop). A cardinality sits by its own end, beside
 // the line; a label on the line, on white.
 
-import { maxOf, pushAll } from '../arrays';
+import { pushAll } from '../arrays';
 import type { ClassDiagram, ClassMember, ClassNode, RelationEnd } from './class-parse';
 import type { StyleProps } from './common';
-import { fitShapes, midpoint, rayExit, smoothPath } from './drawing';
+import { fitShapes, loopPath, midpoint, rayExit, selfLoop, selfLoopRoom, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
-import { num, type Paint, type Scene, type Shape } from './scene';
+import type { Paint, Scene, Shape } from './scene';
 import { linesWidth, textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
@@ -217,33 +217,15 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
   // it, the labels spread along the side where its bands are too narrow
   const loopsOf = new Map<string, number[]>();
   links.forEach((l, i) => { if (l.from === l.to) loopsOf.set(l.from, [...(loopsOf.get(l.from) ?? []), i]); });
-  /** Labels' size out from the side, and along it */
-  const labelOut = (i: number) => labels[i] ? (vertical ? labels[i]!.width : labels[i]!.height) : 0;
-  const labelAlong = (i: number) => labels[i] ? (vertical ? labels[i]!.height : labels[i]!.width) + 4 : 0;
-  /** Where along its side (from the side's middle) each loop's label goes */
-  const loopLabelAt = (id: string): Map<number, number> => {
-    const p = nodes.get(id)!, list = loopsOf.get(id)!;
-    const len = vertical ? p.h : p.w, band = len / list.length;
-    const withLabel = list.filter(i => labels[i]);
-    const step = maxOf(withLabel.map(labelAlong), 0);
-    const at = new Map(list.map((i, k) => [i, -len / 2 + band * (k + 0.5)]));
-    if (band < step) withLabel.forEach((i, k) => at.set(i, (k - (withLabel.length - 1) / 2) * step));
-    return at;
-  };
+  const loopLabels = (id: string) => loopsOf.get(id)!.map(i => labels[i]);
 
   // Layout's sizes are as drawn top to bottom: across, then down the ranks
   const across = (w: number, h: number) => vertical ? w : h;
   const down = (w: number, h: number) => vertical ? h : w;
   const layoutNodes: LayoutNodeInput[] = [];
   for (const [id, p] of nodes) {
-    const list = loopsOf.get(id) ?? [];
-    // Room for the loops and their labels on both sides, as the box is
-    // centered, and for their labels' spread along the side
-    const out = list.length ? T.loopSize * 1.25 + maxOf(list.map(labelOut), 0) + 4 : 0;
-    // As loopLabelAt spreads them: each as far from the next as the largest
-    const withLabel = list.filter(i => labels[i]);
-    const spread = withLabel.length * maxOf(withLabel.map(labelAlong), 0);
-    layoutNodes.push({ id, width: across(p.w, p.h) + 2 * out, height: Math.max(down(p.w, p.h), spread), cluster: p.cluster });
+    const { out, along } = selfLoopRoom(loopsOf.has(id) ? loopLabels(id) : [], vertical, T.loopSize, vertical ? p.h : p.w);
+    layoutNodes.push({ id, width: across(p.w, p.h) + 2 * out, height: Math.max(down(p.w, p.h), along), cluster: p.cluster });
   }
   const layoutEdges: LayoutEdgeInput[] = links.map((l, i) => {
     const lb = labels[i];
@@ -377,24 +359,16 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
   /** A relation of a class to itself: a loop in its band of the side */
   function drawLoop(l: Link, i: number, paint: Paint) {
     const p = nodes.get(l.from)!, c = center.get(l.from)!;
-    const s = T.loopSize;
-    const list = loopsOf.get(l.from)!, k = list.indexOf(i);
-    // The side's middle, the way along it, and out of it
-    const mid = vertical ? { x: c.x + p.w / 2, y: c.y } : { x: c.x, y: c.y + p.h / 2 };
-    const u = vertical ? { x: 0, y: 1 } : { x: 1, y: 0 }, o = vertical ? { x: 1, y: 0 } : { x: 0, y: 1 };
-    const len = vertical ? p.h : p.w, band = len / list.length, b0 = -len / 2 + band * k;
-    const on = (t: number, out: number): Point => ({ x: mid.x + u.x * t + o.x * out, y: mid.y + u.y * t + o.y * out });
-    const start = on(b0 + band * 0.2, 0), back = on(b0 + band * 0.8, 0);
+    const { start, back, out: o, reach, label } = selfLoop(c, p.w, p.h, loopsOf.get(l.from)!.indexOf(i), loopLabels(l.from), vertical, T.loopSize);
     const into = { x: -o.x, y: -o.y };
     const a = { x: start.x + o.x * markLength(l.tail), y: start.y + o.y * markLength(l.tail) };
     const z = { x: back.x + o.x * markLength(l.head), y: back.y + o.y * markLength(l.head) };
-    const reach = { x: o.x * s * 1.6, y: o.y * s * 1.6 };
-    edgeShapes.push({ kind: 'path', d: 'M' + num(a.x) + ' ' + num(a.y) + ' C' + num(a.x + reach.x) + ' ' + num(a.y + reach.y) + ' ' + num(z.x + reach.x) + ' ' + num(z.y + reach.y) + ' ' + num(z.x) + ' ' + num(z.y), paint });
+    edgeShapes.push({ kind: 'path', d: loopPath(a, z, reach), paint });
     pushMark(edgeShapes, l.tail, start, into);
     pushMark(edgeShapes, l.head, back, into);
     pushCardinality(labelShapes, cards, l.fromCardinality, start, into);
     pushCardinality(labelShapes, cards, l.toCardinality, back, into);
-    if (labels[i]) pushLabel(i, on(loopLabelAt(l.from).get(i)!, s * 1.25 + labelOut(i) / 2));
+    if (label) pushLabel(i, label);
   }
 
   pushAll(shapes, edgeShapes);

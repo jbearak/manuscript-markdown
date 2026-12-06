@@ -44,6 +44,8 @@ const GALLERY: Record<string, string> = {
   classNamespaces: 'classDiagram\n  direction LR\n  namespace Shop["Online shop"] {\n    class Customer {\n      +String name\n    }\n    class Order~T~ {\n      +total() Money\n    }\n  }\n  namespace Pay.Cards {\n    class Card\n  }\n  Customer "1" --> "*" Order : places\n  Order --> Card : paid by\n  Card <|--|> Order\n  class Order:::hot\n  classDef hot fill:#ffe0e0',
   state: 'stateDiagram-v2\n  [*] --> Draft\n  Draft --> Submitted : submit\n  state Review {\n    [*] --> Screening\n    state Decide <<choice>>\n    Screening --> Decide\n  }\n  Submitted --> Review\n  Review --> Published : approved\n  note right of Published : Public now\n  Published --> [*]',
   stateConcurrent: 'stateDiagram\n  direction LR\n  state fork_state <<fork>>\n  [*] --> fork_state\n  fork_state --> Active\n  state Active {\n    a1 --> a2\n    --\n    b1 --> b2\n  }\n  s1 : Title\n  s1 : Body\n  fork_state --> s1\n  s1 --> x\n  state Outer {\n    x --> y\n  }\n  classDef hot fill:#f96\n  class y hot',
+  er: 'erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER }|..|{ DELIVERY-ADDRESS : uses\n  PRODUCT |o--o| LINE-ITEM : "appears in"\n  CUSTOMER {\n    string name\n    string email PK "login"\n  }\n  ORDER {\n    int id PK, FK\n    date? placedAt\n  }\n  NODE ||--o{ NODE : "leads to"',
+  erSubgraphs: 'erDiagram\n  direction LR\n  subgraph billing [Billing]\n    INVOICE ||--|{ LINE : has\n    subgraph empty\n    end\n  end\n  p[Person]:::hot\n  p one or more optionally to zero or one CAR : drives\n  p 1 to many(0) billing : pays\n  classDef hot fill:#ffe0e0\n  style CAR stroke:#c00,stroke-dasharray: 4 2'
 };
 
 /** The box a shape covers */
