@@ -76,6 +76,7 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `crossref` | The words of captions, as Quarto's keys indented under it: `fig-title`, the word before a figure's number (default `Figure`), `tbl-title`, a table's (default `Table`), and `title-delim`, what goes between the number and the caption's text (default `:`). Export reads no other key of Quarto's there. See [Figures](#figures) and [Table Captions](#table-captions). |
 | `fig-cap-location` | Where a figure's caption goes: `bottom` (default) or `top`. See [Figures](#figures). |
 | `tbl-cap-location` | Where a table's caption goes: `top` (default) or `bottom`. See [Table Captions](#table-captions). |
+| `diagram-font` | The font of Mermaid diagrams' text, in the preview and in Word and PDF export. Default: Calibri. See [Mermaid Diagrams](#mermaid-diagrams). |
 
 ### Keys for Other Tools
 
@@ -960,7 +961,15 @@ flowchart TD
 ```
 ````
 
-The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. Word export embeds the diagram as an SVG picture with a PNG copy for Word versions that can't show SVG, scaled down to fit the page if needed. PDF export draws the SVG.
+The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. Its text is in Calibri, or in the frontmatter's `diagram-font`:
+
+```yaml
+---
+diagram-font: Times New Roman
+---
+```
+
+The extension measures each label's width without looking at the fonts installed, so a diagram is laid out the same everywhere. Calibri, Arial, Helvetica, Times New Roman, Courier New and Consolas, and the Liberation fonts and Carlito that share their metrics, are measured exactly. Any other font is measured as the widest fonts of its kind are, so its boxes and spacing may be a little roomy but never too tight. The SVG names the font first, then a font with the same metrics, then the generic family, so a reader without the font shows one that fits. The PNG copy for older Word versions draws Carlito, Liberation Serif or Liberation Mono. Word export embeds the diagram as an SVG picture with a PNG copy for Word versions that can't show SVG, scaled down to fit the page if needed. PDF export draws the SVG.
 
 The picture carries its source. Converting the `.docx` back to Markdown writes the fence again, as long as the picture is still alone in its paragraph. A picture that was replaced or moved into a paragraph's text in Word comes back as an image.
 

@@ -1,25 +1,31 @@
-// How wide a diagram's text is, in the font its SVG names first, Calibri,
-// whose metrics Carlito has (Word draws Calibri, PDF export Carlito), so a
-// box fits the text both draw. Widths come from a table generated from the
-// bundled Carlito faces (carlito-widths.ts); a character outside it is
-// taken as an average letter, or as 1 em where it's wide (CJK, emoji).
+// How wide a diagram's text is, in the typeface it's drawn in (see
+// typeface.ts): Calibri by default, whose metrics Carlito has (Word draws
+// Calibri, PDF export Carlito), so a box fits the text both draw. Widths
+// come from tables generated from the faces (font-widths.ts); a character
+// outside them is taken as an average letter, or as 1 em where it's wide
+// (CJK, emoji). The typeface is the one of the render under way, which
+// withTypeface sets for it.
 
-import { CARLITO_BOLD, CARLITO_RANGES, CARLITO_REGULAR } from './carlito-widths';
+import { FONT_RANGES } from './font-widths';
+import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
 
-/** The font a diagram's text is drawn in, as its SVG's font-family names it */
-export const DIAGRAM_FONT_FAMILY = 'Calibri, Carlito, sans-serif';
+let active: Typeface = DEFAULT_TYPEFACE;
 
-/** Carlito's cap height, as a fraction of the font size: a line's capitals
- *  are centered on a point when its baseline is half this below it */
-export const CAP_HEIGHT = 0.644;
-
-/** The width, in thousandths of an em, of an average lowercase letter */
-const AVERAGE = 480;
+/** `draw`'s result, with text measured in `typeface` while it runs */
+export function withTypeface<T>(typeface: Typeface, draw: () => T): T {
+  const before = active;
+  active = typeface;
+  try {
+    return draw();
+  } finally {
+    active = before;
+  }
+}
 
 const INDEX = new Map<number, number>();
 {
   let i = 0;
-  for (const [a, b] of CARLITO_RANGES) for (let c = a; c <= b; c++) INDEX.set(c, i++);
+  for (const [a, b] of FONT_RANGES) for (let c = a; c <= b; c++) INDEX.set(c, i++);
 }
 
 function isWide(c: number): boolean {
@@ -35,15 +41,16 @@ function isCombining(c: number): boolean {
 
 /** The width of `text` in px, at `size` px, bold or not */
 export function textWidth(text: string, size: number, bold = false): number {
-  const table = bold ? CARLITO_BOLD : CARLITO_REGULAR;
+  const { metrics, slack } = active;
+  const table = bold ? metrics.bold : metrics.regular;
   let total = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
     const i = INDEX.get(c);
     const w = i === undefined ? -1 : table[i];
-    total += w >= 0 ? w : isCombining(c) ? 0 : isWide(c) ? 1000 : AVERAGE;
+    total += w >= 0 ? w : isCombining(c) ? 0 : isWide(c) ? 1000 : metrics.average;
   }
-  return total * size / 1000;
+  return total * slack * size / 1000;
 }
 
 /** `text`'s lines: its own, split at newlines, each broken between words

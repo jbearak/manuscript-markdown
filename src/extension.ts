@@ -1218,8 +1218,8 @@ export function activate(context: vscode.ExtensionContext) {
 				.getConfiguration('manuscriptMarkdown')
 				.get<number>('embedDtaMaxFileSize', 10_485_760);
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
-			md.manuscriptDiagrams = source => {
-				const result = renderMermaid(source);
+			md.manuscriptDiagrams = (source, font) => {
+				const result = renderMermaid(source, font);
 				return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
 			};
 			// Citations as export shows them: its .bib file, found as export

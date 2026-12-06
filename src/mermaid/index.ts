@@ -13,6 +13,8 @@ import { renderFlowchart } from './flowchart-render';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { sceneToSvg, type Scene } from './scene';
+import { withTypeface } from './text-metrics';
+import { DEFAULT_TYPEFACE, diagramTypeface, type Typeface } from './typeface';
 
 export { MermaidError };
 
@@ -86,22 +88,25 @@ const KINDS: Array<[RegExp, string]> = [
 const cache = new Map<string, MermaidResult>();
 const CACHE_SIZE = 32;
 
-/** The diagram `source` draws, or why it draws none */
-export function renderMermaid(source: string): MermaidResult {
-  const hit = cache.get(source);
+/** The diagram `source` draws, its text in the font `font` names (the
+ *  frontmatter's diagram-font, see typeface.ts), or why it draws none */
+export function renderMermaid(source: string, font?: string): MermaidResult {
+  const key = (font ?? '') + '\0' + source;
+  const hit = cache.get(key);
   if (hit) {
     // Most recent last
-    cache.delete(source);
-    cache.set(source, hit);
+    cache.delete(key);
+    cache.set(key, hit);
     return hit;
   }
-  const result = renderUncached(source);
-  cache.set(source, result);
+  const typeface = diagramTypeface(font);
+  const result = withTypeface(typeface, () => renderUncached(source, typeface));
+  cache.set(key, result);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return result;
 }
 
-function renderUncached(source: string): MermaidResult {
+function renderUncached(source: string, typeface: Typeface): MermaidResult {
   if (source.length > MAX_SOURCE_LENGTH) return { ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' };
   const { body, firstLine } = header(source);
   const first = body.split('\n')[0].trim();
@@ -119,6 +124,7 @@ function renderUncached(source: string): MermaidResult {
       if (chart.participants.size === 0) return { ok: false, error: 'Empty diagram' };
       scene = renderSequence(chart);
     }
+    if (typeface !== DEFAULT_TYPEFACE) scene.typeface = typeface;
     const svg = sceneToSvg(scene);
     return { ok: true, diagram: { scene, svg, width: scene.width, height: scene.height, kind } };
   } catch (e) {

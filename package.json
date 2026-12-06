@@ -337,6 +337,10 @@
         "title": "Custom Styles"
       },
       {
+        "command": "manuscript-markdown.setFrontmatter.diagram-font",
+        "title": "Diagram Font"
+      },
+      {
         "command": "manuscript-markdown.setFrontmatter.table-font",
         "title": "Table Font"
       },
@@ -1155,6 +1159,11 @@
           "command": "manuscript-markdown.setFrontmatter.styles",
           "when": "editorLangId == markdown",
           "group": "4_other@4"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.diagram-font",
+          "when": "editorLangId == markdown",
+          "group": "4_other@5"
         }
       ],
       "markdown.frontmatter.tables": [

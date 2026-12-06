@@ -268,6 +268,7 @@ export function frontmatterSettingsProps(fm: Frontmatter): CustomPropEntry[] {
     locale: fm.locale, zoteroNotes: fm.zoteroNotes, notes: fm.notes, timezone: fm.timezone,
     blockquoteStyle: fm.blockquoteStyle, colors: fm.colors, breaks: fm.breaks,
     crossref: fm.crossref, figCapLocation: fm.figCapLocation, tblCapLocation: fm.tblCapLocation,
+    diagramFont: fm.diagramFont,
   };
   const yaml = serializeFrontmatter(settings);
   return yaml ? chunkCustomProps('MANUSCRIPT_FRONTMATTER_SETTINGS_', yaml) : [];

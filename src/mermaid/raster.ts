@@ -6,14 +6,15 @@
 // with four sub-scanlines a pixel and exact coverage across, so edges are
 // smooth. A stroke is filled as the union of its segments' quads and round
 // joins; a dashed one's dashes are stroked apart. Text is drawn from the
-// bundled Carlito faces' glyph outlines, as PDF export draws it.
+// bundled faces' glyph outlines, Carlito's or the Liberation face its
+// typeface names, as PDF export draws it.
 
 import { readFileSync } from 'fs';
 import { pushAll } from '../arrays';
 import { bundledFontPath } from '../pdf/font-files';
 import { rgbaToPng } from '../pdf/images';
-import { CAP_HEIGHT } from './text-metrics';
 import type { Paint, Scene, Shape } from './scene';
+import { DEFAULT_TYPEFACE, type RasterFace, type Typeface } from './typeface';
 
 type Pt = [number, number];
 
@@ -24,8 +25,8 @@ interface Face {
 }
 
 const faces = new Map<string, Face>();
-function face(bold: boolean, italic: boolean): Face {
-  const name = 'Carlito-' + (bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular') + '.ttf';
+function face(family: RasterFace, bold: boolean, italic: boolean): Face {
+  const name = family + '-' + (bold && italic ? 'BoldItalic' : bold ? 'Bold' : italic ? 'Italic' : 'Regular') + '.ttf';
   let f = faces.get(name);
   if (!f) {
     // fontkit loaded when a diagram is first drawn, not with export, as
@@ -225,10 +226,10 @@ function paint(canvas: Canvas, outlines: Array<{ pts: Pt[]; closed: boolean }>, 
   canvas.fill(rings, stroke);
 }
 
-function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: number): void {
+function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: number, typeface: Typeface): void {
   const color = rgb(s.color);
   if (!color) return;
-  const f = face(!!s.bold, !!s.italic);
+  const f = face(typeface.raster, !!s.bold, !!s.italic);
   const k = s.size / f.unitsPerEm * scale;
   const top = s.y - s.lines.length * s.lineHeight / 2;
   const rings: Pt[][] = [];
@@ -236,7 +237,7 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
     const run = f.layout(line);
     const total = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
     let x = s.x * scale - (s.anchor === 'middle' ? total / 2 : s.anchor === 'end' ? total : 0);
-    const baseline = (top + (li + 0.5) * s.lineHeight + s.size * CAP_HEIGHT / 2) * scale;
+    const baseline = (top + (li + 0.5) * s.lineHeight + s.size * typeface.metrics.capHeight / 2) * scale;
     run.glyphs.forEach((g, gi) => {
       const pos = run.positions[gi];
       const ox = x + pos.xOffset * k, oy = baseline - pos.yOffset * k;
@@ -281,7 +282,7 @@ export function sceneToPng(scene: Scene, scale = 2): Uint8Array {
       case 'polygon': paint(canvas, [{ pts: s.points.map(([x, y]) => [x * scale, y * scale] as Pt), closed: true }], s.paint, scale); break;
       case 'line': paint(canvas, [{ pts: [[s.x1 * scale, s.y1 * scale], [s.x2 * scale, s.y2 * scale]], closed: false }], { ...s.paint, fill: 'none' }, scale); break;
       case 'path': paint(canvas, flattenPath(s.d, scale), s.paint, scale); break;
-      case 'text': drawText(canvas, s, scale); break;
+      case 'text': drawText(canvas, s, scale, scene.typeface ?? DEFAULT_TYPEFACE); break;
     }
   }
   return rgbaToPng(W, H, canvas.data);
