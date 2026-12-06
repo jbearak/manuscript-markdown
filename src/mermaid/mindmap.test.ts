@@ -7,6 +7,7 @@ import { layoutMindmap, renderMindmap, type PlacedNode } from './mindmap-render'
 import { sceneToPng } from './raster';
 import type { Shape } from './scene';
 import { THEME } from './theme';
+import { fastestRun, GROWTH_LIMIT, growthOverSixteenfold } from '../test-timing';
 
 const M = THEME.mindmap;
 const parse = (body: string) => parseMindmap('mindmap\n' + body);
@@ -91,12 +92,15 @@ describe('mind maps: reading', () => {
   });
 
   it('reads a long run of unmatched emphasis markers in linear time', () => {
-    // Some 6 ms here; over 300 ms with each closer searched back over
-    // every run before it
-    const label = 'x* '.repeat(16000);
-    const start = performance.now();
-    expect(parse('  n[' + label + ']').root!.label).toBe(label.trim());
-    expect(performance.now() - start).toBeLessThan(50);
+    expect(parse('  n[x* x* ]').root!.label).toBe('x* x*');
+    // Each closer searched back over every run before it grew some 250
+    // times over sixteen times the runs (16,000 runs, 48,000 characters,
+    // within a diagram's limit)
+    const time = (n: number) => {
+      const source = '  n[' + 'x* '.repeat(n) + ']';
+      return fastestRun(() => parse(source));
+    };
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('reads bare text and shape text with the characters Mermaid allows in them', () => {
