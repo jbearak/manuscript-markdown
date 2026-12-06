@@ -547,4 +547,13 @@ describe('git graphs: as Mermaid reads and places them', () => {
   });
 
 
+
+  it('reads a directive with a %% comment after it, before the header or in the graph', () => {
+    const src = '%%{init: {"gitGraph":{"showCommitLabel":false}}}%%  %% Hide commit labels\ngitGraph\ncommit id:"base"';
+    expect(texts(draw(src)).map(t => t.lines[0])).toEqual(['main']);
+    const inside = 'gitGraph\n%%{init: {"gitGraph":{"showCommitLabel":false}}}%% %% hide\ncommit id:"base"';
+    expect(texts(draw(inside)).map(t => t.lines[0])).toEqual(['main']);
+    // Over several lines, the comment after its close
+    expect(texts(draw('%%{init: {\n  "gitGraph": {"showCommitLabel": false}\n}}%% %% hide\ngitGraph\ncommit id:"base"')).map(t => t.lines[0])).toEqual(['main']);
+  });
 });
