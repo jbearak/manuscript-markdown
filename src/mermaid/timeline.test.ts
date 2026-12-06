@@ -221,12 +221,19 @@ describe('timelines: drawing left to right', () => {
     expect(boxOf(wide, 'Internationalization').x1 - boxOf(wide, 'Internationalization').x0).toBe(b.x1 - b.x0);
   });
 
-  it('writes text in a color legible on its box', () => {
-    const s = scene('timeline\n' + THEME.categorical.map((_, i) => '  p' + i + ' : e' + i).join('\n') + '\n  section S\n  q : r');
-    for (const t of texts(s)) {
-      const b = boxOf(s, t.lines.join(' '));
-      expect(contrastRatio(b.fill, t.color), t.lines[0]).toBeGreaterThanOrEqual(4.5);
-    }
+  it('writes text in a color legible on its box, in each of the palette\'s colors and the plain one', () => {
+    const legible = (s: Scene) => {
+      const fills = new Set<string>();
+      for (const t of texts(s).filter(t => !t.bold)) {
+        const b = boxOf(s, t.lines.join(' '));
+        fills.add(b.fill);
+        expect(contrastRatio(b.fill, t.color), b.fill + ' ' + t.lines[0]).toBeGreaterThanOrEqual(4.5);
+      }
+      return fills;
+    };
+    const every = legible(scene('timeline\n' + THEME.categorical.map((_, i) => '  p' + i + ' : e' + i).join('\n')));
+    expect([...every].sort()).toEqual([...THEME.categorical].sort());
+    expect(legible(scene('timeline\n  p : e\n  section S\n  q : r')).has(T.plainFill)).toBe(true);
   });
 
   it('narrows boxes, to a least width, for the row to fit a 6.5-inch column', () => {
