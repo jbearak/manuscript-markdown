@@ -38,6 +38,8 @@ const GALLERY: Record<string, string> = {
   sequenceBlocks: 'sequenceDiagram\n  participant C as Clinic\n  box rgba(0, 160, 255, 0.12) Central\n  participant R as Registry\n  participant S as Statistician\n  end\n  rect rgb(230, 240, 255)\n  C->>R: Result\n  end\n  par Notify\n    R->>C: Report\n  and Analyse\n    R->>S: Extract\n  end\n  loop Daily\n    opt Outlier\n      Note left of C: Checked<br>twice\n    end\n  end\n  critical Lock\n    S->>R: Freeze\n  option Timeout\n    S->>S: Retry\n  end\n  break Missing\n    R--)C: Again\n  end\n  C<<-->>S: Sync',
   pie: 'pie showData title Key elements in Product X\n  "Calcium" : 42.96\n  "Potassium" : 50.05\n  "Magnesium" : 10.01\n  "Iron" :  5',
   pieWhole: 'pie\n  accTitle: One slice\n  "All of it" : 99.5\n  "A sliver" : 0.4 %% under 1%, in the legend only',
+  classes: 'classDiagram\n  note "From Duck till Zebra"\n  Animal <|-- Duck\n  note for Duck "can fly<br>can swim"\n  Animal <|-- Fish\n  Animal : +int age\n  Animal: +isMammal()\n  class Duck{\n    <<bird>>\n    +String beakColor\n    +swim()$\n    +quack()* bool\n  }\n  Duck "1" *-- "2" Wing : has\n  Fish o-- Fin\n  Fish ..> Water\n  Fish ..|> Swimmer\n  Wing -- Feather\n  Fin .. Scale\n  Swimmer --() Diving',
+  classNamespaces: 'classDiagram\n  direction LR\n  namespace Shop["Online shop"] {\n    class Customer {\n      +String name\n    }\n    class Order~T~ {\n      +total() Money\n    }\n  }\n  namespace Pay.Cards {\n    class Card\n  }\n  Customer "1" --> "*" Order : places\n  Order --> Card : paid by\n  Card <|--|> Order\n  class Order:::hot\n  classDef hot fill:#ffe0e0',
 };
 
 /** The box a shape covers */
@@ -225,8 +227,8 @@ describe('drawing', () => {
   });
 
   it('draws no other kind of diagram, and says which it is', () => {
-    const r = renderMermaid('classDiagram\n  A <|-- B');
-    expect(r).toEqual({ ok: false, error: 'Class diagrams are not supported yet' });
+    const r = renderMermaid('zenuml\n  A.method()');
+    expect(r).toEqual({ ok: false, error: 'ZenUML diagrams are not supported yet' });
     expect(renderMermaid('nonsense here')).toMatchObject({ ok: false, error: expect.stringContaining('Unknown diagram type') });
     expect(renderMermaid('info')).toEqual({ ok: false, error: 'Info diagrams are not supported yet' });
   });
