@@ -30,7 +30,8 @@ describe('Open Diagram', () => {
     md.manuscriptDiagramLinkBase = BASE;
     md.manuscriptDiagrams = (s, font) => { const r = renderMermaid(s, font); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
     md.use(manuscriptMarkdownPlugin);
-    const html = md.render('---\ndiagram-font: Georgia\n---\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\n%%| label: fig-x\n%%| fig-cap: X\ngraph LR\n  A --> B\n```\n');
+    // Parsed and drawn with environments of their own, as VS Code does
+    const html = md.renderer.render(md.parse('---\ndiagram-font: Georgia\n---\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\n%%| label: fig-x\n%%| fig-cap: X\ngraph LR\n  A --> B\n```\n', {}), md.options, {});
     const contexts = [...html.matchAll(/data-vscode-context="([^"]*)"/g)].map(m => JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')));
     expect(contexts.map(c => [c.webviewSection, c.manuscriptDiagram.title, c.manuscriptDiagram.font])).toEqual([
       ['manuscriptDiagram', 'Sequence diagram', 'Georgia'],

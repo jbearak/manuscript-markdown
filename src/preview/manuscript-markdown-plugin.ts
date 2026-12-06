@@ -3264,7 +3264,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       const kind = result.kind[0].toUpperCase() + result.kind.slice(1);
       // Open Diagram, on its right-click menu and as a button, where the
       // extension can open it (see diagram-view.ts)
-      const request = { source: token.content, font: (env as PreviewEnvironment).diagramFont, title: token.meta?.diagramTitle ?? kind };
+      const request = { source: token.content, font: token.meta?.manuscriptDiagramFont as string | undefined, title: token.meta?.diagramTitle ?? kind };
       const context = md.manuscriptDiagramLinkBase !== undefined ? ' data-vscode-context="' + md.utils.escapeHtml(diagramContext(request)) + '"' : '';
       const open = md.manuscriptDiagramLinkBase !== undefined
         ? '<a class="manuscript-mermaid-open" href="' + md.utils.escapeHtml(diagramLink(md.manuscriptDiagramLinkBase, request)) + '" title="Open Diagram" aria-label="Open diagram">' + OPEN_DIAGRAM_ICON + '</a>'
