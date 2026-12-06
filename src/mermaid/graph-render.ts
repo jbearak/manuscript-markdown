@@ -68,8 +68,15 @@ export interface GraphCluster {
   /** The room its title takes: across the box, and deep */
   titleWidth: number;
   titleHeight: number;
-  /** Its shapes in its box: those under the edges, and those over them */
-  draw: (box: Box) => { under: Shape[]; over: Shape[] };
+  /** Room to keep beside its box across the ranks (left and right of it
+   *  top to bottom), past any loops' room, for what it draws there */
+  beside?: { before: number; after: number };
+  /** The side its loops back to it are on, as a node's (after where none
+   *  is given) */
+  loopSide?: 'before' | 'after';
+  /** Its shapes in its box: those under the edges, and those over them;
+   *  `loopRoom` is how far past its box on their side its loops reach */
+  draw: (box: Box, loopRoom: number) => { under: Shape[]; over: Shape[] };
 }
 
 export interface Box { x: number; y: number; width: number; height: number }
@@ -155,15 +162,21 @@ export function renderGraph(graph: Graph): Scene {
   const layoutEdges: LayoutEdgeInput[] = [];
   /** Each edge's index among layout's edges: its drawn one */
   const drawnAs: number[] = [];
-  /** A cluster's loops' room after its box: the loop's reach and its label */
+  /** A cluster's loops: their room after its box (the loop's reach and
+   *  its label), the edges, and their labels' greatest depth along it */
   const clusterLoop = (e: GraphEdge) => !!graph.clusterLoops && e.from === e.to && clusters.has(e.from);
   const loopRoom = new Map<string, number>();
+  const loopsOf = new Map<string, { edges: number[]; labelDepth: number }>();
   graph.edges.forEach((e, i) => {
     const l = labels[i];
     if (clusterLoop(e)) {
       drawnAs.push(layoutEdges.length);
       const room = T.loopSize * 1.25 + (l ? across(l.width, l.height) : 0) + T.labelPadX;
       loopRoom.set(e.from, Math.max(loopRoom.get(e.from) ?? 0, room));
+      const loops = loopsOf.get(e.from) ?? { edges: [], labelDepth: 0 };
+      loops.edges.push(i);
+      loops.labelDepth = Math.max(loops.labelDepth, l ? down(l.width, l.height) : 0);
+      loopsOf.set(e.from, loops);
       return;
     }
     const froms = ends(e.from, 'from'), tos = ends(e.to, 'to');
@@ -176,7 +189,9 @@ export function renderGraph(graph: Graph): Scene {
       first = false;
     }
   });
-  const layoutClusters: LayoutClusterInput[] = graph.clusters.map(c => ({ id: c.id, parent: c.parent, titleWidth: c.titleWidth, titleHeight: c.titleHeight, after: loopRoom.get(c.id) }));
+  const layoutClusters: LayoutClusterInput[] = graph.clusters.map(c => ({ id: c.id, parent: c.parent, titleWidth: c.titleWidth, titleHeight: c.titleHeight,
+    before: (c.loopSide === 'before' ? loopRoom.get(c.id) ?? 0 : 0) + (c.beside?.before ?? 0) || undefined,
+    after: (c.loopSide !== 'before' ? loopRoom.get(c.id) ?? 0 : 0) + (c.beside?.after ?? 0) || undefined }));
   const layout = layeredLayout(layoutNodes, layoutEdges, layoutClusters, {
     nodeSep: T.nodeSep, rankSep: T.rankSep, edgeSep: T.edgeSep, clusterPad: T.clusterPad,
     titleSide: dir === 'TB' ? 'rank-start' : dir === 'BT' ? 'rank-end' : 'order-start',
@@ -217,7 +232,7 @@ export function renderGraph(graph: Graph): Scene {
   // can run under one
   const titleShapes: Shape[] = [];
   for (const id of clusterIds) {
-    const { under, over } = clusters.get(id)!.draw(boxes.get(id)!);
+    const { under, over } = clusters.get(id)!.draw(boxes.get(id)!, loopRoom.get(id) ?? 0);
     pushAll(shapes, under);
     pushAll(titleShapes, over);
   }
@@ -340,15 +355,23 @@ export function renderGraph(graph: Graph): Scene {
   function drawSelfLoop(e: GraphEdge, i: number) {
     // A node's, or a cluster's box's
     const cluster = clusters.has(e.from), n = placed.get(e.from);
-    const c = cluster ? boxCenter(e.from) : center.get(e.from)!;
+    let c = cluster ? boxCenter(e.from) : center.get(e.from)!;
     const w = cluster ? boxes.get(e.from)!.width : n!.width, h = cluster ? boxes.get(e.from)!.height : n!.height, s = T.loopSize;
     const { color, width } = e;
     const headSize = T.arrowLength;
     // Out of the right side (bottom, left to right), or the side before it
     // where the node says, around, and back in; a cluster's no bigger
     // than a node's would be
-    const sgn = n?.loopSide === 'before' ? -1 : 1;
+    const sgn = (cluster ? clusters.get(e.from)!.loopSide : n!.loopSide) === 'before' ? -1 : 1;
     const qx = cluster ? Math.min(w / 4, s) : w / 4, qy = cluster ? Math.min(h / 4, s) : h / 4;
+    // A cluster's loops one after another along its side, each with room
+    // for its own and its label
+    if (cluster) {
+      const loops = loopsOf.get(e.from)!, k = loops.edges.indexOf(i);
+      const step = Math.max(2 * (vertical ? qy : qx) + T.portGap, loops.labelDepth + T.labelPadY * 2);
+      const offset = (k - (loops.edges.length - 1) / 2) * step;
+      c = vertical ? { x: c.x, y: c.y + offset } : { x: c.x + offset, y: c.y };
+    }
     const out = vertical ? { x: c.x + sgn * w / 2, y: c.y - qy } : { x: c.x + qx, y: c.y + sgn * h / 2 };
     const back = vertical ? { x: c.x + sgn * w / 2, y: c.y + qy } : { x: c.x - qx, y: c.y + sgn * h / 2 };
     const dir = vertical ? { x: -sgn, y: 0 } : { x: 0, y: -sgn };

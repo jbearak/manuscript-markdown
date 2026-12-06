@@ -324,6 +324,52 @@ describe('state diagrams: drawing', () => {
     expect(labelBox.x + labelBox.w).toBeLessThanOrEqual(s.width);
   });
 
+  it('gives each of a composite\'s loops back to it its own place and label', () => {
+    const s = scene('  [*] --> a\n  state Active {\n    a --> b\n    b --> d\n  }\n  Active --> Active : Retry\n  Active --> Active : Abort\n  d --> c');
+    const frame = rects(s).find(r => r.paint.stroke === S.compositeStroke)!;
+    const right = frame.x + frame.w;
+    const boxes = ['Retry', 'Abort'].map(t => { const l = textOf(s, t); return rects(s).find(r => r.paint.fill === THEME.flowchart.labelFill && r.x <= l.x && r.x + r.w >= l.x && r.y <= l.y && r.y + r.h >= l.y)!; });
+    for (const b of boxes) expect(b.x).toBeGreaterThan(right);
+    expect(overlaps(boxes[0], boxes[1])).toBe(false);
+    const tips = s.shapes.filter((x): x is Polygon => x.kind === 'polygon' && x.points.length === 3).map(p => p.points[0]).filter(([x]) => Math.abs(x - right) < 0.5);
+    expect(new Set(tips.map(([, y]) => y.toFixed(1))).size).toBe(2);
+    // Two loops leaving the frame's side at different places
+    const starts = s.shapes.filter((x): x is Extract<Shape, { kind: 'path' }> => x.kind === 'path' && x.paint.stroke === THEME.flowchart.edgeColor)
+      .map(x => x.d.match(/^M(-?[\d.]+) (-?[\d.]+)/)!.slice(1).map(Number)).filter(([x]) => Math.abs(x - right) < 0.5);
+    expect(new Set(starts.map(([, y]) => y.toFixed(1))).size).toBe(2);
+  });
+
+  it('loops a composite back to itself on the side its note isn\'t', () => {
+    const s = scene('  [*] --> a\n  state Active {\n    a --> b\n  }\n  Active --> Active : Retry\n  b --> c\n  note right of Active : Righty');
+    const frame = rects(s).find(r => r.paint.stroke === S.compositeStroke)!;
+    const label = textOf(s, 'Retry');
+    expect(label.x).toBeLessThan(frame.x);
+    const tips = s.shapes.filter((x): x is Polygon => x.kind === 'polygon' && x.points.length === 3).map(p => p.points[0]);
+    expect(tips.some(([x, y]) => Math.abs(x - frame.x) < 0.5 && y > frame.y && y < frame.y + frame.h)).toBe(true);
+  });
+
+  it('puts notes on a composite drawn round its states on the sides they name', () => {
+    for (const dir of ['TB', 'LR']) {
+      const s = scene('  direction ' + dir + '\n  [*] --> a\n  state Active {\n    a --> b\n  }\n  b --> c\n  note left of Active : Lefty\n  note right of Active : Righty');
+      const frame = rects(s).find(r => r.paint.stroke === S.compositeStroke)!;
+      const note = (t: string) => rects(s).find(r => r.paint.fill === S.noteFill && r.x <= textOf(s, t).x && r.x + r.w >= textOf(s, t).x && r.y <= textOf(s, t).y && r.y + r.h >= textOf(s, t).y)!;
+      const l = note('Lefty'), r = note('Righty');
+      if (dir === 'TB') {
+        expect(l.x + l.w).toBeLessThan(frame.x);
+        expect(r.x).toBeGreaterThan(frame.x + frame.w);
+        for (const n of [l, r]) expect(n.y + n.h / 2).toBeCloseTo(frame.y + frame.h / 2, 5);
+      } else {
+        expect(l.y + l.h).toBeLessThan(frame.y);
+        expect(r.y).toBeGreaterThan(frame.y + frame.h);
+      }
+      for (const id of ['a', 'b', 'c']) for (const n of [l, r]) expect(overlaps(boxOf(s, id), n), dir + id).toBe(false);
+      // Each joined to the frame by a dashed line from the side it's on
+      const lines = s.shapes.filter((x): x is Extract<Shape, { kind: 'line' }> => x.kind === 'line' && !!x.paint.dash);
+      expect(lines).toHaveLength(2);
+      if (dir === 'TB') expect(lines.map(x => x.x1).sort((p, q) => p - q)).toEqual([frame.x, frame.x + frame.w].sort((p, q) => p - q));
+    }
+  });
+
   it('loops a transition back to its state on the side its note isn\'t, its label clear of the note', () => {
     for (const [side, dir] of [['right', 'TB'], ['left', 'TB'], ['right', 'LR']]) {
       const s = scene('  direction ' + dir + '\n  A --> A : Retry\n  note ' + side + ' of A : Caution\n  A --> B');

@@ -82,20 +82,10 @@ export function renderState(d: StateDiagram): Scene {
     const add = (id: string, cluster?: GraphCluster) => {
       members.add(id);
       if (isContainer(id) && !closed(id)) {
-        const gc = clusterFor(id);
+        const gc = clusterFor(id, vertical);
         clusters.push(gc);
         cluster?.children.push(id);
         for (const ch of children.get(id) ?? []) add(ch, gc);
-        // A note on a composite drawn round its states: a node of its own,
-        // after it
-        for (const [k, note] of (d.states.get(id)?.notes ?? []).entries()) {
-          const key = '\u0000note:' + k + ':' + id;
-          nodes.push(noteNode(key, note.text, vertical));
-          cluster?.nodes.push(key);
-          members.add(key);
-          const [from, to] = note.side === 'left' ? [key, id] : [id, key];
-          edges.push({ from, to, label: '', minlen: 1, color: S.noteStroke, width: S.noteStrokeWidth, dash: S.noteDash, head: 'none', tail: 'none' });
-        }
       } else {
         const n = nodeFor(id, direction);
         nodes.push(n);
@@ -121,7 +111,7 @@ export function renderState(d: StateDiagram): Scene {
   }
 
   /** A composite or region whose states are laid out with those round it */
-  function clusterFor(id: string): GraphCluster {
+  function clusterFor(id: string, vertical: boolean): GraphCluster {
     if (d.regions.has(id)) {
       return {
         id, parent: parentOf(id), nodes: [], children: [], titleWidth: 0, titleHeight: 0,
@@ -129,11 +119,18 @@ export function renderState(d: StateDiagram): Scene {
       };
     }
     const lines = titleOf(id), bandH = bandHeight(lines);
-    const style = styleOf(d.states.get(id)!);
+    const s = d.states.get(id)!, style = styleOf(s);
+    // Its notes beside its box, its loops back to it on the side none is
+    // on, as a state's
+    const notes = new Notes(s.notes, vertical), loopSide = loopSideOf(s);
     return {
       id, parent: parentOf(id), nodes: [], children: [],
       titleWidth: linesWidth(lines, S.fontSize, style.bold) + 2 * S.padX, titleHeight: bandH,
-      draw: b => compositeFrame(b, lines, bandH, style, depthOf(id)),
+      beside: { before: notes.room('before'), after: notes.room('after') }, loopSide,
+      draw: (b, loopRoom) => {
+        const { under, over } = compositeFrame(b, lines, bandH, style, depthOf(id));
+        return { under, over: [...over, ...notes.draw(b.x + b.width / 2, b.y + b.height / 2, b.width, b.height, side => side === loopSide ? loopRoom : 0)] };
+      },
     };
   }
 
@@ -157,8 +154,7 @@ export function renderState(d: StateDiagram): Scene {
     // A loop back to it on the side no note is on (after it where both or
     // neither have one), with room for its label
     const loops = d.transitions.filter(t => t.from === id && t.to === id);
-    const loopSide = s.notes.some(x => x.side === 'right') && !s.notes.some(x => x.side === 'left') ? 'before' : 'after';
-    const loop = loops.length ? { side: loopSide, room: T.loopSize * 1.25 + T.labelPadX + maxOf(loops.map(t => t.label ? (vertical ? edgeLabel(t.label).width : edgeLabel(t.label).height) : 0), 0) } as const : undefined;
+    const loop = loops.length ? { side: loopSideOf(s), room: T.loopSize * 1.25 + T.labelPadX + maxOf(loops.map(t => t.label ? (vertical ? edgeLabel(t.label).width : edgeLabel(t.label).height) : 0), 0) } as const : undefined;
     const withNote = (n: GraphNode): GraphNode => s.notes.length || loop ? besideNotes(n, s.notes, loop, vertical) : n;
     const special = { fill: style.fill ?? S.special, stroke: style.stroke ?? S.special, strokeWidth: style.strokeWidth ?? 1 };
     if (d.composites.has(id)) {
@@ -251,62 +247,79 @@ function noteShapes(lines: string[], x: number, y: number, w: number, h: number)
   ];
 }
 
-/** `n` with its notes beside it, across the way the diagram runs, so no
- *  transition runs through them: left of it or right of it top to bottom,
- *  above it (left of) or below it (right of) left to right, as Mermaid
- *  lays out a note and its state there; those on one side one after
- *  another along the ranks, each joined to it by a dashed line. Room for
- *  a loop back to it, where it has one, is kept next to it, the notes on
- *  that side beyond it. */
-function besideNotes(n: GraphNode, notes: StateNode['notes'], loop: { side: 'before' | 'after'; room: number } | undefined, vertical: boolean): GraphNode {
-  const sides = {
-    before: notes.filter(x => x.side === 'left').map(x => noteLayout(x.text)),
-    after: notes.filter(x => x.side === 'right').map(x => noteLayout(x.text)),
-  };
-  type Note = ReturnType<typeof noteLayout>;
-  const across = (x: Note) => vertical ? x.width : x.height, along = (x: Note) => vertical ? x.height : x.width;
-  const loopRoom = (side: 'before' | 'after') => loop?.side === side ? loop.room : 0;
-  const room = (side: 'before' | 'after') => loopRoom(side) + (sides[side].length ? S.noteGap + maxOf(sides[side].map(across)) : 0);
-  const depth = (list: Note[]) => list.reduce((t, x) => t + along(x), 0) + Math.max(0, list.length - 1) * S.noteStack;
+type Side = 'before' | 'after';
+
+/** The side a state's loops back to it are on: the one no note is on, after
+ *  it where both or neither have one */
+function loopSideOf(s: StateNode): Side {
+  return s.notes.some(x => x.side === 'right') && !s.notes.some(x => x.side === 'left') ? 'before' : 'after';
+}
+type Note = ReturnType<typeof noteLayout>;
+
+/** A state's (or composite's) notes, across the way the diagram runs, so
+ *  no transition runs through them: left of it or right of it top to
+ *  bottom, above it (left of) or below it (right of) left to right, as
+ *  Mermaid lays out a note and its state there; those on one side one
+ *  after another along the ranks. */
+class Notes {
+  readonly sides: Record<Side, Note[]>;
+  constructor(notes: StateNode['notes'], readonly vertical: boolean) {
+    this.sides = {
+      before: notes.filter(x => x.side === 'left').map(x => noteLayout(x.text)),
+      after: notes.filter(x => x.side === 'right').map(x => noteLayout(x.text)),
+    };
+  }
+
+  private across(x: Note) { return this.vertical ? x.width : x.height; }
+  private along(x: Note) { return this.vertical ? x.height : x.width; }
+
+  /** The room a side's notes take across the ranks, with their gap */
+  room(side: Side): number { return this.sides[side].length ? S.noteGap + maxOf(this.sides[side].map(x => this.across(x))) : 0; }
+
+  /** How deep a side's notes are along the ranks, the deeper side's */
+  get depth(): number { return Math.max(this.depthOf(this.sides.before), this.depthOf(this.sides.after)); }
+
+  private depthOf(list: Note[]) { return list.reduce((t, x) => t + this.along(x), 0) + Math.max(0, list.length - 1) * S.noteStack; }
+
+  /** The notes beside a w × h box centered at (cx, cy), `skip(side)` past
+   *  it first, each joined to it by a dashed line leaving it level with
+   *  the note, or at its nearest corner */
+  draw(cx: number, cy: number, w: number, h: number, skip: (side: Side) => number): Shape[] {
+    const shapes: Shape[] = [];
+    const dash = { stroke: S.noteStroke, strokeWidth: S.noteStrokeWidth, dash: S.noteDash };
+    for (const side of ['before', 'after'] as const) {
+      const list = this.sides[side], sign = side === 'after' ? 1 : -1;
+      let at = -this.depthOf(list) / 2;
+      for (const note of list) {
+        const mid = at + this.along(note) / 2;
+        at += this.along(note) + S.noteStack;
+        if (this.vertical) {
+          const edge = cx + sign * w / 2, near = edge + sign * (skip(side) + S.noteGap);
+          const y = cy + mid, y0 = cy + Math.max(-h / 2, Math.min(h / 2, mid));
+          shapes.push({ kind: 'line', x1: edge, y1: y0, x2: near, y2: y, paint: dash });
+          pushAll(shapes, noteShapes(note.lines, side === 'after' ? near : near - note.width, y - note.height / 2, note.width, note.height));
+        } else {
+          const edge = cy + sign * h / 2, near = edge + sign * (skip(side) + S.noteGap);
+          const x = cx + mid, x0 = cx + Math.max(-w / 2, Math.min(w / 2, mid));
+          shapes.push({ kind: 'line', x1: x0, y1: edge, x2: x, y2: near, paint: dash });
+          pushAll(shapes, noteShapes(note.lines, x - note.width / 2, side === 'after' ? near : near - note.height, note.width, note.height));
+        }
+      }
+    }
+    return shapes;
+  }
+}
+
+/** `n` with its notes beside it, and room for a loop back to it, where it
+ *  has one, next to it, the notes on that side beyond it */
+function besideNotes(n: GraphNode, list: StateNode['notes'], loop: { side: Side; room: number } | undefined, vertical: boolean): GraphNode {
+  const notes = new Notes(list, vertical);
+  const loopRoom = (side: Side) => loop?.side === side ? loop.room : 0;
   return {
     ...n,
     loopSide: loop?.side,
-    beside: { before: room('before'), after: room('after'), depth: Math.max(depth(sides.before), depth(sides.after)) },
-    draw: (cx, cy) => {
-      const shapes = n.draw(cx, cy);
-      const dash = { stroke: S.noteStroke, strokeWidth: S.noteStrokeWidth, dash: S.noteDash };
-      for (const side of ['before', 'after'] as const) {
-        const list = sides[side], sign = side === 'after' ? 1 : -1;
-        // Along the ranks, from the state's center; the line leaves the
-        // state level with its note, or at its nearest corner
-        let at = -depth(list) / 2;
-        for (const note of list) {
-          const mid = at + along(note) / 2;
-          at += along(note) + S.noteStack;
-          if (vertical) {
-            const edge = cx + sign * n.width / 2, near = edge + sign * (loopRoom(side) + S.noteGap);
-            const y = cy + mid, y0 = cy + Math.max(-n.height / 2, Math.min(n.height / 2, mid));
-            shapes.push({ kind: 'line', x1: edge, y1: y0, x2: near, y2: y, paint: dash });
-            pushAll(shapes, noteShapes(note.lines, side === 'after' ? near : near - note.width, y - note.height / 2, note.width, note.height));
-          } else {
-            const edge = cy + sign * n.height / 2, near = edge + sign * (loopRoom(side) + S.noteGap);
-            const x = cx + mid, x0 = cx + Math.max(-n.width / 2, Math.min(n.width / 2, mid));
-            shapes.push({ kind: 'line', x1: x0, y1: edge, x2: x, y2: near, paint: dash });
-            pushAll(shapes, noteShapes(note.lines, x - note.width / 2, side === 'after' ? near : near - note.height, note.width, note.height));
-          }
-        }
-      }
-      return shapes;
-    },
-  };
-}
-
-/** A note as a node of its own (on a composite drawn round its states) */
-function noteNode(id: string, text: string, vertical: boolean): GraphNode {
-  const note = noteLayout(text);
-  return {
-    id, width: note.width, height: note.height, outline: rectOutline(note.width, note.height), portSpan: (vertical ? note.width : note.height) * 0.7,
-    draw: (cx, cy) => noteShapes(note.lines, cx - note.width / 2, cy - note.height / 2, note.width, note.height),
+    beside: { before: loopRoom('before') + notes.room('before'), after: loopRoom('after') + notes.room('after'), depth: notes.depth },
+    draw: (cx, cy) => [...n.draw(cx, cy), ...notes.draw(cx, cy, n.width, n.height, loopRoom)],
   };
 }
 
