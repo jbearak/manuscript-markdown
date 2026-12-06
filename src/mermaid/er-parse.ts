@@ -179,9 +179,13 @@ function tokenize(src: string, firstLine: number): Tok[] {
     if (c === ':') { i++; out.push({ t: 'label', v: label(uncomment(toEol())), line }); continue; }
     if (c === ',') { out.push({ t: ',', line }); i++; continue; }
     if (c === '[') {
-      const e = src.indexOf(']', i);
-      const nl = src.indexOf('\n', i);
-      if (e < 0 || (nl >= 0 && nl < e)) throw new MermaidError('A [ with no ]', line);
+      // Its ], on its line, outside quotes
+      let e = -1;
+      for (let j = i + 1, quote = false; j < src.length && src[j] !== '\n'; j++) {
+        if (src[j] === '"') quote = !quote;
+        else if (src[j] === ']' && !quote) { e = j; break; }
+      }
+      if (e < 0) throw new MermaidError('A [ with no ]', line);
       out.push({ t: 'alias', v: label(src.slice(i + 1, e)), line });
       i = e + 1;
       continue;

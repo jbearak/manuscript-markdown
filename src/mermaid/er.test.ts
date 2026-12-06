@@ -220,6 +220,13 @@ describe('entity relationship diagrams: reading', () => {
     expect(error('  A {\n    0bad name\n  }')).toMatch(/line 3/);
   });
 
+  it('reads a ] inside a quoted alias or subgraph title as text', () => {
+    const d = parse('  A["Customer [North]"]\n  subgraph s ["Region [EU]"]\n    B\n  end');
+    expect(d.entities.get('A')!.label).toBe('Customer [North]');
+    expect(d.subgraphs.get('s')!.title).toBe('Region [EU]');
+    expect(renderMermaid('erDiagram\n  A["Customer [North]"]').ok).toBe(true);
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {
