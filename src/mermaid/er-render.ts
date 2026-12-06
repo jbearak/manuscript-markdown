@@ -20,7 +20,7 @@
 import { maxOf, pushAll } from '../arrays';
 import { MAX_EDGES, MermaidError, type StyleProps } from './common';
 import type { Cardinality, ErDiagram, ErEntity } from './er-parse';
-import { fitShapes, loopPath, midpoint, rayExit, selfLoop, selfLoopRoom, smoothPath } from './drawing';
+import { fitShapes, midpoint, rayExit, selfLoop, selfLoopRoom, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
 import { num, type Paint, type Scene, type Shape } from './scene';
 import { linesWidth, wrapText } from './text-metrics';
@@ -379,9 +379,17 @@ export function renderErDiagram(d: ErDiagram): Scene {
   function drawLoop(i: number, paint: Paint) {
     const r = rels[i];
     const p = nodes.get(r.from)!, c = center.get(r.from)!;
-    const { start, back, out, reach, label } = selfLoop(c, p.w, p.h, loopsOf.get(r.from)!.indexOf(i), loopLabels(r.from), vertical, T.loopSize);
+    const { start, back, out, label } = selfLoop(c, p.w, p.h, loopsOf.get(r.from)!.indexOf(i), loopLabels(r.from), vertical, T.loopSize);
     const into = { x: -out.x, y: -out.y };
-    edgeShapes.push({ kind: 'path', d: loopPath(start, back, reach), paint });
+    // Straight out of the box as far as each end's marks reach, then a
+    // curve between, whose control points reach only as far as keeps it
+    // short of the label (a cubic bulges three quarters of its reach)
+    const reachOf = (c: Cardinality) => c === 'md-parent' ? 0 : T.markReach;
+    const r0 = reachOf(r.fromCardinality), r1 = reachOf(r.toCardinality);
+    const a = { x: start.x + out.x * r0, y: start.y + out.y * r0 }, z = { x: back.x + out.x * r1, y: back.y + out.y * r1 };
+    const k = Math.max(0, (T.loopSize * 1.25 - 2 - Math.max(r0, r1)) / 0.75);
+    const at = (q: Point, by = 0) => num(q.x + out.x * by) + ' ' + num(q.y + out.y * by);
+    edgeShapes.push({ kind: 'path', d: 'M' + at(start) + ' L' + at(a) + ' C' + at(a, k) + ' ' + at(z, k) + ' ' + at(z) + ' L' + at(back), paint });
     pushMarks(edgeShapes, r.fromCardinality, start, into);
     pushMarks(edgeShapes, r.toCardinality, back, into);
     if (label) pushLabel(i, label);

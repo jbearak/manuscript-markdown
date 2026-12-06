@@ -501,6 +501,42 @@ describe('entity relationship diagrams: drawing', () => {
     }
   });
 
+  it('runs a loop on a tall entity straight through its marks, within its room', () => {
+    const attrs = Array.from({ length: 10 }, (_, i) => '    int field' + i).join('\n');
+    const s = scene('  A {\n' + attrs + '\n  }\n  A }o--o{ A : self');
+    const loop = s.shapes.find((x): x is Extract<Shape, { kind: 'path' }> => x.kind === 'path' && x.paint.strokeWidth === E.edgeWidth)!;
+    // The loop's points, the curves sampled
+    const pts: number[][] = [];
+    let cur: number[] = [0, 0];
+    for (const m of loop.d.matchAll(/([MLC])([^MLC]*)/g)) {
+      const n = m[2].trim().split(/\s+/).map(Number);
+      if (m[1] === 'C') {
+        for (let t = 0; t <= 1; t += 0.01) {
+          const u = 1 - t;
+          pts.push([0, 1].map(j => u * u * u * cur[j] + 3 * u * u * t * n[j] + 3 * u * t * t * n[2 + j] + t * t * t * n[4 + j]));
+        }
+        cur = n.slice(4);
+      } else { cur = n.slice(0, 2); pts.push(cur); }
+    }
+    // Through each mark's circle center, on straight runs between the points
+    const near = (cx: number, cy: number) => {
+      let best = Infinity;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+        const l2 = (bx - ax) ** 2 + (by - ay) ** 2, t = l2 ? Math.max(0, Math.min(1, ((cx - ax) * (bx - ax) + (cy - ay) * (by - ay)) / l2)) : 0;
+        best = Math.min(best, Math.hypot(ax + t * (bx - ax) - cx, ay + t * (by - ay) - cy));
+      }
+      return best;
+    };
+    const circles = s.shapes.filter((x): x is Extract<Shape, { kind: 'ellipse' }> => x.kind === 'ellipse');
+    expect(circles).toHaveLength(2);
+    for (const c of circles) expect(near(c.cx, c.cy)).toBeLessThan(0.5);
+    // Not out past where its label starts
+    const t = textOf(s.shapes, 'self');
+    const label = s.shapes.find((x): x is Rect => x.kind === 'rect' && x.paint.fill === E.labelFill && Math.abs(x.y + x.h / 2 - t.y) < 0.5)!;
+    expect(pts.reduce((m, p) => Math.max(m, p[0]), -Infinity)).toBeLessThanOrEqual(label.x + 0.5);
+  });
+
   it('keeps entities and labels apart and inside the picture, and draws alike each time', () => {
     const src = '  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER }|..|{ DELIVERY-ADDRESS : uses\n  PRODUCT ||--o{ LINE-ITEM : "appears in"\n  CUSTOMER {\n    string name\n    string email PK\n  }\n  ORDER {\n    int id PK\n    date placedAt "when"\n  }';
     for (const dir of ['TB', 'LR']) {
