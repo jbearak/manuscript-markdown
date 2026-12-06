@@ -249,7 +249,7 @@ function diagramLabels(text: string): CrossRefLabelDefinition[] {
 		const line = parse.lines[token.map[0] + 1 + at];
 		const start = line === undefined ? undefined : parse.lineStarts[line];
 		if (start === undefined) continue;
-		const lead = /^%%\|[ \t]*label[ \t]*:[ \t]*['"]?/.exec(text.slice(start, start + 200));
+		const lead = /^[ \t]*%%\|[ \t]*label[ \t]*:[ \t]*['"]?/.exec(text.slice(start, start + 200));
 		if (lead && text.startsWith(label, start + lead[0].length)) labels.push({ label, start: start + lead[0].length, end: start + lead[0].length + label.length });
 	}
 	return labels;

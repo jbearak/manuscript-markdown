@@ -22,14 +22,14 @@ interface CellOption {
   line: number;
 }
 
-const OPTION_RE = /^%%\|[ \t]*([A-Za-z][\w-]*)[ \t]*:(?:[ \t]+(.*?))?[ \t]*$/;
+const OPTION_RE = /^[ \t]*%%\|[ \t]*([A-Za-z][\w-]*)[ \t]*:(?:[ \t]+(.*?))?[ \t]*$/;
 
 /** The options of the `%%|` lines that start `code`, in order */
 function cellOptions(code: string): CellOption[] {
   const options: CellOption[] = [];
   const lines = code.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].startsWith('%%|')) break;
+    if (!/^[ \t]*%%\|/.test(lines[i])) break;
     const m = OPTION_RE.exec(lines[i].replace(/\r$/, ''));
     if (m) options.push({ key: m[1], value: m[2] === undefined ? undefined : yamlScalar(m[2]), line: i });
   }
@@ -55,7 +55,7 @@ export interface DiagramFigure {
 
 /** The figure `code`'s cell options make of its diagram */
 export function diagramFigure(code: string): DiagramFigure {
-  if (!code.startsWith('%%|')) return {};
+  if (!/^[ \t]*%%\|/.test(code)) return {};
   const options = cellOptions(code);
   const label = optionOf(options, 'label');
   const caption = optionOf(options, 'fig-cap')?.value;
@@ -94,7 +94,8 @@ export function withFigureOptions(code: string, figure: { label: string; caption
   const set = (option: CellOption | undefined, key: string, value: string, written: string, after: number): number => {
     if (option?.value === value) return option.line;
     if (option) {
-      lines[option.line] = lines[option.line].replace(/:.*$/, ': ' + written);
+      // A function, so a $ in the caption is its own
+      lines[option.line] = lines[option.line].replace(/:.*$/, () => ': ' + written);
       return option.line;
     }
     lines.splice(after + 1, 0, '%%| ' + key + ': ' + written);
@@ -102,6 +103,7 @@ export function withFigureOptions(code: string, figure: { label: string; caption
     return after + 1;
   };
   const labelLine = set(label, 'label', figure.label, figure.label, -1);
-  set(caption, 'fig-cap', figure.caption, singleQuoted(figure.caption), labelLine);
+  // None for a caption of no text where it had none
+  if (caption || figure.caption !== '') set(caption, 'fig-cap', figure.caption, singleQuoted(figure.caption), labelLine);
   return lines.join('\n');
 }

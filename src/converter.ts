@@ -6082,7 +6082,13 @@ function pictureRunsAfter(item: ContentItem & { type: 'image' }, after: RunsAfte
  *  alt text escaped for the Markdown `after` it, where that's known */
 function pictureMarkdown(item: ContentItem & { type: 'image' }, imageFormatMapping?: Map<string, string>, after?: RunsAfter): string {
   // A diagram's fence, its figure's label and caption Word's (see readCaptions)
-  if (item.diagram !== undefined) return syntaxText(fenceMarkdown(item.diagram.info, withFigureOptions(item.diagram.code, item.figure)));
+  // Its options as written where export gave it no caption to lose
+  if (item.diagram !== undefined) {
+    const { info, code } = item.diagram;
+    const written = diagramFigure(code);
+    const captioned = written.label !== undefined && figureImageRun(written.caption ?? '', written.label) !== undefined;
+    return syntaxText(fenceMarkdown(info, item.figure || captioned ? withFigureOptions(code, item.figure) : code));
+  }
   if (item.markdown !== undefined) return syntaxText(unembeddedImageMarkdown(item.markdown));
   if (imageFormatMapping?.get(item.rId) === 'html') {
     return syntaxText('<img src="' + escapeHtmlAttr(item.src) + '" alt="' + escapeHtmlAttr(item.alt) + '"'

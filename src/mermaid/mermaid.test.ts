@@ -510,6 +510,12 @@ describe('captions', () => {
     expect(body).toContain('<w:t>flow</w:t>');
   });
 
+  it('reads a caption\'s reference link with the document\'s definitions', async () => {
+    const { body, warnings } = await exported(flow('%%| label: fig-a\n%%| fig-cap: See [the site][s]\n') + '\n\n[s]: https://example.com\n');
+    expect(warnings).toEqual([]);
+    expect(body).toMatch(/<w:hyperlink [^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:t>the site<\/w:t>/);
+  });
+
   it('gives no caption, with a warning, without a figure\'s label or where the caption isn\'t alt text', async () => {
     for (const options of ['%%| fig-cap: A\n', '%%| label: fig-a\n%%| fig-cap: "A ] b"\n']) {
       const { body, warnings } = await exported(flow(options) + '\n');
@@ -534,6 +540,10 @@ describe('captions', () => {
     expect(labels.map(l => text.slice(l.start, l.end))).toEqual(['fig-flow']);
     expect(labels[0].start).toBe(text.indexOf('fig-flow\n'));
     expect(findCrossRefProblems(text)).toEqual([]);
+    // A fence indented, as its code
+    const indented = 'See @fig-flow.\n\n  ```mermaid\n  %%| label: fig-flow\n  graph LR\n    A --> B\n  ```\n';
+    expect(scanCrossRefLabels(indented).map(l => indented.slice(l.start, l.end))).toEqual(['fig-flow']);
+    expect(findCrossRefProblems(indented)).toEqual([]);
   });
 
   it('reads back as written, first, after a table, in a section and above the picture, with an image\'s figure', async () => {
@@ -544,6 +554,9 @@ describe('captions', () => {
       'Before.\n\n<!-- landscape -->\n\n' + flow('%%| label: fig-l\n%%| fig-cap: Wide\n') + '\n\n<!-- /landscape -->\n\nAfter.\n',
       '---\nfig-cap-location: top\n---\n\nBefore.\n\n' + flow('%%| label: fig-top\n%%| fig-cap: Top\n') + '\n\nAfter.\n',
       flow('%%| fig-cap: No label\n') + '\n',
+      // No caption to lose, where export gave none
+      flow('%%| label: fig-x\n%%| fig-cap: "A ] b"\n') + '\n',
+      flow('%%| label: fig-bare\n') + '\n\nSee @fig-bare.\n',
     ]) expect(await roundTrip(md), md).toBe(md);
   });
 
@@ -556,6 +569,8 @@ describe('captions', () => {
       return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
     };
     expect(await edited(d => d.replace('>Patient <', '>Changed <'))).toBe(md.replace('"Patient *flow*"', "'Changed *flow*'"));
+    // A $ in it as it is, not a replacement's pattern
+    expect(await edited(d => d.replace('>Patient <', () => '>Costs $&amp; $' + '$ <'))).toBe(md.replace('"Patient *flow*"', () => "'Costs $& \\$\\$ *flow*'"));
     expect(await edited(d => d.replace(/<w:p [^>]*><w:pPr><w:pStyle w:val="Caption"\/>.*?<\/w:p>/s, ''))).toBe('Intro.\n\n' + flow('%%| fig-alt: Arms\n') + '\n\nSee Figure 1.\n');
     expect(await edited(d => d, s => s.replace(/%%\| (?:label|fig-cap)[^\n]*\n/g, ''))).toBe(md.replace('"Patient *flow*"', "'Patient *flow*'").replace('%%| label: fig-flow\n%%| fig-cap: \'Patient *flow*\'\n%%| fig-alt: Arms\n', '%%| label: fig-flow\n%%| fig-cap: \'Patient *flow*\'\n%%| fig-alt: Arms\n'));
   });

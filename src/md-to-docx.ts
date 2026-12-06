@@ -1782,7 +1782,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): v
     // A figure, where its options give it a figure's label, its caption
     // read as an image's alt text, as import reads Word's back
     const figure = diagramFigure(code);
-    const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label)?.figure : undefined;
+    const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label, linkDefinitionsOf.get(tokens))?.figure : undefined;
     if (figure.label !== undefined && !captioned) warnings.push('The Mermaid diagram labeled ' + figure.label + ' gets no caption: its fig-cap reads as no image\'s alt text, as with a line break or a ] alone.');
     else if (figure.label === undefined && figure.caption !== undefined) warnings.push('A Mermaid diagram\'s fig-cap is a caption only with a figure\'s label, as %%| label: fig-flow, so Word gets none.');
     tokens[i] = {
