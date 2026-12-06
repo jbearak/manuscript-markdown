@@ -18,6 +18,8 @@ import { renderMindmap } from './mindmap-render';
 import { renderFlowchart } from './flowchart-render';
 import { parseJourney } from './journey-parse';
 import { renderJourney } from './journey-render';
+import { parseIshikawa } from './ishikawa-parse';
+import { renderIshikawa } from './ishikawa-render';
 import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
 import { parseRequirementDiagram } from './requirement-parse';
@@ -245,7 +247,12 @@ const KINDS: DiagramKind[] = [
       return chart.areas.some(a => a.sets.length === 1 && a.size > 0) ? renderVenn(chart) : undefined;
     },
   },
-  { header: /^ishikawa(-beta)?\b/i, kind: 'Ishikawa diagram' },
+  {
+    header: /^ishikawa(-beta)?\b/i, kind: 'Ishikawa diagram', draw: (body, firstLine, frontMatter) => {
+      const diagram = parseIshikawa(body, firstLine, frontMatter);
+      return diagram.root ? renderIshikawa(diagram) : undefined;
+    },
+  },
   { header: /^treeView-beta\b/, kind: 'tree view' },
   { header: /^cynefin-beta\b/, kind: 'Cynefin diagram' },
   { header: /^wardley-beta\b/i, kind: 'Wardley map' },

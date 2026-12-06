@@ -1,0 +1,90 @@
+// Mermaid Ishikawa (fishbone) source (`ishikawa` or `ishikawa-beta`, in
+// any case) read into its effect and the tree of its causes, line by line
+// as Mermaid 12's grammar reads it:
+//
+// - the first line of text, on the header's line or after it, is the
+//   effect, however far it's indented;
+// - each line after it is a cause, a child of the nearest line above it
+//   that's less indented. Indentation is counted in characters (a tab is
+//   one) from the first cause's, so the effect's own doesn't count, and a
+//   cause indented less than the first is a cause of the effect.
+//
+// A line that is only a %% comment, a blank line and a %%{…}%% directive
+// anywhere are dropped; a %% after text is text, as Mermaid's lexer reads
+// it. There is no other statement: accTitle, accDescr and title lines are
+// causes, as Mermaid draws them. A line starting with the header word is
+// an error, as Mermaid's lexer reads it as the header. Labels' entity codes
+// and <br> are read (decodeLabel).
+//
+// The front matter's config: ishikawa: diagramPadding is the picture's
+// margin; it is read here with a few lines of its own.
+
+import { decodeLabel, MermaidError } from './common';
+
+export interface IshikawaNode {
+  text: string;
+  children: IshikawaNode[];
+}
+
+export interface IshikawaDiagram {
+  /** The effect, with its causes; none where the source has no text */
+  root?: IshikawaNode;
+  /** The picture's margin, where the front matter gives one */
+  padding?: number;
+}
+
+/** The most causes a diagram may have */
+export const MAX_CAUSES = 500;
+
+const HEADER = /^\s*ishikawa(?:-beta)?/i;
+
+/** config: ishikawa: diagramPadding in front matter `yaml`, a number of 0
+ *  or more */
+function diagramPadding(yaml: string | undefined): number | undefined {
+  const path: Array<{ indent: number; key: string }> = [];
+  let padding: number | undefined;
+  for (const line of (yaml ?? '').split('\n')) {
+    const m = /^(\s*)([\w-]+)\s*:\s*(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    while (path.length && path[path.length - 1].indent >= m[1].length) path.pop();
+    if (m[2] === 'diagramPadding' && path.map(p => p.key).join('.') === 'config.ishikawa') {
+      const n = Number(m[3].replace(/^(['"])(.*)\1$/, '$2'));
+      if (m[3] !== '' && Number.isFinite(n) && n >= 0) padding = n;
+    }
+    path.push({ indent: m[1].length, key: m[2] });
+  }
+  return padding;
+}
+
+/** The diagram `source` holds, its header on line `firstLine` */
+export function parseIshikawa(source: string, firstLine = 1, frontMatter?: string): IshikawaDiagram {
+  // Directives out, their line breaks kept
+  const lines = source.replace(/\r\n?/g, '\n')
+    .replace(/%%\{[\s\S]*?\}%%/g, m => m.replace(/[^\n]/g, ''))
+    .split('\n');
+  lines[0] = lines[0].replace(HEADER, '');
+  const diagram: IshikawaDiagram = { padding: diagramPadding(frontMatter) };
+  let stack: Array<{ level: number; node: IshikawaNode }> = [];
+  let baseLevel: number | undefined;
+  let causes = 0;
+  lines.forEach((raw, i) => {
+    const line = firstLine + i;
+    if (/^\s*(%%.*)?$/.test(raw)) return;
+    const indent = /^\s*/.exec(raw)![0].length;
+    const text = raw.trim();
+    if (HEADER.test(text)) throw new MermaidError('Unexpected "' + text + '"', line);
+    const node: IshikawaNode = { text: decodeLabel(text), children: [] };
+    if (!diagram.root) {
+      diagram.root = node;
+      stack = [{ level: 0, node }];
+      return;
+    }
+    if (++causes > MAX_CAUSES) throw new MermaidError('Too many causes to draw (at most ' + MAX_CAUSES + ')', line);
+    baseLevel ??= indent;
+    const level = Math.max(1, indent - baseLevel + 1);
+    while (stack.length > 1 && stack[stack.length - 1].level >= level) stack.pop();
+    stack[stack.length - 1].node.children.push(node);
+    stack.push({ level, node });
+  });
+  return diagram;
+}
