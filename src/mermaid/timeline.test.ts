@@ -105,8 +105,8 @@ describe('timelines: reading', () => {
     expect(error('---\ntitle: x\n---\n%% note\ntimeline\n  : e')).toMatch(/\(line 6\)$/);
   });
 
-  it('draws no picture of a timeline with no periods, and refuses too many', () => {
-    expect(renderMermaid('timeline\n  title Nothing yet\n  section Empty')).toEqual({ ok: false, error: 'Empty diagram' });
+  it('draws no picture of a timeline with no periods or sections, and refuses too many', () => {
+    expect(renderMermaid('timeline\n  title Nothing yet')).toEqual({ ok: false, error: 'Empty diagram' });
     const periods = Array.from({ length: MAX_PERIODS + 1 }, (_, i) => '  p' + i).join('\n');
     expect(error('timeline\n' + periods)).toBe('Too many time periods to draw (at most ' + MAX_PERIODS + ') (line ' + (MAX_PERIODS + 2) + ')');
     const events = '  p\n' + Array.from({ length: MAX_EVENTS + 1 }, (_, i) => '  : e' + i).join('\n');
@@ -198,7 +198,20 @@ describe('timelines: drawing left to right', () => {
     expect(boxOf(s, 'Industry 5.0').fill).toBe(THEME.categorical[1]);
   });
 
-  it('draws periods before the first section with no section box, in a plain color', () => {
+  it('draws sections with no periods as their boxes, as Mermaid does, both ways', () => {
+    for (const dir of ['', ' TD']) {
+      const r = renderMermaid('timeline' + dir + '\n  title Plans\n  section First\n  section Second');
+      expect(r.ok, dir).toBe(true);
+      if (!r.ok) continue;
+      const s = r.diagram.scene;
+      expect(boxOf(s, 'First').fill).toBe(THEME.categorical[0]);
+      expect(boxOf(s, 'Second').fill).toBe(THEME.categorical[1]);
+      expect(boxes(s)).toHaveLength(2);
+      expectInside(s);
+    }
+  });
+
+    it('draws periods before the first section with no section box, in a plain color', () => {
     const s = scene('timeline\n  1990 : a\n  section Later\n  2000 : b');
     expect(boxOf(s, '1990').fill).toBe(T.plainFill);
     expect(boxOf(s, 'Later').x0).toBe(boxOf(s, '2000').x0);

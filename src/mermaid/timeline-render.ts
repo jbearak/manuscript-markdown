@@ -143,7 +143,8 @@ function drawAcross(sections: TimelineSection[], top: number, dx: number): Drawn
   lines.push(arrowhead(axisEnd + T.axisArrowLength, axisY, 1, 0, T.axisArrowLength, T.axisArrowWidth, T.axisColor));
   return {
     width: axisEnd + T.axisArrowLength + T.margin,
-    height: connectorEnd + T.connectorArrowLength + T.margin,
+    // With no periods, sections' boxes over the line across, as Mermaid draws them
+    height: (periods.length ? connectorEnd + T.connectorArrowLength : axisY + T.axisArrowWidth / 2) + T.margin,
     shapes: lines.concat(boxes),
   };
 }

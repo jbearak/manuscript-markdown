@@ -138,7 +138,7 @@ const KINDS: DiagramKind[] = [
   {
     header: /^timeline\b/, kind: 'timeline', draw: (body, firstLine) => {
       const timeline = parseTimeline(body, firstLine);
-      return timeline.sections.some(s => s.periods.length) ? renderTimeline(timeline) : undefined;
+      return timeline.sections.length ? renderTimeline(timeline) : undefined;
     },
   },
   { header: /^zenuml\b/, kind: 'ZenUML diagram' },

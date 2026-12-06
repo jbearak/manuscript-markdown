@@ -1083,7 +1083,7 @@ A relationship's label without quotes is the rest of its line, so it can be seve
 **Timelines** (`timeline`), left to right or top down (`timeline TD`):
 
 - Time periods with their events: `period : event`, several on a line (`: event : event`) or on lines of their own that start with `:`. A period may have no events.
-- `section` lines, which group the periods after them
+- `section` lines, which group the periods after them. A section with no periods is drawn as its box, as in Mermaid.
 - `title`
 - `<br>` line breaks and entity codes like `#amp;`. Long text wraps to its box.
 
