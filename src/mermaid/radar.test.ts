@@ -125,6 +125,15 @@ describe('radar charts: reading', () => {
     expect(c.curves.length).toBe(1);
   });
 
+  it('drops a directive as Mermaid does before reading, keeping the line break after it', () => {
+    const c = parse('\n  title Grades %%{wrap}%%\n  axis a, b, c');
+    expect(c.title).toBe('Grades');
+    expect(c.axes.length).toBe(3);
+    expect(error('radar-beta\n  axis %%{wrap}%%\n  a')).toMatch(/\(line 2\)$/);
+    // One over lines keeps the lines after it numbered as written
+    expect(error('radar-beta\n  %%{init: {\n  "theme": "dark"}}%%\n  axis a b')).toBe('Unexpected "b" (line 4)');
+  });
+
   it('refuses what Mermaid\'s grammar refuses, naming the line', () => {
     expect(error('radar-beta\n  axis')).toMatch(/\(line 2\)$/);
     expect(error('radar-beta\n  axis a b')).toBe('Unexpected "b" (line 2)');

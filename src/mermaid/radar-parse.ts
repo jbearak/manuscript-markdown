@@ -131,12 +131,19 @@ const matchAt = (re: RegExp, src: string, pos: number): string | undefined => {
   return m && m[0] !== '' ? m[0] : undefined;
 };
 
+// Mermaid drops directives before the lexer sees the text, with this
+// pattern, the line break after one staying; a line break inside one is
+// kept as BREAK, which the lexer skips but counts, so later lines keep
+// their numbers
+const DIRECTIVE = /%{2}\{\s*(?:(\w+)\s*:|(\w+))\s*(?:(\w+)|((?:(?!\}%{2}).|\r?\n)*))?\s*(?:\}%{2})?/gi;
+const BREAK = '\uE000';
+
 function tokenize(src: string, firstLine: number): Token[] {
   const tokens: Token[] = [];
   let pos = 0, line = firstLine;
   while (pos < src.length) {
-    const ws = matchAt(/[\t ]+/y, src, pos);
-    if (ws) { pos += ws.length; continue; }
+    const ws = matchAt(/[\t \uE000]+/y, src, pos);
+    if (ws) { pos += ws.length; line += lineBreaks(ws); continue; }
     let kind: Kind | undefined, text: string | undefined;
     for (const { re, word } of KEYWORDS) {
       text = matchAt(re, src, pos);
@@ -161,8 +168,8 @@ function tokenize(src: string, firstLine: number): Token[] {
       throw new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).trim() + '"', line);
     }
     if (!hidden) tokens.push({ kind: kind!, text, pos, line });
-    for (let i = pos; i < pos + text.length; i++) if (src.charCodeAt(i) === 10) line++;
     pos += text.length;
+    line += lineBreaks(text);
   }
   tokens.push({ kind: 'EOF', text: '', pos: src.length, line });
   return tokens;
@@ -175,12 +182,14 @@ function unquote(s: string): string {
 }
 
 /** Text as drawn: entity codes read, on one line, spaces run together */
-const display = (text: string) => decodeLabel(text).replace(/\s+/g, ' ').trim();
+const display = (text: string) => decodeLabel(text.split(BREAK).join('')).replace(/\s+/g, ' ').trim();
+
+const lineBreaks = (text: string) => text.split(/\n|\uE000/).length - 1;
 
 /** The radar chart `source` holds, its header on line `firstLine`, with
  *  the front matter's YAML where it has one */
 export function parseRadar(source: string, firstLine = 1, frontMatter?: string): RadarChart {
-  const src = source.replace(/\r\n?/g, '\n');
+  const src = source.replace(/\r\n?/g, '\n').replace(DIRECTIVE, d => d.replace(/[^\n]/g, '').split('\n').join(BREAK));
   const tokens = tokenize(src, firstLine);
   let k = 0;
   const peek = () => tokens[k];
