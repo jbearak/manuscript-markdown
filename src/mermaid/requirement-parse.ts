@@ -26,15 +26,17 @@
 //   unquoted value is the rest of its line, %% and # and all.
 // - A %% or # comment may end a line where Mermaid's lexer reads one: after
 //   a direction, a definition's { or }, a risk or a verification method,
-//   and a quoted value. After a relationship, where Mermaid's lexer reads
-//   it into the last name, it's a comment where that name is defined
-//   without it. Markdown emphasis in names and
-//   values is shown as plain text: its delimiters are dropped where
-//   markdown reads them as such, not an _ inside a word.
+//   and a quoted value, right after its quote too. After a relationship,
+//   where Mermaid's lexer reads it into the last name, it's a comment where
+//   that name is defined without it. Nothing inside quotes is a comment.
+// - Markdown emphasis in names and values is shown as plain text: its
+//   delimiters are dropped where CommonMark pairs them, not an _ inside a
+//   word.
 // - Keywords and field names are read whatever their case, as Mermaid's
 //   lexer reads them.
 // - classDef, class, ::: (on a definition or after it) and style are read
-//   whatever order they come in.
+//   whatever order they come in. A % outside quotes in a style, classDef or
+//   class line is an error, as Mermaid's lexer has none there.
 //
 // Accessibility lines and comments (`%%`, and `#` at a line's start) are
 // dropped; anything else is an error naming its line.
@@ -118,44 +120,56 @@ function unquote(raw: string): string {
   return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
 }
 
-const isWord = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+const isSpace = (c: string) => c === '' || /\s/u.test(c);
+const isPunct = (c: string) => /[\p{P}\p{S}]/u.test(c);
 
-/** `s` without markdown's emphasis delimiters (runs of * or _), where
- *  markdown reads them as such: an opening run before a non-space, a
- *  closing one after one, paired with the latest open run like it; a run
- *  of _ opens only after no letter or digit and closes only before none,
- *  so one inside a word is text */
+/** `s` without markdown's emphasis delimiters, paired as CommonMark pairs
+ *  them: runs of * or _, which open where left-flanking and close where
+ *  right-flanking (a run of _ inside a word does neither); a closer takes
+ *  the latest opener of its character that the rule of three allows, two
+ *  of each run where both have two, again while it has any left, and
+ *  what was opened between them is text. A closer that finds no opener
+ *  marks where the next of its kind stops looking, so the pairing runs in
+ *  time linear in `s`. */
 function plain(s: string): string {
-  const runs = [...s.matchAll(/\*+|_+/g)];
-  const open = new Map<string, number[]>();
-  const drop = new Set<number>();
-  runs.forEach((m, k) => {
-    const run = m[0], before = s[m.index - 1] ?? '', after = s[m.index + run.length] ?? '';
-    const under = run[0] === '_';
-    const canOpen = after !== '' && !/\s/.test(after) && !(under && isWord(before));
-    const canClose = before !== '' && !/\s/.test(before) && !(under && isWord(after));
-    const waiting = open.get(run);
-    if (canClose && waiting?.length) { drop.add(waiting.pop()!); drop.add(k); }
-    else if (canOpen) open.set(run, [...(waiting ?? []), k]);
-  });
+  interface Run { char: string; at: number; size: number; rest: number; open: boolean; close: boolean }
+  const runs: Run[] = [];
+  for (const m of s.matchAll(/\*+|_+/g)) {
+    const before = s[m.index - 1] ?? '', after = s[m.index + m[0].length] ?? '', char = m[0][0];
+    const left = !isSpace(after) && (!isPunct(after) || isSpace(before) || isPunct(before));
+    const right = !isSpace(before) && (!isPunct(before) || isSpace(after) || isPunct(after));
+    runs.push({
+      char, at: m.index, size: m[0].length, rest: m[0].length,
+      open: char === '*' ? left : left && (!right || isPunct(before)),
+      close: char === '*' ? right : right && (!left || isPunct(after)),
+    });
+  }
+  const stack: Run[] = [];
+  /** For each kind of closer, the stack's height below which it found none */
+  const bottom = new Map<string, number>();
+  for (const closer of runs) {
+    const key = closer.char + (closer.size % 3) + closer.open;
+    while (closer.close && closer.rest > 0) {
+      const floor = bottom.get(key) ?? 0;
+      let j = stack.length - 1;
+      for (; j >= floor; j--) {
+        const o = stack[j];
+        const threes = (closer.open || o.close) && (o.size + closer.size) % 3 === 0 && !(o.size % 3 === 0 && closer.size % 3 === 0);
+        if (o.char === closer.char && !threes) break;
+      }
+      if (j < floor) { bottom.set(key, stack.length); break; }
+      const o = stack[j], use = o.rest >= 2 && closer.rest >= 2 ? 2 : 1;
+      o.rest -= use;
+      closer.rest -= use;
+      stack.length = o.rest > 0 ? j + 1 : j;
+      for (const [k, h] of bottom) if (h > stack.length) bottom.set(k, stack.length);
+    }
+    if (closer.open && closer.rest > 0) stack.push(closer);
+  }
   let out = '', at = 0;
-  runs.forEach((m, k) => { if (drop.has(k)) { out += s.slice(at, m.index); at = m.index + m[0].length; } });
+  for (const r of runs) { out += s.slice(at, r.at) + r.char.repeat(r.rest); at = r.at + r.size; }
   return out + s.slice(at);
 }
-
-/** `s` without a %% or # comment ending it, outside quotes, nor the spaces
- *  before that; a # only after a space, so `issue#5` keeps it */
-function uncomment(s: string): string {
-  let quote = false;
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '"') quote = !quote;
-    else if (!quote && (s.startsWith('%%', i) || (s[i] === '#' && (i === 0 || /\s/.test(s[i - 1]))))) return s.slice(0, i).trimEnd();
-  }
-  return s;
-}
-
-/** A comment, or nothing, to the end of a line */
-const COMMENT_TO_END = '\\s*(?:(?:%%|#).*)?$';
 
 /** Text as shown: Mermaid reads it as markdown, whose emphasis is drawn
  *  plain; <br> is a line break, entity codes their characters */
@@ -167,6 +181,31 @@ function shown(raw: string): string {
 function names(list: string): string[] {
   return (list.match(/"[^"]*"|[^,"\s](?:[^,"]*[^,"\s])?/g) ?? []).map(unquote).filter(Boolean);
 }
+
+/** Where `ch` first is in `s` outside quotes, or -1 */
+function outsideQuotes(s: string, ch: string): number {
+  let quote = false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '"') quote = !quote;
+    else if (!quote && s[i] === ch) return i;
+  }
+  return -1;
+}
+
+/** `s` without a %% or # comment ending it, outside quotes, nor the spaces
+ *  before that; a # only after a space or a closing quote, so `issue#5`
+ *  keeps it */
+function uncomment(s: string): string {
+  let quote = false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '"') quote = !quote;
+    else if (!quote && (s.startsWith('%%', i) || (s[i] === '#' && (i === 0 || /\s/.test(s[i - 1]) || s[i - 1] === '"')))) return s.slice(0, i).trimEnd();
+  }
+  return s;
+}
+
+/** A comment, or nothing, to the end of a line */
+const COMMENT_TO_END = '\\s*(?:(?:%%|#).*)?$';
 
 /** The relationship `text` is, if it is one: `a <- t - b` is b's to a */
 function relationship(text: string): RequirementRelationship | undefined {
@@ -202,6 +241,8 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
     if ((m = new RegExp('^direction\\s+(TB|BT|LR|RL)' + COMMENT_TO_END, 'i').exec(text))) { d.direction = m[1].toUpperCase() as RequirementDirection; continue; }
     if ((m = /^(style|classDef|class)\s+(.*)$/i.exec(text))) {
       const kw = m[1].toLowerCase();
+      // Mermaid's lexer has no % in a style, so a %% comment is an error
+      if (outsideQuotes(m[2], '%') >= 0) throw new MermaidError('Unexpected % in ' + m[1], line);
       // Without the spaces and semicolons ending it (not by a regex, which
       // would try each space in a long run)
       let end = m[2].length;
@@ -221,7 +262,9 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
       }
       continue;
     }
-    const definition = text.replace(/\{\s*(?:%%|#).*$/, '{');
+    // A comment may follow the { that ends it, the first outside quotes
+    const brace = outsideQuotes(text, '{');
+    const definition = brace >= 0 && new RegExp('^' + COMMENT_TO_END).test(text.slice(brace + 1)) ? text.slice(0, brace + 1) : text;
     if (definition.endsWith('{') && (m = DEFINITION.exec(definition)) && TYPES[m[1].toLowerCase()]) {
       const kind = m[1].toLowerCase() === 'element' ? 'element' : 'requirement';
       const name = unquote(m[2]);

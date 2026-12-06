@@ -144,6 +144,9 @@ describe('requirement diagrams: reading', () => {
     expect(d.nodes.get('r')!.fields).toEqual([['Text', 'quoted # not %% a comment'], ['Risk', 'High'], ['Verification', 'Test']]);
     expect(d.nodes.get('e')!.fields).toEqual([['Type', 'plain # kept'], ['Doc Ref', 'a %% kept too']]);
     expect(d.relationships).toEqual([{ from: 'e', to: 'r', type: 'satisfies' }, { from: 'e', to: 'r', type: 'traces' }, { from: 'e', to: 'r', type: 'copies' }]);
+    // A comment right after a closing quote; none looked for inside quotes
+    expect(parse('  element A {\n  }\n  element B {\n  }\n  A - traces -> "B"# rationale').relationships).toEqual([{ from: 'A', to: 'B', type: 'traces' }]);
+    expect(parse('  requirement "Report figure {#fig-signal}" {\n    id: 1\n  }').nodes.get('Report figure {#fig-signal}')!.label).toBe('Report figure {#fig-signal}');
     // A name with a # in it is still one
     expect(parse('  element "issue #5" {\n  }\n  element issue #5 b {\n  }\n  issue #5 b - traces -> "issue #5"').relationships).toEqual([{ from: 'issue #5 b', to: 'issue #5', type: 'traces' }]);
   });
@@ -164,6 +167,16 @@ describe('requirement diagrams: reading', () => {
     expect(label('x**y**z')).toBe('xyz');
     expect(label('Maximum **_20 psi_**.')).toBe('Maximum 20 psi.');
     expect(label('***both*** and _**both**_')).toBe('both and both');
+    expect(label('Monitor **and *log*** every event.')).toBe('Monitor and log every event.');
+    expect(label('*a **b** c*')).toBe('a b c');
+    expect(label('*foo**bar**baz*')).toBe('foobarbaz');
+    expect(label('*foo**bar*')).toBe('foo**bar');
+  });
+
+  it('refuses a % in a style, classDef or class line, as Mermaid does', () => {
+    expect(error('  element A {\n  }\n  style A fill:red %% rationale')).toMatch(/line 4/);
+    expect(error('  element A {\n  }\n  classDef c fill:red %% why')).toMatch(/line 4/);
+    expect(error('  element A {\n  }\n  class A c %% why')).toMatch(/line 4/);
   });
 
   it('says which line is wrong', () => {
@@ -211,6 +224,14 @@ describe('requirement diagrams: reading', () => {
     const styled = parse('  element Pump {\n  }\n  style Pump' + spaces + 'fill:#ff6666' + spaces + ';' + spaces);
     expect(styled.nodes.get('Pump')!.style.fill).toBe('#ff6666');
     expect(performance.now() - t).toBeLessThan(500);
+  });
+
+  it('reads long runs of emphasis openers and of styles in time linear in them', () => {
+    const t = performance.now();
+    const d = parse('  requirement r {\n    text: "' + '*x '.repeat(16_000) + '"\n  }\n  style r ' + 'fill:red,'.repeat(5_000) + 'fill:blue');
+    expect(d.nodes.get('r')!.fields[0][1]).toStartWith('*x *x');
+    expect(d.nodes.get('r')!.style.fill).toBe('#0000ff');
+    expect(performance.now() - t).toBeLessThan(100);
   });
 });
 

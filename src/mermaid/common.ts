@@ -72,17 +72,36 @@ export function parseColor(value: string): string | undefined {
   return NAMED_COLORS[v];
 }
 
+/** `spec` split at commas and semicolons, not \, (which Mermaid writes a
+ *  comma in a value with, as in stroke-dasharray: 5\, 3) nor those whose
+ *  next parenthesis closes one, as in rgb(); in one pass, as a lookahead
+ *  for the parenthesis at each comma would rescan the rest of the line */
+function styleParts(spec: string): string[] {
+  // Whether the next parenthesis at or after each position is a )
+  const closes: boolean[] = new Array<boolean>(spec.length + 1).fill(false);
+  for (let i = spec.length - 1; i >= 0; i--) closes[i] = spec[i] === ')' ? true : spec[i] === '(' ? false : closes[i + 1];
+  const parts: string[] = [];
+  let from = 0;
+  for (let i = 0; i < spec.length; i++) {
+    if ((spec[i] === ',' || spec[i] === ';') && spec[i - 1] !== '\\' && !closes[i + 1]) {
+      parts.push(spec.slice(from, i));
+      from = i + 1;
+    }
+  }
+  parts.push(spec.slice(from));
+  return parts;
+}
+
 /** `fill:#f9f,stroke:#333,stroke-width:4px` as properties; those it can't
  *  read (an unknown color, a font) are left out */
 export function parseStyle(spec: string): StyleProps {
   const out: StyleProps = {};
-  // Split at commas and semicolons, not \, (which Mermaid writes a comma
-  // in a value with, as in stroke-dasharray: 5\, 3) nor those in rgb()
-  for (const part of spec.replace(/;\s*$/, '').split(/(?<!\\)[,;](?![^(]*\))/)) {
+  for (const part of styleParts(spec.replace(/;\s*$/, ''))) {
     const i = part.indexOf(':');
     if (i < 0) continue;
     const key = part.slice(0, i).trim().toLowerCase();
-    const value = part.slice(i + 1).trim().replace(/\\,/g, ',').replace(/\s*!important$/, '');
+    let value = part.slice(i + 1).trim().replace(/\\,/g, ',');
+    if (value.endsWith('!important')) value = value.slice(0, -'!important'.length).trimEnd();
     switch (key) {
       case 'fill': case 'background': case 'background-color': { const c = parseColor(value); if (c) out.fill = c; break; }
       case 'stroke': { const c = parseColor(value); if (c) out.stroke = c; break; }
