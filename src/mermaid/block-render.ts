@@ -57,9 +57,21 @@ const ARROWS: Record<string, (w: number, h: number, m: number, p: number) => Arr
   ],
 };
 
-function arrowOutline(directions: ArrowDirection[], w: number, h: number): Array<[number, number]> {
+/** A block arrow's outline in a box `w` by `h` about its label, at
+ *  (0, 0), and the outline's bounds, which its tips may take past the box */
+function arrowOutline(directions: ArrowDirection[], w: number, h: number): { points: Array<[number, number]>; x0: number; y0: number; x1: number; y1: number } {
   const make = ARROWS[directions.join('|')] ?? ARROWS.right;
-  return make(w, h, h / 2, B.arrowPad / 2).map(([x, y]) => [x - w / 2, y + h / 2]);
+  const points = make(w, h, h / 2, B.arrowPad / 2).map(([x, y]) => [x - w / 2, y + h / 2] as [number, number]);
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  return { points, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+}
+
+/** A block arrow's box about its label: its shaft as long as the label and
+ *  the padding either side, a little more than Mermaid's, which has the
+ *  label touch its ends */
+function arrowBox(tw: number, th: number): Size {
+  const h = th + 2 * B.arrowPad;
+  return { width: tw + h + 2 * B.arrowPad, height: h };
 }
 
 /** The block diagram as a scene */
@@ -128,11 +140,10 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
         height: g.rows * (ch + pad) + pad + band(b),
       };
     } else if (b.kind === 'arrow') {
+      // Its outline's size, tips and all, as Mermaid measures it
       const { tw, th } = textSize(b);
-      const h = th + 2 * B.arrowPad;
-      // Its shaft as long as the label and the padding either side: a
-      // little more than Mermaid's, which has the label touch its ends
-      size = { width: tw + h + 2 * B.arrowPad, height: h };
+      const box = arrowBox(tw, th), o = arrowOutline(b.directions, box.width, box.height);
+      size = { width: o.x1 - o.x0, height: o.y1 - o.y0 };
     } else {
       const { tw, th } = textSize(b);
       const g = geometry(b.shape, tw, th);
@@ -151,7 +162,7 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const style = styleOf(b);
     const c = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     const color = style.color ?? T.textColor;
-    const text = (y: number): Shape => ({ kind: 'text', x: c.x, y, lines: linesOf(b), size: T.fontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color, lineHeight: T.lineHeight });
+    const text = (y: number, x = c.x): Shape => ({ kind: 'text', x, y, lines: linesOf(b), size: T.fontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color, lineHeight: T.lineHeight });
     if (b.kind === 'composite') {
       if (b !== d.root) {
         shapes.push({ kind: 'rect', x: box.x, y: box.y, w: box.width, h: box.height, r: T.clusterRadius, paint: { fill: style.fill ?? T.clusterFill, stroke: style.stroke ?? T.clusterStroke, strokeWidth: style.strokeWidth ?? T.clusterStrokeWidth, dash: style.dash } });
@@ -169,10 +180,14 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     }
     const paint: Paint = { fill: style.fill ?? T.nodeFill, stroke: style.stroke ?? T.nodeStroke, strokeWidth: style.strokeWidth ?? T.nodeStrokeWidth, dash: style.dash };
     if (b.kind === 'arrow') {
-      const own = natural(b);
-      const w = b.span > 1 && box.width > own.width ? box.width : own.width;
-      const outline = arrowOutline(b.directions, w, own.height).map(([x, y]) => [x + c.x, y + c.y] as [number, number]);
-      shapes.push({ kind: 'polygon', points: outline, paint }, text(c.y));
+      // Its outline centered in its cell, wider where it spans columns, its
+      // label with it
+      const { tw, th } = textSize(b);
+      const own = natural(b), frame = arrowBox(tw, th);
+      const o = arrowOutline(b.directions, frame.width + (b.span > 1 ? Math.max(0, box.width - own.width) : 0), frame.height);
+      const at = { x: c.x - (o.x0 + o.x1) / 2, y: c.y - (o.y0 + o.y1) / 2 };
+      const outline = o.points.map(([x, y]) => [x + at.x, y + at.y] as [number, number]);
+      shapes.push({ kind: 'polygon', points: outline, paint }, text(at.y, at.x));
       placed.set(b.id, { c, outline });
       return;
     }

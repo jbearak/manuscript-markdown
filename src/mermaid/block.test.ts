@@ -377,6 +377,15 @@ describe('block diagrams: layout', () => {
     for (const a of [r, l, u, d]) expect(inside({ x0: a.t.x - 1, y0: a.t.y - 1, x1: a.t.x + 1, y1: a.t.y + 1 }, a.b)).toBe(true);
   });
 
+  it('sizes a block arrow by its whole outline, tips and all, so neighbors never overlap', () => {
+    for (const dirs of ['x,y', 'right', 'left', 'x', 'x, down']) {
+      const s = scene('block\n  columns 2\n  a<["Move"]>(' + dirs + ') b<["Move"]>(' + dirs + ')\n  c d');
+      const [a, b] = s.shapes.filter((x): x is Extract<Shape, { kind: 'polygon' }> => x.kind === 'polygon').map(x => boxOfShape(x)!);
+      expect(b.x0 - a.x1, dirs).toBeGreaterThanOrEqual(P - 0.01);
+      expect(boxOf(s, 'c').y0 - a.y1, dirs).toBeGreaterThanOrEqual(P - 0.01);
+    }
+  });
+
   it('draws edges straight between block centers, ending at their outlines, with a label at the middle', () => {
     const s = scene('block\n  A space:2 B\n  A-- "X" -->B');
     const a = boxOf(s, 'A'), b = boxOf(s, 'B');
