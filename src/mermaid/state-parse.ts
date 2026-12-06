@@ -106,10 +106,16 @@ class Reader {
   /** What is left of the current line, up to a `}` that closes the
    *  composite `open` where that was opened on this line */
   lineIn(open?: { brace: number }): string {
+    if (!open || this.lineAt(open.brace) !== this.lineAt(this.pos)) return this.line;
+    return this.upToBrace();
+  }
+
+  /** What is left of the current line, up to a `}` before any %% comment
+   *  (one in the comment closes nothing) */
+  upToBrace(): string {
     const line = this.line;
-    if (!open || this.lineAt(open.brace) !== this.lineAt(this.pos)) return line;
-    const close = line.indexOf('}');
-    return close < 0 ? line : line.slice(0, close);
+    const close = line.indexOf('}'), comment = line.indexOf('%%');
+    return close < 0 || (comment >= 0 && comment < close) ? line : line.slice(0, close);
   }
 
   skipInline(): void { while (this.pos < this.s.length && (this.s[this.pos] === ' ' || this.s[this.pos] === '\t' || this.s[this.pos] === '\r')) this.pos++; }
@@ -149,7 +155,7 @@ class Reader {
         if (!value) this.fail('Unknown direction ' + m[1]);
         out.push({ t: 'dir', value });
         // Up to the line's end or the composite's }
-        if (open) this.pos += /^[^}\n]*/.exec(this.line)![0].length;
+        if (open) this.pos += this.upToBrace().length;
         else this.skipLine();
         continue;
       }

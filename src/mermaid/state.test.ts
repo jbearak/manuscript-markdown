@@ -167,6 +167,14 @@ describe('state diagrams: review fixes', () => {
     expect(parse('  A --> B : {x}').transitions[0].label).toBe('{x}');
   });
 
+  it('looks for a composite\'s } only before a %% comment', () => {
+    const d = parse('  state C {\n    direction LR %% a comment with }\n    a\n  }\n  state E { A --> B : go %% note } }\n  }');
+    expect(d.composites.get('C')!.direction).toBe('LR');
+    expect(d.states.get('a')!.parent).toBe('C');
+    expect(d.states.get('B')!.parent).toBe('E');
+    expect(renderMermaid('stateDiagram-v2\n  state C {\n    direction LR %% }\n    a\n  }').ok).toBe(true);
+  });
+
   it('reads a quoted description before any <<kind>>, and a kind only after an unquoted id', () => {
     const d = parse('  state "Wait <<choice>>" as A\n  state C { state D <<choice>> }\n  state F<<fork>>');
     expect(d.states.get('A')!).toMatchObject({ kind: 'state', descriptions: ['Wait <<choice>>'] });
