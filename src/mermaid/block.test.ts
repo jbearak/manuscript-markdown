@@ -480,6 +480,18 @@ describe('block diagrams: layout', () => {
     expect(heads(s)).toHaveLength(2);
   });
 
+  it('starts and ends a loop on its block\'s outline, not its box', () => {
+    const s = scene('block\n  A(("Retry"))\n  A --> A');
+    const circle = s.shapes.find((x): x is Extract<Shape, { kind: 'ellipse' }> => x.kind === 'ellipse')!;
+    const onCircle = (x: number, y: number) => Math.hypot(x - circle.cx, y - circle.cy);
+    const n = numbers(strokes(s)[0].d);
+    expect(onCircle(n[0], n[1])).toBeCloseTo(circle.rx, 0);
+    const [head] = heads(s);
+    // Its tip, the point nearest the circle's center
+    const tip = head.points.reduce((a, p) => onCircle(p[0], p[1]) < onCircle(a[0], a[1]) ? p : a);
+    expect(onCircle(tip[0], tip[1])).toBeCloseTo(circle.rx, 0);
+  });
+
   it('draws thick, dotted and headless edges as flowcharts do', () => {
     const s = scene('block\n  A space B space C space D\n  A==>B\n  B-.->C\n  C---D');
     const [thick, dotted, plain] = strokes(s);

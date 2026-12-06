@@ -323,6 +323,11 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const sizes = list.map(e => e.label ? edgeLabel(e.label) : undefined);
     list.forEach((e, k) => {
       const loop = selfLoop(c, x1 - x0, y1 - y0, k, sizes, true, T.loopSize);
+      // Its ends on the shape's outline, not its box's side: where a line
+      // out of the side, through the block's middle, leaves the shape
+      const onOutline = (q: Point) => rayExit({ x: loop.out.x ? c.x : q.x, y: loop.out.y ? c.y : q.y }, loop.out, outline);
+      loop.start = onOutline(loop.start);
+      loop.back = onOutline(loop.back);
       const width = edgeWidth(e), headSize = T.arrowLength * Math.max(1, Math.sqrt(width / T.edgeWidth));
       const into = { x: -loop.out.x, y: -loop.out.y };
       const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 : 0;
