@@ -304,22 +304,27 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
     return [end, renderEnd];
   };
 
-  // Mermaid's passes: each works out every task it can from the others
-  for (let pass = 0; pass <= 10; pass++) {
-    let all = true;
+  // Passes, as Mermaid's: each works out every task it can from the
+  // others, for as long as each works out something new (a start or an
+  // end, at most twice the tasks); one that works out nothing is a cycle
+  for (;;) {
+    let all = true, progress = false;
     for (const r of raws) {
       // Worked out already, from what was then final: as it stays
       if (r.end !== undefined) continue;
       const start = startOf(r);
       if (start === undefined) { all = false; continue; }
       // Kept at once, for an until in another task while this end waits
+      if (r.start === undefined) progress = true;
       r.start = start;
       const end = endOf(r, start);
       if (end === undefined) { all = false; continue; }
       const manual = parseDate(r.endText, 'YYYY-MM-DD', chart.now) !== undefined;
       [r.end, r.renderEnd] = chart.excludes.length && !manual ? skipExcluded(r, start, end) : [end, undefined];
+      progress = true;
     }
     if (all) return;
+    if (!progress) break;
   }
   const stuck = raws.find(r => r.end === undefined) ?? raws[0];
   throw new MermaidError('Can\'t work out when "' + stuck.name + '" starts or ends: its after or until leads back to it', stuck.line);

@@ -247,6 +247,12 @@ describe('Gantt charts: reading', () => {
     expect(error(body)).toBe('');
   });
 
+  it('keeps passing while a pass works out something new, and calls only a stalled one a cycle', () => {
+    const body = Array.from({ length: 11 }, (_, i) => 'T' + (i + 1) + ' :t' + (i + 1) + ', after t' + (i + 2) + ', 1d').join('\n') + '\nT12 :t12, 2014-01-01, 1d';
+    expect(span(parse(body), 'T1')).toEqual(['2014-01-12T00:00', '2014-01-13T00:00']);
+    expect(error('  A :a, after b, 1d\n  B :b, after a, 1d')).toContain('leads back to it');
+  });
+
   it('says what it can\'t read, and on which line', () => {
     expect(error('  A : 2014-13-45, 1d')).toBe('Invalid date: 2014-13-45 (line 2)');
     expect(error('  A : 2014-01-01, 1d\n  what is this')).toBe('Unexpected "what is this" (line 3)');
