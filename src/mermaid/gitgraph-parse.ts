@@ -3,9 +3,10 @@
 // has them: a quoted string ("…" or '…', a backslash escaping the next
 // character); `id:`, `msg:`, `tag:`, `type:`, `order:` and `parent:`; a
 // word of letters, digits and _ with - . / inside it, which is a keyword
-// where it is one (`commit`, `NORMAL`, `LR`…) and so must be quoted to name
-// a branch; a number; a colon. Blanks, %% comments and %%{…}%% directives
-// are dropped. Each statement is a line:
+// where it is one (`commit`, `NORMAL`, `LR`…), or a number (12, 1.5), and
+// so must be quoted to name a branch; a colon. `order:` takes a number as
+// Mermaid writes one (no leading 0), once. Blanks, %% comments and %%{…}%%
+// directives are dropped. Each statement is a line:
 //
 // - the header: `gitGraph`, then `:` or LR, TB or BT and `:`, or nothing;
 // - `commit` with `id:`, `msg:` (or a bare string), `tag:` (several) and
@@ -209,10 +210,12 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
         const t = stmt[k];
         if (t.kind === 'string' && allowed.includes('msg')) { bare = t.value; continue; }
         if (t.kind !== 'key' || !allowed.includes(t.value)) unexpected(t);
+        // order: once, as the grammar has it; the rest any number of times
+        if (t.value === 'order' && out.some(o => o.key === 'order')) unexpected(t);
         const v = stmt[k + 1];
         if (!v) throw new MermaidError('Expected a value after "' + t.text + '"', at);
         const ok = t.value === 'type' ? v.kind === 'word' && TYPES.has(v.text)
-          : t.value === 'order' ? v.kind === 'word' && /^\d+$/.test(v.text)
+          : t.value === 'order' ? v.kind === 'word' && /^(?:0|[1-9]\d*)$/.test(v.text)
             : v.kind === 'string';
         if (!ok) unexpected(v);
         out.push({ key: t.value, value: v.value });
@@ -223,7 +226,8 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
     const name = (): string => {
       const t = stmt[1];
       if (!t) throw new MermaidError('Expected a branch name after "' + first.text + '"', at);
-      if (t.kind === 'string' || (t.kind === 'word' && !KEYWORDS.has(t.text))) return t.value;
+      // A number (12, 1.5) is Mermaid's number token, not a name
+      if (t.kind === 'string' || (t.kind === 'word' && !KEYWORDS.has(t.text) && !/^\d+(?:\.\d+)?$/.test(t.text))) return t.value;
       return unexpected(t);
     };
     const last = (opts: Array<{ key: string; value: string }>, key: string) => opts.filter(o => o.key === key).pop()?.value;

@@ -510,4 +510,12 @@ describe('git graphs: as Mermaid reads and places them', () => {
       .map(x => [Math.min(...x.points.map(p => p[0])), Math.max(...x.points.map(p => p[0]))]).sort((a, b) => a[0] - b[0]);
     expect(tags[1][0]).toBeGreaterThanOrEqual(tags[0][1]);
   });
+
+  it('refuses a branch named by a number, an order: not as Mermaid writes numbers, and order: twice', () => {
+    expect(error('gitGraph\n  commit\n  branch 123')).toBe('Unexpected "123" (line 3)');
+    expect(error('gitGraph\n  commit\n  checkout 1.5')).toBe('Unexpected "1.5" (line 3)');
+    expect(error('gitGraph\n  commit\n  branch a order:01')).toBe('Unexpected "01" (line 3)');
+    expect(error('gitGraph\n  commit\n  branch a order: 1 order: 2')).toBe('Unexpected "order:" (line 3)');
+    expect(error('gitGraph\n  commit\n  branch a order: 0\n  branch "123" order: 10\n  branch v1.0.2')).toBe('');
+  });
 });
