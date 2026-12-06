@@ -15,7 +15,8 @@
 // still doesn't is cut short with an ellipsis, and one whose box can't
 // hold even a character at that size is left out. A title wider than the
 // picture wraps, its band growing, and a single bit's number wider than
-// its column stays inside the picture.
+// its column stays inside the picture. A bit number that would run into
+// another on its row is left out, a box's first bit kept over its last.
 
 import type { PacketChart } from './packet-parse';
 import type { Scene, Shape } from './scene';
@@ -60,6 +61,7 @@ export function renderPacket(chart: PacketChart): Scene {
 
   chart.rows.forEach((row, r) => {
     const top = r * rowStep + gapY;
+    const numbers: Array<Extract<Shape, { kind: 'text' }> & { x0: number; x1: number; first: boolean }> = [];
     for (const part of row) {
       const bits = part.end - part.start + 1;
       const first = part.start % bitsPerRow;
@@ -73,18 +75,30 @@ export function renderPacket(chart: PacketChart): Scene {
       }
       if (!showBits) continue;
       const y = top - 1 - K.bitLineHeight / 2;
-      const number = (text: string, at: number, anchor: 'start' | 'middle' | 'end') => {
-        shapes.push({ kind: 'text', x: at, y, lines: [text], size: K.bitFontSize, lineHeight: K.bitLineHeight, color: K.bitColor, anchor });
+      const number = (bit: number, at: number, anchor: 'start' | 'middle' | 'end') => {
+        const text = String(bit), tw = textWidth(text, K.bitFontSize);
+        const x0 = anchor === 'start' ? at : anchor === 'middle' ? at - tw / 2 : at - tw;
+        numbers.push({ kind: 'text', x: at, y, lines: [text], size: K.bitFontSize, lineHeight: K.bitLineHeight, color: K.bitColor, anchor, x0, x1: x0 + tw, first: bit === part.start });
       };
       if (bits === 1) {
         const half = textWidth(String(part.start), K.bitFontSize) / 2;
-        number(String(part.start), Math.min(Math.max(x + w / 2, half), width - half), 'middle');
+        number(part.start, Math.min(Math.max(x + w / 2, half), width - half), 'middle');
       } else {
         const [left, right] = bitOrder === 'descending' ? [part.end, part.start] : [part.start, part.end];
-        number(String(left), x, 'start');
-        number(String(right), x + w, 'end');
+        number(left, x, 'start');
+        number(right, x + w, 'end');
       }
     }
+    // A number that would run into one kept before it is left out, boxes'
+    // first bits taken before their last: a box too narrow for both its
+    // numbers shows its first bit's only
+    const order = numbers.filter(n => n.first).concat(numbers.filter(n => !n.first));
+    const kept: typeof numbers = [];
+    for (const n of order) {
+      if (kept.some(k => Math.min(k.x1, n.x1) - Math.max(k.x0, n.x0) > -K.bitGap)) continue;
+      kept.push(n);
+    }
+    for (const n of numbers) if (kept.includes(n)) shapes.push({ kind: 'text', x: n.x, y: n.y, lines: n.lines, size: n.size, lineHeight: n.lineHeight, color: n.color, anchor: n.anchor });
   });
 
   let height = chart.rows.length * rowStep;

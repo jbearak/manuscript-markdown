@@ -255,6 +255,27 @@ describe('packet diagrams: drawing', () => {
     }), { numRuns: 300 });
   });
 
+  it('keeps bit numbers on a row from overlapping where a box is too narrow for both of its own', () => {
+    const rowsApart = (sc: Scene) => {
+      const nums = bitNumbers(sc).map(t => ({ y: t.y, ...textBox(t) }));
+      for (let i = 0; i < nums.length; i++) for (let j = i + 1; j < nums.length; j++) {
+        const a = nums[i], b = nums[j];
+        if (a.y === b.y) expect(Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), JSON.stringify([a, b])).toBeLessThanOrEqual(0);
+      }
+    };
+    const s = scene('\n  +126: "Payload"\n  +2: "Flags"', 'config:\n  packet:\n    bitsPerRow: 8\n    bitWidth: 12');
+    rowsApart(s);
+    // The box's first bit is the one kept
+    expect(bitNumbers(s).map(t => t.lines[0])).toContain('126');
+    expect(bitNumbers(s).map(t => t.lines[0])).not.toContain('127');
+    rowsApart(scene('\n  0-999: "a"\n  1000: "b"\n  1001: "c"\n  1002: "d"\n  1003-1007: "e"', 'config:\n  packet:\n    bitsPerRow: 16\n    bitWidth: 8\n    paddingX: 1'));
+    // Mirrored too, where the first bit is at the box's right
+    const mirrored = scene('\n  +126: "Payload"\n  +2: "Flags"', 'config:\n  packet:\n    bitsPerRow: 8\n    bitWidth: 12\n    bitOrder: descending');
+    rowsApart(mirrored);
+    expect(bitNumbers(mirrored).map(t => t.lines[0])).toContain('126');
+    expect(bitNumbers(mirrored).map(t => t.lines[0])).not.toContain('127');
+  });
+
   it('keeps a single bit\'s number inside the picture where it\'s wider than the bit', () => {
     const s = scene('\n  0-1022: "a"\n  1023: "b"', 'config:\n  packet:\n    bitsPerRow: 64\n    bitWidth: 8\n    paddingX: 1');
     for (const t of bitNumbers(s)) {

@@ -1076,6 +1076,8 @@ export const THEME = {
     bitLineHeight: 13,
     /** The band Mermaid adds above each row for its bit numbers */
     bitBand: 10,
+    /** The least room between two bit numbers on a row */
+    bitGap: 2,
     titleFontSize: 16,
     titleLineHeight: 20,
   },
