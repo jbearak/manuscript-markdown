@@ -11,11 +11,11 @@ const MINUS = '−';
 const SI = ['y', 'z', 'a', 'f', 'p', 'n', 'µ', 'm', '', 'k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
 
 /** x's significant digits to `p` of them (all, where p is 0) and its
- *  power of ten, or none where x has no exponent form (Infinity) */
+ *  power of ten, or none where it has none: 0, NaN or Infinity */
 function decimalParts(x: number, p: number): [string, number] | undefined {
+  if (!Number.isFinite(x) || x === 0) return undefined;
   const s = p ? x.toExponential(p - 1) : x.toExponential();
   const e = s.indexOf('e');
-  if (e < 0) return undefined;
   const coefficient = s.slice(0, e);
   return [coefficient.length > 1 ? coefficient[0] + coefficient.slice(2) : coefficient, Number(s.slice(e + 1))];
 }
@@ -33,7 +33,7 @@ function rounded(x: number, p: number): string {
  *  the power of a thousand it was scaled by */
 function siDigits(x: number, p: number): [string, number] {
   const d = decimalParts(x, p);
-  if (!d) return [String(x), 0];
+  if (!d) return [x.toPrecision(p), 0];
   const [c, e] = d;
   const power = Math.max(-8, Math.min(8, Math.floor(e / 3)));
   const i = e - power * 3 + 1, n = c.length;

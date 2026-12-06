@@ -57,6 +57,14 @@ describe('number formats, as d3-format writes them', () => {
     expect(f('$,.2f', 1234.5)).toBe('$1,234.50');
   });
 
+  it('writes 0 as d3-format 3.1.3 does, with no digits to round', () => {
+    expect(f('.3r', 0)).toBe('0');
+    expect(f('.4p', 0)).toBe('0%');
+    expect(f('s', 0)).toBe('0.00000');
+    expect(f('~s', 0)).toBe('0');
+    expect(f('.3r', -0)).toBe('0');
+  });
+
   it('refuses a specifier d3 doesn\'t read', () => {
     for (const bad of ['$0,0', '0,0', 'abc', '.', ',,', '%%']) expect(() => numberFormat(bad), bad).toThrow();
   });
