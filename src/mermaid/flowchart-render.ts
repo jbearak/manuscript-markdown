@@ -3,7 +3,8 @@
 // their titles at the top left.
 
 import { MermaidError, type StyleProps } from './common';
-import type { Flowchart, NodeShape } from './flowchart-parse';
+import type { Direction, FlowAsset, Flowchart, NodeShape } from './flowchart-parse';
+import { metaGeometry } from './flowchart-shapes';
 import { renderGraph, type GraphCluster, type GraphEdge, type GraphNode } from './graph-render';
 import { num, type Paint, type Scene, type Shape } from './scene';
 import { linesWidth, wrapText } from './text-metrics';
@@ -22,6 +23,14 @@ type Geometry = {
   outline: Array<[number, number]>;
   /** Its shapes, drawn at its center */
   draw: (cx: number, cy: number, paint: Paint) => Shape[];
+  /** Where its label's center is, from its own, where not there */
+  labelDx?: number;
+  labelDy?: number;
+  noLabel?: boolean;
+  /** Edges meet it near its middle, as a circle's */
+  narrow?: boolean;
+  /** Edges and loops meet its outline itself (a metadata shape's) */
+  outer?: boolean;
 };
 
 const T = THEME.flowchart;
@@ -38,7 +47,7 @@ function arc(cx: number, cy: number, rx: number, ry: number, a0: number, a1: num
 
 const K = 0.5522847498; // a quarter ellipse as a cubic
 
-function geometry(shape: NodeShape, tw: number, th: number): Geometry {
+function geometry(shape: NodeShape, tw: number, th: number, dir: Direction, asset?: FlowAsset): Geometry {
   const px = T.padX, py = T.padY;
   let w = Math.max(T.minWidth, tw + 2 * px), h = th + 2 * py;
   const rect = (rw: number, rh: number): Array<[number, number]> => [[-rw / 2, -rh / 2], [rw / 2, -rh / 2], [rw / 2, rh / 2], [-rw / 2, rh / 2]];
@@ -129,6 +138,8 @@ function geometry(shape: NodeShape, tw: number, th: number): Geometry {
               : [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2 - s, h / 2], [-w / 2 + s, h / 2]];
       return { width: w, height: h, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: shift(pts, cx, cy), paint }] };
     }
+    default:
+      return metaGeometry(shape, tw, th, w, h, dir, asset)!;
   }
 }
 
@@ -153,16 +164,19 @@ export function renderFlowchart(chart: Flowchart): Scene {
     const maxW = node.shape === 'diamond' ? T.diamondWrap : T.wrapWidth;
     const lines = wrapText(node.label, T.fontSize, maxW, style.bold);
     const tw = linesWidth(lines, T.fontSize, style.bold), th = lines.length * T.lineHeight;
-    const geo = geometry(node.shape, tw, th);
-    const narrow = ['diamond', 'circle', 'doublecircle'].includes(node.shape);
+    const geo = geometry(node.shape, tw, th, chart.direction, node.asset);
+    const narrow = ['diamond', 'circle', 'doublecircle'].includes(node.shape) || geo.narrow;
     const paint: Paint = { fill: style.fill ?? T.nodeFill, stroke: style.stroke ?? T.nodeStroke, strokeWidth: style.strokeWidth ?? T.nodeStrokeWidth, dash: style.dash };
     nodes.push({
       id: node.id, width: geo.width, height: geo.height, outline: geo.outline,
       portSpan: (vertical ? geo.width : geo.height) * (narrow ? 0.35 : 0.7),
+      onOutline: geo.outer,
       draw: (cx, cy) => {
         // A cylinder's label sits below its top's rim
         const ty = node.shape === 'cylinder' ? cy + Math.min(T.cylinderRy, geo.width / 6) / 2 : cy;
-        return [...geo.draw(cx, cy, paint), { kind: 'text', x: cx, y: ty, lines, size: T.fontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color: style.color ?? T.textColor, lineHeight: T.lineHeight }];
+        const shapes = geo.draw(cx, cy, paint);
+        if (!geo.noLabel) shapes.push({ kind: 'text', x: cx + (geo.labelDx ?? 0), y: ty + (geo.labelDy ?? 0), lines, size: T.fontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color: style.color ?? T.textColor, lineHeight: T.lineHeight });
+        return shapes;
       },
     });
   }
@@ -174,7 +188,7 @@ export function renderFlowchart(chart: Flowchart): Scene {
       color: style.stroke && style.stroke !== 'none' ? style.stroke : T.edgeColor,
       width: style.strokeWidth ?? (e.stroke === 'thick' ? T.thickWidth : T.edgeWidth),
       dash: style.dash ?? (e.stroke === 'dotted' ? T.dottedDash : undefined),
-      labelColor: style.color, head: e.head, tail: e.tail,
+      labelColor: style.color, head: e.head, tail: e.tail, curve: e.curve,
     };
   });
 

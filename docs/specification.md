@@ -999,12 +999,14 @@ Converting the `.docx` back writes Word's caption into the options: the lines st
 **Flowcharts** (`graph` / `flowchart`), in every direction (`TB`/`TD`, `BT`, `LR`, `RL`):
 
 - Node shapes: `[ ]`, `( )`, `([ ])`, `[[ ]]`, `[( )]`, `(( ))`, `((( )))`, `{ }`, `{{ }}`, `>]`, `[/ /]`, `[\ \]`, `[/ \]`, `[\ /]`
+- Node metadata, `A@{ shape: doc, label: "Report" }`, on one line or over several, on a node already named or in a chain: every shape name and alias in Mermaid's shape table (`doc`, `docs`, `cyl`, `lin-cyl`, `das`, `delay`, `tri`, `flip-tri`, `fork`, `hourglass`, `comment`, `braces`, `bolt`, `folder`, `cloud`, `person` and the rest), drawn with Mermaid's outlines. As in Mermaid, the small, framed, filled and crossed circles, the fork, the hourglass and the bolt show no label. An icon (`icon: "fa:user"`) is drawn as a box with a "?" in it, on the background `form` names, and an image (`img:`) as a dashed frame of its `w` and `h`; neither can be fetched. `pos` puts their label above or below. Other keys, such as `constraint`, are ignored.
+- Edge ids, `A e1@--> B`, and an edge's metadata: `e1@{ curve: linear }` draws it straight from point to point, and `step`, `stepBefore` and `stepAfter` in horizontal and vertical runs, self-loops too; the smooth curves (`basis`, `natural`, `monotoneX`, `cardinal` and the like) are drawn as the default one, which is close to them. `animate: true` or `animation: fast` / `slow` dashes it, as Mermaid's animation does (the motion isn't drawn); `step` is ignored. `class e1 name` gives it a `classDef`'s stroke, width and dashes.
 - Edges: `-->`, `---`, `-.->`, `==>`, `~~~`, `--o`, `--x` and `<-->`, with longer forms like `--->`. Labels can be written `-- text -->` or `-->|text|`. Edges can be chained (`A --> B --> C`) or fanned out (`A & B --> C`).
 - Subgraphs, including nested ones, with titles. Edges can point to a subgraph.
 - `classDef`, `class`, `:::`, `style` and `linkStyle`, for fill, stroke, stroke width, dashes and text color
 - Quoted labels, `<br>` line breaks and entity codes like `#quot;`
 
-Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored.
+Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored. A collapsed subgraph (`@{ view: collapsed }`) isn't drawn yet; grid placement (`@{ row: 1, column: 2 }`) is ignored, as in Mermaid's default layout.
 
 **Sequence diagrams** (`sequenceDiagram`):
 
