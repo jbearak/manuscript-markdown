@@ -224,7 +224,7 @@ describe('drawing', () => {
 
   it('draws no other kind of diagram, and says which it is', () => {
     const r = renderMermaid('classDiagram\n  A <|-- B');
-    expect(r).toEqual({ ok: false, error: 'Class diagrams are not supported yet; only flowcharts and sequence diagrams are drawn' });
+    expect(r).toEqual({ ok: false, error: 'Class diagrams are not supported yet' });
     expect(renderMermaid('nonsense here')).toMatchObject({ ok: false, error: expect.stringContaining('Unknown diagram type') });
   });
 
@@ -381,7 +381,7 @@ describe('Word export and import', () => {
   it('writes a diagram it can\'t draw as code, with a warning', async () => {
     const md = doc('```mermaid\npie title Pets\n  "Dogs" : 3\n```');
     const { docx, warnings } = await convertMdToDocx(md);
-    expect(warnings).toEqual(['A Mermaid diagram is written as code: Pie charts are not supported yet; only flowcharts and sequence diagrams are drawn']);
+    expect(warnings).toEqual(['A Mermaid diagram is written as code: Pie charts are not supported yet']);
     const zip = await JSZip.loadAsync(docx);
     expect(Object.keys(zip.files).some(f => f.startsWith('word/media/'))).toBe(false);
     expect((await convertDocx(docx)).markdown).toBe(md);

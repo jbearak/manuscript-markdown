@@ -2,10 +2,9 @@
 // that decides whether a fenced block is a diagram and what it looks like.
 // The preview shows its SVG inline; Word export embeds the same SVG (with
 // a PNG of it for Word versions without SVG); PDF export draws what the
-// .docx holds. Supported: flowcharts (graph / flowchart) and sequence
-// diagrams (sequenceDiagram). Any other
-// diagram, or one that can't be read, is shown as the code it is, with
-// the reason.
+// .docx holds. Each kind of diagram is a parser and a renderer that draws
+// a Scene (see KINDS). A kind not drawn yet, or a diagram that can't be
+// read, is shown as the code it is, with the reason.
 
 import { MermaidError } from './common';
 import { parseFlowchart } from './flowchart-parse';
@@ -59,30 +58,59 @@ function header(source: string): { body: string; firstLine: number } {
   return { body: lines.slice(i).join('\n'), firstLine: i + 1 };
 }
 
-const KINDS: Array<[RegExp, string]> = [
-  [/^(graph|flowchart(-elk)?)\b/i, 'flowchart'],
-  [/^sequenceDiagram\b/, 'sequence diagram'],
-  [/^classDiagram(-v2)?\b/, 'class diagram'],
-  [/^stateDiagram(-v2)?\b/, 'state diagram'],
-  [/^erDiagram\b/, 'entity relationship diagram'],
-  [/^journey\b/, 'user journey'],
-  [/^gantt\b/, 'Gantt chart'],
-  [/^pie\b/, 'pie chart'],
-  [/^quadrantChart\b/, 'quadrant chart'],
-  [/^requirementDiagram\b/, 'requirement diagram'],
-  [/^gitGraph\b/, 'Git graph'],
-  [/^C4\w+\b/, 'C4 diagram'],
-  [/^mindmap\b/, 'mind map'],
-  [/^timeline\b/, 'timeline'],
-  [/^zenuml\b/, 'ZenUML diagram'],
-  [/^sankey(-beta)?\b/, 'Sankey diagram'],
-  [/^xychart(-beta)?\b/, 'XY chart'],
-  [/^block(-beta)?\b/, 'block diagram'],
-  [/^packet(-beta)?\b/, 'packet diagram'],
-  [/^kanban\b/, 'Kanban board'],
-  [/^architecture(-beta)?\b/, 'architecture diagram'],
-  [/^radar(-beta)?\b/, 'radar chart'],
-  [/^treemap(-beta)?\b/, 'treemap'],
+/** A kind of diagram: the header that starts it, what its alt text calls
+ *  it, and how it's drawn, where it is: a scene, or none where it's empty.
+ *  A kind with no `draw` is one this renderer doesn't draw yet. */
+interface DiagramKind {
+  header: RegExp;
+  kind: string;
+  draw?: (body: string, firstLine: number) => Scene | undefined;
+}
+
+const KINDS: DiagramKind[] = [
+  {
+    header: /^(graph|flowchart(-elk)?)\b/i, kind: 'flowchart', draw: (body, firstLine) => {
+      const chart = parseFlowchart(body, firstLine);
+      return chart.nodes.size === 0 && chart.subgraphs.size === 0 ? undefined : renderFlowchart(chart);
+    },
+  },
+  {
+    header: /^sequenceDiagram\b/, kind: 'sequence diagram', draw: (body, firstLine) => {
+      const chart = parseSequence(body, firstLine);
+      return chart.participants.size === 0 ? undefined : renderSequence(chart);
+    },
+  },
+  { header: /^classDiagram(-v2)?\b/, kind: 'class diagram' },
+  { header: /^stateDiagram(-v2)?\b/, kind: 'state diagram' },
+  { header: /^erDiagram\b/, kind: 'entity relationship diagram' },
+  { header: /^journey\b/, kind: 'user journey' },
+  { header: /^gantt\b/, kind: 'Gantt chart' },
+  { header: /^pie\b/, kind: 'pie chart' },
+  { header: /^quadrantChart\b/, kind: 'quadrant chart' },
+  { header: /^requirementDiagram\b/, kind: 'requirement diagram' },
+  { header: /^gitGraph\b/, kind: 'Git graph' },
+  { header: /^C4\w+\b/, kind: 'C4 diagram' },
+  { header: /^mindmap\b/, kind: 'mind map' },
+  { header: /^timeline\b/, kind: 'timeline' },
+  { header: /^zenuml\b/, kind: 'ZenUML diagram' },
+  { header: /^sankey(-beta)?\b/, kind: 'Sankey diagram' },
+  { header: /^xychart(-beta)?\b/, kind: 'XY chart' },
+  { header: /^block(-beta)?\b/, kind: 'block diagram' },
+  { header: /^packet(-beta)?\b/, kind: 'packet diagram' },
+  { header: /^kanban\b/, kind: 'Kanban board' },
+  { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
+  { header: /^radar(-beta)?\b/, kind: 'radar chart' },
+  { header: /^treemap(-beta)?\b/, kind: 'treemap' },
+  { header: /^venn-beta\b/, kind: 'Venn diagram' },
+  { header: /^ishikawa(-beta)?\b/i, kind: 'Ishikawa diagram' },
+  { header: /^treeView-beta\b/, kind: 'tree view' },
+  { header: /^cynefin-beta\b/, kind: 'Cynefin diagram' },
+  { header: /^wardley-beta\b/i, kind: 'Wardley map' },
+  { header: /^railroad(-(abnf|ebnf|peg))?-beta\b/i, kind: 'railroad diagram' },
+  { header: /^usecase-beta\b/, kind: 'use case diagram' },
+  { header: /^swimlane-beta\b/, kind: 'swimlane diagram' },
+  { header: /^eventmodeling\b/, kind: 'event model' },
+  { header: /^agentflow(-beta)?\b/, kind: 'agent flow' },
 ];
 
 const cache = new Map<string, MermaidResult>();
@@ -110,20 +138,13 @@ function renderUncached(source: string, typeface: Typeface): MermaidResult {
   if (source.length > MAX_SOURCE_LENGTH) return { ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' };
   const { body, firstLine } = header(source);
   const first = body.split('\n')[0].trim();
-  const kind = KINDS.find(([re]) => re.test(first))?.[1];
-  if (!kind) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
-  if (kind !== 'flowchart' && kind !== 'sequence diagram') return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet; only flowcharts and sequence diagrams are drawn' };
+  const found = KINDS.find(k => k.header.test(first));
+  if (!found) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
+  const { kind, draw } = found;
+  if (!draw) return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet' };
   try {
-    let scene: Scene;
-    if (kind === 'flowchart') {
-      const chart = parseFlowchart(body, firstLine);
-      if (chart.nodes.size === 0 && chart.subgraphs.size === 0) return { ok: false, error: 'Empty diagram' };
-      scene = renderFlowchart(chart);
-    } else {
-      const chart = parseSequence(body, firstLine);
-      if (chart.participants.size === 0) return { ok: false, error: 'Empty diagram' };
-      scene = renderSequence(chart);
-    }
+    const scene = draw(body, firstLine);
+    if (!scene) return { ok: false, error: 'Empty diagram' };
     if (typeface !== DEFAULT_TYPEFACE) scene.typeface = typeface;
     const svg = sceneToSvg(scene);
     return { ok: true, diagram: { scene, svg, width: scene.width, height: scene.height, kind } };
