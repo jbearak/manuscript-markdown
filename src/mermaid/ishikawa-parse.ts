@@ -13,8 +13,9 @@
 // anywhere are dropped; a %% after text is text, as Mermaid's lexer reads
 // it. There is no other statement: accTitle, accDescr and title lines are
 // causes, as Mermaid draws them. A line starting with the header word is
-// an error, as Mermaid's lexer reads it as the header. Labels' entity codes
-// and <br> are read (decodeLabel).
+// an error, as Mermaid's lexer reads it as the header; one where the word
+// runs on into a longer one (`ishikawa_analysis`) is text. Labels' entity
+// codes and <br> are read (decodeLabel).
 //
 // The front matter's config: ishikawa: diagramPadding is the picture's
 // margin; it is read here with a few lines of its own.
@@ -36,7 +37,9 @@ export interface IshikawaDiagram {
 /** The most causes a diagram may have */
 export const MAX_CAUSES = 500;
 
-const HEADER = /^\s*ishikawa(?:-beta)?/i;
+// As Mermaid's lexer reads the header word: jison gives a literal rule
+// ending in a letter a \b, so `ishikawa_x` is text, `ishikawa-x` the word
+const HEADER = /^\s*ishikawa(?:-beta\b|\b)/i;
 
 /** config: ishikawa: diagramPadding in front matter `yaml`, a number of 0
  *  or more */

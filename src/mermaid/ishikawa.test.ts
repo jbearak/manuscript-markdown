@@ -126,6 +126,15 @@ describe('Ishikawa diagrams: reading', () => {
     expect(error('ishikawa\n  Effect\n  Ishikawa method')).toBe('Unexpected "Ishikawa method" (line 3)');
     // Counted from the source's own first line
     expect(error('---\nconfig:\n  ishikawa:\n    diagramPadding: 4\n---\n%% note\nishikawa\n  E\n  ishikawa')).toMatch(/\(line 9\)$/);
+    // The header word as Mermaid's lexer reads it: followed by a word break
+    expect(error('ishikawa\n  E\n  ishikawa-review')).toBe('Unexpected "ishikawa-review" (line 3)');
+  });
+
+  it('reads the header word inside a longer word as text, as Mermaid\'s lexer does', () => {
+    expect(root('ishikawa\n  Late delivery\n  ishikawa_analysis.R failed\n  IshikawaChart\n    ishikawa2 notes'))
+      .toEqual(['Late delivery', ['ishikawa_analysis.R failed'], ['IshikawaChart', ['ishikawa2 notes']]]);
+    // The header itself ends at a word break too: the rest of its line is the effect
+    expect(root('ishikawa-betaX\n  c')).toEqual(['-betaX', ['c']]);
   });
 
   it('draws no picture of a diagram with no effect, and refuses too many causes', () => {
