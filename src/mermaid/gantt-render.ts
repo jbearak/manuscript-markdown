@@ -35,13 +35,16 @@ function taskLook(t: GanttTask): { paint: Paint; text: string } {
 }
 
 /** The today marker's paint: todayMarker's style over the default, an
- *  opacity drawn as the color shows on white */
-function todayPaint(style: string): Paint {
+ *  opacity drawn as the color shows on white; none where it shows nothing
+ *  (no stroke, no width, or no opacity) */
+function todayPaint(style: string): Paint | undefined {
   const s = parseStyle(style);
-  let stroke = s.stroke && s.stroke !== 'none' ? s.stroke : G.todayColor;
+  if (s.stroke === 'none' || s.strokeWidth === 0) return undefined;
+  let stroke = s.stroke ?? G.todayColor;
   const opacity = /(?:^|[;,])\s*opacity\s*:\s*([\d.]+)/.exec(style);
   if (opacity) {
     const a = Math.max(0, Math.min(1, Number(opacity[1])));
+    if (!(a > 0)) return undefined;
     const rgb = parseColor(stroke) ?? G.todayColor;
     stroke = '#' + [1, 3, 5].map(i => Math.round(parseInt(rgb.slice(i, i + 2), 16) * a + 255 * (1 - a)).toString(16).padStart(2, '0')).join('');
   }
@@ -213,8 +216,8 @@ export function renderGantt(chart: GanttChart): Scene {
 
   // Now, where it's in the chart
   if (chart.todayMarker !== 'off' && chart.now >= d0 && chart.now <= d1) {
-    const nx = x(chart.now);
-    shapes.push({ kind: 'line', x1: nx, y1: gridTop - 4, x2: nx, y2: axisY + 4, paint: todayPaint(chart.todayMarker) });
+    const nx = x(chart.now), paint = todayPaint(chart.todayMarker);
+    if (paint) shapes.push({ kind: 'line', x1: nx, y1: gridTop - 4, x2: nx, y2: axisY + 4, paint });
   }
 
   if (title.length) text(W / 2, titleY, title, G.titleFontSize, G.titleLineHeight, G.sectionTextColor, 'middle', { bold: true });
