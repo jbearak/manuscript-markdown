@@ -207,6 +207,9 @@ describe('block diagrams: errors', () => {
     expect(error('block\n  style nope fill:#f00\n  a')).toBe('No block nope to style (line 2)');
     expect(error('block\n  a\n  block:a\n  end')).toBe('Block a is already defined (line 3)');
     expect(error('block\n  a -- "x" b')).toBe('Expected an edge after its label (line 2)');
+    // A keyword ends no edge
+    expect(error('block\n  block:g\n  A -->\n  end')).toBe('Expected a block after the edge, not end (line 4)');
+    expect(error('block\n  A --> space')).toBe('Expected a block after the edge, not space (line 2)');
   });
 
   it('draws nothing for an empty diagram', () => {

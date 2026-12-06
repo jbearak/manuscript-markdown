@@ -306,6 +306,11 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
       }
       if (!link) { pos = save; return; }
       skipSpace();
+      // A keyword is a token of its own in Mermaid's lexer, not a name
+      const keyword = /(end|space|block)\b/y;
+      keyword.lastIndex = pos;
+      const word = keyword.exec(text);
+      if (word) fail('Expected a block after the edge, not ' + word[1]);
       const next = sized();
       if (!next) fail('Expected a block after the edge', linkAt);
       const to = declare(next!, into);
