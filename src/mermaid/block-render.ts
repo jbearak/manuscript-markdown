@@ -15,7 +15,7 @@
 // Unlike Mermaid, a composite's label is in a band above its cells, not
 // behind them at its middle.
 
-import { pushAll } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { MermaidError, type StyleProps } from './common';
 import type { Block, BlockDiagram, ArrowDirection } from './block-parse';
 import { fitShapes, rayExit } from './drawing';
@@ -63,7 +63,7 @@ function arrowOutline(directions: ArrowDirection[], w: number, h: number): { poi
   const make = ARROWS[directions.join('|')] ?? ARROWS.right;
   const points = make(w, h, h / 2, B.arrowPad / 2).map(([x, y]) => [x - w / 2, y + h / 2] as [number, number]);
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-  return { points, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  return { points, x0: -maxOf(xs.map(x => -x)), y0: -maxOf(ys.map(y => -y)), x1: maxOf(xs), y1: maxOf(ys) };
 }
 
 /** A block arrow's box about its label: its shaft as long as the label and
