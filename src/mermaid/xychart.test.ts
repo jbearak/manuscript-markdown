@@ -150,6 +150,14 @@ describe('XY charts: reading', () => {
     expect(parse('\n  x-axis 0 --> 10\n  line [7]').series[0].points).toEqual([{ x: 0, value: 7 }]);
   });
 
+  it('places a plot read before an x-axis of the other kind on that axis', () => {
+    const banded = parse('\n  bar [1, 2, 3]\n  line [4, 5]\n  x-axis [a, b]');
+    expect(banded.series.map(s => [s.on, s.points.map(p => p.x)])).toEqual([['band', [0, 1]], ['band', [0, 1]]]);
+    const numeric = parse('\n  x-axis [a, b]\n  bar [1, 2]\n  x-axis 0 --> 10');
+    expect(numeric.series.map(s => [s.on, s.points.map(p => p.x)])).toEqual([['linear', [0, 10]]]);
+    expect(bars(renderXYChart(banded)).length).toBe(2);
+  });
+
   it('drops values past the last category, ranging y on those kept', () => {
     const c = parse('\n  x-axis [a, b]\n  line [1, 2, 99]');
     expect(c.series[0].points).toEqual([{ x: 0, value: 1 }, { x: 1, value: 2 }]);

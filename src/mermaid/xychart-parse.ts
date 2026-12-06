@@ -15,7 +15,9 @@
 // (later plots leave it be); a plot is cut to the number of categories; a
 // y range not given is widened to take each plot's values. A plot's
 // points are its category's index on a band axis, or its place spread
-// evenly across a numeric axis. Text is trimmed and its entity codes read.
+// evenly across a numeric axis; a plot read before an x-axis of the other
+// kind is placed on it as if read after it. Text is trimmed and its entity
+// codes read.
 
 import { decodeLabel, MermaidError } from './common';
 
@@ -293,6 +295,18 @@ export function parseXYChart(source: string, firstLine = 1): XYChart {
       case 'ACC_DESCR_MULTILINE': break;
       default: fail(t);
     }
+  }
+  // A plot read before an x-axis of the other kind is placed on that
+  // axis, as if read after it, rather than Mermaid's piling its points at
+  // the axis's start; a numeric axis given after a numeric plot leaves the
+  // plot's places as they are, as Mermaid does
+  const x = chart.x;
+  for (const s of chart.series) {
+    if (s.on === x.kind) continue;
+    const kept = x.kind === 'band' ? s.points.slice(0, x.categories.length) : s.points;
+    const step = x.kind === 'linear' && kept.length > 1 ? (x.max - x.min) / (kept.length - 1) : 0;
+    s.points = kept.map((p, i) => ({ ...p, x: x.kind === 'band' ? i : x.min + i * step }));
+    s.on = x.kind;
   }
   return chart;
 }
