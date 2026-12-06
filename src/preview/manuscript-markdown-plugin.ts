@@ -44,6 +44,7 @@ import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
+import { diagramFigure } from '../mermaid/cell-options';
 import { isMermaidInfo } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
@@ -2602,6 +2603,28 @@ function citationsRule(state: StateCore): void {
  * table, which starts a block of its own where HTML is before it, as
  * another table.
  */
+/**
+ * What a Mermaid fence's cell options make of it of a figure, as export
+ * reads them (see promoteMermaidDiagrams in md-to-docx.ts): its label, a
+ * figure's, the index of its line in the code, and its caption's tokens,
+ * read as an image's alt text. None where it has no label, where its
+ * caption doesn't read as alt text, or where it doesn't draw, which
+ * export writes as code; the language server's parser, which has no
+ * renderer, takes it as drawn.
+ */
+function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; labelLine: number; caption: Token[] } | undefined {
+  const figure = diagramFigure(fence.content);
+  if (figure.label === undefined || figure.labelLine === undefined) return undefined;
+  const draw = (state.md as ManuscriptMarkdownIt).manuscriptDiagrams;
+  if (draw && !draw(fence.content).ok) return undefined;
+  const text = figure.caption ?? '';
+  if (text.includes('\n')) return undefined;
+  const parsed: Token[] = [];
+  state.md.inline.parse('![' + text + '](x.png)', state.md, state.env, parsed);
+  const image = parsed.length === 1 && parsed[0].type === 'image' ? parsed[0] : undefined;
+  return image && { label: figure.label, labelLine: figure.labelLine, caption: image.children ?? [] };
+}
+
 function captionsRule(state: StateCore): void {
   const options = getPreviewEnvironment(state).captions ?? DEFAULT_CAPTION_OPTIONS;
   const tokens = state.tokens;
@@ -2616,6 +2639,22 @@ function captionsRule(state: StateCore): void {
   // What each label's first figure or table shows of its title and number,
   // which a cross-reference to it shows
   const targets = new Map<string, string>();
+  // A figure's caption, `Figure 1: ` and its text's tokens, `children`,
+  // and the number it takes
+  const figureCaption = (label: string, children: Token[]): Token[] => {
+    number++;
+    if (!targets.has(label)) targets.set(label, captionLabelText(options.figTitle, number));
+    const caption: Token[] = [];
+    const open = new state.Token('manuscript_figcaption_open', 'figcaption', 1);
+    const shown = new state.Token('text', '', 0);
+    // Its delimiter only where it has text to show
+    shown.content = captionLabelText(options.figTitle, number) + captionSeparator(options.titleDelim, captionHasText(children));
+    shown.meta = { captionLabel: captionLabelText(options.figTitle, number) };
+    caption.push(open, shown);
+    for (const child of children) caption.push(Object.assign(new state.Token(child.type, child.tag, child.nesting), child));
+    caption.push(new state.Token('manuscript_figcaption_close', 'figcaption', -1));
+    return caption;
+  };
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const afterTable = tableStart;
@@ -2642,6 +2681,22 @@ function captionsRule(state: StateCore): void {
       while (close < tokens.length && !(tokens[close].type === 'table_close' && tokens[close].level === 0)) close++;
       if (close < tokens.length) tableStart = i;
       i = close;
+      continue;
+    }
+    if (token.type === 'fence' && token.level === 0 && styleDepth === 0 && isMermaidInfo(token.info)) {
+      const figure = mermaidFigureTokens(state, token);
+      if (!figure) continue;
+      const caption = figureCaption(figure.label, figure.caption);
+      // The diagram, drawn by the fence's rule, in the figure, whose lines
+      // are the fence's
+      const open = Object.assign(new state.Token('paragraph_open', 'figure', 1), { map: token.map, block: true, meta: { ...(token.meta || {}), mermaidLabelLine: figure.labelLine } });
+      open.attrSet('id', figure.label);
+      open.attrJoin('class', 'manuscript-markdown-figure');
+      const inline = Object.assign(new state.Token('inline', '', 0), { map: token.map, block: true, content: '' });
+      token.map = null;
+      inline.children = options.figCapLocation === 'top' ? [...caption, token] : [token, ...caption];
+      tokens.splice(i, 1, open, inline, Object.assign(new state.Token('paragraph_close', 'figure', -1), { block: true }));
+      i += 2;
       continue;
     }
     if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styleDepth > 0) continue;
@@ -2692,22 +2747,11 @@ function captionsRule(state: StateCore): void {
     const image = inline?.type === 'inline' && inline.children?.length === 1 ? inline.children[0] : undefined;
     const figure: FigureAttributes | undefined = image?.type === 'image' ? image.meta?.figure : undefined;
     if (!image || !figure || tokens[i + 2]?.type !== 'paragraph_close') continue;
-    number++;
-    if (!targets.has(figure.label)) targets.set(figure.label, captionLabelText(options.figTitle, number));
+    const caption = figureCaption(figure.label, image.children ?? []);
     token.tag = 'figure';
     tokens[i + 2].tag = 'figure';
     token.attrSet('id', figure.label);
     token.attrJoin('class', 'manuscript-markdown-figure');
-    const children = image.children ?? [];
-    const caption: Token[] = [];
-    const open = new state.Token('manuscript_figcaption_open', 'figcaption', 1);
-    const label = new state.Token('text', '', 0);
-    // Its delimiter only where it has text to show
-    label.content = captionLabelText(options.figTitle, number) + captionSeparator(options.titleDelim, captionHasText(children));
-    label.meta = { captionLabel: captionLabelText(options.figTitle, number) };
-    caption.push(open, label);
-    for (const child of children) caption.push(Object.assign(new state.Token(child.type, child.tag, child.nesting), child));
-    caption.push(new state.Token('manuscript_figcaption_close', 'figcaption', -1));
     const alt = attributeValue(figure.block, 'fig-alt');
     if (alt !== undefined) {
       const text = new state.Token('text', '', 0);
@@ -3195,7 +3239,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const result = drawsAsExport(tokens, idx) ? draw(token.content)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     if (result.ok) {
-      return '<div class="manuscript-mermaid code-line"' + line + ' role="img" aria-label="' + md.utils.escapeHtml(result.kind[0].toUpperCase() + result.kind.slice(1)) + '">' + result.svg + '</div>\n';
+      // In a figure, whose element has the fence's line, none of its own
+      return '<div class="manuscript-mermaid' + (line ? ' code-line' : '') + '"' + line + ' role="img" aria-label="' + md.utils.escapeHtml(diagramFigure(token.content).alt ?? result.kind[0].toUpperCase() + result.kind.slice(1)) + '">' + result.svg + '</div>\n';
     }
     return '<pre class="code-line"' + line + '><code class="language-mermaid">' + md.utils.escapeHtml(token.content) + '</code></pre>\n'
       + '<div class="manuscript-mermaid-error">Mermaid: ' + md.utils.escapeHtml(result.error) + '</div>\n';

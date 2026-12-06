@@ -2393,6 +2393,18 @@ function markWrappedLatexBlocks(tokens: Token[], text: string, lineCount: number
   }
 }
 
+/** The image run of a figure whose caption is the Markdown `caption` and
+ *  whose label is `label`, as `![caption](x.png){#label}` reads, which a
+ *  Mermaid diagram's figure's caption is read as (see diagramFigure in
+ *  mermaid/cell-options.ts), and import reads a Word caption back as:
+ *  undefined where it doesn't read so, as with a line end or a ] alone. */
+export function figureImageRun(caption: string, label: string): MdRun | undefined {
+  if (caption.includes('\n')) return undefined;
+  const tokens = parseMd('![' + caption + '](x.png){#' + label + '}');
+  const run = tokens.length === 1 && tokens[0].type === 'paragraph' && tokens[0].runs.length === 1 ? tokens[0].runs[0] : undefined;
+  return run?.type === 'image' && run.figure ? run : undefined;
+}
+
 /**
  * `source` is the Markdown `markdown` was made from, `text`, where it was,
  * and its `lines`, for each line of `markdown`, and one past its last, the

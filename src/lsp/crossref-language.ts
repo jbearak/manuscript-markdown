@@ -231,6 +231,27 @@ export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
 		labels.push({ label: match[1], start: match.index + 2, end: match.index + 2 + match[1].length });
 		of.push(caption);
 	}
+	const diagrams = diagramLabels(text);
+	return diagrams.length === 0 ? labels : [...labels, ...diagrams].sort((a, b) => a.start - b.start);
+}
+
+/** The labels of the Mermaid diagrams that are figures, as the preview's
+ *  parser reads them (see mermaidFigureTokens there), each where its
+ *  `%%| label:` line has it */
+function diagramLabels(text: string): CrossRefLabelDefinition[] {
+	const parse = parseOf(text);
+	const labels: CrossRefLabelDefinition[] = [];
+	for (const token of parse.tokens) {
+		const at = token.type === 'paragraph_open' ? token.meta?.mermaidLabelLine : undefined;
+		const label = token.attrGet('id');
+		if (typeof at !== 'number' || !token.map || !label) continue;
+		// The fence's line, then the code's
+		const line = parse.lines[token.map[0] + 1 + at];
+		const start = line === undefined ? undefined : parse.lineStarts[line];
+		if (start === undefined) continue;
+		const lead = /^%%\|[ \t]*label[ \t]*:[ \t]*['"]?/.exec(text.slice(start, start + 200));
+		if (lead && text.startsWith(label, start + lead[0].length)) labels.push({ label, start: start + lead[0].length, end: start + lead[0].length + label.length });
+	}
 	return labels;
 }
 
