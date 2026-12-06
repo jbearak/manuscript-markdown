@@ -308,6 +308,8 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
   for (let pass = 0; pass <= 10; pass++) {
     let all = true;
     for (const r of raws) {
+      // Worked out already, from what was then final: as it stays
+      if (r.end !== undefined) continue;
       const start = startOf(r);
       if (start === undefined) { all = false; continue; }
       // Kept at once, for an until in another task while this end waits

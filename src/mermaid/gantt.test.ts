@@ -242,6 +242,11 @@ describe('Gantt charts: reading', () => {
     expect(c.sections).toEqual(['Phase: one']);
   });
 
+  it('works out a task once, so long tasks with excludes and a forward reference stay in budget', () => {
+    const body = 'excludes weekends\nF :after z, 1d\n' + Array.from({ length: 40 }, (_, i) => 'T' + i + ' :2014-01-01, 3000d').join('\n') + '\nZ :z, 2014-01-01, 1d';
+    expect(error(body)).toBe('');
+  });
+
   it('says what it can\'t read, and on which line', () => {
     expect(error('  A : 2014-13-45, 1d')).toBe('Invalid date: 2014-13-45 (line 2)');
     expect(error('  A : 2014-01-01, 1d\n  what is this')).toBe('Unexpected "what is this" (line 3)');
