@@ -78,19 +78,22 @@ export function renderGantt(chart: GanttChart): Scene {
 
   // Ticks: at the tickInterval, or where d3's time scale puts them, as
   // many (up to its ten) as leave each date room beside the next
-  let ticks: number[] = [], tickLabels: string[] = [], plotLeft = 0, plotRight = W;
+  let ticks: number[] = [], tickLabels: string[] = [], plotLeft = 0, plotRight = W, widest = 0, closest = Infinity;
   const given = chart.tickInterval && intervalTicks(d0, d1, chart.tickInterval.every, chart.tickInterval.unit, chart.weekday);
   for (let count = 10; count >= 1; count--) {
     ticks = given || timeTicks(d0, d1, count);
     tickLabels = ticks.map(t => formatTime(t, axisFormat));
-    const widest = maxOf(tickLabels.map(l => textWidth(l, G.axisFontSize)), 0);
+    widest = maxOf(tickLabels.map(l => textWidth(l, G.axisFontSize)), 0);
     const tickHalf = Math.min(100, widest / 2);
     plotLeft = Math.max(labelColumn, G.margin + tickHalf, 16);
     plotRight = W - Math.max(G.margin + tickHalf, 16);
     const room = d1 > d0 ? (plotRight - plotLeft) / (d1 - d0) : 0;
-    const closest = ticks.slice(1).reduce((least, t, i) => Math.min(least, (t - ticks[i]) * room), Infinity);
+    closest = ticks.slice(1).reduce((least, t, i) => Math.min(least, (t - ticks[i]) * room), Infinity);
     if (given || closest >= widest + 8) break;
   }
+  // A given interval's grid lines all drawn, but only every labelStep-th
+  // date, so they don't run into each other
+  const labelStep = closest >= widest + 8 ? 1 : Math.ceil((widest + 8) / closest);
   const x = (t: number): number => plotLeft + Math.round(d1 > d0 ? (t - d0) / (d1 - d0) * (plotRight - plotLeft) : (plotRight - plotLeft) / 2);
   // Down the page: the title, the top axis's dates, the rows, the axis
   // and its dates, and verts' names
@@ -203,7 +206,7 @@ export function renderGantt(chart: GanttChart): Scene {
 
   // The axis's dates
   tickXs.forEach((tx, i) => {
-    if (tx < plotLeft - 0.5 || tx > plotRight + 0.5) return;
+    if (tx < plotLeft - 0.5 || tx > plotRight + 0.5 || i % labelStep !== 0) return;
     text(tx, labelY, [tickLabels[i]], G.axisFontSize, G.axisLineHeight, G.axisTextColor, 'middle');
     if (chart.topAxis) text(tx, topLabelY, [tickLabels[i]], G.axisFontSize, G.axisLineHeight, G.axisTextColor, 'middle');
   });

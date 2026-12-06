@@ -370,6 +370,16 @@ describe('Gantt charts: drawing', () => {
     }
   });
 
+  it('keeps a tickInterval\'s grid lines, and labels only as many as fit', () => {
+    const s = scene('tickInterval 1day\nA :2014-01-01, 30d');
+    const grid = s.shapes.filter(x => x.kind === 'line' && x.paint.stroke === G.gridColor);
+    expect(grid).toHaveLength(31);
+    const labels = texts(s).filter(x => x.size === G.axisFontSize).map(x => ({ x0: x.x - textWidth(x.lines[0], x.size) / 2, x1: x.x + textWidth(x.lines[0], x.size) / 2, text: x.lines[0] }));
+    expect(labels.length).toBeGreaterThan(3);
+    expect(labels[0].text).toBe('2014-01-01');
+    for (let i = 1; i < labels.length; i++) expect(labels[i].x0).toBeGreaterThan(labels[i - 1].x1);
+  });
+
   it('marks today, where it\'s in the chart, unless todayMarker is off, in todayMarker\'s style', () => {
     const today = (s: Scene) => s.shapes.filter((x): x is Extract<Shape, { kind: 'line' }> => x.kind === 'line' && x.x1 === x.x2 && x.paint.strokeWidth !== G.gridWidth);
     const chart = 'A :2026-11-20, 30d';
