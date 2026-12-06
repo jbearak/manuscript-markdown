@@ -196,7 +196,8 @@ function tokenize(src: string, firstLine: number): Tok[] {
       i += re.exec(r)![0].length;
       if (t === 'style' || t === 'classDef') {
         const body = uncomment(toEol()).trim().replace(/\s*;+$/, '');
-        const sp = /^(\S+)\s+(.+)$/.exec(body);
+        // Names, with commas between and maybe spaces around them, then styles
+        const sp = /^((?:[^\s,]+\s*,\s*)*[^\s,]+)\s+(.+)$/.exec(body);
         if (!sp) throw new MermaidError('Expected ' + t + ' with names and styles', line);
         out.push({ t, ids: sp[1].split(',').map(s => s.trim()).filter(Boolean), spec: sp[2], line });
       } else out.push({ t, line });

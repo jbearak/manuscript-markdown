@@ -227,6 +227,14 @@ describe('entity relationship diagrams: reading', () => {
     expect(renderMermaid('erDiagram\n  A["Customer [North]"]').ok).toBe(true);
   });
 
+  it('reads style and classDef names with spaces around their commas', () => {
+    const d = parse('  A\n  B\n  style A, B fill:red\n  classDef hot , cold stroke:#00f');
+    expect(d.entities.get('A')!.style).toEqual({ fill: '#ff0000' });
+    expect(d.entities.get('B')!.style).toEqual({ fill: '#ff0000' });
+    expect(d.classDefs.get('hot')).toEqual({ stroke: '#0000ff' });
+    expect(d.classDefs.get('cold')).toEqual({ stroke: '#0000ff' });
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {
