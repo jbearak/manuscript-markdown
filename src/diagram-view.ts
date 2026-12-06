@@ -119,16 +119,19 @@ const ZOOM_SCRIPT = `(() => {
   let zoom = 1;
   const fit = () => Math.max(1e-4, Math.min((view.clientWidth - PAD) / w, (view.clientHeight - PAD) / h));
   const set = (z, cx, cy) => {
-    // Down to 10%, or less where fitting a large diagram takes less
-    z = Math.max(Math.min(0.1, fit()), Math.min(MAX, z));
-    // Keep the point at (cx, cy) in the window where it is
-    const r = card.getBoundingClientRect();
+    // Down to 10%, or less where fitting a large diagram takes less; never
+    // up on zooming out, where the window has grown since
+    const floor = Math.min(0.1, fit());
+    z = Math.min(MAX, Math.max(z, z < zoom ? Math.min(floor, zoom) : floor));
+    // Keep the point of the diagram at (cx, cy) in the window where it is,
+    // by the SVG's own box, not the card's padding, which doesn't scale
+    const r = svg.getBoundingClientRect();
     const fx = cx === undefined ? 0.5 : (cx - r.left) / r.width, fy = cy === undefined ? 0.5 : (cy - r.top) / r.height;
     zoom = z;
     svg.setAttribute('width', String(w * z));
     svg.setAttribute('height', String(h * z));
     label.textContent = Math.round(z * 100) + '%';
-    const after = card.getBoundingClientRect();
+    const after = svg.getBoundingClientRect();
     if (cx !== undefined) {
       view.scrollLeft += after.left + fx * after.width - cx;
       view.scrollTop += after.top + fy * after.height - cy;

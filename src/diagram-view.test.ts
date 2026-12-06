@@ -53,4 +53,64 @@ describe('Open Diagram', () => {
     expect(failed).toContain('Mermaid: Empty &lt;diagram&gt;');
     expect(failed).not.toContain('<script');
   });
+
+  describe('the tab\'s zoom', () => {
+    // The page's script, run on a model of its layout: #view the window,
+    // #stage padded 24px around #card, padded 12px around the SVG, and
+    // centered where it's smaller than the window
+    function page(w: number, h: number, viewW: number, viewH: number) {
+      const listeners: Record<string, (e: unknown) => void> = {};
+      const size = { w, h };
+      const view = {
+        clientWidth: viewW, clientHeight: viewH, left: 0, top: 0,
+        get stageW() { return Math.max(this.clientWidth, size.w + 24 + 48); },
+        get stageH() { return Math.max(this.clientHeight, size.h + 24 + 48); },
+        get scrollLeft() { return this.left; },
+        set scrollLeft(v: number) { this.left = Math.max(0, Math.min(this.stageW - this.clientWidth, v)); },
+        get scrollTop() { return this.top; },
+        set scrollTop(v: number) { this.top = Math.max(0, Math.min(this.stageH - this.clientHeight, v)); },
+        addEventListener: (type: string, f: (e: unknown) => void) => { listeners[type] = f; },
+        setPointerCapture() {}, classList: { add() {}, remove() {} },
+      };
+      const cardRect = () => {
+        const cw = size.w + 24, ch = size.h + 24;
+        return { left: (view.stageW - cw) / 2 - view.left, top: (view.stageH - ch) / 2 - view.top, width: cw, height: ch };
+      };
+      const svg = {
+        getAttribute: (name: string) => String(name === 'width' ? size.w : size.h),
+        setAttribute: (name: string, v: string) => { if (name === 'width') size.w = Number(v); else size.h = Number(v); },
+        getBoundingClientRect: () => { const r = cardRect(); return { left: r.left + 12, top: r.top + 12, width: size.w, height: size.h }; },
+      };
+      const card = { querySelector: () => svg, getBoundingClientRect: cardRect };
+      const label = { textContent: '' };
+      const buttons: Record<string, { onclick?: () => void }> = { in: {}, out: {}, fit: {} };
+      const elements: Record<string, unknown> = { view, card, zoom: Object.assign(label, buttons.zoom = {}), ...buttons };
+      const document = { getElementById: (id: string) => elements[id], addEventListener() {} };
+      const html = diagramPageHtml({ svg: '<svg></svg>', title: 'T', nonce: 'n' });
+      new Function('document', html.slice(html.indexOf('<script nonce="n">') + 18, html.lastIndexOf('</script>')))(document);
+      return { view, svg, size, label, buttons, wheel: (x: number, y: number, deltaY: number) => listeners.wheel({ ctrlKey: true, deltaY, clientX: x, clientY: y, preventDefault() {} }) };
+    }
+
+    it('keeps the diagram\'s point under the pointer where it is', () => {
+      const p = page(1000, 1000, 500, 500);
+      p.buttons.in.onclick!(); p.buttons.in.onclick!(); p.buttons.in.onclick!();
+      p.view.scrollLeft = 300; p.view.scrollTop = 300;
+      const at = () => { const r = p.svg.getBoundingClientRect(); return [(200 - r.left) / r.width, (150 - r.top) / r.height]; };
+      const before = at();
+      p.wheel(200, 150, -100);
+      const after = at();
+      expect(after[0]).toBeCloseTo(before[0], 6);
+      expect(after[1]).toBeCloseTo(before[1], 6);
+    });
+
+    it('never zooms in on Zoom Out, where the window grew', () => {
+      const p = page(10000, 1000, 500, 500);
+      const start = Number(p.label.textContent.replace('%', '')), width = p.size.w;
+      p.view.clientWidth = 1000;
+      p.buttons.out.onclick!();
+      expect(p.size.w).toBeLessThanOrEqual(width);
+      expect(Number(p.label.textContent.replace('%', ''))).toBeLessThanOrEqual(start);
+    });
+  });
 });
+
