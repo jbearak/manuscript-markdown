@@ -427,6 +427,23 @@ describe('block diagrams: layout', () => {
     }
   });
 
+  it('moves an edge\'s label off the line where it would cover a block or an arrowhead', () => {
+    const sources = [
+      ['block\n  A B\n  A -- "go" --> B', ['A', 'B']],
+      ['block\n  A["Importer"] B["Database"]\n  A -- "a much longer label for the edge" --> B', ['Importer', 'Database']],
+      ['block\n  columns 1\n  A\n  B\n  A -- "down here" --> B', ['A', 'B']],
+      ['block\n  columns 3\n  A space B\n  C D E\n  A -- "over D" --> E\n  C -- "two" --> B', ['A', 'B', 'C', 'D', 'E']],
+    ] as const;
+    for (const [src, blocks] of sources) {
+      const s = scene(src);
+      const labelBoxes = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === F.labelFill).map(x => boxOfShape(x)!);
+      expect(labelBoxes.length, src).toBeGreaterThan(0);
+      const obstacles = [...blocks.map(b => boxOf(s, b)), ...heads(s).map(h => boxOfShape(h)!)];
+      for (const l of labelBoxes) for (const o of obstacles) expect(overlaps(l, o), src).toBe(false);
+      for (let i = 0; i < labelBoxes.length; i++) for (let k = i + 1; k < labelBoxes.length; k++) expect(overlaps(labelBoxes[i], labelBoxes[k]), src).toBe(false);
+    }
+  });
+
   it('draws an edge between a block and its composite from the block to the composite\'s inside, either way', () => {
     for (const [edge, toFrame] of [['A --> g', true], ['g --> A', false]] as const) {
       const s = scene('block\n  block:g\n    A B\n  end\n  ' + edge);

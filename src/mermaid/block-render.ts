@@ -11,7 +11,8 @@
 // arrow, which keep their own size, centered (a block arrow spanning
 // columns runs across them). Shapes are the flowchart's. Edges run
 // straight from one block's center to the other's, cut at their outlines,
-// with a label at the middle of the centers, drawn over the blocks (one
+// with a label at the middle of the centers (moved across the edge where
+// it would cover a block, a mark or a label), drawn over the blocks (one
 // between a block and a composite it's in from the block to the
 // composite's side, out the way the block is from its middle); an
 // edge from a block to itself is a loop beside it, with its label, where
@@ -77,6 +78,39 @@ function arrowOutline(directions: ArrowDirection[], w: number, h: number): { poi
 function arrowBox(tw: number, th: number): Size {
   const h = th + 2 * B.arrowPad;
   return { width: tw + h + 2 * B.arrowPad, height: h };
+}
+
+interface Bounds { x0: number; y0: number; x1: number; y1: number }
+
+/** The box a mark (an arrowhead, circle or cross) covers */
+function markBounds(sh: Shape): Bounds | undefined {
+  switch (sh.kind) {
+    case 'polygon': {
+      const xs = sh.points.map(p => p[0]), ys = sh.points.map(p => p[1]);
+      return { x0: -maxOf(xs.map(x => -x)), y0: -maxOf(ys.map(y => -y)), x1: maxOf(xs), y1: maxOf(ys) };
+    }
+    case 'ellipse': return { x0: sh.cx - sh.rx, y0: sh.cy - sh.ry, x1: sh.cx + sh.rx, y1: sh.cy + sh.ry };
+    case 'line': return { x0: Math.min(sh.x1, sh.x2), y0: Math.min(sh.y1, sh.y2), x1: Math.max(sh.x1, sh.x2), y1: Math.max(sh.y1, sh.y2) };
+    default: return undefined;
+  }
+}
+
+/** Of the places along a line for a span `size` long centered at `at`,
+ *  the nearest to `at` where it overlaps none of `spans` (with a pixel to
+ *  spare) */
+function nearestFree(at: number, size: number, spans: Array<[number, number]>): number {
+  const sorted = [...spans].sort((p, q) => p[0] - q[0]);
+  let best = at, distance = Infinity, end = -Infinity;
+  for (const [s0, s1] of [...sorted, [Infinity, Infinity] as [number, number]]) {
+    // The free stretch between what's before and this span
+    const lo = end + size / 2 + 1, hi = s0 - size / 2 - 1;
+    if (lo <= hi) {
+      const x = Math.min(hi, Math.max(lo, at));
+      if (Math.abs(x - at) < distance) { distance = Math.abs(x - at); best = x; }
+    }
+    end = Math.max(end, s1);
+  }
+  return best;
 }
 
 /** The block diagram as a scene */
@@ -248,6 +282,29 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   place(d.root, { x: 0, y: 0, ...size });
 
   const labels: Shape[] = [];
+  /** What an edge's label must not cover: blocks (not composites), marks,
+   *  and the labels placed before it */
+  const obstacles: Bounds[] = [];
+  for (const [id, p] of placed) {
+    if (block(id).kind === 'composite') continue;
+    const xs = p.outline.map(q => q[0]), ys = p.outline.map(q => q[1]);
+    obstacles.push({ x0: -maxOf(xs.map(x => -x)), y0: -maxOf(ys.map(y => -y)), x1: maxOf(xs), y1: maxOf(ys) });
+  }
+  const pushMarks = (from: number) => {
+    for (let i = from; i < shapes.length; i++) { const b = markBounds(shapes[i]); if (b) obstacles.push(b); }
+  };
+  const pending: Array<{ l: { lines: string[]; width: number; height: number }; at: Point; dir: Point }> = [];
+  /** An edge's label at `at`, or where it's nearest that across the edge
+   *  (above or below one running across, beside one running up or down)
+   *  that covers nothing it must not */
+  const placeLabel = (l: { lines: string[]; width: number; height: number }, at: Point, dir: Point) => {
+    const hw = l.width / 2, hh = l.height / 2;
+    const p = Math.abs(dir.x) >= Math.abs(dir.y)
+      ? { x: at.x, y: nearestFree(at.y, l.height, obstacles.filter(o => o.x0 < at.x + hw && o.x1 > at.x - hw).map(o => [o.y0, o.y1])) }
+      : { x: nearestFree(at.x, l.width, obstacles.filter(o => o.y0 < at.y + hh && o.y1 > at.y - hh).map(o => [o.x0, o.x1])), y: at.y };
+    obstacles.push({ x0: p.x - hw, y0: p.y - hh, x1: p.x + hw, y1: p.y + hh });
+    pushLabel(l, p);
+  };
   const pushLabel = (l: { lines: string[]; width: number; height: number }, at: Point) => {
     labels.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
     labels.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: T.labelColor, lineHeight: T.labelLineHeight });
@@ -272,9 +329,15 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
       const from = { x: loop.start.x + loop.out.x * cut(e.tail), y: loop.start.y + loop.out.y * cut(e.tail) };
       const to = { x: loop.back.x + loop.out.x * cut(e.head), y: loop.back.y + loop.out.y * cut(e.head) };
       shapes.push({ kind: 'path', d: loopPath(from, to, loop.reach), paint: edgePaint(e) });
+      const marksFrom = shapes.length;
       pushHead(shapes, e.head, loop.back, into, T.edgeColor, width, headSize);
       pushHead(shapes, e.tail, loop.start, into, T.edgeColor, width, headSize);
-      if (loop.label) pushLabel(sizes[k]!, loop.label);
+      pushMarks(marksFrom);
+      if (loop.label) {
+        const l = sizes[k]!;
+        obstacles.push({ x0: loop.label.x - l.width / 2, y0: loop.label.y - l.height / 2, x1: loop.label.x + l.width / 2, y1: loop.label.y + l.height / 2 });
+        pushLabel(l, loop.label);
+      }
     });
   }
   for (const e of d.edges) {
@@ -313,12 +376,16 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const p1 = { x: end.x - dir.x * cut(e.head), y: end.y - dir.y * cut(e.head) };
     if (gap > 0) {
       shapes.push({ kind: 'path', d: 'M' + num(p0.x) + ' ' + num(p0.y) + ' L' + num(p1.x) + ' ' + num(p1.y), paint: edgePaint(e) });
+      const marksFrom = shapes.length;
       pushHead(shapes, e.head, end, dir, T.edgeColor, width, headSize, k);
       pushHead(shapes, e.tail, start, back, T.edgeColor, width, headSize, k);
+      pushMarks(marksFrom);
     }
     const mid = out || into ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 } : { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 };
-    if (e.label) pushLabel(edgeLabel(e.label), mid);
+    if (e.label) pending.push({ l: edgeLabel(e.label), at: mid, dir });
   }
+  // Placed once every mark is drawn, so none covers one
+  for (const { l, at, dir } of pending) placeLabel(l, at, dir);
   pushAll(shapes, labels);
   const { width, height } = fitShapes(shapes, B.margin);
   return { width, height, background: THEME.background, shapes };
