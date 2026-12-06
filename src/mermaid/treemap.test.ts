@@ -72,6 +72,19 @@ describe('treemaps: reading', () => {
     expect(parse('"A": 1', 'config:\n  treemap:\n    padding: lots\n    showValues: maybe')).toMatchObject({ padding: 10, diagramPadding: 8, showValues: true, nodeWidth: 100, nodeHeight: 40, valueFormat: ',' });
   });
 
+  it('reads a valueFormat that YAML reads as a number or a boolean as none, as Mermaid does', () => {
+    const fm = (v: string) => 'config:\n  treemap:\n    valueFormat: ' + v;
+    expect(parse('"A": 1', fm('1000000')).valueFormat).toBe(',');
+    expect(parse('"A": 1', fm('1000000000000')).valueFormat).toBe(',');
+    expect(parse('"A": 1', fm('true')).valueFormat).toBe(',');
+    expect(parse('"A": 1', fm('.5e3')).valueFormat).toBe(',');
+    // Quoted, it's a specifier, its width capped where it's written
+    expect(parse('"A": 1', fm("'1000000'")).valueFormat).toBe('1000000');
+    expect(parse('"A": 1', fm('.1f')).valueFormat).toBe('.1f');
+    const r = renderMermaid('---\n' + fm("'1000000000000'") + '\n---\ntreemap-beta\n"A": 1');
+    expect(r.ok).toBe(true);
+  });
+
   it('refuses what Mermaid\'s grammar has no place for, on its line', () => {
     expect(error('treemap-beta\n"A"\n  "b": x')).toBe('Expected a number after "b": (line 3)');
     expect(error('treemap-beta\n"A"\n  "b": -1')).toBe('Expected a number after "b": (line 3)');

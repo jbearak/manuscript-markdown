@@ -65,6 +65,12 @@ describe('number formats, as d3-format writes them', () => {
     expect(f('.3r', -0)).toBe('0');
   });
 
+  it('pads to at most 100 characters, however wide the specifier asks', () => {
+    expect(f('1000000', 5)).toHaveLength(100);
+    expect(f('1000000000000', 5)).toHaveLength(100);
+    expect(f('<1000000', 5).startsWith('5')).toBe(true);
+  });
+
   it('refuses a specifier d3 doesn\'t read', () => {
     for (const bad of ['$0,0', '0,0', 'abc', '.', ',,', '%%']) expect(() => numberFormat(bad), bad).toThrow();
   });

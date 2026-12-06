@@ -3,11 +3,14 @@
 // [,][.precision][~][type], in d3's default (US English) locale: "." for
 // the decimal point, "," between thousands, "$" for currency and "−"
 // (U+2212) for minus. Types: e f g r s % p d b o x X c and n; no type is
-// d3's ".12~g", the shortest exact form. Written after d3-format's
-// documented behavior (see NOTICE.txt).
+// d3's ".12~g", the shortest exact form. Unlike d3, a width past 100 is
+// taken as 100, so no specifier makes a string without bound. Written
+// after d3-format's documented behavior (see NOTICE.txt).
 
 const SPEC = /^(?:(.)?([<>=^]))?([+\-( ])?([$#])?(0)?(\d+)?(,)?(\.\d+)?(~)?([a-z%])?$/i;
 const MINUS = '−';
+/** The widest a number is padded to, where d3 pads to any width */
+const MAX_WIDTH = 100;
 const SI = ['y', 'z', 'a', 'f', 'p', 'n', 'µ', 'm', '', 'k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
 
 /** x's significant digits to `p` of them (all, where p is 0) and its
@@ -82,7 +85,7 @@ export function numberFormat(spec: string): (n: number) => string {
   const m = SPEC.exec(spec);
   if (!m) throw new Error('Invalid number format: ' + spec);
   let fill = m[1] ?? ' ', align = m[2] ?? '>', comma = !!m[7], trim = !!m[9], type = m[10] ?? '';
-  const sign = m[3] ?? '-', symbol = m[4] ?? '', width = m[6] === undefined ? 0 : Number(m[6]);
+  const sign = m[3] ?? '-', symbol = m[4] ?? '', width = m[6] === undefined ? 0 : Math.min(MAX_WIDTH, Number(m[6]));
   let zero = !!m[5], precision = m[8] === undefined ? undefined : Number(m[8].slice(1));
   if (type === 'n') { comma = true; type = 'g'; } else if (!'efgrs%pdboxXc'.includes(type) || type === '') {
     precision ??= 12;

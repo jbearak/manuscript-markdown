@@ -60,11 +60,17 @@ const NUMBER = /^[0-9_.,]+/;
 const CLASS = /^:::([A-Za-z_]\w*)/;
 const TITLE = /^title(?:[\t ](.*?)(?=%%)|[\t ](.*)|)/;
 
+/** A plain YAML scalar that YAML reads as no string: a number, a
+ *  boolean or null (YAML 1.2's core schema) */
+const YAML_NON_STRING = /^(?:[-+]?(?:\.\d+|\d+(?:\.\d*)?)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|true|True|TRUE|false|False|FALSE|null|Null|NULL|~|)$/;
+
 /** The settings of a treemap's front matter: its title, and those under
  *  config: treemap: */
-function frontMatterSettings(yaml: string | undefined): { title?: string; treemap: Map<string, string> } {
+function frontMatterSettings(yaml: string | undefined): { title?: string; treemap: Map<string, string>; strings: Set<string> } {
   let title: string | undefined;
   const treemap = new Map<string, string>();
+  // The settings whose values YAML reads as strings
+  const strings = new Set<string>();
   const stack: Array<{ indent: number; key: string }> = [];
   for (const line of (yaml ?? '').split('\n')) {
     const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(line);
@@ -74,10 +80,13 @@ function frontMatterSettings(yaml: string | undefined): { title?: string; treema
     const path = stack.map(s => s.key).join('.');
     const value = yamlScalar(m[3] ?? '') ?? '';
     if (path === '' && m[2] === 'title' && value) title = value;
-    else if (path === 'config.treemap') treemap.set(m[2], value);
+    else if (path === 'config.treemap') {
+      treemap.set(m[2], value);
+      if (!YAML_NON_STRING.test((m[3] ?? '').replace(/(^|[ \t])#.*$/, '').trim())) strings.add(m[2]);
+    }
     stack.push({ indent, key: m[2] });
   }
-  return { title, treemap };
+  return { title, treemap, strings };
 }
 
 /** A setting's number, within [min, max], or `fallback` where it isn't one */
@@ -106,7 +115,8 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
     showValues: showValues === 'false' ? false : true,
     nodeWidth: setting(config.get('nodeWidth'), 100, 1, 1000),
     nodeHeight: setting(config.get('nodeHeight'), 40, 1, 1000),
-    valueFormat: config.get('valueFormat') || ',',
+    // As Mermaid's, one that isn't a string is none
+    valueFormat: (fm.strings.has('valueFormat') && config.get('valueFormat')) || ',',
   };
   const classDefs = new Map<string, StyleProps>();
   const classOf = new Map<TreemapNode, string>();
