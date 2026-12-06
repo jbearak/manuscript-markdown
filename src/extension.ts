@@ -9,7 +9,7 @@ import * as changes from './changes';
 import * as formatting from './formatting';
 import * as author from './author';
 import { randomBytes } from 'crypto';
-import { diagramPageHtml, diagramRequestFromContext, diagramRequestOf, type DiagramRequest } from './diagram-view';
+import { BUILT_IN_MERMAID, diagramPageHtml, diagramRequestFromContext, diagramRequestOf, previewDrawsAsExported, type DiagramRequest } from './diagram-view';
 import { renderMermaid } from './mermaid';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
@@ -341,7 +341,14 @@ export function activate(context: vscode.ExtensionContext) {
 				previewMd.manuscriptPreviewMarkup = getConfiguredPreviewMarkup();
 				void vscode.commands.executeCommand('markdown.preview.refresh');
 			}
+			if (e.affectsConfiguration('manuscriptMarkdown.previewDiagrams') && previewMd) {
+				setPreviewDiagrams(previewMd, context.extension.id);
+				void vscode.commands.executeCommand('markdown.preview.refresh');
+			}
 		})
+		// VS Code's own Mermaid extension enabled or disabled changes the
+		// preview's contributions, for which VS Code builds its parser again,
+		// calling extendMarkdownIt, which reads it
 	);
 
 	// Register embed directive link provider (Cmd+Click on file paths)
@@ -1229,11 +1236,7 @@ export function activate(context: vscode.ExtensionContext) {
 				.getConfiguration('manuscriptMarkdown')
 				.get<number>('embedDtaMaxFileSize', 10_485_760);
 			md.manuscriptEmbedOptions = { maxDtaFileSize };
-			md.manuscriptDiagramLinkBase = vscode.env.uriScheme + '://' + context.extension.id;
-			md.manuscriptDiagrams = (source, font) => {
-				const result = renderMermaid(source, font);
-				return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
-			};
+			setPreviewDiagrams(md, context.extension.id);
 			// Citations as export shows them: its .bib file, found as export
 			// finds it, and its CSL style, bundled or downloaded
 			md.manuscriptCitationOptions = {
@@ -1283,6 +1286,26 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 	};
 }
+/**
+ * How the preview draws Mermaid diagrams (manuscriptMarkdown.previewDiagrams):
+ * as export does, where it hands the plugin a renderer and the Open Diagram
+ * link, or by VS Code's own renderer, which draws a fence the plugin leaves
+ * to the host's fence rule, in the color theme.
+ */
+function setPreviewDiagrams(md: ManuscriptMarkdownIt, extensionId: string): void {
+	const setting = vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('previewDiagrams');
+	if (previewDrawsAsExported(setting, vscode.extensions.getExtension(BUILT_IN_MERMAID) !== undefined)) {
+		md.manuscriptDiagramLinkBase = vscode.env.uriScheme + '://' + extensionId;
+		md.manuscriptDiagrams = (source, font) => {
+			const result = renderMermaid(source, font);
+			return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
+		};
+	} else {
+		md.manuscriptDiagramLinkBase = undefined;
+		md.manuscriptDiagrams = undefined;
+	}
+}
+
 function syncLanguageClient(context: vscode.ExtensionContext): void {
 	if (isLanguageServerEnabled()) {
 		startLanguageClient(context);

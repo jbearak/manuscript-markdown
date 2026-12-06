@@ -7,6 +7,20 @@
 // frontmatter's diagram-font and a title. No vscode import, so the
 // preview's parser, which the language server shares, can use it.
 
+/** VS Code's own Mermaid extension, which draws a preview's mermaid fences
+ *  with mermaid.js, in the color theme, from VS Code 1.121 */
+export const BUILT_IN_MERMAID = 'vscode.mermaid-markdown-features';
+
+/**
+ * Whether the preview draws diagrams as export does, by the setting
+ * manuscriptMarkdown.previewDiagrams: `vscode` (the default) leaves them to
+ * VS Code's own renderer, `builtIn` says whether it's there and enabled,
+ * and where it isn't, the preview draws them as exported.
+ */
+export function previewDrawsAsExported(setting: unknown, builtIn: boolean): boolean {
+  return setting === 'asExported' || !builtIn;
+}
+
 /** What a diagram's tab draws */
 export interface DiagramRequest {
   source: string;

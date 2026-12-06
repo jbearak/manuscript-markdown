@@ -61,14 +61,16 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
    *  as the language server's: its citations' spans, read as ever, with no
    *  .bib file read, no export pre-scan and no citation rendered */
   manuscriptCitations?: boolean;
-  /** Draws a Mermaid diagram's source as the SVG export writes, or says why
-   *  it can't (see mermaid/index.ts). Set by the extension, so a parser
-   *  without it, as the language server's, shows the fence as code and
-   *  takes in no renderer */
   /** Where the preview's Open Diagram button links to: the extension's
    *  URI handler, as vscode://publisher.name (see diagram-view.ts) */
   manuscriptDiagramLinkBase?: string;
-  manuscriptDiagrams?: (source: string, font?: string) => { ok: true; svg: string; kind: string } | { ok: false; error: string };
+  /** Draws a Mermaid diagram's source as the SVG export writes, or says why
+   *  it can't (see mermaid/index.ts). Set by the extension where the
+   *  preview draws diagrams as exported, so a parser without it, as the
+   *  language server's, or a preview whose diagrams VS Code's own renderer
+   *  draws, leaves the fence to the host's fence rule and takes in no
+   *  renderer; it takes a labeled diagram as drawn */
+  manuscriptDiagrams?:(source: string, font?: string) => { ok: true; svg: string; kind: string } | { ok: false; error: string };
 }
 
 /** How much of the tracked changes the preview shows, as Word's markup
@@ -3246,10 +3248,13 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     return depth === 0;
   };
   // A Mermaid fence as the diagram export draws, inline, on its white
-  // ground, as the printed figure. One that doesn't draw shows as the code
-  // it is, which export writes too, with why: not handed to the host's
-  // fence rule, which in VS Code 1.121 and later can draw Mermaid itself,
-  // so the preview never shows a diagram export can't write.
+  // ground, as the printed figure, where the extension hands a renderer.
+  // One that doesn't draw shows as the code it is, which export writes
+  // too, with why: not handed to the host's fence rule, so a preview drawn
+  // as exported never shows a diagram export can't write. Without a
+  // renderer, the host's rule has it, which VS Code 1.121 and later's own
+  // Mermaid extension draws in the color theme (manuscriptMarkdown.
+  // previewDiagrams); a figure's caption is around it either way.
   const hostFence = md.renderer.rules.fence;
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
