@@ -177,9 +177,17 @@ export function parseDate(text: string, format: string, now: number): number | u
 }
 
 /** A date as JavaScript's Date reads one in a format of its own: an ISO
- *  8601 date, with a time and an offset or not, years -10000 to 10000.
+ *  8601 date, with a time and an offset or not, years -10000 to 10000, or
+ *  YYYY/MM/DD.
  *  Mermaid falls back to this where the dateFormat doesn't read a start. */
 export function parseIsoDate(text: string): number | undefined {
+  // YYYY/MM/DD, or YYYY/M/D, which Date reads as a local date
+  const slash = /^(\d{4})\/(\d\d?)\/(\d\d?)$/.exec(text);
+  if (slash) {
+    const [y, mo, d] = [Number(slash[1]), Number(slash[2]), Number(slash[3])];
+    const t = utc(y, mo - 1, d);
+    return mo >= 1 && mo <= 12 && new Date(t).getUTCDate() === d ? t : undefined;
+  }
   const m = /^([+-]\d{6}|\d{4})(?:-(\d\d)(?:-(\d\d))?)?(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3})\d*)?)?)?(Z|[+-]\d\d:?\d\d)?$/.exec(text);
   if (!m) return undefined;
   const [y, mo, d, h, mi, s] = [Number(m[1]), Number(m[2] ?? 1), Number(m[3] ?? 1), Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0)];

@@ -181,6 +181,15 @@ describe('Gantt charts: reading', () => {
     expect([x.tasks[0].start, x.tasks[0].end]).toEqual([0, 71000]);
   });
 
+  it('reads a start the dateFormat doesn\'t as an ISO date, or as YYYY/MM/DD, as Date does', () => {
+    const c = parse('dateFormat DD-MM-YYYY\nA :2014-01-06T09:30, 1d\nB :2014/01/06, 1d\nC :2014/1/7, 1d');
+    expect(span(c, 'A')).toEqual(['2014-01-06T09:30', '2014-01-07T09:30']);
+    expect(span(c, 'B')).toEqual(['2014-01-06T00:00', '2014-01-07T00:00']);
+    expect(span(c, 'C')).toEqual(['2014-01-07T00:00', '2014-01-08T00:00']);
+    expect(error('  A :2014/13/01, 1d')).toBe('Invalid date: 2014/13/01 (line 2)');
+    expect(error('  A :2014/02/30, 1d')).toBe('Invalid date: 2014/02/30 (line 2)');
+  });
+
   it('starts after an unknown task today, as mermaid does', () => {
     expect(span(parse('A :after nothing, 1d'), 'A')).toEqual(['2026-12-06T00:00', '2026-12-07T00:00']);
   });
