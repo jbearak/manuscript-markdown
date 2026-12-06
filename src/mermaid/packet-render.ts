@@ -1,0 +1,97 @@
+// A packet diagram laid out as Mermaid lays one out: rows of bitsPerRow
+// bits, each bitWidth wide, top to bottom; each part of a field on a row
+// a box from its first bit's column, as wide as its bits less paddingX
+// (the room between boxes), rowHeight tall, its label centered in it.
+// Rows are paddingY apart, plus a band of 10 px above each for its bit
+// numbers where showBits: the first and last bit over a box's left and
+// right edges, a single bit's centered over it. With bitOrder descending
+// each row is mirrored, its highest bit at the left, and a short last
+// row keeps its lowest bit at the right edge. The title is below the
+// rows, centered, in a band a row high. The picture is bitsPerRow ×
+// bitWidth + 2 px wide, as Mermaid's is.
+//
+// Unlike Mermaid, whose labels run past narrow boxes, a label wraps, and
+// shrinks to no less than minLabelFontSize, to fit its box; one that
+// still doesn't is cut short with an ellipsis. A title wider than the
+// picture wraps, its band growing, and a single bit's number wider than
+// its column stays inside the picture.
+
+import type { PacketChart } from './packet-parse';
+import type { Scene, Shape } from './scene';
+import { linesWidth, textWidth, wrapText } from './text-metrics';
+import { THEME } from './theme';
+
+const K = THEME.packet;
+
+/** `text` in lines that fit a box `w` by `h`, at the largest size from
+ *  labelFontSize down that fits it without breaking a word, else the
+ *  largest that fits it with words broken */
+function fitLabel(text: string, w: number, h: number): { lines: string[]; size: number; lineHeight: number } {
+  const maxW = Math.max(1, w - 2 * K.labelPadX), maxH = h - 2 * K.labelPadY;
+  for (const breakWords of [false, true]) {
+    for (let size = K.labelFontSize; size >= K.minLabelFontSize; size -= 0.5) {
+      const lineHeight = size * K.labelLeading;
+      const lines = wrapText(text, size, maxW, false, breakWords);
+      if (lines.length * lineHeight <= maxH && linesWidth(lines, size) <= maxW) return { lines, size, lineHeight };
+    }
+  }
+  // As many lines as fit, the last cut short with an ellipsis
+  const size = K.minLabelFontSize, lineHeight = size * K.labelLeading;
+  const all = wrapText(text, size, maxW, false, true);
+  const lines = all.slice(0, Math.max(1, Math.floor(maxH / lineHeight)));
+  if (lines.length < all.length) {
+    const chars = Array.from(lines[lines.length - 1]);
+    while (chars.length && textWidth(chars.join('') + '…', size) > maxW) chars.pop();
+    lines[lines.length - 1] = chars.join('') + '…';
+  }
+  return { lines, size, lineHeight };
+}
+
+export function renderPacket(chart: PacketChart): Scene {
+  const { bitsPerRow, bitWidth, rowHeight, showBits, bitOrder, paddingX, paddingY } = chart.settings;
+  // Room above each row for its bit numbers, which Mermaid adds to paddingY
+  const gapY = showBits ? Math.max(paddingY + K.bitBand, K.bitLineHeight + 1) : paddingY;
+  const rowStep = rowHeight + gapY;
+  const width = bitWidth * bitsPerRow + 2;
+  const shapes: Shape[] = [];
+
+  chart.rows.forEach((row, r) => {
+    const top = r * rowStep + gapY;
+    for (const part of row) {
+      const bits = part.end - part.start + 1;
+      const first = part.start % bitsPerRow;
+      const column = bitOrder === 'descending' ? bitsPerRow - first - bits : first;
+      const x = column * bitWidth + 1;
+      const w = bits * bitWidth - paddingX;
+      shapes.push({ kind: 'rect', x, y: top, w, h: rowHeight, paint: { fill: K.blockFill, stroke: K.blockStroke, strokeWidth: K.blockStrokeWidth } });
+      if (part.label.trim()) {
+        const fit = fitLabel(part.label, w, rowHeight);
+        shapes.push({ kind: 'text', x: x + w / 2, y: top + rowHeight / 2, lines: fit.lines, size: fit.size, lineHeight: fit.lineHeight, color: K.textColor, anchor: 'middle' });
+      }
+      if (!showBits) continue;
+      const y = top - 1 - K.bitLineHeight / 2;
+      const number = (text: string, at: number, anchor: 'start' | 'middle' | 'end') => {
+        shapes.push({ kind: 'text', x: at, y, lines: [text], size: K.bitFontSize, lineHeight: K.bitLineHeight, color: K.bitColor, anchor });
+      };
+      if (bits === 1) {
+        const half = textWidth(String(part.start), K.bitFontSize) / 2;
+        number(String(part.start), Math.min(Math.max(x + w / 2, half), width - half), 'middle');
+      } else {
+        const [left, right] = bitOrder === 'descending' ? [part.end, part.start] : [part.start, part.end];
+        number(String(left), x, 'start');
+        number(String(right), x + w, 'end');
+      }
+    }
+  });
+
+  let height = chart.rows.length * rowStep;
+  if (chart.title) {
+    const lines = wrapText(chart.title, K.titleFontSize, width - 4, true, true);
+    const band = Math.max(rowStep, lines.length * K.titleLineHeight + gapY);
+    shapes.push({ kind: 'text', x: width / 2, y: height + band / 2, lines, size: K.titleFontSize, lineHeight: K.titleLineHeight, color: K.textColor, anchor: 'middle', bold: true });
+    height += band;
+  } else {
+    height += gapY;
+  }
+  return { width, height, background: THEME.background, shapes };
+}

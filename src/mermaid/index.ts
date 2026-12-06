@@ -20,6 +20,8 @@ import { parseJourney } from './journey-parse';
 import { renderJourney } from './journey-render';
 import { parseIshikawa } from './ishikawa-parse';
 import { renderIshikawa } from './ishikawa-render';
+import { parsePacket } from './packet-parse';
+import { renderPacket } from './packet-render';
 import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
 import { parseRequirementDiagram } from './requirement-parse';
@@ -232,7 +234,12 @@ const KINDS: DiagramKind[] = [
     },
   },
   { header: /^block(-beta)?\b/, kind: 'block diagram' },
-  { header: /^packet(-beta)?\b/, kind: 'packet diagram' },
+  {
+    header: /^packet(-beta)?\b/, kind: 'packet diagram', draw: (body, firstLine, frontMatter) => {
+      const chart = parsePacket(body, firstLine, frontMatter);
+      return chart.rows.length === 0 ? undefined : renderPacket(chart);
+    },
+  },
   { header: /^kanban\b/, kind: 'Kanban board' },
   { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
   {
