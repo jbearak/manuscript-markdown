@@ -1,7 +1,7 @@
 // What renderers of nodes and edges laid out by layered-layout.ts share:
 // where a ray leaves a shape's outline (an edge's end), a smooth path
 // through layout's points, a node's loops (its edges to itself), and
-// fitting the shapes drawn into the picture.
+// fitting the shapes drawn into the picture; and an arc as curves.
 
 import { maxOf } from '../arrays';
 import type { Point } from './layered-layout';
@@ -137,6 +137,24 @@ export function selfLoop(c: Point, w: number, h: number, k: number, labels: Read
 /** A loop's path from `a` out and back to `z`, its control points `reach` out */
 export function loopPath(a: Point, z: Point, reach: Point): string {
   return 'M' + num(a.x) + ' ' + num(a.y) + ' C' + num(a.x + reach.x) + ' ' + num(a.y + reach.y) + ' ' + num(z.x + reach.x) + ' ' + num(z.y + reach.y) + ' ' + num(z.x) + ' ' + num(z.y);
+}
+
+/** The arc of the circle at (cx, cy), radius r, from angle a0 to a1
+ *  (radians from 3 o'clock, clockwise on the page as a1 passes a0), as
+ *  ` C…` segments of cubic Béziers, each a quarter turn or less, which
+ *  the PNG and PDF drawers read where they read no arcs */
+export function arcCurves(cx: number, cy: number, r: number, a0: number, a1: number): string {
+  let d = '';
+  const n = Math.max(1, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 2) - 1e-9));
+  for (let i = 0; i < n; i++) {
+    const a = a0 + (a1 - a0) * i / n, b = a0 + (a1 - a0) * (i + 1) / n;
+    // Handles along the tangents at the ends
+    const k = 4 / 3 * Math.tan((b - a) / 4) * r;
+    d += ' C' + num(cx + r * Math.cos(a) - k * Math.sin(a)) + ' ' + num(cy + r * Math.sin(a) + k * Math.cos(a))
+      + ' ' + num(cx + r * Math.cos(b) + k * Math.sin(b)) + ' ' + num(cy + r * Math.sin(b) - k * Math.cos(b))
+      + ' ' + num(cx + r * Math.cos(b)) + ' ' + num(cy + r * Math.sin(b));
+  }
+  return d;
 }
 
 /** `s` moved by (dx, dy), in place */

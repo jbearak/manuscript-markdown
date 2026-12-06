@@ -218,3 +218,30 @@ export function mixColor(a: string, b: string, t: number): string {
     return Math.round(p + (q - p) * t).toString(16).padStart(2, '0');
   }).join('');
 }
+
+const channels = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const toHex = (rgb: readonly number[]) => '#' + rgb.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+
+/** The #rrggbb that `color` (#rrggbb) at opacity `alpha` shows over
+ *  `under`, white where none is given: an opacity drawn opaque */
+export function composite(color: string, alpha: number, under = '#ffffff'): string {
+  const top = channels(color), bottom = channels(under);
+  return toHex(top.map((v, i) => v * alpha + bottom[i] * (1 - alpha)));
+}
+
+/** `hex` (#rrggbb) with its HSL lightness `points` percentage points
+ *  lower, as khroma's darken, which Mermaid's themes use */
+export function darken(hex: string, points: number): string {
+  const [r, g, b] = channels(hex).map(v => v / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  const h = d === 0 ? 0 : max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const l2 = Math.max(0, l - points / 100);
+  const c = (1 - Math.abs(2 * l2 - 1)) * s;
+  const x = c * (1 - Math.abs((h % 2) - 1));
+  const m = l2 - c / 2;
+  const [r2, g2, b2] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+  return toHex([r2 + m, g2 + m, b2 + m].map(v => v * 255));
+}

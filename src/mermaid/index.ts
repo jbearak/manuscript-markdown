@@ -33,6 +33,8 @@ import { renderSequence } from './sequence-render';
 import { parseState } from './state-parse';
 import { renderState } from './state-render';
 import { sceneToSvg, type Scene } from './scene';
+import { parseVenn } from './venn-parse';
+import { renderVenn } from './venn-render';
 import { withTypeface } from './text-metrics';
 import { parseTimeline } from './timeline-parse';
 import { renderTimeline } from './timeline-render';
@@ -195,7 +197,12 @@ const KINDS: DiagramKind[] = [
   { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
   { header: /^radar(-beta)?\b/, kind: 'radar chart' },
   { header: /^treemap(-beta)?\b/, kind: 'treemap' },
-  { header: /^venn-beta\b/, kind: 'Venn diagram' },
+  {
+    header: /^venn-beta\b/, kind: 'Venn diagram', draw: (body, firstLine) => {
+      const chart = parseVenn(body, firstLine);
+      return chart.areas.some(a => a.sets.length === 1 && a.size > 0) ? renderVenn(chart) : undefined;
+    },
+  },
   { header: /^ishikawa(-beta)?\b/i, kind: 'Ishikawa diagram' },
   { header: /^treeView-beta\b/, kind: 'tree view' },
   { header: /^cynefin-beta\b/, kind: 'Cynefin diagram' },

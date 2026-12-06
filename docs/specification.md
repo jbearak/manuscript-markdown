@@ -1158,7 +1158,19 @@ Nodes take their colors in turn from the set pie slices use, by the order they'r
 
 A task's name wraps to its box, and every task is as wide as the longest word in a task's or section's name. A score is a number, as in Mermaid; one below 1 or above 5 is drawn at 1 or 5, and one that isn't a number is an error. What follows a second colon after the actors is ignored, as in Mermaid, and so are empty actor names, which Mermaid draws as unnamed actors. A line that starts with `title ` is the title, as Mermaid reads it. `accTitle` and `accDescr` lines and comments are ignored: `#`, outside an entity code, to the end of its line, and `%%` anywhere on a line (Mermaid reads a `%%` after other text as part of the name). A `;` is an error, as in Mermaid. A journey may have at most 200 tasks and 100 actors.
 
-Export doesn't draw other diagram types (Venn diagrams, gitGraphs and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**Venn diagrams** (`venn-beta`):
+
+- Sets (`set A`), with a label (`set A["Alpha"]` or `set A[Alpha]`) and a size (`set A:20`). A set's name is a word or in double quotes (`set "Foo Bar"`).
+- Unions of two sets or more set before them (`union A,B["Label"]:3`), with a label and a size
+- Text nodes in a set's or union's part: `text A1["React"]` on a line indented under the set or union, or `text A,B id["Label"]` naming it anywhere. An indented `text` belongs to the last set or union only while every line since it is such a text line (blank lines and comments aside), as in Mermaid.
+- `style` for a set (`fill`, `stroke`, `stroke-width`, `fill-opacity`, `color` for its label), a union (`fill`, `color`) or a text node (`color`)
+- `title`, kept as written to a `#` or `;`, quotes and all, as Mermaid shows it
+
+Circles are laid out by venn.js's method, as Mermaid lays them out: each circle's area is its set's size, each pair overlaps by its union's size, as near as circles allow, and sets with no union are kept apart. A set or union with no size is 10 over the square of its count of sets, as in Mermaid, and each pair in a union of three sets or more that has no union of its own overlaps by a quarter of the smaller set. Each label goes at the point of its part farthest from the part's edges; a union with no label shows none. Text nodes go in a grid in their part, below its label. Groups of sets that don't overlap are set side by side. A set of size 0 isn't drawn, nor are its unions and their text nodes.
+
+Sets take their colors in turn from the same twelve as pie slices. Each circle is filled with a light tint of its color and outlined in it, and its label is in the color darkened; where circles overlap, the part is filled with their tints laid one over the other, as Mermaid's see-through circles show, but opaque, so it prints the same everywhere. The tints are a little stronger than Mermaid's. A union's `fill` is solid, as in Mermaid. Keywords are read in any case, statements can share a line, and `%%` starts a comment. A union naming a set not set before it, or a negative size, is an error. The `venn` configuration (`width`, `height`, `padding`), the hand-drawn look and theme variables are ignored. A diagram may have at most 12 sets, and 150 sets and unions together.
+
+Export doesn't draw other diagram types (gitGraphs, radar charts and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 

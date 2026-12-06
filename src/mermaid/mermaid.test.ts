@@ -63,7 +63,9 @@ const GALLERY: Record<string, string> = {
   sankey: 'sankey\n\n%% source,target,value\nSolar,Grid,60\nWind,Grid,290\nGas,"Thermal, gas",150\n"Thermal, gas",Grid,95\n"Thermal, gas",Losses,55\nGrid,Homes,250\nGrid,Industry,195',
   sankeyConfig: '---\nconfig:\n  sankey:\n    showValues: false\n    linkColor: source\n    nodeAlignment: left\n    labelStyle: outlined\n---\nsankey-beta\nA,B,10\nA,C,4\nB,D,6\nC,D,3',
   journey: 'journey\n  title My working day\n  section Go to work\n    Make tea: 5: Me\n    Go upstairs: 3: Me\n    Do work: 1: Me, Cat\n  section Go home\n    Go downstairs: 5: Me\n    Sit down: 5: Me',
-  journeyPlain: 'journey\n  accTitle: Errands\n  Wake up: 2: Me # before any section\n  section Errands #amp; chores\n    Buy groceries for the week<br>and pay: 4: Me, Partner, Kid\n    Wait in line: 1: Partner'
+  journeyPlain: 'journey\n  accTitle: Errands\n  Wake up: 2: Me # before any section\n  section Errands #amp; chores\n    Buy groceries for the week<br>and pay: 4: Me, Partner, Kid\n    Wait in line: 1: Partner',
+  venn: 'venn-beta\n  title What makes a good feature\n  set Desirable\n  set Feasible\n  set Viable\n  union Desirable,Feasible["Buildable"]\n  union Feasible,Viable["Sustainable"]\n  union Desirable,Viable["Marketable"]\n  union Desirable,Feasible,Viable["Ship it"]',
+  vennStyled: 'venn-beta\n  set A["Frontend"]:20\n    text A1["React"]\n    text A2["Design Systems"]\n  set B["Backend"]:12\n    text B1["API"]\n  union A,B["Shared"]:3\n    text AB1["OpenAPI"]\n  set C["Ops"]:6\n  style A fill:#ff6b6b\n  style A,B color:#333, fill:#fff0c0\n  style A1 color:red'
 };
 
 /** The box a shape covers */
