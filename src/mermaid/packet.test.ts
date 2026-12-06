@@ -54,6 +54,14 @@ describe('packet diagrams: reading', () => {
     expect(two.fields.map(f => [f.label, f.line])).toEqual([['a\nb', 2], ['c', 4]]);
   });
 
+  it('drops a directive as Mermaid does before reading, keeping the line break after it', () => {
+    const chart = parse('\n  0-7: "Data" %%{init: {}}%%\n  8-15: "Rest"');
+    expect(chart.fields.map(f => [f.label, f.line])).toEqual([['Data', 2], ['Rest', 3]]);
+    expect(parse('\n  %%{init: {}}%%\n  0: "a"').fields[0].line).toBe(3);
+    // One over lines keeps the lines after it numbered as written
+    expect(error('packet\n  %%{init: {\n  "theme": "dark"}}%%\n  0: "a"\n  x')).toBe('Unexpected "x" (line 5)');
+  });
+
   it('reads a statement on the header line, as Mermaid\'s grammar does', () => {
     expect(parsePacket('packet title Header\n0-7: "a"').title).toBe('Header');
     expect(parsePacket('packet-beta 0-7: "a"').fields).toHaveLength(1);

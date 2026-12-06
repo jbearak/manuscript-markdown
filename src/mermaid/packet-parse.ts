@@ -97,9 +97,14 @@ const ACC_DESCR = /accDescr(?:[\t ]*:(?:[^\n]*?(?=%%)|[^\n]*)|\s*\{[^}]*\})/y;
 // A label may run over lines, as Mermaid's may
 const STRING = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/y;
 const INT = /(?:0|[1-9][0-9]*)(?![0-9.])/y;
-// Blanks, a comment to its line's end, and a directive with the line
-// break after it, which Mermaid's lexer reads as one
-const HIDDEN = /(?:[\t ]+|%%\{[\s\S]*?\}%%(?:\n|(?!\S))|%%[^\n]*)+/y;
+// Mermaid drops directives before its lexer sees the text, with this
+// pattern (its directiveRegex), the line break after one staying; a line
+// break inside one is kept as BREAK, which is read as a blank but
+// counted, so later lines keep their numbers
+const DIRECTIVE = /%{2}\{\s*(?:(\w+)\s*:|(\w+))\s*(?:(\w+)|((?:(?!\}%{2}).|\r?\n)*))?\s*(?:\}%{2})?/gi;
+const BREAK = '\uE000';
+// Blanks and a comment to its line's end
+const HIDDEN = /(?:[\t \uE000]+|%%[^\n]*)+/y;
 const HEADER = /packet(?:-beta)?(?=%%|\s|$)/y;
 
 const ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '0': '\0' };
@@ -107,13 +112,13 @@ const ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t:
 /** A quoted label as drawn: its quotes dropped, its escapes and entity
  *  codes read, <br> and a line break in it a line break */
 function label(quoted: string): string {
-  return decodeLabel(quoted.slice(1, -1).replace(/\\([\s\S])/g, (_, c: string) => ESCAPES[c] ?? c));
+  return decodeLabel(quoted.slice(1, -1).split(BREAK).join('').replace(/\\([\s\S])/g, (_, c: string) => ESCAPES[c] ?? c));
 }
 
 /** The packet diagram `source` holds, its header on line `firstLine`,
  *  with the front matter's YAML `frontMatter` */
 export function parsePacket(source: string, firstLine = 1, frontMatter?: string): PacketChart {
-  const src = source.replace(/\r\n?/g, '\n');
+  const src = source.replace(/\r\n?/g, '\n').replace(DIRECTIVE, d => d.replace(/[^\n]/g, '').split('\n').join(BREAK));
   const fm = frontMatterSettings(frontMatter);
   const { bitsPerRow } = fm.settings;
   const chart: PacketChart = { settings: fm.settings, fields: [], rows: [] };
@@ -125,13 +130,13 @@ export function parsePacket(source: string, firstLine = 1, frontMatter?: string)
     re.lastIndex = pos;
     const m = re.exec(src);
     if (!m) return undefined;
-    for (let i = pos; i < re.lastIndex; i++) if (src.charCodeAt(i) === 10) line++;
+    for (let i = pos; i < re.lastIndex; i++) if (src[i] === '\n' || src[i] === BREAK) line++;
     pos = re.lastIndex;
     return m[0];
   };
   const unexpected = (): never => {
     const end = src.indexOf('\n', pos);
-    throw new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).trim() + '"', line);
+    throw new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).split(BREAK).join('').trim() + '"', line);
   };
   // A statement's end: its line's, or the source's
   const endOfLine = () => {
@@ -199,7 +204,7 @@ export function parsePacket(source: string, firstLine = 1, frontMatter?: string)
     let m: string | undefined;
     if ((m = take(TITLE)) !== undefined) {
       // The last is the one; a bare title sets none, as in Mermaid
-      title = decodeLabel(m.slice(5).trim().replace(/[\t ]{2,}/g, ' ')).replace(/\s*\n\s*/g, ' ');
+      title = decodeLabel(m.slice(5).split(BREAK).join('').trim().replace(/[\t ]{2,}/g, ' ')).replace(/\s*\n\s*/g, ' ');
     } else if (take(ACC_TITLE) === undefined && take(ACC_DESCR) === undefined) {
       if (src[pos] === '+' || /[0-9]/.test(src[pos])) {
         INT.lastIndex = pos;
