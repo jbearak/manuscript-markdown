@@ -70,6 +70,19 @@ export function renderSequence(chart: SequenceChart): Scene {
   /** The top and bottom of a participant's box or symbol and name, as
    *  drawn in the row at `top`: where a lifeline made or ended partway
    *  meets it */
+  /** How far from its lifeline, on `side`, a message's text of height `th`
+   *  keeps from a participant's box at its row: the box's or symbol's
+   *  widest reach across the text's height, as a boundary's bar reaches
+   *  past its circle above the message's line, and a gap */
+  const textEdge = (p: number, side: -1 | 1, th: number): number => {
+    if (!th) return boxEdge(p, side);
+    // The text's top and bottom below the box's top, as the message's row
+    // puts them: the line through the box's middle, the text over it
+    const top = Math.min(rowHeight / 2 - th - S.labelGap, 0);
+    let most = 0;
+    for (let dy = top; dy < top + th + 1; dy++) most = Math.max(most, symbolReach(kinds[p], side, widths[p], Math.min(dy, top + th), labels[p]));
+    return Math.max(most + S.createGap, boxEdge(p, side));
+  };
   const drawnTop = (p: number, top: number): number => SYMBOLS.has(kinds[p]) ? top : top + (rowHeight - boxHeight) / 2;
   const drawnBottom = (p: number, top: number): number => SYMBOLS.has(kinds[p]) ? top + S.figureHeight + S.figureGap + labels[p].h : top + (rowHeight + boxHeight) / 2;
 
@@ -130,7 +143,7 @@ export function renderSequence(chart: SequenceChart): Scene {
       // The left one's inner bars take room from the text between them, and
       // a box it creates or destroys from its end
       const dir = b > a ? 1 : -1;
-      const boxes = (e.destroysFrom ? boxEdge(a, dir) - half : 0) + (e.creates || e.destroysTo ? boxEdge(b, -dir as -1 | 1) - half : 0);
+      const boxes = (e.destroysFrom ? textEdge(a, dir, t!.h) - half : 0) + (e.creates || e.destroysTo ? textEdge(b, -dir as -1 | 1, t!.h) - half : 0);
       if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered + inset(a < b ? from : to) + boxes);
       else {
         // A two-way one's number left of its head
@@ -297,7 +310,10 @@ export function renderSequence(chart: SequenceChart): Scene {
           const dotFrom = e.centralFrom && !e.destroysFrom, dotTo = e.centralTo && !e.creates && !e.destroysTo;
           const from = e.destroysFrom ? xs[a] + dir * boxEdge(a, dir) : dotFrom ? fromDot + dir * S.centralRadius : edge(a, dir as 1 | -1);
           const to = e.creates || e.destroysTo ? xs[b] - dir * boxEdge(b, -dir as -1 | 1) : dotTo ? xs[b] - dir * S.centralRadius : edge(b, (-dir) as 1 | -1);
-          patched(shapes.messages, (from + to) / 2, y + t!.h / 2, t!, S.messageFontSize, S.messageLineHeight, S.textColor);
+          // Its text between them, kept from a box made or ended here
+          const textFrom = e.destroysFrom ? xs[a] + dir * textEdge(a, dir, t!.h) : from;
+          const textTo = e.creates || e.destroysTo ? xs[b] - dir * textEdge(b, -dir as -1 | 1, t!.h) : to;
+          patched(shapes.messages, (textFrom + textTo) / 2, y + t!.h / 2, t!, S.messageFontSize, S.messageLineHeight, S.textColor);
           // The head at the receiver, or at the sender for a reverse one
           const startHead = e.both || e.reverse, endHead = !e.reverse;
           shapes.messages.push({ kind: 'line', x1: from + (startHead ? dir * headRoom(e.head) : 0), y1: arrowY, x2: to - (endHead ? dir * headRoom(e.head) : 0), y2: arrowY, paint });
@@ -308,7 +324,7 @@ export function renderSequence(chart: SequenceChart): Scene {
           // Past the sender's head where it has one; on its lifeline, before
           // its dot
           if (e.number !== undefined) pushNumber(shapes.messages, e.number, dotFrom ? xs[a] : from + (startHead ? dir * (S.arrowLength + badgeRadius(e.number)) : 0), arrowY);
-          reach(Math.min(from, to, (from + to - t!.w) / 2), Math.max(from, to, (from + to + t!.w) / 2));
+          reach(Math.min(from, to, (textFrom + textTo - t!.w) / 2), Math.max(from, to, (textFrom + textTo + t!.w) / 2));
           lastY = arrowY;
           y = arrowY + S.rowGap;
           if (e.deactivate) closeBar(a, arrowY);

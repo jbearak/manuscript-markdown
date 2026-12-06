@@ -522,4 +522,15 @@ describe('sequence diagrams: review round 2', () => {
     expect(chart.events).toHaveLength(1);
     expect(messages('  A->>B: mentions accDescr { here\n  B->>A: back').map(m => m.text)).toEqual(['mentions accDescr { here', 'back']);
   });
+
+  it('spaces a message\'s text clear of a created boundary\'s bar, the arrow still at its circle', () => {
+    const s = scene('  participant A\n  create participant B@{ "type": "boundary" }\n  A->>B: MMMMMMMMMMMM');
+    const patch = s.shapes.find((x): x is Rect => x.kind === 'rect' && x.paint.fill === THEME.background && !x.paint.stroke)!;
+    const bars = s.shapes.filter((x): x is Line => x.kind === 'line' && x.paint.stroke === S.actorStroke && x.x1 === x.x2);
+    expect(patch.x + patch.w).toBeLessThan(Math.min(...bars.map(b => b.x1)));
+    const circle = s.shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.actorFill)!;
+    const head = s.shapes.find((x): x is Polygon => x.kind === 'polygon' && x.paint.fill === S.messageColor)!;
+    const dy = messageLines(s.shapes)[0].y1 - circle.cy;
+    expect(circle.cx - Math.sqrt(circle.rx * circle.rx - dy * dy) - head.points[0][0]).toBeCloseTo(S.createGap, 5);
+  });
 });
