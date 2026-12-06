@@ -422,6 +422,27 @@ describe('entity relationship diagrams: drawing', () => {
     expect(s.shapes.filter(x => x.kind === 'ellipse')).toHaveLength(1);
   });
 
+  it('draws several relationships of an entity to itself as loops of their own, labels apart', () => {
+    for (const dir of ['TB', 'LR']) {
+      const s = scene('  direction ' + dir + '\n  N ||--o{ N : first\n  N |o--|| N : second\n  N }|--|{ N : third');
+      const loops = s.shapes.filter((x): x is Extract<Shape, { kind: 'path' }> => x.kind === 'path' && x.paint.strokeWidth === E.edgeWidth);
+      expect(loops).toHaveLength(3);
+      // Each loop's two ends, on the box, far enough from every other end for its marks
+      const ends = loops.flatMap(l => { const n = l.d.match(/-?[\d.]+/g)!.map(Number); return [[n[0], n[1]], n.slice(-2)]; });
+      for (let i = 0; i < ends.length; i++) for (let j = i + 1; j < ends.length; j++) {
+        expect(Math.hypot(ends[i][0] - ends[j][0], ends[i][1] - ends[j][1]), dir).toBeGreaterThanOrEqual(2 * E.barSpread + 2);
+      }
+      const rects = ['first', 'second', 'third'].map(l => {
+        const t = textOf(s.shapes, l);
+        return s.shapes.find((r): r is Rect => r.kind === 'rect' && r.paint.fill === E.labelFill && Math.abs(r.x + r.w / 2 - t.x) < 0.5 && Math.abs(r.y + r.h / 2 - t.y) < 0.5)!;
+      });
+      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+        const a = rects[i], b = rects[j];
+        expect(Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0, dir).toBe(false);
+      }
+    }
+  });
+
   it('keeps entities and labels apart and inside the picture, and draws alike each time', () => {
     const src = '  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER }|..|{ DELIVERY-ADDRESS : uses\n  PRODUCT ||--o{ LINE-ITEM : "appears in"\n  CUSTOMER {\n    string name\n    string email PK\n  }\n  ORDER {\n    int id PK\n    date placedAt "when"\n  }';
     for (const dir of ['TB', 'LR']) {

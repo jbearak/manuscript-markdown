@@ -403,6 +403,10 @@ export const THEME = {
     /** The least room past the straight part for the line to bend in */
     stubSlack: 8,
     loopSize: 40,
+    /** The least length of a box's side each loop on it has, so the marks
+     *  of its ends and its neighbours' stay apart (ends are 0.4 of a band
+     *  from the next loop's) */
+    loopBand: 50,
 
     labelFontSize: 12.5,
     labelLineHeight: 16,

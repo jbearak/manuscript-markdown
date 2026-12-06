@@ -20,7 +20,7 @@
 import { maxOf, pushAll } from '../arrays';
 import { MAX_EDGES, MermaidError, type StyleProps } from './common';
 import type { Cardinality, ErDiagram, ErEntity } from './er-parse';
-import { fitShapes, midpoint, rayExit, smoothPath } from './drawing';
+import { fitShapes, loopPath, midpoint, rayExit, selfLoop, selfLoopRoom, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
 import { num, type Paint, type Scene, type Shape } from './scene';
 import { linesWidth, wrapText } from './text-metrics';
@@ -42,8 +42,9 @@ function mergeStyle(...styles: StyleProps[]): StyleProps {
   return out;
 }
 
-/** An entity's box: its name alone, or over its attributes' table */
-function entityBox(e: ErEntity, style: StyleProps): Placed {
+/** An entity's box: its name alone, or over its attributes' table; at
+ *  least `minW` wide and `minH` tall, a table's header taller for it */
+function entityBox(e: ErEntity, style: StyleProps, minW: number, minH: number): Placed {
   const color = style.color ?? T.textColor;
   const name = e.label.split('\n');
   const nameW = linesWidth(name, T.nameFontSize, true);
@@ -52,7 +53,7 @@ function entityBox(e: ErEntity, style: StyleProps): Placed {
   const nameText = (cx: number, y: number): Shape => ({ kind: 'text', x: cx, y, lines: name, size: T.nameFontSize, bold: true, italic: style.italic, anchor: 'middle', color, lineHeight: T.nameLineHeight });
 
   if (!e.attributes.length) {
-    const w = Math.max(T.minWidth, nameW + 2 * T.plainPadX), h = name.length * T.nameLineHeight + 2 * T.plainPadY;
+    const w = Math.max(T.minWidth, nameW + 2 * T.plainPadX, minW), h = Math.max(name.length * T.nameLineHeight + 2 * T.plainPadY, minH);
     return {
       w, h, cluster: e.subgraph, draw: (cx, cy) => [
         { kind: 'rect', x: cx - w / 2, y: cy - h / 2, w, h, paint: { fill: headerFill } },
@@ -67,15 +68,16 @@ function entityBox(e: ErEntity, style: StyleProps): Placed {
   const present = [true, true, rows.some(r => r[2].length > 0), rows.some(r => r[3].length > 0)];
   const cols = present.map((p, c) => p ? maxOf(rows.map(r => linesWidth(r[c], T.attrFontSize)), 0) + 2 * T.cellPadX : 0);
   const tableW = cols.reduce((s, w) => s + w, 0);
-  const spare = nameW + 2 * T.plainPadX - tableW;
+  const spare = Math.max(nameW + 2 * T.plainPadX, minW) - tableW;
   if (spare > 0) {
     const n = present.filter(Boolean).length;
     for (let c = 0; c < 4; c++) if (present[c]) cols[c] += spare / n;
   }
   const w = cols.reduce((s, x) => s + x, 0);
-  const headH = name.length * T.nameLineHeight + 2 * T.namePadY;
   const rowH = rows.map(r => maxOf(r.map(c => c.length), 1) * T.attrLineHeight + 2 * T.rowPadY);
-  const h = headH + rowH.reduce((s, x) => s + x, 0);
+  const rowsH = rowH.reduce((s, x) => s + x, 0);
+  const headH = Math.max(name.length * T.nameLineHeight + 2 * T.namePadY, minH - rowsH);
+  const h = headH + rowsH;
   return {
     w, h, cluster: e.subgraph, draw: (cx, cy) => {
       const x = cx - w / 2, y = cy - h / 2;
@@ -148,10 +150,24 @@ export function renderErDiagram(d: ErDiagram): Scene {
   const dir = d.direction;
   const vertical = dir === 'TB' || dir === 'BT';
 
+  const rels = d.relationships;
+  const labels = rels.map(r => {
+    if (!r.label) return undefined;
+    const lines = wrapText(r.label, T.labelFontSize, T.wrapWidth);
+    return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
+  });
+  // An entity's relationships to itself, as loops out of one side, each
+  // in a band of the side of its own (see selfLoop), the side long enough
+  // for each band to hold its two ends' marks apart
+  const loopsOf = new Map<string, number[]>();
+  rels.forEach((r, i) => { if (r.from === r.to && d.entities.has(r.from)) loopsOf.set(r.from, [...(loopsOf.get(r.from) ?? []), i]); });
+  const loopLabels = (id: string) => (loopsOf.get(id) ?? []).map(i => labels[i]);
+
   const nodes = new Map<string, Placed>();
   for (const e of d.entities.values()) {
     const style = mergeStyle(d.classDefs.get('default') ?? {}, ...e.classes.map(k => d.classDefs.get(k) ?? {}), e.style);
-    nodes.set(e.id, entityBox(e, style));
+    const loopSide = (loopsOf.get(e.id)?.length ?? 0) * T.loopBand;
+    nodes.set(e.id, entityBox(e, style, vertical ? 0 : loopSide, vertical ? loopSide : 0));
   }
 
   // A subgraph's entities, and those of the subgraphs in it; an empty one
@@ -170,22 +186,15 @@ export function renderErDiagram(d: ErDiagram): Scene {
     }
   }
 
-  const rels = d.relationships;
-  const loops = new Set(rels.filter(r => r.from === r.to && nodes.has(r.from)).map(r => r.from));
   const across = (w: number, h: number) => vertical ? w : h;
   const down = (w: number, h: number) => vertical ? h : w;
   const layoutNodes: LayoutNodeInput[] = [];
   for (const [id, p] of nodes) {
-    const extra = loops.has(id) ? 2 * T.loopSize : 0;
-    layoutNodes.push({ id, width: across(p.w + (vertical ? extra : 0), p.h + (vertical ? 0 : extra)), height: down(p.w, p.h), cluster: p.cluster });
+    const { out, along } = selfLoopRoom(loopLabels(id), vertical, T.loopSize);
+    layoutNodes.push({ id, width: across(p.w, p.h) + 2 * out, height: Math.max(down(p.w, p.h), along), cluster: p.cluster });
   }
   pushAll(layoutNodes, placeholders);
 
-  const labels = rels.map(r => {
-    if (!r.label) return undefined;
-    const lines = wrapText(r.label, T.labelFontSize, T.wrapWidth);
-    return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
-  });
   const ends = (id: string, side: 'from' | 'to'): string[] => {
     if (!d.subgraphs.has(id)) return [id];
     const inside = members(id);
@@ -365,21 +374,16 @@ export function renderErDiagram(d: ErDiagram): Scene {
     pushLabel(i, labelAt ?? midpoint(path));
   });
 
-  /** A relationship of an entity to itself: out of its right side
-   *  (bottom, left to right), around, and back in */
+  /** A relationship of an entity to itself: a loop in its band of the side */
   function drawLoop(i: number, paint: Paint) {
     const r = rels[i];
     const p = nodes.get(r.from)!, c = center.get(r.from)!;
-    const s = T.loopSize;
-    const out = vertical ? { x: c.x + p.w / 2, y: c.y - p.h / 4 } : { x: c.x + p.w / 4, y: c.y + p.h / 2 };
-    const back = vertical ? { x: c.x + p.w / 2, y: c.y + p.h / 4 } : { x: c.x - p.w / 4, y: c.y + p.h / 2 };
-    const into = vertical ? { x: -1, y: 0 } : { x: 0, y: -1 };
-    const k = vertical ? { x: s * 1.6, y: 0 } : { x: 0, y: s * 1.6 };
-    edgeShapes.push({ kind: 'path', d: 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x) + ' ' + num(out.y + k.y) + ' ' + num(back.x + k.x) + ' ' + num(back.y + k.y) + ' ' + num(back.x) + ' ' + num(back.y), paint });
-    pushMarks(edgeShapes, r.fromCardinality, out, into);
+    const { start, back, out, reach, label } = selfLoop(c, p.w, p.h, loopsOf.get(r.from)!.indexOf(i), loopLabels(r.from), vertical, T.loopSize);
+    const into = { x: -out.x, y: -out.y };
+    edgeShapes.push({ kind: 'path', d: loopPath(start, back, reach), paint });
+    pushMarks(edgeShapes, r.fromCardinality, start, into);
     pushMarks(edgeShapes, r.toCardinality, back, into);
-    const lb = labels[i];
-    if (lb) pushLabel(i, vertical ? { x: c.x + p.w / 2 + s * 1.25 + lb.width / 2, y: c.y } : { x: c.x, y: c.y + p.h / 2 + s * 1.25 + lb.height / 2 });
+    if (label) pushLabel(i, label);
   }
 
   pushAll(shapes, edgeShapes);

@@ -1,7 +1,9 @@
 // What renderers of nodes and edges laid out by layered-layout.ts share:
 // where a ray leaves a shape's outline (an edge's end), a smooth path
-// through layout's points, and fitting the shapes drawn into the picture.
+// through layout's points, a node's loops (its edges to itself), and
+// fitting the shapes drawn into the picture.
 
+import { maxOf } from '../arrays';
 import type { Point } from './layered-layout';
 import { num, type Shape } from './scene';
 import { linesWidth } from './text-metrics';
@@ -60,6 +62,55 @@ export function smoothPath(pts: Point[], t0: Point, t1: Point, axis: Point): str
     d += ' C' + num(c1.x) + ' ' + num(c1.y) + ' ' + num(c2.x) + ' ' + num(c2.y) + ' ' + num(b.x) + ' ' + num(b.y);
   }
   return d;
+}
+
+export interface Size { width: number; height: number }
+
+// A node's edges to itself are loops out of one side of its box: its right
+// side where the ranks run down (`vertical`), its bottom where they run
+// across. Each loop has a band of the side of its own, from the side's top
+// (left) in the loops' order, its label beside it; where the bands are too
+// narrow for the labels, the labels spread along the side about its middle.
+// `labels` holds the node's loops' labels in order, undefined for none.
+
+/** A label's size out from the side, and along it with a gap */
+const labelOut = (l: Size | undefined, vertical: boolean) => l ? (vertical ? l.width : l.height) : 0;
+const labelAlong = (l: Size | undefined, vertical: boolean) => l ? (vertical ? l.height : l.width) + 4 : 0;
+
+/** The room a node needs for its loops and their labels: out from each of
+ *  its sides across the ranks (as layout centers the box), and along the
+ *  side, for the labels' spread */
+export function selfLoopRoom(labels: ReadonlyArray<Size | undefined>, vertical: boolean, loopSize: number): { out: number; along: number } {
+  const out = labels.length ? loopSize * 1.25 + maxOf(labels.map(l => labelOut(l, vertical)), 0) + 4 : 0;
+  // As selfLoop spreads them: each as far from the next as the largest
+  const withLabel = labels.filter(Boolean);
+  const along = withLabel.length * maxOf(withLabel.map(l => labelAlong(l, vertical)), 0);
+  return { out, along };
+}
+
+/** The `k`th of the loops of a box `w` by `h` centered at `c`: where it
+ *  leaves the box and comes back, the way out of the side, how far its
+ *  curve's control points reach out, and its label's center */
+export function selfLoop(c: Point, w: number, h: number, k: number, labels: ReadonlyArray<Size | undefined>, vertical: boolean, loopSize: number): { start: Point; back: Point; out: Point; reach: Point; label?: Point } {
+  // The side's middle, the way along it, and out of it
+  const mid = vertical ? { x: c.x + w / 2, y: c.y } : { x: c.x, y: c.y + h / 2 };
+  const u = vertical ? { x: 0, y: 1 } : { x: 1, y: 0 }, o = vertical ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const len = vertical ? h : w, band = len / labels.length, b0 = -len / 2 + band * k;
+  const on = (t: number, out: number): Point => ({ x: mid.x + u.x * t + o.x * out, y: mid.y + u.y * t + o.y * out });
+  const lb = labels[k];
+  let label: Point | undefined;
+  if (lb) {
+    const withLabel = labels.map((_, i) => i).filter(i => labels[i]);
+    const step = maxOf(withLabel.map(i => labelAlong(labels[i], vertical)), 0);
+    const at = band < step ? (withLabel.indexOf(k) - (withLabel.length - 1) / 2) * step : -len / 2 + band * (k + 0.5);
+    label = on(at, loopSize * 1.25 + labelOut(lb, vertical) / 2);
+  }
+  return { start: on(b0 + band * 0.2, 0), back: on(b0 + band * 0.8, 0), out: o, reach: { x: o.x * loopSize * 1.6, y: o.y * loopSize * 1.6 }, label };
+}
+
+/** A loop's path from `a` out and back to `z`, its control points `reach` out */
+export function loopPath(a: Point, z: Point, reach: Point): string {
+  return 'M' + num(a.x) + ' ' + num(a.y) + ' C' + num(a.x + reach.x) + ' ' + num(a.y + reach.y) + ' ' + num(z.x + reach.x) + ' ' + num(z.y + reach.y) + ' ' + num(z.x) + ' ' + num(z.y);
 }
 
 /** `s` moved by (dx, dy), in place */
