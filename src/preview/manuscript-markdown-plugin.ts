@@ -2618,7 +2618,7 @@ function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; l
   const draw = (state.md as ManuscriptMarkdownIt).manuscriptDiagrams;
   if (draw && !draw(fence.content).ok) return undefined;
   const text = figure.caption ?? '';
-  if (text.includes('\n')) return undefined;
+  if (/[\r\n]/.test(text)) return undefined;
   const parsed: Token[] = [];
   state.md.inline.parse('![' + text + '](x.png)', state.md, state.env, parsed);
   const image = parsed.length === 1 && parsed[0].type === 'image' ? parsed[0] : undefined;

@@ -517,7 +517,7 @@ describe('captions', () => {
   });
 
   it('gives no caption, with a warning, without a figure\'s label or where the caption isn\'t alt text', async () => {
-    for (const options of ['%%| fig-cap: A\n', '%%| label: fig-a\n%%| fig-cap: "A ] b"\n']) {
+    for (const options of ['%%| fig-cap: A\n', '%%| label: fig-a\n%%| fig-cap: "A ] b"\n', '%%| label: fig-a\n%%| fig-cap: "A\\rB"\n']) {
       const { body, warnings } = await exported(flow(options) + '\n');
       expect(body).not.toContain('Caption');
       expect(warnings.some(w => /fig-cap/.test(w))).toBe(true);

@@ -2400,7 +2400,7 @@ function markWrappedLatexBlocks(tokens: Token[], text: string, lineCount: number
  *  undefined where it doesn't read so, as with a line end or a ] alone.
  *  `linkDefinitions` are the document's, which its reference links use. */
 export function figureImageRun(caption: string, label: string, linkDefinitions?: Record<string, unknown>): MdRun | undefined {
-  if (caption.includes('\n')) return undefined;
+  if (/[\r\n]/.test(caption)) return undefined;
   const tokens = parseMd('![' + caption + '](x.png){#' + label + '}', undefined, false, undefined, linkDefinitions);
   const run = tokens.length === 1 && tokens[0].type === 'paragraph' && tokens[0].runs.length === 1 ? tokens[0].runs[0] : undefined;
   return run?.type === 'image' && run.figure ? run : undefined;
