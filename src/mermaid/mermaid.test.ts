@@ -48,6 +48,8 @@ const GALLERY: Record<string, string> = {
   erSubgraphs: 'erDiagram\n  direction LR\n  subgraph billing [Billing]\n    INVOICE ||--|{ LINE : has\n    subgraph empty\n    end\n  end\n  p[Person]:::hot\n  p one or more optionally to zero or one CAR : drives\n  p 1 to many(0) billing : pays\n  classDef hot fill:#ffe0e0\n  style CAR stroke:#c00,stroke-dasharray: 4 2',
   timeline: 'timeline\n  title England\'s History\n  section Stone Age\n    7600 BC : Britain\'s oldest known house was built in Orkney, Scotland\n    6000 BC : Sea levels rise and Britain becomes an island.<br> The people who live here are hunter-gatherers.\n  section Bronze Age\n    2300 BC : People arrive from Europe and settle in Britain.\n            : New styles of pottery appear.\n    2200 BC : The last major building works are completed at Stonehenge.',
   timelineDown: 'timeline TD\n  accTitle: Releases\n  2021 : Alpha : Beta\n  2022 : 1.0\n       : 1.1 #59; patch\n  2023',
+  xychart: 'xychart\n  title "Sales Revenue"\n  x-axis [jan, feb, mar, apr, may, jun]\n  y-axis "Revenue (in $)" 4000 --> 11000\n  bar "Sales" [5000, 6000, 7500, 8200, 9500, 10500]\n  line "Trend" [5000, 6000, 7500, 8200, 9500, 10500]',
+  xychartHorizontal: 'xychart-beta horizontal\n  accTitle: Doses\n  x-axis "Dose (mg)" 0 --> 50\n  y-axis "Response"\n  bar [2.3, 45, .98, -3.4]\n  line [1 "low", 20, 30 "high", 4]',
 };
 
 /** The box a shape covers */

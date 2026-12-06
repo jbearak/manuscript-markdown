@@ -6,6 +6,8 @@
 // with presentation attributes only: no <style>, no CSS variables, no
 // markers (an arrowhead is a polygon), no ids or references, colors as hex.
 // Text is placed by its baseline, as no dominant-baseline is read alike.
+// A text may be turned (an axis title), written as transform="rotate(a x
+// y)" on it, the one transform any shape has.
 
 import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
 
@@ -22,7 +24,11 @@ export type Shape =
   | { kind: 'polygon'; points: Array<readonly [number, number]>; paint: Paint }
   | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number; paint: Paint }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; paint: Paint }
-  | { kind: 'text'; x: number; y: number; lines: readonly string[]; size: number; bold?: boolean; italic?: boolean; anchor: 'start' | 'middle' | 'end'; color: string; lineHeight: number };
+  | {
+    kind: 'text'; x: number; y: number; lines: readonly string[]; size: number; bold?: boolean; italic?: boolean; anchor: 'start' | 'middle' | 'end'; color: string; lineHeight: number;
+    /** Degrees it's turned by, clockwise, about (x, y): -90 reads bottom to top */
+    rotate?: number;
+  };
 
 export interface Scene {
   width: number;
@@ -78,7 +84,8 @@ function shapeSvg(s: Shape, capHeight: number): string {
       // centered in its own line box
       const top = s.y - s.lines.length * s.lineHeight / 2;
       const attrs = ' font-size="' + num(s.size) + '"' + (s.bold ? ' font-weight="bold"' : '') + (s.italic ? ' font-style="italic"' : '')
-        + ' text-anchor="' + s.anchor + '" fill="' + escapeAttr(s.color) + '"';
+        + ' text-anchor="' + s.anchor + '" fill="' + escapeAttr(s.color) + '"'
+        + (s.rotate ? ' transform="rotate(' + num(s.rotate) + ' ' + num(s.x) + ' ' + num(s.y) + ')"' : '');
       const baseline = (i: number) => top + (i + 0.5) * s.lineHeight + s.size * capHeight / 2;
       if (s.lines.length === 1) {
         return '<text x="' + num(s.x) + '" y="' + num(baseline(0)) + '"' + attrs + '>' + escapeText(s.lines[0].replace(NON_XML, '')) + '</text>';

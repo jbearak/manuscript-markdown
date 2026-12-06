@@ -233,6 +233,50 @@ export const THEME = {
     titleGap: 12,
     margin: 10,
   },
+  xychart: {
+    /** The picture's size, the plot taking what the title, axes and
+     *  legend leave; Mermaid's is 700 by 500, this fits a 6.5-inch column */
+    width: 600,
+    height: 420,
+    /** The least the plot may be across or down, the picture growing past
+     *  its size to keep it so */
+    minPlot: 120,
+    margin: 10,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 12,
+    textColor: '#1b2430',
+
+    axisColor: '#50617d',
+    axisWidth: 1.25,
+    tickLength: 5,
+    labelFontSize: 12.5,
+    labelLineHeight: 16,
+    labelPad: 5,
+    /** The widest a category's label may be on a horizontal chart's left
+     *  axis, as a share of the picture's width, before it wraps */
+    sideLabelShare: 0.3,
+    axisTitleFontSize: 14,
+    axisTitleLineHeight: 18,
+    axisTitlePad: 5,
+
+    lineWidth: 2,
+    /** How much of the room between categories a category's bars take, and
+     *  the gap between them, as Mermaid's bars take */
+    barShare: 0.7,
+    barGap: 0.05,
+    pointLabelFontSize: 12,
+    pointLabelLineHeight: 15,
+    pointLabelOffset: 10,
+
+    legendFontSize: 13,
+    legendLineHeight: 17,
+    legendMarker: 11,
+    legendRow: 20,
+    legendTextGap: 6,
+    legendGap: 16,
+  },
   class: {
     nameFontSize: 14,
     nameLineHeight: 18,

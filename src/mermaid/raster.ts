@@ -270,6 +270,16 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
       x += pos.xAdvance * kx;
     });
   });
+  if (s.rotate) {
+    // Turned about (x, y), as the SVG's rotate(a x y) turns it
+    const a = s.rotate * Math.PI / 180, c = Math.cos(a), n = Math.sin(a);
+    const ox = s.x * scale, oy = s.y * scale;
+    for (const ring of rings) for (const p of ring) {
+      const dx = p[0] - ox, dy = p[1] - oy;
+      p[0] = ox + dx * c - dy * n;
+      p[1] = oy + dx * n + dy * c;
+    }
+  }
   canvas.fill(rings, color);
 }
 
