@@ -13,6 +13,9 @@ import { parseFlowchart } from './flowchart-parse';
 import { renderFlowchart } from './flowchart-render';
 import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
+import { parseGantt } from './gantt-parse';
+import { renderGantt } from './gantt-render';
+import { wallClockNow } from './clock';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { sceneToSvg, type Scene } from './scene';
@@ -38,16 +41,20 @@ export interface MermaidDiagram {
 export type MermaidResult = { ok: true; diagram: MermaidDiagram } | { ok: false; error: string };
 
 /** The diagram's source with what comes before its header line dropped:
- *  blank lines, comments, a front-matter block and %%{…}%% directives,
- *  none of which change what this renderer draws; and the line its
- *  header is on */
-function header(source: string): { body: string; firstLine: number } {
+ *  blank lines, comments, a front-matter block and %%{…}%% directives;
+ *  the line its header is on; and the front matter's YAML, for a kind
+ *  whose config there changes what it draws */
+function header(source: string): { body: string; firstLine: number; frontMatter?: string } {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
+  let frontMatter: string | undefined;
   while (i < lines.length && lines[i].trim() === '') i++;
   if (lines[i]?.trim() === '---') {
     const end = lines.findIndex((l, k) => k > i && l.trim() === '---');
-    if (end > i) i = end + 1;
+    if (end > i) {
+      frontMatter = lines.slice(i + 1, end).join('\n');
+      i = end + 1;
+    }
   }
   for (;;) {
     while (i < lines.length && (lines[i].trim() === '' || /^\s*%%/.test(lines[i]))) {
@@ -59,16 +66,18 @@ function header(source: string): { body: string; firstLine: number } {
     }
     break;
   }
-  return { body: lines.slice(i).join('\n'), firstLine: i + 1 };
+  return { body: lines.slice(i).join('\n'), firstLine: i + 1, frontMatter };
 }
 
 /** A kind of diagram: the header that starts it, what its alt text calls
  *  it, and how it's drawn, where it is: a scene, or none where it's empty.
- *  A kind with no `draw` is one this renderer doesn't draw yet. */
+ *  A kind with no `draw` is one this renderer doesn't draw yet; one that
+ *  reads the clock draws anew once its minute has passed. */
 interface DiagramKind {
   header: RegExp;
   kind: string;
-  draw?: (body: string, firstLine: number) => Scene | undefined;
+  draw?: (body: string, firstLine: number, frontMatter?: string) => Scene | undefined;
+  clock?: boolean;
 }
 
 const KINDS: DiagramKind[] = [
@@ -93,7 +102,12 @@ const KINDS: DiagramKind[] = [
   { header: /^stateDiagram(-v2)?\b/, kind: 'state diagram' },
   { header: /^erDiagram\b/, kind: 'entity relationship diagram' },
   { header: /^journey\b/, kind: 'user journey' },
-  { header: /^gantt\b/, kind: 'Gantt chart' },
+  {
+    header: /^gantt\b/, kind: 'Gantt chart', clock: true, draw: (body, firstLine, frontMatter) => {
+      const chart = parseGantt(body, firstLine, frontMatter);
+      return chart.tasks.length === 0 ? undefined : renderGantt(chart);
+    },
+  },
   {
     header: /^pie\b/, kind: 'pie chart', draw: (body, firstLine) => {
       const chart = parsePie(body, firstLine);
@@ -128,37 +142,44 @@ const KINDS: DiagramKind[] = [
   { header: /^info\b/, kind: 'info diagram' },
 ];
 
-const cache = new Map<string, MermaidResult>();
+/** Results drawn lately, with the minute they were drawn in where their
+ *  kind reads the clock */
+const cache = new Map<string, { result: MermaidResult; minute?: number }>();
 const CACHE_SIZE = 32;
+const minuteNow = () => Math.floor(wallClockNow() / 60_000);
 
 /** The diagram `source` draws, its text in the font `font` names (the
  *  frontmatter's diagram-font, see typeface.ts), or why it draws none */
 export function renderMermaid(source: string, font?: string): MermaidResult {
   const key = (font ?? '') + '\0' + source;
   const hit = cache.get(key);
-  if (hit) {
+  if (hit && (hit.minute === undefined || hit.minute === minuteNow())) {
     // Most recent last
     cache.delete(key);
     cache.set(key, hit);
-    return hit;
+    return hit.result;
   }
   const typeface = diagramTypeface(font);
-  const result = withTypeface(typeface, () => renderUncached(source, typeface));
-  cache.set(key, result);
+  const minute = minuteNow();
+  let clocked = false;
+  const result = withTypeface(typeface, () => renderUncached(source, typeface, kind => { clocked = !!kind.clock; }));
+  cache.delete(key);
+  cache.set(key, clocked ? { result, minute } : { result });
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return result;
 }
 
-function renderUncached(source: string, typeface: Typeface): MermaidResult {
+function renderUncached(source: string, typeface: Typeface, found: (kind: DiagramKind) => void): MermaidResult {
   if (source.length > MAX_SOURCE_LENGTH) return { ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' };
-  const { body, firstLine } = header(source);
+  const { body, firstLine, frontMatter } = header(source);
   const first = body.split('\n')[0].trim();
-  const found = KINDS.find(k => k.header.test(first));
-  if (!found) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
-  const { kind, draw } = found;
+  const diagramKind = KINDS.find(k => k.header.test(first));
+  if (!diagramKind) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
+  found(diagramKind);
+  const { kind, draw } = diagramKind;
   if (!draw) return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet' };
   try {
-    const scene = draw(body, firstLine);
+    const scene = draw(body, firstLine, frontMatter);
     if (!scene) return { ok: false, error: 'Empty diagram' };
     if (typeface !== DEFAULT_TYPEFACE) scene.typeface = typeface;
     const svg = sceneToSvg(scene);

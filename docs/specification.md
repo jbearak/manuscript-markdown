@@ -1042,7 +1042,19 @@ As in Mermaid, a slice under 1% of the whole isn't drawn but is in the legend, a
 
 A relation runs from its first class to its second, so `A <|-- B` puts A above B top to bottom (below it in `BT`, left of it in `LR`), as in Mermaid. `click`, `link`, `callback` and accessibility lines are ignored, as is `hideEmptyMembersBox` and the rest of the front matter's configuration.
 
-Export doesn't draw other diagram types (state, Gantt and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**Gantt charts** (`gantt`):
+
+- Tasks with an id or none, a start (a date, `after` one or more tasks, or the end of the task before) and an end (a date, a duration, or `until` one or more tasks), in every form of Mermaid's metadata table. Durations are `ms`, `s`, `m`, `h`, `d`, `w`, `M` and `y`, with decimals, added as Mermaid adds them (days and weeks to whole days, months and years by the calendar). A task may refer to one written after it.
+- Tags `done`, `active`, `crit`, `milestone` and `vert`. A milestone is a diamond at its start plus half its duration; a vert is a line across the chart with its name under the axis, on no row of its own.
+- `section`, drawn as a band across the width, its color alternating, with its name in a column at the left as wide as the names, and its rows taller where a long name wraps
+- `dateFormat`, with the tokens of Mermaid's table, read strictly as Mermaid reads them (a start the format doesn't read may be an ISO date, as `2014-01-06T09:00`, or `2014/01/06`); `axisFormat`, with d3's `%` directives; `tickInterval` and `weekday`; `topAxis`; `title`
+- `excludes` (weekends, day names and dates, over several lines), `weekend friday`, `includes` and `inclusiveEndDates`. A task's end moves past the excluded days it spans, and excluded days are shaded.
+- A line at the current date and time, as Mermaid draws one, where the chart spans it; `todayMarker` gives its color, width, dashes and opacity, and `todayMarker off` hides it. A chart that spans the day it's exported shows that day.
+- Settings in the diagram's front matter: `displayMode: compact` (compact mode, tasks sharing a row where they don't overlap) at the top level or under `config:` → `gantt:`; `topAxis`, `axisFormat` and `tickInterval` only under `config:` → `gantt:`, where the chart's own lines don't set them; and `title` only at the top level, where the chart has none. Values may be quoted. Flow-style YAML (`config: {gantt: …}`) isn't read.
+
+Times are wall-clock times, so daylight saving never moves a bar, and a date given with an offset (`Z`) is taken to UTC. The ticks are those d3 picks, as Mermaid's are, but as few as leave each date room beside the next; a `tickInterval` that would make more than 1,000 ticks, or none in the chart, falls back to them. A `tickInterval` whose dates don't fit side by side keeps its grid lines and labels every second, third or later one. The chart is 624 px wide, a 6.5-inch text column, so Word shows it at the size it's drawn. `click`, `call`, `href`, `accTitle` and `accDescr` lines and `%%` comments are ignored. A chart may have at most 500 tasks.
+
+Export doesn't draw other diagram types (state, entity relationship and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 
