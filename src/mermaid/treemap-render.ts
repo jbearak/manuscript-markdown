@@ -8,7 +8,9 @@
 // laid out on Mermaid's canvas, nodeWidth by nodeHeight times ten (1000 by
 // 400 by default), with Mermaid's paddings, so its boxes are Mermaid's;
 // then the boxes, their outlines and the header band are scaled down to
-// fit a 6.5-inch column where the canvas is wider, the text not. A
+// fit a 6.5-inch column where the canvas is wider, the text not. The band
+// is made taller on the canvas where, scaled, it would be shorter than a
+// section's name needs (15 px), so the name is never under the rows. A
 // section or leaf with a value above 0 that rounds to no width or height
 // is drawn as a hairline, never left out. The picture is cropped to
 // what's drawn, with diagramPadding (in the picture's px) round it, as
@@ -71,6 +73,8 @@ export interface TreemapLayout {
   /** Where a canvas point (x, y) is in the picture: (x * scale + dx,
    *  y * scale + dy) */
   scale: number;
+  /** A section's header band, in px of the canvas */
+  band: number;
   dx: number;
   dy: number;
   width: number;
@@ -148,7 +152,7 @@ function squarify(parent: PlacedNode, x0: number, y0: number, x1: number, y1: nu
 
 /** Places every node below `root` (whose box is set) in it, as d3's
  *  treemap does with Mermaid's paddings, then rounds every box */
-function tile(root: PlacedNode, padding: number): void {
+function tile(root: PlacedNode, padding: number, band: number): void {
   const all: PlacedNode[] = [];
   const todo = [root];
   while (todo.length) {
@@ -164,7 +168,7 @@ function tile(root: PlacedNode, padding: number): void {
     if (!isSection(p)) continue;
     const inner = padding / 2;
     x0 += T.sectionPad - inner;
-    y0 += T.headerHeight + T.sectionPad - inner;
+    y0 += band + T.sectionPad - inner;
     x1 -= T.sectionPad - inner;
     y1 -= T.sectionPad - inner;
     if (x1 < x0) x0 = x1 = (x0 + x1) / 2;
@@ -186,7 +190,9 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   root.x1 = Math.max(60, canvasW);
   const scale = Math.min(1, T.fitWidth / root.x1);
   root.y1 = Math.max(60, Math.min(2000 / scale, canvasH));
-  tile(root, chart.padding);
+  // A header band no shorter, once scaled, than its name needs
+  const band = Math.max(T.headerHeight, T.minBand / scale);
+  tile(root, chart.padding, band);
 
   // Sections breadth first, each depth's the larger first, as d3 gives them
   const sections: PlacedNode[] = [], leaves: PlacedNode[] = [];
@@ -215,7 +221,7 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   const titleW = linesWidth(titleLines, T.titleFontSize, true);
   const width = Math.max(mapW + 2 * pad, titleW + 2 * T.margin);
   const top = titleLines.length ? Math.max(pad, T.margin) + titleLines.length * T.titleLineHeight + T.titleGap : pad;
-  return { nodes, scale, dx: (width - mapW) / 2 - box.x0 * scale, dy: top - box.y0 * scale, width, height: top + (box.y1 - box.y0) * scale + pad, titleLines };
+  return { nodes, scale, band, dx: (width - mapW) / 2 - box.x0 * scale, dy: top - box.y0 * scale, width, height: top + (box.y1 - box.y0) * scale + pad, titleLines };
 }
 
 /** How a valueFormat writes a value: d3-format's specifier, or one of
@@ -290,7 +296,7 @@ export function renderTreemap(chart: TreemapChart): Scene {
 
     if (section) {
       // No header in a section too short for its band
-      const band = T.headerHeight * scale, labelX = T.sectionLabelX * scale, valueRight = T.sectionValueRight * scale;
+      const band = layout.band * scale, labelX = T.sectionLabelX * scale, valueRight = T.sectionValueRight * scale;
       if (h < band) continue;
       const cy = y + band / 2;
       const valueW = value ? textWidth(value, T.sectionValueFontSize) : 0;

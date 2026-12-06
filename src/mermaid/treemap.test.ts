@@ -193,6 +193,23 @@ describe('treemaps: drawing', () => {
     }
   });
 
+  it('keeps a section\'s header band tall enough for its name, its rows below it, however far the canvas is scaled', () => {
+    const body = '"Shipping"\n  "Freight": 250\n  "Parcels"\n    "Local": 30\n    "Abroad": 20\n"Other": 40';
+    for (const [w, h] of [[300, 40], [500, 40], [300, 80], [100, 40]]) {
+      const fm = 'config:\n  treemap:\n    nodeWidth: ' + w + '\n    nodeHeight: ' + h;
+      const s = scene(body, fm);
+      const { nodes, dx, dy, scale } = layoutTreemap(parse(body, fm));
+      for (const p of nodes.filter(n => n.children.length)) {
+        const top = dy + p.y0 * scale, bottom = dy + p.y1 * scale;
+        const label = texts(s).filter(t => t.bold && t.anchor === 'start' && Math.abs(t.x - (dx + (p.x0 + T.sectionLabelX) * scale)) < 0.01 && t.y > top && t.y < bottom)
+          .sort((a, b) => a.y - b.y)[0];
+        if (p.node.name === 'Shipping') expect(label, w + 'x' + h).toBeDefined();
+        if (!label) continue;
+        for (const c of p.children) expect(label.y + label.size / 2, w + 'x' + h + ' ' + p.node.name).toBeLessThanOrEqual(dy + c.y0 * scale);
+      }
+    }
+  });
+
   it('labels each leaf with its name and value, centered, fitted to its box', () => {
     const s = scene(HIERARCHY);
     for (const [name, value] of [['Phones', '50'], ['Computers', '30'], ["Men's", '40']]) {

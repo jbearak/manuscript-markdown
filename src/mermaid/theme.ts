@@ -263,6 +263,8 @@ export const THEME = {
     sectionStrokeTint: 0.4,
     sectionStrokeWidth: 2,
     leafStrokeWidth: 3,
+    /** The least a header band is, in the picture's px, for its name */
+    minBand: 15,
     /** The least width or height a box with a value is drawn at */
     hairline: 0.5,
     /** Leaves at the top level, outside any section */
