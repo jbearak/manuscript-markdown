@@ -263,6 +263,10 @@ describe('entity relationship diagrams: reading', () => {
     expect(s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === '#ff0000' && x.paint.stroke === E.clusterStroke)).toHaveLength(2);
   });
 
+  it('refuses a subgraph\'s relationship to itself, naming the subgraph', () => {
+    expect(error('  subgraph g\n    A\n  end\n  g ||--|| g : repeats')).toMatch(/subgraph g.*line 5/i);
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {

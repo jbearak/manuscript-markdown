@@ -347,11 +347,7 @@ export function renderErDiagram(d: ErDiagram): Scene {
   rels.forEach((r, i) => {
     const paint: Paint = { fill: 'none', stroke: T.edgeColor, strokeWidth: T.edgeWidth, dash: r.identifying ? undefined : T.dashed };
     const route = routes[i];
-    if (!route) {
-      // A subgraph's relationship to itself has no line to draw
-      if (nodes.has(r.from)) drawLoop(i, paint);
-      return;
-    }
+    if (!route) { drawLoop(i, paint); return; }
     const start = ports.get(i + 'start')!, end = ports.get(i + 'end')!;
     const tStart = { x: axis.x * route.side0, y: axis.y * route.side0 }, tEnd = { x: -axis.x * route.side1, y: -axis.y * route.side1 };
     // Straight out of each box for as long as its marks reach, so they sit

@@ -20,7 +20,8 @@
 //   quote, or else the rest of its line (Mermaid reads one word there).
 // - A subgraph holds what's named in it; an entity named in two is in the
 //   first to close (an inner one before the one around it). A name that
-//   is a subgraph's id names the subgraph, in a relationship too.
+//   is a subgraph's id names the subgraph, in a relationship too; a
+//   subgraph's relationship to itself is an error, as it can't be drawn.
 // - classDef, class, ::: and style are read whatever order they come in;
 //   style names an entity or a subgraph.
 //
@@ -296,6 +297,8 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
   /** Each name's subgraph, the first to close that names it */
   const claimed = new Map<string, string>();
   const aliased = new Set<string>();
+  /** Each relationship's line */
+  const relLines: number[] = [];
   let k = 0;
 
   /** Every entity's and subgraph's name, each once: a subgraph named in a
@@ -395,6 +398,7 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
           k++;
           if (d.relationships.length >= MAX_EDGES) throw new MermaidError('Too many relationships to draw (at most ' + MAX_EDGES + ')', a.line);
           d.relationships.push({ from: a.v, to: b.v, fromCardinality, toCardinality, identifying: rel.identifying, label: lbl.v });
+          relLines.push(a.line);
         } else if (next?.t === 'block') {
           k++;
           pushAll(first.attributes, next.attrs);
@@ -416,6 +420,9 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
     for (const c of d.entities.get(id)?.classes ?? []) if (!sg.classes.includes(c)) sg.classes.push(c);
     d.entities.delete(id);
   }
+  d.relationships.forEach((r, i) => {
+    if (r.from === r.to && d.subgraphs.has(r.from)) throw new MermaidError('A relationship of subgraph ' + r.from + ' to itself can\'t be drawn', relLines[i]);
+  });
   for (const [n, sg] of claimed) {
     const e = d.entities.get(n);
     if (e) { e.subgraph = sg; continue; }
