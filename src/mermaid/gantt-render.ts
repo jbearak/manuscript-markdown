@@ -102,7 +102,14 @@ export function renderGantt(chart: GanttChart): Scene {
   if (chart.topAxis) y += G.axisLineHeight + G.axisGap;
   const gridTop = y;
   const rowsTop = gridTop + G.rowsGap;
-  const axisY = rowsTop + rows * G.rowHeight + 4;
+  // Each row's top, and the rows' bottom last: a section's rows taller
+  // where its wrapped name needs the room
+  const rowTop: number[] = [rowsTop];
+  groups.forEach((g, k) => {
+    const height = Math.max(G.rowHeight, (labels[k].length * G.sectionLineHeight + 6) / (g.to - g.from));
+    for (let r = g.from; r < g.to; r++) rowTop[r + 1] = rowTop[r] + height;
+  });
+  const axisY = rowTop[rows] + 4;
   const labelY = axisY + G.axisGap + G.axisLineHeight / 2;
   const bottomLabels = axisY + G.axisGap + G.axisLineHeight;
   let bottom = bottomLabels;
@@ -118,7 +125,7 @@ export function renderGantt(chart: GanttChart): Scene {
   // Bands
   groups.forEach((g, k) => {
     for (let r = g.from; r < g.to; r++) {
-      shapes.push({ kind: 'rect', x: 0, y: rowsTop + r * G.rowHeight, w: W, h: G.rowHeight, paint: { fill: G.sectionFills[k % G.sectionFills.length] } });
+      shapes.push({ kind: 'rect', x: 0, y: rowTop[r], w: W, h: rowTop[r + 1] - rowTop[r], paint: { fill: G.sectionFills[k % G.sectionFills.length] } });
     }
   });
 
@@ -148,7 +155,7 @@ export function renderGantt(chart: GanttChart): Scene {
   const half = G.barHeight * G.milestoneScale * Math.SQRT2 / 2;
   const placed = [...plain].sort((a, b) => a.start - b.start).map(t => {
     const look = taskLook(t);
-    const top = rowsTop + t.row * G.rowHeight + (G.rowHeight - G.barHeight) / 2;
+    const top = (rowTop[t.row] + rowTop[t.row + 1] - G.barHeight) / 2;
     const cy = top + G.barHeight / 2;
     let startX = x(t.start), endX = x(t.renderEnd ?? t.end), x0 = startX, x1 = endX;
     if (t.milestone) {
@@ -191,7 +198,7 @@ export function renderGantt(chart: GanttChart): Scene {
 
   // Section names
   groups.forEach((g, k) => {
-    if (labels[k].length) text(G.sectionPadX, rowsTop + (g.from + g.to) / 2 * G.rowHeight, labels[k], G.sectionFontSize, G.sectionLineHeight, G.sectionTextColor, 'start');
+    if (labels[k].length) text(G.sectionPadX, (rowTop[g.from] + rowTop[g.to]) / 2, labels[k], G.sectionFontSize, G.sectionLineHeight, G.sectionTextColor, 'start');
   });
 
   // The axis's dates

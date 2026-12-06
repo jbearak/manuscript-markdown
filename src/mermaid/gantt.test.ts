@@ -273,6 +273,21 @@ describe('Gantt charts: drawing', () => {
     for (let i = 1; i < bands.length; i++) expect(bands[i].y).toBeCloseTo(bands[i - 1].y + bands[i - 1].h, 5);
   });
 
+  it('makes a section\'s rows tall enough for its wrapped name', () => {
+    const long = 'with a name that runs on for long enough to need four lines in the column at the left of the chart, and a few words more to be sure';
+    const s = scene('section First ' + long + '\nA :2014-01-01, 3d\nsection Second ' + long + '\nB :2014-01-02, 3d');
+    const bands = s.shapes.filter((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.w === s.width);
+    for (const [k, name] of ['First', 'Second'].entries()) {
+      const label = texts(s).find(x => x.lines[0].startsWith(name))!;
+      expect(label.lines.length).toBeGreaterThanOrEqual(4);
+      expect(label.y - label.lines.length * label.lineHeight / 2).toBeGreaterThanOrEqual(bands[k].y);
+      expect(label.y + label.lines.length * label.lineHeight / 2).toBeLessThanOrEqual(bands[k].y + bands[k].h);
+      // Its bar in the middle of the band
+      const bar = rects(s, G.taskFill)[k];
+      expect(bar.y + bar.h / 2).toBeCloseTo(bands[k].y + bands[k].h / 2, 5);
+    }
+  });
+
   it('puts a task\'s text in its bar where it fits, else right of it, else left', () => {
     const s = scene('dateFormat YYYY-MM-DD\nA long task that fits :2014-01-01, 60d\nShort one :2014-01-01, 1d\nLate short one :2014-03-01, 1d');
     const bar = (i: number) => rects(s, G.taskFill)[i];
