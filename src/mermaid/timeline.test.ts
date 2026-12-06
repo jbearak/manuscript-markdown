@@ -6,7 +6,7 @@ import { contrastRatio, MermaidError } from './common';
 import { renderMermaid } from './index';
 import { sceneToPng } from './raster';
 import type { Scene, Shape } from './scene';
-import { textWidth } from './text-metrics';
+import { textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 import { MAX_EVENTS, MAX_PERIODS, parseTimeline } from './timeline-parse';
 import { renderTimeline } from './timeline-render';
@@ -387,3 +387,16 @@ function expectInside(s: Scene) {
     }
   }
 }
+
+describe('timelines: breaking a word too long for its box', () => {
+  it('breaks between characters as drawn, never inside an emoji sequence or before a combining mark', () => {
+    const coder = '\u{1F469}‍\u{1F4BB}';
+    for (const pieces of [wrapText(coder.repeat(12), 14, 50, false, true), wrapText('é'.repeat(40), 14, 30, false, true)]) {
+      expect(pieces.length).toBeGreaterThan(1);
+      for (const piece of pieces) {
+        // No piece starts with a joiner or a combining mark, nor ends with a joiner
+        expect(piece).not.toMatch(/^[‍̀-ͯ]|‍$/u);
+      }
+    }
+  });
+});

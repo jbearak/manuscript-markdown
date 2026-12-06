@@ -53,6 +53,8 @@ export function textWidth(text: string, size: number, bold = false): number {
   return total * slack * size / 1000;
 }
 
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
 // Where a word too wide for its line breaks best: after these, as in a URL
 const BREAK_AFTER = new Set(['/', '-', '.', '_', '?', '&', '=', '#']);
 
@@ -60,7 +62,9 @@ const BREAK_AFTER = new Set(['/', '-', '.', '_', '?', '&', '=', '#']);
  *  is a piece alone), each broken after the last of BREAK_AFTER in it where
  *  one is past its middle, else between characters */
 function breakWord(word: string, size: number, maxWidth: number, bold: boolean): string[] {
-  const chars = Array.from(word);
+  // Characters as drawn (grapheme clusters), so an emoji sequence or a
+  // letter with its combining marks is never split
+  const chars = Array.from(GRAPHEMES.segment(word), g => g.segment);
   const out: string[] = [];
   let start = 0;
   while (start < chars.length) {
