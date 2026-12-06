@@ -111,10 +111,21 @@ describe('requirement diagrams: reading', () => {
     expect(d.nodes.get('f')!.style).toEqual({ fill: '#ff99ff', stroke: '#333333', color: '#008000' });
   });
 
-  it('ignores accessibility lines and comments, and keeps the first of a name defined twice', () => {
-    const d = parse('  accTitle: My title\n  accDescr: My description\n  accDescr {\n    over lines\n  }\n  %% a comment\n  # another\n  element a {\n    type: one\n  }\n  requirement a {\n    id: 2\n  }');
-    expect([...d.nodes.keys()]).toEqual(['a']);
-    expect(d.nodes.get('a')!.fields).toEqual([['Type', 'one']]);
+  it('ignores accessibility lines and comments, and keeps the first of a name defined twice as one kind', () => {
+    const d = parse('  accTitle: My title\n  accDescr: My description\n  accDescr {\n    over lines\n  }\n  %% a comment\n  # another\n  element a {\n    type: one\n  }\n  element a {\n    type: two\n  }');
+    expect([...d.nodes.values()].map(n => n.fields)).toEqual([[['Type', 'one']]]);
+  });
+
+  it('keeps a requirement and an element of the same name apart, as Mermaid does, the name meaning the requirement', () => {
+    const d = parse('  element Pump {\n    type: part\n  }\n  requirement Pump {\n    id: 1\n  }\n  element Motor {\n  }\n  Motor - satisfies -> Pump\n  style Pump fill:#ff0000\n  class Pump hot');
+    const pumps = [...d.nodes.values()].filter(n => n.name === 'Pump');
+    expect(pumps.map(n => n.type)).toEqual(['Element', 'Requirement']);
+    const [element, requirement] = pumps;
+    expect(requirement).toMatchObject({ style: { fill: '#ff0000' }, classes: ['hot'] });
+    expect(element).toMatchObject({ style: {}, classes: [] });
+    expect(d.nodes.get(d.relationships[0].to)).toBe(requirement);
+    const s = scene('  element Pump {\n    type: part\n  }\n  requirement Pump {\n    id: 1\n  }');
+    expect(boxes(s.shapes)).toHaveLength(2);
   });
 
   it('keeps a field\'s first value where it is given twice, as Mermaid does', () => {
@@ -127,10 +138,14 @@ describe('requirement diagrams: reading', () => {
     expect(error('  requirement r {\n    text: "never closed\n  }')).toMatch(/line 3/);
   });
 
-  it('reads %% comments after a direction, a definition\'s { and a field, as Mermaid does', () => {
-    const d = parse('  direction LR %% across\n  requirement r { %% the first\n    risk: high %% for now\n    verifymethod: test%%x\n    text: "quoted" %% after it\n  }');
+  it('reads %% and # comments where Mermaid\'s lexer does, keeping them as text in an unquoted value', () => {
+    const d = parse('  direction LR %% across\n  requirement r { %% the first\n    risk: high # critical\n    verifymethod: test%%x\n    text: "quoted # not %% a comment" %% after it\n  } %% safety requirement\n  element e { # c\n    type: plain # kept\n    docref: a %% kept too\n  } # done\n  e - satisfies -> r %% implementation\n  r <- traces - e # why\n  e - copies -> "r" # quoted');
     expect(d.direction).toBe('LR');
-    expect(d.nodes.get('r')!.fields).toEqual([['Text', 'quoted'], ['Risk', 'High'], ['Verification', 'Test']]);
+    expect(d.nodes.get('r')!.fields).toEqual([['Text', 'quoted # not %% a comment'], ['Risk', 'High'], ['Verification', 'Test']]);
+    expect(d.nodes.get('e')!.fields).toEqual([['Type', 'plain # kept'], ['Doc Ref', 'a %% kept too']]);
+    expect(d.relationships).toEqual([{ from: 'e', to: 'r', type: 'satisfies' }, { from: 'e', to: 'r', type: 'traces' }, { from: 'e', to: 'r', type: 'copies' }]);
+    // A name with a # in it is still one
+    expect(parse('  element "issue #5" {\n  }\n  element issue #5 b {\n  }\n  issue #5 b - traces -> "issue #5"').relationships).toEqual([{ from: 'issue #5 b', to: 'issue #5', type: 'traces' }]);
   });
 
   it('styles and classes a quoted name with a comma in it', () => {
@@ -147,6 +162,8 @@ describe('requirement diagrams: reading', () => {
     expect(label('*italic* and **bold** and _it_')).toBe('italic and bold and it');
     expect(label('a * b * c')).toBe('a * b * c');
     expect(label('x**y**z')).toBe('xyz');
+    expect(label('Maximum **_20 psi_**.')).toBe('Maximum 20 psi.');
+    expect(label('***both*** and _**both**_')).toBe('both and both');
   });
 
   it('says which line is wrong', () => {
@@ -189,7 +206,10 @@ describe('requirement diagrams: reading', () => {
     for (const line of [
       'a' + spaces + 'x', 'a' + spaces + ':::', 'requirement a' + spaces + 'b', 'style a' + spaces,
       'requirement a:::' + spaces, 'requirement a:::' + spaces + 'b', 'requirement a:::b' + spaces + '{ {', 'requirement a' + spaces + '<{',
-    ]) expect(error('  ' + line)).toMatch(/line 2/);
+      'requirement r {\n    risk: h' + spaces + 'x\n  }', 'element e {\n  }' + spaces + 'x',
+    ]) expect(error('  ' + line)).toMatch(/line [23]/);
+    const styled = parse('  element Pump {\n  }\n  style Pump' + spaces + 'fill:#ff6666' + spaces + ';' + spaces);
+    expect(styled.nodes.get('Pump')!.style.fill).toBe('#ff6666');
     expect(performance.now() - t).toBeLessThan(500);
   });
 });
@@ -288,6 +308,11 @@ describe('requirement diagrams: drawing', () => {
     expect(boxOf(s.shapes, 'b').paint.fill).toBe('#ff0000');
     expect(textOf(s.shapes, 'b').color).toBe('#ffffff');
     expect(boxOf(s.shapes, 'c').paint).toMatchObject({ fill: '#00ff00', stroke: '#123456' });
+  });
+
+  it('sets the whole box in bold for a bold style, its «type» too, as Mermaid does', () => {
+    const s = scene('  requirement r:::important {\n    id: 1\n  }\n  classDef important font-weight:bold');
+    for (const l of ['«Requirement»', 'r', 'ID: 1']) expect(textOf(s.shapes, l).bold).toBe(true);
   });
 
   it('draws a relationship of a box to itself as a loop beside it', () => {

@@ -45,7 +45,7 @@ function requirementBox(n: RequirementNode, style: StyleProps, minW: number, min
   const type = ('«' + n.type + '»').split('\n');
   const name = n.label.split('\n');
   const fields = n.fields.map(([k, v]) => wrapText(k + ': ' + v, T.fieldFontSize, T.wrapWidth, style.bold));
-  let tw = Math.max(linesWidth(type, T.typeFontSize), linesWidth(name, T.nameFontSize, true));
+  let tw = Math.max(linesWidth(type, T.typeFontSize, style.bold), linesWidth(name, T.nameFontSize, true));
   for (const f of fields) tw = Math.max(tw, linesWidth(f, T.fieldFontSize, style.bold));
   const w = Math.max(T.minWidth, tw + 2 * T.padX, minW);
   const head = 2 * T.padY + type.length * T.typeLineHeight + name.length * T.nameLineHeight;
@@ -57,7 +57,7 @@ function requirementBox(n: RequirementNode, style: StyleProps, minW: number, min
       const paint: Paint = { fill: style.fill ?? T.boxFill, stroke: style.stroke ?? T.boxStroke, strokeWidth: style.strokeWidth ?? T.boxStrokeWidth, dash: style.dash };
       const out: Shape[] = [{ kind: 'rect', x, y: cy - h / 2, w, h, paint }];
       let at = y + T.padY;
-      out.push({ kind: 'text', x: cx, y: at + type.length * T.typeLineHeight / 2, lines: type, size: T.typeFontSize, italic: style.italic, anchor: 'middle', color: style.color ?? T.typeColor, lineHeight: T.typeLineHeight });
+      out.push({ kind: 'text', x: cx, y: at + type.length * T.typeLineHeight / 2, lines: type, size: T.typeFontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color: style.color ?? T.typeColor, lineHeight: T.typeLineHeight });
       at += type.length * T.typeLineHeight;
       out.push({ kind: 'text', x: cx, y: at + name.length * T.nameLineHeight / 2, lines: name, size: T.nameFontSize, bold: true, italic: style.italic, anchor: 'middle', color, lineHeight: T.nameLineHeight });
       if (!fields.length) return out;
@@ -102,13 +102,13 @@ export function renderRequirementDiagram(d: RequirementDiagram): Scene {
 
   const rels = d.relationships;
   const nodes = new Map<string, Placed>();
-  for (const n of d.nodes.values()) {
+  for (const [id, n] of d.nodes) {
     const style = mergeStyle(d.classDefs.get('default') ?? {}, ...n.classes.map(k => d.classDefs.get(k) ?? {}), n.style);
     // Wide enough across the ranks for its relationships' ends to be
     // portGapMin apart, all of them on one face, so their marks stay apart
-    const ends = rels.filter(r => (r.from === n.name) !== (r.to === n.name)).length;
+    const ends = rels.filter(r => (r.from === id) !== (r.to === id)).length;
     const portSide = ends > 1 ? (ends - 1) * T.portGapMin / T.portSpan : 0;
-    nodes.set(n.name, requirementBox(n, style, vertical ? portSide : 0, vertical ? 0 : portSide));
+    nodes.set(id, requirementBox(n, style, vertical ? portSide : 0, vertical ? 0 : portSide));
   }
   const labels = rels.map(r => {
     const lines = ['«' + r.type + '»'];

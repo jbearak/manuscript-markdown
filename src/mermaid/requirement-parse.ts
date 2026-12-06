@@ -10,8 +10,10 @@
 //   and the `}` stands on a line of its own; each field is a line, a
 //   quoted value running on over lines to its closing quote. A field given
 //   twice keeps its first value (Mermaid's grammar sets the fields from the
-//   last up); a name defined twice, as either kind, keeps its first
-//   definition.
+//   last up); a name defined twice as one kind keeps its first
+//   definition. A requirement and an element may share a name, and both
+//   are drawn; the name then means the requirement, in a relationship, a
+//   style or a class, as Mermaid's database looks requirements up first.
 // - The fields shown are those given, in Mermaid's order and words: ID,
 //   Text, Risk, Verification for a requirement; Type, Doc Ref for an
 //   element.
@@ -21,9 +23,12 @@
 //   after it (Mermaid can't draw one to a name it doesn't know).
 // - Names and values are quoted or not; an unquoted name stops at what
 //   Mermaid's lexer stops it at (`:`, `,`, `{`, `<`, `>`, `-`, `=`), an
-//   unquoted value is the rest of its line, %% and all, but for a risk or a
-//   verification method, which a %% comment may follow, as it may a quoted
-//   value, a direction and a definition's {. Markdown emphasis in names and
+//   unquoted value is the rest of its line, %% and # and all.
+// - A %% or # comment may end a line where Mermaid's lexer reads one: after
+//   a direction, a definition's { or }, a risk or a verification method,
+//   and a quoted value. After a relationship, where Mermaid's lexer reads
+//   it into the last name, it's a comment where that name is defined
+//   without it. Markdown emphasis in names and
 //   values is shown as plain text: its delimiters are dropped where
 //   markdown reads them as such, not an _ inside a word.
 // - Keywords and field names are read whatever their case, as Mermaid's
@@ -57,11 +62,15 @@ export interface RequirementNode {
   style: StyleProps;
 }
 
+/** What sets apart the key of an element named as a requirement is */
+export const ELEMENT_KEY = '\u0000element';
+
 export interface RequirementRelationship { from: string; to: string; type: RelationshipType }
 
 export interface RequirementDiagram {
   direction: RequirementDirection;
-  /** In the order defined */
+  /** In the order defined, each by its name, but an element named as a
+   *  requirement is, which is by its name and ELEMENT_KEY */
   nodes: Map<string, RequirementNode>;
   relationships: RequirementRelationship[];
   classDefs: Map<string, StyleProps>;
@@ -117,20 +126,36 @@ const isWord = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
  *  of _ opens only after no letter or digit and closes only before none,
  *  so one inside a word is text */
 function plain(s: string): string {
-  const parts = s.split(/(\*+|_+)/);
+  const runs = [...s.matchAll(/\*+|_+/g)];
   const open = new Map<string, number[]>();
   const drop = new Set<number>();
-  for (let k = 1; k < parts.length; k += 2) {
-    const run = parts[k], before = parts[k - 1].slice(-1), after = parts[k + 1].charAt(0);
+  runs.forEach((m, k) => {
+    const run = m[0], before = s[m.index - 1] ?? '', after = s[m.index + run.length] ?? '';
     const under = run[0] === '_';
     const canOpen = after !== '' && !/\s/.test(after) && !(under && isWord(before));
     const canClose = before !== '' && !/\s/.test(before) && !(under && isWord(after));
     const waiting = open.get(run);
     if (canClose && waiting?.length) { drop.add(waiting.pop()!); drop.add(k); }
     else if (canOpen) open.set(run, [...(waiting ?? []), k]);
-  }
-  return parts.filter((_, k) => !drop.has(k)).join('');
+  });
+  let out = '', at = 0;
+  runs.forEach((m, k) => { if (drop.has(k)) { out += s.slice(at, m.index); at = m.index + m[0].length; } });
+  return out + s.slice(at);
 }
+
+/** `s` without a %% or # comment ending it, outside quotes, nor the spaces
+ *  before that; a # only after a space, so `issue#5` keeps it */
+function uncomment(s: string): string {
+  let quote = false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '"') quote = !quote;
+    else if (!quote && (s.startsWith('%%', i) || (s[i] === '#' && (i === 0 || /\s/.test(s[i - 1]))))) return s.slice(0, i).trimEnd();
+  }
+  return s;
+}
+
+/** A comment, or nothing, to the end of a line */
+const COMMENT_TO_END = '\\s*(?:(?:%%|#).*)?$';
 
 /** Text as shown: Mermaid reads it as markdown, whose emphasis is drawn
  *  plain; <br> is a line break, entity codes their characters */
@@ -143,6 +168,14 @@ function names(list: string): string[] {
   return (list.match(/"[^"]*"|[^,"\s](?:[^,"]*[^,"\s])?/g) ?? []).map(unquote).filter(Boolean);
 }
 
+/** The relationship `text` is, if it is one: `a <- t - b` is b's to a */
+function relationship(text: string): RequirementRelationship | undefined {
+  const right = ARROW_RIGHT.exec(text), m = right ?? ARROW_LEFT.exec(text);
+  if (!m) return undefined;
+  const [a, b] = [unquote(m[1]), unquote(m[3])];
+  return { from: right ? a : b, to: right ? b : a, type: m[2].toLowerCase() as RelationshipType };
+}
+
 /** The requirement diagram in `source`, whose first line is its header */
 export function parseRequirementDiagram(source: string, firstLine = 1): RequirementDiagram {
   const lines = source.split('\n');
@@ -150,7 +183,11 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
   const d: RequirementDiagram = { direction: 'TB', nodes: new Map(), relationships: [], classDefs: new Map() };
   const classes: Array<{ ids: string[]; names: string[] }> = [];
   const styles: Array<{ ids: string[]; style: StyleProps }> = [];
-  const relLines: number[] = [];
+  /** Each relationship's readings, as written and without a comment
+   *  ending it, and its line */
+  const rels: Array<{ readings: RequirementRelationship[]; line: number }> = [];
+  const defined: RequirementNode[] = [];
+  const seen = { requirement: new Set<string>(), element: new Set<string>() };
 
   for (let i = 1; i < lines.length; i++) {
     const line = firstLine + i;
@@ -162,10 +199,14 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
       continue;
     }
     let m: RegExpExecArray | null;
-    if ((m = /^direction\s+(TB|BT|LR|RL)\s*(?:%%.*)?$/i.exec(text))) { d.direction = m[1].toUpperCase() as RequirementDirection; continue; }
+    if ((m = new RegExp('^direction\\s+(TB|BT|LR|RL)' + COMMENT_TO_END, 'i').exec(text))) { d.direction = m[1].toUpperCase() as RequirementDirection; continue; }
     if ((m = /^(style|classDef|class)\s+(.*)$/i.exec(text))) {
       const kw = m[1].toLowerCase();
-      const body = m[2].replace(/\s*;+$/, '');
+      // Without the spaces and semicolons ending it (not by a regex, which
+      // would try each space in a long run)
+      let end = m[2].length;
+      while (end > 0 && /[\s;]/.test(m[2][end - 1])) end--;
+      const body = m[2].slice(0, end);
       const sp = ID_LIST.exec(body);
       if (!sp) throw new MermaidError('Expected ' + m[1] + ' with names and ' + (kw === 'class' ? 'classes' : 'styles'), line);
       const ids = names(sp[1]);
@@ -180,7 +221,7 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
       }
       continue;
     }
-    const definition = text.replace(/\{\s*%%.*$/, '{');
+    const definition = text.replace(/\{\s*(?:%%|#).*$/, '{');
     if (definition.endsWith('{') && (m = DEFINITION.exec(definition)) && TYPES[m[1].toLowerCase()]) {
       const kind = m[1].toLowerCase() === 'element' ? 'element' : 'requirement';
       const name = unquote(m[2]);
@@ -191,7 +232,7 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
         if (i >= lines.length) throw new MermaidError('The body of ' + name + ' has no }', start);
         const l = lines[i].replace(/\r$/, '').trim();
         const at = firstLine + i;
-        if (l === '}') break;
+        if (new RegExp('^\\}' + COMMENT_TO_END).test(l)) break;
         if (l === '' || l.startsWith('%%') || l.startsWith('#')) continue;
         const f = /^(\w+)\s*:(.*)$/.exec(l);
         const field = f && FIELDS[kind].find(([k]) => k === f[1].toLowerCase());
@@ -207,9 +248,9 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
             if (q >= 0) close = raw.length + 1 + q;
             raw += '\n' + next;
           }
-          if (!/^\s*(?:%%.*)?$/.test(raw.slice(close + 1))) throw new MermaidError('Unexpected text after the quoted ' + f[1], at);
+          if (!new RegExp('^' + COMMENT_TO_END).test(raw.slice(close + 1))) throw new MermaidError('Unexpected text after the quoted ' + f[1], at);
           value = raw.slice(1, close);
-        } else value = allowed ? raw.replace(/\s*%%.*$/, '') : raw;
+        } else value = allowed ? new RegExp('^(\\w+)' + COMMENT_TO_END).exec(raw)?.[1] ?? raw : raw;
         if (!value) throw new MermaidError(f[1] + ' needs a value', at);
         if (allowed) {
           const v = allowed[value.toLowerCase()];
@@ -217,22 +258,21 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
           if (!values.has(field[0])) values.set(field[0], v);
         } else if (!values.has(field[0])) values.set(field[0], shown(value));
       }
-      if (!d.nodes.has(name)) {
-        if (d.nodes.size >= MAX_REQUIREMENTS) throw new MermaidError('Too many requirements and elements to draw (at most ' + MAX_REQUIREMENTS + ')', start);
+      if (!seen[kind].has(name)) {
+        if (defined.length >= MAX_REQUIREMENTS) throw new MermaidError('Too many requirements and elements to draw (at most ' + MAX_REQUIREMENTS + ')', start);
+        seen[kind].add(name);
         const fields: Array<[string, string]> = [];
         for (const [k, label] of FIELDS[kind]) if (values.has(k)) fields.push([label, values.get(k)!]);
-        d.nodes.set(name, { name, label: shown(name), element: kind === 'element', type: TYPES[m[1].toLowerCase()], fields, classes: [], style: {} });
+        defined.push({ name, label: shown(name), element: kind === 'element', type: TYPES[m[1].toLowerCase()], fields, classes: [], style: {} });
       }
       if (m[3]) classes.push({ ids: [name], names: names(m[3]) });
       continue;
     }
-    const right = ARROW_RIGHT.exec(text), left = right ? null : ARROW_LEFT.exec(text);
-    if ((m = right ?? left)) {
-      // `a <- t - b` is b's relationship to a
-      const [a, b] = [unquote(m[1]), unquote(m[3])];
-      if (d.relationships.length >= MAX_EDGES) throw new MermaidError('Too many relationships to draw (at most ' + MAX_EDGES + ')', line);
-      d.relationships.push({ from: right ? a : b, to: right ? b : a, type: m[2].toLowerCase() as RelationshipType });
-      relLines.push(line);
+    const bare = uncomment(text);
+    const readings = [...new Set([text, bare])].map(relationship).filter((r): r is RequirementRelationship => !!r);
+    if (readings.length) {
+      if (rels.length >= MAX_EDGES) throw new MermaidError('Too many relationships to draw (at most ' + MAX_EDGES + ')', line);
+      rels.push({ readings, line });
       continue;
     }
     const first = /^(\w+)\s/.exec(text);
@@ -241,9 +281,15 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
     throw new MermaidError('Unexpected "' + (text.length > 40 ? text.slice(0, 40) + '…' : text) + '"', line);
   }
 
-  d.relationships.forEach((r, k) => {
-    for (const n of [r.from, r.to]) if (!d.nodes.has(n)) throw new MermaidError(n + ' is not a requirement or an element', relLines[k]);
-  });
+  for (const n of defined) d.nodes.set(n.element && seen.requirement.has(n.name) ? n.name + ELEMENT_KEY : n.name, n);
+  for (const { readings, line } of rels) {
+    const r = readings.find(x => d.nodes.has(x.from) && d.nodes.has(x.to));
+    if (!r) {
+      const missing = [readings[0].from, readings[0].to].find(n => !d.nodes.has(n));
+      throw new MermaidError(missing + ' is not a requirement or an element', line);
+    }
+    d.relationships.push(r);
+  }
   for (const { ids, names: cls } of classes) for (const id of ids) {
     const node = d.nodes.get(id);
     if (node) for (const c of cls) if (!node.classes.includes(c)) node.classes.push(c);
