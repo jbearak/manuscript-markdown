@@ -4,6 +4,13 @@
 
 export const THEME = {
   background: '#ffffff',
+  /** Colors that tell categories apart (a pie's slices; a chart's series),
+   *  given out in this order and from the start again past its end, as
+   *  Mermaid's twelve pie colors are. Each is told from the next, and the
+   *  last from the first, with red-green color blindness too; each holds
+   *  text in white or in #1b2430 at a contrast of 4.5:1 or more (see
+   *  legibleText) */
+  categorical: ['#3570b8', '#e8743b', '#2aa58a', '#e0a526', '#d9719f', '#357d31', '#7059c9', '#c43f3e', '#5aa9d6', '#9c5a2a', '#a3478f', '#8a9a1f'] as readonly string[],
   flowchart: {
     fontSize: 14,
     lineHeight: 18,
@@ -140,6 +147,33 @@ export const THEME = {
     numberFill: '#50617d',
     numberColor: '#ffffff',
     numberFontSize: 10,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 12,
+    margin: 10,
+  },
+  pie: {
+    radius: 130,
+    /** How far out a slice's percentage is, from its center (0) to its rim (1) */
+    textPosition: 0.75,
+    /** The least share of the whole, in percent, a slice is drawn at */
+    minPercent: 1,
+    sliceFontSize: 14,
+    sliceLineHeight: 18,
+    sliceStroke: '#ffffff',
+    sliceStrokeWidth: 1.5,
+    ringColor: '#50617d',
+    ringWidth: 1.25,
+    textColor: '#1b2430',
+    lightText: '#ffffff',
+
+    legendFontSize: 14,
+    legendLineHeight: 18,
+    legendSquare: 14,
+    legendRow: 20,
+    legendTextGap: 6,
+    legendGap: 28,
 
     titleFontSize: 16,
     titleLineHeight: 20,

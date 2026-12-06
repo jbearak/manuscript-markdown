@@ -40,7 +40,7 @@ describe('Open Diagram', () => {
     const links = [...html.matchAll(/<a class="manuscript-mermaid-open" href="([^"]*)"/g)].map(m => diagramRequestOf(m[1].slice(m[1].indexOf('?') + 1)));
     expect(links).toEqual(contexts.map(c => c.manuscriptDiagram));
     // Not on code it doesn't draw
-    expect(md.render('```mermaid\npie\n```\n')).not.toContain('manuscript-mermaid-open');
+    expect(md.render('```mermaid\nzenuml\n```\n')).not.toContain('manuscript-mermaid-open');
   });
 
   it('draws the tab\'s page with its zoom, or why the diagram doesn\'t draw', () => {

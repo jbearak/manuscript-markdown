@@ -9,6 +9,8 @@
 import { MermaidError } from './common';
 import { parseFlowchart } from './flowchart-parse';
 import { renderFlowchart } from './flowchart-render';
+import { parsePie } from './pie-parse';
+import { renderPie } from './pie-render';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { sceneToSvg, type Scene } from './scene';
@@ -85,7 +87,12 @@ const KINDS: DiagramKind[] = [
   { header: /^erDiagram\b/, kind: 'entity relationship diagram' },
   { header: /^journey\b/, kind: 'user journey' },
   { header: /^gantt\b/, kind: 'Gantt chart' },
-  { header: /^pie\b/, kind: 'pie chart' },
+  {
+    header: /^pie\b/, kind: 'pie chart', draw: (body, firstLine) => {
+      const chart = parsePie(body, firstLine);
+      return chart.slices.length === 0 ? undefined : renderPie(chart);
+    },
+  },
   { header: /^quadrantChart\b/, kind: 'quadrant chart' },
   { header: /^requirementDiagram\b/, kind: 'requirement diagram' },
   { header: /^gitGraph\b/, kind: 'Git graph' },
