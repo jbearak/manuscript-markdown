@@ -9,6 +9,7 @@
 import { parseClassDiagram } from './class-parse';
 import { renderClassDiagram } from './class-render';
 import { MermaidError } from './common';
+import { diagramConfig } from './diagram-config';
 import { parseErDiagram } from './er-parse';
 import { renderErDiagram } from './er-render';
 import { parseFlowchart } from './flowchart-parse';
@@ -25,6 +26,8 @@ import { parseSankey } from './sankey-parse';
 import { renderSankey } from './sankey-render';
 import { parseGantt } from './gantt-parse';
 import { renderGantt } from './gantt-render';
+import { parseGitGraph } from './gitgraph-parse';
+import { renderGitGraph } from './gitgraph-render';
 import { wallClockNow } from './clock';
 import { parseQuadrantChart } from './quadrant-parse';
 import { renderQuadrantChart } from './quadrant-render';
@@ -95,13 +98,14 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
 }
 
 /** A kind of diagram: the header that starts it, what its alt text calls
- *  it, and how it's drawn, where it is: a scene, or none where it's empty.
+ *  it, and how it's drawn, where it is: a scene, or none where it's empty;
+ *  given the whole source too, for a kind that reads its directives.
  *  A kind with no `draw` is one this renderer doesn't draw yet; one that
  *  reads the clock draws anew once its minute has passed. */
 interface DiagramKind {
   header: RegExp;
   kind: string;
-  draw?: (body: string, firstLine: number, frontMatter?: string) => Scene | undefined;
+  draw?: (body: string, firstLine: number, frontMatter: string | undefined, source: string) => Scene | undefined;
   clock?: boolean;
 }
 
@@ -164,7 +168,12 @@ const KINDS: DiagramKind[] = [
       return chart.nodes.size === 0 ? undefined : renderRequirementDiagram(chart);
     },
   },
-  { header: /^gitGraph\b/, kind: 'Git graph' },
+  {
+    header: /^gitGraph\b/, kind: 'Git graph', draw: (body, firstLine, frontMatter, source) => {
+      const graph = parseGitGraph(body, firstLine, diagramConfig('gitGraph', frontMatter, source));
+      return graph.commits.length ? renderGitGraph(graph) : undefined;
+    },
+  },
   { header: /^C4\w+\b/, kind: 'C4 diagram' },
   {
     header: /^mindmap\b/, kind: 'mind map', draw: (body, firstLine) => {
@@ -252,7 +261,7 @@ function renderUncached(source: string, typeface: Typeface, found: (kind: Diagra
   const { kind, draw } = diagramKind;
   if (!draw) return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet' };
   try {
-    const scene = draw(body, firstLine, frontMatter);
+    const scene = draw(body, firstLine, frontMatter, source);
     if (!scene) return { ok: false, error: 'Empty diagram' };
     if (typeface !== DEFAULT_TYPEFACE) scene.typeface = typeface;
     const svg = sceneToSvg(scene);

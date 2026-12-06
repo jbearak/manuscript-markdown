@@ -853,4 +853,60 @@ export const THEME = {
     titleGap: 8,
     margin: 8,
   },
+  git: {
+    // Mermaid's sizes. Along the way commits run, one commit is a step
+    // from the next (more where flat labels or tags need room); across,
+    // one branch's line is a lane step from the next, more where commit
+    // labels are turned
+    commitStep: 50,
+    laneStep: 50,
+    turnedLabelRoom: 40,
+    commitRadius: 10,
+    mergeInnerRadius: 6,
+    highlightOuter: 20,
+    highlightInner: 12,
+    crossHalf: 5,
+    crossWidth: 3,
+    cherryRadius: 2.75,
+    /** A merge's inner circle, a reverse commit's cross, a highlight's
+     *  inner square and a cherry-pick's cherries */
+    innerFill: '#ffffff',
+    cherryPickFill: '#3a4352',
+    arrowWidth: 8,
+    curveRadius: 20,
+    reroutedRadius: 10,
+    /** Rerouted edges keep this far from branches' lines and each other */
+    laneClearance: 10,
+
+    branchLineColor: '#8892a3',
+    branchLineWidth: 1,
+    branchLineDash: [2, 2] as number[],
+    branchFontSize: 13,
+    branchLineHeight: 16,
+    branchPadX: 9,
+    branchPadY: 2,
+    branchRadius: 4,
+    textColor: '#1b2430',
+    lightText: '#ffffff',
+
+    labelFontSize: 11,
+    labelLineHeight: 13,
+    labelPad: 2,
+    labelFill: '#e9edf3',
+    tagFontSize: 11,
+    tagLineHeight: 13,
+    tagPad: 4,
+    tagPoint: 8,
+    tagFill: '#f7f9fc',
+    tagStroke: '#8892a3',
+    tagHole: '#50617d',
+    tagStep: 20,
+    /** Room kept between labels, or tags, of neighboring commits */
+    gap: 6,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 12,
+    margin: 8,
+  },
 } as const;
