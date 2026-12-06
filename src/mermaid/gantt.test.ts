@@ -190,6 +190,12 @@ describe('Gantt charts: reading', () => {
     expect(error('  A :2014/02/30, 1d')).toBe('Invalid date: 2014/02/30 (line 2)');
   });
 
+  it('numbers tasks without ids task1, task2, … even past an id written so, the later one named by it, as mermaid', () => {
+    const c = parse('A :task1, 2014-01-01, 1d\nB :2014-01-05, 1d\nC :after task1, 1d');
+    expect(c.tasks.map(x => x.id)).toEqual(['task1', 'task1', 'task2']);
+    expect(span(c, 'C')).toEqual(['2014-01-06T00:00', '2014-01-07T00:00']);
+  });
+
   it('starts after an unknown task today, as mermaid does', () => {
     expect(span(parse('A :after nothing, 1d'), 'A')).toEqual(['2026-12-06T00:00', '2026-12-07T00:00']);
   });
