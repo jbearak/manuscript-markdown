@@ -198,8 +198,8 @@ const KINDS: DiagramKind[] = [
   { header: /^radar(-beta)?\b/, kind: 'radar chart' },
   { header: /^treemap(-beta)?\b/, kind: 'treemap' },
   {
-    header: /^venn-beta\b/, kind: 'Venn diagram', draw: (body, firstLine) => {
-      const chart = parseVenn(body, firstLine);
+    header: /^venn-beta\b/, kind: 'Venn diagram', draw: (body, firstLine, frontMatter) => {
+      const chart = parseVenn(body, firstLine, frontMatter);
       return chart.areas.some(a => a.sets.length === 1 && a.size > 0) ? renderVenn(chart) : undefined;
     },
   },

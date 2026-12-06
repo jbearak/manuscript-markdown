@@ -32,6 +32,9 @@ const box = (t: Text) => {
   const x0 = t.anchor === 'middle' ? t.x - w / 2 : t.anchor === 'end' ? t.x - w : t.x;
   return { x0, y0: t.y - h / 2, x1: x0 + w, y1: t.y + h / 2 };
 };
+/** The longest a hostile diagram may take to draw with its PNG: some
+ *  eight times the slowest of them takes on a laptop (0.7 s) */
+const BOUND_MS = 6000;
 const numbers = (d: string) => d.match(/-?[\d.]+(?:e-?\d+)?/g)!.map(Number);
 
 describe('Venn diagrams: reading', () => {
@@ -82,8 +85,16 @@ describe('Venn diagrams: reading', () => {
   it('reads style statements, merging those for the same names', () => {
     const chart = parse('  set A\n  set B\n  union A,B\n  style A fill:#ff6b6b, color:#333\n  style B,A fill:rgba(255, 0, 128, 0.5), stroke-width: 4px\n  style A stroke:"navy", fill-opacity:0.5\n  style A1 color:red');
     expect(chart.styles.get('A')).toEqual({ fill: '#ff6b6b', color: '#333333', stroke: '#000080', fillOpacity: 0.5 });
-    expect(chart.styles.get('A\nB')).toEqual({ fill: '#ff0080', strokeWidth: 4 });
+    expect(chart.styles.get('A\nB')).toEqual({ fill: '#ff0080', fillAlpha: 0.5, strokeWidth: 4 });
     expect(chart.styles.get('A1')).toEqual({ color: '#ff0000' });
+  });
+
+  it('takes the front matter\'s title where the diagram has none', () => {
+    const r = renderMermaid('---\ntitle: From the front matter\n---\nvenn-beta\n  set A');
+    expect(r.ok && r.diagram.svg).toContain('>From the front matter</text>');
+    expect(parseVenn('venn-beta\n  title Own\n  set A', 1, 'title: Other').title).toBe('Own');
+    expect(parseVenn('venn-beta\n  set A', 1, 'title: "Quoted # one"').title).toBe('Quoted # one');
+    expect(parseVenn('venn-beta\n  set A', 1, 'config:\n  title: nested').title).toBeUndefined();
   });
 
   it('keeps a title\'s text as written, to a # or ;', () => {
@@ -190,6 +201,24 @@ describe('Venn diagrams: layout', () => {
     expect(layoutVenn(areas, 600, 300, 10)).toEqual(layoutVenn(areas, 600, 300, 10));
   });
 
+  it('outlines where three circles meet, two of them one circle, only where all three overlap', () => {
+    const s = scene('  set A\n  set B\n  set C\n  union A,B:10\n  union A,C:2.5\n  union B,C:2.5');
+    const [a, b, c] = [0, 1, 2].map(i => circleOf(s, i));
+    const lens = circleOverlap(a.radius, c.radius, Math.hypot(a.x - c.x, a.y - c.y));
+    expect(lens).toBeGreaterThan(1);
+    expect(intersectionArea([a, b, c]).area).toBeCloseTo(lens, 3);
+    const [ca, cb, cc] = THEME.categorical;
+    const three = composite(cc, V.fillOpacity, composite(cb, V.fillOpacity, composite(ca, V.fillOpacity)));
+    const path = s.shapes.find((x): x is Path => x.kind === 'path' && x.paint.fill === three)!;
+    const n = numbers(path.d);
+    // Each curve's end inside both A and C
+    for (let i = 0; i < n.length; i += 2) {
+      if (i !== 0 && (i - 2) % 6 !== 4) continue;
+      const p = { x: n[i], y: n[i + 1] };
+      expect(inCircle(p, outlines(s)[0], 0.5) && inCircle(p, outlines(s)[2], 0.5)).toBe(true);
+    }
+  });
+
   it('measures the area where circles overlap, and outlines it', () => {
     const circles: Circle[] = [{ x: 0, y: 0, radius: 10 }, { x: 12, y: 0, radius: 8 }, { x: 6, y: 9, radius: 9 }];
     const stats = intersectionArea(circles);
@@ -257,6 +286,24 @@ describe('Venn diagrams: drawing', () => {
     expect(text(s, 'Alpha').color).toBe(darken('#ff6b6b', V.labelDarken));
   });
 
+  it('fills a styled pair that a union of three implies', () => {
+    const s = scene('  set A\n  set B\n  set C\n  union A,B,C\n  style A,B fill:#ff0000');
+    expect(s.shapes.some(x => x.kind === 'path' && x.paint.fill === '#ff0000')).toBe(true);
+  });
+
+  it('draws a fill\'s own transparency, times its fill-opacity', () => {
+    const s = scene('  set A\n  set B\n  style A fill:rgba(255,0,0,0)\n  style B fill:#ff000080, fill-opacity:0.5');
+    const tints = s.shapes.filter((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill !== 'none');
+    expect(tints.map(t => t.paint.fill)).toEqual([composite('#ff0000', 128 / 255 * 0.5)]);
+    expect(outlines(s).map(o => o.paint.stroke)).toEqual(['#ff0000', '#ff0000']);
+  });
+
+  it('draws a part a later one covers whole only once', () => {
+    const s = scene('  set A\n  set B\n  set C\n  union A,B:10\n  union A,C:2.5\n  union B,C:2.5');
+    // A and B are one circle: A∩B is all of it, and A∩C, B∩C and A∩B∩C one lens
+    expect(s.shapes.filter(x => x.kind === 'path')).toHaveLength(2);
+  });
+
   it('places text nodes in their part, below its label, apart from each other', () => {
     const s = scene('  set A["Frontend"]:20\n    text A1["React"]\n    text A2["Design Systems"]\n    text A3["CSS"]\n  set B["Backend"]:12\n    text B1["API"]\n  union A,B["Shared"]:3\n    text AB1["OpenAPI"]');
     const [a, b] = outlines(s);
@@ -301,11 +348,18 @@ describe('Venn diagrams: drawing', () => {
     expect(sceneToPng(a.diagram.scene).length).toBeGreaterThan(1000);
   });
 
-  it('draws the most sets and unions it reads in good time', () => {
-    const start = performance.now();
-    const r = renderMermaid('venn-beta\n' + manyUnions(MAX_AREAS));
-    expect(r.ok).toBe(true);
-    expect(performance.now() - start).toBeLessThan(3000);
+  it('draws the most sets and unions it reads in good time, PNG and all', () => {
+    const names = Array.from({ length: MAX_SETS }, (_, i) => 'S' + i);
+    // All in one place; and each overlapping each other a little, on a ring
+    const together = names.map(n => '  set ' + n).concat(names.flatMap((a, i) => names.slice(i + 1).map(b => '  union ' + a + ',' + b + ':10')));
+    const ring = names.map(n => '  set ' + n).concat(names.flatMap((a, i) => names.slice(i + 1).map(b => '  union ' + a + ',' + b + ':6')));
+    for (const source of [manyUnions(MAX_AREAS), together.join('\n'), ring.join('\n')]) {
+      const start = performance.now();
+      const r = renderMermaid('venn-beta\n' + source);
+      expect(r.ok).toBe(true);
+      if (r.ok) sceneToPng(r.diagram.scene);
+      expect(performance.now() - start).toBeLessThan(BOUND_MS);
+    }
   });
 
   it('exports to Word as a picture that reads back as its fence', async () => {

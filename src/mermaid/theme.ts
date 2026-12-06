@@ -820,6 +820,10 @@ export const THEME = {
      *  circles are 0.1 opaque; a little more reads in print */
     fillOpacity: 0.2,
     strokeWidth: 2,
+    /** The most area overlaps' fills may cover, in all, as a multiple of
+     *  the box's: past it, deeper overlaps are left undrawn, so a picture
+     *  of many sets all overlapping draws in good time */
+    overlapBudget: 8,
     /** How much darker than its circle, in HSL lightness points, a set's
      *  label is, as Mermaid has it */
     labelDarken: 30,

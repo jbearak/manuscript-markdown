@@ -19,7 +19,7 @@
 // again replaces the first in its place. %% starts a comment, to the
 // line's end. Anything else is an error, with its line.
 
-import { decodeLabel, MermaidError, parseColor } from './common';
+import { colorAlpha, decodeLabel, frontMatterTitle, MermaidError, parseColor } from './common';
 import { areaKey } from './venn-layout';
 
 export interface VennArea {
@@ -40,6 +40,8 @@ export interface VennText {
 
 export interface VennStyle {
   fill?: string;
+  /** The fill color's own opacity, where it gives one below 1 */
+  fillAlpha?: number;
   stroke?: string;
   strokeWidth?: number;
   fillOpacity?: number;
@@ -128,8 +130,9 @@ function bracketText(token: string): string {
   return token.startsWith('["') ? token.slice(2, -2) : token.slice(1, -1).trim();
 }
 
-/** The Venn diagram `source` holds, its header on line `firstLine` */
-export function parseVenn(source: string, firstLine = 1): VennChart {
+/** The Venn diagram `source` holds, its header on line `firstLine`; its
+ *  title, where it has none, the front matter's (`frontMatter`, YAML) */
+export function parseVenn(source: string, firstLine = 1, frontMatter?: string): VennChart {
   const tokens = tokenize(source.replace(/\r\n?/g, '\n'), firstLine);
   const chart: VennChart = { areas: [], texts: [], styles: new Map() };
   const known = new Set<string>();
@@ -275,6 +278,10 @@ export function parseVenn(source: string, firstLine = 1): VennChart {
       unexpected();
     }
   }
+  if (chart.title === undefined) {
+    const title = frontMatterTitle(frontMatter);
+    if (title !== undefined) chart.title = decodeLabel(title);
+  }
   return chart;
 }
 
@@ -284,7 +291,12 @@ function applyStyle(style: VennStyle, property: string, value: string): void {
   switch (property) {
     case 'fill': case 'stroke': case 'color': {
       const c = parseColor(value);
-      if (c && !(property === 'color' && c === 'none')) style[property] = c;
+      if (!c || (property === 'color' && c === 'none')) break;
+      style[property] = c;
+      if (property === 'fill') {
+        const alpha = colorAlpha(value);
+        if (alpha < 1) style.fillAlpha = alpha; else delete style.fillAlpha;
+      }
       break;
     }
     case 'stroke-width': {

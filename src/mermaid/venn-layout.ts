@@ -28,7 +28,7 @@
 // diagrams of eight areas or more, and keeps it where it beats the greedy
 // one; this doesn't, so the same diagram is laid out the same each time.
 
-import { pushAll } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 
 /** A point, in the units of the circles */
 export interface Point { x: number; y: number }
@@ -82,9 +82,17 @@ function centroid(points: readonly Point[]): Point {
  *  in order: none where they don't all overlap, one whole circle where
  *  the smallest lies inside all the others */
 export function intersectionArea(circles: readonly Circle[]): { area: number; arcs: Arc[] } {
-  const points: Array<Point & { parents: [number, number]; angle: number }> = [];
+  const points: Array<Point & { parents: number[]; angle: number }> = [];
+  // A point where three circles or more cross (as where two are one) is
+  // one point, on each of them, not one for each pair: venn.js's arcs run
+  // between distinct points (this differs from venn.js, which keeps each)
+  const near = 1e-9 * maxOf(circles.map(c => c.radius), 1);
   for (let i = 0; i < circles.length; i++) for (let j = i + 1; j < circles.length; j++) {
-    for (const p of crossings(circles[i], circles[j])) points.push({ ...p, parents: [i, j], angle: 0 });
+    for (const p of crossings(circles[i], circles[j])) {
+      const same = points.find(q => distance(p, q) < near);
+      if (!same) points.push({ ...p, parents: [i, j], angle: 0 });
+      else for (const k of [i, j]) if (!same.parents.includes(k)) same.parents.push(k);
+    }
   }
   const inner = points.filter(p => circles.every(c => distance(p, c) < c.radius + SMALL));
   const arcs: Arc[] = [];

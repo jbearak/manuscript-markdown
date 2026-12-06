@@ -11,7 +11,12 @@
 // overlap is drawn as its own shape, filled with the color their tints
 // laid one over another show: every circle's tint first, then each
 // group's overlap, pairs first, then threes, and so on, each over the
-// smaller groups' within it. Outlines go over every fill, then labels. A
+// smaller groups' within it; a part a later one covers whole is left out,
+// and once the overlaps drawn cover V.overlapBudget times the picture's
+// box (as many sets each overlapping all the others would), deeper ones
+// are left out too, their part showing the tint of the overlap round it,
+// so the PNG beside the SVG draws quickly. Outlines go over every
+// fill, then labels. A
 // union's own fill (style A,B fill:…) is solid over the tints, as
 // Mermaid draws it. Sets take the categorical palette's colors in the
 // order written; a set's label is its color darkened, as Mermaid's is;
@@ -20,7 +25,7 @@
 // The picture is cropped to what's drawn, and is no wider than a 6.5-inch
 // column where its labels fit inside the circles.
 
-import { maxOf } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { composite, darken, decodeLabel } from './common';
 import { arcCurves, fitShapes, translate } from './drawing';
 import { num, type Scene, type Shape } from './scene';
@@ -71,31 +76,50 @@ function regionPath(circles: readonly Circle[]): string | undefined {
   return d + ' Z';
 }
 
-/** The groups of two circles or more (by index) that overlap, smaller
- *  groups first, each its circles' indexes in order */
-function overlappingGroups(circles: readonly Circle[]): number[][] {
-  const out: number[][] = [];
-  let level: number[][] = circles.map((_, i) => [i]);
+/** The groups of circles (by index) that overlap, each circle alone
+ *  first, then pairs, threes and so on, each its circles' indexes in
+ *  order, with the area where they all overlap */
+function overlappingGroups(circles: readonly Circle[]): Array<{ members: number[]; area: number }> {
+  const out = circles.map((c, i) => ({ members: [i], area: Math.PI * c.radius * c.radius }));
+  let level = out;
   while (level.length) {
-    const next: number[][] = [];
-    for (const group of level) {
-      for (let j = group[group.length - 1] + 1; j < circles.length; j++) {
+    const next: typeof out = [];
+    for (const { members } of level) {
+      for (let j = members[members.length - 1] + 1; j < circles.length; j++) {
         const c = circles[j];
-        if (!group.every(i => distance(circles[i], c) < circles[i].radius + c.radius)) continue;
-        const bigger = [...group, j];
-        if (intersectionArea(bigger.map(i => circles[i])).area > 1e-6) next.push(bigger);
+        if (!members.every(i => distance(circles[i], c) < circles[i].radius + c.radius)) continue;
+        const bigger = [...members, j];
+        const area = intersectionArea(bigger.map(i => circles[i])).area;
+        if (area > 1e-6) next.push({ members: bigger, area });
       }
     }
-    for (const g of next) out.push(g);
+    pushAll(out, next);
     level = next;
   }
   return out;
 }
 
+/** Of `groups`, those whose part no group drawn after it covers whole:
+ *  none of one more circle overlapping on all of it. Where circles are
+ *  one (A and B, say), the parts of A, of B and of A∩B are one, and only
+ *  A∩B's is drawn */
+function uncovered<T extends { members: number[]; area: number }>(groups: readonly T[], count: number): T[] {
+  const areas = new Map(groups.map(g => [g.members.join(), g.area]));
+  return groups.filter(g => {
+    for (let j = 0; j < count; j++) {
+      if (g.members.includes(j)) continue;
+      const bigger = areas.get([...g.members, j].sort((a, b) => a - b).join());
+      if (bigger !== undefined && bigger >= g.area * (1 - 1e-6)) return false;
+    }
+    return true;
+  });
+}
+
 interface TextBlock { lines: string[]; size: number; lineHeight: number; color: string }
 
 export function renderVenn(chart: VennChart): Scene {
-  const { circles, centres } = layoutVenn(withImpliedPairs(chart.areas), V.width, V.height, V.padding);
+  const areas = withImpliedPairs(chart.areas);
+  const { circles, centres } = layoutVenn(areas, V.width, V.height, V.padding);
   const ids = [...circles.keys()];
   const list = ids.map(id => circles.get(id)!);
   const looks = ids.map((id, i) => {
@@ -104,7 +128,7 @@ export function renderVenn(chart: VennChart): Scene {
     const base = style.fill && style.fill !== 'none' ? style.fill : palette;
     return {
       base,
-      alpha: style.fill === 'none' ? 0 : style.fillOpacity ?? V.fillOpacity,
+      alpha: style.fill === 'none' ? 0 : (style.fillAlpha ?? 1) * (style.fillOpacity ?? V.fillOpacity),
       stroke: style.stroke ?? base,
       strokeWidth: style.strokeWidth ?? V.strokeWidth,
       label: style.color ?? darken(base, V.labelDarken),
@@ -112,21 +136,29 @@ export function renderVenn(chart: VennChart): Scene {
   });
 
   const shapes: Shape[] = [];
-  list.forEach((c, i) => {
-    if (looks[i].alpha > 0) shapes.push({ kind: 'ellipse', cx: c.x, cy: c.y, rx: c.radius, ry: c.radius, paint: { fill: composite(looks[i].base, looks[i].alpha) } });
-  });
-  for (const group of overlappingGroups(list)) {
-    if (group.every(i => looks[i].alpha === 0)) continue;
-    const d = regionPath(group.map(i => list[i]));
+  let budget = V.overlapBudget * V.width * V.height;
+  for (const { members, area } of uncovered(overlappingGroups(list), list.length)) {
+    if (members.every(i => looks[i].alpha === 0)) continue;
+    if (members.length > 1 && (budget -= area) < 0) break;
     let fill = '#ffffff';
-    for (const i of group) fill = composite(looks[i].base, looks[i].alpha, fill);
+    for (const i of members) fill = composite(looks[i].base, looks[i].alpha, fill);
+    if (members.length === 1) {
+      const c = list[members[0]];
+      shapes.push({ kind: 'ellipse', cx: c.x, cy: c.y, rx: c.radius, ry: c.radius, paint: { fill } });
+      continue;
+    }
+    const d = regionPath(members.map(i => list[i]));
     if (d) shapes.push({ kind: 'path', d, paint: { fill } });
   }
-  for (const area of chart.areas) {
-    const fill = chart.styles.get(areaKey(area.sets))?.fill;
-    if (area.sets.length < 2 || !fill || fill === 'none' || !area.sets.every(s => circles.has(s))) continue;
+  // Over the tints of its circles, where its color has an opacity
+  for (const area of areas) {
+    const style = chart.styles.get(areaKey(area.sets));
+    const alpha = style?.fillAlpha ?? 1;
+    if (area.sets.length < 2 || !style?.fill || style.fill === 'none' || !(alpha > 0) || !area.sets.every(s => circles.has(s))) continue;
     const d = regionPath(area.sets.map(s => circles.get(s)!));
-    if (d) shapes.push({ kind: 'path', d, paint: { fill } });
+    let under = '#ffffff';
+    for (const s of area.sets) { const i = ids.indexOf(s); under = composite(looks[i].base, looks[i].alpha, under); }
+    if (d) shapes.push({ kind: 'path', d, paint: { fill: composite(style.fill, alpha, under) } });
   }
   list.forEach((c, i) => {
     shapes.push({ kind: 'ellipse', cx: c.x, cy: c.y, rx: c.radius, ry: c.radius, paint: { fill: 'none', stroke: looks[i].stroke, strokeWidth: looks[i].strokeWidth } });
