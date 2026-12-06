@@ -309,6 +309,17 @@ describe('Gantt charts: drawing', () => {
     expect(texts(long).find(x => x.lines[0].startsWith('A section'))!.lines.length).toBeGreaterThan(1);
   });
 
+  it('breaks a section name too long for the column, so the bars keep their room', () => {
+    const name = '研究'.repeat(25);
+    const s = scene('section ' + name + '\nA :2014-01-01, 3d\nB :2014-01-02, 3d');
+    const label = texts(s).find(x => x.lines.join('') === name)!;
+    expect(label.lines.length).toBeGreaterThan(1);
+    for (const l of label.lines) expect(G.sectionPadX + textWidth(l, label.size)).toBeLessThanOrEqual(G.sectionMaxWidth);
+    const bars = rects(s, G.taskFill);
+    expect(Math.min(...bars.map(b => b.x))).toBeGreaterThanOrEqual(G.sectionMaxWidth - G.sectionPadX);
+    expect(Math.max(...bars.map(b => b.x + b.w)) - Math.min(...bars.map(b => b.x))).toBeGreaterThan(300);
+  });
+
   it('draws a band across the width for each section, alternating its color', () => {
     const s = scene(doc);
     const bands = s.shapes.filter((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.w === s.width);

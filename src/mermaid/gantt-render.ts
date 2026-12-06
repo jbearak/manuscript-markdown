@@ -52,6 +52,20 @@ function todayPaint(style: string): Paint | undefined {
   return { stroke, strokeWidth: s.strokeWidth ?? G.todayWidth, ...(s.dash ? { dash: s.dash } : {}) };
 }
 
+/** `line` in pieces no wider than `max`, broken between characters where
+ *  it's one word wider than that (as a name in a script without spaces) */
+function breakWord(line: string, size: number, max: number): string[] {
+  if (textWidth(line, size) <= max) return [line];
+  const out: string[] = [];
+  let current = '';
+  for (const ch of line) {
+    if (current && textWidth(current + ch, size) > max) { out.push(current); current = ''; }
+    current += ch;
+  }
+  out.push(current);
+  return out;
+}
+
 export function renderGantt(chart: GanttChart): Scene {
   const W = G.width;
   const tasks = chart.tasks;
@@ -74,7 +88,8 @@ export function renderGantt(chart: GanttChart): Scene {
   }
   const labels = groups.map(g => {
     const name = g.section >= 0 ? chart.sections[g.section] : '';
-    return name.trim() ? wrapText(name, G.sectionFontSize, G.sectionMaxWidth - 2 * G.sectionPadX) : [];
+    const max = G.sectionMaxWidth - 2 * G.sectionPadX;
+    return name.trim() ? wrapText(name, G.sectionFontSize, max).flatMap(l => breakWord(l, G.sectionFontSize, max)) : [];
   });
   const labelWidth = maxOf(labels.map(l => linesWidth(l, G.sectionFontSize)), 0);
   const labelColumn = labelWidth > 0 ? labelWidth + 2 * G.sectionPadX : 0;
