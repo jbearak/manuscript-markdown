@@ -429,6 +429,27 @@ describe('flowchart metadata shapes: drawing', () => {
     }
   });
 
+  it('keeps several loops on a short subgraph\'s side, each way and nested', () => {
+    for (const nested of [false, true]) for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+      const body = 'subgraph Review\nend\nReview retry@-->|Try again| Review\nReview retry2@-->|Send back| Review\nretry@{ curve: linear }\nretry2@{ curve: linear }';
+      const s = scene('flowchart ' + dir + '\n' + (nested ? 'subgraph Outer\n' + body.split('\n').slice(0, 2).join('\n') + '\nend\n' + body.split('\n').slice(2).join('\n') : body));
+      const boxes = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === '#f7f9fc' && !!x.paint.stroke);
+      const box = boxes[boxes.length - 1];
+      if (box.kind !== 'rect') throw new Error();
+      const loops = s.shapes.filter(x => x.kind === 'path');
+      expect(loops.length).toBe(2);
+      const vertical = dir === 'TB' || dir === 'BT';
+      for (const loop of loops) {
+        if (loop.kind !== 'path') continue;
+        const pts = pathPoints(loop.d);
+        for (const p of [pts[0], pts[pts.length - 1]]) {
+          const along = vertical ? p[1] : p[0], lo = vertical ? box.y : box.x, hi = vertical ? box.y + box.h : box.x + box.w;
+          expect(along >= lo - 0.01 && along <= hi + 0.01, (nested ? 'nested ' : '') + dir).toBe(true);
+        }
+      }
+    }
+  });
+
   it('ends a step edge with a run straight into the node\'s side, its head clear of the node', () => {
     const s = scene('flowchart TB\nStart e1@--> Approve\nStart --> Reject\ne1@{ curve: stepBefore }');
     const path = s.shapes.find(x => x.kind === 'path' && !x.d.includes('C'))!;

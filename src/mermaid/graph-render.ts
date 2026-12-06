@@ -415,17 +415,24 @@ export function renderGraph(graph: Graph): Scene {
       c = vertical ? { x: c.x, y: c.y + at * stretch } : { x: c.x + at * stretch, y: c.y };
       fan = at * (step - stretch);
     }
+    // A cluster's loops one after another along its side, each with room
+    // for its own and its label; on a side too short for that, as a node's
+    // several: each from a stretch of the side of its own, out to its label
+    if (cluster) {
+      const loops = loopsOf.get(e.from)!, count = loops.edges.length, at = loops.edges.indexOf(i) - (count - 1) / 2;
+      const side = vertical ? h : w;
+      const step = loopStep(loops.labelDepth, side);
+      const stretch = Math.min(step, side / count);
+      if (stretch < step) {
+        if (vertical) qy = stretch * 0.35; else qx = stretch * 0.35;
+        open = s * 0.4;
+        fan = at * (step - stretch);
+      }
+      c = vertical ? { x: c.x, y: c.y + at * stretch } : { x: c.x + at * stretch, y: c.y };
+    }
     // Its control points moved along the side: toward its label, and apart
     const f = vertical ? { x: 0, y: fan - open } : { x: fan - open, y: 0 };
     const g = vertical ? { x: 0, y: fan + open } : { x: fan + open, y: 0 };
-    // A cluster's loops one after another along its side, each with room
-    // for its own and its label
-    if (cluster) {
-      const loops = loopsOf.get(e.from)!, k = loops.edges.indexOf(i);
-      const step = loopStep(loops.labelDepth, vertical ? h : w);
-      const offset = (k - (loops.edges.length - 1) / 2) * step;
-      c = vertical ? { x: c.x, y: c.y + offset } : { x: c.x + offset, y: c.y };
-    }
     let out = vertical ? { x: c.x + sgn * w / 2, y: c.y - qy } : { x: c.x + qx, y: c.y + sgn * h / 2 };
     let back = vertical ? { x: c.x + sgn * w / 2, y: c.y + qy } : { x: c.x - qx, y: c.y + sgn * h / 2 };
     const dir = vertical ? { x: -sgn, y: 0 } : { x: 0, y: -sgn };
@@ -470,8 +477,12 @@ export function renderGraph(graph: Graph): Scene {
     // In straight lines for a linear or step curve: out, across, and back,
     // its far run a loop's size past the side, short of its label
     const far = (vertical ? c.x + sgn * w / 2 : c.y + sgn * h / 2) + sgn * s;
+    // A loop fanned out to its label turns toward it halfway out
+    const half = (vertical ? c.x + sgn * w / 2 : c.y + sgn * h / 2) + sgn * s / 2;
+    const at2 = (p: Point, a: number, b: number): Point => vertical ? { x: a, y: p.y + b } : { x: p.x + b, y: a };
     const d = polyline(e.curve, [out, tip])
-      ? linesPath(vertical ? [out, { x: far, y: out.y }, { x: far, y: tip.y }, tip] : [out, { x: out.x, y: far }, { x: tip.x, y: far }, tip])
+      ? linesPath(fan ? [out, at2(out, half, 0), at2(out, half, fan), at2(out, far, fan), at2(tip, far, fan), at2(tip, half, fan), at2(tip, half, 0), tip]
+        : vertical ? [out, { x: far, y: out.y }, { x: far, y: tip.y }, tip] : [out, { x: out.x, y: far }, { x: tip.x, y: far }, tip])
       : 'M' + num(out.x) + ' ' + num(out.y) + ' C' + num(out.x + k.x + f.x) + ' ' + num(out.y + k.y + f.y) + ' ' + num(tip.x + kTip.x + g.x) + ' ' + num(tip.y + kTip.y + g.y) + ' ' + num(tip.x) + ' ' + num(tip.y);
     edgeShapes.push({ kind: 'path', d, paint: { fill: 'none', stroke: color, strokeWidth: width, dash: e.dash } });
     pushHead(edgeShapes, e.head, back, dir, color, width, headSize);
