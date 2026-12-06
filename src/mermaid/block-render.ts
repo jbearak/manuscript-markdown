@@ -11,7 +11,9 @@
 // arrow, which keep their own size, centered (a block arrow spanning
 // columns runs across them). Shapes are the flowchart's. Edges run
 // straight from one block's center to the other's, cut at their outlines,
-// with a label at the middle of the centers, drawn over the blocks.
+// with a label at the middle of the centers, drawn over the blocks; an
+// edge from a block to itself is a loop beside it, with its label, where
+// Mermaid's runs from the block's center to its center.
 //
 // Unlike Mermaid, a composite's label is in a band above its cells, not
 // behind them at its middle.
@@ -19,7 +21,7 @@
 import { maxOf, pushAll } from '../arrays';
 import { MermaidError, type StyleProps } from './common';
 import type { Block, BlockDiagram, ArrowDirection } from './block-parse';
-import { fitShapes, rayExit } from './drawing';
+import { fitShapes, loopPath, rayExit, selfLoop } from './drawing';
 import { geometry } from './flowchart-render';
 import { edgeLabel, pushHead, type EdgeEnd, type Point } from './graph-render';
 import { num, type Paint, type Scene, type Shape } from './scene';
@@ -237,6 +239,35 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   place(d.root, { x: 0, y: 0, ...size });
 
   const labels: Shape[] = [];
+  const pushLabel = (l: { lines: string[]; width: number; height: number }, at: Point) => {
+    labels.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
+    labels.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: T.labelColor, lineHeight: T.labelLineHeight });
+  };
+  const edgeWidth = (e: BlockDiagram['edges'][number]) => e.stroke === 'thick' ? T.thickWidth : T.edgeWidth;
+  const edgePaint = (e: BlockDiagram['edges'][number]): Paint => ({ fill: 'none', stroke: T.edgeColor, strokeWidth: edgeWidth(e), dash: e.stroke === 'dotted' ? T.dottedDash : undefined });
+  // A block's edges to itself: loops out of its right side, one after
+  // another down it, each with its label beside it (see drawing.ts)
+  const loops = new Map<string, BlockDiagram['edges']>();
+  for (const e of d.edges) if (e.from === e.to && placed.has(e.from)) loops.set(e.from, [...(loops.get(e.from) ?? []), e]);
+  for (const [id, list] of loops) {
+    const { outline } = placed.get(id)!;
+    const xs = outline.map(p => p[0]), ys = outline.map(p => p[1]);
+    const x0 = -maxOf(xs.map(x => -x)), x1 = maxOf(xs), y0 = -maxOf(ys.map(y => -y)), y1 = maxOf(ys);
+    const c = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+    const sizes = list.map(e => e.label ? edgeLabel(e.label) : undefined);
+    list.forEach((e, k) => {
+      const loop = selfLoop(c, x1 - x0, y1 - y0, k, sizes, true, T.loopSize);
+      const width = edgeWidth(e), headSize = T.arrowLength * Math.max(1, Math.sqrt(width / T.edgeWidth));
+      const into = { x: -loop.out.x, y: -loop.out.y };
+      const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 : 0;
+      const from = { x: loop.start.x + loop.out.x * cut(e.tail), y: loop.start.y + loop.out.y * cut(e.tail) };
+      const to = { x: loop.back.x + loop.out.x * cut(e.head), y: loop.back.y + loop.out.y * cut(e.head) };
+      shapes.push({ kind: 'path', d: loopPath(from, to, loop.reach), paint: edgePaint(e) });
+      pushHead(shapes, e.head, loop.back, into, T.edgeColor, width, headSize);
+      pushHead(shapes, e.tail, loop.start, into, T.edgeColor, width, headSize);
+      if (loop.label) pushLabel(sizes[k]!, loop.label);
+    });
+  }
   for (const e of d.edges) {
     const a = placed.get(e.from), z = placed.get(e.to);
     if (!a || !z || e.from === e.to) continue;
@@ -244,7 +275,7 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     if (len < 1e-6) continue;
     const dir = { x: dx / len, y: dy / len }, back = { x: -dir.x, y: -dir.y };
     const start = rayExit(a.c, dir, a.outline), end = rayExit(z.c, back, z.outline);
-    const width = e.stroke === 'thick' ? T.thickWidth : T.edgeWidth;
+    const width = edgeWidth(e);
     // The marks shrink to fit the gap between the blocks, where it's
     // shorter than they are, so the line never runs back past itself
     const gap = (end.x - start.x) * dir.x + (end.y - start.y) * dir.y;
@@ -257,16 +288,11 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const p0 = { x: start.x + dir.x * cut(e.tail), y: start.y + dir.y * cut(e.tail) };
     const p1 = { x: end.x - dir.x * cut(e.head), y: end.y - dir.y * cut(e.head) };
     if (gap > 0) {
-      shapes.push({ kind: 'path', d: 'M' + num(p0.x) + ' ' + num(p0.y) + ' L' + num(p1.x) + ' ' + num(p1.y), paint: { fill: 'none', stroke: T.edgeColor, strokeWidth: width, dash: e.stroke === 'dotted' ? T.dottedDash : undefined } });
+      shapes.push({ kind: 'path', d: 'M' + num(p0.x) + ' ' + num(p0.y) + ' L' + num(p1.x) + ' ' + num(p1.y), paint: edgePaint(e) });
       pushHead(shapes, e.head, end, dir, T.edgeColor, width, headSize, k);
       pushHead(shapes, e.tail, start, back, T.edgeColor, width, headSize, k);
     }
-    if (e.label) {
-      const l = edgeLabel(e.label);
-      const at = { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 };
-      labels.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
-      labels.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: T.labelColor, lineHeight: T.labelLineHeight });
-    }
+    if (e.label) pushLabel(edgeLabel(e.label), { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 });
   }
   pushAll(shapes, labels);
   const { width, height } = fitShapes(shapes, B.margin);

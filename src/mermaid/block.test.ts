@@ -426,6 +426,20 @@ describe('block diagrams: layout', () => {
     }
   });
 
+  it('draws an edge from a block to itself as a loop beside it, with its label', () => {
+    const s = scene('block\n  A B\n  A -- "again" --> A\n  A --> A');
+    const a = boxOf(s, 'A'), label = textOf(s, 'again');
+    const loops = strokes(s).filter(x => x.d.includes('C'));
+    expect(loops).toHaveLength(2);
+    for (const l of loops) {
+      const n = numbers(l.d);
+      expect(n[0]).toBeCloseTo(a.x1);
+      expect(n[n.length - 2]).toBeGreaterThanOrEqual(a.x1 - 0.01);
+    }
+    expect(label.x).toBeGreaterThan(a.x1);
+    expect(heads(s)).toHaveLength(2);
+  });
+
   it('draws thick, dotted and headless edges as flowcharts do', () => {
     const s = scene('block\n  A space B space C space D\n  A==>B\n  B-.->C\n  C---D');
     const [thick, dotted, plain] = strokes(s);
