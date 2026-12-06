@@ -14,6 +14,7 @@ import { pushAll } from '../arrays';
 import { bundledFontPath } from '../pdf/font-files';
 import { rgbaToPng } from '../pdf/images';
 import type { Paint, Scene, Shape } from './scene';
+import { textWidth, withTypeface } from './text-metrics';
 import { DEFAULT_TYPEFACE, type RasterFace, type Typeface } from './typeface';
 
 type Pt = [number, number];
@@ -235,17 +236,24 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
   const rings: Pt[][] = [];
   s.lines.forEach((line, li) => {
     const run = f.layout(line);
-    const total = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
+    // Narrowed where the face draws it wider than the font it was measured
+    // in (Carlito for Arial, say), so it fits the room laid out for it; not
+    // for the hundredths of a pixel that kerning or the width tables'
+    // rounding make
+    const drawn = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
+    const room = withTypeface(typeface, () => textWidth(line, s.size, !!s.bold)) * scale;
+    const kx = drawn > room * 1.01 ? k * room / drawn : k;
+    const total = drawn * kx / k;
     let x = s.x * scale - (s.anchor === 'middle' ? total / 2 : s.anchor === 'end' ? total : 0);
     const baseline = (top + (li + 0.5) * s.lineHeight + s.size * typeface.metrics.capHeight / 2) * scale;
     run.glyphs.forEach((g, gi) => {
       const pos = run.positions[gi];
-      const ox = x + pos.xOffset * k, oy = baseline - pos.yOffset * k;
+      const ox = x + pos.xOffset * kx, oy = baseline - pos.yOffset * k;
       let ring: Pt[] = [];
       let last: Pt = [ox, oy];
       for (const c of g.path.commands) {
         const a = c.args;
-        const P = (i: number): Pt => [ox + a[i] * k, oy - a[i + 1] * k];
+        const P = (i: number): Pt => [ox + a[i] * kx, oy - a[i + 1] * k];
         if (c.command === 'moveTo') { if (ring.length > 2) rings.push(ring); ring = [P(0)]; last = P(0); }
         else if (c.command === 'lineTo') { last = P(0); ring.push(last); }
         else if (c.command === 'quadraticCurveTo') {
@@ -259,7 +267,7 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
         } else if (c.command === 'closePath') { if (ring.length > 2) rings.push(ring); ring = []; }
       }
       if (ring.length > 2) rings.push(ring);
-      x += pos.xAdvance * k;
+      x += pos.xAdvance * kx;
     });
   });
   canvas.fill(rings, color);

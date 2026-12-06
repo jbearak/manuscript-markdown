@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 import MarkdownIt from 'markdown-it';
+import { inflateSync } from 'zlib';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
 import { renderMermaid } from './index';
 import { sceneToPng } from './raster';
+import type { Scene } from './scene';
+import { textWidth, withTypeface } from './text-metrics';
 import { DEFAULT_TYPEFACE, diagramTypeface } from './typeface';
 
 const FLOW = 'graph LR\n  A[Screened participants] --> B[Randomized]';
@@ -43,7 +46,7 @@ describe('diagram typeface', () => {
     const { svg } = svgOf(FLOW, 'Evil" onload="x<script>\'');
     expect(svg).not.toContain('<script');
     expect(svg).not.toContain('onload="');
-    expect(svg).toContain('font-family="Evil onload=xscript, Liberation Sans, Arial, sans-serif"');
+    expect(svg).toContain('font-family="\'Evil onload=xscript\', Liberation Sans, Arial, sans-serif"');
   });
 
   it('lays a diagram out for its font: wider boxes for a wider font, in both kinds', () => {
@@ -74,5 +77,37 @@ describe('diagram typeface', () => {
     md.use(manuscriptMarkdownPlugin);
     const html = md.render('---\ndiagram-font: Times New Roman\n---\n\n```mermaid\n' + FLOW + '\n```\n');
     expect(html).toContain('font-family="Times New Roman, Liberation Serif, serif"');
+  });
+
+  it('shows the diagram-font in the preview where its text is parsed and drawn with environments of their own, as VS Code does', () => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptDiagrams = (s, font) => { const r = renderMermaid(s, font); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
+    md.use(manuscriptMarkdownPlugin);
+    const tokens = md.parse('---\ndiagram-font: Times New Roman\n---\n\n```mermaid\n' + FLOW + '\n```\n', {});
+    const html = md.renderer.render(tokens, md.options, {});
+    expect(html).toContain('font-family="Times New Roman, Liberation Serif, serif"');
+  });
+
+  it('quotes a font name CSS doesn\'t read as words', () => {
+    expect(diagramTypeface('Acme.Display').family).toBe("'Acme.Display', Liberation Sans, Arial, sans-serif");
+    expect(diagramTypeface('Acme Display 2').family).toBe("'Acme Display 2', Liberation Sans, Arial, sans-serif");
+    expect(diagramTypeface('Gill Sans MT').family).toBe('Gill Sans MT, Liberation Sans, Arial, sans-serif');
+    expect(diagramTypeface('Gill Sans MT').family).not.toContain("'");
+  });
+
+  it('draws the PNG\'s text no wider than the font it was measured in, where its face is wider', () => {
+    const typeface = diagramTypeface('Arial');
+    const text = 't'.repeat(30);
+    const measured = withTypeface(typeface, () => textWidth(text, 16));
+    const scene: Scene = { width: Math.ceil(measured) + 60, height: 30, background: '#ffffff', typeface,
+      shapes: [{ kind: 'text', x: 10, y: 15, lines: [text], size: 16, anchor: 'start', color: '#000000', lineHeight: 20 }] };
+    const png = sceneToPng(scene, 1);
+    const view = new DataView(png.buffer, png.byteOffset);
+    const raw = inflateSync(png.subarray(41, 41 + view.getUint32(33)));
+    const row = 1 + scene.width * 4;
+    let right = 0;
+    for (let y = 0; y < scene.height; y++) for (let x = 0; x < scene.width; x++) if (raw[y * row + 1 + x * 4] < 128) right = Math.max(right, x);
+    expect(right).toBeGreaterThan(10 + measured / 2);
+    expect(right).toBeLessThanOrEqual(10 + measured + 1);
   });
 });

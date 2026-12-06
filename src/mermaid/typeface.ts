@@ -5,11 +5,14 @@
 // fonts installed, so the preview and export lay a diagram out alike on
 // any machine. A font whose metrics a table has is measured exactly:
 // Calibri as Carlito, Arial and Helvetica as Liberation Sans, Times New
-// Roman as Liberation Serif, Courier New and Consolas as Liberation Mono.
-// Any other is measured in the table of its kind, Liberation Sans for a
-// sans-serif or one whose kind isn't known, with room to spare, as no box
-// may be narrower than the text it holds: as wide as Verdana, the widest
-// of the common fonts, with Liberation Sans's widths.
+// Roman as Liberation Serif, Courier New as Liberation Mono; Consolas, a
+// little narrower, as Liberation Mono too, so with room to spare. Any other
+// is measured in the table of its kind, Liberation Sans for a sans-serif
+// or one whose kind isn't known, with room to spare, as no box may be
+// narrower than the text it holds: as wide as Verdana, the widest of the
+// common fonts, with Liberation Sans's widths. That's room for text of
+// ordinary letters, not for a long run of one narrow letter that's
+// wider in the font than in the table, as Verdana's i.
 
 import { FONT_METRICS, type FaceMetrics } from './font-widths';
 
@@ -75,9 +78,10 @@ export function diagramTypeface(name: string | undefined): Typeface {
   const written = name === undefined ? '' : familyName(name);
   if (!written) return DEFAULT_TYPEFACE;
   const k = key(written);
-  // In quotes where a word of it starts with a digit, which CSS reads as
-  // no name, and with it the whole list
-  const font = /(?:^|\s)-?\d/.test(written) ? "'" + written + "'" : written;
+  // In quotes where a word of it isn't a CSS identifier, as one that starts
+  // with a digit or holds a period, which CSS reads as no name, and with it
+  // the whole list
+  const font = written.split(' ').every(word => /^-?[A-Za-z_\u0080-\uffff][\w\u0080-\uffff-]*$/.test(word)) ? written : "'" + written + "'";
   if (k === 'calibri') return DEFAULT_TYPEFACE;
   // Its own keys only, not an object's, as constructor
   const exact = Object.hasOwn(EXACT, k) ? EXACT[k] : undefined;

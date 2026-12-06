@@ -3202,6 +3202,16 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // overrides our blockquote_open renderer and doesn't include our color class).
   // Keep in sync with ColorScheme in frontmatter.ts and CSS in manuscript-markdown.css.
   const ALLOWED_PREVIEW_SCHEMES = new Set<ColorScheme>(['guttmacher']);
+  // Each Mermaid fence keeps the frontmatter's diagram-font, as VS Code
+  // draws the tokens with an environment of its own, not the one they were
+  // parsed with
+  md.core.ruler.push('manuscript_diagram_font', (state: StateCore) => {
+    const font = getPreviewEnvironment(state).diagramFont;
+    if (font === undefined) return;
+    for (const token of state.tokens) {
+      if (token.type === 'fence' && isMermaidInfo(token.info)) token.meta = { ...token.meta, manuscriptDiagramFont: font };
+    }
+  });
   md.core.ruler.push('manuscript_color_scheme_marker', (state: StateCore) => {
     const scheme = getPreviewEnvironment(state).colorScheme;
     if (scheme && ALLOWED_PREVIEW_SCHEMES.has(scheme)) {
@@ -3239,7 +3249,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const draw = md.manuscriptDiagrams;
     if (!draw || !isMermaidInfo(token.info)) return hostFence ? hostFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    const result = drawsAsExport(tokens, idx) ? draw(token.content, (env as PreviewEnvironment).diagramFont)
+    const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     if (result.ok) {
       // In a figure, whose element has the fence's line, none of its own
