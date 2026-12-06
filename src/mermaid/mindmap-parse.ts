@@ -24,7 +24,7 @@
 //   closing mark. After plain text, as in Mermaid, it is part of the text.
 // Anything else is an error, with its line.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeBreaksAndEntities, MermaidError } from './common';
 
 export type MindShape = 'default' | 'rect' | 'rounded' | 'circle' | 'cloud' | 'bang' | 'hexagon';
 
@@ -97,35 +97,54 @@ function flattenEmphasis(text: string): string {
     i = j;
   }
   if (plain) parts.push(plain);
-  // Each closing run against the nearest opening one before it, as
-  // CommonMark's emphasis pass matches them; runs between a matched pair
-  // are plain
-  parts.forEach((closer, k) => {
-    if (typeof closer === 'string' || !closer.close) return;
-    while (closer.count > 0) {
-      let at = -1;
-      for (let j = k - 1; j >= 0; j--) {
-        const q = parts[j];
-        if (typeof q === 'string' || q.ch !== closer.ch || !q.open || q.count === 0) continue;
-        const both = (q.open && q.close) || (closer.open && closer.close);
-        if (both && (q.length + closer.length) % 3 === 0 && !(q.length % 3 === 0 && closer.length % 3 === 0)) continue;
-        at = j;
-        break;
-      }
-      if (at < 0) break;
-      const opener = parts[at] as Run;
+  // CommonMark's emphasis pass: each closing run against the nearest
+  // opening one before it on the stack of runs that can still open or
+  // close. Runs between a matched pair leave the stack (they're plain), and
+  // where a closer finds no opener, the next closer of its kind searches no
+  // further back than it did (openers_bottom), so the pass is linear.
+  const runs = parts.filter((p): p is Run => typeof p !== 'string' && (p.open || p.close));
+  const prev = runs.map((_, i) => i - 1), next = runs.map((_, i) => i + 1 < runs.length ? i + 1 : -1);
+  const unlink = (i: number) => {
+    if (prev[i] >= 0) next[prev[i]] = next[i];
+    if (next[i] >= 0) prev[next[i]] = prev[i];
+  };
+  const bottom = new Map<string, number>();
+  let at = runs.length ? 0 : -1;
+  while (at >= 0) {
+    const closer = runs[at];
+    if (!closer.close) { at = next[at]; continue; }
+    const kind = closer.ch + (closer.length % 3) + (closer.open ? 'o' : '');
+    const floor = bottom.get(kind) ?? -1;
+    let o = prev[at];
+    for (; o > floor; o = prev[o]) {
+      const q = runs[o];
+      if (q.ch !== closer.ch || !q.open) continue;
+      const both = q.close || closer.open;
+      if (both && (q.length + closer.length) % 3 === 0 && !(q.length % 3 === 0 && closer.length % 3 === 0)) continue;
+      break;
+    }
+    if (o > floor) {
+      const opener = runs[o];
       const used = opener.count >= 2 && closer.count >= 2 ? 2 : 1;
       opener.count -= used;
       closer.count -= used;
-      for (let j = at + 1; j < k; j++) { const q = parts[j]; if (typeof q !== 'string') q.open = q.close = false; }
+      next[o] = at;
+      prev[at] = o;
+      if (opener.count === 0) unlink(o);
+      if (closer.count === 0) { const n = next[at]; unlink(at); at = n; }
+    } else {
+      bottom.set(kind, prev[at]);
+      const n = next[at];
+      if (!closer.open) unlink(at);
+      at = n;
     }
-  });
+  }
   return parts.map(p => typeof p === 'string' ? p : p.ch.repeat(p.count)).join('');
 }
 
 /** A label as shown: read as markdown, each line's blanks collapsed */
 function display(text: string): string {
-  return decodeLabel(flattenEmphasis(text)).replace(/\\n/g, '\n').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n');
+  return decodeBreaksAndEntities(flattenEmphasis(text)).replace(/\\n/g, '\n').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n');
 }
 
 /** The mind map `source` holds, its header on line `firstLine` */

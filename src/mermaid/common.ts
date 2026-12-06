@@ -23,8 +23,14 @@ export function decodeLabel(raw: string): string {
   let s = raw;
   const md = /^`([\s\S]*)`$/.exec(s);
   if (md) s = md[1].replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^\w*])[*_]([^*_]+)[*_](?![\w*])/g, '$1$2');
-  s = s.replace(/<br\s*\/?>/gi, '\n');
-  s = s.replace(/#(\d+|[a-zA-Z][a-zA-Z0-9]*);/g, (m, code: string) => {
+  return decodeBreaksAndEntities(s).replace(/\\n/g, md ? '\n' : '\\n');
+}
+
+/** `<br>` as a line break, and Mermaid's entity codes (#quot;, #9829;) and
+ *  HTML's character references decoded: what decodeLabel reads in any
+ *  label, markdown or not */
+export function decodeBreaksAndEntities(raw: string): string {
+  const s = raw.replace(/<br\s*\/?>/gi, '\n').replace(/#(\d+|[a-zA-Z][a-zA-Z0-9]*);/g, (m, code: string) => {
     if (/^\d+$/.test(code)) {
       const n = Number(code);
       return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : m;
@@ -32,7 +38,7 @@ export function decodeLabel(raw: string): string {
     const decoded = decodeHtmlCharacterReferences('&' + code + ';');
     return decoded === '&' + code + ';' ? m : decoded;
   });
-  return decodeHtmlCharacterReferences(s).replace(/\\n/g, md ? '\n' : '\\n');
+  return decodeHtmlCharacterReferences(s);
 }
 
 /** The style properties a diagram draws: colors, stroke width and dashes */

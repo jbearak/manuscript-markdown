@@ -85,6 +85,20 @@ describe('mind maps: reading', () => {
     expect(labels).toEqual(['x * 3 * y', 'bold italic here', 'snake_case_name and 2 * 3 * 4', 'under and *escaped*', 'a * b']);
   });
 
+  it('keeps an escaped asterisk, whatever the label is wrapped in', () => {
+    const labels = parse('  r\n    a["`\\*literal\\*`"]\n    b[`\\*literal\\*`]\n    `\\*literal\\*`').root!.children.map(n => n.label);
+    expect(labels).toEqual(['*literal*', '`*literal*`', '`*literal*`']);
+  });
+
+  it('reads a long run of unmatched emphasis markers in linear time', () => {
+    // Some 6 ms here; over 300 ms with each closer searched back over
+    // every run before it
+    const label = 'x* '.repeat(16000);
+    const start = performance.now();
+    expect(parse('  n[' + label + ']').root!.label).toBe(label.trim());
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+
   it('reads bare text and shape text with the characters Mermaid allows in them', () => {
     // ] is text outside a shape, [ inside one
     const root = parse('  r\n    Read options]    Write report\n    n[A [B]').root!;
