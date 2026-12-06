@@ -207,12 +207,34 @@ function readStyles(styles: string[], line: number): QuadrantPointStyle {
   return out;
 }
 
+/** `text` with the last ; taken off each line on which `word` is followed
+ *  by a colon, characters other than spaces up to a #, and a ; after that,
+ *  as Mermaid's /word.*:\S*#.*;/g takes it off before its lexer; in one
+ *  pass along the line, where that regex backtracks for seconds on a long
+ *  one */
+function dropStyleSemicolon(text: string, word: string): string {
+  // Lines as the regex's . ends them
+  return text.split(/(\n|\u2028|\u2029)/).map(line => {
+    const at = line.indexOf(word);
+    if (at < 0) return line;
+    // Whether the characters since the last colon are all other than spaces
+    let afterColon = false, hash = -1;
+    for (let i = at + word.length; i < line.length && hash < 0; i++) {
+      const c = line[i];
+      if (c === ':') afterColon = true;
+      else if (/\s/.test(c)) afterColon = false;
+      else if (c === '#' && afterColon) hash = i;
+    }
+    const semicolon = line.lastIndexOf(';');
+    return hash >= 0 && semicolon > hash ? line.slice(0, semicolon) + line.slice(semicolon + 1) : line;
+  }).join('');
+}
+
 /** The quadrant chart `source` holds, its header on line `firstLine` */
 export function parseQuadrantChart(source: string, firstLine = 1): QuadrantChart {
-  const src = source.replace(/\r\n?/g, '\n')
-    .replace(/%%\{[\s\S]*?\}%%/g, d => d.replace(/[^\n]/g, ''))
-    .replace(/style.*:\S*#.*;/g, s => s.slice(0, -1))
-    .replace(/classDef.*:\S*#.*;/g, s => s.slice(0, -1));
+  const cleaned = source.replace(/\r\n?/g, '\n')
+    .replace(/%%\{[\s\S]*?\}%%/g, d => d.replace(/[^\n]/g, ''));
+  const src = dropStyleSemicolon(dropStyleSemicolon(cleaned, 'style'), 'classDef');
   const tokens = tokenize(src, firstLine);
   let k = 0;
   const peek = () => tokens[k];

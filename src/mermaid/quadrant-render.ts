@@ -48,8 +48,11 @@ function wrap(s: string, size: number, width: number, bold = false): string[] {
   if (!s) return [];
   const lines = wrapTextBreakingWords(s, size, Math.max(1, width), bold);
   if (lines.length <= P.maxLines) return lines;
+  // Characters off its end till it fits with the …, its width taken down
+  // by each one's, as textWidth sums them
   const last = [...lines[P.maxLines - 1]];
-  while (last.length && textWidth(last.join('') + '…', size, bold) > width) last.pop();
+  let w = textWidth(last.join('') + '…', size, bold);
+  while (last.length && w > width) w -= textWidth(last.pop()!, size, bold);
   return [...lines.slice(0, P.maxLines - 1), last.join('').trimEnd() + '…'];
 }
 

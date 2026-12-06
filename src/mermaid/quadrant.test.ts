@@ -167,6 +167,34 @@ describe('quadrant charts: reading', () => {
     }
   });
 
+  it('reads a long line of style text quickly, its last ; dropped in one pass', () => {
+    // Mermaid's regex for a style line's ; backtracks on this for seconds
+    const start = performance.now();
+    const r = renderMermaid('quadrantChart\n  title ' + 'style:'.repeat(2000));
+    // About 3 ms here; the regex took 6 s
+    expect(performance.now() - start).toBeLessThan(25);
+    expect(r.ok).toBe(true);
+    // And the rule is kept: the last ; of a line with style, a colon and a # goes
+    expect(parse('title style:#abc; x;').title).toBe('style:#abc; x');
+    expect(parse('title style: #abc;').title).toBe('style: #abc;');
+  });
+
+  it('cuts a sixth line of zero-width marks short quickly', () => {
+    // A sixth line full of x's ending in a run of combining marks, which
+    // the … takes off one by one; where the line ends depends on the
+    // widths, so a range of lengths before it
+    let slowest = 0;
+    for (let k = 120; k <= 170; k++) {
+      const source = 'quadrantChart\n  quadrant-1 ' + 'x '.repeat(k) + 'x' + '\u0301'.repeat(48000) + ' x'.repeat(100);
+      const start = performance.now();
+      const r = renderMermaid(source);
+      slowest = Math.max(slowest, performance.now() - start);
+      expect(r.ok).toBe(true);
+    }
+    // About 20 ms here at its slowest; remeasuring the line each time took 16 s
+    expect(slowest).toBeLessThan(150);
+  });
+
   it('draws the PNG of the largest points it allows quickly, and refuses points whose circles cover too much', () => {
     const big = (n: number, style: string) => 'quadrantChart\n' + Array.from({ length: n }, (_, i) => '  p' + i + ': [0.' + (i % 10) + ', 0.5] ' + style).join('\n');
     for (const source of [big(MAX_POINTS, ''), big(20, 'radius: 100, stroke-width: 20px'), big(MAX_POINTS, 'radius: 7, stroke-width: 4px')]) {
