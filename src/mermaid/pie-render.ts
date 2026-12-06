@@ -46,8 +46,9 @@ export function renderPie(chart: PieChart): Scene {
   const values = Number.isFinite(raw.reduce((a, b) => a + b, 0)) ? raw : raw.map(v => v / max);
   const total = values.reduce((a, b) => a + b, 0);
   const percent = values.map(v => v / total * 100);
-  // NaN, where all are 0, is under 1% too
-  const drawn = chart.slices.map((_, i) => i).filter(i => percent[i] >= P.minPercent);
+  // NaN, where all are 0, is under 1% too; a share a rounding error
+  // under 1% (a hundred slices of 0.3) is 1%
+  const drawn = chart.slices.map((_, i) => i).filter(i => percent[i] >= P.minPercent - 1e-9);
   const drawnTotal = drawn.reduce((a, i) => a + values[i], 0);
 
   const R = P.radius;

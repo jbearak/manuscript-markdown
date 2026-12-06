@@ -140,6 +140,9 @@ describe('pie charts: drawing', () => {
     const two = scene('\n  "a" : 980\n  "b" : 10\n  "c" : 10');
     expect(slices(two)).toHaveLength(3);
     expect(texts(two).map(t => t.lines[0]).filter(l => /%$/.test(l))).toEqual(['98%', '1%', '1%']);
+    // Exactly 1% each, though their sum in floating point is a little over 30
+    const hundred = scene(Array.from({ length: 100 }, (_, i) => '\n  "s' + i + '" : 0.3').join(''));
+    expect(slices(hundred)).toHaveLength(100);
   });
 
   it('draws one slice as a whole circle', () => {
