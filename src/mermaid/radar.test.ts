@@ -113,6 +113,12 @@ describe('radar charts: reading', () => {
     expect(parseRadar('\n\nradar-beta :\n  axis a').axes.length).toBe(1);
   });
 
+  it('keeps an empty title line from clearing the front matter\'s title, as Mermaid does', () => {
+    expect(parse('\n  title\n  axis a', 'title: Grades').title).toBe('Grades');
+    expect(parse('\n  title One\n  title\n  axis a', 'title: Grades').title).toBe('Grades');
+    expect(parse('\n  title One\n  title\n  axis a').title).toBeUndefined();
+  });
+
   it('drops comments, directives and accessibility lines', () => {
     const c = parse('\n  %% a comment\n  accTitle: Grades\n  accDescr: Two students\n  accDescr {\n    on two\n    lines\n  }\n  %%{init: {"theme": "dark"}}%%\n  axis a, b %% trailing\n  curve c{1, 2} %% more');
     expect(c.axes.length).toBe(2);
