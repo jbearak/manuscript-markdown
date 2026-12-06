@@ -120,10 +120,21 @@ export function fillColor(value: string): string | undefined {
   } else if ((m = /^#([0-9a-f]{6})([0-9a-f]{2})$/.exec(v))) {
     rgb = [0, 2, 4].map(i => parseInt(m![1].slice(i, i + 2), 16));
     alpha = parseInt(m[2], 16) / 255;
+  } else if ((m = /^#([0-9a-f]{3})([0-9a-f])$/.exec(v))) {
+    // #RGBA, as #RRGGBBAA
+    rgb = m[1].split('').map(c => parseInt(c + c, 16));
+    alpha = parseInt(m[2] + m[2], 16) / 255;
   }
   if (!rgb || alpha === undefined) return parseColor(value);
   const a = Math.max(0, Math.min(1, alpha));
   return '#' + rgb.map(c => Math.round(Math.min(255, c) * a + 255 * (1 - a)).toString(16).padStart(2, '0')).join('');
+}
+
+/** The decimal places a number is written to, as 0.001 or 1e-3 has three,
+ *  up to what a double holds */
+function decimalPlaces(n: number): number {
+  const [mantissa, exponent] = String(n).split('e');
+  return Math.min(15, Math.max(0, (mantissa.split('.')[1] ?? '').length - Number(exponent ?? 0)));
 }
 
 const BLOCKS: Record<string, BlockKind> = { loop: 'loop', alt: 'alt', opt: 'opt', par: 'par', critical: 'critical', break: 'break', rect: 'rect' };
@@ -139,7 +150,7 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
   const chart: SequenceChart = { participants: new Map(), boxes: [], events: [] };
   let openBox: number | undefined;
   const blocks: BlockKind[] = [];
-  let numbering: { next: number; step: number } | undefined;
+  let numbering: { next: number; step: number; places: number } | undefined;
 
   const touch = (id: string, line: number, kind?: ParticipantKind, label?: string): void => {
     let p = chart.participants.get(id);
@@ -147,10 +158,12 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       if (chart.participants.size >= MAX_PARTICIPANTS) throw new MermaidError('Too many participants to draw (at most ' + MAX_PARTICIPANTS + ')', line);
       p = { id, label: id, kind: kind ?? 'participant' };
       chart.participants.set(id, p);
-      if (openBox !== undefined && kind) {
-        p.box = openBox;
-        chart.boxes[openBox].members.push(id);
-      }
+    }
+    // Declared in a box: in it, where a message named it before, too; one
+    // already in a box stays in the first
+    if (openBox !== undefined && kind && p.box === undefined) {
+      p.box = openBox;
+      chart.boxes[openBox].members.push(id);
     }
     if (kind) p.kind = kind;
     if (label !== undefined) p.label = label;
@@ -163,7 +176,7 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
   for (const { text: t, line } of stmts) {
     let m: RegExpExecArray | null;
     // Dropped: accessibility, links, properties and details
-    if (/^(?:accTitle\s*:|accDescr\b|links?\s|properties\s|details\s)/.test(t)) continue;
+    if (/^(?:accTitle\s*:|accDescr(?=[\s:{]|$)|links?\s|properties\s|details\s)/.test(t)) continue;
     if ((m = /^title(?:\s*:\s*|\s+)(.*)$/.exec(t))) {
       chart.title = textOf(m[1]);
       continue;
@@ -174,7 +187,8 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       else {
         const nums = args ? args.split(/\s+/).map(Number) : [];
         if (nums.length > 2 || nums.some(n => !Number.isFinite(n))) throw new MermaidError('Expected autonumber, autonumber off, or autonumber with a start and a step', line);
-        numbering = { next: nums[0] ?? 1, step: nums[1] ?? 1 };
+        const start = nums[0] ?? 1, step = nums[1] ?? 1;
+        numbering = { next: start, step, places: Math.max(decimalPlaces(start), decimalPlaces(step)) };
       }
       continue;
     }
@@ -188,6 +202,8 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
     if (/^(create|destroy)\s/.test(t)) throw new MermaidError('Creating and destroying participants is not supported yet', line);
     if ((m = /^box(?:\s+(.*))?$/.exec(t))) {
       if (openBox !== undefined) throw new MermaidError('A box can\'t be inside another box', line);
+      // Boxes group participants: at the top level, as Mermaid has them
+      if (blocks.length) throw new MermaidError('A box can\'t be inside a ' + blocks[blocks.length - 1] + ' block', line);
       let rest = (m[1] ?? '').trim();
       let fill: string | undefined;
       const color = /^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}\b|[a-zA-Z]+)\s*(.*)$/.exec(rest);
@@ -208,19 +224,21 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       else throw new MermaidError('end without a block', line);
       continue;
     }
-    if ((m = /^(loop|alt|opt|par|critical|break|rect)\b\s*(.*)$/.exec(t))) {
+    // A keyword alone or before a space, so loop-worker->>B is a message
+    if ((m = /^(loop|alt|opt|par|critical|break|rect)(?:\s+(.*))?$/.exec(t))) {
       const block = BLOCKS[m[1]];
       if (block === 'rect') {
-        const fill = fillColor(m[2]);
+        const fill = fillColor(m[2] ?? '');
         if (!fill) throw new MermaidError('Expected a color after rect', line);
-        push({ kind: 'start', block, text: '', fill: fill === 'none' ? undefined : fill }, line);
-      } else push({ kind: 'start', block, text: textOf(m[2]) }, line);
+        // 'none' for a transparent one, drawn with no ground
+        push({ kind: 'start', block, text: '', fill }, line);
+      } else push({ kind: 'start', block, text: textOf(m[2] ?? '') }, line);
       blocks.push(block);
       continue;
     }
-    if ((m = /^(else|and|option)\b\s*(.*)$/.exec(t))) {
+    if ((m = /^(else|and|option)(?:\s+(.*))?$/.exec(t))) {
       if (blocks[blocks.length - 1] !== SECTIONS[m[1]]) throw new MermaidError(m[1] + ' outside ' + (m[1] === 'else' ? 'alt' : m[1] === 'and' ? 'par' : 'critical'), line);
-      push({ kind: 'section', text: textOf(m[2]) }, line);
+      push({ kind: 'section', text: textOf(m[2] ?? '') }, line);
       continue;
     }
     if ((m = /^(activate|deactivate)\s+(.+)$/.exec(t))) {
@@ -252,8 +270,8 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       const event: SequenceEvent = { kind: 'message', from, to, text: textOf(label), line: lineKind, head, both, activate: sign === '+', deactivate: sign === '-' };
       if (numbering) {
         event.number = numbering.next;
-        // In hundredths, so 0.1 steps add up as written
-        numbering.next = Math.round((numbering.next + numbering.step) * 100) / 100;
+        // To the places of the start and step, so 0.1 steps add up as written
+        numbering.next = Number((numbering.next + numbering.step).toFixed(numbering.places));
       }
       push(event, line);
       continue;

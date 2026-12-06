@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { maxOf } from '../arrays';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
 import { renderMermaid } from './index';
@@ -170,3 +171,68 @@ describe('sequence diagrams: export', () => {
     expect(r.ok && r.diagram.kind).toBe('sequence diagram');
   });
 });
+
+describe('sequence diagrams: edge cases', () => {
+  const rects = (shapes: Shape[]) => shapes.filter((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect');
+  const bars = (shapes: Shape[]) => rects(shapes).filter(r => r.paint.fill === S.activationFill);
+  const loopOf = (shapes: Shape[]) => {
+    const d = (shapes.find(x => x.kind === 'path') as Extract<Shape, { kind: 'path' }>).d;
+    const n = d.match(/-?[\d.]+/g)!.map(Number);
+    return { x0: n[0], y0: n[1], xBack: n[n.length - 2], y1: n[n.length - 1] };
+  };
+
+  it('blends a four-digit hex color\'s alpha, as its eight-digit form\'s', () => {
+    expect(fillColor('#f008')).toBe(fillColor('#ff000088')!);
+    expect(fillColor('#f008')).not.toBe('#ff0000');
+  });
+
+  it('puts a participant a message named first in the box it\'s declared in', () => {
+    const chart = parse('  A->>B: hi\n  box Team\n  participant A\n  end');
+    expect(chart.boxes[0].members).toEqual(['A']);
+    expect(chart.participants.get('A')!.box).toBe(0);
+  });
+
+  it('says a box can\'t be in a block, rather than closing the block at the box\'s end', () => {
+    const r = renderMermaid('sequenceDiagram\n  loop Daily\n  box Team\n  participant A\n  end\n  A->>B: ping\n  end');
+    expect(r.ok ? '' : r.error).toBe('A box can\'t be inside a loop block (line 3)');
+  });
+
+  it('reads a name that starts with a block\'s keyword as a name', () => {
+    expect(messages('  participant loop-worker\n  loop-worker->>B: ping\n  and-worker->>B: pong').map(m => m.from)).toEqual(['loop-worker', 'and-worker']);
+    expect(parse('  loop\n  A->>B: m\n  end').events[0]).toEqual({ kind: 'start', block: 'loop', text: '' });
+  });
+
+  it('draws a transparent rect with no ground', () => {
+    const s = scene('  rect transparent\n  A->>B: m\n  end');
+    expect(rects(s.shapes).some(r => r.paint.fill === S.rectFill)).toBe(false);
+    expect(rects(scene('  rect rgb(1, 2, 3)\n  A->>B: m\n  end').shapes).some(r => r.paint.fill === '#010203')).toBe(true);
+  });
+
+  it('numbers messages by steps finer than a hundredth as written', () => {
+    expect(messages('  autonumber 0 0.001\n  A->>B: a\n  A->>B: b\n  A->>B: c').map(m => m.number)).toEqual([0, 0.001, 0.002]);
+    expect(texts(scene('  autonumber 0 0.001\n  A->>B: a\n  A->>B: b').shapes)).toContain('0.001');
+  });
+
+  it('spaces lifelines for a message\'s text past its sender\'s inner bars', () => {
+    const s = scene('  participant A\n  participant B\n' + '  activate A\n'.repeat(8) + '  A->>B: ' + 'M'.repeat(40));
+    const barsRight = maxOf(bars(s.shapes).map(r => r.x + r.w), 0);
+    const patch = rects(s.shapes).find(r => r.paint.fill === THEME.background && !r.paint.stroke)!;
+    expect(patch.x).toBeGreaterThanOrEqual(barsRight);
+  });
+
+  it('brings a self message that activates back to its new bar, which starts there', () => {
+    const s = scene('  A->>+B: call\n  B->>+B: recurse');
+    const [outer, inner] = bars(s.shapes).sort((p, q) => p.x - q.x);
+    const loop = loopOf(s.shapes);
+    expect(loop.x0).toBeCloseTo(outer.x + outer.w, 5);
+    expect(loop.xBack).toBeGreaterThan(loop.x0);
+    expect(inner.y).toBeCloseTo(loop.y1, 5);
+  });
+
+  it('ends a bar deactivated after a self message where the message comes back', () => {
+    const s = scene('  A->>+B: call\n  B->>B: work\n  deactivate B');
+    const bar = bars(s.shapes)[0];
+    expect(bar.y + bar.h).toBeCloseTo(loopOf(s.shapes).y1, 5);
+  });
+});
+

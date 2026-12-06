@@ -53,6 +53,26 @@ export function renderSequence(chart: SequenceChart): Scene {
       : e.kind === 'start' || e.kind === 'section' ? textBlock(e.text, S.blockFontSize, S.blockLineHeight) : undefined);
   const noteWidth = (b: Block) => Math.max(S.noteMinWidth, b.w + 2 * S.notePadX);
 
+  // Each message's activation depths, as the drawing below reads them: its
+  // sender's as it leaves, its receiver's as it arrives
+  const depths: Array<[number, number] | undefined> = [];
+  {
+    const depth = ids.map(() => 0);
+    chart.events.forEach((e, k) => {
+      if (e.kind === 'activate') depth[index.get(e.actor)!]++;
+      else if (e.kind === 'deactivate') depth[index.get(e.actor)!] = Math.max(0, depth[index.get(e.actor)!] - 1);
+      else if (e.kind === 'message') {
+        const a = index.get(e.from)!, b = index.get(e.to)!;
+        const sender = depth[a];
+        if (e.activate) depth[b]++;
+        depths[k] = [sender, depth[b]];
+        if (e.deactivate) depth[a] = Math.max(0, depth[a] - 1);
+      }
+    });
+  }
+  /** How far right of a lifeline's bar's edge an inner bar's is */
+  const inset = (depth: number): number => Math.max(0, depth - 1) * S.activationOffset;
+
   // Spacing: the least distance between each two lifelines, i < j
   const need = new Map<number, Map<number, number>>();
   const require = (i: number, j: number, d: number): void => {
@@ -80,9 +100,11 @@ export function renderSequence(chart: SequenceChart): Scene {
     if (e.kind === 'message') {
       const a = index.get(e.from)!, b = index.get(e.to)!;
       const numbered = e.number !== undefined ? 2 * badgeRadius(e.number) + (e.both ? S.arrowLength : 0) : 0;
-      if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered);
+      const [from, to] = depths[k]!;
+      // The left one's inner bars take room from the text between them
+      if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered + inset(a < b ? from : to));
       else {
-        const reach = half + Math.max(S.selfLoopWidth, S.labelGap + t!.w) + S.labelPadX;
+        const reach = half + inset(Math.max(from, to)) + Math.max(S.selfLoopWidth, S.labelGap + t!.w) + S.labelPadX;
         if (a + 1 < n) require(a, a + 1, reach);
         else extraRight = Math.max(extraRight, reach);
       }
@@ -166,7 +188,7 @@ export function renderSequence(chart: SequenceChart): Scene {
     return { fill: box.fill, lo, hi };
   });
   const groundAt = (x: number): string => {
-    for (let k = frames.length - 1; k >= 0; k--) if (frames[k].kind === 'rect' && frames[k].fill) return frames[k].fill!;
+    for (let k = frames.length - 1; k >= 0; k--) if (frames[k].kind === 'rect' && frames[k].fill !== 'none') return frames[k].fill ?? S.rectFill;
     for (const span of boxSpans) if (span && span.fill && x >= span.lo && x <= span.hi) return span.fill;
     return THEME.background;
   };
@@ -190,20 +212,25 @@ export function renderSequence(chart: SequenceChart): Scene {
         const a = index.get(e.from)!, b = index.get(e.to)!;
         const paint: Paint = { stroke: S.messageColor, strokeWidth: S.messageWidth, dash: e.line === 'dotted' ? S.dottedDash : undefined };
         const arrowY = y + t!.h + (t!.h ? S.labelGap : 0);
-        if (e.activate) open[b].push(arrowY);
         if (a === b) {
-          const x0 = edge(a, 1), x1 = x0 + S.selfLoopWidth, y1 = arrowY + S.selfLoopHeight;
+          // It leaves its bar, and comes back to the one it activates,
+          // which starts there
+          const x0 = edge(a, 1), y1 = arrowY + S.selfLoopHeight;
+          if (e.activate) open[b].push(y1);
+          const xBack = edge(a, 1), x1 = Math.max(x0, xBack) + S.selfLoopWidth;
           text(shapes.messages, Math.max(x0, xs[a] + half) + S.labelGap, y + t!.h / 2, t!.lines, S.messageFontSize, S.messageLineHeight, S.textColor, 'start');
-          shapes.messages.push({ kind: 'path', d: 'M' + num(x0) + ' ' + num(arrowY) + ' C' + num(x1) + ' ' + num(arrowY) + ' ' + num(x1) + ' ' + num(y1) + ' ' + num(x0 + headRoom(e.head)) + ' ' + num(y1), paint });
-          pushHead(shapes.messages, e.head, x0, y1, -1);
+          shapes.messages.push({ kind: 'path', d: 'M' + num(x0) + ' ' + num(arrowY) + ' C' + num(x1) + ' ' + num(arrowY) + ' ' + num(x1) + ' ' + num(y1) + ' ' + num(xBack + headRoom(e.head)) + ' ' + num(y1), paint });
+          pushHead(shapes.messages, e.head, xBack, y1, -1);
           if (e.both) pushHead(shapes.messages, e.head, x0, arrowY, -1);
           if (e.number !== undefined) pushNumber(shapes.messages, e.number, x0, arrowY);
           reach(xs[a] - half, Math.max(x1, Math.max(x0, xs[a] + half) + S.labelGap + t!.w));
-          lastY = arrowY;
+          // Where it comes back, which a deactivate after it ends a bar at
+          lastY = y1;
           y = y1 + S.rowGap;
           // Its bar ends where it comes back
           if (e.deactivate) closeBar(a, y1);
         } else {
+          if (e.activate) open[b].push(arrowY);
           const dir = b > a ? 1 : -1;
           const from = edge(a, dir as 1 | -1), to = edge(b, (-dir) as 1 | -1);
           patched(shapes.messages, (from + to) / 2, y + t!.h / 2, t!, S.messageFontSize, S.messageLineHeight, S.textColor);
@@ -271,7 +298,8 @@ export function renderSequence(chart: SequenceChart): Scene {
         const left = f.minX - S.blockPad;
         let right = f.maxX + S.blockPad;
         if (f.kind === 'rect') {
-          grounds.push({ order: f.order, shape: { kind: 'rect', x: left, y: f.top, w: right - left, h: bottom - f.top, paint: { fill: f.fill ?? S.rectFill } } });
+          // A transparent one ('none') has none
+          if (f.fill !== 'none') grounds.push({ order: f.order, shape: { kind: 'rect', x: left, y: f.top, w: right - left, h: bottom - f.top, paint: { fill: f.fill ?? S.rectFill } } });
         } else {
           const tab = textBlock(f.kind, S.blockFontSize, S.blockLineHeight, undefined, true);
           const tabW = tab.w + 2 * S.tabPadX;
@@ -395,7 +423,8 @@ function pushNumber(out: Shape[], n: number, x: number, y: number): void {
 
 /** A message's number as shown: to two decimals at most, as 1.25 */
 function numberText(n: number): string {
-  return String(Math.round(n * 100) / 100);
+  // As the parser rounded it to its start's and step's places
+  return String(Number(n.toPrecision(15)));
 }
 
 /** Half a number's badge's width: a disc, wider for more digits */
