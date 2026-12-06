@@ -113,10 +113,13 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
   const classes: Array<{ ids: string[]; names: string[] }> = [];
   let pos = 0, anon = 0, cells = 0;
 
+  // The line of a position, counted on from the last one asked for, as
+  // they're asked for in order (from the start again for an earlier one)
+  let counted = 0, lineNo = firstLine;
   const lineAt = (at: number) => {
-    let n = firstLine;
-    for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) n++;
-    return n;
+    if (at < counted) { counted = 0; lineNo = firstLine; }
+    for (let i = text.indexOf('\n', counted); i >= 0 && i < at; i = text.indexOf('\n', counted)) { lineNo++; counted = i + 1; }
+    return lineNo;
   };
   const fail = (message: string, at = pos): never => { throw new MermaidError(message, lineAt(at)); };
   const eat = (re: RegExp): RegExpExecArray | null => {

@@ -222,6 +222,19 @@ describe('block diagrams: errors', () => {
     expect(performance.now() - t).toBeLessThan(1000);
   });
 
+  it('reads style lines in time that grows with their number, not its square', () => {
+    const src = (n: number) => 'block\n' + Array.from({ length: n }, (_, i) => '  b' + i + '\n  style b' + i + ' fill:#f00').join('\n');
+    const best = (n: number) => {
+      const s = src(n);
+      let min = Infinity;
+      for (let k = 0; k < 5; k++) { const t = performance.now(); parseBlockDiagram(s); min = Math.min(min, performance.now() - t); }
+      return min;
+    };
+    best(1500);
+    // Four times the lines in under eight times the time; the square would be sixteen
+    expect(best(1500) / best(375)).toBeLessThan(8);
+  });
+
   it('never throws on any text', () => {
     const piece = fc.constantFrom('block', 'block-beta', 'block:g', 'end', 'columns 2', 'columns auto', 'space', 'space:2', 'a', 'b', ':2',
       '["x"]', '("y")', '(("z"))', '{"d"}', '<["r"]>(right)', '<["xy"]>(x, y)', '-->', '---', '==>', '-.->', '-- "l" -->', '<-->', '~~~',
