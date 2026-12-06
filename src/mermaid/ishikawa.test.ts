@@ -156,6 +156,8 @@ describe('Ishikawa diagrams: reading', () => {
     // A comment after the value
     expect(parseIshikawa('ishikawa\n  E', 1, 'config:\n  ishikawa:\n    diagramPadding: 40 # px').padding).toBe(40);
     expect(parseIshikawa('ishikawa\n  E', 1, 'config:\n  ishikawa:\n    diagramPadding: "24"   # quoted').padding).toBe(24);
+    // Quoted keys
+    expect(parseIshikawa('ishikawa\n  E', 1, '"config":\n  \'ishikawa\':\n    "diagramPadding": 40 # px').padding).toBe(40);
     const plain = scene('ishikawa\n  E'), padded = renderMermaid('---\nconfig:\n  ishikawa:\n    diagramPadding: 40\n---\nishikawa\n  E');
     expect(padded.ok && padded.diagram.width).toBeCloseTo(plain.width + 2 * (40 - I.margin), 5);
   });

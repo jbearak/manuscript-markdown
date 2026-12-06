@@ -63,16 +63,18 @@ function diagramPadding(yaml: string | undefined): number | undefined {
   const path: Array<{ indent: number; key: string }> = [];
   let padding: number | undefined;
   for (const line of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([\w-]+)\s*:\s*(.*?)\s*$/.exec(line);
+    // A key, quoted or not, and its value
+    const m = /^(\s*)(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*:\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
+    const key = m[2] ?? m[3] ?? m[4];
     while (path.length && path[path.length - 1].indent >= m[1].length) path.pop();
-    if (m[2] === 'diagramPadding' && path.map(p => p.key).join('.') === 'config.ishikawa') {
+    if (key === 'diagramPadding' && path.map(p => p.key).join('.') === 'config.ishikawa') {
       // To a comment (a # after a blank), unquoted
-      const value = m[3].replace(/(^|\s)#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+      const value = m[5].replace(/(^|\s)#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
       const n = Number(value);
       if (value !== '' && Number.isFinite(n) && n >= 0) padding = n;
     }
-    path.push({ indent: m[1].length, key: m[2] });
+    path.push({ indent: m[1].length, key });
   }
   return padding;
 }
