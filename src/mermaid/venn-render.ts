@@ -11,12 +11,12 @@
 // overlap is drawn as its own shape, filled with the color their tints
 // laid one over another show: every circle's tint first, then each
 // group's overlap, pairs first, then threes, and so on, each over the
-// smaller groups' within it; a part a later one covers whole is left out,
-// and once the overlaps drawn cover V.overlapBudget times the picture's
-// box (as many sets each overlapping all the others would), deeper ones
-// are left out too, their part showing the tint of the overlap round it,
-// so the PNG beside the SVG draws quickly. Outlines go over every
-// fill, then labels. A
+// smaller groups' within it. Once the overlaps cover V.overlapBudget
+// times the picture's box (as many sets each overlapping all the others
+// would), deeper ones are left out, their part showing the tint of the
+// overlap round it, so the PNG beside the SVG draws quickly; then, of
+// the paints left, one another of them covers whole is left out.
+// Outlines go over every fill, then labels. A
 // union's own fill (style A,B fill:…) is solid over the tints, as
 // Mermaid draws it. Sets take the categorical palette's colors in the
 // order written; a set's label is its color darkened, as Mermaid's is;
@@ -99,7 +99,7 @@ function overlappingGroups(circles: readonly Circle[]): Array<{ members: number[
   return out;
 }
 
-/** Of `groups`, those whose part no group drawn after it covers whole:
+/** Of `groups`, those whose part no other of them covers whole:
  *  none of one more circle overlapping on all of it. Where circles are
  *  one (A and B, say), the parts of A, of B and of A∩B are one, and only
  *  A∩B's is drawn */
@@ -136,10 +136,16 @@ export function renderVenn(chart: VennChart): Scene {
   });
 
   const shapes: Shape[] = [];
+  // The paints within the budget, then of those, the ones no other of
+  // them covers: a fill whose cover is past the budget stays
   let budget = V.overlapBudget * V.width * V.height;
-  for (const { members, area } of uncovered(overlappingGroups(list), list.length)) {
-    if (members.every(i => looks[i].alpha === 0)) continue;
-    if (members.length > 1 && (budget -= area) < 0) break;
+  const painted: Array<{ members: number[]; area: number }> = [];
+  for (const g of overlappingGroups(list)) {
+    if (g.members.every(i => looks[i].alpha === 0)) continue;
+    if (g.members.length > 1 && (budget -= g.area) < 0) break;
+    painted.push(g);
+  }
+  for (const { members } of uncovered(painted, list.length)) {
     let fill = '#ffffff';
     for (const i of members) fill = composite(looks[i].base, looks[i].alpha, fill);
     if (members.length === 1) {

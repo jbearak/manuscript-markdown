@@ -298,6 +298,18 @@ describe('Venn diagrams: drawing', () => {
     expect(outlines(s).map(o => o.paint.stroke)).toEqual(['#ff0000', '#ff0000']);
   });
 
+  it('keeps a fill whose covering overlap is past the budget, and isn\'t drawn', () => {
+    const names = Array.from({ length: 10 }, (_, i) => 'S' + i);
+    const s = scene(names.map(n => '  set ' + n).concat(names.flatMap((a, i) => names.slice(i + 1).map(b => '  union ' + a + ',' + b + ':8'))).join('\n')
+      + '\n  set X\n  set Y:11\n  union X,Y:10\n  style X fill:#ffff00, fill-opacity:1\n  style Y fill:none');
+    // X lies inside Y: the X∩Y overlap would cover X's fill, but the
+    // overlaps of the ten use up the budget before it
+    const x = outlines(s)[10];
+    const fills = s.shapes.filter(f => f.kind !== 'text' && f.paint.fill === '#ffff00');
+    expect(fills.length).toBeGreaterThan(0);
+    for (const f of fills) if (f.kind === 'ellipse') expect([f.cx, f.cy, f.rx]).toEqual([x.cx, x.cy, x.rx]);
+  });
+
   it('draws a part a later one covers whole only once', () => {
     const s = scene('  set A\n  set B\n  set C\n  union A,B:10\n  union A,C:2.5\n  union B,C:2.5');
     // A and B are one circle: A∩B is all of it, and A∩C, B∩C and A∩B∩C one lens
