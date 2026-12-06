@@ -556,4 +556,35 @@ describe('git graphs: as Mermaid reads and places them', () => {
     // Over several lines, the comment after its close
     expect(texts(draw('%%{init: {\n  "gitGraph": {"showCommitLabel": false}\n}}%% %% hide\ngitGraph\ncommit id:"base"')).map(t => t.lines[0])).toEqual(['main']);
   });
+
+  it('spaces commits where labels or tags would cross, whichever branch they\'re on, and only there', () => {
+    // Whether two convex polygons overlap, by separating axes
+    const overlap = (a: ReadonlyArray<readonly [number, number]>, b: ReadonlyArray<readonly [number, number]>) => {
+      for (const poly of [a, b]) for (let i = 0; i < poly.length; i++) {
+        const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % poly.length];
+        const nx = y2 - y1, ny = x1 - x2;
+        const pa = a.map(p => p[0] * nx + p[1] * ny), pb = b.map(p => p[0] * nx + p[1] * ny);
+        if (Math.max(...pa) <= Math.min(...pb) + 0.01 || Math.max(...pb) <= Math.min(...pa) + 0.01) return false;
+      }
+      return true;
+    };
+    const boxes = (s: Scene) => s.shapes.flatMap(x => {
+      if (x.kind === 'rect' && x.paint.fill === G.labelFill) return [[[x.x, x.y], [x.x + x.w, x.y], [x.x + x.w, x.y + x.h], [x.x, x.y + x.h]] as Array<[number, number]>];
+      if (x.kind === 'polygon' && (x.paint.fill === G.labelFill || x.paint.fill === G.tagFill)) return [x.points];
+      return [];
+    });
+    const sources = [
+      'gitGraph\ncommit id:"base"\nbranch feature\ncheckout main\ncommit id:"release-candidate-2026.12"\ncheckout feature\ncommit id:"preview" tag:"client-desktop-preview-2026.12.06" tag:"v2.1"',
+      '---\nconfig:\n  gitGraph:\n    rotateCommitLabel: false\n---\ngitGraph\ncommit id:"a fairly long commit label"\nbranch b\ncommit id:"x" tag:"a long tag on another branch"\ncheckout main\ncommit id:"another long label" tag:"and a tag"',
+    ];
+    for (const src of sources) {
+      const bs = boxes(draw(src));
+      for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) expect(overlap(bs[i], bs[j]), src + ' ' + i + ' ' + j).toBe(false);
+    }
+    // Where nothing would cross, Mermaid's step, labels turned or flat
+    for (const fm of ['', '---\nconfig:\n  gitGraph:\n    rotateCommitLabel: false\n---\n']) {
+      const xs = bullets(draw(fm + 'gitGraph\ncommit id:"base"\nbranch feature\ncommit id:"start"\ncheckout main\ncommit id:"release" tag:"release-candidate-2026.12"\ncheckout feature\ncommit id:"preview" tag:"preview-candidate-2026.12"')).map(b => b.cx);
+      for (let i = 1; i < xs.length; i++) expect(xs[i] - xs[i - 1]).toBeCloseTo(G.commitStep, 5);
+    }
+  });
 });

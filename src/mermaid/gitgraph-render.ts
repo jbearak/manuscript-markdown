@@ -22,13 +22,14 @@
 // categorical palette's, in the branches' order; a branch's name is in
 // white or near-black, whichever reads on it.
 //
-// Mermaid's fixed steps are kept, but left to right commits are spaced
-// further where the flat labels or tags of commits on one branch would overlap, and
-// branches where flat labels below one would meet tags above the next;
-// top down, branches are spaced so their names and flat labels keep apart.
-// Turned labels are left to run as long as they are, as Mermaid's do.
+// Mermaid's fixed steps are kept, but a commit goes further along where
+// its id's or tags' outlines would cross those of an earlier commit, on any
+// branch, every way; and branches are spaced further left to right where
+// flat labels below one would meet tags above the next, and top down so
+// their names and flat labels keep apart. Turned labels otherwise run as
+// long as they are, as Mermaid's do.
 
-import { maxOf } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { legibleText } from './common';
 import type { GitCommit, GitGraph } from './gitgraph-parse';
 import { num, type Scene, type Shape } from './scene';
@@ -72,7 +73,6 @@ function layout(graph: GitGraph): Layout {
   const rotate = graph.rotateCommitLabel;
   const labelled = (c: GitCommit) => graph.showCommitLabel && c.showLabel;
   const labelW = (c: GitCommit) => textWidth(c.id, G.labelFontSize);
-  const tagsW = (c: GitCommit) => maxOf(c.tags.map(t => textWidth(t, G.tagFontSize)), 0);
   const index = new Map(graph.branches.map((b, i) => [b.name, i]));
   const onLane = graph.branches.map(b => graph.commits.filter(c => c.branch === b.name));
 
@@ -107,33 +107,40 @@ function layout(graph: GitGraph): Layout {
     rank.push(graph.parallelCommits ? 1 + maxOf(c.parents.map(p => rank[p]), -1) : i);
   }
   const ranks = maxOf(rank, -1) + 1;
-  // Left to right, a commit is far enough along from the last one on its
-  // branch with a flat label, and the last with tags, for theirs not to
-  // overlap; those on other branches don't meet
-  const need = new Map<number, Array<readonly [number, number]>>();
-  if (!vertical) {
-    const half = (c: GitCommit) => labelW(c) / 2 + G.labelPad;
-    const right = (c: GitCommit) => tagsW(c) / 2 + G.tagPad;
-    const left = (c: GitCommit) => tagsW(c) / 2 + G.tagPad + G.tagPoint;
-    const lastLabel = new Map<string, number>(), lastTags = new Map<string, number>();
-    graph.commits.forEach((c, i) => {
-      const apart = (from: Map<string, number>, d: (a: GitCommit) => number) => {
-        const p = from.get(c.branch);
-        // Only from one placed before it: a head found by an id a later
-        // commit took may be further along than the commit after it
-        if (p !== undefined && rank[p] < rank[i] && d(graph.commits[p]) + G.gap > G.commitStep) {
-          if (!need.has(rank[i])) need.set(rank[i], []);
-          need.get(rank[i])!.push([rank[p], d(graph.commits[p]) + G.gap]);
-        }
-        from.set(c.branch, i);
-      };
-      if (!rotate && labelled(c)) apart(lastLabel, a => half(a) + half(c));
-      if (c.tags.length) apart(lastTags, a => right(a) + left(c));
+  // Each commit is a step along from the one before, or further where its
+  // id's or tags' outlines would cross those of a commit placed before it,
+  // on any branch. Outlines are taken with the way commits run as x (bottom
+  // up, flipped) and branches across as y.
+  const turn = ([x, y]: readonly [number, number]): readonly [number, number] =>
+    graph.direction === 'LR' ? [x, y] : graph.direction === 'TB' ? [y, x] : [-y, x];
+  const outlines = graph.commits.map(c => {
+    const b = lane.get(c.branch)!;
+    return marks(graph, c, vertical ? b : 0, vertical ? 0 : b).outlines.map(o => {
+      const pts = o.map(turn), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+      return { pts, x0: -maxOf(xs.map(v => -v)), x1: maxOf(xs), y0: -maxOf(ys.map(v => -v)), y1: maxOf(ys) };
     });
-  }
-  const along = [vertical ? 40 : 10];
-  for (let r = 1; r < ranks; r++) {
-    along.push(maxOf((need.get(r) ?? []).map(([from, d]) => along[from] + d), along[r - 1] + G.commitStep));
+  });
+  const byRank: number[][] = Array.from({ length: ranks }, () => []);
+  rank.forEach((r, i) => byRank[r].push(i));
+  const along: number[] = [];
+  const placed: number[] = [];
+  for (let r = 0; r < ranks; r++) {
+    let at = r === 0 ? (vertical ? 40 : 10) : along[r - 1] + G.commitStep;
+    for (let moved = true, passes = 0; moved && passes < 100; passes++) {
+      moved = false;
+      for (const i of byRank[r]) for (const a of outlines[i]) for (const j of placed) for (const b of outlines[j]) {
+        const from = along[rank[j]];
+        // Apart across, or already clear past it
+        if (a.y0 >= b.y1 || b.y0 >= a.y1 || at + a.x0 >= from + b.x1 + G.gap) continue;
+        const hit = crossing(b.pts, a.pts);
+        if (hit && at - from > hit[0] - G.gap && at - from < hit[1] + G.gap) {
+          at = from + hit[1] + G.gap;
+          moved = true;
+        }
+      }
+    }
+    along.push(at);
+    pushAll(placed, byRank[r]);
   }
   const last = along[along.length - 1];
   // Mermaid places commits bottom up with parallelCommits 20 px higher, the
@@ -276,62 +283,89 @@ function drawGraph(graph: GitGraph, L: Layout, ox: number, oy: number): Shape[] 
   // Their ids and tags
   graph.commits.forEach((c, i) => {
     const { x, y } = P(L.at[i]);
-    if (graph.showCommitLabel && c.showLabel) {
-      const w = textWidth(c.id, G.labelFontSize), pad = G.labelPad, lh = G.labelLineHeight;
-      const text = { kind: 'text' as const, lines: [c.id], size: G.labelFontSize, lineHeight: lh, color: G.textColor };
-      if (rotate) {
-        // Its upper end just below the commit, reading up to the right
-        const e = vertical ? { x: x - 14, y: y + 10 } : { x: x - 1, y: y + 17 };
-        const u = { x: SQRT1_2, y: -SQRT1_2 }, n = { x: SQRT1_2, y: SQRT1_2 };
-        const corner = (s: number, t: number): readonly [number, number] => [e.x + u.x * s + n.x * t, e.y + u.y * s + n.y * t];
-        const hh = lh / 2 + pad;
-        out.push({ kind: 'polygon', points: [corner(pad, -hh), corner(pad, hh), corner(-w - pad, hh), corner(-w - pad, -hh)], paint: { fill: G.labelFill } });
-        out.push({ ...text, x: e.x, y: e.y, anchor: 'end', rotate: -45 });
-      } else if (vertical) {
-        const right = x - 16;
-        out.push({ kind: 'rect', x: right - w - pad, y: y - labelHeight / 2, w: w + 2 * pad, h: labelHeight, paint: { fill: G.labelFill } });
-        out.push({ ...text, x: right, y, anchor: 'end' });
-      } else {
-        const top = y + 13.5;
-        out.push({ kind: 'rect', x: x - w / 2 - pad, y: top, w: w + 2 * pad, h: labelHeight, paint: { fill: G.labelFill } });
-        out.push({ ...text, x, y: top + labelHeight / 2, anchor: 'middle' });
-      }
-    }
-    if (c.tags.length) {
-      const w = maxOf(c.tags.map(t => textWidth(t, G.tagFontSize)), 0);
-      const body = w + 2 * G.tagPad, half = tagHeight / 2;
-      // Each tag in a frame where it points left from (0, 0) along x: above
-      // the commit left to right, turned below right of it otherwise
-      // Turned about a point 10 px above the commit, or, bottom up with
-      // parallelCommits, the commit itself, as Mermaid turns them
-      const tagLift = btParallel(graph) ? 0 : 10;
-      const place = (k: number): ((u: number, v: number) => readonly [number, number]) => {
-        if (!vertical) {
-          const tipX = x - body / 2 - G.tagPoint, ly = y - 19.2 - k * G.tagStep;
-          return (u, v) => [tipX + u, ly + v];
-        }
-        return (u, v) => {
-          const lv = v + k * G.tagStep;
-          return [x + (u - lv) * SQRT1_2 + 12, y - tagLift + (u + lv) * SQRT1_2 + 12];
-        };
-      };
-      [...c.tags].reverse().forEach((tag, k) => {
-        const f = place(k), p = G.tagPoint;
-        out.push({
-          kind: 'polygon', points: [f(0, 2), f(0, -2), f(p, -half), f(p + body, -half), f(p + body, half), f(p, half)],
-          paint: { fill: G.tagFill, stroke: G.tagStroke, strokeWidth: 1 },
-        });
-        const [hx, hy] = f(4, 0);
-        out.push({ kind: 'ellipse', cx: hx, cy: hy, rx: 1.5, ry: 1.5, paint: { fill: G.tagHole } });
-        const [tx, ty] = f(p + body / 2, 0);
-        out.push({
-          kind: 'text', x: tx, y: ty, lines: [tag], size: G.tagFontSize, lineHeight: G.tagLineHeight, anchor: 'middle', color: G.textColor,
-          ...(vertical ? { rotate: 45 } : {}),
-        });
-      });
-    }
+    pushAll(out, marks(graph, c, x, y).shapes);
   });
   return out;
+}
+
+type Outline = ReadonlyArray<readonly [number, number]>;
+
+/** The shifts s along x for which convex outline `a` moved by s meets `b`:
+ *  where the line y = 0 crosses their difference b - a, or undefined */
+function crossing(b: Outline, a: Outline): readonly [number, number] | undefined {
+  const d = b.flatMap(([px, py]) => a.map(([qx, qy]) => [px - qx, py - qy] as const));
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < d.length; i++) for (let k = i; k < d.length; k++) {
+    const [x1, y1] = d[i], [x2, y2] = d[k];
+    if ((y1 > 0 && y2 > 0) || (y1 < 0 && y2 < 0)) continue;
+    const xs = y1 === y2 ? [x1, x2] : [x1 + (x2 - x1) * (0 - y1) / (y2 - y1)];
+    for (const x of xs) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+  }
+  return lo <= hi ? [lo, hi] : undefined;
+}
+const rectOutline = (x: number, y: number, w: number, h: number): Outline => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+
+/** Commit `c`'s id and tags, its center at (x, y), and the outline of each */
+function marks(graph: GitGraph, c: GitCommit, x: number, y: number): { shapes: Shape[]; outlines: Outline[] } {
+  const out: Shape[] = [], outlines: Outline[] = [];
+  const vertical = graph.direction !== 'LR', rotate = graph.rotateCommitLabel;
+  if (graph.showCommitLabel && c.showLabel) {
+    const w = textWidth(c.id, G.labelFontSize), pad = G.labelPad, lh = G.labelLineHeight;
+    const text = { kind: 'text' as const, lines: [c.id], size: G.labelFontSize, lineHeight: lh, color: G.textColor };
+    if (rotate) {
+      // Its upper end just below the commit, reading up to the right
+      const e = vertical ? { x: x - 14, y: y + 10 } : { x: x - 1, y: y + 17 };
+      const u = { x: SQRT1_2, y: -SQRT1_2 }, n = { x: SQRT1_2, y: SQRT1_2 };
+      const corner = (s: number, t: number): readonly [number, number] => [e.x + u.x * s + n.x * t, e.y + u.y * s + n.y * t];
+      const hh = lh / 2 + pad;
+      out.push({ kind: 'polygon', points: [corner(pad, -hh), corner(pad, hh), corner(-w - pad, hh), corner(-w - pad, -hh)], paint: { fill: G.labelFill } });
+      outlines.push((out[out.length - 1] as Extract<Shape, { kind: 'polygon' }>).points);
+      out.push({ ...text, x: e.x, y: e.y, anchor: 'end', rotate: -45 });
+    } else if (vertical) {
+      const right = x - 16;
+      out.push({ kind: 'rect', x: right - w - pad, y: y - labelHeight / 2, w: w + 2 * pad, h: labelHeight, paint: { fill: G.labelFill } });
+      outlines.push(rectOutline(right - w - pad, y - labelHeight / 2, w + 2 * pad, labelHeight));
+      out.push({ ...text, x: right, y, anchor: 'end' });
+    } else {
+      const top = y + 13.5;
+      out.push({ kind: 'rect', x: x - w / 2 - pad, y: top, w: w + 2 * pad, h: labelHeight, paint: { fill: G.labelFill } });
+      outlines.push(rectOutline(x - w / 2 - pad, top, w + 2 * pad, labelHeight));
+      out.push({ ...text, x, y: top + labelHeight / 2, anchor: 'middle' });
+    }
+  }
+  if (c.tags.length) {
+    const w = maxOf(c.tags.map(t => textWidth(t, G.tagFontSize)), 0);
+    const body = w + 2 * G.tagPad, half = tagHeight / 2;
+    // Each tag in a frame where it points left from (0, 0) along x: above
+    // the commit left to right, turned below right of it otherwise
+    // Turned about a point 10 px above the commit, or, bottom up with
+    // parallelCommits, the commit itself, as Mermaid turns them
+    const tagLift = btParallel(graph) ? 0 : 10;
+    const place = (k: number): ((u: number, v: number) => readonly [number, number]) => {
+      if (!vertical) {
+        const tipX = x - body / 2 - G.tagPoint, ly = y - 19.2 - k * G.tagStep;
+        return (u, v) => [tipX + u, ly + v];
+      }
+      return (u, v) => {
+        const lv = v + k * G.tagStep;
+        return [x + (u - lv) * SQRT1_2 + 12, y - tagLift + (u + lv) * SQRT1_2 + 12];
+      };
+    };
+    [...c.tags].reverse().forEach((tag, k) => {
+      const f = place(k), p = G.tagPoint;
+      const points = [f(0, 2), f(0, -2), f(p, -half), f(p + body, -half), f(p + body, half), f(p, half)];
+      out.push({ kind: 'polygon', points, paint: { fill: G.tagFill, stroke: G.tagStroke, strokeWidth: 1 } });
+      outlines.push(points);
+      const [hx, hy] = f(4, 0);
+      out.push({ kind: 'ellipse', cx: hx, cy: hy, rx: 1.5, ry: 1.5, paint: { fill: G.tagHole } });
+      const [tx, ty] = f(p + body / 2, 0);
+      out.push({
+        kind: 'text', x: tx, y: ty, lines: [tag], size: G.tagFontSize, lineHeight: G.tagLineHeight, anchor: 'middle', color: G.textColor,
+        ...(vertical ? { rotate: 45 } : {}),
+      });
+    });
+  }
+  return { shapes: out, outlines };
 }
 
 /** The box `shapes` cover, turned text too */
