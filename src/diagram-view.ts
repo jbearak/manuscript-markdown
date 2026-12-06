@@ -117,7 +117,7 @@ const ZOOM_SCRIPT = `(() => {
   const label = document.getElementById('zoom');
   const MAX = 8, PAD = 24 * 2 + 12 * 2;
   let zoom = 1;
-  const fit = () => Math.max(0.01, Math.min((view.clientWidth - PAD) / w, (view.clientHeight - PAD) / h));
+  const fit = () => Math.max(1e-4, Math.min((view.clientWidth - PAD) / w, (view.clientHeight - PAD) / h));
   const set = (z, cx, cy) => {
     // Down to 10%, or less where fitting a large diagram takes less
     z = Math.max(Math.min(0.1, fit()), Math.min(MAX, z));
