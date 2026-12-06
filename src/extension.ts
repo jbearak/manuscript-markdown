@@ -345,14 +345,10 @@ export function activate(context: vscode.ExtensionContext) {
 				setPreviewDiagrams(previewMd, context.extension.id);
 				void vscode.commands.executeCommand('markdown.preview.refresh');
 			}
-		}),
-		// VS Code's own Mermaid renderer enabled or disabled
-		vscode.extensions.onDidChange(() => {
-			if (!previewMd) return;
-			const before = previewMd.manuscriptDiagrams;
-			setPreviewDiagrams(previewMd, context.extension.id);
-			if ((before === undefined) !== (previewMd.manuscriptDiagrams === undefined)) void vscode.commands.executeCommand('markdown.preview.refresh');
 		})
+		// VS Code's own Mermaid extension enabled or disabled changes the
+		// preview's contributions, for which VS Code builds its parser again,
+		// calling extendMarkdownIt, which reads it
 	);
 
 	// Register embed directive link provider (Cmd+Click on file paths)
