@@ -9,7 +9,7 @@ import { sceneToPng } from './raster';
 import type { Scene, Shape } from './scene';
 import { textWidth } from './text-metrics';
 import { THEME } from './theme';
-import { formatTime, intervalTicks, timeTicks } from './time-scale';
+import { formatTime, intervalTicks, timeTicks, utc } from './time-scale';
 
 const G = THEME.gantt;
 /** A wall-clock time as the renderer holds it: its fields read as UTC */
@@ -42,6 +42,12 @@ describe('Gantt dates: dateFormat, as dayjs reads it strictly', () => {
     expect(parseDate('2014-01-01 10:00:00.2', 'YYYY-MM-DD HH:mm:ss.S', now)).toBe(t('2014-01-01T10:00:00.200'));
     expect(parseDate('2014-01-01T10:00+02:00', 'YYYY-MM-DDTHH:mmZ', now)).toBe(t('2014-01-01T08:00'));
     expect(parseDate('2014-01-01T10:00-0130', 'YYYY-MM-DDTHH:mmZZ', now)).toBe(t('2014-01-01T11:30'));
+  });
+
+  it('reads a day of the year in its own year, leap or not', () => {
+    expect(parseDate('2014-061', 'YYYY-DDDD', now)).toBe(t('2014-03-02'));
+    expect(parseDate('2016-061', 'YYYY-DDDD', now)).toBe(t('2016-03-01'));
+    expect(parseDate('0050-061', 'YYYY-DDDD', now)).toBe(utc(50, 2, 2));
   });
 
   it('takes the fields a format leaves out from today, as dayjs does', () => {

@@ -23,10 +23,13 @@ function at(t: number): Date {
   return new Date(t);
 }
 
-/** A wall-clock time of these fields, years 0 to 99 included */
+/** A wall-clock time of these fields, overflowing days and months carried
+ *  in year `y`'s own calendar, years 0 to 99 included (which Date.UTC
+ *  takes as 1900 to 1999: made 400 years on, the same calendar, and back) */
 export function utc(y: number, mo = 0, d = 1, h = 0, mi = 0, s = 0, ms = 0): number {
-  const date = new Date(Date.UTC(2000, mo, d, h, mi, s, ms));
-  date.setUTCFullYear(date.getUTCFullYear() - 2000 + y);
+  const short = y >= 0 && y < 100;
+  const date = new Date(Date.UTC(short ? y + 400 : y, mo, d, h, mi, s, ms));
+  if (short) date.setUTCFullYear(date.getUTCFullYear() - 400);
   return date.getTime();
 }
 
