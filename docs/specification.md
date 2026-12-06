@@ -1018,7 +1018,16 @@ Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `dir
 
 Lifelines are spaced to fit the text of the messages and notes between them. Participants created or destroyed partway (`create`, `destroy`) and participant types (`@{ "type": … }`) aren't drawn yet; `link`, `links` and `properties` lines are ignored.
 
-Export doesn't draw other diagram types (class, state, Gantt, pie and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**Pie charts** (`pie`):
+
+- Slices from `"label" : value` lines, clockwise from the top in the order written, each labeled with its percentage of the whole. Labels may be in double or single quotes; values are 0 or more, written as whole numbers (`12`, not `012`) or with digits on both sides of the point (`0.5`, not `.5` or `5.`), as in Mermaid.
+- `showData` after `pie`, to show each value after its label in the legend
+- `title`, on the `pie` line or its own
+- A legend right of the circle, with each slice's color and label
+
+As in Mermaid, a slice under 1% of the whole isn't drawn but is in the legend, and a label written twice keeps its first value. A negative value is an error. Slices take their colors in turn from a set of twelve, starting over past the twelfth as Mermaid's do, chosen to stay distinct in color, including for readers with red-green color blindness, though not all in grayscale; each percentage is in white or near-black, whichever reads better on its slice. `accTitle` and `accDescr` lines are ignored, and so is the `pie` configuration (`textPosition`, `donutHole`, `legendPosition`, `highlightSlice`) and theme variables, in front matter or a directive.
+
+Export doesn't draw other diagram types (class, state, Gantt and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 
