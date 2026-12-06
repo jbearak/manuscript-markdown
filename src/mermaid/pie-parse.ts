@@ -44,11 +44,16 @@ const SHOW_DATA = keyword('showData');
 
 const ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '0': '\0' };
 
-/** A quoted label as drawn: its quotes dropped, its escapes and entity
- *  codes read, and its line breaks as spaces, as a legend's line is one */
-function labelOf(quoted: string): string {
-  const inner = quoted.slice(1, -1).replace(/\\([\s\S])/g, (_, c: string) => ESCAPES[c] ?? c);
-  return decodeLabel(inner).replace(/\s*\n\s*/g, ' ');
+/** A quoted label as Mermaid reads it: its quotes dropped and its escapes
+ *  read. Slices are told apart by this, not by what they show */
+function unquote(quoted: string): string {
+  return quoted.slice(1, -1).replace(/\\([\s\S])/g, (_, c: string) => ESCAPES[c] ?? c);
+}
+
+/** A label as drawn: its entity codes read, and its line breaks as
+ *  spaces, as a legend's line is one */
+function display(label: string): string {
+  return decodeLabel(label).replace(/\s*\n\s*/g, ' ');
 }
 
 /** The pie chart `source` holds, its header on line `firstLine` */
@@ -93,7 +98,8 @@ export function parsePie(source: string, firstLine = 1): PieChart {
       const at = line;
       const quoted = take(STRING);
       if (quoted === undefined) unexpected();
-      const label = labelOf(quoted!);
+      const written = unquote(quoted!);
+      const label = display(written);
       take(HIDDEN);
       if (take(/:/y) === undefined) throw new MermaidError('Expected a colon and a value after "' + label + '"', at);
       take(HIDDEN);
@@ -101,9 +107,9 @@ export function parsePie(source: string, firstLine = 1): PieChart {
       if (value === undefined) throw new MermaidError('Expected a value after "' + label + '" :', line);
       if (!Number.isFinite(Number(value))) throw new MermaidError('"' + label + '" has a value too large to draw', line);
       if (Number(value) < 0) throw new MermaidError('"' + label + '" has a negative value, ' + value + '; a slice\'s value must be 0 or more', line);
-      if (!seen.has(label)) {
+      if (!seen.has(written)) {
         if (chart.slices.length >= MAX_SLICES) throw new MermaidError('Too many slices to draw (at most ' + MAX_SLICES + ')', line);
-        seen.add(label);
+        seen.add(written);
         chart.slices.push({ label, value: Number(value) });
       }
     }

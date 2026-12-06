@@ -55,6 +55,8 @@ describe('pie charts: reading', () => {
     expect(parse('\n  "a" : 1\n  "b" : 0\n  "a" : 5').slices).toEqual([{ label: 'a', value: 1 }, { label: 'b', value: 0 }]);
     // Labels that are an object's own names are labels too
     expect(parse('\n  "__proto__" : 1\n  "constructor" : 2').slices.map(s => s.label)).toEqual(['__proto__', 'constructor']);
+    // Labels told apart as written, though drawn alike
+    expect(parse('\n  "A<br>B" : 3\n  "A B" : 2').slices).toEqual([{ label: 'A B', value: 3 }, { label: 'A B', value: 2 }]);
   });
 
   it('refuses a negative value, and a number Mermaid doesn\'t read, on its line', () => {

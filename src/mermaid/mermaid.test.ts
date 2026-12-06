@@ -228,6 +228,7 @@ describe('drawing', () => {
     const r = renderMermaid('classDiagram\n  A <|-- B');
     expect(r).toEqual({ ok: false, error: 'Class diagrams are not supported yet' });
     expect(renderMermaid('nonsense here')).toMatchObject({ ok: false, error: expect.stringContaining('Unknown diagram type') });
+    expect(renderMermaid('info')).toEqual({ ok: false, error: 'Info diagrams are not supported yet' });
   });
 
   it('skips front matter, directives and comments before the header', () => {

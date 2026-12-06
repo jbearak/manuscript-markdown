@@ -118,6 +118,7 @@ const KINDS: DiagramKind[] = [
   { header: /^swimlane-beta\b/, kind: 'swimlane diagram' },
   { header: /^eventmodeling\b/, kind: 'event model' },
   { header: /^agentflow(-beta)?\b/, kind: 'agent flow' },
+  { header: /^info\b/, kind: 'info diagram' },
 ];
 
 const cache = new Map<string, MermaidResult>();
