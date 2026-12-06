@@ -301,16 +301,28 @@ export function renderXYChart(chart: XYChart): Scene {
       if (!label || !inside([px, py])) continue;
       const w = textWidth(label, P.pointLabelFontSize);
       if (horizontal) {
-        const right = px + P.pointLabelOffset + w <= plotX1;
-        shapes.push(text(right ? px + P.pointLabelOffset : px - P.pointLabelOffset, py, [label], P.pointLabelFontSize, P.pointLabelLineHeight, right ? 'start' : 'end'));
+        if (px + P.pointLabelOffset + w <= plotX1) shapes.push(text(px + P.pointLabelOffset, py, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'start'));
+        else if (px - P.pointLabelOffset - w >= plotX0) shapes.push(text(px - P.pointLabelOffset, py, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'end'));
+        else {
+          // Above or below a point with room on neither side, inside the plot
+          const cx = Math.min(Math.max(px, plotX0 + w / 2), plotX1 - w / 2);
+          const above = py - P.pointLabelOffset - P.pointLabelLineHeight / 2 >= plotY0;
+          shapes.push(text(cx, above ? py - P.pointLabelOffset : py + P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
+        }
       } else {
         if (py - P.pointLabelOffset - P.pointLabelLineHeight / 2 >= plotY0) {
           const cx = Math.min(Math.max(px, plotX0 + w / 2), plotX1 - w / 2);
           shapes.push(text(cx, py - P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
         } else {
-          // Beside a point too near the plot's top for a label above it
-          const right = px + P.pointLabelOffset + w <= plotX1;
-          shapes.push(text(right ? px + P.pointLabelOffset : px - P.pointLabelOffset, Math.max(py, plotY0 + P.pointLabelLineHeight / 2), [label], P.pointLabelFontSize, P.pointLabelLineHeight, right ? 'start' : 'end'));
+          // Beside a point too near the plot's top for a label above it,
+          // or below it where neither side has room
+          const cy = Math.max(py, plotY0 + P.pointLabelLineHeight / 2);
+          if (px + P.pointLabelOffset + w <= plotX1) shapes.push(text(px + P.pointLabelOffset, cy, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'start'));
+          else if (px - P.pointLabelOffset - w >= plotX0) shapes.push(text(px - P.pointLabelOffset, cy, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'end'));
+          else {
+            const cx = Math.min(Math.max(px, plotX0 + w / 2), plotX1 - w / 2);
+            shapes.push(text(cx, py + P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
+          }
         }
       }
     }

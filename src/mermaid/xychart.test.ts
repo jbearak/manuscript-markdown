@@ -156,6 +156,11 @@ describe('XY charts: reading', () => {
     const numeric = parse('\n  x-axis [a, b]\n  bar [1, 2]\n  x-axis 0 --> 10');
     expect(numeric.series.map(s => [s.on, s.points.map(p => p.x)])).toEqual([['linear', [0, 10]]]);
     expect(bars(renderXYChart(banded)).length).toBe(2);
+    // A value the band axis cuts off doesn't range y, and a numeric axis after takes them all
+    expect(parse('\n  bar [1, 2, 999]\n  x-axis [a, b]').y).toMatchObject({ min: 1, max: 2 });
+    const again = parse('\n  x-axis [a, b]\n  bar [1, 2, 3]\n  x-axis 0 --> 10');
+    expect(again.series[0].points.map(p => [p.x, p.value])).toEqual([[0, 1], [5, 2], [10, 3]]);
+    expect(again.y).toMatchObject({ min: 1, max: 3 });
   });
 
   it('drops values past the last category, ranging y on those kept', () => {
@@ -381,6 +386,18 @@ describe('XY charts: drawing', () => {
     const [label] = textsOfSize(s, P.pointLabelFontSize);
     expect(label.lines).toEqual(['High']);
     expect(textBox(label).y0).toBeGreaterThanOrEqual(plotBox(s).y0 - 0.01);
+    // One too wide for either side of its point, still inside
+    const long = 'A label far too long to stand on either side of its point at the top of the plot';
+    for (const values of ['[10 "' + long + '", 0, 0]', '[0, 10 "' + long + '", 0]', '[0, 0, 10 "' + long + '"]']) {
+      const t = scene('\n  x-axis [a, b, c]\n  y-axis 0 --> 10\n  line ' + values);
+      const b = plotBox(t), box = textBox(textsOfSize(t, P.pointLabelFontSize)[0]);
+      expect(box.x0).toBeGreaterThanOrEqual(b.x0 - 0.01); expect(box.x1).toBeLessThanOrEqual(b.x1 + 0.01);
+      expect(box.y0).toBeGreaterThanOrEqual(b.y0 - 0.01);
+    }
+    // And in a horizontal chart, where labels stand beside their points
+    const h = scene(' horizontal\n  x-axis [a, b, c]\n  y-axis 0 --> 10\n  line [5 "' + long + '", 0, 0]');
+    const hb = plotBox(h), hbox = textBox(textsOfSize(h, P.pointLabelFontSize)[0]);
+    expect(hbox.x0).toBeGreaterThanOrEqual(hb.x0 - 0.01); expect(hbox.x1).toBeLessThanOrEqual(hb.x1 + 0.01);
   });
 
   it('leaves out bars whose place is outside a numeric x-axis given after them, either way', () => {
@@ -537,8 +554,12 @@ describe('XY charts: drawing', () => {
     expect(warnings).toEqual([]);
     // A drawing, its picture an SVG
     const zip = await JSZip.loadAsync(docx);
-    expect(await zip.file('word/document.xml')!.async('string')).toContain('<asvg:svgBlip ');
-    expect(Object.keys(zip.files).some(f => f.startsWith('word/media/') && f.endsWith('.svg'))).toBe(true);
+    const blip = (await zip.file('word/document.xml')!.async('string')).match(/<asvg:svgBlip [^>]*r:embed="(rId\d+)"/);
+    expect(blip).not.toBeNull();
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    const target = rels.match(new RegExp('<Relationship [^>]*Id="' + blip![1] + '"[^>]*Target="([^"]+)"'))?.[1] ?? rels.match(new RegExp('<Relationship [^>]*Target="([^"]+)"[^>]*Id="' + blip![1] + '"'))?.[1];
+    expect(target).toMatch(/\.svg$/);
+    expect(zip.file('word/' + target)).not.toBeNull();
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });

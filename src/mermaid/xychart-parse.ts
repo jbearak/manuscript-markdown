@@ -203,6 +203,8 @@ export function parseXYChart(source: string, firstLine = 1): XYChart {
 
   const chart: XYChart = { horizontal: false, x: { kind: 'band', title: '', categories: [] }, y: { title: '', min: Infinity, max: -Infinity }, series: [] };
   let hasX = false, hasY = false;
+  /** Each plot's values as written, before a band axis cut them */
+  const written = new Map<XYSeries, Array<{ value: number; label?: string }>>();
 
   const addSeries = (type: 'line' | 'bar', title: string, at: Token) => {
     expect('[');
@@ -229,7 +231,9 @@ export function parseXYChart(source: string, firstLine = 1): XYChart {
     }
     const step = x.kind === 'linear' && kept.length > 1 ? (x.max - x.min) / (kept.length - 1) : 0;
     const points = kept.map((d, i) => ({ x: x.kind === 'band' ? i : x.min + i * step, ...d }));
-    chart.series.push({ type, title, on: x.kind, points });
+    const series: XYSeries = { type, title, on: x.kind, points };
+    chart.series.push(series);
+    written.set(series, data);
   };
 
   // The header, with blank lines and the header again around it, as the grammar's start rule has
@@ -299,14 +303,22 @@ export function parseXYChart(source: string, firstLine = 1): XYChart {
   // A plot read before an x-axis of the other kind is placed on that
   // axis, as if read after it, rather than Mermaid's piling its points at
   // the axis's start; a numeric axis given after a numeric plot leaves the
-  // plot's places as they are, as Mermaid does
+  // plot's places as they are, as Mermaid does. A y range taken from the
+  // data is then taken from the values placed.
   const x = chart.x;
+  let placed = false;
   for (const s of chart.series) {
     if (s.on === x.kind) continue;
-    const kept = x.kind === 'band' ? s.points.slice(0, x.categories.length) : s.points;
+    const data = written.get(s)!;
+    const kept = x.kind === 'band' ? data.slice(0, x.categories.length) : data;
     const step = x.kind === 'linear' && kept.length > 1 ? (x.max - x.min) / (kept.length - 1) : 0;
-    s.points = kept.map((p, i) => ({ ...p, x: x.kind === 'band' ? i : x.min + i * step }));
+    s.points = kept.map((d, i) => ({ x: x.kind === 'band' ? i : x.min + i * step, ...d }));
     s.on = x.kind;
+    placed = true;
+  }
+  if (placed && !hasY) {
+    chart.y.min = Infinity; chart.y.max = -Infinity;
+    for (const s of chart.series) for (const p of s.points) { chart.y.min = Math.min(chart.y.min, p.value); chart.y.max = Math.max(chart.y.max, p.value); }
   }
   return chart;
 }
