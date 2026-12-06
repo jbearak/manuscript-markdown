@@ -62,7 +62,8 @@ export function smoothPath(pts: Point[], t0: Point, t1: Point, axis: Point): str
   return d;
 }
 
-function translate(s: Shape, dx: number, dy: number): void {
+/** `s` moved by (dx, dy), in place */
+export function translate(s: Shape, dx: number, dy: number): void {
   switch (s.kind) {
     case 'rect': s.x += dx; s.y += dy; break;
     case 'ellipse': s.cx += dx; s.cy += dy; break;
