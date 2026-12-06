@@ -22,7 +22,7 @@ export function rayExit(origin: Point, dir: Point, polygon: ReadonlyArray<readon
   return Number.isFinite(best) ? { x: origin.x + dir.x * best, y: origin.y + dir.y * best } : origin;
 }
 
-export function unit(p: Point): Point {
+function unit(p: Point): Point {
   const l = Math.hypot(p.x, p.y);
   return l < 1e-9 ? { x: 0, y: 1 } : { x: p.x / l, y: p.y / l };
 }
@@ -62,7 +62,7 @@ export function smoothPath(pts: Point[], t0: Point, t1: Point, axis: Point): str
   return d;
 }
 
-export function translate(s: Shape, dx: number, dy: number): void {
+function translate(s: Shape, dx: number, dy: number): void {
   switch (s.kind) {
     case 'rect': s.x += dx; s.y += dy; break;
     case 'ellipse': s.cx += dx; s.cy += dy; break;

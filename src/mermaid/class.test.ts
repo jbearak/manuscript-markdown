@@ -6,6 +6,7 @@ import { MAX_CLASSES, parseClassDiagram, type ClassDiagram } from './class-parse
 import { renderClassDiagram } from './class-render';
 import { renderMermaid } from './index';
 import type { Shape } from './scene';
+import { linesWidth } from './text-metrics';
 import { THEME } from './theme';
 
 const C = THEME.class;
@@ -339,5 +340,80 @@ describe('class diagrams: export', () => {
   it('gives the picture its kind as alt text', () => {
     const r = renderMermaid('classDiagram\n  A <|-- B');
     expect(r.ok && r.diagram.kind).toBe('class diagram');
+  });
+});
+
+describe('class diagrams: review round 1', () => {
+  type Box = { x0: number; y0: number; x1: number; y1: number };
+  const textBox = (t: Extract<Shape, { kind: 'text' }>): Box => {
+    const w = linesWidth(t.lines, t.size, t.bold), h = t.lines.length * t.lineHeight;
+    const x0 = t.anchor === 'middle' ? t.x - w / 2 : t.anchor === 'end' ? t.x - w : t.x;
+    return { x0, y0: t.y - h / 2, x1: x0 + w, y1: t.y + h / 2 };
+  };
+  const overlap = (p: Box, q: Box) => Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > 0.5 && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > 0.5;
+
+  it('reads a namespace\'s statement on its own line, and a } after its last statement', () => {
+    const d = parseClassDiagram('classDiagram\nnamespace Namespace1 { class Class1 }\nnamespace Namespace2 { class Class2\n}\nnamespace Namespace3 {\nclass Class3 {\nint : test\n}\n}\nnamespace N4 {\n  class Class4 }\nnamespace N5 {\n  note "n" }\nnamespace N6 {}\nnamespace N7 {\n  class Class7 {\n  +x\n  }}');
+    expect([...d.classes.values()].map(c => c.id + ':' + c.namespace)).toEqual(['Class1:Namespace1', 'Class2:Namespace2', 'Class3:Namespace3', 'Class4:N4', 'Class7:N7']);
+    expect(d.notes[0].namespace).toBe('N5');
+    expect(d.classes.get('Class7')!.attributes.map(m => m.text)).toEqual(['+x']);
+  });
+
+  it('runs on to the next line only inside a quoted field, not for a quote in a label or a comment', () => {
+    const d = parse('  A --> B : reads 3.5" disks\n  class C\n  D --> E %% a " quote\n  class F\n  note "two\n  lines"');
+    expect(d.relations[0].label).toBe('reads 3.5" disks');
+    expect([...d.classes.keys()]).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(d.notes[0].text).toBe('two\n  lines');
+  });
+
+  it('gives each loop on one class a route of its own, and its label room', () => {
+    const s = scene('  A --> A : first\n  A ..> A : second\n  A --> A : third');
+    const loops = s.shapes.filter(x => x.kind === 'path').map(x => x.kind === 'path' ? x.d : '');
+    expect(new Set(loops).size).toBe(3);
+    const labels = ['first', 'second', 'third'].map(l => textBox(s.shapes.find(x => x.kind === 'text' && x.lines.includes(l)) as Extract<Shape, { kind: 'text' }>));
+    const a = boxOf(s.shapes, 'A');
+    const box = { x0: a.x, y0: a.y, x1: a.x + a.w, y1: a.y + a.h };
+    for (let i = 0; i < 3; i++) {
+      expect(overlap(labels[i], box)).toBe(false);
+      for (let j = i + 1; j < 3; j++) expect(overlap(labels[i], labels[j])).toBe(false);
+    }
+  });
+
+  it('keeps cardinalities from overlapping one another', () => {
+    for (const src of [
+      '  A "1" --> "1" B : x\n  A "2" --> "2" B : y',
+      '  A "1" --> "1" B\n  A "2" --> "2" B',
+      '  direction LR\n  A "1" --> "1" B : x\n  A "2" --> "2" B : y\n  A "3" --> "3" B : z',
+      '  A "one" --> "one" B : p\n  A "two" --> "two" B : q\n  A "three" --> "three" B : r',
+    ]) {
+      const s = scene(src);
+      const cards = s.shapes.filter((x): x is Extract<Shape, { kind: 'text' }> => x.kind === 'text' && x.size === C.cardinalityFontSize).map(textBox);
+      for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) expect(overlap(cards[i], cards[j]), src).toBe(false);
+    }
+  });
+
+  it('reads every name in a classDef\'s list, and merges a class defined twice', () => {
+    const d = parse('  classDef accent, warn fill:red\n  classDef accent stroke:blue');
+    expect(d.classDefs.get('warn')).toEqual({ fill: '#ff0000' });
+    expect(d.classDefs.get('accent')).toEqual({ fill: '#ff0000', stroke: '#0000ff' });
+  });
+
+  it('keeps an entity code\'s ; at the end of a line', () => {
+    expect(parse('  A --> B : ends #9829;').relations[0].label).toBe('ends ♥');
+    expect(parse('  classDef x fill:red;').classDefs.get('x')).toEqual({ fill: '#ff0000' });
+  });
+
+  it('keeps a class\'s generic type when a later line labels it', () => {
+    expect(parse('  class Map~K~\n  class Map["Lookup"]').classes.get('Map')!.label).toBe('Lookup<K>');
+  });
+
+  it('reads spaces between a relation\'s line and its marks', () => {
+    const d = parse('  A -- > B\n  C -- () D\n  E <| -- F\n  G -- o H\n  I o -- J\n  K -- * L\n  M .. |> N\n  P -- obj');
+    expect(d.relations.map(r => [r.tail, r.head])).toEqual([
+      ['none', 'dependency'], ['none', 'lollipop'], ['extension', 'none'], ['none', 'aggregation'], ['aggregation', 'none'],
+      ['none', 'composition'], ['none', 'extension'], ['none', 'none'],
+    ]);
+    expect(d.classes.has('obj')).toBe(true);
+    expect(d.interfaces.map(i => i.label)).toEqual(['D']);
   });
 });

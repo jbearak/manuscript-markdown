@@ -15,6 +15,9 @@
 //   facing a plain one is an interface of its own, one per relation.
 // - Only classes, notes and namespaces go inside a namespace block; a
 //   dotted name (A.B.C) makes the namespaces before it as its parents.
+// - A namespace's first statement may follow its {, and its } end the
+//   line of its last (namespace N { class C }). Only a quoted field (a
+//   note's text) runs on over lines; a quote in a label after : is text.
 // - classDef, cssClass, ::: and style are read whatever order they come
 //   in; style names an existing class or nothing.
 //
@@ -87,13 +90,15 @@ const LABEL = String.raw`\[\s*"([^"]*)"\s*\]`;
 
 const CLASS_RE = new RegExp('^class\\s+(' + NAME + ')\\s*(?:' + LABEL + ')?\\s*(?::::([\\w-]+))?\\s*(?:<<\\s*(.*?)\\s*>>)?\\s*(\\{.*)?$', 'u');
 const RELATION_RE = new RegExp('^(' + NAME + ')\\s*(?:"([^"]*)"\\s*)?'
-  + '(<\\||\\*|(?<![\\p{L}\\p{N}_])o|<|\\(\\))?(--|\\.\\.)(\\|>|\\*|o|>|\\(\\))?'
+  // A mark may stand apart from its line, as Mermaid's lexer reads it; an o
+  // apart from it only where a space or quote follows (-- obj is a class)
+  + '(<\\||\\*|(?<![\\p{L}\\p{N}_])o|<|\\(\\))?\\s*(--|\\.\\.)\\s*(\\|>|\\*|>|\\(\\)|(?<=[-.])o|o(?=[\\s"]))?'
   + '\\s*(?:"([^"]*)"\\s*)?(' + NAME + ')\\s*(?::(.*))?$', 'u');
 const MEMBER_RE = new RegExp('^(' + NAME + ')\\s*:(.*)$', 'u');
 const BARE_RE = new RegExp('^' + NAME + '$', 'u');
 const ANNOTATION_RE = new RegExp('^<<\\s*(.*?)\\s*>>\\s*(' + NAME + ')$', 'u');
 const NOTE_FOR_RE = new RegExp('^note\\s+for\\s+(' + NAME + ')\\s*"([^"]*)"$', 'u');
-const NAMESPACE_RE = new RegExp('^namespace\\s+(`[^`]+`|' + WORD + ')\\s*(?:' + LABEL + ')?\\s*\\{$', 'u');
+const NAMESPACE_RE = new RegExp('^namespace\\s+(`[^`]+`|' + WORD + ')\\s*(?:' + LABEL + ')?\\s*\\{(.*)$', 'u');
 
 const START: Record<string, RelationEnd> = { '<|': 'extension', '*': 'composition', o: 'aggregation', '<': 'dependency', '()': 'lollipop' };
 const END: Record<string, RelationEnd> = { '|>': 'extension', '*': 'composition', o: 'aggregation', '>': 'dependency', '()': 'lollipop' };
@@ -112,7 +117,7 @@ function splitName(raw: string): { id: string; type: string } {
 /** Mermaid's generic types: in each comma-separated part, ~ pairs from the
  *  outside in as < and > (List~List~int~~ is List<List<int>>), a lone
  *  leading ~ (the package visibility) kept */
-export function genericTypes(input: string): string {
+function genericTypes(input: string): string {
   const sets = input.split(/(,)/);
   const out: string[] = [];
   const count = (s: string) => s.split('~').length - 1;
@@ -149,7 +154,7 @@ function pairTildes(input: string): string {
 const VISIBILITY = ['+', '-', '#', '~'];
 
 /** A member line as Mermaid shows it, a method where it has a ) */
-export function readMember(raw: string): { member: ClassMember; method: boolean } {
+function readMember(raw: string): { member: ClassMember; method: boolean } {
   const input = decodeLabel(raw.trim());
   let visibility = '', id = input, classifier = '', text: string;
   const method = input.indexOf(')') > 0;
@@ -174,14 +179,27 @@ export function readMember(raw: string): { member: ClassMember; method: boolean 
   return { member: { text: text.trim(), classifier: classifier === '$' ? 'static' : classifier === '*' ? 'abstract' : '' }, method };
 }
 
-/** `line` without a %% comment after it (outside quotes) and trailing ;s */
-function clean(line: string): string {
-  let quote = false;
+/** A line's statement, without a %% comment after it or trailing ;s (an
+ *  entity code's own ; kept), and whether it ends inside a quoted field,
+ *  which runs on to the next line. A quote after a label's colon
+ *  (`A --> B : 3.5" disks`) is the label's text, not a field's start. */
+function scan(line: string): { text: string; open: boolean } {
+  let quote = false, label = false, end = line.length;
   for (let i = 0; i < line.length; i++) {
-    if (line[i] === '"') quote = !quote;
-    else if (!quote && line.startsWith('%%', i)) { line = line.slice(0, i); break; }
+    if (line[i] === '"' && !label) quote = !quote;
+    else if (quote) continue;
+    else if (line.startsWith('%%', i)) { end = i; break; }
+    else if (line.startsWith(':::', i)) i += 2;
+    else if (line[i] === ':') label = true;
   }
-  return line.trim().replace(/\s*;+$/, '');
+  let text = line.slice(0, end).trim();
+  const semi = /;+$/.exec(text);
+  if (semi) {
+    const before = text.slice(0, semi.index);
+    const entity = /#[\p{L}\p{N}]+$/u.exec(before);
+    text = entity && decodeLabel(entity[0] + ';') !== entity[0] + ';' ? before + ';' : before.trimEnd();
+  }
+  return { text, open: quote };
 }
 
 const DIRECTIONS = new Set(['TB', 'BT', 'LR', 'RL']);
@@ -197,6 +215,8 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
   let body: { cls: ClassNode; line: number } | undefined;
   let accDescr = false;
 
+  /** Each class's generic type, as its first naming gave it */
+  const types = new Map<string, string>();
   const size = () => d.classes.size + d.interfaces.length + d.notes.length;
   const addClass = (raw: string, line: number): ClassNode => {
     const { id, type } = splitName(raw);
@@ -205,6 +225,7 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
       if (size() >= MAX_CLASSES) throw new MermaidError('Too many classes to draw (at most ' + MAX_CLASSES + ')', line);
       cls = { id, label: id + (type ? '<' + genericTypes(type) + '>' : ''), annotations: [], attributes: [], methods: [], classes: [], style: {} };
       d.classes.set(id, cls);
+      types.set(id, type);
     }
     return cls;
   };
@@ -218,32 +239,27 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
   };
   const noteText = (s: string) => decodeLabel(s).replace(/\\n/g, '\n');
 
-  for (let i = 1; i < lines.length; i++) {
-    const line = firstLine + i;
-    if (body) {
-      if (/^\s*%%/.test(lines[i])) continue;
-      const close = lines[i].indexOf('}');
-      addMember(body.cls, close < 0 ? lines[i] : lines[i].slice(0, close));
-      if (close >= 0) {
-        if (lines[i].slice(close + 1).trim()) throw new MermaidError('Unexpected "' + lines[i].slice(close + 1).trim() + '" after a class\'s body', line);
-        body = undefined;
-      }
-      continue;
-    }
-    if (accDescr) { if (lines[i].includes('}')) accDescr = false; continue; }
-    if (/^\s*%%/.test(lines[i])) continue;
-    let raw = lines[i];
-    // A quoted note may run over lines
-    while ((raw.split('"').length - 1) % 2 === 1 && i + 1 < lines.length) raw += '\n' + lines[++i];
-    const t = clean(raw);
-    if (!t) continue;
+  /** After a class body's }: nothing, or the } of the namespace it's in */
+  const afterBody = (tail: string, line: number) => {
+    if (!tail) return;
+    if (tail === '}' && stack.length) { stack.pop(); return; }
+    throw new MermaidError('Unexpected "' + tail + '" after a class\'s body', line);
+  };
+
+  const statement = (t: string, line: number): void => {
     const ns = stack[stack.length - 1];
     let m: RegExpExecArray | null;
 
     if (t === '}') {
       if (!ns) throw new MermaidError('} without a namespace', line);
       stack.pop();
-      continue;
+      return;
+    }
+    // In a namespace, a } may end the line of its last statement
+    if (ns && t.endsWith('}') && !t.includes('{')) {
+      statement(t.slice(0, -1).trim(), line);
+      statement('}', line);
+      return;
     }
     if ((m = NAMESPACE_RE.exec(t))) {
       const name = m[1].startsWith('`') ? m[1].slice(1, -1) : m[1];
@@ -258,12 +274,14 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
         else if (leaf && m[2] !== undefined) existing.title = decodeLabel(m[2]);
       }
       stack.push({ id, line });
-      continue;
+      // A statement may follow the {, and the } it
+      if (m[3].trim()) statement(m[3].trim(), line);
+      return;
     }
     if ((m = CLASS_RE.exec(t))) {
       const cls = addClass(m[1], line);
       if (m[2] !== undefined) {
-        const { type } = splitName(m[1]);
+        const type = types.get(cls.id);
         cls.label = decodeLabel(m[2]) + (type ? '<' + genericTypes(type) + '>' : '');
       }
       if (m[3] && !cls.classes.includes(m[3])) cls.classes.push(m[3]);
@@ -274,33 +292,34 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
         const close = rest.indexOf('}');
         if (close >= 0) {
           addMember(cls, rest.slice(0, close));
-          if (rest.slice(close + 1).trim()) throw new MermaidError('Unexpected "' + rest.slice(close + 1).trim() + '" after a class\'s body', line);
+          afterBody(rest.slice(close + 1).trim(), line);
         } else {
           addMember(cls, rest);
           body = { cls, line };
         }
       }
-      continue;
+      return;
     }
     if ((m = NOTE_FOR_RE.exec(t)) || (m = /^note\s*"([^"]*)"$/.exec(t))) {
       if (size() >= MAX_CLASSES) throw new MermaidError('Too many classes to draw (at most ' + MAX_CLASSES + ')', line);
       const target = m.length > 2 ? splitName(m[1]).id : undefined;
       d.notes.push({ id: '\u0000note' + d.notes.length, text: noteText(m.length > 2 ? m[2] : m[1]), target, namespace: ns?.id });
-      continue;
+      return;
     }
     if (ns) throw new MermaidError('Only classes, notes and namespaces can be inside a namespace', line);
 
-    if ((m = /^direction\s+(\w+)$/.exec(t)) && DIRECTIONS.has(m[1])) { d.direction = m[1] as ClassDirection; continue; }
-    if ((m = /^classDef\s+(\S+)\s+(.*)$/.exec(t))) {
+    if ((m = /^direction\s+(\w+)$/.exec(t)) && DIRECTIONS.has(m[1])) { d.direction = m[1] as ClassDirection; return; }
+    if ((m = /^classDef\s+([\w-]+(?:\s*,\s*[\w-]+)*)\s+(.*)$/.exec(t))) {
+      // A class defined again takes the new properties on top of its old
       const style = parseStyle(m[2]);
-      for (const name of m[1].split(',')) d.classDefs.set(name.trim(), style);
-      continue;
+      for (const name of m[1].split(',')) d.classDefs.set(name.trim(), { ...d.classDefs.get(name.trim()), ...style });
+      return;
     }
-    if ((m = /^cssClass\s+"([^"]*)"\s+([\w-]+)$/.exec(t))) { cssClasses.push({ ids: m[1].split(',').map(s => splitName(s.trim()).id), cls: m[2] }); continue; }
-    if ((m = /^style\s+(\S+)\s+(.*)$/.exec(t))) { styles.push({ id: m[1], style: parseStyle(m[2]) }); continue; }
-    if (/^(click|link|callback)\s/.test(t) || /^acc(Title|Descr)\s*:/.test(t)) continue;
-    if (/^accDescr\s*\{/.test(t)) { accDescr = !t.includes('}'); continue; }
-    if ((m = ANNOTATION_RE.exec(t))) { addClass(m[2], line).annotations.push(decodeLabel(m[1])); continue; }
+    if ((m = /^cssClass\s+"([^"]*)"\s+([\w-]+)$/.exec(t))) { cssClasses.push({ ids: m[1].split(',').map(s => splitName(s.trim()).id), cls: m[2] }); return; }
+    if ((m = /^style\s+(\S+)\s+(.*)$/.exec(t))) { styles.push({ id: m[1], style: parseStyle(m[2]) }); return; }
+    if (/^(click|link|callback)\s/.test(t) || /^acc(Title|Descr)\s*:/.test(t)) return;
+    if (/^accDescr\s*\{/.test(t)) { accDescr = !t.includes('}'); return; }
+    if ((m = ANNOTATION_RE.exec(t))) { addClass(m[2], line).annotations.push(decodeLabel(m[1])); return; }
     if ((m = RELATION_RE.exec(t))) {
       const [, a, card1, start, stroke, end, card2, b, label] = m;
       if (d.relations.length >= MAX_EDGES) throw new MermaidError('Too many relations to draw (at most ' + MAX_EDGES + ')', line);
@@ -320,12 +339,32 @@ export function parseClassDiagram(source: string, firstLine = 1): ClassDiagram {
         from, to, tail, head, dashed: stroke === '..', label: label !== undefined ? decodeLabel(label.trim()) : '',
         fromCardinality: card1 !== undefined ? decodeLabel(card1.trim()) : '', toCardinality: card2 !== undefined ? decodeLabel(card2.trim()) : '',
       });
+      return;
+    }
+    if ((m = MEMBER_RE.exec(t))) { addMember(addClass(m[1], line), m[2]); return; }
+    // A name alone makes no class, as in Mermaid
+    if (BARE_RE.test(t)) return;
+    throw new MermaidError('Unexpected "' + t + '"', line);
+  };
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = firstLine + i;
+    if (body) {
+      if (/^\s*%%/.test(lines[i])) continue;
+      const close = lines[i].indexOf('}');
+      addMember(body.cls, close < 0 ? lines[i] : lines[i].slice(0, close));
+      if (close >= 0) {
+        body = undefined;
+        afterBody(lines[i].slice(close + 1).trim(), line);
+      }
       continue;
     }
-    if ((m = MEMBER_RE.exec(t))) { addMember(addClass(m[1], line), m[2]); continue; }
-    // A name alone makes no class, as in Mermaid
-    if (BARE_RE.test(t)) continue;
-    throw new MermaidError('Unexpected "' + t + '"', line);
+    if (accDescr) { if (lines[i].includes('}')) accDescr = false; continue; }
+    if (/^\s*%%/.test(lines[i])) continue;
+    // A quoted field (a note's text) may run over lines
+    let raw = lines[i], scanned = scan(raw);
+    while (scanned.open && i + 1 < lines.length) { raw += '\n' + lines[++i]; scanned = scan(raw); }
+    if (scanned.text) statement(scanned.text, line);
   }
   if (body) throw new MermaidError('The body of class ' + body.cls.id + ' has no }', body.line);
   if (stack.length) {

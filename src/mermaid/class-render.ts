@@ -12,7 +12,7 @@
 // a hollow circle (lollipop). A cardinality sits by its own end, beside
 // the line; a label on the line, on white.
 
-import { pushAll } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import type { ClassDiagram, ClassMember, ClassNode, RelationEnd } from './class-parse';
 import type { StyleProps } from './common';
 import { fitShapes, midpoint, rayExit, smoothPath } from './drawing';
@@ -159,19 +159,31 @@ function pushMark(out: Shape[], kind: RelationEnd, tip: Point, dir: Point): void
   }
 }
 
+interface Box { x0: number; y0: number; x1: number; y1: number }
+
 /** A cardinality by the end at `tip`, the line coming in along `dir`:
  *  back from the box, beside the line on the side `toward`, where given
  *  (away from the box's other ports), else right of a line running down
- *  or up, above one running across */
-function pushCardinality(out: Shape[], text: string, tip: Point, dir: Point, toward?: Point): void {
+ *  or up, above one running across. One that would overlap a cardinality
+ *  in `placed` goes to the line's other side, or further back along it. */
+function pushCardinality(out: Shape[], placed: Box[], text: string, tip: Point, dir: Point, toward?: Point): void {
   if (!text) return;
   const lines = text.split('\n');
   const w = linesWidth(lines, T.cardinalityFontSize), h = lines.length * T.cardinalityLineHeight;
   let n = toward ?? { x: -dir.y, y: dir.x };
   if (!toward && (Math.abs(n.x) >= Math.abs(n.y) ? n.x < 0 : n.y > 0)) n = { x: -n.x, y: -n.y };
-  const back = Math.abs(dir.x) * w / 2 + Math.abs(dir.y) * h / 2 + T.cardinalityGap;
+  const along = Math.abs(dir.x) * w + Math.abs(dir.y) * h;
+  const back = along / 2 + T.cardinalityGap;
   const side = Math.abs(n.x) * w / 2 + Math.abs(n.y) * h / 2 + T.cardinalityGap + T.triangleWidth / 2;
-  out.push({ kind: 'text', x: tip.x - dir.x * back + n.x * side, y: tip.y - dir.y * back + n.y * side, lines, size: T.cardinalityFontSize, anchor: 'middle', color: T.labelColor, lineHeight: T.cardinalityLineHeight });
+  const at = (sign: number, step: number): Box & { x: number; y: number } => {
+    const x = tip.x - dir.x * (back + step * (along + 2)) + n.x * side * sign, y = tip.y - dir.y * (back + step * (along + 2)) + n.y * side * sign;
+    return { x, y, x0: x - w / 2, y0: y - h / 2, x1: x + w / 2, y1: y + h / 2 };
+  };
+  const clear = (b: Box) => placed.every(q => Math.min(b.x1, q.x1) - Math.max(b.x0, q.x0) <= 0 || Math.min(b.y1, q.y1) - Math.max(b.y0, q.y0) <= 0);
+  const tries: Array<[number, number]> = [[1, 0], [-1, 0], [1, 1], [-1, 1], [1, 2], [-1, 2], [1, 3], [-1, 3]];
+  const spot = tries.map(([sign, step]) => at(sign, step)).find(clear) ?? at(1, 0);
+  placed.push(spot);
+  out.push({ kind: 'text', x: spot.x, y: spot.y, lines, size: T.cardinalityFontSize, anchor: 'middle', color: T.labelColor, lineHeight: T.cardinalityLineHeight });
 }
 
 /** The class diagram as a scene */
@@ -194,21 +206,43 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
   for (const n of d.notes) {
     if (n.target && d.classes.has(n.target)) links.push({ from: n.id, to: n.target, tail: 'none', head: 'none', dash: T.noteLinkDash, label: '', fromCardinality: '', toCardinality: '', note: true });
   }
-  const loops = new Set(links.filter(l => l.from === l.to).map(l => l.from));
+  const labels = links.map(l => {
+    if (!l.label) return undefined;
+    const lines = wrapText(l.label, T.labelFontSize, T.wrapWidth);
+    return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
+  });
+
+  // A class's relations to itself: loops out of its right side (its bottom,
+  // left to right), each in a band of the side of its own, its label beside
+  // it, the labels spread along the side where its bands are too narrow
+  const loopsOf = new Map<string, number[]>();
+  links.forEach((l, i) => { if (l.from === l.to) loopsOf.set(l.from, [...(loopsOf.get(l.from) ?? []), i]); });
+  /** Labels' size out from the side, and along it */
+  const labelOut = (i: number) => labels[i] ? (vertical ? labels[i]!.width : labels[i]!.height) : 0;
+  const labelAlong = (i: number) => labels[i] ? (vertical ? labels[i]!.height : labels[i]!.width) + 4 : 0;
+  /** Where along its side (from the side's middle) each loop's label goes */
+  const loopLabelAt = (id: string): Map<number, number> => {
+    const p = nodes.get(id)!, list = loopsOf.get(id)!;
+    const len = vertical ? p.h : p.w, band = len / list.length;
+    const withLabel = list.filter(i => labels[i]);
+    const step = maxOf(withLabel.map(labelAlong), 0);
+    const at = new Map(list.map((i, k) => [i, -len / 2 + band * (k + 0.5)]));
+    if (band < step) withLabel.forEach((i, k) => at.set(i, (k - (withLabel.length - 1) / 2) * step));
+    return at;
+  };
 
   // Layout's sizes are as drawn top to bottom: across, then down the ranks
   const across = (w: number, h: number) => vertical ? w : h;
   const down = (w: number, h: number) => vertical ? h : w;
   const layoutNodes: LayoutNodeInput[] = [];
   for (const [id, p] of nodes) {
-    const extra = loops.has(id) ? 2 * T.loopSize : 0;
-    layoutNodes.push({ id, width: across(p.w + (vertical ? extra : 0), p.h + (vertical ? 0 : extra)), height: down(p.w, p.h), cluster: p.cluster });
+    const list = loopsOf.get(id) ?? [];
+    // Room for the loops and their labels on both sides, as the box is
+    // centered, and for their labels' spread along the side
+    const out = list.length ? T.loopSize * 1.25 + maxOf(list.map(labelOut), 0) + 4 : 0;
+    const spread = list.filter(i => labels[i]).reduce((sum, i) => sum + labelAlong(i), 0);
+    layoutNodes.push({ id, width: across(p.w, p.h) + 2 * out, height: Math.max(down(p.w, p.h), spread), cluster: p.cluster });
   }
-  const labels = links.map(l => {
-    if (!l.label) return undefined;
-    const lines = wrapText(l.label, T.labelFontSize, T.wrapWidth);
-    return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
-  });
   const layoutEdges: LayoutEdgeInput[] = links.map((l, i) => {
     const lb = labels[i];
     return { from: l.from, to: l.to, minlen: 1, weight: l.note ? 1 : 2, label: lb ? { width: across(lb.width, lb.height), height: down(lb.width, lb.height) } : undefined };
@@ -305,6 +339,7 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
   }
 
   const edgeShapes: Shape[] = [], labelShapes: Shape[] = [];
+  const cards: Box[] = [];
   const pushLabel = (i: number, at: Point) => {
     const lb = labels[i];
     if (!lb) return;
@@ -331,30 +366,33 @@ export function renderClassDiagram(d: ClassDiagram): Scene {
       const o = Math.abs(turn) > 2 ? -turn : dot({ x: p.x - center.get(id)!.x, y: p.y - center.get(id)!.y }, perp);
       return Math.abs(o) > 1 ? { x: perp.x * Math.sign(o), y: perp.y * Math.sign(o) } : undefined;
     };
-    pushCardinality(labelShapes, l.fromCardinality, start, back, side(l.from, start, path[1]));
-    pushCardinality(labelShapes, l.toCardinality, end, tEnd, side(l.to, end, path[path.length - 2]));
+    pushCardinality(labelShapes, cards, l.fromCardinality, start, back, side(l.from, start, path[1]));
+    pushCardinality(labelShapes, cards, l.toCardinality, end, tEnd, side(l.to, end, path[path.length - 2]));
     const lp = layout.edges[i].label;
     pushLabel(i, lp ? tf(lp) : midpoint(path));
   });
 
-  /** A relation of a class to itself: out of its right side (bottom, left
-   *  to right), around, and back in */
+  /** A relation of a class to itself: a loop in its band of the side */
   function drawLoop(l: Link, i: number, paint: Paint) {
     const p = nodes.get(l.from)!, c = center.get(l.from)!;
     const s = T.loopSize;
-    const out = vertical ? { x: c.x + p.w / 2, y: c.y - p.h / 4 } : { x: c.x + p.w / 4, y: c.y + p.h / 2 };
-    const back = vertical ? { x: c.x + p.w / 2, y: c.y + p.h / 4 } : { x: c.x - p.w / 4, y: c.y + p.h / 2 };
-    const into = vertical ? { x: -1, y: 0 } : { x: 0, y: -1 };
-    const a = { x: out.x - into.x * markLength(l.tail), y: out.y - into.y * markLength(l.tail) };
-    const z = { x: back.x - into.x * markLength(l.head), y: back.y - into.y * markLength(l.head) };
-    const k = vertical ? { x: s * 1.6, y: 0 } : { x: 0, y: s * 1.6 };
-    edgeShapes.push({ kind: 'path', d: 'M' + num(a.x) + ' ' + num(a.y) + ' C' + num(a.x + k.x) + ' ' + num(a.y + k.y) + ' ' + num(z.x + k.x) + ' ' + num(z.y + k.y) + ' ' + num(z.x) + ' ' + num(z.y), paint });
-    pushMark(edgeShapes, l.tail, out, into);
+    const list = loopsOf.get(l.from)!, k = list.indexOf(i);
+    // The side's middle, the way along it, and out of it
+    const mid = vertical ? { x: c.x + p.w / 2, y: c.y } : { x: c.x, y: c.y + p.h / 2 };
+    const u = vertical ? { x: 0, y: 1 } : { x: 1, y: 0 }, o = vertical ? { x: 1, y: 0 } : { x: 0, y: 1 };
+    const len = vertical ? p.h : p.w, band = len / list.length, b0 = -len / 2 + band * k;
+    const on = (t: number, out: number): Point => ({ x: mid.x + u.x * t + o.x * out, y: mid.y + u.y * t + o.y * out });
+    const start = on(b0 + band * 0.2, 0), back = on(b0 + band * 0.8, 0);
+    const into = { x: -o.x, y: -o.y };
+    const a = { x: start.x + o.x * markLength(l.tail), y: start.y + o.y * markLength(l.tail) };
+    const z = { x: back.x + o.x * markLength(l.head), y: back.y + o.y * markLength(l.head) };
+    const reach = { x: o.x * s * 1.6, y: o.y * s * 1.6 };
+    edgeShapes.push({ kind: 'path', d: 'M' + num(a.x) + ' ' + num(a.y) + ' C' + num(a.x + reach.x) + ' ' + num(a.y + reach.y) + ' ' + num(z.x + reach.x) + ' ' + num(z.y + reach.y) + ' ' + num(z.x) + ' ' + num(z.y), paint });
+    pushMark(edgeShapes, l.tail, start, into);
     pushMark(edgeShapes, l.head, back, into);
-    pushCardinality(labelShapes, l.fromCardinality, out, into);
-    pushCardinality(labelShapes, l.toCardinality, back, into);
-    const lb = labels[i];
-    if (lb) pushLabel(i, vertical ? { x: c.x + p.w / 2 + s * 1.25 + lb.width / 2, y: c.y } : { x: c.x, y: c.y + p.h / 2 + s * 1.25 + lb.height / 2 });
+    pushCardinality(labelShapes, cards, l.fromCardinality, start, into);
+    pushCardinality(labelShapes, cards, l.toCardinality, back, into);
+    if (labels[i]) pushLabel(i, on(loopLabelAt(l.from).get(i)!, s * 1.25 + labelOut(i) / 2));
   }
 
   pushAll(shapes, edgeShapes);
