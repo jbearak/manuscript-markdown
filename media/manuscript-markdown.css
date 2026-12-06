@@ -103,7 +103,9 @@ th.manuscript-markdown-changed::before {
   overflow: auto;
   padding: 6px 10px;
   border-radius: 4px;
-  font-size: 13px;
+  /* Smaller than the text it describes, as 10pt is to 12pt; it sits in
+     <body>, so 1em is the preview's text size */
+  font-size: calc(1em * 10 / 12);
   line-height: 1.4;
   background: var(--vscode-editorHoverWidget-background, #2d2d30);
   color: var(--vscode-editorHoverWidget-foreground, #cccccc);
@@ -264,13 +266,13 @@ th.manuscript-markdown-changed::before {
   display: inline-block;
   margin-top: 2px;
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 12px;
+  font-size: 0.92em;
 }
 /* An entry's DOI, URL and attached files, under its source link */
 .manuscript-markdown-citation-links {
   display: block;
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 0.92em;
 }
 .manuscript-markdown-citation-access,
 .manuscript-markdown-citation-file {
