@@ -85,6 +85,10 @@ describe('treemaps: reading', () => {
     expect(r.ok).toBe(true);
   });
 
+  it('refuses an accDescr { with no closing }, on its line', () => {
+    expect(error('treemap-beta\n"A"\n  "R&D": 10\naccDescr {\n  "Sales": 7')).toBe('accDescr { has no closing } (line 4)');
+  });
+
   it('refuses what Mermaid\'s grammar has no place for, on its line', () => {
     expect(error('treemap-beta\n"A"\n  "b": x')).toBe('Expected a number after "b": (line 3)');
     expect(error('treemap-beta\n"A"\n  "b": -1')).toBe('Expected a number after "b": (line 3)');

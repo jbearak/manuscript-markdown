@@ -125,7 +125,7 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
 
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   lines[0] = lines[0].replace(/^\s*treemap(?:-beta)?/, '');
-  let inAccDescr = false, inDirective = false;
+  let inAccDescr = false, inDirective = false, accDescrLine = 0;
   lines.forEach((raw, i) => {
     const line = firstLine + i;
     if (inAccDescr) {
@@ -158,7 +158,7 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
     if ((m = /^accDescr\s*\{/.exec(rest))) {
       rest = rest.slice(m[0].length);
       const close = rest.indexOf('}');
-      if (close < 0) { inAccDescr = true; return; }
+      if (close < 0) { inAccDescr = true; accDescrLine = line; return; }
       rest = rest.slice(close + 1);
       end();
       return;
@@ -205,6 +205,8 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
     (sections.length ? sections[sections.length - 1].node.children! : chart.nodes).push(node);
     if (node.children) sections.push({ node, level: indent });
   });
+  // Mermaid's grammar reads no accDescr { without its }
+  if (inAccDescr) throw new MermaidError('accDescr { has no closing }', accDescrLine);
   for (const [node, cls] of classOf) node.style = { ...classDefs.get(cls) };
   return chart;
 }
