@@ -17,6 +17,7 @@ import { closingFenceAtEnd } from './orientation-scan';
 import { isMermaidInfo, renderMermaid } from './mermaid';
 import { sceneToPng } from './mermaid/raster';
 import { sceneToSvg } from './mermaid/scene';
+import { diagramFigure } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
@@ -136,8 +137,8 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHU
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
-import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
-export { blocksAsRead, citationEndInText, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
+import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
+export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
 export { CODE_BLOCK_MARGIN_INDENT, TABLE_FONT_SLOTS, THEME_MINOR_FONT, applyAlertColorsToTemplate, applyFontOverridesToTemplate, codeFontName, customStyleId, resolveAtIndex, resolveFontOverrides, stylesXml, tableFontOnRuns, tableRFonts, tableStyleFont, tableTextDefaultFont, templateStyleIds, type CodeBlockConfig, type FontOverrides } from './md-to-docx-styles';
 export { annotateHtmlCommentIndices, countsForIndent, recordListBlankLine } from './md-to-docx-custom-props';
@@ -1778,11 +1779,18 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[]): v
     const { scene, kind } = result.diagram;
     const info = token.language ?? 'mermaid';
     const svg = sceneToSvg(scene, diagramMetadata(info, code));
+    // A figure, where its options give it a figure's label, its caption
+    // read as an image's alt text, as import reads Word's back
+    const figure = diagramFigure(code);
+    const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label, linkDefinitionsOf.get(tokens))?.figure : undefined;
+    if (figure.label !== undefined && !captioned) warnings.push('The Mermaid diagram labeled ' + figure.label + ' gets no caption: its fig-cap reads as no image\'s alt text, as with a line break or a ] alone.');
+    else if (figure.label === undefined && figure.caption !== undefined) warnings.push('A Mermaid diagram\'s fig-cap is a caption only with a figure\'s label, as %%| label: fig-flow, so Word gets none.');
     tokens[i] = {
       type: 'paragraph',
       sourceRange: token.sourceRange,
       runs: [{
-        type: 'image', text: '', imageAlt: kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md', diagram: { svg, scene },
+        type: 'image', text: '', imageAlt: figure.alt ?? kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md', diagram: { svg, scene },
+        ...(captioned ? { figure: captioned } : {}),
       }],
     };
   }

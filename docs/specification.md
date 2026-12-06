@@ -904,7 +904,7 @@ The curly-brace block after the image reference specifies dimensions. Bare numbe
 
 ### Figures
 
-An image alone in its paragraph, with a label first in the attribute block after it, is a figure, as in Quarto. Its alt text is its caption:
+An image alone in its paragraph, with a label first in the attribute block after it, is a figure, as in Quarto. So is a Mermaid diagram with a label and a caption in its options (see [Diagram Captions](#diagram-captions)). An image's alt text is its caption:
 
 ```markdown
 ![Rates by region, 2010 to 2020](rates.png){#fig-rates width=4in}
@@ -963,6 +963,25 @@ flowchart TD
 The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. Word export embeds the diagram as an SVG picture with a PNG copy for Word versions that can't show SVG, scaled down to fit the page if needed. PDF export draws the SVG.
 
 The picture carries its source. Converting the `.docx` back to Markdown writes the fence again, as long as the picture is still alone in its paragraph. A picture that was replaced or moved into a paragraph's text in Word comes back as an image.
+
+### Diagram Captions
+
+A diagram is a figure, as in Quarto, where `%%|` lines at the top of its code give it a figure's label and a caption:
+
+````markdown
+```{mermaid}
+%%| label: fig-flow
+%%| fig-cap: "Patient flow, by *arm*"
+flowchart LR
+  A[Screened] --> B[Randomized]
+```
+````
+
+It's captioned and numbered as an image's figure is, in one series with them, and `@fig-flow` refers to it (see [Figures](#figures) and [Cross-References](#cross-references)). Its caption is Markdown, read as an image's alt text is, and its value is YAML on its line: in double quotes, single quotes or none. `%%| fig-alt:` gives the picture's alt text, figure or not; without it, the alt text is the diagram's kind, as `Flowchart`. Mermaid reads the lines as comments.
+
+A diagram with `fig-cap` but no `fig-` label, or whose caption has a line break or a `]` alone, gets no caption, with a warning. One that doesn't draw is code, with no caption.
+
+Converting the `.docx` back writes Word's caption into the options: the lines stay as written where the label and caption are the same, change where they were edited in Word, and are added at the top where Word added a caption. Where the caption was deleted in Word, the `label` and `fig-cap` lines go too.
 
 **Supported:** flowcharts (`graph` / `flowchart`) in every direction (`TB`/`TD`, `BT`, `LR`, `RL`):
 

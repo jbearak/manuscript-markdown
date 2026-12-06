@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { inflateSync } from 'zlib';
 import MarkdownIt from 'markdown-it';
 import { PDFDocument } from 'pdf-lib';
 import { convertDocx } from '../converter';
+import { findCrossRefProblems, scanCrossRefLabels } from '../lsp/crossref-language';
 import { convertMdToDocx } from '../md-to-docx';
 import { FontSet } from '../pdf/fonts';
 import { compileSvg } from '../pdf/svg';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
+import { diagramFigure, withFigureOptions } from './cell-options';
 import { parseFlowchart } from './flowchart-parse';
 import { MAX_NODES } from './flowchart-render';
 import { isMermaidInfo, renderMermaid, type MermaidDiagram } from './index';
@@ -456,5 +461,117 @@ describe('preview', () => {
 
   it('leaves the fence to the host where no renderer is given, as the language server\'s parser', () => {
     expect(render('```mermaid\ngraph LR\n  A --> B\n```\n', false)).toContain('<code class="language-mermaid">');
+  });
+});
+
+describe('captions', () => {
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const dir = mkdtempSync(join(tmpdir(), 'mermaid-captions-'));
+  writeFileSync(join(dir, 'image1.png'), PNG);
+  const flow = (options: string) => '```mermaid\n' + options + 'graph LR\n  A --> B\n```';
+  const exported = async (md: string) => {
+    const { docx, warnings } = await convertMdToDocx(md, { sourceDir: dir });
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    return { docx, zip, warnings, body: xml.slice(xml.indexOf('<w:body>'), xml.indexOf('<w:sectPr')) };
+  };
+  const roundTrip = async (md: string) => (await convertDocx((await exported(md)).docx, 'pandoc', { imageFolder: '' })).markdown;
+  const preview = (text: string) => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptDiagrams = s => { const r = renderMermaid(s); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
+    md.use(manuscriptMarkdownPlugin);
+    return md.render(text).replace(/<svg[\s\S]*?<\/svg>/g, '<svg/>');
+  };
+
+  it('reads the options at the top of the code alone, as YAML on their lines', () => {
+    expect(diagramFigure('%%| label: fig-a\n%%| fig-cap: "A \\"b\\""\n%%| fig-alt: \'It\'\'s\'\ngraph LR\n')).toEqual({ label: 'fig-a', labelLine: 0, caption: 'A "b"', alt: "It's" });
+    expect(diagramFigure('graph LR\n%%| label: fig-a\n')).toEqual({});
+    expect(diagramFigure('%%| label: flow # a comment\n')).toEqual({});
+    expect(diagramFigure('%%| fig-cap: A\n%%| label: fig-b # a comment\n')).toEqual({ label: 'fig-b', labelLine: 1, caption: 'A' });
+  });
+
+  it('writes Word\'s label and caption into the options, keeping lines that are the same', () => {
+    const code = '%%| label: fig-a\n%%| fig-cap: "A *b*"\ngraph LR\n';
+    expect(withFigureOptions(code, { label: 'fig-a', caption: 'A *b*' })).toBe(code);
+    expect(withFigureOptions(code, { label: 'fig-a', caption: "It's" })).toBe("%%| label: fig-a\n%%| fig-cap: 'It''s'\ngraph LR\n");
+    expect(withFigureOptions('graph LR\n', { label: 'fig-x', caption: 'X' })).toBe("%%| label: fig-x\n%%| fig-cap: 'X'\ngraph LR\n");
+    expect(withFigureOptions('%%| fig-alt: Y\n%%| label: fig-x\ngraph LR\n', { label: 'fig-x', caption: 'X' })).toBe("%%| fig-alt: Y\n%%| label: fig-x\n%%| fig-cap: 'X'\ngraph LR\n");
+    expect(withFigureOptions(code, undefined)).toBe('graph LR\n');
+    // Not a figure's label, which export gave no caption
+    expect(withFigureOptions('%%| label: flow\n%%| fig-cap: A\ngraph LR\n', undefined)).toBe('%%| label: flow\n%%| fig-cap: A\ngraph LR\n');
+  });
+
+  it('exports a labeled diagram as a figure, numbered with the images, which a reference before it points at', async () => {
+    const { body, warnings } = await exported('See @fig-flow.\n\n![Map](image1.png){#fig-map}\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: "Patient *flow*"\n%%| fig-alt: Arms\n') + '\n');
+    expect(warnings).toEqual([]);
+    expect(body).toContain(' REF fig_flow \\h ');
+    expect(body).toMatch(/<w:t>Figure 2<\/w:t>/);
+    expect(body).toMatch(/<w:pPr><w:keepNext\/><\/w:pPr><w:r><w:drawing>.*?descr="Arms".*?<\/w:p><w:p [^>]*><w:pPr><w:pStyle w:val="Caption"\/><\/w:pPr><w:bookmarkStart w:id="\d+" w:name="fig_flow"\/>/s);
+    expect(body).toContain('<w:t>flow</w:t>');
+  });
+
+  it('reads a caption\'s reference link with the document\'s definitions', async () => {
+    const { body, warnings } = await exported(flow('%%| label: fig-a\n%%| fig-cap: See [the site][s]\n') + '\n\n[s]: https://example.com\n');
+    expect(warnings).toEqual([]);
+    expect(body).toMatch(/<w:hyperlink [^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:t>the site<\/w:t>/);
+  });
+
+  it('gives no caption, with a warning, without a figure\'s label or where the caption isn\'t alt text', async () => {
+    for (const options of ['%%| fig-cap: A\n', '%%| label: fig-a\n%%| fig-cap: "A ] b"\n', '%%| label: fig-a\n%%| fig-cap: "A\\rB"\n']) {
+      const { body, warnings } = await exported(flow(options) + '\n');
+      expect(body).not.toContain('Caption');
+      expect(warnings.some(w => /fig-cap/.test(w))).toBe(true);
+    }
+  });
+
+  it('shows the figure in the preview as export numbers it, its caption above it where the frontmatter says', () => {
+    const md = 'See @fig-flow.\n\n![Map](map.png){#fig-map}\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: "Patient *flow*"\n%%| fig-alt: Arms\n') + '\n';
+    const html = preview(md);
+    expect(html).toContain('<a href="#fig-flow" class="manuscript-markdown-cross-reference">Figure 2</a>');
+    expect(html).toContain('<figure id="fig-flow" class="manuscript-markdown-figure"><div class="manuscript-mermaid" role="img" aria-label="Arms"><svg/></div>\n<figcaption>Figure 2: Patient <em>flow</em></figcaption></figure>');
+    expect(preview('---\nfig-cap-location: top\n---\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: A\n') + '\n')).toMatch(/<figure [^>]*><figcaption>Figure 1: A<\/figcaption><div class="manuscript-mermaid"/);
+    // Nor in a quote, as export draws none there
+    expect(preview('> ' + flow('%%| label: fig-q\n%%| fig-cap: Q\n').replace(/\n/g, '\n> ') + '\n')).not.toContain('<figure');
+  });
+
+  it('gives the language server the label, where its line has it', () => {
+    const text = 'See @fig-flow.\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: \'A @fig-flow cap\'\n') + '\n';
+    const labels = scanCrossRefLabels(text);
+    expect(labels.map(l => text.slice(l.start, l.end))).toEqual(['fig-flow']);
+    expect(labels[0].start).toBe(text.indexOf('fig-flow\n'));
+    expect(findCrossRefProblems(text)).toEqual([]);
+    // A fence indented, as its code
+    const indented = 'See @fig-flow.\n\n  ```mermaid\n  %%| label: fig-flow\n  graph LR\n    A --> B\n  ```\n';
+    expect(scanCrossRefLabels(indented).map(l => indented.slice(l.start, l.end))).toEqual(['fig-flow']);
+    expect(findCrossRefProblems(indented)).toEqual([]);
+  });
+
+  it('reads back as written, first, after a table, in a section and above the picture, with an image\'s figure', async () => {
+    for (const md of [
+      flow('%%| label: fig-first\n%%| fig-cap: "1. Scope [a] *b*"\n') + '\n\nSee @fig-first.\n',
+      'Before.\n\n![Map](image1.png){#fig-map width=1 height=1}\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: Flow\n%%| fig-alt: Arms\n') + '\n\nSee @fig-flow and @fig-map.\n',
+      '| a |\n| --- |\n| x |\n\n' + flow('%%| label: fig-t\n%%| fig-cap: \'It\'\'s\'\n') + '\n',
+      'Before.\n\n<!-- landscape -->\n\n' + flow('%%| label: fig-l\n%%| fig-cap: Wide\n') + '\n\n<!-- /landscape -->\n\nAfter.\n',
+      '---\nfig-cap-location: top\n---\n\nBefore.\n\n' + flow('%%| label: fig-top\n%%| fig-cap: Top\n') + '\n\nAfter.\n',
+      flow('%%| fig-cap: No label\n') + '\n',
+      // No caption to lose, where export gave none
+      flow('%%| label: fig-x\n%%| fig-cap: "A ] b"\n') + '\n',
+      flow('%%| label: fig-bare\n') + '\n\nSee @fig-bare.\n',
+    ]) expect(await roundTrip(md), md).toBe(md);
+  });
+
+  it('writes a caption edited, deleted or added in Word into the options', async () => {
+    const md = 'Intro.\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: "Patient *flow*"\n%%| fig-alt: Arms\n') + '\n\nSee @fig-flow.\n';
+    const edited = async (edit: (document: string) => string, svg = (s: string) => s) => {
+      const { zip } = await exported(md);
+      zip.file('word/document.xml', edit(await zip.file('word/document.xml')!.async('string')));
+      for (const name of Object.keys(zip.files)) if (name.endsWith('.svg')) zip.file(name, svg(await zip.file(name)!.async('string')));
+      return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    };
+    expect(await edited(d => d.replace('>Patient <', '>Changed <'))).toBe(md.replace('"Patient *flow*"', "'Changed *flow*'"));
+    // A $ in it as it is, not a replacement's pattern
+    expect(await edited(d => d.replace('>Patient <', () => '>Costs $&amp; $' + '$ <'))).toBe(md.replace('"Patient *flow*"', () => "'Costs $& \\$\\$ *flow*'"));
+    expect(await edited(d => d.replace(/<w:p [^>]*><w:pPr><w:pStyle w:val="Caption"\/>.*?<\/w:p>/s, ''))).toBe('Intro.\n\n' + flow('%%| fig-alt: Arms\n') + '\n\nSee Figure 1.\n');
+    expect(await edited(d => d, s => s.replace(/%%\| (?:label|fig-cap)[^\n]*\n/g, ''))).toBe(md.replace('"Patient *flow*"', "'Patient *flow*'").replace('%%| label: fig-flow\n%%| fig-cap: \'Patient *flow*\'\n%%| fig-alt: Arms\n', '%%| label: fig-flow\n%%| fig-cap: \'Patient *flow*\'\n%%| fig-alt: Arms\n'));
   });
 });

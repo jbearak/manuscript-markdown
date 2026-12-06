@@ -21,8 +21,9 @@ import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from '
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
+import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { parseEmbedDirective } from './embed-preprocess';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -1695,7 +1696,7 @@ export type ContentItem =
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
   // it, which pictureMarkdown writes as Quarto's, ![Caption](map.png){#fig-map}
-  | { type: 'image'; rId: string; src: string; alt: string; widthPx: number; heightPx: number; commentIds: Set<string>; revision?: RevisionInfo; markdown?: string; href?: string; link?: number; figure?: FigureCaption; diagram?: string; diagramFence?: string }
+  | { type: 'image'; rId: string; src: string; alt: string; widthPx: number; heightPx: number; commentIds: Set<string>; revision?: RevisionInfo; markdown?: string; href?: string; link?: number; figure?: FigureCaption; diagram?: DiagramSource; diagramFence?: DiagramSource }
   | { type: 'landscape_open' }
   | { type: 'landscape_close' }
   | { type: 'portrait_open' }
@@ -6080,7 +6081,14 @@ function pictureRunsAfter(item: ContentItem & { type: 'image' }, after: RunsAfte
 /** An image's Markdown as imageMarkdown writes it, without its link, its
  *  alt text escaped for the Markdown `after` it, where that's known */
 function pictureMarkdown(item: ContentItem & { type: 'image' }, imageFormatMapping?: Map<string, string>, after?: RunsAfter): string {
-  if (item.diagram !== undefined) return syntaxText(item.diagram);
+  // A diagram's fence, its figure's label and caption Word's (see readCaptions)
+  // Its options as written where export gave it no caption to lose
+  if (item.diagram !== undefined) {
+    const { info, code } = item.diagram;
+    const written = diagramFigure(code);
+    const captioned = written.label !== undefined && figureImageRun(written.caption ?? '', written.label) !== undefined;
+    return syntaxText(fenceMarkdown(info, item.figure || captioned ? withFigureOptions(code, item.figure) : code));
+  }
   if (item.markdown !== undefined) return syntaxText(unembeddedImageMarkdown(item.markdown));
   if (imageFormatMapping?.get(item.rId) === 'html') {
     return syntaxText('<img src="' + escapeHtmlAttr(item.src) + '" alt="' + escapeHtmlAttr(item.alt) + '"'
@@ -7089,20 +7097,22 @@ interface ImageFiles {
   held?: Map<string, number>;
   /** The number each name's -2, -3 and so on has reached (see imageFilename) */
   reached?: Map<string, number>;
-  /** The Mermaid diagrams' fences, by the package path of the SVG export
+  /** The Mermaid diagrams' sources, by the package path of the SVG export
    *  wrote each in (see readDiagrams) */
-  diagrams?: Map<string, string>;
+  diagrams?: Map<string, DiagramSource>;
 }
 
-/** The fence of each Mermaid diagram export wrote, by its SVG's path in
- *  the package: an SVG under word/media holding the diagram's source (see
- *  mermaid/source.ts) */
-async function readDiagrams(zip: JSZip): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
+/** A Mermaid diagram's fence's info string and code, as its SVG holds them */
+type DiagramSource = { info: string; code: string };
+
+/** The source of each Mermaid diagram export wrote, by its SVG's path in
+ *  the package: an SVG under word/media holding it (see mermaid/source.ts) */
+async function readDiagrams(zip: JSZip): Promise<Map<string, DiagramSource>> {
+  const out = new Map<string, DiagramSource>();
   for (const name of Object.keys(zip.files)) {
     if (!/^word\/media\/[^/]+\.svg$/i.test(name)) continue;
     const source = diagramSource(await zip.file(name)!.async('string'));
-    if (source) out.set(name, fenceMarkdown(source.info, source.code));
+    if (source) out.set(name, source);
   }
   return out;
 }
@@ -9067,9 +9077,9 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
  *  paragraph: one Word got from Markdown's syntax, in no link, comment or
  *  tracked change */
 function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<string, string> | null | undefined): item is ContentItem & { type: 'image' } {
-  // Not a diagram's, which writes its fence, with no place for a caption
+  // A diagram's too, whose fence's options take it (see withFigureOptions)
   return item?.type === 'image' && !item.href && !item.revision && item.commentIds.size === 0 && item.markdown === undefined
-    && item.diagram === undefined && imageFormatMapping?.get(item.rId) !== 'html';
+    && imageFormatMapping?.get(item.rId) !== 'html';
 }
 
 /** A caption's text, its runs as export writes them or import reads them,
@@ -9368,15 +9378,22 @@ function readCaptions(
   };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; caption: string; readAlt: string }> = [];
   for (const candidate of chosen.figure?.candidates ?? []) {
+    const image = content[candidate.figure[chosen.figure!.location]!] as ContentItem & { type: 'image' };
+    // A diagram's caption as its fence's options had it, where Word shows
+    // it alike, so its fig-cap stays as written (see withFigureOptions)
+    const written = image.diagram && diagramFigure(image.diagram.code).caption;
+    const writtenRun = written !== undefined ? figureImageRun(written, 'fig-x') : undefined;
+    if (written !== undefined && writtenRun?.figure && readsBack(writtenRun.figure.captionRuns, candidate)) {
+      figures.push({ candidate, image, caption: written, readAlt: '' });
+      continue;
+    }
     const caption = captionMarkdown(candidate.caption);
-    const tokens = caption === undefined || caption.includes('\n') ? [] : parseMd('![' + caption + '](x.png){#fig-x}');
-    const run = tokens.length === 1 && tokens[0].type === 'paragraph' && tokens[0].runs.length === 1 ? tokens[0].runs[0] : undefined;
-    if (caption === undefined || run?.type !== 'image' || !run.figure || !readsBack(run.figure.captionRuns, candidate)) {
+    const run = caption === undefined ? undefined : figureImageRun(caption, 'fig-x');
+    if (caption === undefined || !run?.figure || !readsBack(run.figure.captionRuns, candidate)) {
       figures.length = 0;
       delete chosen.figure;
       break;
     }
-    const image = content[candidate.figure[chosen.figure!.location]!] as ContentItem & { type: 'image' };
     figures.push({ candidate, image, caption, readAlt: run.imageAlt ?? '' });
   }
   const tablesRead: Array<{ candidate: Candidate; table: TableItem; caption: string }> = [];
@@ -9440,7 +9457,8 @@ function readCaptions(
     for (const name of candidate.paragraph.bookmarks) targets.set(name.toLowerCase(), { label, shown: candidate.paragraph.before + candidate.paragraph.result });
   };
   figures.forEach(({ candidate, image, caption, readAlt }, n) => {
-    image.figure = { label: labelOf(candidate, n, 'fig'), caption, ...(image.alt && isCaptionText(image.alt) && image.alt !== readAlt ? { alt: image.alt } : {}) };
+    // A diagram's alt text its fence's fig-alt, as written
+    image.figure = { label: labelOf(candidate, n, 'fig'), caption, ...(!image.diagram && image.alt && isCaptionText(image.alt) && image.alt !== readAlt ? { alt: image.alt } : {}) };
     target(candidate, image.figure.label);
   });
   tablesRead.forEach(({ candidate, table: item, caption }, n) => {
