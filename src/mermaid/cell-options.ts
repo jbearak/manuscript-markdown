@@ -107,3 +107,13 @@ export function withFigureOptions(code: string, figure: { label: string; caption
   if (caption || figure.caption !== '') set(caption, 'fig-cap', figure.caption, singleQuoted(figure.caption), labelLine);
   return lines.join('\n');
 }
+
+/** `code` as Quarto hands it to Mermaid where front matter follows its
+ *  `%%|` options: without them, as Mermaid reads front matter only at the
+ *  start of the code; else `code` as written */
+export function withoutOptionsBeforeFrontMatter(code: string): string {
+  const lines = code.split('\n');
+  let i = 0;
+  while (i < lines.length && (lines[i].trim() === '' || /^[ \t]*%%\|/.test(lines[i]))) i++;
+  return i > 0 && lines[i]?.trim() === '---' ? lines.slice(i).join('\n') : code;
+}

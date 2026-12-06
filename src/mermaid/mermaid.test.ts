@@ -261,6 +261,13 @@ describe('drawing', () => {
     expect(renderMermaid('---\ntitle: X\n---\n%%{init: {"theme": "dark"}}%%\n%% note\ngraph TD\n  A --> B').ok).toBe(true);
   });
 
+  it('reads front matter after a figure\'s %%| options, which Quarto drops before Mermaid reads the code', () => {
+    const gantt = 'gantt\n  dateFormat YYYY-MM-DD\n  A :a, 2014-01-01, 3d\n  B :b, 2014-01-02, 3d';
+    const plain = renderMermaid('---\ndisplayMode: compact\n---\n' + gantt);
+    const captioned = renderMermaid('%%| label: fig-plan\n%%| fig-cap: "The plan"\n---\ndisplayMode: compact\n---\n' + gantt);
+    expect(captioned.ok && plain.ok && captioned.diagram.svg).toBe(plain.ok && plain.diagram.svg);
+  });
+
   it('refuses a diagram too large to lay out on each keystroke', () => {
     const big = 'graph TD\n' + Array.from({ length: MAX_NODES + 1 }, (_, i) => 'n' + i + ' --> n' + (i + 1)).join('\n');
     expect(renderMermaid(big)).toMatchObject({ ok: false, error: expect.stringContaining('Too many nodes') });
@@ -492,6 +499,20 @@ describe('preview', () => {
 
   it('leaves the fence to the host where no renderer is given, as the language server\'s parser', () => {
     expect(render('```mermaid\ngraph LR\n  A --> B\n```\n', false)).toContain('<code class="language-mermaid">');
+  });
+
+  it('hands the host\'s renderer the code without a figure\'s %%| options where front matter follows them, as Quarto does', () => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    const seen: string[] = [];
+    md.renderer.rules.fence = (tokens, idx) => { seen.push(tokens[idx].content); return '<host/>'; };
+    md.use(manuscriptMarkdownPlugin);
+    const code = '%%| label: fig-plan\n%%| fig-cap: "The plan"\n---\ndisplayMode: compact\n---\ngantt\n  A :a, 2014-01-01, 3d\n';
+    expect(md.render('```mermaid\n' + code + '```\n')).toContain('<host/>');
+    expect(seen).toEqual(['---\ndisplayMode: compact\n---\ngantt\n  A :a, 2014-01-01, 3d\n']);
+    // Without front matter after them, the host has the code as written
+    seen.length = 0;
+    md.render('```mermaid\n%%| label: fig-flow\ngraph LR\n  A --> B\n```\n');
+    expect(seen).toEqual(['%%| label: fig-flow\ngraph LR\n  A --> B\n']);
   });
 });
 

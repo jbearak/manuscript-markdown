@@ -59,14 +59,17 @@ export interface MermaidDiagram {
 export type MermaidResult = { ok: true; diagram: MermaidDiagram } | { ok: false; error: string };
 
 /** The diagram's source with what comes before its header line dropped:
- *  blank lines, comments, a front-matter block and %%{…}%% directives;
+ *  blank lines, comments, a figure's %%| options, a front-matter block
+ *  and %%{…}%% directives;
  *  the line its header is on; and the front matter's YAML, for a kind
  *  whose config there changes what it draws */
 function header(source: string): { body: string; firstLine: number; frontMatter?: string } {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
   let frontMatter: string | undefined;
-  while (i < lines.length && lines[i].trim() === '') i++;
+  // A figure's %%| options come first (see cell-options.ts); Quarto drops
+  // them before Mermaid reads the code, so front matter may follow them
+  while (i < lines.length && (lines[i].trim() === '' || /^\s*%%\|/.test(lines[i]))) i++;
   if (lines[i]?.trim() === '---') {
     const end = lines.findIndex((l, k) => k > i && l.trim() === '---');
     if (end > i) {

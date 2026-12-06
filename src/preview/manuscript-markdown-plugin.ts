@@ -45,7 +45,7 @@ import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from 
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
-import { diagramFigure } from '../mermaid/cell-options';
+import { diagramFigure, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
 import { isMermaidInfo } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
@@ -3261,7 +3261,21 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
     const draw = md.manuscriptDiagrams;
-    if (!draw || !isMermaidInfo(token.info)) return hostFence ? hostFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
+    if (!draw || !isMermaidInfo(token.info)) {
+      if (!hostFence) return self.renderToken(tokens, idx, options);
+      // The host's Mermaid reads front matter only at the start of the
+      // code: hand it the code without a figure's options before it, as
+      // Quarto does, the token as parsed again after
+      const content = isMermaidInfo(token.info) ? withoutOptionsBeforeFrontMatter(token.content) : token.content;
+      if (content === token.content) return hostFence(tokens, idx, options, env, self);
+      const parsed = token.content;
+      token.content = content;
+      try {
+        return hostFence(tokens, idx, options, env, self);
+      } finally {
+        token.content = parsed;
+      }
+    }
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
     const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
