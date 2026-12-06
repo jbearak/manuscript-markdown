@@ -72,9 +72,9 @@ function escapeHtml(s: string): string {
  * the pointer, and dragging pans. `error` instead of `svg` where the
  * diagram doesn't draw.
  */
-export function diagramPageHtml(options: { svg?: string; error?: string; title: string; nonce: string; cspSource: string }): string {
+export function diagramPageHtml(options: { svg?: string; error?: string; title: string; nonce: string }): string {
   const { svg, error, title, nonce } = options;
-  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src " + options.cspSource + ' data:;';
+  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" + nonce + "';";
   return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
     + '<meta http-equiv="Content-Security-Policy" content="' + csp + '">'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -115,11 +115,12 @@ const ZOOM_SCRIPT = `(() => {
   const svg = card.querySelector('svg');
   const w = parseFloat(svg.getAttribute('width')), h = parseFloat(svg.getAttribute('height'));
   const label = document.getElementById('zoom');
-  const MIN = 0.1, MAX = 8, PAD = 24 * 2 + 12 * 2;
+  const MAX = 8, PAD = 24 * 2 + 12 * 2;
   let zoom = 1;
-  const fit = () => Math.max(MIN, Math.min((view.clientWidth - PAD) / w, (view.clientHeight - PAD) / h));
+  const fit = () => Math.max(0.01, Math.min((view.clientWidth - PAD) / w, (view.clientHeight - PAD) / h));
   const set = (z, cx, cy) => {
-    z = Math.max(MIN, Math.min(MAX, z));
+    // Down to 10%, or less where fitting a large diagram takes less
+    z = Math.max(Math.min(0.1, fit()), Math.min(MAX, z));
     // Keep the point at (cx, cy) in the window where it is
     const r = card.getBoundingClientRect();
     const fx = cx === undefined ? 0.5 : (cx - r.left) / r.width, fy = cy === undefined ? 0.5 : (cy - r.top) / r.height;

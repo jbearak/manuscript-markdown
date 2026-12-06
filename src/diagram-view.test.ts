@@ -43,12 +43,12 @@ describe('Open Diagram', () => {
   });
 
   it('draws the tab\'s page with its zoom, or why the diagram doesn\'t draw', () => {
-    const page = diagramPageHtml({ svg: '<svg width="10" height="10"></svg>', title: '<Figure 1>', nonce: 'abc', cspSource: 'vscode-resource:' });
+    const page = diagramPageHtml({ svg: '<svg width="10" height="10"></svg>', title: '<Figure 1>', nonce: 'abc' });
     expect(page).toContain("script-src 'nonce-abc'");
     expect(page).toContain('<title>&lt;Figure 1&gt;</title>');
     expect(page).toContain('<div id="card"><svg width="10" height="10"></svg></div>');
     expect(page).toContain('<script nonce="abc">');
-    const failed = diagramPageHtml({ error: 'Empty <diagram>', title: 'X', nonce: 'abc', cspSource: 'vscode-resource:' });
+    const failed = diagramPageHtml({ error: 'Empty <diagram>', title: 'X', nonce: 'abc' });
     expect(failed).toContain('Mermaid: Empty &lt;diagram&gt;');
     expect(failed).not.toContain('<script');
   });

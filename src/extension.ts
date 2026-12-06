@@ -2115,7 +2115,8 @@ function openDiagram(request: DiagramRequest): void {
 		open.reveal();
 		return;
 	}
-	const panel = vscode.window.createWebviewPanel('manuscriptMarkdown.diagram', request.title, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+	// Kept while hidden, so its zoom and scroll stay as they were
+	const panel = vscode.window.createWebviewPanel('manuscriptMarkdown.diagram', request.title, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
 	diagramPanels.set(key, panel);
 	panel.onDidDispose(() => diagramPanels.delete(key));
 	const result = renderMermaid(request.source, request.font);
@@ -2123,7 +2124,6 @@ function openDiagram(request: DiagramRequest): void {
 		...(result.ok ? { svg: result.diagram.svg } : { error: result.error }),
 		title: request.title,
 		nonce: randomBytes(16).toString('base64'),
-		cspSource: panel.webview.cspSource,
 	});
 }
 
