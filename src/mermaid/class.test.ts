@@ -95,8 +95,9 @@ describe('class diagrams: reading', () => {
   });
 
   it('reads an o next to a name as part of it, and one after the line as its head', () => {
-    const d = parse('  Foo -- obj\n  Ao--B\n  C --oD');
-    expect(d.relations.map(r => [r.from, r.tail, r.head, r.to])).toEqual([['Foo', 'none', 'none', 'obj'], ['Ao', 'none', 'none', 'B'], ['C', 'none', 'aggregation', 'D']]);
+    // Mermaid's lexer reads an o mark only before a word's end (jison's \\b)
+    const d = parse('  Foo -- obj\n  Ao--B\n  C --oD\n  E --o F\n  A--obj');
+    expect(d.relations.map(r => [r.from, r.tail, r.head, r.to])).toEqual([['Foo', 'none', 'none', 'obj'], ['Ao', 'none', 'none', 'B'], ['C', 'none', 'none', 'oD'], ['E', 'none', 'aggregation', 'F'], ['A', 'none', 'none', 'obj']]);
   });
 
   it('makes each lollipop end an interface of its own', () => {

@@ -91,9 +91,9 @@ const LABEL = String.raw`\[\s*"([^"]*)"\s*\]`;
 const CLASS_RE = new RegExp('^class\\s+(' + NAME + ')\\s*(?:' + LABEL + ')?\\s*(?::::([\\w-]+))?\\s*(?:<<\\s*(.*?)\\s*>>)?\\s*(\\{.*)?$', 'u');
 const RELATION_RE = new RegExp('^(' + NAME + ')\\s*(?:"([^"]*)"\\s*)?'
   // A mark may stand apart from its line, as Mermaid's lexer reads it; an o
-  // apart from it only where a space, quote or backtick follows (-- obj is
-  // a class). Its lexer reads < and > alike, and <| and |>, at either end.
-  + '(<\\||\\|>|\\*|(?<![\\p{L}\\p{N}_])o|<|>|\\(\\))?\\s*(--|\\.\\.)\\s*(\\|>|<\\||\\*|>|<|\\(\\)|(?<=[-.])o|o(?=[\\s"`]))?'
+  // only where a word ends there (jison's \\b: -- obj and --obj are links
+  // to obj). Its lexer reads < and > alike, and <| and |>, at either end.
+  + '(<\\||\\|>|\\*|(?<![\\p{L}\\p{N}_])o|<|>|\\(\\))?\\s*(--|\\.\\.)\\s*(\\|>|<\\||\\*|>|<|\\(\\)|o(?![\\p{L}\\p{N}_]))?'
   + '\\s*(?:"([^"]*)"\\s*)?(' + NAME + ')\\s*(?::(.*))?$', 'u');
 const MEMBER_RE = new RegExp('^(' + NAME + ')\\s*:(.*)$', 'u');
 const BARE_RE = new RegExp('^' + NAME + '$', 'u');
