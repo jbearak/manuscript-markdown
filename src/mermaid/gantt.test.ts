@@ -285,6 +285,21 @@ describe('Gantt charts: drawing', () => {
     expect(label('Late short one').color).toBe(G.outsideTextColor);
   });
 
+  it('keeps a name outside its bar off the next bar on its row, or draws it over the bars', () => {
+    const indexOf = (s: Scene, name: string) => s.shapes.findIndex(x => x.kind === 'text' && x.lines[0] === name);
+    // Room on neither side: drawn after every bar, so none hides it
+    const s = scene('section S\nShort one :2014-01-01, 1d\nLong :2014-01-02, 59d', 'displayMode: compact');
+    const bars = rects(s, G.taskFill);
+    expect(bars[0].y).toBe(bars[1].y);
+    expect(indexOf(s, 'Short one')).toBeGreaterThan(s.shapes.indexOf(bars[1]));
+    // Room on the left: there, clear of the next bar
+    const t2 = scene('section S\nEarly :2014-01-01, 1d\nShort one :2014-01-20, 1d\nLong :2014-01-21, 40d', 'displayMode: compact');
+    const short = rects(t2, G.taskFill)[1];
+    const label = texts(t2).find(x => x.lines[0] === 'Short one')!;
+    expect(label.anchor).toBe('end');
+    expect(label.x).toBeLessThan(short.x);
+  });
+
   it('colors done, active and critical tasks as mermaid\'s classes do', () => {
     const s = scene('A :done, 2014-01-01, 30d\nB :active, 30d\nC :crit, 30d\nD :crit, done, 30d\nE :crit, active, 30d');
     const bars = s.shapes.filter((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.h === G.barHeight);

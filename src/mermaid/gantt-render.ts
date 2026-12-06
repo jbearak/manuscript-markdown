@@ -144,26 +144,39 @@ export function renderGantt(chart: GanttChart): Scene {
     shapes.push({ kind: 'line', x1: tx, y1: gridTop, x2: tx, y2: axisY, paint: { stroke: G.gridColor, strokeWidth: G.gridWidth } });
   }
 
-  // Tasks, earliest first, each with its name
+  // Tasks, earliest first; then their names, over every bar
   const half = G.barHeight * G.milestoneScale * Math.SQRT2 / 2;
-  for (const t of [...plain].sort((a, b) => a.start - b.start)) {
+  const placed = [...plain].sort((a, b) => a.start - b.start).map(t => {
     const look = taskLook(t);
     const top = rowsTop + t.row * G.rowHeight + (G.rowHeight - G.barHeight) / 2;
     const cy = top + G.barHeight / 2;
-    let startX = x(t.start), endX = x(t.renderEnd ?? t.end);
+    let startX = x(t.start), endX = x(t.renderEnd ?? t.end), x0 = startX, x1 = endX;
     if (t.milestone) {
       const cx = x(t.start) + (x(t.end) - x(t.start)) / 2;
       shapes.push({ kind: 'polygon', points: [[cx, cy - half], [cx + half, cy], [cx, cy + half], [cx - half, cy]], paint: look.paint });
       startX = cx - G.barHeight / 2;
       endX = cx + G.barHeight / 2;
+      x0 = cx - half;
+      x1 = cx + half;
     } else {
       shapes.push({ kind: 'rect', x: startX, y: top, w: Math.max(0, endX - startX), h: G.barHeight, r: G.barRadius, paint: look.paint });
     }
+    return { t, look, cy, startX, endX, x0, x1 };
+  });
+  /** Whether a name from a to b on `row` is clear of the bars there but `self`'s */
+  const clear = (row: number, a: number, b: number, self: typeof placed[number]) =>
+    placed.every(p => p === self || p.t.row !== row || p.x1 <= a || p.x0 >= b);
+  for (const p of placed) {
+    const { t, look, cy, startX, endX } = p;
     const tw = textWidth(t.name, G.fontSize);
     const style = t.milestone ? { italic: true } : {};
+    const right = endX + G.textGap, left = startX - G.textGap;
+    const rightFits = right + tw <= W - 2, leftFits = left - tw >= Math.max(2, labelColumn);
     if (tw + 2 * G.textPad <= endX - startX) text((startX + endX) / 2, cy, [t.name], G.fontSize, G.lineHeight, look.text, 'middle', style);
-    else if (endX + G.textGap + tw <= W - 2 || startX - G.textGap - tw < 2) text(Math.min(endX + G.textGap, W - 2 - tw), cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
-    else text(startX - G.textGap, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
+    else if (rightFits && clear(t.row, right, right + tw, p)) text(right, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
+    else if (leftFits && clear(t.row, left - tw, left, p)) text(left, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
+    else if (rightFits || left - tw < 2) text(Math.min(right, W - 2 - tw), cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
+    else text(left, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
   }
 
   // Verts: a line across the rows to its name under the axis
