@@ -240,6 +240,14 @@ describe('entity relationship diagrams: reading', () => {
     expect(d.classDefs.get('hot')).toEqual({ fill: '#00ff00', stroke: '#0000ff', color: '#ffffff' });
   });
 
+  it('ends a quoted label at its closing quote, and reads on after it', () => {
+    const d = parse('  subgraph g\n    A ||--|| B : "has" end\n  C');
+    expect(d.relationships[0].label).toBe('has');
+    expect(d.entities.get('C')!.subgraph).toBeUndefined();
+    expect(d.entities.get('B')!.subgraph).toBe('g');
+    expect([...parse('  A ||--|| B : "has" C').entities.keys()]).toEqual(['A', 'B', 'C']);
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {

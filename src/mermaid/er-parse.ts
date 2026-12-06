@@ -16,8 +16,8 @@
 //   one next to its first entity is `fromCardinality`. `--` and `to` are
 //   identifying (a solid line); `..`, `.-`, `-.` and `optionally to` not.
 //   `u` is Mermaid's parent cardinality, which it draws no mark for.
-// - A relationship's label is the rest of its line, unquoted where it's
-//   one quoted string (Mermaid reads one word, or a quoted string).
+// - A relationship's label is a quoted string, read on after its closing
+//   quote, or else the rest of its line (Mermaid reads one word there).
 // - A subgraph holds what's named in it; an entity named in two is in the
 //   first to close (an inner one before the one around it). A name that
 //   is a subgraph's id names the subgraph, in a relationship too.
@@ -176,7 +176,18 @@ function tokenize(src: string, firstLine: number): Tok[] {
       continue;
     }
     if (r.startsWith(':::')) { out.push({ t: ':::', line }); i += 3; continue; }
-    if (c === ':') { i++; out.push({ t: 'label', v: label(uncomment(toEol())), line }); continue; }
+    if (c === ':') {
+      i++;
+      // A quoted label ends at its closing quote, and what follows is read
+      // on; an unquoted one is the rest of its line
+      const q = /^[ \t]*"([^"]*)"/.exec(src.slice(i));
+      if (q) {
+        out.push({ t: 'label', v: label(q[1]), line });
+        line += q[0].split('\n').length - 1;
+        i += q[0].length;
+      } else out.push({ t: 'label', v: label(uncomment(toEol())), line });
+      continue;
+    }
     if (c === ',') { out.push({ t: ',', line }); i++; continue; }
     if (c === '[') {
       // Its ], on its line, outside quotes
