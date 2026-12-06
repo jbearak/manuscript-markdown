@@ -153,6 +153,11 @@ describe('block diagrams: reading', () => {
     ]);
   });
 
+  it('reads x and o at the start of the link after a label as its tail\'s mark, as Mermaid does', () => {
+    const d = parse('block\n  A space B C\n  A -- "sync" o--> B\n  B -- "s" x--x C\n  A -- "t" <--> C');
+    expect(d.edges.map(e => [e.label, e.tail, e.head])).toEqual([['sync', 'circle', 'arrow'], ['s', 'cross', 'cross'], ['t', 'arrow', 'arrow']]);
+  });
+
   it('places blocks first named in an edge where the edge is, and keeps a block where it was first named', () => {
     const d = parse('block\n  id1 space id2\n  id1("Start")-->id2("Stop")\n  x --> y --> z');
     expect(d.root.children).toEqual(['id1', null, 'id2', 'x', 'y', 'z']);

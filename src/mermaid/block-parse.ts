@@ -9,8 +9,9 @@
 // keywords are words of their own; a block's label is in quotes. A block is
 // placed where it is first named, in a block or an edge; naming it again
 // changes its shape and label, not its place. `x` and `o` before a link,
-// which Mermaid's lexer reads as names, are names here too, and a labeled
-// link takes its ends from the link after its label, as Mermaid's does.
+// which Mermaid's lexer reads as names, are names here too, but for the
+// link after a label, where they mark its tail; a labeled link takes its
+// ends from that link, as Mermaid's does.
 
 import { pushAll } from '../arrays';
 import { MAX_EDGES, MermaidError, decodeLabel, parseStyle, type StyleProps } from './common';
@@ -75,7 +76,8 @@ const CLOSERS = ['(((', ')))', '))', '}}', '}', '(-', '-)', '((', ']]', '(', '])
 const NAME = /(?!")[^()[\n\-){}\s<>:=]+/y;
 const LINK = /<?(?:--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?)|~~~+/y;
 const START_LINK = /<?(?:--|==|-\.)\s*/y;
-const LABEL_END = /\s*<?(?:--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?)/y;
+// After a label, where no name can start, x and o mark the tail
+const LABEL_END = /\s*[xo<]?(?:--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?)/y;
 
 /** The padding under `config:` → `block:` in the front matter, if any */
 function frontMatterPadding(yaml: string | undefined): number | undefined {
@@ -96,7 +98,7 @@ function edgeEnds(link: string): { head: EdgeEnd; tail: EdgeEnd; stroke: BlockEd
   const t = link.trim();
   const end = (c: string, arrow: string): EdgeEnd => c === 'x' ? 'cross' : c === 'o' ? 'circle' : c === arrow ? 'arrow' : 'none';
   return {
-    head: end(t[t.length - 1], '>'), tail: t[0] === '<' ? 'arrow' : 'none',
+    head: end(t[t.length - 1], '>'), tail: end(t[0], '<'),
     stroke: t.includes('==') ? 'thick' : t.includes('.-') ? 'dotted' : 'solid',
   };
 }

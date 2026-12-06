@@ -1232,7 +1232,7 @@ As in Mermaid, fields run on from bit 0 with no gap or overlap: a field that lea
 - Composite blocks, `block:id … end` (with a label and a width: `block:id["Label"]:2`) or `block … end`, nested, drawn as boxes around their blocks, a label in a band at their top
 - `space` and `space:n`, empty cells
 - Block arrows, `id<["label"]>(right)`, pointing `right`, `left`, `up`, `down`, `x` (both ways across) or `y` (both ways up and down), or several of these (`(x, down)`), each set drawn as Mermaid draws it
-- Edges `-->`, `---`, `==>` (thick), `-.->` (dotted), `<-->`, `--x`, `--o` and `~~~`, with labels in quotes (`A-- "label" -->B`) and chains (`A --> B --> C`)
+- Edges `-->`, `---`, `==>` (thick), `-.->` (dotted), `<-->`, `--x`, `--o` and `~~~`, with labels in quotes (`A-- "label" -->B`, the link after the label taking a tail of `<`, `x` or `o`, as `o-->`) and chains (`A --> B --> C`)
 - `style`, `classDef` (with `default`, which every block without a class of its own takes) and `class`, for fill, stroke, stroke width, dashes and text color
 - `<br>` line breaks, markdown strings and entity codes like `#quot;`
 
