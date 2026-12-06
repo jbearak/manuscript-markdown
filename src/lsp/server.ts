@@ -37,6 +37,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw, splitAuthorString, tiesAsSpaces } from '../bibtex-parser';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext } from './crossref-language';
+import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
 // --- Implementation notes ---
 // - References from markdown — intentional asymmetry: return only .bib declaration
@@ -471,6 +472,11 @@ connection.onDefinition(async (params: DefinitionParams): Promise<Location | nul
 		const text = doc.getText();
 		const definition = findCrossRefDefinition(text, doc.offsetAt(params.position));
 		if (definition) return Location.create(doc.uri, Range.create(doc.positionAt(definition.start), doc.positionAt(definition.end)));
+		// A note's definition, from a reference to it, or from its own
+		// label, which VS Code takes as going to its references
+		const note = findNoteAt(text, doc.offsetAt(params.position));
+		const noteDefinition = note && scanNoteDefinitions(text).get(note.label);
+		if (noteDefinition) return Location.create(doc.uri, Range.create(doc.positionAt(noteDefinition.start), doc.positionAt(noteDefinition.end)));
 	}
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
 	if (!symbol || !symbol.bibPath) {
@@ -499,6 +505,19 @@ connection.onDocumentLinks(async (params: DocumentLinkParams): Promise<DocumentL
 });
 
 connection.onReferences(async (params: ReferenceParams): Promise<Location[]> => {
+	// A note's references, from one of them or its definition
+	const doc = documents.get(params.textDocument.uri);
+	if (doc && isMarkdownUri(doc.uri, doc.languageId)) {
+		const text = doc.getText();
+		const note = findNoteAt(text, doc.offsetAt(params.position));
+		if (note) {
+			const at = (found: { start: number; end: number }) => Location.create(doc.uri, Range.create(doc.positionAt(found.start), doc.positionAt(found.end)));
+			const locations = findNoteReferences(text, note.label).map(at);
+			const definition = scanNoteDefinitions(text).get(note.label);
+			if (definition && params.context.includeDeclaration) locations.unshift(at(definition));
+			return locations;
+		}
+	}
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
 	if (!symbol || !symbol.bibPath) {
 		return [];
@@ -556,7 +575,24 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 		}
 	}
 
-	// 1. Try citekey hover
+	// 1. Try a note's reference: its text
+	if (isMarkdownUri(params.textDocument.uri, documents.get(params.textDocument.uri)?.languageId)) {
+		const doc = documents.get(params.textDocument.uri);
+		if (doc) {
+			const text = doc.getText();
+			const note = findNoteAt(text, doc.offsetAt(params.position));
+			const definition = note?.kind === 'reference' ? scanNoteDefinitions(text).get(note.label) : undefined;
+			const body = definition && stripCriticMarkup(definition.body).trim();
+			if (note && body) {
+				return {
+					contents: { kind: MarkupKind.Markdown, value: escapeMarkdownLinks(body) },
+					range: Range.create(doc.positionAt(note.start), doc.positionAt(note.end)),
+				};
+			}
+		}
+	}
+
+	// 2. Try citekey hover
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
 	if (symbol?.bibPath) {
 		const bibData = await getBibDataForPath(symbol.bibPath);
@@ -573,7 +609,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 		}
 	}
 
-	// 2. Try DOI/ISBN/ISSN/file field link hover in .bib files
+	// 3. Try DOI/ISBN/ISSN/file field link hover in .bib files
 	if (isBibUri(params.textDocument.uri)) {
 		const doc = documents.get(params.textDocument.uri);
 		if (doc) {
@@ -608,7 +644,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 		}
 	}
 
-	// 3. Try comment hover — show associated text for non-inline comments
+	// 4. Try comment hover — show associated text for non-inline comments
 	if (isMarkdownUri(params.textDocument.uri, documents.get(params.textDocument.uri)?.languageId)) {
 		const doc = await getTextDocument(params.textDocument.uri, 'markdown');
 		if (doc) {

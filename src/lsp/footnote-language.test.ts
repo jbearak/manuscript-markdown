@@ -1,0 +1,91 @@
+import { describe, expect, test } from 'bun:test';
+import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
+
+const at = (text: string, needle: string, k = 0) => {
+	let i = -1;
+	for (let n = 0; n <= k; n++) i = text.indexOf(needle, i + 1);
+	return i;
+};
+
+describe('notes in the LSP', () => {
+	const doc = [
+		'Text one[^a] and two[^b], again[^a].',
+		'',
+		'`code [^a]` and $x[^a]$ here.',
+		'',
+		'```',
+		'[^a] in a fence',
+		'```',
+		'',
+		'[^a]: The first note, with {++an addition++}.',
+		'',
+		'    A second paragraph[^b].',
+		'',
+		'[^b]: Note b.',
+	].join('\n');
+
+	test('a reference goes to its definition', () => {
+		const note = findNoteAt(doc, at(doc, '[^a]') + 2)!;
+		expect(note).toEqual({ label: 'a', start: at(doc, '[^a]'), end: at(doc, '[^a]') + 4, kind: 'reference' });
+		const definition = scanNoteDefinitions(doc).get('a')!;
+		expect(doc.slice(definition.start, definition.end)).toBe('[^a]');
+		expect(definition.start).toBe(at(doc, '[^a]:'));
+	});
+
+	test("a definition's label is the definition", () => {
+		const note = findNoteAt(doc, at(doc, '[^b]:') + 1)!;
+		expect(note.kind).toBe('definition');
+		expect(note.label).toBe('b');
+	});
+
+	test('references are those export reads, in notes too, not in code or equations', () => {
+		const refsA = findNoteReferences(doc, 'a').map(r => doc.slice(r.start, r.end + 1));
+		expect(refsA).toEqual(['[^a] ', '[^a].']);
+		const refsB = findNoteReferences(doc, 'b');
+		expect(refsB.map(r => r.start)).toEqual([at(doc, '[^b]'), at(doc, '[^b]', 1)]);
+		expect(findNoteAt(doc, at(doc, '`code [^a]') + 7)).toBeUndefined();
+		expect(findNoteAt(doc, at(doc, '[^a] in a fence') + 1)).toBeUndefined();
+	});
+
+	test("a note's text, as export reads it", () => {
+		expect(scanNoteDefinitions(doc).get('a')!.body).toBe('The first note, with {++an addition++}.\n\nA second paragraph[^b].');
+	});
+
+	test('CRLF line ends keep offsets', () => {
+		const crlf = doc.replace(/\n/g, '\r\n');
+		const definition = scanNoteDefinitions(crlf).get('b')!;
+		expect(crlf.slice(definition.start, definition.end)).toBe('[^b]');
+		const refs = findNoteReferences(crlf, 'b');
+		expect(refs.map(r => crlf.slice(r.start, r.end))).toEqual(['[^b]', '[^b]']);
+		expect(refs[1].start).toBe(at(crlf, '[^b]', 1));
+	});
+
+	test('an escaped bracket is no reference', () => {
+		const text = 'Not \\[^a] but [^a].\n\n[^a]: Note.';
+		expect(findNoteReferences(text, 'a').map(r => r.start)).toEqual([at(text, '[^a].')]);
+	});
+});
+
+describe('notes in other blocks', () => {
+	test('in a link, a quote, a list, a table, CriticMarkup and HTML', () => {
+		const text = [
+			'[a link[^n] b](u) and ![alt[^n]](i.png)',
+			'',
+			'> Quoted[^n].',
+			'',
+			'- Item[^n]',
+			'',
+			'| A | B |',
+			'|---|---|',
+			'| x[^n] | y[^n] |',
+			'',
+			'Added {++text[^n]++} and <span>[^n]</span> and <!-- [^n] -->.',
+			'',
+			'[^n]: Note.',
+		].join('\n');
+		const found = findNoteReferences(text, 'n').map(r => r.start);
+		const expected = [at(text, '[^n] b'), at(text, '[^n].'), at(text, '[^n]\n'), at(text, '[^n] |'), at(text, '[^n] |', 1), at(text, '[^n]++'), at(text, '[^n]</span>')];
+		expect(found).toEqual(expected);
+		for (const start of found) expect(text.slice(start, start + 4)).toBe('[^n]');
+	});
+});

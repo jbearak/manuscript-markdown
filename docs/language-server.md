@@ -1,6 +1,6 @@
 # Language Server
 
-The language server provides IDE features for pandoc-style citations (`[@citekey]`) in markdown files paired with `.bib` files, for cross-references to figures and tables (`@fig-map`), and hover information for non-inline comments.
+The language server provides IDE features for pandoc-style citations (`[@citekey]`) in markdown files paired with `.bib` files, for cross-references to figures and tables (`@fig-map`), for footnotes (`[^1]`), and hover information for non-inline comments.
 
 ## Capabilities
 
@@ -44,6 +44,14 @@ The server reads a document's cross-references to its figures and tables as expo
 - **Completion**: after an `@` that can start a cross-reference, as one not after a letter or a digit, the labels of the document's figures and tables, as `fig-map` from `{#fig-map}`, that what's typed starts, with the citation keys where a citation can start there too. After `@Fig-` or `@Tbl-`, a label comes as `Fig-map`.
 - **Diagnostics**: a warning on a reference to a label no figure or table has, which Word gets as text, on a label a figure or table has after another, whose references go to the first, and on a citation's brackets with a cross-reference among other text, as `[-@fig-map]` or `[see @fig-map]`, which Word gets as text.
 - **Go to Definition**: from a cross-reference, to the label of its figure or table, the first that has it.
+
+### Footnotes
+
+The server reads a document's notes as export does: each definition, as `[^1]: text`, by export's own reader, and each reference, as `[^1]`, by the preview's parse of the document, so none in code, HTML or an equation, and the references in notes' text too.
+
+- **Go to Definition** (Cmd-click, or F12): from a reference, to its note's definition. From a definition's label, VS Code shows the note's references instead.
+- **Find References**: from a reference or a definition's label, the note's references, with its definition where VS Code asks for it.
+- **Hover**: over a reference, the note's text, CriticMarkup tags stripped.
 
 ### Comment Hover
 

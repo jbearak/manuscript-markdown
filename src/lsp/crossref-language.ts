@@ -413,17 +413,13 @@ class SourceFinder {
 	}
 }
 
-/** The document's cross-references, in order, as export reads them: a
- *  citation's brackets with one key alone in them, as `[@fig-map]`, a bare
- *  @ and a key after a character CROSS_REF_AFTER_RE doesn't match, and
- *  brackets with one in them among other text, which are text, as the
- *  preview's parser reads them (see parseOf). */
-export function scanCrossRefs(text: string): CrossRefUsage[] {
-	// None without a key, which saves the parse
-	if (!/@[FfTt](?:ig|bl)-/.test(text)) return [];
+/** Where the references `pick` takes from each inline token's children,
+ *  as the preview's parser reads the document (see parseOf), are in it,
+ *  each with where it starts and ends, in the order the parser read them */
+function locateParsed(text: string, pick: (children: Token[] | null) => ParsedCrossRef[]): Array<{ ref: ParsedCrossRef; start: number; end: number }> {
 	const parse = parseOf(text);
 	const finder = new SourceFinder(text, parse);
-	const usages: CrossRefUsage[] = [];
+	const located: Array<{ ref: ParsedCrossRef; start: number; end: number }> = [];
 	// The line of the last block on one, as a pipe table's row, whose
 	// cells' inline tokens have none of their own. Not a grid table's, whose
 	// rows have none, nor the table's lines, which a grid table's aren't.
@@ -438,17 +434,64 @@ export function scanCrossRefs(text: string): CrossRefUsage[] {
 		const lines: InlineLines | undefined = map ? { map, starts: [0], shifts: [] } : undefined;
 		if (lines) for (let at = token.content.indexOf('\n'); at !== -1; at = token.content.indexOf('\n', at + 1)) lines.starts.push(at + 1);
 		if (lines) finder.place(token, lines);
-		for (const ref of parsedCrossRefs(token.children, [])) {
+		for (const ref of pick(token.children)) {
 			// Else, of a token with no lines of its own, anywhere
 			const found = finder.find(ref, token, lines) ?? (!token.map && lines ? finder.find(ref, token, undefined) : undefined);
-			if (!found) continue;
-			const key = ref.form === 'literal' ? '' : ref.key;
-			// A bracketed one's @ and key, inside its brackets
-			const inside = ref.form === 'bracket' ? 1 : 0;
-			usages.push({ key, label: crossRefLabel(key), start: found[0] + inside, end: found[1] - inside, form: ref.form });
+			if (found) located.push({ ref, start: found[0], end: found[1] });
 		}
 	}
-	return usages.sort((a, b) => a.start - b.start);
+	return located;
+}
+
+/** The document's cross-references, in order, as export reads them: a
+ *  citation's brackets with one key alone in them, as `[@fig-map]`, a bare
+ *  @ and a key after a character CROSS_REF_AFTER_RE doesn't match, and
+ *  brackets with one in them among other text, which are text, as the
+ *  preview's parser reads them (see parseOf). */
+export function scanCrossRefs(text: string): CrossRefUsage[] {
+	// None without a key, which saves the parse
+	if (!/@[FfTt](?:ig|bl)-/.test(text)) return [];
+	return locateParsed(text, children => parsedCrossRefs(children, [])).map(({ ref, start, end }) => {
+		const key = ref.form === 'literal' ? '' : ref.key;
+		// A bracketed one's @ and key, inside its brackets
+		const inside = ref.form === 'bracket' ? 1 : 0;
+		return { key, label: crossRefLabel(key), start: start + inside, end: end - inside, form: ref.form };
+	}).sort((a, b) => a.start - b.start);
+}
+
+/** The notes' references among `tokens`, in order, as `[^1]`, but not in
+ *  an image's alt text, which is text (see the preview's
+ *  manuscript_citation_text) */
+function parsedNoteRefs(tokens: Token[] | null, out: ParsedCrossRef[]): ParsedCrossRef[] {
+	for (const token of tokens ?? []) {
+		if (token.type === 'footnote_ref') {
+			const label = (token as Token & { footnoteLabel?: string }).footnoteLabel ?? token.content.slice(2, -1);
+			// Its source as written, and where it starts in its inline
+			// token's text (see footnotesPlugin), found as a bracketed
+			// cross-reference is, where it isn't escaped
+			out.push({ key: label, form: 'literal', source: '[^' + label + ']', offset: typeof token.meta?.offset === 'number' ? token.meta.offset : undefined });
+		}
+		if (token.type !== 'image') parsedNoteRefs(token.children, out);
+	}
+	return out;
+}
+
+/** A note's reference, as `[^1]`, from its [ to past its ], and its label */
+export interface NoteReference {
+	label: string;
+	start: number;
+	end: number;
+}
+
+/** The document's notes' references, in order, as export reads them (see
+ *  footnoteRefRule in md-to-docx-parse.ts), in its text and its notes', as
+ *  the preview's parser reads them (see parseOf), so none in code, HTML or
+ *  an equation, and not a note's definition's label */
+export function scanNoteReferences(text: string): NoteReference[] {
+	if (!text.includes('[^')) return [];
+	return locateParsed(text, children => parsedNoteRefs(children, []))
+		.map(({ ref, start, end }) => ({ label: ref.key, start, end }))
+		.sort((a, b) => a.start - b.start);
 }
 
 /** A diagnostic of the cross-references, from `start` to `end` */

@@ -942,15 +942,15 @@ function createCriticBlockSegment(
 /** Moves each source offset the inline rules gave a token, as in the
  *  content of the inline token it was parsed from, back by `by`, to where
  *  it is in the content of the segment splitCriticBlocksRule made of it: a
- *  cross-reference's, which the language server finds it at, and a
- *  paragraph break's. A token reopened at a segment's start, a clone, has
- *  its own meta (see cloneInlineToken) */
+ *  cross-reference's or a note's reference's, which the language server
+ *  finds it at, and a paragraph break's. A token reopened at a segment's
+ *  start, a clone, has its own meta (see cloneInlineToken) */
 function rebaseSourceOffsets(children: Token[] | null, by: number): void {
   if (by === 0) return;
   for (const token of children ?? []) {
     const meta = token.meta;
     if (meta) {
-      if (token.type === 'manuscript_cross_reference' && typeof meta.offset === 'number') meta.offset -= by;
+      if ((token.type === 'manuscript_cross_reference' || token.type === 'footnote_ref') && typeof meta.offset === 'number') meta.offset -= by;
       if (typeof meta.manuscriptCriticBreakSourceOffset === 'number') meta.manuscriptCriticBreakSourceOffset -= by;
       if (Array.isArray(meta.manuscriptCriticConsumedBreakSourceOffsets)) {
         meta.manuscriptCriticConsumedBreakSourceOffsets = meta.manuscriptCriticConsumedBreakSourceOffsets
