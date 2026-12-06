@@ -119,3 +119,11 @@ export function contrastRatio(a: string, b: string): number {
 export function legibleText(fill: string, dark: string, light: string): string {
   return contrastRatio(fill, dark) >= contrastRatio(fill, light) ? dark : light;
 }
+
+/** The #rrggbb color a share `t` (0 to 1) of the way from `a` to `b` */
+export function mixColor(a: string, b: string, t: number): string {
+  return '#' + [1, 3, 5].map(i => {
+    const p = parseInt(a.slice(i, i + 2), 16), q = parseInt(b.slice(i, i + 2), 16);
+    return Math.round(p + (q - p) * t).toString(16).padStart(2, '0');
+  }).join('');
+}
