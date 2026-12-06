@@ -80,6 +80,22 @@ describe('mind maps: reading', () => {
     ]);
   });
 
+  it('flattens only real emphasis, keeping other asterisks and underscores', () => {
+    const labels = parse('  r\n    a["`x * 3 * y`"]\n    b["`**bold *italic* here**`"]\n    c["`snake_case_name and 2 * 3 * 4`"]\n    d["`_under_ and \\*escaped\\*`"]\n    e[a * b]').root!.children.map(n => n.label);
+    expect(labels).toEqual(['x * 3 * y', 'bold italic here', 'snake_case_name and 2 * 3 * 4', 'under and *escaped*', 'a * b']);
+  });
+
+  it('reads bare text and shape text with the characters Mermaid allows in them', () => {
+    // ] is text outside a shape, [ inside one
+    const root = parse('  r\n    Read options]    Write report\n    n[A [B]').root!;
+    expect(root.children.map(n => [n.shape, n.label])).toEqual([['default', 'Read options] Write report'], ['rect', 'A [B']]);
+  });
+
+  it('reads ::icon( in any case, as Mermaid\'s lexer does', () => {
+    const root = parse('  r\n    a\n    ::ICON(fa fa-book)').root!;
+    expect(root.children.map(n => [n.label, n.icon])).toEqual([['a', 'fa fa-book']]);
+  });
+
   it('drops comments, blank lines and trailing blanks', () => {
     const root = parse('%% before\n  root[Root]   \n\n    %% a comment\n    a[A] %% after a shape\n    \n    b\n').root!;
     expect(outline(root)).toEqual(['Root', ['A', 'b']]);
@@ -203,6 +219,10 @@ describe('mind maps: layout', () => {
     const l = layoutMindmap(parse(src));
     expect(l.wrap).toBeLessThan(M.wrapWidths[0]);
     expect(l.width).toBeLessThanOrEqual(M.width * 1.02 + 0.01);
+    // The widest wrap that fits, though a wider one comes within 2%
+    const near = layoutMindmap(parse('  r\n    a\n      alpha beta gamma delta\n    b\n      alpha beta gamma delta epsilon'));
+    expect(near.width).toBeLessThanOrEqual(M.width);
+    expect(near.wrap).toBe(M.wrapWidths[1]);
     // A short one keeps Mermaid's 200 px labels
     expect(layoutMindmap(parse('  r\n    a\n    b')).wrap).toBe(M.wrapWidths[0]);
     // One too deep for any to fit is drawn at the wrap that makes it narrowest

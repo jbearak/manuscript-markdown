@@ -215,9 +215,10 @@ export function layoutMindmap(map: MindMap): MindLayout {
   type Plan = { root: Sized; right: Side; left: Side; width: number; height: number; wrap: number };
   // Per wrap width, the best split: the one narrowest past the column (a
   // width within it counts as the column's), then the least tall. Of those,
-  // the widest wrap whose picture Word shrinks no more than 2% beyond the
-  // least any wrap allows: so labels wrap narrower only where that makes
-  // the text in the column larger.
+  // the widest wrap that fits the column; where none does, the widest
+  // whose picture Word shrinks no more than 2% beyond the least any wrap
+  // allows: so labels wrap narrower only where that makes the text in the
+  // column larger.
   const shown = (p: Plan) => Math.max(M.width, p.width + 2 * M.margin);
   const perWrap: Plan[] = M.wrapWidths.map(wrap => {
     const root = size(tree, 0, wrap);
@@ -238,7 +239,7 @@ export function layoutMindmap(map: MindMap): MindLayout {
     return pick!;
   });
   const least = -maxOf(perWrap.map(p => -shown(p)));
-  const plan = perWrap.find(p => shown(p) <= least * 1.02)!;
+  const plan = perWrap.find(p => p.width + 2 * M.margin <= M.width) ?? perWrap.find(p => shown(p) <= least * 1.02)!;
 
   const nodes: PlacedNode[] = [];
   const edges: MindLayout['edges'] = [];

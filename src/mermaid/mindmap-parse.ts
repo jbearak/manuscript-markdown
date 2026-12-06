@@ -11,12 +11,14 @@
 //   its text: [square], (rounded), ((circle)), ))bang((, )cloud(, {{hexagon}}.
 //   The shape is told by the opening mark, and for `(` by the closing one
 //   (`(…)` rounded, `(…((` a cloud), as Mermaid's getType tells it; `-)`
-//   and `(-` open the default shape. Text in a shape stops at the first
-//   ( ) [ ] or }, unless quoted ("…" or "`…`"); it may run over lines.
+//   and `(-` open the default shape. Text alone (or an id) runs to the
+//   first ( ) [ { } or the line's end, so a ] is part of it; text in a
+//   shape stops at the first ( ) ] or }, so a [ is part of it, unless
+//   quoted ("…" or "`…`"); it may run over lines.
 // - Every label is read as Mermaid reads it, as markdown: line breaks and
-//   <br> break it, ** and * mark emphasis (drawn plain), entity codes are
-//   decoded.
-// - `::icon(…)` and `:::classes` on their own line belong to the node
+//   <br> break it, matched * and _ runs mark emphasis (drawn plain, the
+//   markers dropped; others stay), entity codes are decoded.
+// - `::icon(…)` (in any case, as Mermaid's lexer reads it) and `:::classes` on their own line belong to the node
 //   before them.
 // - A line that starts with %% is a comment; so is %% after a shape's
 //   closing mark. After plain text, as in Mermaid, it is part of the text.
@@ -64,9 +66,66 @@ function shapeOf(open: string, close: string): MindShape {
   }
 }
 
+const PUNCTUATION = /[\p{P}\p{S}]/u;
+type Run = { ch: string; count: number; length: number; open: boolean; close: boolean };
+
+/** `text` with its emphasis markers dropped, as markdown (CommonMark,
+ *  which Mermaid's marked follows) reads them: a run of * or _ opens or
+ *  closes emphasis by the characters either side of it, and only a pair
+ *  that matches is dropped. Other asterisks and underscores stay, and a
+ *  backslash before punctuation makes it plain. */
+function flattenEmphasis(text: string): string {
+  const parts: Array<string | Run> = [];
+  let plain = '';
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === '\\' && /[!-/:-@[-`{-~]/.test(text[i + 1] ?? '')) { plain += text[i + 1]; i += 2; continue; }
+    if (c !== '*' && c !== '_') { plain += c; i++; continue; }
+    let j = i;
+    while (text[j] === c) j++;
+    const before = text[i - 1] ?? ' ', after = text[j] ?? ' ';
+    const space = (s: string) => /\s/.test(s), punct = (s: string) => PUNCTUATION.test(s);
+    const left = !space(after) && (!punct(after) || space(before) || punct(before));
+    const right = !space(before) && (!punct(before) || space(after) || punct(after));
+    if (plain) parts.push(plain);
+    plain = '';
+    parts.push({
+      ch: c, count: j - i, length: j - i,
+      open: c === '*' ? left : left && (!right || punct(before)),
+      close: c === '*' ? right : right && (!left || punct(after)),
+    });
+    i = j;
+  }
+  if (plain) parts.push(plain);
+  // Each closing run against the nearest opening one before it, as
+  // CommonMark's emphasis pass matches them; runs between a matched pair
+  // are plain
+  parts.forEach((closer, k) => {
+    if (typeof closer === 'string' || !closer.close) return;
+    while (closer.count > 0) {
+      let at = -1;
+      for (let j = k - 1; j >= 0; j--) {
+        const q = parts[j];
+        if (typeof q === 'string' || q.ch !== closer.ch || !q.open || q.count === 0) continue;
+        const both = (q.open && q.close) || (closer.open && closer.close);
+        if (both && (q.length + closer.length) % 3 === 0 && !(q.length % 3 === 0 && closer.length % 3 === 0)) continue;
+        at = j;
+        break;
+      }
+      if (at < 0) break;
+      const opener = parts[at] as Run;
+      const used = opener.count >= 2 && closer.count >= 2 ? 2 : 1;
+      opener.count -= used;
+      closer.count -= used;
+      for (let j = at + 1; j < k; j++) { const q = parts[j]; if (typeof q !== 'string') q.open = q.close = false; }
+    }
+  });
+  return parts.map(p => typeof p === 'string' ? p : p.ch.repeat(p.count)).join('');
+}
+
 /** A label as shown: read as markdown, each line's blanks collapsed */
 function display(text: string): string {
-  return decodeLabel('`' + text + '`').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n');
+  return decodeLabel(flattenEmphasis(text)).replace(/\\n/g, '\n').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n');
 }
 
 /** The mind map `source` holds, its header on line `firstLine` */
@@ -116,7 +175,10 @@ export function parseMindmap(source: string, firstLine = 1): MindMap {
   // header line may hold the root after it.
   let first = true;
   while (pos < src.length) {
-    if (!first) moveTo(pos + 1);
+    if (!first) {
+      if (src[pos] !== '\n') throw new MermaidError('Unexpected "' + src[pos] + '"', line);
+      moveTo(pos + 1);
+    }
     first = false;
     const rest = src.slice(pos, lineEnd());
     if (/^\s*(%%.*)?$/.test(rest)) { moveTo(lineEnd()); continue; }
@@ -128,7 +190,7 @@ export function parseMindmap(source: string, firstLine = 1): MindMap {
       moveTo(lineEnd());
       continue;
     }
-    if (src.startsWith('::icon(', pos)) {
+    if (match(/::icon\(/iy)) {
       const close = src.indexOf(')', pos);
       if (close < 0 || close > lineEnd()) throw new MermaidError('Expected ")" to end the icon', at);
       const icon = src.slice(pos + 7, close).trim();
@@ -142,7 +204,7 @@ export function parseMindmap(source: string, firstLine = 1): MindMap {
     let id: string | undefined;
     let open = OPENS.find(o => src.startsWith(o, pos));
     if (!open) {
-      const m = match(/[^()[\]{}\n]+/y);
+      const m = match(/[^()[{}\n]+/y);
       if (!m) throw new MermaidError('Unexpected "' + src[pos] + '"', at);
       id = m[0];
       moveTo(pos + m[0].length);
@@ -162,7 +224,7 @@ export function parseMindmap(source: string, firstLine = 1): MindMap {
       text = quoted[1];
       moveTo(pos + quoted[0].length);
     } else if (!CLOSES.some(c => src.startsWith(c, pos))) {
-      const m = match(/[^)\]([}]+/y);
+      const m = match(/[^)\](}]+/y);
       if (m) { text = m[0]; moveTo(pos + m[0].length); }
     }
     if (text === undefined) throw new MermaidError('A node\'s shape holds no text', at);
