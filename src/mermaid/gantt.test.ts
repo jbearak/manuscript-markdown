@@ -94,6 +94,14 @@ describe('Gantt axis: d3\'s ticks and time format', () => {
     expect(intervalTicks(t('2024-01-01T10:00'), t('2024-01-01T10:00:01'), 250, 'millisecond', 'sunday')).toHaveLength(5);
   });
 
+  it('makes no ticks of an interval whose times it can\'t find', () => {
+    expect(intervalTicks(t('2024-01-01'), t('2024-03-01'), 20000, 'week', 'sunday')).toBeUndefined();
+  });
+
+  it('makes no ticks of an interval with more than it draws', () => {
+    expect(intervalTicks(t('2024-01-01T00:00'), t('2024-01-01T10:00'), 59, 'second', 'sunday')).toBeUndefined();
+  });
+
   it('formats as d3-time-format does, in its en-US locale', () => {
     const d = t('2014-01-05T13:07:09.045');
     expect(formatTime(d, '%Y-%m-%d %H:%M:%S.%L')).toBe('2014-01-05 13:07:09.045');

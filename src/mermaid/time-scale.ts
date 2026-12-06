@@ -58,18 +58,26 @@ const year: Interval = {
   offset: (t, n) => { const d = at(t); d.setUTCFullYear(d.getUTCFullYear() + n); return d.getTime(); },
 };
 
-/** `interval`'s times that pass `test`, as d3's interval.filter */
+/** `interval`'s times that pass `test`, as d3's interval.filter, looked
+ *  for over at most SEARCH of them: NaN where none passes there */
+const SEARCH = 10000;
 function filtered(interval: Interval, test: (t: number) => boolean): Interval {
   return {
     floor: t => {
       let f = interval.floor(t);
-      for (let i = 0; i < 10000 && !test(f); i++) f = interval.floor(f - 1);
+      for (let i = 0; !test(f); i++) {
+        if (i >= SEARCH) return NaN;
+        f = interval.floor(f - 1);
+      }
       return f;
     },
     offset: (t, n) => {
       for (; n > 0; n--) {
         t = interval.offset(t, 1);
-        for (let i = 0; i < 10000 && !test(t); i++) t = interval.offset(t, 1);
+        for (let i = 0; !test(t); i++) {
+          if (i >= SEARCH) return NaN;
+          t = interval.offset(t, 1);
+        }
       }
       return t;
     },
@@ -90,21 +98,28 @@ function every(interval: Interval, k: number, field?: (d: Date) => number): Inte
     };
   }
   if (field) return filtered(interval, t => field(at(t)) % k === 0);
-  const origin = interval.floor(0);
-  return filtered(interval, t => Math.floor((interval.floor(t) - origin) / WEEK) % k === 0);
+  // Weeks: every kth from the one 1970 starts in, worked out, not looked for
+  const origin = interval.floor(0), step = k * WEEK;
+  return {
+    floor: t => origin + Math.floor((interval.floor(t) - origin) / step) * step,
+    offset: (t, n) => t + n * step,
+  };
 }
 
-/** The times of `interval` from `start` to `stop`, both included */
-function range(interval: Interval, start: number, stop: number): number[] {
+/** The times of `interval` from `start` to `stop`, both included; none
+ *  where there are more than MAX_TICKS or its times can't be found */
+function range(interval: Interval, start: number, stop: number): number[] | undefined {
   const out: number[] = [];
   let t = interval.floor(interval.offset(interval.floor(start - 1), 1));
-  while (t <= stop && out.length <= MAX_TICKS) {
+  while (t <= stop) {
+    if (out.length >= MAX_TICKS) return undefined;
     out.push(t);
     const next = interval.floor(interval.offset(t, 1));
+    if (Number.isNaN(next)) return undefined;
     if (!(next > t)) break;
     t = next;
   }
-  return out;
+  return Number.isNaN(t) ? undefined : out;
 }
 
 const e10 = Math.sqrt(50), e5 = Math.sqrt(10), e2 = Math.sqrt(2);
@@ -144,7 +159,7 @@ export function timeTicks(start: number, stop: number, count = 10): number[] {
     const [base, k, field] = TICK_INTERVALS[target / TICK_INTERVALS[i - 1][3] < TICK_INTERVALS[i][3] / target ? i - 1 : i];
     interval = every(base, k, field);
   }
-  return interval ? range(interval, start, stop) : [];
+  return (interval && range(interval, start, stop)) || [];
 }
 
 export type TickUnit = 'millisecond' | 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month';
@@ -154,7 +169,8 @@ export type Weekday = typeof WEEKDAYS[number];
 const UNIT_LENGTH: Record<TickUnit, number> = { millisecond: 1, second: SECOND, minute: MINUTE, hour: HOUR, day: DAY, week: WEEK, month: MONTH };
 
 /** The ticks every `k` `unit`s from `start` to `stop`, weeks starting on
- *  `weekday`; undefined where there would be more than MAX_TICKS */
+ *  `weekday`; undefined where there would be more than MAX_TICKS or none,
+ *  for d3's own choice instead */
 export function intervalTicks(start: number, stop: number, k: number, unit: TickUnit, weekday: Weekday): number[] | undefined {
   if (stop < start) [start, stop] = [stop, start];
   if ((stop - start) / (k * UNIT_LENGTH[unit]) > MAX_TICKS) return undefined;
@@ -165,7 +181,8 @@ export function intervalTicks(start: number, stop: number, k: number, unit: Tick
           : unit === 'day' ? every(day, k, dates)
             : unit === 'week' ? every(weekFrom(WEEKDAYS.indexOf(weekday)), k)
               : every(month, k, months);
-  return interval ? range(interval, start, stop) : undefined;
+  const ticks = interval && range(interval, start, stop);
+  return ticks && ticks.length ? ticks : undefined;
 }
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
