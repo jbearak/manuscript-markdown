@@ -96,6 +96,9 @@ describe('packet diagrams: reading', () => {
     expect(parse('\n  0: "a"', fm).settings).toEqual({ bitsPerRow: 16, bitWidth: 20, rowHeight: 40, showBits: false, bitOrder: 'descending', paddingX: 2, paddingY: 8 });
     const defaults = { bitsPerRow: 32, bitWidth: 32, rowHeight: 32, showBits: true, bitOrder: 'ascending', paddingX: 5, paddingY: 5 };
     expect(parse('\n  0: "a"').settings).toEqual(defaults);
+    // Mermaid's paddingX where none is given, though bits are narrow
+    expect(parse('\n  0: "a"', 'config:\n  packet:\n    bitWidth: 8').settings).toMatchObject({ bitWidth: 8, paddingX: 5 });
+    expect(parse('\n  0: "a"', 'config:\n  packet:\n    bitWidth: 4').settings).toMatchObject({ bitWidth: 32, paddingX: 5 });
     // Out of range, not a number, or not under config.packet
     expect(parse('\n  0: "a"', 'packet:\n  bitsPerRow: 8\nconfig:\n  packet:\n    bitsPerRow: 0\n    bitWidth: wide\n    paddingX: 32\n    showBits: maybe\n    bitOrder: up\n  gantt:\n    rowHeight: 50').settings).toEqual(defaults);
   });

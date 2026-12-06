@@ -80,7 +80,10 @@ function frontMatterSettings(yaml: string | undefined): { title?: string; settin
   settings.bitsPerRow = number('bitsPerRow', n => Number.isInteger(n) && n >= 1 && n <= 256) ?? DEFAULTS.bitsPerRow;
   settings.bitWidth = number('bitWidth', n => n >= 4 && n <= 200) ?? DEFAULTS.bitWidth;
   settings.rowHeight = number('rowHeight', n => n >= 8 && n <= 200) ?? DEFAULTS.rowHeight;
-  settings.paddingX = number('paddingX', n => n >= 0 && n < settings.bitWidth) ?? Math.min(DEFAULTS.paddingX, settings.bitWidth / 2);
+  settings.paddingX = number('paddingX', n => n >= 0 && n < settings.bitWidth) ?? DEFAULTS.paddingX;
+  // Bits no wider than Mermaid's paddingX, which would leave a bit's box
+  // no width, keep the default width
+  if (settings.paddingX >= settings.bitWidth) settings.bitWidth = DEFAULTS.bitWidth;
   settings.paddingY = number('paddingY', n => n >= 0 && n <= 100) ?? DEFAULTS.paddingY;
   const showBits = raw.get('showBits');
   if (showBits === 'true' || showBits === 'false') settings.showBits = showBits === 'true';
