@@ -1091,7 +1091,19 @@ Left to right, the periods are in a row along a line with an arrow, each one's e
 
 As in Mermaid, an event's text runs to the next colon with a blank after it, so `10:30` in an event is text, but a period's text ends at any colon or `#`; a `#` starts a comment where a period could start, and `%%` after text is part of the text, though a `%%{…}%%` directive is dropped wherever it is. `accTitle` and `accDescr` lines are ignored, and so are theme variables and the `timeline` configuration, including `disableMulticolor`, in front matter or a directive.
 
-Export doesn't draw other diagram types (user journeys, XY charts and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**XY charts** (`xychart`, `xychart-beta`), upright or with `horizontal` after the header, which turns the chart so categories run down the left and values along the top:
+
+- `bar` and `line` plots, up to 100 of them, with values that may be negative or decimal (`-.34`, `+1.3`), each in the next color of the set pie charts use
+- A plot's title (`bar "Sales" [...]`), which puts it in a legend right of the plot; plots without one are left out of the legend
+- A line's point labels (`line [540 "PaLM", 65]`), above each point; a bar's are read and not drawn, as in Mermaid
+- `x-axis` with categories (`[jan, feb, "Q3 total"]`) or a numeric range (`2000 --> 2010`), and `y-axis` with a range, either with a title before it; the y-axis title is turned to read bottom to top
+- `title` above the chart
+
+As in Mermaid, an axis without a range takes one from the data: the x-axis runs from 1 to the first plot's number of values, the y-axis from the least value of all plots to the most, and a numeric axis's ticks fall at round steps (1, 2 or 5 times a power of ten) inside its range. Values past the last category are dropped. A plot written before an x-axis of the other kind (categories or a range) is placed on that axis as if written after it, where Mermaid piles its points at the axis's start. Bars rise from the plot's edge, not from zero. Plots are drawn in the order written, each over the ones before, and every bar plot's bars stand in the same place in their category, so a later bar plot covers an earlier one where its bars are taller. Text with spaces needs quotes: unquoted words run together, so `title Sales Revenue` shows "SalesRevenue", as in Mermaid.
+
+Unlike Mermaid, an axis's labels never overlap each other: category labels wrap to the room between them, and where a word is still too wide they're all turned to read bottom to top (as Mermaid's `labelRotation` setting turns them), with only every second or third shown where even those can't fit; a numeric axis shows fewer ticks than Mermaid's ten where their labels wouldn't fit; and a horizontal chart grows taller for many categories. Values outside a given range are cut off at the edge of the plot; and a point's label is in the text color, kept inside the plot (unless it's wider than the plot), beside or below its point where there's no room above it. The chart is 600 by 420 px, about 6.25 by 4.4 inches, larger where a legend or many categories need the room. `accTitle` and `accDescr` lines are ignored, and so is the `xyChart` configuration (`width`, `height`, `showDataLabel`, `chartOrientation` and the rest) and theme variables (`plotColorPalette` and the rest), in front matter or a directive.
+
+Export doesn't draw other diagram types (user journeys, quadrant charts and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 

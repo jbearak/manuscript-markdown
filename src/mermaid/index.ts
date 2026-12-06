@@ -27,6 +27,8 @@ import { withTypeface } from './text-metrics';
 import { parseTimeline } from './timeline-parse';
 import { renderTimeline } from './timeline-render';
 import { DEFAULT_TYPEFACE, diagramTypeface, type Typeface } from './typeface';
+import { parseXYChart } from './xychart-parse';
+import { renderXYChart } from './xychart-render';
 
 export { MermaidError };
 
@@ -143,7 +145,12 @@ const KINDS: DiagramKind[] = [
   },
   { header: /^zenuml\b/, kind: 'ZenUML diagram' },
   { header: /^sankey(-beta)?\b/, kind: 'Sankey diagram' },
-  { header: /^xychart(-beta)?\b/, kind: 'XY chart' },
+  {
+    header: /^xychart(-beta)?\b/, kind: 'XY chart', draw: (body, firstLine) => {
+      const chart = parseXYChart(body, firstLine);
+      return chart.series.length === 0 ? undefined : renderXYChart(chart);
+    },
+  },
   { header: /^block(-beta)?\b/, kind: 'block diagram' },
   { header: /^packet(-beta)?\b/, kind: 'packet diagram' },
   { header: /^kanban\b/, kind: 'Kanban board' },
