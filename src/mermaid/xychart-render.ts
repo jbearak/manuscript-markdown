@@ -30,7 +30,7 @@
 // grows taller to fit its categories. Also: values outside a given range
 // are cut off at the plot's edge, not drawn over the axes; a line of one
 // point is a dot; a point's label is in the text color, and kept inside the
-// plot.
+// plot, beside its point where there's no room above it.
 
 import { maxOf } from '../arrays';
 import { linearScale, niceTicks } from './axis';
@@ -280,9 +280,13 @@ export function renderXYChart(chart: XYChart): Scene {
         const base = horizontal ? plotX0 : plotY1;
         const length = Math.abs(end - base);
         if (length < 1e-9) continue;
+        // Cut off at the plot's ends along the axis too, where a numeric
+        // x-axis given after a plot leaves some of its values outside
+        const from = Math.max(start, horizontal ? plotY0 : plotX0), to = Math.min(start + barWidth, horizontal ? plotY1 : plotX1);
+        if (to - from < 1e-9) continue;
         shapes.push(horizontal
-          ? { kind: 'rect', x: base, y: start, w: length, h: barWidth, paint: { fill: color } }
-          : { kind: 'rect', x: start, y: end, w: barWidth, h: length, paint: { fill: color } });
+          ? { kind: 'rect', x: base, y: from, w: length, h: to - from, paint: { fill: color } }
+          : { kind: 'rect', x: from, y: end, w: to - from, h: length, paint: { fill: color } });
       }
       return;
     }
@@ -300,8 +304,14 @@ export function renderXYChart(chart: XYChart): Scene {
         const right = px + P.pointLabelOffset + w <= plotX1;
         shapes.push(text(right ? px + P.pointLabelOffset : px - P.pointLabelOffset, py, [label], P.pointLabelFontSize, P.pointLabelLineHeight, right ? 'start' : 'end'));
       } else {
-        const cx = Math.min(Math.max(px, plotX0 + w / 2), plotX1 - w / 2);
-        shapes.push(text(cx, py - P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
+        if (py - P.pointLabelOffset - P.pointLabelLineHeight / 2 >= plotY0) {
+          const cx = Math.min(Math.max(px, plotX0 + w / 2), plotX1 - w / 2);
+          shapes.push(text(cx, py - P.pointLabelOffset, [label], P.pointLabelFontSize, P.pointLabelLineHeight, 'middle'));
+        } else {
+          // Beside a point too near the plot's top for a label above it
+          const right = px + P.pointLabelOffset + w <= plotX1;
+          shapes.push(text(right ? px + P.pointLabelOffset : px - P.pointLabelOffset, Math.max(py, plotY0 + P.pointLabelLineHeight / 2), [label], P.pointLabelFontSize, P.pointLabelLineHeight, right ? 'start' : 'end'));
+        }
       }
     }
   });

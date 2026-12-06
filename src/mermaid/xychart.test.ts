@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import JSZip from 'jszip';
 import { inflateSync } from 'zlib';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
@@ -367,6 +368,26 @@ describe('XY charts: drawing', () => {
     for (const t of labels) { const box = textBox(t); expect(box.x0).toBeGreaterThanOrEqual(b.x0 - 0.01); expect(box.x1).toBeLessThanOrEqual(b.x1 + 0.01); }
   });
 
+  it('keeps a label on a point at the plot\'s top inside the plot', () => {
+    const s = scene('\n  x-axis [a, b]\n  y-axis 0 --> 10\n  line [10 "High", 0]');
+    const [label] = textsOfSize(s, P.pointLabelFontSize);
+    expect(label.lines).toEqual(['High']);
+    expect(textBox(label).y0).toBeGreaterThanOrEqual(plotBox(s).y0 - 0.01);
+  });
+
+  it('leaves out bars whose place is outside a numeric x-axis given after them, either way', () => {
+    for (const head of ['', ' horizontal']) {
+      const s = scene(head + '\n  bar [1, 2, 6]\n  x-axis 2 --> 10');
+      const b = plotBox(s);
+      const drawnBars = s.shapes.filter((x): x is Rect => x.kind === 'rect' && x.paint.fill === THEME.categorical[0]);
+      for (const r of drawnBars) {
+        expect(r.x).toBeGreaterThanOrEqual(b.x0 - 0.01); expect(r.x + r.w).toBeLessThanOrEqual(b.x1 + 0.01);
+        expect(r.y).toBeGreaterThanOrEqual(b.y0 - 0.01); expect(r.y + r.h).toBeLessThanOrEqual(b.y1 + 0.01);
+      }
+      expect(drawnBars.length).toBeGreaterThan(0);
+    }
+  });
+
   it('keeps values past a given range inside the plot', () => {
     const s = scene('\n  x-axis [a, b, c]\n  y-axis 0 --> 10\n  bar [-5, 5, 50]\n  line [-5, 20, 5]');
     const b = plotBox(s);
@@ -506,6 +527,10 @@ describe('XY charts: drawing', () => {
     const md = 'Before.\n\n```mermaid\nxychart\n  title "Sales"\n  x-axis [a, b]\n  y-axis "Revenue"\n  bar [1, 2]\n```\n\nAfter.\n';
     const { docx, warnings } = await convertMdToDocx(md);
     expect(warnings).toEqual([]);
+    // A drawing, its picture an SVG
+    const zip = await JSZip.loadAsync(docx);
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('<asvg:svgBlip ');
+    expect(Object.keys(zip.files).some(f => f.startsWith('word/media/') && f.endsWith('.svg'))).toBe(true);
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });

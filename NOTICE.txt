@@ -196,9 +196,9 @@ under the ISC License, whose text is at the end of this file.
 
 --------------------------------------------------------------------------------
 
-d3-array, d3-time and d3-time-format
-
-Copyright 2010-2023 Mike Bostock
+d3-array 3.2.4: Copyright 2010-2023 Mike Bostock
+d3-time 3.1.0: Copyright 2010-2022 Mike Bostock
+d3-time-format 4.1.0: Copyright 2010-2021 Mike Bostock
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice
