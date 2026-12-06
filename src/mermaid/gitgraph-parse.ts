@@ -116,6 +116,7 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
 
   // Lines of tokens
   const src = source.replace(/\r\n?/g, '\n');
+  const lastClose = src.lastIndexOf('}%%');
   const lines: Token[][] = [];
   let tokens: Token[] = [];
   let pos = 0, line = firstLine;
@@ -131,7 +132,9 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
   let m: RegExpExecArray | undefined;
   while (pos < src.length) {
     const at = line;
-    if (take(BLANKS) || take(DIRECTIVE) || take(COMMENT)) continue;
+    // A directive only where a }%% follows, so an unclosed one is a
+    // comment and isn't scanned to the end again from each line
+    if (take(BLANKS) || (lastClose > pos && take(DIRECTIVE)) || take(COMMENT)) continue;
     if (src[pos] === '\n') { pos++; line++; endLine(); continue; }
     if (!tokens.length && (m = take(TITLE))) {
       graph.title = m[0].slice(5).trim().replace(/[\t ]{2,}/g, ' ') || undefined;

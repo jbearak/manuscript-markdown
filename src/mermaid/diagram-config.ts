@@ -49,10 +49,17 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
   }
   const given = new Map<string, string>(), own = new Map<string, string>();
   let hasConfig = false;
-  for (const m of source.matchAll(/%%\{\s*(?:init|initialize)\s*:([\s\S]*?)\}%%/g)) {
+  // Each %%{…}%% in turn, scanned once: past one with no close, none closes
+  for (let at = source.indexOf('%%{'); at >= 0; at = source.indexOf('%%{', at)) {
+    const close = source.indexOf('}%%', at + 3);
+    if (close < 0) break;
+    const m = /^\s*(?:init|initialize)\s*:/.exec(source.slice(at + 3, close));
+    const body = m ? source.slice(at + 3 + m[0].length, close) : undefined;
+    at = close + 3;
+    if (body === undefined) continue;
     let args: unknown;
     try {
-      args = JSON.parse(m[1].replace(/'/g, '"'));
+      args = JSON.parse(body.replace(/'/g, '"'));
     } catch {
       continue;
     }

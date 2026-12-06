@@ -453,4 +453,15 @@ describe('git graphs: as Mermaid reads and places them', () => {
     // Both commits named root are drawn; main's head is the later one
     expect(g.commits.map(c => [c.id, c.branch, c.parents])).toEqual([['root', 'main', []], ['root', 'feature', [0]], ['next', 'main', [1]]]);
   });
+
+  it('reads a source full of unclosed directives in linear time', () => {
+    const src = 'gitGraph\n' + '%%{init:\n'.repeat(20000) + '  commit';
+    let start = Date.now();
+    expect(parseGitGraph(src).commits).toHaveLength(1);
+    expect(diagramConfig('gitGraph', undefined, src).settings.size).toBe(0);
+    expect(Date.now() - start).toBeLessThan(300);
+    start = Date.now();
+    expect(error('gitGraph\n' + '%%{init:\n'.repeat(5000) + '  commit')).toBe('');
+    expect(Date.now() - start).toBeLessThan(300);
+  });
 });
