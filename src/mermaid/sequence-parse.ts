@@ -15,6 +15,7 @@
 // do; that message carries the mark, and the renderer draws the
 // participant's box at its row.
 
+import { yamlScalar } from '../frontmatter';
 import { decodeLabel, MermaidError, parseColor } from './common';
 
 /** How a participant is drawn: a box (participant, collections, queue)
@@ -84,33 +85,50 @@ export const MAX_EVENTS = 2000;
 /** A statement's text, its line in the source (1-based) */
 interface Statement { text: string; line: number }
 
+/** A participant or actor declared with settings: its keyword and id, then @{ */
+const SETTINGS_START = /^(?:create\s+)?(?:participant|actor)\s+[^\s@<>:,;]+\s*@\{/;
+const SEMICOLON = /(?<!#\w+);/;
+
 /** The statements of `lines`: each line, split at semicolons other than
- *  those that end an entity code (#59;), without comments */
+ *  those that end an entity code (#59;), without comments. A
+ *  participant's settings (@{ … }) are one statement to their }, over
+ *  semicolons and lines, its lines kept; a multi-line accDescr { … } is
+ *  dropped to its }, and what follows it read. */
 function statements(lines: readonly string[], firstLine: number): Statement[] {
   const out: Statement[] = [];
   let accDescr = false;
   for (let i = 0; i < lines.length; i++) {
     let raw = lines[i];
     const line = firstLine + i;
-    // A multi-line accessibility description, to its }, dropped
-    if (accDescr) {
-      if (raw.includes('}')) accDescr = false;
-      continue;
+    if (!accDescr && /^\s*accDescr\s*\{/.test(raw)) {
+      accDescr = true;
+      raw = raw.slice(raw.indexOf('{') + 1);
     }
-    if (/^\s*accDescr\s*\{/.test(raw)) {
-      accDescr = !raw.includes('}');
-      continue;
+    // An accessibility description, to its }, dropped
+    if (accDescr) {
+      const close = raw.indexOf('}');
+      if (close < 0) continue;
+      accDescr = false;
+      raw = raw.slice(close + 1);
     }
     if (/^\s*%%/.test(raw)) continue;
-    // A participant's settings over several lines, as one
-    if (/@\{[^}]*$/.test(raw)) {
-      while (i + 1 < lines.length) {
-        raw += ' ' + lines[++i];
-        if (lines[i].includes('}')) break;
+    let parts = raw.split(SEMICOLON);
+    for (let j = 0; j < parts.length; j++) {
+      let text = parts[j];
+      if (SETTINGS_START.test(text.trim()) && !text.slice(text.indexOf('@{')).includes('}')) {
+        // Glue on what follows to the settings' }
+        for (;;) {
+          let piece: string;
+          if (j + 1 < parts.length) text += ';' + (piece = parts[++j]);
+          else if (i + 1 < lines.length) {
+            parts = lines[++i].split(SEMICOLON);
+            j = 0;
+            text += '\n' + (piece = parts[0]);
+          } else break;
+          if (piece.includes('}')) break;
+        }
       }
-    }
-    for (const part of raw.split(/(?<!#\w+);/)) {
-      const text = part.trim();
+      text = text.trim();
       if (text) out.push({ text, line });
     }
   }
@@ -171,6 +189,7 @@ function declaration(keyword: 'participant' | 'actor', decl: string, line: numbe
   const close = decl.indexOf('}', at);
   if (close < 0) throw new MermaidError('A participant\'s settings (@{ … }) have no closing }', line);
   const settings = settingsOf(decl.slice(at + 2, close));
+  if (!settings) throw new MermaidError('Can\'t read a participant\'s settings', line);
   const rest = decl.slice(close + 1).trim();
   const as = /^as\s+(.+)$/.exec(rest);
   if (rest && !as) throw new MermaidError('Expected "as" and a label after a participant\'s settings', line);
@@ -184,30 +203,38 @@ function declaration(keyword: 'participant' | 'actor', decl: string, line: numbe
 }
 
 /** A participant's settings, `"type": "database", alias: Store`, as
- *  Mermaid reads them as YAML: keys and values, quoted or not */
-function settingsOf(body: string): Record<string, string> {
+ *  Mermaid reads them as YAML: a flow mapping's entries, split at commas,
+ *  or a block mapping's, one a line; keys and values plain or quoted.
+ *  Undefined where one doesn't read. */
+function settingsOf(body: string): Record<string, string> | undefined {
   const out: Record<string, string> = {};
-  const token = /\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,:]*)\s*/y;
-  const unquote = (raw: string) => {
-    const s = raw.trim();
-    return s.startsWith('"') ? s.slice(1, -1).replace(/\\(.)/g, '$1') : s.startsWith('\'') ? s.slice(1, -1).replace(/''/g, '\'') : s;
+  // Entries, split at commas and line breaks outside quotes, each at its
+  // first colon outside them
+  const entries: Array<[string, string | undefined]> = [];
+  let quote = '', key: string | undefined, start = 0;
+  const end = (at: number) => {
+    const piece = body.slice(start, at);
+    if (key !== undefined) entries.push([key, piece]);
+    else if (piece.trim()) entries.push([piece, undefined]);
+    key = undefined;
+    start = at + 1;
   };
-  let i = 0;
-  while (i < body.length) {
-    token.lastIndex = i;
-    const key = token.exec(body)!;
-    i = token.lastIndex;
-    if (body[i] !== ':') {
-      // A key with no value, or a stray comma
-      i++;
-      continue;
-    }
-    token.lastIndex = i + 1;
-    const value = token.exec(body)!;
-    i = token.lastIndex;
-    if (key[1].trim()) out[unquote(key[1])] = unquote(value[1]);
-    while (i < body.length && body[i] !== ',') i++;
-    i++;
+  for (let at = 0; at < body.length; at++) {
+    const c = body[at];
+    if (quote) {
+      if (c === '\\' && quote === '"') at++;
+      else if (c === quote) quote = '';
+    } else if (c === '"' || c === '\'') quote = c;
+    else if (c === ':' && key === undefined) {
+      key = body.slice(start, at);
+      start = at + 1;
+    } else if (c === ',' || c === '\n') end(at);
+  }
+  end(body.length);
+  for (const [rawKey, rawValue] of entries) {
+    const name = yamlScalar(rawKey), value = rawValue === undefined ? undefined : yamlScalar(rawValue);
+    if (name === undefined || value === undefined) return undefined;
+    out[name] = value;
   }
   return out;
 }
@@ -223,7 +250,7 @@ function textOf(raw: string): string {
 export function fillColor(value: string): string | undefined {
   const v = value.trim().toLowerCase();
   let rgb: number[] | undefined, alpha: number | undefined;
-  let m = /^hsla?\(\s*([\d.]+)(?:deg)?\s*[, ]\s*([\d.]+)%\s*[, ]\s*([\d.]+)%\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(v);
+  let m = /^hsla?\(\s*(-?[\d.]+)(?:deg)?\s*[, ]\s*([\d.]+)%\s*[, ]\s*([\d.]+)%\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(v);
   if (m) {
     rgb = hslToRgb(Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100);
     alpha = m[4] === undefined ? 1 : Number(m[4]) / (m[5] ? 100 : 1);
@@ -246,10 +273,10 @@ export function fillColor(value: string): string | undefined {
 /** An HSL color's red, green and blue, 0 to 255: hue in degrees,
  *  saturation and lightness 0 to 1 */
 function hslToRgb(hue: number, saturation: number, lightness: number): number[] {
-  const s = Math.min(1, saturation), l = Math.min(1, lightness);
+  const s = Math.min(1, saturation), l = Math.min(1, lightness), h = (hue % 360 + 360) % 360;
   const a = s * Math.min(l, 1 - l);
   const channel = (n: number) => {
-    const k = (n + hue / 30) % 12;
+    const k = (n + h / 30) % 12;
     return 255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
   };
   return [channel(0), channel(8), channel(4)];
@@ -319,7 +346,7 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       }
       continue;
     }
-    if ((m = /^(create\s+)?(participant|actor)\s+(.+)$/.exec(t))) {
+    if ((m = /^(create\s+)?(participant|actor)\s+([\s\S]+)$/.exec(t))) {
       const { id, kind, label } = declaration(m[2] as 'participant' | 'actor', m[3], line);
       if (m[1]) {
         if (chart.participants.has(id)) throw new MermaidError(id + ' is already a participant, so it can\'t be created', line);

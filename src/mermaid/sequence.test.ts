@@ -452,3 +452,58 @@ describe('sequence diagrams: other forms', () => {
     expect(renderSequence(parse(src))).toEqual(renderSequence(parse(src)));
   });
 });
+
+describe('sequence diagrams: review round 1', () => {
+  it('reads @{ in a message\'s text as text, and the message after it', () => {
+    expect(messages('  A->>B: literal @{\n  B->>A: back').map(m => m.text)).toEqual(['literal @{', 'back']);
+  });
+
+  it('reads a participant\'s settings as a block over lines, quoted values with semicolons and escapes', () => {
+    const chart = parse([
+      '  participant A@{',
+      '    type: database',
+      '    alias: Store',
+      '  }',
+      '  participant B@{ "type": "queue", "alias": "Store; read/write" }; B->>A: go',
+      '  participant C@{ "alias": "Two\\nlines" } as Shown; participant D@{ \'alias\': \'It\'\'s\' }',
+    ].join('\n'));
+    expect([...chart.participants.values()].map(p => [p.id, p.kind, p.label])).toEqual([
+      ['A', 'database', 'Store'], ['B', 'queue', 'Store; read/write'], ['C', 'participant', 'Shown'], ['D', 'participant', 'It\'s'],
+    ]);
+    expect(parse('  participant C@{ "alias": "Two\\nlines" }').participants.get('C')!.label).toBe('Two\nlines');
+    expect(chart.events).toHaveLength(1);
+    const r = renderMermaid('sequenceDiagram\n  participant A@{ "alias": "open }');
+    expect(r.ok ? '' : r.error).toBe('Can\'t read a participant\'s settings (line 2)');
+  });
+
+  it('reads the statements after an accessibility description\'s closing brace', () => {
+    expect(messages('  accDescr { note }; A->>B: next')).toHaveLength(1);
+    expect(messages('  accDescr {\n  more\n  }; A->>B: next\n  B->>A: back')).toHaveLength(2);
+  });
+
+  it('ends a created or destroyed box\'s lifeline at the box as drawn, where an actor makes the row taller', () => {
+    const s = scene('  actor U\n  participant A\n  U->>A: hi\n  create participant C\n  A->>C: make\n  destroy C\n  A->>C: end\n  A->>U: done');
+    const cX = textAt(s.shapes, 'C')[0].x;
+    const boxes = s.shapes.filter((x): x is Rect => x.kind === 'rect' && x.paint.fill === S.actorFill && x.x < cX && x.x + x.w > cX).sort((p, q) => p.y - q.y);
+    expect(boxes).toHaveLength(2);
+    const line = lifelinesOf(s.shapes).find(l => Math.abs(l.x1 - cX) < 0.01)!;
+    expect(line.y1).toBeCloseTo(boxes[0].y + boxes[0].h, 5);
+    expect(line.y2).toBeCloseTo(boxes[1].y, 5);
+  });
+
+  it('stops an arrow creating a symbol at the symbol\'s edge on the message\'s row', () => {
+    const s = scene('  participant A\n  create participant B@{ "type": "boundary" }\n  A->>B: make');
+    const circle = s.shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.actorFill)!;
+    const line = messageLines(s.shapes)[0];
+    const head = s.shapes.find((x): x is Polygon => x.kind === 'polygon' && x.paint.fill === S.messageColor)!;
+    const dy = line.y1 - circle.cy;
+    const edgeX = circle.cx - Math.sqrt(circle.rx * circle.rx - dy * dy);
+    expect(Math.abs(dy)).toBeLessThan(circle.rx);
+    expect(edgeX - head.points[0][0]).toBeCloseTo(S.createGap, 5);
+  });
+
+  it('reads a negative hue, around the circle', () => {
+    expect(fillColor('hsl(-120, 100%, 90%)')).toBe('#ccccff');
+    expect(parse('  box hsl(-120, 100%, 90%) Group\n  participant A\n  end').boxes[0]).toEqual({ title: 'Group', fill: '#ccccff', members: ['A'] });
+  });
+});

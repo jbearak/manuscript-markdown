@@ -64,8 +64,14 @@ export function renderSequence(chart: SequenceChart): Scene {
   const rowHeight = Math.max(boxHeight, hasSymbol ? S.figureHeight + S.figureGap + maxOf(labels.map(l => l.h), 0) : 0);
   const half = S.activationWidth / 2;
   /** How far from its lifeline, on `side`, a message to a participant's
-   *  box stops: its box's or symbol's edge, and a gap */
-  const boxEdge = (p: number, side: -1 | 1): number => symbolReach(kinds[p], side, widths[p]) + S.createGap;
+   *  box at its row stops: its box's or symbol's edge on the message's line,
+   *  through the row's middle, and a gap */
+  const boxEdge = (p: number, side: -1 | 1): number => symbolReach(kinds[p], side, widths[p], rowHeight / 2, labels[p]) + S.createGap;
+  /** The top and bottom of a participant's box or symbol and name, as
+   *  drawn in the row at `top`: where a lifeline made or ended partway
+   *  meets it */
+  const drawnTop = (p: number, top: number): number => SYMBOLS.has(kinds[p]) ? top : top + (rowHeight - boxHeight) / 2;
+  const drawnBottom = (p: number, top: number): number => SYMBOLS.has(kinds[p]) ? top + S.figureHeight + S.figureGap + labels[p].h : top + (rowHeight + boxHeight) / 2;
 
   // Each event's text, measured once
   const texts = chart.events.map(e => e.kind === 'message' ? textBlock(e.text, S.messageFontSize, S.messageLineHeight)
@@ -276,13 +282,13 @@ export function renderSequence(chart: SequenceChart): Scene {
           if (e.destroysFrom || e.destroysTo) {
             // A self message that destroys: the box under its loop
             endAt[a] = y;
-            while (open[a].length) closeBar(a, y);
+            while (open[a].length) closeBar(a, drawnTop(a, y));
             y += rowHeight + S.rowGap;
           }
         } else {
           const dir = b > a ? 1 : -1;
           if (e.creates) topAt[b] = arrowY - rowHeight / 2;
-          if (e.activate) open[b].push(e.creates ? topAt[b]! + rowHeight : arrowY);
+          if (e.activate) open[b].push(e.creates ? drawnBottom(b, topAt[b]!) : arrowY);
           // A dot at the sender past its number, where it has one, as
           // Mermaid moves it
           const fromDot = xs[a] + (e.number !== undefined ? dir * (badgeRadius(e.number) + S.centralRadius + S.badgeGap) : 0);
@@ -311,7 +317,7 @@ export function renderSequence(chart: SequenceChart): Scene {
             for (const p of [e.destroysTo ? b : -1, e.destroysFrom ? a : -1]) {
               if (p < 0) continue;
               endAt[p] = arrowY - rowHeight / 2;
-              while (open[p].length) closeBar(p, endAt[p]!);
+              while (open[p].length) closeBar(p, drawnTop(p, endAt[p]!));
             }
             y = arrowY + rowHeight / 2 + S.rowGap;
           }
@@ -412,7 +418,9 @@ export function renderSequence(chart: SequenceChart): Scene {
   // Lifelines, and the participants at their top and bottom
   for (let p = 0; p < n; p++) {
     const top = topAt[p], end = endAt[p] ?? lifelineBottom;
-    shapes.lifelines.push({ kind: 'line', x1: xs[p], y1: top === undefined ? lifelineTop : top + rowHeight, x2: xs[p], y2: end, paint: { stroke: S.lifelineColor, strokeWidth: S.lifelineWidth } });
+    // From and to its box as drawn, where a message made or ended it
+    const y1 = top === undefined ? lifelineTop : drawnBottom(p, top), y2 = endAt[p] === undefined ? lifelineBottom : drawnTop(p, end);
+    shapes.lifelines.push({ kind: 'line', x1: xs[p], y1, x2: xs[p], y2, paint: { stroke: S.lifelineColor, strokeWidth: S.lifelineWidth } });
     for (const at of [top ?? actorTop, end]) drawParticipant(shapes.actors, kinds[p], xs[p], at, widths[p], rowHeight, boxHeight, labels[p]);
   }
   const bottom = lifelineBottom + rowHeight;
@@ -530,15 +538,27 @@ function cylinder(): { w: number; ry: number } {
   return { w, ry: w / 2 / (2.5 + w / 50) };
 }
 
-/** How far a participant's box or symbol reaches from its lifeline, on `side` */
-function symbolReach(kind: ParticipantKind, side: -1 | 1, w: number): number {
-  const r = S.figureHeight / 2;
+/** How far a participant's box or symbol reaches from its lifeline, on
+ *  `side`, on a line `dy` below the top of its row: a circle's chord
+ *  there, a boundary's bar where the line meets it, the name's half width
+ *  under a symbol, none where the line passes it by */
+function symbolReach(kind: ParticipantKind, side: -1 | 1, w: number, dy: number, label: Block): number {
+  if (!SYMBOLS.has(kind)) return w / 2;
+  const fh = S.figureHeight, r = fh / 2;
+  if (dy > fh) return dy >= fh + S.figureGap && dy <= fh + S.figureGap + label.h ? label.w / 2 : 0;
+  const chord = (cy: number, radius: number): number => Math.abs(dy - cy) < radius ? Math.sqrt(radius * radius - (dy - cy) * (dy - cy)) : 0;
   switch (kind) {
-    case 'actor': return S.figureHeight * 0.32;
-    case 'control': case 'entity': return r;
-    case 'boundary': return side < 0 ? 2.5 * r : r;
+    case 'actor': {
+      // The figure drawParticipant draws: head, arms, legs
+      const head = fh * 0.16, hip = fh * 0.66;
+      if (dy <= 2 * head) return chord(head, head);
+      if (Math.abs(dy - fh * 0.42) < 1) return fh * 0.32;
+      return dy >= hip ? (dy - hip) / (fh - hip) * fh * 0.26 : 0;
+    }
+    case 'boundary': return side < 0 && Math.abs(dy - r) <= 0.45 * r ? 2.5 * r : chord(r, r);
+    case 'entity': return dy >= fh - 1 ? r : chord(r, r);
     case 'database': return cylinder().w / 2;
-    default: return w / 2;
+    default: return chord(r, r);
   }
 }
 
