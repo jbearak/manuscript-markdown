@@ -225,7 +225,18 @@ function escapeHtml(text: string): string {
  *  resolves changes, so a reference a markup view drops gets no number. */
 export function footnotesPlugin(md: MarkdownIt, afterResolution: string): void {
   // Before cross-references and citations, as export reads it
-  md.inline.ruler.before('manuscript_markdown_cross_reference', 'manuscript_footnote_ref', footnoteRefRule);
+  md.inline.ruler.before('manuscript_markdown_cross_reference', 'manuscript_footnote_ref', (state, silent) => {
+    const start = state.pos;
+    if (!footnoteRefRule(state, silent)) return false;
+    // Where it starts in its inline token's text, as a cross-reference's
+    // (see inlineSourceOffset in manuscript-markdown-plugin.ts), by which
+    // the language server finds it in the document (see crossref-language.ts)
+    if (!silent) {
+      const base = (state.env as { manuscriptInlineSourceBase?: number }).manuscriptInlineSourceBase;
+      state.tokens[state.tokens.length - 1].meta = { offset: (typeof base === 'number' ? base : 0) + start };
+    }
+    return true;
+  });
   md.block.ruler.before('table', 'manuscript_footnote_definition', footnoteDefinitionRule);
   // The body's blocks end where the notes start, as an unclosed fence or
   // comment would otherwise go on over them, as export parses each apart.
