@@ -258,6 +258,11 @@ describe('flowchart edge ids: reading', () => {
     expect(c.edges.map(e => e.id + ':' + e.from + e.to + ':' + e.tail + ':' + e.head)).toEqual(['e1:AB:cross:cross', 'e2:CD:none:arrow', 'e3:EF:circle:circle']);
   });
 
+  it('ends an edge id at its own @, so an @ in the arrow\'s label stays in the label', () => {
+    const c = parse('A e1@--send@example.com--> B');
+    expect(c.edges.map(e => e.id + ':' + e.label)).toEqual(['e1:send@example.com']);
+  });
+
   it('still says an arrow is missing where an id has none after it', () => {
     expect(error('A e1@ B')).toContain('Expected an arrow or the end of the line, at "e1@ B" (line 2)');
   });

@@ -493,7 +493,8 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
       // label whole
       const save = r.pos;
       let arrow = readArrow(r);
-      const idm = arrow ? null : /^([^\s"[\](){}|]+)@(?=[^{"])/.exec(r.rest);
+      // The id ends at its own @: one later is in the arrow's label
+      const idm = arrow ? null : /^([^\s"[\](){}|@]+)@(?=[^{"])/.exec(r.rest);
       if (idm) {
         r.pos += idm[0].length;
         r.skipSpace();
