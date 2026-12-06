@@ -24,6 +24,8 @@ import { parseState } from './state-parse';
 import { renderState } from './state-render';
 import { sceneToSvg, type Scene } from './scene';
 import { withTypeface } from './text-metrics';
+import { parseTimeline } from './timeline-parse';
+import { renderTimeline } from './timeline-render';
 import { DEFAULT_TYPEFACE, diagramTypeface, type Typeface } from './typeface';
 
 export { MermaidError };
@@ -133,7 +135,12 @@ const KINDS: DiagramKind[] = [
   { header: /^gitGraph\b/, kind: 'Git graph' },
   { header: /^C4\w+\b/, kind: 'C4 diagram' },
   { header: /^mindmap\b/, kind: 'mind map' },
-  { header: /^timeline\b/, kind: 'timeline' },
+  {
+    header: /^timeline\b/, kind: 'timeline', draw: (body, firstLine) => {
+      const timeline = parseTimeline(body, firstLine);
+      return timeline.sections.length ? renderTimeline(timeline) : undefined;
+    },
+  },
   { header: /^zenuml\b/, kind: 'ZenUML diagram' },
   { header: /^sankey(-beta)?\b/, kind: 'Sankey diagram' },
   { header: /^xychart(-beta)?\b/, kind: 'XY chart' },

@@ -438,4 +438,55 @@ export const THEME = {
     portSpan: 0.8,
     margin: 8,
   },
+  timeline: {
+    fontSize: 14,
+    lineHeight: 18,
+    padX: 8,
+    padY: 8,
+    cornerRadius: 5,
+    /** The darker band along a box's bottom, and how far toward black its
+     *  color is from the box's */
+    accentHeight: 3,
+    accentShade: 0.3,
+    textColor: '#1b2430',
+    lightText: '#ffffff',
+    /** Periods before the first section, which has no color of its own */
+    plainFill: '#eef2f8',
+
+    // Left to right: periods in a row, events in a column below each.
+    // Boxes narrow from boxWidth to minBoxWidth so that the row fits
+    // fitWidth, a 6.5-inch column, which Word scales a wider picture to
+    boxWidth: 120,
+    minBoxWidth: 90,
+    fitWidth: 624,
+    gap: 10,
+    eventGap: 8,
+    sectionGap: 14,
+    /** From the periods to the line across, and from it to the events */
+    axisGap: 22,
+    axisLead: 16,
+    axisTail: 16,
+    axisColor: '#50617d',
+    axisWidth: 3,
+    axisArrowLength: 12,
+    axisArrowWidth: 11,
+    connectorColor: '#8892a3',
+    connectorWidth: 1.25,
+    connectorDash: [4, 3] as number[],
+    connectorTail: 16,
+    connectorArrowLength: 8,
+    connectorArrowWidth: 7,
+
+    // Top down: periods left of the line down, events right of it
+    periodWidth: 170,
+    eventWidth: 250,
+    periodToAxis: 16,
+    axisToEvent: 36,
+    rowGap: 16,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 12,
+    margin: 10,
+  },
 } as const;
