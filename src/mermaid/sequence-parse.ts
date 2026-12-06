@@ -92,40 +92,52 @@ const SEMICOLON = /(?<!#\w+);/;
 /** The statements of `lines`: each line, split at semicolons other than
  *  those that end an entity code (#59;), without comments. A
  *  participant's settings (@{ … }) are one statement to their }, over
- *  semicolons and lines, its lines kept; a multi-line accDescr { … } is
- *  dropped to its }, and what follows it read. */
+ *  semicolons and lines, its lines kept, at the line it starts on; what
+ *  follows the } is at the } line's. An accDescr { … } starting a
+ *  statement is dropped to its }, over semicolons and lines, and what
+ *  follows it read. */
 function statements(lines: readonly string[], firstLine: number): Statement[] {
   const out: Statement[] = [];
   let accDescr = false;
   for (let i = 0; i < lines.length; i++) {
-    let raw = lines[i];
-    const line = firstLine + i;
-    if (!accDescr && /^\s*accDescr\s*\{/.test(raw)) {
-      accDescr = true;
-      raw = raw.slice(raw.indexOf('{') + 1);
-    }
-    // An accessibility description, to its }, dropped
-    if (accDescr) {
-      const close = raw.indexOf('}');
-      if (close < 0) continue;
-      accDescr = false;
-      raw = raw.slice(close + 1);
-    }
-    if (/^\s*%%/.test(raw)) continue;
-    let parts = raw.split(SEMICOLON);
-    for (let j = 0; j < parts.length; j++) {
-      let text = parts[j];
-      if (SETTINGS_START.test(text.trim()) && !text.slice(text.indexOf('@{')).includes('}')) {
-        // Glue on what follows to the settings' }
+    let rest = lines[i];
+    if (!accDescr && /^\s*%%/.test(rest)) continue;
+    while (rest) {
+      // An accessibility description, to its }, dropped
+      if (accDescr) {
+        const close = rest.indexOf('}');
+        if (close < 0) break;
+        accDescr = false;
+        rest = rest.slice(close + 1);
+        continue;
+      }
+      const line = firstLine + i;
+      const semi = SEMICOLON.exec(rest);
+      let text = semi ? rest.slice(0, semi.index) : rest;
+      rest = semi ? rest.slice(semi.index + 1) : '';
+      const head = text.trimStart();
+      const description = /^accDescr\s*\{/.exec(head);
+      if (description) {
+        accDescr = true;
+        rest = head.slice(description[0].length) + (semi ? ';' + rest : '');
+        continue;
+      }
+      if (SETTINGS_START.test(head) && !text.slice(text.indexOf('@{')).includes('}')) {
+        // Glue on what follows to the settings' }, then to the end of that
+        // statement; the rest of the } line goes on from there
+        let more = semi ? ';' + rest : '';
+        rest = '';
         for (;;) {
-          let piece: string;
-          if (j + 1 < parts.length) text += ';' + (piece = parts[++j]);
-          else if (i + 1 < lines.length) {
-            parts = lines[++i].split(SEMICOLON);
-            j = 0;
-            text += '\n' + (piece = parts[0]);
-          } else break;
-          if (piece.includes('}')) break;
+          const close = more.indexOf('}');
+          if (close >= 0) {
+            const after = more.slice(close + 1), next = SEMICOLON.exec(after);
+            text += more.slice(0, close + 1) + (next ? after.slice(0, next.index) : after);
+            rest = next ? after.slice(next.index + 1) : '';
+            break;
+          }
+          text += more;
+          if (i + 1 >= lines.length) break;
+          more = '\n' + lines[++i];
         }
       }
       text = text.trim();

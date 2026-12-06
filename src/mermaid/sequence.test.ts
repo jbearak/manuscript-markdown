@@ -507,3 +507,19 @@ describe('sequence diagrams: review round 1', () => {
     expect(parse('  box hsl(-120, 100%, 90%) Group\n  participant A\n  end').boxes[0]).toEqual({ title: 'Group', fill: '#ccccff', members: ['A'] });
   });
 });
+
+describe('sequence diagrams: review round 2', () => {
+  const error = (body: string) => { const r = renderMermaid('sequenceDiagram\n' + body); return r.ok ? '' : r.error; };
+
+  it('gives a settings block its first line, and what follows its } the line it\'s on', () => {
+    expect(error('  participant A@{\n    type: database\n  }; create participant A')).toBe('A is already a participant, so it can\'t be created (line 4)');
+    expect(error('  participant A@{\n    type: nope\n  }')).toBe('Unknown participant type "nope" (line 2)');
+  });
+
+  it('reads accDescr { after a semicolon as a description, and leaves it alone in a message\'s text', () => {
+    const chart = parse('  participant A; accDescr {\n  Text; with A->>: in it\n  }; A->>B: hi');
+    expect([...chart.participants.keys()]).toEqual(['A', 'B']);
+    expect(chart.events).toHaveLength(1);
+    expect(messages('  A->>B: mentions accDescr { here\n  B->>A: back').map(m => m.text)).toEqual(['mentions accDescr { here', 'back']);
+  });
+});
