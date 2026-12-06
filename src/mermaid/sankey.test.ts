@@ -125,6 +125,18 @@ describe('Sankey diagrams: reading', () => {
     expect(parseColor('RebeccaPurple')).toBe('#663399');
     expect(parseColor('lightgoldenrodyellow')).toBe('#fafad2');
     expect(parseColor('hsl(1, 2)')).toBeUndefined();
+    // CSS's numbers: a leading point, exponents, signs, either separator
+    expect(parseColor('hsl(.5turn 100% 50%)')).toBe('#00ffff');
+    expect(parseColor('hsl(1.2e2, 1e2%, 5e1%)')).toBe('#00ff00');
+    expect(parseColor('hsl(+240deg,100%,50%)')).toBe('#0000ff');
+    expect(parseColor('hsla(0 100% 50% / .5)')).toBe('#ff0000');
+    expect(parseColor('hsl(0 100 50)')).toBe('#ff0000');
+    // A number past a double's range is no color, not #NaNNaNNaN
+    expect(parseColor('hsl(' + '9'.repeat(309) + ', 100%, 50%)')).toBeUndefined();
+    expect(parseColor('hsl(0, 1e400%, 50%)')).toBeUndefined();
+    expect(parseColor('hsl(1., 100%, 50%)')).toBeUndefined();
+    const huge = renderMermaid('graph TD\n  A\n  style A fill:hsl(' + '9'.repeat(309) + ',100%,50%)');
+    expect(huge.ok && huge.diagram.svg).not.toMatch(/NaN/);
     const c = parse('a,b,1', front('linkColor: "hsl(0, 100%, 50%)"\nnodeColors:\n  a: royalblue\n  b: "hsl(120, 100%, 25%)"')).config;
     expect(c.linkColor).toBe('#ff0000');
     expect([...c.nodeColors]).toEqual([['a', '#4169e1'], ['b', '#008000']]);
@@ -140,6 +152,9 @@ describe('Sankey diagrams: reading', () => {
     const chart = parse('%%{init: {\n  "sankey": {"showValues": false}\n}}%%\na,b,1');
     expect(chart.links).toEqual([{ source: 'a', target: 'b', value: 1, line: 5 }]);
     expect(error('sankey\n%%{init: {\n  "theme": "base"\n}}%%\na,b')).toMatch(/\(line 5\)$/);
+    // A comment after its close, on its last line or its only one
+    expect(parse('%%{init: {\n  "theme": "base"\n}}%% %% a comment\na,b,1').links.map(l => l.line)).toEqual([5]);
+    expect(parse('%%{init: {"theme": "base"}}%%   %% note\na,b,1\nc,d,2').links.map(l => l.line)).toEqual([3, 4]);
   });
 
   it('refuses values whose sum is too large to lay out', () => {

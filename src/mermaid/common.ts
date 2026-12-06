@@ -87,6 +87,15 @@ const NAMED_COLORS: Record<string, string> = {
   wheat: '#f5deb3', white: '#ffffff', whitesmoke: '#f5f5f5', yellow: '#ffff00', yellowgreen: '#9acd32',
 };
 
+/** A number as CSS writes one: a sign, digits with a point or a leading
+ *  point, and an exponent */
+const CSS_NUMBER = '[+-]?(?:\\d*\\.\\d+|\\d+)(?:e[+-]?\\d+)?';
+/** hsl() and hsla(): a hue in a unit or none, then saturation and lightness
+ *  (in percent, the % optional, as CSS Color 4 has it), separated by
+ *  commas or spaces, and an alpha, which a color on white doesn't need */
+const HSL = new RegExp('^hsla?\\(\\s*(' + CSS_NUMBER + ')(deg|grad|rad|turn)?\\s*[, ]\\s*(' + CSS_NUMBER + ')%?\\s*[, ]\\s*('
+  + CSS_NUMBER + ')%?\\s*(?:[,/]\\s*' + CSS_NUMBER + '%?\\s*)?\\)$');
+
 /** Degrees in one of each unit a CSS hue may be in */
 const HUE_UNITS: Record<string, number> = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
 
@@ -113,8 +122,12 @@ export function parseColor(value: string): string | undefined {
   if (m) return '#' + m[1];
   m = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*(?:[,/]\s*[\d.]+%?\s*)?\)$/.exec(v);
   if (m) return '#' + [m[1], m[2], m[3]].map(n => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0')).join('');
-  m = /^hsla?\(\s*(-?\d+(?:\.\d+)?)(deg|grad|rad|turn)?\s*[, ]\s*(\d+(?:\.\d+)?)%\s*[, ]\s*(\d+(?:\.\d+)?)%\s*(?:[,/]\s*[\d.]+%?\s*)?\)$/.exec(v);
-  if (m) return hslHex(Number(m[1]) * (HUE_UNITS[m[2] ?? 'deg']), Number(m[3]) / 100, Number(m[4]) / 100);
+  m = HSL.exec(v);
+  if (m) {
+    const h = Number(m[1]) * HUE_UNITS[m[2] ?? 'deg'], sat = Number(m[3]) / 100, light = Number(m[4]) / 100;
+    // A number past a double's range is no color
+    return Number.isFinite(h) && Number.isFinite(sat) && Number.isFinite(light) ? hslHex(h, sat, light) : undefined;
+  }
   return Object.hasOwn(NAMED_COLORS, v) ? NAMED_COLORS[v] : undefined;
 }
 

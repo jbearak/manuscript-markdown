@@ -150,9 +150,9 @@ export function parseSankey(source: string, firstLine = 1, frontMatter?: string)
     const text = restOfLine();
     if (text === '' || text.startsWith('%%')) {
       let end = src.indexOf('\n', pos);
-      // A directive runs to the line its }%% ends
+      // A directive runs to the line its }%% ends, a comment after it or none
       if (text.startsWith('%%{')) {
-        while (end >= 0 && !/\}%%\s*$/.test(src.slice(pos, end))) {
+        while (end >= 0 && !/\}%%\s*(?:%%.*)?$/.test(src.slice(pos, end))) {
           pos = end + 1;
           line++;
           end = src.indexOf('\n', pos);
