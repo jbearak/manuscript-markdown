@@ -260,7 +260,8 @@ export function renderTreemap(chart: TreemapChart): Scene {
     const { style } = p.node;
     const section = isSection(p);
     const base = style.fill ?? pastel(p.color);
-    const fill = base === 'none' ? behind : mixColor(behind, base, section ? T.sectionTint : T.leafTint);
+    // A class's fill with its own alpha, at the section's or leaf's opacity
+    const fill = base === 'none' ? behind : mixColor(behind, base, (section ? T.sectionTint : T.leafTint) * (p.node.fillAlpha ?? 1));
     fills.set(p, fill);
     const w = p.x1 - p.x0, h = p.y1 - p.y0;
     if (w <= 0 || h <= 0) continue;

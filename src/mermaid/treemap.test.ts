@@ -258,6 +258,16 @@ describe('treemaps: drawing', () => {
     expect(section(styled).paint.fill).not.toBe(section(plain).paint.fill);
   });
 
+  it('draws a class\'s fill with its alpha, as well as the leaf\'s opacity, over what is behind it', () => {
+    const fill = (spec: string) => rects(scene('"hot": 1:::hot\nclassDef hot fill:' + spec + ';'))[0].paint.fill;
+    expect(fill('#ff000033')).toBe('#fff0f0');
+    expect(fill('rgba(255, 0, 0, 0.2)')).toBe('#fff0f0');
+    expect(fill('#f003')).toBe('#fff0f0');
+    expect(fill('#ff0000')).toBe('#ffb3b3');
+    // A later fill, its alpha with it, over an earlier one
+    expect(rects(scene('"hot": 1:::hot\nclassDef hot fill:#ff000033\nclassDef hot fill:#ff0000'))[0].paint.fill).toBe('#ffb3b3');
+  });
+
   it('formats values with valueFormat, and hides them with showValues: false', () => {
     const budget = '"Budget"\n  "Salaries": 700000\n  "Supplies": 100000';
     expect(text(scene(budget, 'config:\n  treemap:\n    valueFormat: \'$0,0\''), '$800,000')).toBeDefined();

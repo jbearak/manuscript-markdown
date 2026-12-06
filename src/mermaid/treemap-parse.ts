@@ -23,7 +23,7 @@
 // own, of block YAML only, as gantt-parse.ts has.
 
 import { yamlScalar } from '../frontmatter';
-import { decodeLabel, MermaidError, parseStyle, type StyleProps } from './common';
+import { colorAlpha, decodeLabel, MermaidError, parseColor, parseStyle, type StyleProps } from './common';
 
 export interface TreemapNode {
   /** As drawn: entity codes read, line breaks as spaces */
@@ -34,6 +34,9 @@ export interface TreemapNode {
   children?: TreemapNode[];
   /** Its class's styles, where it names a class */
   style: StyleProps;
+  /** Its class's fill's alpha, where that has one (`#ff000033`), which
+   *  parseColor leaves out of style.fill */
+  fillAlpha?: number;
 }
 
 export interface TreemapChart {
@@ -89,6 +92,18 @@ function frontMatterSettings(yaml: string | undefined): { title?: string; treema
   return { title, treemap, strings };
 }
 
+/** The alpha of the last fill in a classDef's styles that parseStyle
+ *  reads, split as it splits them */
+function fillAlpha(spec: string): number {
+  let alpha = 1;
+  for (const part of spec.split(/(?<!\\)[,;](?![^(]*\))/)) {
+    const m = /^\s*(?:fill|background|background-color)\s*:(.*)$/i.exec(part);
+    const value = m?.[1].trim().replace(/\s*!important$/, '');
+    if (value && parseColor(value)) alpha = colorAlpha(value);
+  }
+  return alpha;
+}
+
 /** A setting's number, within [min, max], or `fallback` where it isn't one */
 function setting(value: string | undefined, fallback: number, min: number, max: number): number {
   const n = value === undefined || value.trim() === '' ? NaN : Number(value);
@@ -118,7 +133,7 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
     // As Mermaid's, one that isn't a string is none
     valueFormat: (fm.strings.has('valueFormat') && config.get('valueFormat')) || ',',
   };
-  const classDefs = new Map<string, StyleProps>();
+  const classDefs = new Map<string, { style: StyleProps; fillAlpha?: number }>();
   const classOf = new Map<TreemapNode, string>();
   const sections: Array<{ node: TreemapNode; level: number }> = [];
   let count = 0;
@@ -168,7 +183,8 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
       m = /^classDef[\t ]+([A-Za-z_]\w*)(?:[\t ]+([^;]*))?;?/.exec(rest);
       if (!m) throw new MermaidError('Expected a class name after classDef', line);
       const styles = parseStyle(m[2] ?? '');
-      classDefs.set(m[1], { ...classDefs.get(m[1]), ...styles });
+      const before = classDefs.get(m[1]);
+      classDefs.set(m[1], { style: { ...before?.style, ...styles }, fillAlpha: styles.fill ? fillAlpha(m[2] ?? '') : before?.fillAlpha });
       rest = rest.slice(m[0].length);
       end();
       return;
@@ -207,6 +223,10 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
   });
   // Mermaid's grammar reads no accDescr { without its }
   if (inAccDescr) throw new MermaidError('accDescr { has no closing }', accDescrLine);
-  for (const [node, cls] of classOf) node.style = { ...classDefs.get(cls) };
+  for (const [node, cls] of classOf) {
+    const def = classDefs.get(cls);
+    node.style = { ...def?.style };
+    if (def?.fillAlpha !== undefined && def.fillAlpha < 1) node.fillAlpha = def.fillAlpha;
+  }
   return chart;
 }
