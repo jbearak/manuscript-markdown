@@ -340,6 +340,26 @@ describe('block diagrams: layout', () => {
     }
   });
 
+  it('keeps a slanted shape\'s sides apart in a cell taller than it is', () => {
+    const s = scene('block\n  T[/"T"\\] L[/"L"/] H{{"H"}} F>"F"] Tall["one<br>two<br>three<br>four<br>five<br>six"]');
+    const polys = s.shapes.filter((x): x is Extract<Shape, { kind: 'polygon' }> => x.kind === 'polygon');
+    expect(polys).toHaveLength(4);
+    for (const p of polys) {
+      const b = boxOfShape(p)!;
+      // Its top edge runs left to right: no corners crossed
+      const top = p.points.filter(q => Math.abs(q[1] - b.y0) < 0.01).map(q => q[0]);
+      expect(top.length).toBeGreaterThanOrEqual(1);
+      const bottom = p.points.filter(q => Math.abs(q[1] - b.y1) < 0.01).map(q => q[0]);
+      expect(Math.min(...top)).toBeGreaterThanOrEqual(b.x0 - 0.01);
+      if (top.length === 2) expect(top[1]).toBeGreaterThan(top[0]);
+      if (bottom.length === 2) expect(Math.abs(bottom[1] - bottom[0])).toBeGreaterThan(0);
+      // Every inset less than half its width
+      expect(height(b)).toBeCloseTo(height(boxOf(s, 'one two three four five six')));
+      const xs = [...top, ...bottom];
+      expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(width(b) / 2);
+    }
+  });
+
   it('draws block arrows pointing the way they say, their labels on their shafts', () => {
     const s = scene('block\n  r<["Right"]>(right) l<["Left"]>(left) u<["Up"]>(up) d<["Down"]>(down)');
     const tip = (label: string) => {

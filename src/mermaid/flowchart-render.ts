@@ -50,10 +50,12 @@ const K = 0.5522847498; // a quarter ellipse as a cubic
 /** A node's shape around a label `tw` by `th`, at the size the label
  *  gives it; or, for a shape that stretches (all but a stadium, a circle
  *  and a diamond), at `cell`'s size where given, as a block diagram draws
- *  a block in its cell */
+ *  a block in its cell. A slanted or pointed side keeps the inset its own
+ *  height gives it, so in a taller cell its corners never cross */
 export function geometry(shape: NodeShape, tw: number, th: number, dir: Direction = 'TB', asset?: FlowAsset, cell?: { width: number; height: number }): Geometry {
   const px = T.padX, py = T.padY;
   let w = Math.max(T.minWidth, tw + 2 * px), h = th + 2 * py;
+  const ownH = h;
   if (cell && !['stadium', 'circle', 'doublecircle', 'diamond'].includes(shape)) ({ width: w, height: h } = cell);
   const rect = (rw: number, rh: number): Array<[number, number]> => [[-rw / 2, -rh / 2], [rw / 2, -rh / 2], [rw / 2, rh / 2], [-rw / 2, rh / 2]];
   const shift = (pts: Array<[number, number]>, cx: number, cy: number) => pts.map(([x, y]) => [x + cx, y + cy] as [number, number]);
@@ -122,19 +124,19 @@ export function geometry(shape: NodeShape, tw: number, th: number, dir: Directio
       return { width: 2 * a, height: 2 * b, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: shift(pts, cx, cy), paint }] };
     }
     case 'hexagon': {
-      const i = h / 4;
+      const i = ownH / 4;
       if (!cell) w += 2 * i;
       const pts: Array<[number, number]> = [[-w / 2 + i, -h / 2], [w / 2 - i, -h / 2], [w / 2, 0], [w / 2 - i, h / 2], [-w / 2 + i, h / 2], [-w / 2, 0]];
       return { width: w, height: h, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: shift(pts, cx, cy), paint }] };
     }
     case 'flag': {
-      const i = h / 4;
+      const i = ownH / 4;
       if (!cell) w += i;
       const pts: Array<[number, number]> = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2], [-w / 2 + i, 0]];
       return { width: w, height: h, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: shift(pts, cx, cy), paint }] };
     }
     case 'lean-right': case 'lean-left': case 'trapezoid': case 'trapezoid-alt': {
-      const s = h * 0.35;
+      const s = ownH * 0.35;
       if (!cell) w += s * (shape.startsWith('lean') ? 1 : 2);
       const pts: Array<[number, number]> =
         shape === 'lean-right' ? [[-w / 2 + s, -h / 2], [w / 2, -h / 2], [w / 2 - s, h / 2], [-w / 2, h / 2]]
