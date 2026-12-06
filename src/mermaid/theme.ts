@@ -697,7 +697,7 @@ export const THEME = {
     width: 600,
     height: 400,
     /** What a config's width and height are kept within */
-    minExtent: 100,
+    minExtent: 1,
     maxExtent: 2400,
     nodeWidth: 10,
     nodePadding: 12,

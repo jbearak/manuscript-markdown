@@ -100,9 +100,10 @@ function linkShapes(link: SankeyLinkBand, from: string, to: string): Shape[] {
   return shapes;
 }
 
-/** A value as a label shows it: rounded to two decimals */
+/** A value as a label shows it: rounded to two decimals (one too large
+ *  to have any, as it is) */
 function valueText(v: number): string {
-  return String(Math.round(v * 100) / 100);
+  return v >= 1e15 ? String(v) : String(Math.round(v * 100) / 100);
 }
 
 export function renderSankey(chart: SankeyChart): Scene {

@@ -10,7 +10,12 @@
 // overlap; and last, each link's place on its two nodes, ordered by where
 // the node at its other end is. A loop of links can't be laid out this
 // way, as d3-sankey can't: it's an error naming a link of it. Sorts are
-// stable, as JavaScript's are, so the layout is the same each time.
+// stable, as JavaScript's are, so the layout is the same each time. Values
+// whose sums are past a number's range are an error, as no scale draws them.
+//
+// The method, and the shape of its steps (targetTop, sourceTop, the
+// collision passes), are adapted from d3-sankey 0.12.3, Copyright 2015
+// Mike Bostock, under the BSD 3-Clause License (see NOTICE.txt).
 
 import { maxOf } from '../arrays';
 import { MermaidError } from './common';
@@ -54,8 +59,6 @@ export interface SankeyLayoutOptions {
   nodeWidth: number;
   nodePadding: number;
   align: SankeyAlignment;
-  /** Passes of relaxation, d3-sankey's six where not given */
-  iterations?: number;
 }
 
 export interface SankeyLayout {
@@ -129,7 +132,8 @@ function column(node: SankeyNodeBox, n: number, align: SankeyAlignment): number 
 export function layoutSankey(names: readonly string[], input: readonly SankeyLink[], opts: SankeyLayoutOptions): SankeyLayout {
   const { width: x1, height: y1, nodeWidth: dx, align } = opts;
   const x0 = 0, y0 = 0;
-  const iterations = opts.iterations ?? 6;
+  // Passes of relaxation, as d3-sankey makes
+  const iterations = 6;
   const nodes: SankeyNodeBox[] = names.map((name, index) => ({
     name, index, value: 0, depth: 0, height: 0, layer: 0, x0: 0, x1: 0, y0: 0, y1: 0, sourceLinks: [], targetLinks: [],
   }));
@@ -141,7 +145,22 @@ export function layoutSankey(names: readonly string[], input: readonly SankeyLin
     return link;
   });
   const sum = (ls: SankeyLinkBand[]) => ls.reduce((a, l) => a + l.value, 0);
-  for (const node of nodes) node.value = Math.max(sum(node.sourceLinks), sum(node.targetLinks));
+  for (const node of nodes) {
+    node.value = Math.max(sum(node.sourceLinks), sum(node.targetLinks));
+    if (!Number.isFinite(node.value)) {
+      const own = sum(node.sourceLinks) === Infinity ? node.sourceLinks : node.targetLinks;
+      throw new MermaidError('The links of ' + node.name + ' add up to more than can be drawn', own[own.length - 1].line);
+    }
+  }
+  // Values so large that weighing them by the columns a link spans, or by
+  // a position, would pass a number's range are laid out as shares of the
+  // largest, which gives the same layout; they're put back after
+  const values = nodes.map(n => n.value), linkValues = links.map(l => l.value);
+  const largest = maxOf(values, 0);
+  if (largest > 1e100) {
+    for (const node of nodes) node.value /= largest;
+    for (const link of links) link.value /= largest;
+  }
   distances(nodes, true);
   distances(nodes, false);
 
@@ -261,5 +280,7 @@ export function layoutSankey(names: readonly string[], input: readonly SankeyLin
     for (const link of node.sourceLinks) { link.y0 = ys + link.width / 2; ys += link.width; }
     for (const link of node.targetLinks) { link.y1 = yt + link.width / 2; yt += link.width; }
   }
+  nodes.forEach((n, i) => { n.value = values[i]; });
+  links.forEach((l, i) => { l.value = linkValues[i]; });
   return { nodes, links };
 }

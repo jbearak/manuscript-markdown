@@ -3,7 +3,8 @@
 // header line, one `source,target,value` record to a line, each field
 // plain or in double quotes (where a comma and a line break may be part of
 // it, and "" is a quote), names trimmed, the value read as parseFloat
-// reads it. Blank lines and %% comment lines are skipped. A node is named
+// reads it. Blank lines, %% comment lines and %%{…}%% directives (over
+// as many lines as they run) are skipped. A node is named
 // by its text as written, made the first time it's named, so nodes are in
 // the order first named; a link written twice is two links. Unlike
 // Mermaid's lexer, this reads names in any script, not ASCII only, and
@@ -148,7 +149,15 @@ export function parseSankey(source: string, firstLine = 1, frontMatter?: string)
     line++;
     const text = restOfLine();
     if (text === '' || text.startsWith('%%')) {
-      const end = src.indexOf('\n', pos);
+      let end = src.indexOf('\n', pos);
+      // A directive runs to the line its }%% ends
+      if (text.startsWith('%%{')) {
+        while (end >= 0 && !/\}%%\s*$/.test(src.slice(pos, end))) {
+          pos = end + 1;
+          line++;
+          end = src.indexOf('\n', pos);
+        }
+      }
       pos = end < 0 ? src.length : end;
       continue;
     }

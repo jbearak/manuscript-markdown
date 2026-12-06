@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
-import { MermaidError, mixColor } from './common';
+import { MermaidError, mixColor, parseColor } from './common';
 import { diagramConfig } from './front-matter';
 import { renderMermaid } from './index';
 import { sceneToPng } from './raster';
@@ -115,13 +115,49 @@ describe('Sankey diagrams: reading', () => {
     expect(parse('a,b,1', 'config:\n  pie:\n    showValues: false').config.showValues).toBe(true);
   });
 
+  it('reads colors as CSS does: hsl() and hsla(), and every named color', () => {
+    expect(parseColor('hsl(120, 100%, 50%)')).toBe('#00ff00');
+    expect(parseColor('hsla(240 100% 50% / 0.5)')).toBe('#0000ff');
+    expect(parseColor('hsl(0deg, 0%, 50%)')).toBe('#808080');
+    expect(parseColor('hsl(-120 100% 25%)')).toBe('#000080');
+    expect(parseColor('hsl(30, 100%, 50%)')).toBe('#ff8000');
+    expect(parseColor('royalblue')).toBe('#4169e1');
+    expect(parseColor('RebeccaPurple')).toBe('#663399');
+    expect(parseColor('lightgoldenrodyellow')).toBe('#fafad2');
+    expect(parseColor('hsl(1, 2)')).toBeUndefined();
+    const c = parse('a,b,1', front('linkColor: "hsl(0, 100%, 50%)"\nnodeColors:\n  a: royalblue\n  b: "hsl(120, 100%, 25%)"')).config;
+    expect(c.linkColor).toBe('#ff0000');
+    expect([...c.nodeColors]).toEqual([['a', '#4169e1'], ['b', '#008000']]);
+  });
+
+  it('takes a width and height of any size from 1 px up to its limit', () => {
+    expect(parse('a,b,1', front('width: 60\nheight: 40')).config).toMatchObject({ width: 60, height: 40 });
+    expect(parse('a,b,1', front('width: 0\nheight: -5')).config).toMatchObject({ width: 1, height: 1 });
+    expect(scene('a,b,1', front('width: 60\nheight: 40\nshowValues: false')).height).toBeCloseTo(40 + 2 * S.margin, 6);
+  });
+
+  it('skips a directive over several lines after the header, counting its lines', () => {
+    const chart = parse('%%{init: {\n  "sankey": {"showValues": false}\n}}%%\na,b,1');
+    expect(chart.links).toEqual([{ source: 'a', target: 'b', value: 1, line: 5 }]);
+    expect(error('sankey\n%%{init: {\n  "theme": "base"\n}}%%\na,b')).toMatch(/\(line 5\)$/);
+  });
+
+  it('refuses values whose sum is too large to lay out', () => {
+    expect(error('sankey\na,b,1e308\na,c,1e308')).toBe('The links of a add up to more than can be drawn (line 3)');
+    expect(error('sankey\na,c,1e308\nb,c,1e308')).toBe('The links of c add up to more than can be drawn (line 3)');
+    // Values each in range, weighed by the columns their links span, lay out
+    const r = renderMermaid('sankey\na,b,1.5e308\nx,y,1\ny,b,1');
+    expect(r.ok && r.diagram.svg).not.toMatch(/NaN|Infinity/);
+    expect(r.ok && texts(r.diagram.scene).map(t => t.lines[0])).toEqual(['a 1.5e+308', 'b 1.5e+308', 'x 1', 'y 1']);
+  });
+
   it('reads nested keys of the front matter by their indentation', () => {
     expect(diagramConfig('title: T\nconfig:\n  theme: base\n  sankey:\n    width: 5 # a comment\n    nodeColors:\n      \'It\'\'s\': "#fff"\n  gantt:\n    width: 9', 'sankey'))
       .toEqual([{ path: ['width'], value: '5' }, { path: ['nodeColors', 'It\'s'], value: '#fff' }]);
   });
 
   it('never throws but a MermaidError, on any text', () => {
-    const piece = fc.constantFrom('a', 'b', 'c', ',', '"', '""', '1', '-2', '3.5', 'x', '\n', ' ', '%%', 'sankey', '\t', 'é');
+    const piece = fc.constantFrom('a', 'b', 'c', ',', '"', '""', '1', '-2', '3.5', 'x', '\n', ' ', '%%', 'sankey', '\t', 'é', '1e308', '5e-324', '1e200');
     fc.assert(fc.property(fc.array(piece, { maxLength: 40 }), fc.string({ maxLength: 40 }), (parts, noise) => {
       for (const body of [parts.join(''), noise]) {
         try {
@@ -132,6 +168,7 @@ describe('Sankey diagrams: reading', () => {
         expect(() => renderMermaid('sankey\n' + body)).not.toThrow();
         const r = renderMermaid('sankey\n' + body);
         if (!r.ok) expect(r.error).not.toMatch(/could not be drawn/);
+        else expect(r.diagram.svg).not.toMatch(/NaN|Infinity/);
       }
     }), { numRuns: 400 });
   });
