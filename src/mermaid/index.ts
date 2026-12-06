@@ -31,6 +31,8 @@ import { renderRequirementDiagram } from './requirement-render';
 import { parseSankey } from './sankey-parse';
 import { renderSankey } from './sankey-render';
 import { parseGantt } from './gantt-parse';
+import { parseKanban } from './kanban-parse';
+import { renderKanban } from './kanban-render';
 import { renderGantt } from './gantt-render';
 import { parseGitGraph } from './gitgraph-parse';
 import { renderGitGraph } from './gitgraph-render';
@@ -248,7 +250,12 @@ const KINDS: DiagramKind[] = [
       return chart.rows.length === 0 ? undefined : renderPacket(chart);
     },
   },
-  { header: /^kanban\b/, kind: 'Kanban board' },
+  {
+    header: /^kanban\b/, kind: 'Kanban board', draw: (body, firstLine, frontMatter) => {
+      const board = parseKanban(body, firstLine, frontMatter);
+      return board.columns.length === 0 ? undefined : renderKanban(board);
+    },
+  },
   { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
   {
     // Mermaid 12 reads radar-beta only

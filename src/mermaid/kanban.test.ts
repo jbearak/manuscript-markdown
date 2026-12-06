@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'bun:test';
+import fc from 'fast-check';
+import { convertDocx } from '../converter';
+import { convertMdToDocx } from '../md-to-docx';
+import { MermaidError } from './common';
+import { renderMermaid } from './index';
+import { MAX_COLUMNS, MAX_TASKS, parseKanban } from './kanban-parse';
+import { renderKanban } from './kanban-render';
+import { sceneToPng } from './raster';
+import type { Scene, Shape } from './scene';
+import { textWidth } from './text-metrics';
+import { THEME } from './theme';
+
+const K = THEME.kanban;
+const error = (source: string) => { const r = renderMermaid(source); return r.ok ? '' : r.error; };
+const scene = (source: string, frontMatter?: string) => renderKanban(parseKanban(source, 1, frontMatter));
+type Text = Extract<Shape, { kind: 'text' }>;
+type Rect = Extract<Shape, { kind: 'rect' }>;
+const texts = (s: Scene) => s.shapes.filter((x): x is Text => x.kind === 'text');
+const rects = (s: Scene) => s.shapes.filter((x): x is Rect => x.kind === 'rect');
+const textOf = (s: Scene, label: string) => {
+  const t = texts(s).find(x => x.lines.join(' ') === label);
+  if (!t) throw new Error('no text ' + label + ' in ' + texts(s).map(x => x.lines.join(' ')).join(' | '));
+  return t;
+};
+/** The smallest rect `label` is written in: a card, or a column for its title */
+const rectOf = (s: Scene, label: string): Rect => {
+  const t = textOf(s, label);
+  const holding = rects(s).filter(r => t.x >= r.x && t.x <= r.x + r.w && t.y >= r.y && t.y <= r.y + r.h);
+  expect(holding.length, label).toBeGreaterThan(0);
+  return holding.sort((a, b) => a.w * a.h - b.w * b.h)[0];
+};
+const columns = (s: Scene) => rects(s).filter(r => r.paint.fill !== K.cardFill);
+const cards = (s: Scene) => rects(s).filter(r => r.paint.fill === K.cardFill);
+
+// The docs' full example
+const FULL = `kanban
+  Todo
+    [Create Documentation]
+    docs[Create Blog about the new diagram]
+  [In progress]
+    id6[Create renderer so that it works in all cases. We also add some extra text here for testing purposes. And some more just for the extra flare.]
+  id9[Ready for deploy]
+    id8[Design grammar]@{ assigned: 'knsv' }
+  id10[Ready for test]
+    id4[Create parsing tests]@{ ticket: MC-2038, assigned: 'K.Sveidqvist', priority: 'High' }
+    id66[last item]@{ priority: 'Very Low', assigned: 'knsv' }
+  id11[Done]
+    id5[define getData]
+    id2[Title of diagram is more than 100 chars when user duplicates diagram with 100 char]@{ ticket: MC-2036, priority: 'Very High'}
+    id3[Update DB function]@{ ticket: MC-2037, assigned: knsv, priority: 'High' }
+
+  id12[Can't reproduce]
+    id3[Weird flickering in Firefox]`;
+const FULL_FRONT = "config:\n  kanban:\n    ticketBaseUrl: 'https://mermaidchart.atlassian.net/browse/#TICKET#'";
+
+describe('kanban boards: reading', () => {
+  it('reads columns and the tasks indented under them, with ids and labels', () => {
+    const b = parseKanban(FULL);
+    expect(b.columns.map(c => [c.id, c.label])).toEqual([
+      ['Todo', 'Todo'], ['In progress', 'In progress'], ['id9', 'Ready for deploy'], ['id10', 'Ready for test'],
+      ['id11', 'Done'], ['id12', "Can't reproduce"],
+    ]);
+    expect(b.columns[0].tasks.map(t => [t.id, t.label])).toEqual([
+      ['Create Documentation', 'Create Documentation'], ['docs', 'Create Blog about the new diagram'],
+    ]);
+    expect(b.columns[3].tasks[0]).toMatchObject({ id: 'id4', label: 'Create parsing tests', ticket: 'MC-2038', assigned: 'K.Sveidqvist', priority: 'High' });
+    expect(b.columns[4].tasks[2]).toMatchObject({ ticket: 'MC-2037', assigned: 'knsv', priority: 'High' });
+    expect(b.columns[2].tasks[0].ticket).toBeUndefined();
+    expect(b.sectionWidth).toBe(200);
+  });
+
+  it('takes the first node\'s indent as the columns\', and puts anything deeper in the last column', () => {
+    const b = parseKanban('kanban\ntodo[Todo]\n  a[A]\n      b[B, deeper]\n    c[C]\ndone[Done]');
+    expect(b.columns.map(c => c.label)).toEqual(['Todo', 'Done']);
+    expect(b.columns[0].tasks.map(t => t.label)).toEqual(['A', 'B, deeper', 'C']);
+    expect(error('kanban\n  todo[Todo]\n    a\n done[Done]')).toBe('A column must be at the indent of the first one, "Todo" (line 4)');
+  });
+
+  it('reads every node shape Mermaid lexes, quoted and markdown strings, and labels over lines', () => {
+    const b = parseKanban('kanban\n  c1(Round)\n    t1((Circle))\n    t2{{Hex}}\n    t3)Cloud(\n    t4))Bang((\n    t5("Quoted (with) brackets]")\n    t6["`**Bold** and *it*`"]\n    t7[A label\n       over lines]\n    t8[Ampersand #amp; and <br> break]\n    plain words here');
+    expect(b.columns[0].label).toBe('Round');
+    expect(b.columns[0].tasks.map(t => t.label)).toEqual([
+      'Circle', 'Hex', 'Cloud', 'Bang', 'Quoted (with) brackets]', 'Bold and it', 'A label\nover lines', 'Ampersand & and\nbreak', 'plain words here',
+    ]);
+    // [ ], ( ) and {{ }} have Mermaid's wider padding
+    expect(b.columns[0].tasks.map(t => t.framed)).toEqual([false, true, false, false, true, true, true, true, false]);
+  });
+
+  it('reads metadata as YAML, on one line or several, and ignores keys it doesn\'t draw', () => {
+    const b = parseKanban('kanban\n  c\n    a[A]@{ ticket: 2038, assigned: "Jo \\"J\\" Doe", priority: \'Very Low\', icon: x }\n    b[B]@{\n      assigned: \'it\'\'s me\'\n      label: "New label"\n    }\n    d[D]@{ ticket: 0, assigned: null, priority: Medium }\n    e[E]@{ priority: \'Low\' } %% a comment');
+    const [a, bb, d, e] = b.columns[0].tasks;
+    expect(a).toMatchObject({ ticket: '2038', assigned: 'Jo "J" Doe', priority: 'Very Low' });
+    expect(bb).toMatchObject({ label: 'New label', assigned: "it's me" });
+    // Falsy values are no values, as Mermaid reads them
+    expect(d.ticket).toBeUndefined();
+    expect(d.assigned).toBeUndefined();
+    expect(d.priority).toBe('Medium');
+    expect(e.priority).toBe('Low');
+    expect(error('kanban\n  c\n    a@{ shape: kanbanItem }')).toBe('No such shape: kanbanItem. Shape names should be lowercase. (line 3)');
+    expect(error('kanban\n  c\n    a@{ assigned: \'open }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
+    expect(error('kanban\n  c\n    a@{ a: x ^ }')).toBe('Unexpected "^ }" (line 3)');
+  });
+
+  it('reads and ignores icons, classes, comments and the ticket link', () => {
+    const b = parseKanban('kanban\n  %% a comment\n  c[Col]\n  ::icon(fa fa-book)\n    a[A] %% trailing\n    :::urgent\n%%{init: {"theme": "forest"}}%%\n    b');
+    expect(b.columns).toHaveLength(1);
+    expect(b.columns[0].tasks.map(t => t.label)).toEqual(['A', 'b']);
+    // A bare id's text runs to its line's end, %% and all, as in Mermaid
+    expect(parseKanban('kanban\n  c\n    a %% b').columns[0].tasks[0].label).toBe('a %% b');
+    expect(renderMermaid('---\n' + FULL_FRONT + '\n---\n' + FULL).ok).toBe(true);
+    expect(error('kanban\n  ::icon(x)\n  c')).toBe('An icon or class needs a node before it (line 2)');
+  });
+
+  it('takes the column width from the front matter', () => {
+    expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 260\n    ticketBaseUrl: x').sectionWidth).toBe(260);
+    expect(parseKanban('kanban\n  c', 1, 'kanban:\n  sectionWidth: 260').sectionWidth).toBe(200);
+    expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: wide').sectionWidth).toBe(200);
+    expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 5').sectionWidth).toBe(K.minSectionWidth);
+  });
+
+  it('refuses what Mermaid can\'t read, naming its line', () => {
+    expect(error('kanban\n  c\n    a[A] b')).toBe('Unexpected "b" (line 3)');
+    expect(error('kanban\n  c\n    a[]')).toBe('Unexpected "]" (line 3)');
+    expect(error('kanban\n  c\n    a{b}')).toBe('Unexpected "{b}" (line 3)');
+    expect(error('kanban\n  c\n    a[x}y]')).toBe('Unexpected "}y]" (line 3)');
+    expect(error('kanban\n  c\n    a["x" y]')).toBe('Unexpected "y]" (line 3)');
+    expect(error('kanban\n  c\n    a[open')).toBe('Unexpected end of the diagram (line 3)');
+    expect(error('kanban\n  c\n  kanban')).toBe('Unexpected "kanban" (line 3)');
+    // Counted from the source's own first line
+    expect(error('---\ntitle: x\n---\n%% note\nkanban\n  c\n    a[]')).toMatch(/\(line 7\)$/);
+  });
+
+  it('draws no picture of an empty board, and refuses too many columns or tasks', () => {
+    expect(renderMermaid('kanban')).toEqual({ ok: false, error: 'Empty diagram' });
+    expect(renderMermaid('kanban\n  %% nothing yet')).toEqual({ ok: false, error: 'Empty diagram' });
+    const cols = Array.from({ length: MAX_COLUMNS + 1 }, (_, i) => 'c' + i).join('\n');
+    expect(error('kanban\n' + cols)).toBe('Too many columns to draw (at most ' + MAX_COLUMNS + ') (line ' + (MAX_COLUMNS + 2) + ')');
+    const tasks = 'c\n' + Array.from({ length: MAX_TASKS + 1 }, (_, i) => '  t' + i).join('\n');
+    expect(error('kanban\n' + tasks)).toBe('Too many tasks to draw (at most ' + MAX_TASKS + ') (line ' + (MAX_TASKS + 3) + ')');
+  });
+
+  it('never throws but a MermaidError, on any text', () => {
+    const piece = fc.constantFrom('kanban', 'todo', '[', ']', '(', ')', '((', '))', '{{', '}}', '{', '}', '"', '`', '@{', ' ticket: ', "'", ',', '^', ':::', 'c', '::icon(', '%%', '\n', '  ', '\t', 'a', '-)', '(-', '#amp;', '<br>');
+    fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), fc.string({ maxLength: 40 }), (parts, noise) => {
+      for (const body of [parts.join(''), noise]) {
+        try {
+          parseKanban('kanban\n' + body);
+        } catch (e) {
+          expect(e).toBeInstanceOf(MermaidError);
+        }
+        expect(() => renderMermaid('kanban\n' + body)).not.toThrow();
+      }
+    }), { numRuns: 400 });
+  });
+});
+
+describe('kanban boards: drawing', () => {
+  it('puts columns side by side in the order written, each as wide as the section width, and cards in them', () => {
+    const s = scene(FULL);
+    const cols = ['Todo', 'In progress', 'Ready for deploy', 'Ready for test', 'Done', "Can't reproduce"].map(l => rectOf(s, l));
+    for (let i = 0; i < cols.length; i++) {
+      expect(cols[i].w).toBe(200);
+      expect(cols[i].y).toBe(cols[0].y);
+      if (i) expect(cols[i].x - (cols[i - 1].x + cols[i - 1].w)).toBeCloseTo(K.columnGap, 5);
+    }
+    expect(columns(s)).toHaveLength(6);
+    // Each column in its own color
+    expect(new Set(cols.map(c => c.paint.fill)).size).toBe(6);
+    const wide = scene(FULL, 'config:\n  kanban:\n    sectionWidth: 300');
+    expect(rectOf(wide, 'Done').w).toBe(300);
+    expect(rectOf(wide, 'define getData').w).toBe(300 - 2 * K.cardInset);
+  });
+
+  it('stacks a column\'s cards in order below its title, and ends the column below the last', () => {
+    const s = scene(FULL);
+    const col = rectOf(s, 'Done');
+    const title = textOf(s, 'Done');
+    const stack = ['define getData', 'Title of diagram is more than 100 chars when user duplicates diagram with 100 char', 'Update DB function'].map(l => rectOf(s, l));
+    expect(stack[0].y).toBeGreaterThanOrEqual(title.y + title.lineHeight / 2);
+    for (let i = 0; i < stack.length; i++) {
+      expect(stack[i].x).toBeCloseTo(col.x + K.cardInset, 5);
+      expect(stack[i].w).toBeCloseTo(col.w - 2 * K.cardInset, 5);
+      if (i) expect(stack[i].y - (stack[i - 1].y + stack[i - 1].h)).toBeCloseTo(K.cardGap, 5);
+    }
+    expect(col.y + col.h - (stack[2].y + stack[2].h)).toBeCloseTo(K.columnPadBottom, 5);
+    // Columns are as tall as their cards make them
+    expect(rectOf(s, 'In progress').h).not.toBe(col.h);
+    // An empty column is its title and a little room
+    const empty = scene('kanban\n  a[Empty]\n  b[Full]\n    t[Task]');
+    expect(rectOf(empty, 'Empty').h).toBeLessThan(rectOf(empty, 'Full').h);
+    expect(rectOf(empty, 'Empty').h).toBeGreaterThan(textOf(empty, 'Empty').lineHeight);
+  });
+
+  it('wraps a long label inside its card and the card grows to hold it', () => {
+    const s = scene(FULL);
+    const long = textOf(s, 'Create renderer so that it works in all cases. We also add some extra text here for testing purposes. And some more just for the extra flare.');
+    expect(long.lines.length).toBeGreaterThan(3);
+    const card = rectOf(s, long.lines.join(' '));
+    for (const l of long.lines) expect(long.x + textWidth(l, long.size)).toBeLessThanOrEqual(card.x + card.w);
+    expect(card.h).toBeGreaterThan(long.lines.length * long.lineHeight);
+    expect(long.anchor).toBe('start');
+  });
+
+  it('writes the ticket under the title at the left and the assignee at the right', () => {
+    const s = scene(FULL);
+    const card = rectOf(s, 'Create parsing tests');
+    const title = textOf(s, 'Create parsing tests');
+    const ticket = textOf(s, 'MC-2038');
+    const who = textOf(s, 'K.Sveidqvist');
+    expect(ticket.y).toBeGreaterThan(title.y);
+    expect(ticket.y).toBe(who.y);
+    expect(ticket.anchor).toBe('start');
+    expect(ticket.x).toBe(title.x);
+    expect(who.anchor).toBe('end');
+    expect(who.x).toBeLessThanOrEqual(card.x + card.w);
+    expect(who.x).toBeGreaterThan(card.x + card.w / 2);
+    // A card with metadata is taller than one without
+    expect(card.h).toBeGreaterThan(rectOf(s, 'define getData').h);
+    // A ticket and an assignee too long to share a row each have their own
+    const t = scene('kanban\n  c\n    a[A]@{ ticket: PROJ-123456789, assigned: Someone With A Long Name }');
+    expect(textOf(t, 'Someone With A Long Name').y).toBeGreaterThan(textOf(t, 'PROJ-123456789').y);
+  });
+
+  it('marks a card\'s priority with a line down its left edge, in Mermaid\'s colors, none for Medium', () => {
+    const s = scene('kanban\n  c\n    a@{ priority: \'Very High\' }\n    b@{ priority: High }\n    m@{ priority: Medium }\n    l@{ priority: Low }\n    v@{ priority: Very Low }\n    x@{ priority: urgent }');
+    const marks = s.shapes.filter((x): x is Extract<Shape, { kind: 'line' }> => x.kind === 'line');
+    expect(marks.map(m => m.paint.stroke)).toEqual([K.priority['Very High'], K.priority.High, K.priority.Low, K.priority['Very Low']]);
+    for (const [m, label] of marks.map((m, i) => [m, ['a', 'b', 'l', 'v'][i]] as const)) {
+      const card = rectOf(s, label);
+      expect(m.x1).toBe(m.x2);
+      expect(m.x1).toBeCloseTo(card.x + K.priorityInset, 5);
+      expect(m.y1).toBeGreaterThan(card.y);
+      expect(m.y2).toBeLessThan(card.y + card.h);
+      expect(m.paint.strokeWidth).toBe(K.priorityWidth);
+    }
+  });
+
+  it('indents text further in a card written in brackets, as Mermaid pads it', () => {
+    const s = scene('kanban\n  c\n    plain\n    b[boxed]');
+    expect(textOf(s, 'boxed').x - rectOf(s, 'boxed').x).toBeGreaterThan(textOf(s, 'plain').x - rectOf(s, 'plain').x);
+  });
+
+  it('keeps everything inside the picture, nothing overlapping that shouldn\'t', () => {
+    for (const src of [FULL, 'kanban\n  a[A column title long enough that it has to wrap over lines]\n    t[x]']) {
+      const s = scene(src);
+      for (const r of rects(s)) {
+        expect(r.x).toBeGreaterThanOrEqual(0);
+        expect(r.y).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.w).toBeLessThanOrEqual(s.width);
+        expect(r.y + r.h).toBeLessThanOrEqual(s.height);
+      }
+      const all = [columns(s), cards(s)];
+      for (const group of all) for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
+        const a = group[i], b = group[j];
+        const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.01 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.01;
+        expect(overlap).toBe(false);
+      }
+      // Every card inside a column, below its title
+      for (const c of cards(s)) expect(columns(s).some(col => c.x >= col.x && c.x + c.w <= col.x + col.w && c.y >= col.y && c.y + c.h <= col.y + col.h)).toBe(true);
+      for (const t of texts(s)) {
+        expect(t.y - t.lines.length * t.lineHeight / 2).toBeGreaterThanOrEqual(0);
+        expect(t.y + t.lines.length * t.lineHeight / 2).toBeLessThanOrEqual(s.height);
+      }
+    }
+  });
+});
+
+describe('kanban boards: as a whole', () => {
+  it('draws alike each time, and draws its PNG', () => {
+    const a = renderMermaid(FULL), b = renderMermaid(FULL + '\n');
+    expect(a.ok && b.ok && a.diagram.svg === b.diagram.svg).toBe(true);
+    if (!a.ok) return;
+    expect(a.diagram.kind).toBe('Kanban board');
+    expect(sceneToPng(a.diagram.scene).length).toBeGreaterThan(1000);
+  });
+
+  it('exports to Word as a picture that reads back as its fence', async () => {
+    const md = 'Before.\n\n```mermaid\n' + FULL + '\n```\n\nAfter.\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    expect((await convertDocx(docx)).markdown).toBe(md);
+  });
+});
