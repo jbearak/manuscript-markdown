@@ -30,7 +30,8 @@
 // grows taller to fit its categories. Also: values outside a given range
 // are cut off at the plot's edge, not drawn over the axes; a line of one
 // point is a dot; a point's label is in the text color, and kept inside the
-// plot, beside its point where there's no room above it.
+// plot (unless wider than it), beside or below its point where there's no
+// room above it.
 
 import { maxOf } from '../arrays';
 import { linearScale, niceTicks } from './axis';
