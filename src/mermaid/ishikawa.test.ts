@@ -147,6 +147,9 @@ describe('Ishikawa diagrams: reading', () => {
   it('reads diagramPadding under config: ishikawa: in the front matter', () => {
     expect(parseIshikawa('ishikawa\n  E', 1, 'config:\n  ishikawa:\n    diagramPadding: 32\n  theme: dark').padding).toBe(32);
     expect(parseIshikawa('ishikawa\n  E', 1, 'title: x\ndiagramPadding: 32').padding).toBeUndefined();
+    // A comment after the value
+    expect(parseIshikawa('ishikawa\n  E', 1, 'config:\n  ishikawa:\n    diagramPadding: 40 # px').padding).toBe(40);
+    expect(parseIshikawa('ishikawa\n  E', 1, 'config:\n  ishikawa:\n    diagramPadding: "24"   # quoted').padding).toBe(24);
     const plain = scene('ishikawa\n  E'), padded = renderMermaid('---\nconfig:\n  ishikawa:\n    diagramPadding: 40\n---\nishikawa\n  E');
     expect(padded.ok && padded.diagram.width).toBeCloseTo(plain.width + 2 * (40 - I.margin), 5);
   });
