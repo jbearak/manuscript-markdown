@@ -2,9 +2,9 @@
 // matter's `config:` → `<type>:` map (and its top-level `title:`), in
 // block style or flow style ({…}), keys plain or quoted, and
 // %%{init: …}%% (or %%{initialize: …}%%) directives anywhere in the
-// source, whose `<type>` object (or `config` object, which Mermaid gives
-// the diagram's own type) wins over the front matter, a later directive
-// over an earlier one. As Mermaid reads a directive, its single quotes are
+// source, whose `<type>` object wins over the front matter, a later
+// directive's over an earlier one's; as Mermaid has it, a `config` object
+// in any directive is the type's settings in place of every `<type>` one. As Mermaid reads a directive, its single quotes are
 // double ones and the rest is JSON; one that isn't is ignored. Only
 // scalar settings are kept, as text: what a type does with them is its own.
 
@@ -47,6 +47,8 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
     }
     stack.push({ indent, key });
   }
+  const given = new Map<string, string>(), own = new Map<string, string>();
+  let hasConfig = false;
   for (const m of source.matchAll(/%%\{\s*(?:init|initialize)\s*:([\s\S]*?)\}%%/g)) {
     let args: unknown;
     try {
@@ -55,14 +57,19 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
       continue;
     }
     if (!args || typeof args !== 'object') continue;
-    for (const key of ['config', type]) {
-      const own = (args as Record<string, unknown>)[key];
-      if (!own || typeof own !== 'object' || Array.isArray(own)) continue;
-      for (const [k, v] of Object.entries(own)) {
-        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') config.settings.set(k, String(v));
+    for (const [key, into] of [['config', given], [type, own]] as const) {
+      if (!(key in args)) continue;
+      if (key === 'config') hasConfig = true;
+      const value = (args as Record<string, unknown>)[key];
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      for (const [k, v] of Object.entries(value)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') into.set(k, String(v));
       }
     }
   }
+  // As Mermaid merges the directives, then puts their config in place of
+  // the type's own settings
+  for (const [k, v] of hasConfig ? given : own) config.settings.set(k, v);
   return config;
 }
 
