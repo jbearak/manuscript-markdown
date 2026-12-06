@@ -546,4 +546,50 @@ export const THEME = {
     titleGap: 12,
     margin: 10,
   },
+  requirement: {
+    typeFontSize: 12.5,
+    typeLineHeight: 16,
+    nameFontSize: 14,
+    nameLineHeight: 18,
+    fieldFontSize: 13,
+    fieldLineHeight: 17,
+    padX: 12,
+    padY: 7,
+    /** Between the fields and the divider above them */
+    fieldGap: 5,
+    /** A field's text wraps to this width */
+    wrapWidth: 260,
+    minWidth: 100,
+
+    boxFill: '#eef2f8',
+    boxStroke: '#50617d',
+    boxStrokeWidth: 1.25,
+    dividerWidth: 1,
+    textColor: '#1b2430',
+    typeColor: '#3a4658',
+
+    edgeColor: '#5b6576',
+    edgeWidth: 1.25,
+    dashed: [6, 4] as number[],
+    /** The open arrow at a relationship's target: its length back along
+     *  the line and its half-width */
+    arrowLength: 11,
+    arrowSpread: 6,
+    /** The crossed circle at a container's end of contains */
+    containsRadius: 7,
+    loopSize: 22,
+
+    labelFontSize: 12.5,
+    labelLineHeight: 16,
+    labelPadX: 5,
+    labelPadY: 2,
+    labelFill: '#ffffff',
+    labelColor: '#3a4352',
+
+    nodeSep: 40,
+    rankSep: 64,
+    edgeSep: 14,
+    portGap: 24,
+    margin: 8,
+  },
 } as const;

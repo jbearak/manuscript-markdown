@@ -52,6 +52,8 @@ const GALLERY: Record<string, string> = {
   timelineDown: 'timeline TD\n  accTitle: Releases\n  2021 : Alpha : Beta\n  2022 : 1.0\n       : 1.1 #59; patch\n  2023',
   xychart: 'xychart\n  title "Sales Revenue"\n  x-axis [jan, feb, mar, apr, may, jun]\n  y-axis "Revenue (in $)" 4000 --> 11000\n  bar "Sales" [5000, 6000, 7500, 8200, 9500, 10500]\n  line "Trend" [5000, 6000, 7500, 8200, 9500, 10500]',
   xychartHorizontal: 'xychart-beta horizontal\n  accTitle: Doses\n  x-axis "Dose (mg)" 0 --> 50\n  y-axis "Response"\n  bar [2.3, 45, .98, -3.4]\n  line [1 "low", 20, 30 "high", 4]',
+  requirement: 'requirementDiagram\n  requirement test_req {\n    id: 1\n    text: the test text.\n    risk: high\n    verifymethod: test\n  }\n  functionalRequirement test_req2 {\n    id: 1.1\n    text: "the **second** test text."\n  }\n  element test_entity {\n    type: simulation\n    docRef: reqs/test_entity\n  }\n  test_entity - satisfies -> test_req2\n  test_req - contains -> test_req2\n  test_req <- copies - test_entity\n  test_req - traces -> test_req',
+  requirementLR: 'requirementDiagram\n  direction LR\n  designConstraint "c one":::hot {\n    risk: low\n  }\n  element e {\n  }\n  e - verifies -> "c one"\n  "c one" - refines -> e\n  classDef hot fill:#ffe0e0\n  style e stroke:#c00'
 };
 
 /** The box a shape covers */

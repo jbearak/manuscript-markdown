@@ -15,6 +15,8 @@ import { parseFlowchart } from './flowchart-parse';
 import { renderFlowchart } from './flowchart-render';
 import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
+import { parseRequirementDiagram } from './requirement-parse';
+import { renderRequirementDiagram } from './requirement-render';
 import { parseGantt } from './gantt-parse';
 import { renderGantt } from './gantt-render';
 import { wallClockNow } from './clock';
@@ -133,7 +135,12 @@ const KINDS: DiagramKind[] = [
     },
   },
   { header: /^quadrantChart\b/, kind: 'quadrant chart' },
-  { header: /^requirementDiagram\b/, kind: 'requirement diagram' },
+  {
+    header: /^requirementDiagram\b/, kind: 'requirement diagram', draw: (body, firstLine) => {
+      const chart = parseRequirementDiagram(body, firstLine);
+      return chart.nodes.size === 0 ? undefined : renderRequirementDiagram(chart);
+    },
+  },
   { header: /^gitGraph\b/, kind: 'Git graph' },
   { header: /^C4\w+\b/, kind: 'C4 diagram' },
   { header: /^mindmap\b/, kind: 'mind map' },
