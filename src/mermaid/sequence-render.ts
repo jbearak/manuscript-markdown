@@ -4,14 +4,24 @@
 // its own), a note, an activation's bar, a block's frame with its sections.
 // Participants are spaced as close as their boxes allow, and wider where a
 // message's text or a note between them needs the room.
+//
+// A participant is a box (participant, collections, queue) or a symbol over
+// its name (actor, boundary, control, entity, database), each symbol as
+// tall as the actor's figure. One a message creates has its top box at that
+// message's row, centered on its line, and its lifeline from there; one a
+// message destroys has its bottom box there, its lifeline ending at it, as
+// Mermaid draws them (mirrorActors). Such a message stops short of the box.
 
 import { maxOf, pushAll } from '../arrays';
 import { num, type Paint, type Scene, type Shape } from './scene';
-import type { MessageHead, SequenceChart } from './sequence-parse';
+import type { MessageHead, ParticipantKind, SequenceChart } from './sequence-parse';
 import { linesWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
 const S = THEME.sequence;
+
+/** Participants drawn as a symbol over their name, not a box */
+const SYMBOLS: ReadonlySet<ParticipantKind> = new Set(['actor', 'boundary', 'control', 'entity', 'database']);
 
 /** Lines of text and their size */
 interface Block { lines: string[]; w: number; h: number }
@@ -41,11 +51,21 @@ export function renderSequence(chart: SequenceChart): Scene {
   const index = new Map(ids.map((id, i) => [id, i]));
   const n = ids.length;
   const labels = ids.map(id => textBlock(chart.participants.get(id)!.label, S.fontSize, S.lineHeight));
+  const kinds = ids.map(id => chart.participants.get(id)!.kind);
   const widths = labels.map(l => Math.max(S.actorMinWidth, l.w + 2 * S.actorPadX));
   const boxHeight = maxOf(labels.map(l => l.h), S.lineHeight) + 2 * S.actorPadY;
-  const hasActor = ids.some(id => chart.participants.get(id)!.kind === 'actor');
-  const rowHeight = Math.max(boxHeight, hasActor ? S.figureHeight + S.figureGap + maxOf(labels.map(l => l.h), 0) : 0);
+  // Room for a collections box's copy, a queue's ends, a boundary's bar
+  kinds.forEach((kind, p) => {
+    if (kind === 'collections') widths[p] += S.stackOffset;
+    else if (kind === 'queue') widths[p] += 2 * queueEnd(boxHeight);
+    else if (kind === 'boundary') widths[p] = Math.max(widths[p], 5 * S.figureHeight / 2);
+  });
+  const hasSymbol = kinds.some(kind => SYMBOLS.has(kind));
+  const rowHeight = Math.max(boxHeight, hasSymbol ? S.figureHeight + S.figureGap + maxOf(labels.map(l => l.h), 0) : 0);
   const half = S.activationWidth / 2;
+  /** How far from its lifeline, on `side`, a message to a participant's
+   *  box stops: its box's or symbol's edge, and a gap */
+  const boxEdge = (p: number, side: -1 | 1): number => symbolReach(kinds[p], side, widths[p]) + S.createGap;
 
   // Each event's text, measured once
   const texts = chart.events.map(e => e.kind === 'message' ? textBlock(e.text, S.messageFontSize, S.messageLineHeight)
@@ -99,12 +119,17 @@ export function renderSequence(chart: SequenceChart): Scene {
     const t = texts[k];
     if (e.kind === 'message') {
       const a = index.get(e.from)!, b = index.get(e.to)!;
-      const numbered = e.number !== undefined ? 2 * badgeRadius(e.number) + (e.both ? S.arrowLength : 0) : 0;
+      const numbered = e.number !== undefined ? 2 * badgeRadius(e.number) + (e.both || e.reverse ? S.arrowLength : 0) : 0;
       const [from, to] = depths[k]!;
-      // The left one's inner bars take room from the text between them
-      if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered + inset(a < b ? from : to));
+      // The left one's inner bars take room from the text between them, and
+      // a box it creates or destroys from its end
+      const dir = b > a ? 1 : -1;
+      const boxes = (e.destroysFrom ? boxEdge(a, dir) - half : 0) + (e.creates || e.destroysTo ? boxEdge(b, -dir as -1 | 1) - half : 0);
+      if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered + inset(a < b ? from : to) + boxes);
       else {
-        const reach = half + inset(Math.max(from, to)) + Math.max(S.selfLoopWidth, S.labelGap + t!.w) + S.labelPadX;
+        // A two-way one's number left of its head
+        const badge = e.number !== undefined && (e.both || e.reverse) ? badgeRadius(e.number) + S.badgeGap : 0;
+        const reach = half + inset(Math.max(from, to)) + badge + Math.max(S.selfLoopWidth, S.labelGap + t!.w) + S.labelPadX;
         if (a + 1 < n) require(a, a + 1, reach);
         else extraRight = Math.max(extraRight, reach);
       }
@@ -171,6 +196,10 @@ export function renderSequence(chart: SequenceChart): Scene {
   const grounds: Array<{ order: number; shape: Shape }> = [];
   let started = 0;
   let lastY = y;
+  // The top of a created participant's box, and of a destroyed one's
+  // bottom box, where a message puts them
+  const topAt: Array<number | undefined> = ids.map(() => undefined);
+  const endAt: Array<number | undefined> = ids.map(() => undefined);
 
   const frames: Frame[] = [];
   // What's behind text at x: the innermost rect block's color, or its
@@ -211,38 +240,81 @@ export function renderSequence(chart: SequenceChart): Scene {
       case 'message': {
         const a = index.get(e.from)!, b = index.get(e.to)!;
         const paint: Paint = { stroke: S.messageColor, strokeWidth: S.messageWidth, dash: e.line === 'dotted' ? S.dottedDash : undefined };
-        const arrowY = y + t!.h + (t!.h ? S.labelGap : 0);
+        // A box it creates or destroys, centered on its line: no higher
+        // than the row it's in
+        const boxed = e.creates || e.destroysFrom || e.destroysTo;
+        if (a === b && e.creates) {
+          // A self message that creates: the box over its loop
+          topAt[a] = y;
+          y += rowHeight + S.rowGap;
+        }
+        let arrowY = y + t!.h + (t!.h ? S.labelGap : 0);
+        if (boxed && a !== b) arrowY = Math.max(arrowY, y + rowHeight / 2);
         if (a === b) {
           // It leaves its bar, and comes back to the one it activates,
           // which starts there
           const x0 = edge(a, 1), y1 = arrowY + S.selfLoopHeight;
           if (e.activate) open[b].push(y1);
-          const xBack = edge(a, 1), x1 = Math.max(x0, xBack) + S.selfLoopWidth;
-          text(shapes.messages, Math.max(x0, xs[a] + half) + S.labelGap, y + t!.h / 2, t!.lines, S.messageFontSize, S.messageLineHeight, S.textColor, 'start');
-          shapes.messages.push({ kind: 'path', d: 'M' + num(x0) + ' ' + num(arrowY) + ' C' + num(x1) + ' ' + num(arrowY) + ' ' + num(x1) + ' ' + num(y1) + ' ' + num(xBack + headRoom(e.head)) + ' ' + num(y1), paint });
-          pushHead(shapes.messages, e.head, xBack, y1, -1);
-          if (e.both) pushHead(shapes.messages, e.head, x0, arrowY, -1);
+          // A head at its start, and a number: the number on the bar's edge,
+          // the head right of it, as Mermaid has it
+          const startHead = e.both || e.reverse;
+          const xStart = x0 + (startHead && e.number !== undefined ? badgeRadius(e.number) + S.badgeGap : 0);
+          const xBack = edge(a, 1), x1 = Math.max(xStart, xBack) + S.selfLoopWidth;
+          text(shapes.messages, Math.max(xStart, xs[a] + half) + S.labelGap, y + t!.h / 2, t!.lines, S.messageFontSize, S.messageLineHeight, S.textColor, 'start');
+          shapes.messages.push({ kind: 'path', d: 'M' + num(xStart) + ' ' + num(arrowY) + ' C' + num(x1) + ' ' + num(arrowY) + ' ' + num(x1) + ' ' + num(y1) + ' ' + num(xBack + (e.reverse ? 0 : headRoom(e.head))) + ' ' + num(y1), paint });
+          if (!e.reverse) pushHead(shapes.messages, e.head, xBack, y1, -1, 1);
+          if (startHead) pushHead(shapes.messages, e.head, xStart, arrowY, -1, 1);
           if (e.number !== undefined) pushNumber(shapes.messages, e.number, x0, arrowY);
-          reach(xs[a] - half, Math.max(x1, Math.max(x0, xs[a] + half) + S.labelGap + t!.w));
+          if (e.centralFrom) pushDot(shapes.messages, xs[a], arrowY);
+          if (e.centralTo) pushDot(shapes.messages, xs[a], y1);
+          reach(xs[a] - half, Math.max(x1, Math.max(xStart, xs[a] + half) + S.labelGap + t!.w));
           // Where it comes back, which a deactivate after it ends a bar at
           lastY = y1;
           y = y1 + S.rowGap;
           // Its bar ends where it comes back
           if (e.deactivate) closeBar(a, y1);
+          if (e.destroysFrom || e.destroysTo) {
+            // A self message that destroys: the box under its loop
+            endAt[a] = y;
+            while (open[a].length) closeBar(a, y);
+            y += rowHeight + S.rowGap;
+          }
         } else {
-          if (e.activate) open[b].push(arrowY);
           const dir = b > a ? 1 : -1;
-          const from = edge(a, dir as 1 | -1), to = edge(b, (-dir) as 1 | -1);
+          if (e.creates) topAt[b] = arrowY - rowHeight / 2;
+          if (e.activate) open[b].push(e.creates ? topAt[b]! + rowHeight : arrowY);
+          // A dot at the sender past its number, where it has one, as
+          // Mermaid moves it
+          const fromDot = xs[a] + (e.number !== undefined ? dir * (badgeRadius(e.number) + S.centralRadius + S.badgeGap) : 0);
+          // From and to the lifeline's bar, or its dot, or the edge of a box
+          // made or ended here, which has no lifeline at this row for a dot
+          const dotFrom = e.centralFrom && !e.destroysFrom, dotTo = e.centralTo && !e.creates && !e.destroysTo;
+          const from = e.destroysFrom ? xs[a] + dir * boxEdge(a, dir) : dotFrom ? fromDot + dir * S.centralRadius : edge(a, dir as 1 | -1);
+          const to = e.creates || e.destroysTo ? xs[b] - dir * boxEdge(b, -dir as -1 | 1) : dotTo ? xs[b] - dir * S.centralRadius : edge(b, (-dir) as 1 | -1);
           patched(shapes.messages, (from + to) / 2, y + t!.h / 2, t!, S.messageFontSize, S.messageLineHeight, S.textColor);
-          shapes.messages.push({ kind: 'line', x1: from + (e.both ? dir * headRoom(e.head) : 0), y1: arrowY, x2: to - dir * headRoom(e.head), y2: arrowY, paint });
-          pushHead(shapes.messages, e.head, to, arrowY, dir);
-          if (e.both) pushHead(shapes.messages, e.head, from, arrowY, -dir);
-          // Past the sender's head where it has one
-          if (e.number !== undefined) pushNumber(shapes.messages, e.number, from + (e.both ? dir * (S.arrowLength + badgeRadius(e.number)) : 0), arrowY);
+          // The head at the receiver, or at the sender for a reverse one
+          const startHead = e.both || e.reverse, endHead = !e.reverse;
+          shapes.messages.push({ kind: 'line', x1: from + (startHead ? dir * headRoom(e.head) : 0), y1: arrowY, x2: to - (endHead ? dir * headRoom(e.head) : 0), y2: arrowY, paint });
+          if (endHead) pushHead(shapes.messages, e.head, to, arrowY, dir, dir);
+          if (startHead) pushHead(shapes.messages, e.head, from, arrowY, -dir, dir);
+          if (dotFrom) pushDot(shapes.messages, fromDot, arrowY);
+          if (dotTo) pushDot(shapes.messages, xs[b], arrowY);
+          // Past the sender's head where it has one; on its lifeline, before
+          // its dot
+          if (e.number !== undefined) pushNumber(shapes.messages, e.number, dotFrom ? xs[a] : from + (startHead ? dir * (S.arrowLength + badgeRadius(e.number)) : 0), arrowY);
           reach(Math.min(from, to, (from + to - t!.w) / 2), Math.max(from, to, (from + to + t!.w) / 2));
           lastY = arrowY;
           y = arrowY + S.rowGap;
           if (e.deactivate) closeBar(a, arrowY);
+          if (boxed) {
+            for (const p of [e.creates || e.destroysTo ? b : -1, e.destroysFrom ? a : -1]) if (p >= 0) reach(xs[p] - widths[p] / 2, xs[p] + widths[p] / 2);
+            for (const p of [e.destroysTo ? b : -1, e.destroysFrom ? a : -1]) {
+              if (p < 0) continue;
+              endAt[p] = arrowY - rowHeight / 2;
+              while (open[p].length) closeBar(p, endAt[p]!);
+            }
+            y = arrowY + rowHeight / 2 + S.rowGap;
+          }
         }
         break;
       }
@@ -339,9 +411,9 @@ export function renderSequence(chart: SequenceChart): Scene {
 
   // Lifelines, and the participants at their top and bottom
   for (let p = 0; p < n; p++) {
-    shapes.lifelines.push({ kind: 'line', x1: xs[p], y1: lifelineTop, x2: xs[p], y2: lifelineBottom, paint: { stroke: S.lifelineColor, strokeWidth: S.lifelineWidth } });
-    const participant = chart.participants.get(ids[p])!;
-    for (const top of [actorTop, lifelineBottom]) drawParticipant(shapes.actors, participant.kind, xs[p], top, widths[p], rowHeight, boxHeight, labels[p]);
+    const top = topAt[p], end = endAt[p] ?? lifelineBottom;
+    shapes.lifelines.push({ kind: 'line', x1: xs[p], y1: top === undefined ? lifelineTop : top + rowHeight, x2: xs[p], y2: end, paint: { stroke: S.lifelineColor, strokeWidth: S.lifelineWidth } });
+    for (const at of [top ?? actorTop, end]) drawParticipant(shapes.actors, kinds[p], xs[p], at, widths[p], rowHeight, boxHeight, labels[p]);
   }
   const bottom = lifelineBottom + rowHeight;
 
@@ -393,13 +465,22 @@ function textBlockWidth(s: string): number {
 
 /** How far a line stops short of its end for the head there */
 function headRoom(head: MessageHead): number {
-  return head === 'arrow' ? S.arrowLength * 0.85 : 0;
+  return head === 'arrow' || head === 'halfTop' || head === 'halfBottom' ? S.arrowLength * 0.85 : 0;
 }
 
-/** A message's end mark at (x, y), pointing along `dir` (1 right, -1 left) */
-function pushHead(out: Shape[], head: MessageHead, x: number, y: number, dir: number): void {
+/** A message's end mark at (x, y), pointing along `dir` (1 right, -1 left);
+ *  a half head's top on the side `line` says: the line's direction, 1 for
+ *  left to right, as Mermaid's marker turns with its line */
+function pushHead(out: Shape[], head: MessageHead, x: number, y: number, dir: number, line: number): void {
   const paint: Paint = { fill: 'none', stroke: S.messageColor, strokeWidth: S.messageWidth };
-  if (head === 'arrow') {
+  if (head === 'halfTop' || head === 'halfBottom' || head === 'stickTop' || head === 'stickBottom') {
+    // Above the line for a top one running left to right
+    const side = (head === 'halfTop' || head === 'stickTop' ? -1 : 1) * line;
+    const h = S.arrowLength * S.arrowWidthRatio;
+    if (head === 'halfTop' || head === 'halfBottom') {
+      out.push({ kind: 'polygon', points: [[x, y], [x - dir * S.arrowLength, y + side * h], [x - dir * S.arrowLength, y]], paint: { fill: S.messageColor, stroke: S.messageColor, strokeWidth: 1 } });
+    } else out.push({ kind: 'line', x1: x, y1: y, x2: x - dir * h, y2: y + side * h, paint: { ...paint, strokeWidth: Math.max(S.messageWidth, 1.5) } });
+  } else if (head === 'arrow') {
     const half = S.arrowLength * S.arrowWidthRatio / 2;
     out.push({ kind: 'polygon', points: [[x, y], [x - dir * S.arrowLength, y - half], [x - dir * S.arrowLength, y + half]], paint: { fill: S.messageColor, stroke: S.messageColor, strokeWidth: 1 } });
   } else if (head === 'open') {
@@ -412,6 +493,11 @@ function pushHead(out: Shape[], head: MessageHead, x: number, y: number, dir: nu
     out.push({ kind: 'line', x1: cx - s, y1: y - s, x2: cx + s, y2: y + s, paint: cross });
     out.push({ kind: 'line', x1: cx - s, y1: y + s, x2: cx + s, y2: y - s, paint: cross });
   }
+}
+
+/** A central connection's dot on a lifeline */
+function pushDot(out: Shape[], x: number, y: number): void {
+  out.push({ kind: 'ellipse', cx: x, cy: y, rx: S.centralRadius, ry: S.centralRadius, paint: { fill: S.messageColor, stroke: S.messageColor, strokeWidth: 1 } });
 }
 
 /** An autonumbered message's number, in a disc at its start */
@@ -432,23 +518,107 @@ function badgeRadius(n: number): number {
   return Math.max(S.numberRadius, linesWidth([numberText(n)], S.numberFontSize, true) / 2 + 3);
 }
 
-/** A participant at `top`: a box, or for an actor a stick figure over its name */
-function drawParticipant(out: Shape[], kind: 'participant' | 'actor', x: number, top: number, w: number, rowHeight: number, boxHeight: number, label: Block): void {
+/** How far a queue's round ends reach in from its sides, for its height,
+ *  as Mermaid's cylinder has them */
+function queueEnd(h: number): number {
+  return h / 2 / (2.5 + h / 50);
+}
+
+/** A database's cylinder: its width, and how deep its ends are */
+function cylinder(): { w: number; ry: number } {
+  const w = S.figureHeight * S.cylinderWidthRatio;
+  return { w, ry: w / 2 / (2.5 + w / 50) };
+}
+
+/** How far a participant's box or symbol reaches from its lifeline, on `side` */
+function symbolReach(kind: ParticipantKind, side: -1 | 1, w: number): number {
+  const r = S.figureHeight / 2;
+  switch (kind) {
+    case 'actor': return S.figureHeight * 0.32;
+    case 'control': case 'entity': return r;
+    case 'boundary': return side < 0 ? 2.5 * r : r;
+    case 'database': return cylinder().w / 2;
+    default: return w / 2;
+  }
+}
+
+const K = 0.5522847498; // a quarter ellipse as a cubic
+
+/** Path segments (" C …") along the ellipse at (cx, cy) from angle `from`
+ *  to `to`, in quarter turns (0 is right, 1 down, as y grows down) */
+function arcPath(cx: number, cy: number, rx: number, ry: number, from: number, to: number): string {
+  let d = '';
+  const step = to > from ? 1 : -1;
+  for (let q = from; q !== to; q += step) {
+    const a0 = q * Math.PI / 2, a1 = (q + step) * Math.PI / 2;
+    const p0 = [cx + rx * Math.cos(a0), cy + ry * Math.sin(a0)], p3 = [cx + rx * Math.cos(a1), cy + ry * Math.sin(a1)];
+    const t0 = [-rx * Math.sin(a0) * step * K, ry * Math.cos(a0) * step * K], t1 = [-rx * Math.sin(a1) * step * K, ry * Math.cos(a1) * step * K];
+    d += ' C' + [p0[0] + t0[0], p0[1] + t0[1], p3[0] - t1[0], p3[1] - t1[1], p3[0], p3[1]].map(num).join(' ');
+  }
+  return d;
+}
+
+/** A participant at `top`: a box (a stacked one for collections, a lying
+ *  cylinder for a queue), or a symbol over its name */
+function drawParticipant(out: Shape[], kind: ParticipantKind, x: number, top: number, w: number, rowHeight: number, boxHeight: number, label: Block): void {
+  const fill: Paint = { fill: S.actorFill, stroke: S.actorStroke, strokeWidth: S.actorStrokeWidth };
+  const name = (cx: number, cy: number) => out.push({ kind: 'text', x: cx, y: cy, lines: label.lines, size: S.fontSize, lineHeight: S.lineHeight, color: S.textColor, anchor: 'middle' });
   if (kind === 'participant') {
     const y = top + (rowHeight - boxHeight) / 2;
-    out.push({ kind: 'rect', x: x - w / 2, y, w, h: boxHeight, r: S.actorRadius, paint: { fill: S.actorFill, stroke: S.actorStroke, strokeWidth: S.actorStrokeWidth } });
-    out.push({ kind: 'text', x, y: y + boxHeight / 2, lines: label.lines, size: S.fontSize, lineHeight: S.lineHeight, color: S.textColor, anchor: 'middle' });
+    out.push({ kind: 'rect', x: x - w / 2, y, w, h: boxHeight, r: S.actorRadius, paint: fill });
+    name(x, y + boxHeight / 2);
+    return;
+  }
+  if (kind === 'collections') {
+    // A copy behind it, up and to the right
+    const y = top + (rowHeight - boxHeight) / 2, o = S.stackOffset;
+    out.push({ kind: 'rect', x: x - w / 2 + o, y, w: w - o, h: boxHeight - o, r: S.actorRadius, paint: fill });
+    out.push({ kind: 'rect', x: x - w / 2, y: y + o, w: w - o, h: boxHeight - o, r: S.actorRadius, paint: fill });
+    name(x - o / 2, y + o + (boxHeight - o) / 2);
+    return;
+  }
+  if (kind === 'queue') {
+    // A cylinder on its side, its right end facing out
+    const y = top + (rowHeight - boxHeight) / 2, h = boxHeight, ry = h / 2, rx = queueEnd(h);
+    const left = x - w / 2 + rx, right = x + w / 2 - rx, cy = y + ry;
+    out.push({ kind: 'path', d: 'M' + num(left) + ' ' + num(y) + ' L' + num(right) + ' ' + num(y) + arcPath(right, cy, rx, ry, -1, 1) + ' L' + num(left) + ' ' + num(y + h) + arcPath(left, cy, rx, ry, 1, 3) + ' Z', paint: fill });
+    out.push({ kind: 'path', d: 'M' + num(right) + ' ' + num(y) + arcPath(right, cy, rx, ry, 3, 1), paint: { ...fill, fill: 'none' } });
+    name(x - rx / 2, cy);
     return;
   }
   const paint: Paint = { fill: 'none', stroke: S.actorStroke, strokeWidth: S.actorStrokeWidth };
-  const fh = S.figureHeight, r = fh * 0.16;
-  const headY = top + r, neck = top + 2 * r, hip = top + fh * 0.66, foot = top + fh, arm = top + fh * 0.42;
-  out.push({ kind: 'ellipse', cx: x, cy: headY, rx: r, ry: r, paint: { fill: S.actorFill, stroke: S.actorStroke, strokeWidth: S.actorStrokeWidth } });
-  out.push({ kind: 'line', x1: x, y1: neck, x2: x, y2: hip, paint });
-  out.push({ kind: 'line', x1: x - fh * 0.32, y1: arm, x2: x + fh * 0.32, y2: arm, paint });
-  out.push({ kind: 'line', x1: x, y1: hip, x2: x - fh * 0.26, y2: foot, paint });
-  out.push({ kind: 'line', x1: x, y1: hip, x2: x + fh * 0.26, y2: foot, paint });
-  out.push({ kind: 'text', x, y: top + fh + S.figureGap + label.h / 2, lines: label.lines, size: S.fontSize, lineHeight: S.lineHeight, color: S.textColor, anchor: 'middle' });
+  const fh = S.figureHeight, r = fh / 2, cy = top + r;
+  name(x, top + fh + S.figureGap + label.h / 2);
+  const text = out.pop()!;
+  if (kind === 'actor') {
+    const r = fh * 0.16;
+    const headY = top + r, neck = top + 2 * r, hip = top + fh * 0.66, foot = top + fh, arm = top + fh * 0.42;
+    out.push({ kind: 'ellipse', cx: x, cy: headY, rx: r, ry: r, paint: fill });
+    out.push({ kind: 'line', x1: x, y1: neck, x2: x, y2: hip, paint });
+    out.push({ kind: 'line', x1: x - fh * 0.32, y1: arm, x2: x + fh * 0.32, y2: arm, paint });
+    out.push({ kind: 'line', x1: x, y1: hip, x2: x - fh * 0.26, y2: foot, paint });
+    out.push({ kind: 'line', x1: x, y1: hip, x2: x + fh * 0.26, y2: foot, paint });
+  } else if (kind === 'boundary') {
+    // A bar, and a line from it to the circle
+    out.push({ kind: 'line', x1: x - 2.5 * r, y1: cy - 0.45 * r, x2: x - 2.5 * r, y2: cy + 0.45 * r, paint });
+    out.push({ kind: 'line', x1: x - 2.5 * r, y1: cy, x2: x - r, y2: cy, paint });
+    out.push({ kind: 'ellipse', cx: x, cy, rx: r, ry: r, paint: fill });
+  } else if (kind === 'control') {
+    // A circle with an arrowhead on its top, pointing left
+    const a = r * 0.3;
+    out.push({ kind: 'ellipse', cx: x, cy, rx: r, ry: r, paint: fill });
+    out.push({ kind: 'polygon', points: [[x - a, top], [x + a * 0.8, top - a * 0.8], [x + a * 0.4, top], [x + a * 0.8, top + a * 0.8]], paint: { fill: S.actorStroke, stroke: S.actorStroke, strokeWidth: 1 } });
+  } else if (kind === 'entity') {
+    // A circle on a line
+    out.push({ kind: 'ellipse', cx: x, cy, rx: r, ry: r, paint: fill });
+    out.push({ kind: 'line', x1: x - r, y1: top + fh, x2: x + r, y2: top + fh, paint: { ...paint, strokeWidth: S.actorStrokeWidth * 1.6 } });
+  } else if (kind === 'database') {
+    // A standing cylinder, its top facing up
+    const { w: cw, ry } = cylinder(), rx = cw / 2, left = x - rx, right = x + rx, bottom = top + fh;
+    out.push({ kind: 'path', d: 'M' + num(left) + ' ' + num(top + ry) + ' L' + num(left) + ' ' + num(bottom - ry) + arcPath(x, bottom - ry, rx, ry, 2, 0) + ' L' + num(right) + ' ' + num(top + ry) + arcPath(x, top + ry, rx, ry, 0, -2) + ' Z', paint: fill });
+    out.push({ kind: 'path', d: 'M' + num(left) + ' ' + num(top + ry) + arcPath(x, top + ry, rx, ry, 2, 0), paint });
+  }
+  out.push(text);
 }
 
 /** The leftmost and rightmost x a shape reaches */

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test';
+import fc from 'fast-check';
 import { maxOf } from '../arrays';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
+import { MermaidError } from './common';
 import { renderMermaid } from './index';
 import type { Shape } from './scene';
 import { fillColor, MAX_PARTICIPANTS, parseSequence, type SequenceEvent } from './sequence-parse';
@@ -62,8 +64,8 @@ describe('sequence diagrams: reading', () => {
     expect(error('  else no')).toBe('else outside alt (line 2)');
     expect(error('  loop x\n  A->>B: m')).toBe('A loop block has no end (line 3)');
     expect(error('  A->>B: m\n  what is this')).toBe('Unexpected "what is this" (line 3)');
-    expect(error('  create participant C')).toContain('not supported yet');
-    expect(error('  participant A@{ "type": "database" }')).toContain('not supported yet');
+    expect(error('  participant A@{ "type": "cloud" }')).toBe('Unknown participant type "cloud" (line 2)');
+    expect(error('  create participant C')).toBe('C is created, but no message after it goes to C (line 2)');
     expect(error(Array.from({ length: MAX_PARTICIPANTS + 1 }, (_, i) => '  participant P' + i).join('\n'))).toContain('Too many participants');
     expect(error('')).toBe('Empty diagram');
   });
@@ -236,3 +238,217 @@ describe('sequence diagrams: edge cases', () => {
   });
 });
 
+
+type Message = Extract<SequenceEvent, { kind: 'message' }>;
+type Rect = Extract<Shape, { kind: 'rect' }>;
+type Line = Extract<Shape, { kind: 'line' }>;
+type Ellipse = Extract<Shape, { kind: 'ellipse' }>;
+type Polygon = Extract<Shape, { kind: 'polygon' }>;
+const lifelinesOf = (shapes: Shape[]) => shapes.filter((x): x is Line => x.kind === 'line' && x.paint.stroke === S.lifelineColor);
+const textAt = (shapes: Shape[], line: string) => shapes.filter((x): x is Extract<Shape, { kind: 'text' }> => x.kind === 'text' && x.lines.includes(line));
+/** The y of each message line (not a head, a patch or a lifeline) */
+const messageLines = (shapes: Shape[]) => shapes.filter((x): x is Line => x.kind === 'line' && x.paint.stroke === S.messageColor && x.y1 === x.y2 && x.paint.strokeWidth === S.messageWidth && Math.abs(x.x2 - x.x1) > S.arrowLength);
+
+describe('sequence diagrams: participant types', () => {
+  const TYPES = ['participant', 'actor', 'boundary', 'control', 'entity', 'database', 'collections', 'queue'] as const;
+
+  it('reads each participant type, quoted or not, with an alias inside or after it', () => {
+    for (const type of TYPES) expect(parse('  participant A@{ "type" : "' + type + '" }').participants.get('A')!.kind).toBe(type);
+    const chart = parse([
+      '  participant API@{ "type": "boundary" } as Public API',
+      '  actor DB@{ "type": "database" } as User Database',
+      '  participant Auth@{ "type": "control", "alias": "Auth Service" }',
+      '  participant X@{ "type": "entity", "alias": "Internal" } as External',
+      '  participant Q@{ type: queue }',
+      '  actor U@{ "alias": "User" }',
+      '  participant M@{',
+      '    "type": "collections",',
+      '    "alias": "Many"',
+      '  }',
+      '  API->>Auth: go',
+    ].join('\n'));
+    expect([...chart.participants.values()].map(p => [p.id, p.kind, p.label])).toEqual([
+      ['API', 'boundary', 'Public API'], ['DB', 'database', 'User Database'], ['Auth', 'control', 'Auth Service'],
+      ['X', 'entity', 'External'], ['Q', 'queue', 'Q'], ['U', 'actor', 'User'], ['M', 'collections', 'Many'],
+    ]);
+  });
+
+  it('says what it can\'t read in a participant\'s settings, and on which line', () => {
+    const error = (body: string) => { const r = renderMermaid('sequenceDiagram\n' + body); return r.ok ? '' : r.error; };
+    expect(error('  A->>B: x\n  participant A@{ "type": "database" } extra')).toBe('Expected "as" and a label after a participant\'s settings (line 3)');
+    expect(error('  participant A@{ "type": "database"')).toBe('A participant\'s settings (@{ … }) have no closing } (line 2)');
+    expect(error('  participant A@{ "type": "nope" }')).toBe('Unknown participant type "nope" (line 2)');
+  });
+
+  it('draws each type with its label at the top and the bottom, its symbol in the picture\'s shapes', () => {
+    for (const type of TYPES) {
+      const s = scene('  participant A@{ "type": "' + type + '", "alias": "Label ' + type + '" }\n  participant B\n  A->>B: hi');
+      expect(textAt(s.shapes, 'Label ' + type)).toHaveLength(2);
+    }
+    const kinds = (type: string) => scene('  participant A@{ "type": "' + type + '" }').shapes.map(x => x.kind).join(' ');
+    // Circles for boundary, control and entity; paths for the cylinders
+    for (const type of ['boundary', 'control', 'entity']) expect(kinds(type)).toContain('ellipse');
+    for (const type of ['database', 'queue']) expect(kinds(type)).toContain('path');
+    expect(scene('  participant A@{ "type": "collections" }').shapes.filter(x => x.kind === 'rect' && x.paint.fill === S.actorFill)).toHaveLength(4);
+  });
+
+  it('starts each lifeline under its participant\'s label, a symbol\'s too', () => {
+    const s = scene('  participant A@{ "type": "database" }\n  participant B\n  participant C@{ "type": "boundary" }\n  A->>C: hi');
+    const tops = lifelinesOf(s.shapes).map(l => l.y1);
+    expect(new Set(tops).size).toBe(1);
+    for (const label of ['A', 'C']) {
+      const [top] = textAt(s.shapes, label).sort((p, q) => p.y - q.y);
+      expect(top.y).toBeLessThan(tops[0]);
+    }
+  });
+
+  it('spaces a boundary\'s bar clear of the participant before it', () => {
+    const s = scene('  participant A\n  participant B@{ "type": "boundary" }\n  A->>B: hi');
+    const box = (s.shapes.filter((x): x is Rect => x.kind === 'rect' && x.paint.fill === S.actorFill))[0];
+    const bar = Math.min(...s.shapes.filter((x): x is Line => x.kind === 'line' && x.paint.stroke === S.actorStroke).map(l => Math.min(l.x1, l.x2)));
+    expect(bar).toBeGreaterThan(box.x + box.w);
+  });
+});
+
+describe('sequence diagrams: create and destroy', () => {
+  it('reads a participant created by the message after it, and one destroyed by the message after it', () => {
+    const chart = parse('  Alice->>Bob: Hi\n  create participant Carl\n  Alice->>Carl: Hi Carl\n  create actor D as Donald\n  Carl->>D: Hi\n  destroy Carl\n  Alice-xCarl: Bye\n  destroy Bob\n  Bob->>Alice: Agreed');
+    expect([...chart.participants.values()].map(p => [p.id, p.kind, p.label])).toEqual([['Alice', 'participant', 'Alice'], ['Bob', 'participant', 'Bob'], ['Carl', 'participant', 'Carl'], ['D', 'actor', 'Donald']]);
+    const ms = chart.events.filter((e): e is Message => e.kind === 'message');
+    expect(ms.map(m => [m.creates ?? false, m.destroysFrom ?? false, m.destroysTo ?? false])).toEqual([
+      [false, false, false], [true, false, false], [true, false, false], [false, false, true], [false, true, false],
+    ]);
+    expect(parse('  create participant X@{ "type": "database" } as Store\n  A->>X: put').participants.get('X')).toMatchObject({ kind: 'database', label: 'Store' });
+  });
+
+  it('says where a create or a destroy has no message for it', () => {
+    const error = (body: string) => { const r = renderMermaid('sequenceDiagram\n' + body); return r.ok ? '' : r.error; };
+    expect(error('  A->>B: hi\n  create participant B\n  A->>B: again')).toBe('B is already a participant, so it can\'t be created (line 3)');
+    expect(error('  create participant C\n  A->>B: hi')).toBe('C is created, but the message after it goes to B (line 3)');
+    expect(error('  A->>B: hi\n  destroy B\n  A->>C: hi')).toBe('B is destroyed, but the message after it is from A to C (line 4)');
+    expect(error('  A->>B: hi\n  destroy B')).toBe('B is destroyed, but no message after it is from or to B (line 3)');
+  });
+
+  it('draws a created participant at the message that creates it, its lifeline from there, the arrow to its edge', () => {
+    const s = scene('  participant A\n  participant B\n  A->>B: first\n  create participant C\n  A->>C: make');
+    const boxes = s.shapes.filter((x): x is Rect => x.kind === 'rect' && x.paint.fill === S.actorFill);
+    const cTop = boxes.filter(b => textAt(s.shapes, 'C').some(t => t.x > b.x && t.x < b.x + b.w)).sort((p, q) => p.y - q.y)[0];
+    const lines = messageLines(s.shapes).sort((p, q) => p.y1 - q.y1);
+    const make = lines[1];
+    // Centered on the message's line, below the first message
+    expect(cTop.y + cTop.h / 2).toBeCloseTo(make.y1, 5);
+    expect(cTop.y).toBeGreaterThan(lines[0].y1);
+    // Its lifeline from its box down
+    const lifelines = lifelinesOf(s.shapes);
+    const cLine = lifelines.find(l => Math.abs(l.x1 - (cTop.x + cTop.w / 2)) < 0.01)!;
+    expect(cLine.y1).toBeCloseTo(cTop.y + cTop.h, 5);
+    expect(cLine.y1).toBeGreaterThan(lifelines[0].y1);
+    // The arrow's head at the box's left edge, short of it
+    const head = s.shapes.filter((x): x is Polygon => x.kind === 'polygon' && x.paint.fill === S.messageColor).sort((p, q) => p.points[0][1] - q.points[0][1])[1];
+    expect(head.points[0][0]).toBeLessThan(cTop.x);
+    expect(head.points[0][0]).toBeGreaterThan(cTop.x - 6);
+  });
+
+  it('draws a destroyed participant\'s bottom box at the message that destroys it, its lifeline ending there', () => {
+    const s = scene('  participant A\n  participant B\n  A->>B: hi\n  destroy B\n  A-xB: bye\n  A->>A: alone');
+    const bBoxes = s.shapes.filter((x): x is Rect => x.kind === 'rect' && x.paint.fill === S.actorFill).filter(b => textAt(s.shapes, 'B').some(t => t.x > b.x && t.x < b.x + b.w)).sort((p, q) => p.y - q.y);
+    expect(bBoxes).toHaveLength(2);
+    const bye = messageLines(s.shapes).sort((p, q) => p.y1 - q.y1)[1];
+    expect(bBoxes[1].y + bBoxes[1].h / 2).toBeCloseTo(bye.y1, 5);
+    const [aLine, bLine] = lifelinesOf(s.shapes);
+    expect(bLine.y2).toBeCloseTo(bBoxes[1].y, 5);
+    // A's goes on past it, to the self message
+    expect(aLine.y2).toBeGreaterThan(bBoxes[1].y + bBoxes[1].h);
+    // The cross short of the box
+    expect(Math.max(bye.x1, bye.x2)).toBeLessThan(bBoxes[1].x);
+  });
+
+  it('ends a destroyed sender\'s lifeline at its message', () => {
+    const s = scene('  A->>B: hi\n  destroy B\n  B->>A: bye\n  A->>A: alone');
+    const [aLine, bLine] = lifelinesOf(s.shapes);
+    expect(bLine.y2).toBeLessThan(aLine.y2);
+  });
+});
+
+describe('sequence diagrams: arrows', () => {
+  it('reads half arrows, their reverse forms and dotted ones', () => {
+    const arrows = ['-|\\', '-|/', '-\\\\', '-//', '--|\\', '--|/', '--\\\\', '--//', '/|-', '\\|-', '//-', '\\\\-', '/|--', '\\|--', '//--', '\\\\--'];
+    expect(messages(arrows.map(a => '  A' + a + 'B: m').join('\n')).map(m => [m.from, m.to, m.line, m.head, m.reverse ?? false])).toEqual([
+      ['A', 'B', 'solid', 'halfTop', false], ['A', 'B', 'solid', 'halfBottom', false], ['A', 'B', 'solid', 'stickTop', false], ['A', 'B', 'solid', 'stickBottom', false],
+      ['A', 'B', 'dotted', 'halfTop', false], ['A', 'B', 'dotted', 'halfBottom', false], ['A', 'B', 'dotted', 'stickTop', false], ['A', 'B', 'dotted', 'stickBottom', false],
+      ['A', 'B', 'solid', 'halfTop', true], ['A', 'B', 'solid', 'halfBottom', true], ['A', 'B', 'solid', 'stickTop', true], ['A', 'B', 'solid', 'stickBottom', true],
+      ['A', 'B', 'dotted', 'halfTop', true], ['A', 'B', 'dotted', 'halfBottom', true], ['A', 'B', 'dotted', 'stickTop', true], ['A', 'B', 'dotted', 'stickBottom', true],
+    ]);
+  });
+
+  it('draws a half head on one side of its line, top or bottom as the arrow runs left to right', () => {
+    const head = (body: string) => {
+      const s = scene(body);
+      const line = messageLines(s.shapes)[0];
+      const poly = s.shapes.find((x): x is Polygon => x.kind === 'polygon' && x.paint.fill === S.messageColor)!;
+      return { ys: poly.points.map(p => p[1] - line.y1), xs: poly.points.map(p => p[0]), line };
+    };
+    const top = head('  A-|\\B: m');
+    expect(Math.max(...top.ys)).toBeCloseTo(0, 5);
+    expect(Math.min(...top.ys)).toBeLessThan(-2);
+    expect(Math.max(...head('  A-|/B: m').ys)).toBeGreaterThan(2);
+    // Mirrored right to left, as Mermaid turns the marker with the line
+    expect(Math.max(...head('  participant A\n  participant B\n  B-|\\A: m').ys)).toBeGreaterThan(2);
+    // A reverse head at the sender, pointing back at it
+    const rev = head('  A/|-B: m');
+    expect(Math.min(...rev.xs)).toBeLessThan(Math.min(rev.line.x1, rev.line.x2) + 1);
+    expect(Math.min(...rev.ys)).toBeLessThan(-2);
+  });
+
+  it('reads central connections, and draws a dot on the lifeline at each', () => {
+    const ms = messages('  participant Alice\n  participant John\n  Alice->>()John: a\n  Alice()->>John: b\n  John()->>()Alice: c');
+    expect(ms.map(m => [m.from, m.to, m.centralFrom ?? false, m.centralTo ?? false])).toEqual([
+      ['Alice', 'John', false, true], ['Alice', 'John', true, false], ['John', 'Alice', true, true],
+    ]);
+    const s = scene('  participant Alice\n  participant John\n  Alice->>()John: a');
+    const dots = s.shapes.filter((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.messageColor);
+    expect(dots).toHaveLength(1);
+    const john = lifelinesOf(s.shapes)[1];
+    expect(dots[0].cx).toBeCloseTo(john.x1, 5);
+    expect(dots[0].cy).toBeCloseTo(messageLines(s.shapes)[0].y1, 5);
+    expect(texts(s.shapes)).not.toContain('()John');
+  });
+
+  it('puts a two-way self message\'s number clear of its head', () => {
+    const s = scene('  autonumber\n  A<<->>A: both');
+    const badge = s.shapes.find((x): x is Ellipse => x.kind === 'ellipse' && x.paint.fill === S.numberFill)!;
+    // The head at its start, on the badge's row
+    const heads = s.shapes.filter((x): x is Polygon => x.kind === 'polygon' && x.paint.fill === S.messageColor && x.points.some(p => p[1] === badge.cy));
+    expect(heads).toHaveLength(1);
+    for (const h of heads) expect(Math.min(...h.points.map(p => p[0]))).toBeGreaterThanOrEqual(badge.cx + badge.rx - 0.01);
+  });
+});
+
+describe('sequence diagrams: other forms', () => {
+  it('reads par_over as par, an hsl box color, and drops a multi-line accDescr', () => {
+    expect(parse('  par_over Both\n  A->>B: m\n  and Other\n  B->>A: n\n  end').events[0]).toEqual({ kind: 'start', block: 'par', text: 'Both' });
+    expect(parse('  box hsl(240, 100%, 90%) Team\n  participant A\n  end').boxes[0]).toEqual({ title: 'Team', fill: '#ccccff', members: ['A'] });
+    expect(parse('  box hsla(240, 100%, 50%, 0.5)\n  participant A\n  end').boxes[0].fill).toBe('#8080ff');
+    expect(parse('  accDescr {\n  A->>B: not a message\n  }\n  A->>B: m').events).toHaveLength(1);
+  });
+
+  it('never throws but a MermaidError, on any text', () => {
+    const piece = fc.constantFrom('participant', 'actor', 'create', 'destroy', 'A', 'B', '@{', '}', '"type":', '"database"', '"alias"', ',', ' as ', '->>', '-|\\', '/|-', '//--', '()', '<<->>', '+', '-', ':', 'x', 'autonumber', 'loop', 'par_over', 'and', 'end', 'box', 'hsl(1, 2%, 3%)', 'accDescr {', 'Note over', '\n', ' ', ';');
+    fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), fc.string({ maxLength: 40 }), (parts, noise) => {
+      for (const body of [parts.join(' '), parts.join(''), noise]) {
+        try {
+          parseSequence('sequenceDiagram\n' + body);
+        } catch (e) {
+          expect(e).toBeInstanceOf(MermaidError);
+        }
+        const r = renderMermaid('sequenceDiagram\n' + body);
+        if (!r.ok) expect(r.error).not.toMatch(/could not be drawn/);
+      }
+    }), { numRuns: 400 });
+  });
+
+  it('draws the same picture each time', () => {
+    const src = '  participant A@{ "type": "queue" }\n  create actor B\n  A->>()B: hi\n  destroy B\n  B-|\\A: bye';
+    expect(renderSequence(parse(src))).toEqual(renderSequence(parse(src)));
+  });
+});
