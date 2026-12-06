@@ -147,8 +147,9 @@ function statements(lines: readonly string[], firstLine: number): Statement[] {
   return out;
 }
 
-/** Statements whose text isn't read as nodes and edges */
-const UNREAD = /^\s*(click|callback|href|accTitle|accDescr|classDef|class|style|linkStyle|subgraph)\b/i;
+/** Statements whose text isn't read as nodes and edges: a keyword and a
+ *  space (class-doc is a node's id), or accTitle: / accDescr { */
+const UNREAD = /^\s*(?:(?:click|callback|href|classDef|class|style|linkStyle|subgraph)(?=\s|$)|acc(?:Title|Descr)\s*[:{])/i;
 
 /** Whether `raw` ends inside a node's @{ … }: one outside quotes, a
  *  node's labels (in its brackets, a flag's >…]), an edge's label (|…|,

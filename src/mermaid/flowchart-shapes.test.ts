@@ -142,6 +142,13 @@ describe('flowchart node metadata: reading', () => {
     expect(c.nodes.get('C')).toMatchObject({ shape: 'tri', label: 'Line # one' });
   });
 
+  it('reads metadata over several lines on a node whose id starts with a keyword', () => {
+    const c = parse('class-doc@{\n  shape: doc\n}\nstyle_x@{\n  shape: tri\n}\nB');
+    expect(c.nodes.get('class-doc')!.shape).toBe('doc');
+    expect(c.nodes.get('style_x')!.shape).toBe('tri');
+    expect(c.nodes.has('B')).toBe(true);
+  });
+
   it('reads metadata over several lines, a key on each', () => {
     const c = parse('A@{\n  shape: cyl\n  label: "Two\n  lines"\n}\nA --> B');
     expect(c.nodes.get('A')).toMatchObject({ shape: 'cylinder', label: 'Two\nlines' });
