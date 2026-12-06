@@ -255,6 +255,14 @@ describe('entity relationship diagrams: reading', () => {
     expect(error(many + '\n  E' + (MAX_ENTITIES - 1) + '\n  subgraph s\n  end')).toMatch(/Too many entities/);
   });
 
+  it('styles a subgraph by a ::: class written on its name', () => {
+    const d = parse('  subgraph g\n    A\n  end\n  g:::hot\n  subgraph h\n    B\n  end\n  class h hot\n  classDef hot fill:#f00');
+    expect(d.subgraphs.get('g')!.classes).toEqual(['hot']);
+    expect(d.subgraphs.get('h')!.classes).toEqual(['hot']);
+    const s = renderErDiagram(d);
+    expect(s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === '#ff0000' && x.paint.stroke === E.clusterStroke)).toHaveLength(2);
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {

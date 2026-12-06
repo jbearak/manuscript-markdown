@@ -410,8 +410,12 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
     throw new MermaidError('Subgraph ' + top.id + ' has no end', top.line);
   }
 
-  // A name that is a subgraph's names the subgraph, not an entity
-  for (const id of d.subgraphs.keys()) d.entities.delete(id);
+  // A name that is a subgraph's names the subgraph, not an entity: the
+  // classes given it with ::: are the subgraph's
+  for (const [id, sg] of d.subgraphs) {
+    for (const c of d.entities.get(id)?.classes ?? []) if (!sg.classes.includes(c)) sg.classes.push(c);
+    d.entities.delete(id);
+  }
   for (const [n, sg] of claimed) {
     const e = d.entities.get(n);
     if (e) { e.subgraph = sg; continue; }
