@@ -262,7 +262,8 @@ export function renderSequence(chart: SequenceChart): Scene {
           if (cond) text(shapes.frames, left + tabW + S.tabPadX, f.top + th / 2, cond.lines, S.blockFontSize, S.blockLineHeight, S.blockTextColor, 'start');
           for (const s of f.sections) {
             shapes.frames.push({ kind: 'line', x1: left, y1: s.y, x2: right, y2: s.y, paint: { ...frame, dash: S.sectionDash } });
-            if (s.text) patched(shapes.frames, (left + right) / 2, s.y + S.blockGap / 2 + S.blockLineHeight / 2, textBlock('[' + s.text + ']', S.blockFontSize, S.blockLineHeight), S.blockFontSize, S.blockLineHeight, S.blockTextColor);
+            // Over the bars, as the messages are
+            if (s.text) patched(shapes.messages, (left + right) / 2, s.y + S.blockGap / 2 + S.blockLineHeight / 2, textBlock('[' + s.text + ']', S.blockFontSize, S.blockLineHeight), S.blockFontSize, S.blockLineHeight, S.blockTextColor);
           }
         }
         // The frame around it reaches past it
