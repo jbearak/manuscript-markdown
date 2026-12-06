@@ -115,6 +115,14 @@ export function shapeDataEnd(s: string, from: number): number {
   return -1;
 }
 
+/** Whether a quote at `i` in `s` opens a quoted string: where a key or a
+ *  value starts, as in YAML, not inside plain text (It's) */
+function quoteOpens(s: string, i: number): boolean {
+  let j = i - 1;
+  while (j >= 0 && /\s/.test(s[j])) j--;
+  return j < 0 || ',:{['.includes(s[j]);
+}
+
 /** `s` split at `sep` outside quoted strings and brackets */
 function splitOutside(s: string, sep: string): string[] {
   const out: string[] = [];
@@ -122,7 +130,7 @@ function splitOutside(s: string, sep: string): string[] {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote) { if (c === quote) quote = ''; continue; }
-    if (c === '"' || c === '\'') quote = c;
+    if ((c === '"' || c === '\'') && quoteOpens(s, i)) quote = c;
     else if (c === '[' || c === '{') depth++;
     else if (c === ']' || c === '}') depth = Math.max(0, depth - 1);
     else if (c === sep && depth === 0) { out.push(s.slice(start, i)); start = i + 1; }

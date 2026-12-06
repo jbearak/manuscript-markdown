@@ -130,6 +130,11 @@ describe('flowchart node metadata: reading', () => {
     expect(c.nodes.size).toBe(4);
   });
 
+  it('reads an apostrophe in a plain value as text, not as a quote', () => {
+    expect(parse('A@{ label: It\'s ready, shape: doc }').nodes.get('A')).toMatchObject({ shape: 'doc', label: 'It\'s ready' });
+    expect(parse('A@{ label: \'One, two\', shape: doc }').nodes.get('A')).toMatchObject({ shape: 'doc', label: 'One, two' });
+  });
+
   it('reads metadata over several lines, a key on each', () => {
     const c = parse('A@{\n  shape: cyl\n  label: "Two\n  lines"\n}\nA --> B');
     expect(c.nodes.get('A')).toMatchObject({ shape: 'cylinder', label: 'Two\nlines' });
