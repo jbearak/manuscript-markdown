@@ -153,6 +153,59 @@ export const THEME = {
     titleGap: 12,
     margin: 10,
   },
+  /** A state diagram's own shapes; its edges, edge labels and spacing are
+   *  the flowchart's */
+  state: {
+    fontSize: 14,
+    lineHeight: 18,
+    padX: 14,
+    padY: 8,
+    minWidth: 50,
+    wrapWidth: 200,
+    radius: 5,
+    stateFill: '#eef2f8',
+    stateStroke: '#50617d',
+    strokeWidth: 1.25,
+    textColor: '#1b2430',
+
+    /** Start, end, fork and join: filled in this */
+    special: '#2f3a4a',
+    startRadius: 7,
+    endRadius: 8,
+    endInner: 4.5,
+    endStrokeWidth: 1.5,
+    barLength: 70,
+    barThickness: 8,
+    choiceSize: 28,
+
+    compositeStroke: '#7f8ba0',
+    compositeStrokeWidth: 1.25,
+    /** The title band's fill, and the body's, alternating with depth */
+    bandFill: '#e3e9f1',
+    bodyFills: ['#ffffff', '#f3f5f9'] as readonly string[],
+    titleColor: '#2c3646',
+    bandPadY: 4,
+    /** Space round what a composite drawn on its own holds */
+    innerPad: 12,
+
+    regionFill: '#f6f8fb',
+    regionStroke: '#9aa5b6',
+    regionDash: [6, 4] as number[],
+
+    noteFontSize: 13,
+    noteLineHeight: 16,
+    noteWrap: 200,
+    notePadX: 10,
+    notePadY: 6,
+    noteGap: 24,
+    /** Between notes on one side of a state */
+    noteStack: 8,
+    noteFill: '#fcf5d7',
+    noteStroke: '#cdb76d',
+    noteStrokeWidth: 1,
+    noteColor: '#3a3422',
+    noteDash: [4, 3] as number[],
+  },
   pie: {
     radius: 130,
     /** How far out a slice's percentage is, from its center (0) to its rim (1) */

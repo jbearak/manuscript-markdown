@@ -28,7 +28,16 @@ const MAX_DUMMIES = 20_000;
 
 export interface LayoutNodeInput { id: string; width: number; height: number; cluster?: string }
 export interface LayoutEdgeInput { from: string; to: string; minlen: number; weight: number; label?: { width: number; height: number } }
-export interface LayoutClusterInput { id: string; parent?: string; titleWidth: number; titleHeight: number }
+export interface LayoutClusterInput {
+  id: string;
+  parent?: string;
+  titleWidth: number;
+  titleHeight: number;
+  /** Room to keep before and after its box across the ranks (left and
+   *  right of it top to bottom), for what is drawn beside it */
+  before?: number;
+  after?: number;
+}
 
 export interface LayoutOptions {
   nodeSep: number;
@@ -352,8 +361,8 @@ export function layeredLayout(nodesIn: readonly LayoutNodeInput[], edgesIn: read
     opt.titleSide === 'order-start' && side === 'left' && n.kind === 'border-left' ? clusters.get(n.cluster!)!.titleHeight : 0;
   /** The space `u`, left of `v` in a layer, must keep from it, center to center */
   const sep = (u: N, v: N): number => {
-    const right = (n: N) => n.kind === 'border-left' ? opt.clusterPad + titleExtra(n, 'left') : n.kind === 'border-right' ? opt.nodeSep / 2 : n.kind === 'dummy' ? opt.edgeSep / 2 : opt.nodeSep / 2;
-    const left = (n: N) => n.kind === 'border-right' ? opt.clusterPad : n.kind === 'border-left' ? opt.nodeSep / 2 : n.kind === 'dummy' ? opt.edgeSep / 2 : opt.nodeSep / 2;
+    const right = (n: N) => n.kind === 'border-left' ? opt.clusterPad + titleExtra(n, 'left') : n.kind === 'border-right' ? opt.nodeSep / 2 + (clusters.get(n.cluster!)!.after ?? 0) : n.kind === 'dummy' ? opt.edgeSep / 2 : opt.nodeSep / 2;
+    const left = (n: N) => n.kind === 'border-right' ? opt.clusterPad : n.kind === 'border-left' ? opt.nodeSep / 2 + (clusters.get(n.cluster!)!.before ?? 0) : n.kind === 'dummy' ? opt.edgeSep / 2 : opt.nodeSep / 2;
     return u.width / 2 + right(u) + left(v) + v.width / 2;
   };
   const isInner = (n: N) => n.kind !== 'node';

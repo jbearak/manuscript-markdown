@@ -18,6 +18,8 @@ import { renderGantt } from './gantt-render';
 import { wallClockNow } from './clock';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
+import { parseState } from './state-parse';
+import { renderState } from './state-render';
 import { sceneToSvg, type Scene } from './scene';
 import { withTypeface } from './text-metrics';
 import { DEFAULT_TYPEFACE, diagramTypeface, type Typeface } from './typeface';
@@ -99,7 +101,12 @@ const KINDS: DiagramKind[] = [
       return chart.classes.size + chart.interfaces.length + chart.notes.length === 0 ? undefined : renderClassDiagram(chart);
     },
   },
-  { header: /^stateDiagram(-v2)?\b/, kind: 'state diagram' },
+  {
+    header: /^stateDiagram(-v2)?\b/, kind: 'state diagram', draw: (body, firstLine) => {
+      const chart = parseState(body, firstLine);
+      return chart.states.size === 0 ? undefined : renderState(chart);
+    },
+  },
   { header: /^erDiagram\b/, kind: 'entity relationship diagram' },
   { header: /^journey\b/, kind: 'user journey' },
   {
