@@ -5,7 +5,7 @@
 // Participants are spaced as close as their boxes allow, and wider where a
 // message's text or a note between them needs the room.
 
-import { maxOf } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { num, type Paint, type Scene, type Shape } from './scene';
 import type { MessageHead, SequenceChart } from './sequence-parse';
 import { linesWidth, wrapText } from './text-metrics';
@@ -28,7 +28,10 @@ interface Frame {
   text: string;
   fill?: string;
   top: number;
-  sections: Array<{ y: number; text: string }>;
+  /** The order it starts in, and its label's height */
+  order: number;
+  head: number;
+  sections: Array<{ y: number; text: string; h: number }>;
   minX: number;
   maxX: number;
 }
@@ -59,15 +62,24 @@ export function renderSequence(chart: SequenceChart): Scene {
     row.set(i, Math.max(row.get(i) ?? 0, d));
   };
   let extraLeft = 0, extraRight = 0;
+  // A box's title as wide as it is: room past a box of one participant on
+  // each side, or between the first and last of its participants
+  const boxTitles = chart.boxes.map(b => textBlock(b.title, S.boxFontSize, S.boxLineHeight));
+  const titleRoom: number[] = ids.map(() => 0);
+  chart.boxes.forEach((box, k) => {
+    const members = box.members.map(id => index.get(id)!);
+    if (members.length === 1) titleRoom[members[0]] = Math.max(0, boxTitles[k].w - widths[members[0]]) / 2;
+    else if (members.length > 1) require(members[0], members[members.length - 1], boxTitles[k].w - (widths[members[0]] + widths[members[members.length - 1]]) / 2);
+  });
   for (let i = 0; i + 1 < n; i++) {
     const a = chart.participants.get(ids[i])!.box, b = chart.participants.get(ids[i + 1])!.box;
-    require(i, i + 1, (widths[i] + widths[i + 1]) / 2 + S.actorGap + (a !== b ? (a !== undefined ? S.boxPad : 0) + (b !== undefined ? S.boxPad : 0) : 0));
+    require(i, i + 1, (widths[i] + widths[i + 1]) / 2 + S.actorGap + (a !== b ? (a !== undefined ? S.boxPad : 0) + (b !== undefined ? S.boxPad : 0) : 0) + titleRoom[i] + titleRoom[i + 1]);
   }
   chart.events.forEach((e, k) => {
     const t = texts[k];
     if (e.kind === 'message') {
       const a = index.get(e.from)!, b = index.get(e.to)!;
-      const numbered = e.number !== undefined ? 2 * S.numberRadius : 0;
+      const numbered = e.number !== undefined ? 2 * badgeRadius(e.number) + (e.both ? S.arrowLength : 0) : 0;
       if (a !== b) require(a, b, t!.w + 2 * S.labelPadX + 2 * half + numbered);
       else {
         const reach = half + Math.max(S.selfLoopWidth, S.labelGap + t!.w) + S.labelPadX;
@@ -110,7 +122,6 @@ export function renderSequence(chart: SequenceChart): Scene {
 
   // The title, then the boxes' titles, then the participants
   const titleBlock = chart.title ? textBlock(chart.title, S.titleFontSize, S.titleLineHeight, undefined, true) : undefined;
-  const boxTitles = chart.boxes.map(b => textBlock(b.title, S.boxFontSize, S.boxLineHeight));
   const boxTitleHeight = maxOf(boxTitles.map(b => b.h), 0);
   let y = titleBlock ? titleBlock.h + S.titleGap : 0;
   if (chart.boxes.length) y += S.boxPad + (boxTitleHeight ? boxTitleHeight + S.boxTitleGap : 0);
@@ -124,21 +135,35 @@ export function renderSequence(chart: SequenceChart): Scene {
     const depth = open[p].length;
     return depth === 0 ? xs[p] : xs[p] + side * half + (depth - 1) * S.activationOffset;
   };
+  // Bars by their depth, so an inner one is drawn over the one it's in
+  const bars: Array<{ depth: number; shape: Shape }> = [];
   const closeBar = (p: number, at: number): void => {
     const start = open[p].pop();
     if (start === undefined) return;
     const depth = open[p].length;
     const x = xs[p] - half + depth * S.activationOffset;
-    shapes.bars.push({ kind: 'rect', x, y: start, w: S.activationWidth, h: Math.max(at - start, 4), paint: { fill: S.activationFill, stroke: S.activationStroke, strokeWidth: S.activationStrokeWidth } });
+    bars.push({ depth, shape: { kind: 'rect', x, y: start, w: S.activationWidth, h: Math.max(at - start, 4), paint: { fill: S.activationFill, stroke: S.activationStroke, strokeWidth: S.activationStrokeWidth } } });
   };
+  // Rect blocks' grounds in the order they start, so an inner one is drawn
+  // over the one it's in
+  const grounds: Array<{ order: number; shape: Shape }> = [];
+  let started = 0;
   let lastY = y;
 
   const frames: Frame[] = [];
   // What's behind text at x: the innermost rect block's color, or its
   // box's, or the page
-  const boxSpans = chart.boxes.map(box => {
+  // Each box's edges: around its participants, as wide as its title
+  const boxSpans = chart.boxes.map((box, k) => {
     const members = box.members.map(id => index.get(id)!);
-    return members.length ? { fill: box.fill, lo: minOf(members.map(p => xs[p] - widths[p] / 2)) - S.boxPad, hi: maxOf(members.map(p => xs[p] + widths[p] / 2)) + S.boxPad } : undefined;
+    if (!members.length) return undefined;
+    let lo = minOf(members.map(p => xs[p] - widths[p] / 2)) - S.boxPad, hi = maxOf(members.map(p => xs[p] + widths[p] / 2)) + S.boxPad;
+    const short = boxTitles[k].w + 2 * S.boxPad - (hi - lo);
+    if (short > 0) {
+      lo -= short / 2;
+      hi += short / 2;
+    }
+    return { fill: box.fill, lo, hi };
   });
   const groundAt = (x: number): string => {
     for (let k = frames.length - 1; k >= 0; k--) if (frames[k].kind === 'rect' && frames[k].fill) return frames[k].fill!;
@@ -176,6 +201,8 @@ export function renderSequence(chart: SequenceChart): Scene {
           reach(xs[a] - half, Math.max(x1, Math.max(x0, xs[a] + half) + S.labelGap + t!.w));
           lastY = arrowY;
           y = y1 + S.rowGap;
+          // Its bar ends where it comes back
+          if (e.deactivate) closeBar(a, y1);
         } else {
           const dir = b > a ? 1 : -1;
           const from = edge(a, dir as 1 | -1), to = edge(b, (-dir) as 1 | -1);
@@ -183,12 +210,13 @@ export function renderSequence(chart: SequenceChart): Scene {
           shapes.messages.push({ kind: 'line', x1: from + (e.both ? dir * headRoom(e.head) : 0), y1: arrowY, x2: to - dir * headRoom(e.head), y2: arrowY, paint });
           pushHead(shapes.messages, e.head, to, arrowY, dir);
           if (e.both) pushHead(shapes.messages, e.head, from, arrowY, -dir);
-          if (e.number !== undefined) pushNumber(shapes.messages, e.number, from, arrowY);
+          // Past the sender's head where it has one
+          if (e.number !== undefined) pushNumber(shapes.messages, e.number, from + (e.both ? dir * (S.arrowLength + badgeRadius(e.number)) : 0), arrowY);
           reach(Math.min(from, to, (from + to - t!.w) / 2), Math.max(from, to, (from + to + t!.w) / 2));
           lastY = arrowY;
           y = arrowY + S.rowGap;
+          if (e.deactivate) closeBar(a, arrowY);
         }
-        if (e.deactivate) closeBar(a, arrowY);
         break;
       }
       case 'note': {
@@ -222,14 +250,14 @@ export function renderSequence(chart: SequenceChart): Scene {
         closeBar(index.get(e.actor)!, lastY);
         break;
       case 'start': {
-        frames.push({ kind: e.block, text: e.text, fill: e.fill, top: y, sections: [], minX: Infinity, maxX: -Infinity });
-        y += e.block === 'rect' ? S.rectPad : Math.max(S.tabHeight, t!.h) + S.blockGap;
+        frames.push({ kind: e.block, text: e.text, fill: e.fill, top: y, order: started++, head: Math.max(S.tabHeight, t!.h), sections: [], minX: Infinity, maxX: -Infinity });
+        y += e.block === 'rect' ? S.rectPad : frames[frames.length - 1].head + S.blockGap;
         break;
       }
       case 'section': {
         const f = frames[frames.length - 1];
-        f.sections.push({ y, text: e.text });
-        y += Math.max(t!.h, S.blockLineHeight) + S.blockGap;
+        f.sections.push({ y, text: e.text, h: Math.max(t!.h, S.blockLineHeight) });
+        y += f.sections[f.sections.length - 1].h + S.blockGap;
         break;
       }
       case 'end': {
@@ -243,7 +271,7 @@ export function renderSequence(chart: SequenceChart): Scene {
         const left = f.minX - S.blockPad;
         let right = f.maxX + S.blockPad;
         if (f.kind === 'rect') {
-          shapes.back.push({ kind: 'rect', x: left, y: f.top, w: right - left, h: bottom - f.top, paint: { fill: f.fill ?? S.rectFill } });
+          grounds.push({ order: f.order, shape: { kind: 'rect', x: left, y: f.top, w: right - left, h: bottom - f.top, paint: { fill: f.fill ?? S.rectFill } } });
         } else {
           const tab = textBlock(f.kind, S.blockFontSize, S.blockLineHeight, undefined, true);
           const tabW = tab.w + 2 * S.tabPadX;
@@ -259,11 +287,11 @@ export function renderSequence(chart: SequenceChart): Scene {
             paint: { fill: S.tabFill, stroke: S.blockStroke, strokeWidth: S.blockStrokeWidth },
           });
           text(shapes.frames, left + S.tabPadX, f.top + th / 2, tab.lines, S.blockFontSize, S.blockLineHeight, S.blockTextColor, 'start', true);
-          if (cond) text(shapes.frames, left + tabW + S.tabPadX, f.top + th / 2, cond.lines, S.blockFontSize, S.blockLineHeight, S.blockTextColor, 'start');
+          if (cond) text(shapes.frames, left + tabW + S.tabPadX, f.top + f.head / 2, cond.lines, S.blockFontSize, S.blockLineHeight, S.blockTextColor, 'start');
           for (const s of f.sections) {
             shapes.frames.push({ kind: 'line', x1: left, y1: s.y, x2: right, y2: s.y, paint: { ...frame, dash: S.sectionDash } });
             // Over the bars, as the messages are
-            if (s.text) patched(shapes.messages, (left + right) / 2, s.y + S.blockGap / 2 + S.blockLineHeight / 2, textBlock('[' + s.text + ']', S.blockFontSize, S.blockLineHeight), S.blockFontSize, S.blockLineHeight, S.blockTextColor);
+            if (s.text) patched(shapes.messages, (left + right) / 2, s.y + S.blockGap / 2 + s.h / 2, textBlock('[' + s.text + ']', S.blockFontSize, S.blockLineHeight), S.blockFontSize, S.blockLineHeight, S.blockTextColor);
           }
         }
         // The frame around it reaches past it
@@ -291,15 +319,16 @@ export function renderSequence(chart: SequenceChart): Scene {
 
   // Boxes around their participants
   chart.boxes.forEach((box, k) => {
-    const members = box.members.map(id => index.get(id)!);
-    if (!members.length) return;
-    const left = minOf(members.map(p => xs[p] - widths[p] / 2)) - S.boxPad;
-    const right = maxOf(members.map(p => xs[p] + widths[p] / 2), left + S.boxPad + boxTitles[k].w) + S.boxPad;
+    const span = boxSpans[k];
+    if (!span) return;
+    const left = span.lo, right = span.hi;
     const top = actorTop - S.boxPad - (boxTitleHeight ? boxTitleHeight + S.boxTitleGap : 0);
     shapes.back.unshift({ kind: 'rect', x: left, y: top, w: right - left, h: bottom + S.boxPad - top, r: S.boxRadius, paint: { fill: box.fill ?? 'none', stroke: S.boxStroke, strokeWidth: S.boxStrokeWidth } });
     text(shapes.back, (left + right) / 2, top + S.boxPad / 2 + boxTitleHeight / 2, boxTitles[k].lines, S.boxFontSize, S.boxLineHeight, S.boxTextColor);
   });
 
+  pushAll(shapes.back, grounds.sort((a, b) => a.order - b.order).map(g => g.shape));
+  pushAll(shapes.bars, bars.sort((a, b) => a.depth - b.depth).map(b => b.shape));
   const all = [...shapes.back, ...shapes.lifelines, ...shapes.frames, ...shapes.bars, ...shapes.messages, ...shapes.notes, ...shapes.actors];
   // Its bounds, from what's drawn, and the title over the middle
   let minX = xs[0] - widths[0] / 2 - extraLeft, maxX = xs[n - 1] + widths[n - 1] / 2 + extraRight;
@@ -359,8 +388,19 @@ function pushHead(out: Shape[], head: MessageHead, x: number, y: number, dir: nu
 
 /** An autonumbered message's number, in a disc at its start */
 function pushNumber(out: Shape[], n: number, x: number, y: number): void {
-  out.push({ kind: 'ellipse', cx: x, cy: y, rx: S.numberRadius, ry: S.numberRadius, paint: { fill: S.numberFill } });
-  out.push({ kind: 'text', x, y, lines: [String(n)], size: S.numberFontSize, lineHeight: S.numberFontSize, color: S.numberColor, anchor: 'middle', bold: true });
+  const r = badgeRadius(n);
+  out.push({ kind: 'ellipse', cx: x, cy: y, rx: r, ry: S.numberRadius, paint: { fill: S.numberFill } });
+  out.push({ kind: 'text', x, y, lines: [numberText(n)], size: S.numberFontSize, lineHeight: S.numberFontSize, color: S.numberColor, anchor: 'middle', bold: true });
+}
+
+/** A message's number as shown: to two decimals at most, as 1.25 */
+function numberText(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
+
+/** Half a number's badge's width: a disc, wider for more digits */
+function badgeRadius(n: number): number {
+  return Math.max(S.numberRadius, linesWidth([numberText(n)], S.numberFontSize, true) / 2 + 3);
 }
 
 /** A participant at `top`: a box, or for an actor a stick figure over its name */

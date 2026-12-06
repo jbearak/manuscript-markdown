@@ -173,7 +173,7 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       if (args === 'off') numbering = undefined;
       else {
         const nums = args ? args.split(/\s+/).map(Number) : [];
-        if (nums.length > 2 || nums.some(n => !Number.isInteger(n))) throw new MermaidError('Expected autonumber, autonumber off, or autonumber with a start and a step', line);
+        if (nums.length > 2 || nums.some(n => !Number.isFinite(n))) throw new MermaidError('Expected autonumber, autonumber off, or autonumber with a start and a step', line);
         numbering = { next: nums[0] ?? 1, step: nums[1] ?? 1 };
       }
       continue;
@@ -252,7 +252,8 @@ export function parseSequence(source: string, firstLine = 1): SequenceChart {
       const event: SequenceEvent = { kind: 'message', from, to, text: textOf(label), line: lineKind, head, both, activate: sign === '+', deactivate: sign === '-' };
       if (numbering) {
         event.number = numbering.next;
-        numbering.next += numbering.step;
+        // In hundredths, so 0.1 steps add up as written
+        numbering.next = Math.round((numbering.next + numbering.step) * 100) / 100;
       }
       push(event, line);
       continue;

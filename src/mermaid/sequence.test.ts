@@ -116,10 +116,44 @@ describe('sequence diagrams: drawing', () => {
     expect(texts(s.shapes)).toContain('think');
   });
 
+  it('draws an inner rect\'s ground over the outer one\'s, and an inner bar over the outer', () => {
+    const s = scene('  rect rgb(200, 200, 200)\n  rect rgb(100, 100, 100)\n  A->>B: m\n  end\n  end\n  A->>+B: a\n  A->>+B: b\n  B-->>-A: c\n  B-->>-A: d');
+    const at = (fill: string) => s.shapes.findIndex(x => x.kind === 'rect' && x.paint.fill === fill);
+    expect(at('#c8c8c8')).toBeLessThan(at('#646464'));
+    const bars = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === S.activationFill) as Array<Extract<Shape, { kind: 'rect' }>>;
+    expect(bars).toHaveLength(2);
+    // The outer, longer one first
+    expect(bars[0].h).toBeGreaterThan(bars[1].h);
+  });
+
+  it('makes room for a box\'s title, so its box covers no other participant', () => {
+    const s = scene('  participant A\n  box A very long title for one participant\n  participant B\n  end\n  participant C\n  A->>C: m');
+    const box = s.shapes.find(x => x.kind === 'rect' && x.paint.stroke === S.boxStroke) as Extract<Shape, { kind: 'rect' }>;
+    const actors = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === S.actorFill) as Array<Extract<Shape, { kind: 'rect' }>>;
+    // Each at the top, left to right
+    const [a, , c] = actors.filter(r => r.y === actors[0].y).sort((p, q) => p.x - q.x);
+    expect(box.x).toBeGreaterThanOrEqual(a.x + a.w);
+    expect(box.x + box.w).toBeLessThanOrEqual(c.x);
+    expect(texts(s.shapes)).toContain('A very long title for one participant');
+  });
+
+  it('ends a bar a self message deactivates where the message comes back', () => {
+    const s = scene('  A->>+B: call\n  B-->>-B: finish');
+    const bar = s.shapes.find(x => x.kind === 'rect' && x.paint.fill === S.activationFill) as Extract<Shape, { kind: 'rect' }>;
+    const loop = s.shapes.find(x => x.kind === 'path') as Extract<Shape, { kind: 'path' }>;
+    const loopBottom = Number(/ (-?[\d.]+)$/.exec(loop.d)![1]);
+    expect(bar.y + bar.h).toBeCloseTo(loopBottom, 1);
+  });
+
   it('numbers autonumbered messages in discs', () => {
     const s = scene('  autonumber\n  A->>B: a\n  B->>A: b');
     expect(s.shapes.filter(x => x.kind === 'ellipse' && x.paint.fill === S.numberFill)).toHaveLength(2);
     expect(texts(s.shapes)).toEqual(expect.arrayContaining(['1', '2']));
+    // Wide enough for its digits
+    const wide = scene('  autonumber 100 5\n  A->>B: a');
+    const badge = wide.shapes.find(x => x.kind === 'ellipse' && x.paint.fill === S.numberFill) as Extract<Shape, { kind: 'ellipse' }>;
+    expect(badge.rx).toBeGreaterThan(S.numberRadius);
+    expect(messages('  autonumber 1.5 0.1\n  A->>B: a\n  A->>B: b\n  A->>B: c').map(m => m.number)).toEqual([1.5, 1.6, 1.7]);
   });
 });
 
