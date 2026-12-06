@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import MarkdownIt from 'markdown-it';
-import { diagramContext, diagramLink, diagramPageHtml, diagramRequestFromContext, diagramRequestOf } from './diagram-view';
+import { diagramContext, diagramLink, diagramPageHtml, diagramRequestFromContext, diagramRequestOf, previewDrawsAsExported } from './diagram-view';
 import { renderMermaid } from './mermaid';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './preview/manuscript-markdown-plugin';
 
@@ -114,3 +114,24 @@ describe('Open Diagram', () => {
   });
 });
 
+describe('the preview\'s diagrams: VS Code\'s or as exported', () => {
+  it('leaves them to VS Code\'s renderer by default, where it has one', () => {
+    expect(previewDrawsAsExported(undefined, true)).toBe(false);
+    expect(previewDrawsAsExported('vscode', true)).toBe(false);
+    expect(previewDrawsAsExported('asExported', true)).toBe(true);
+    // Before VS Code 1.121, or with its Mermaid extension disabled
+    expect(previewDrawsAsExported('vscode', false)).toBe(true);
+    expect(previewDrawsAsExported(undefined, false)).toBe(true);
+  });
+
+  it('hands VS Code\'s renderer the fence, in its figure with its caption, any kind of diagram', () => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    // As VS Code's Mermaid extension marks a mermaid fence for its script to draw
+    md.set({ highlight: (code: string, lang: string) => lang === 'mermaid' ? '<pre class="mermaid" style="all: unset;">' + md.utils.escapeHtml(code) + '</pre>' : '' });
+    md.use(manuscriptMarkdownPlugin);
+    const html = md.render('```mermaid\n%%| label: fig-share\n%%| fig-cap: Share by *arm*\npie\n  "A": 1\n```\n\nSee @fig-share.\n');
+    expect(html).toContain('<pre class="mermaid" style="all: unset;">%%| label: fig-share\n%%| fig-cap: Share by *arm*\npie\n');
+    expect(html).toMatch(/<figure[^>]* id="fig-share"[^>]*>[\s\S]*<pre class="mermaid"[\s\S]*<figcaption>Figure 1: Share by <em>arm<\/em><\/figcaption>/);
+    expect(html).not.toContain('manuscript-mermaid');
+  });
+});

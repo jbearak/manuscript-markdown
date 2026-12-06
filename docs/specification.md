@@ -76,7 +76,7 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `crossref` | The words of captions, as Quarto's keys indented under it: `fig-title`, the word before a figure's number (default `Figure`), `tbl-title`, a table's (default `Table`), and `title-delim`, what goes between the number and the caption's text (default `:`). Export reads no other key of Quarto's there. See [Figures](#figures) and [Table Captions](#table-captions). |
 | `fig-cap-location` | Where a figure's caption goes: `bottom` (default) or `top`. See [Figures](#figures). |
 | `tbl-cap-location` | Where a table's caption goes: `top` (default) or `bottom`. See [Table Captions](#table-captions). |
-| `diagram-font` | The font of Mermaid diagrams' text, in the preview and in Word and PDF export. Default: Calibri. See [Mermaid Diagrams](#mermaid-diagrams). |
+| `diagram-font` | The font of Mermaid diagrams' text in Word and PDF export, and in a preview that draws them as exported. Default: Calibri. See [Mermaid Diagrams](#mermaid-diagrams). |
 
 ### Keys for Other Tools
 
@@ -961,7 +961,11 @@ flowchart TD
 ```
 ````
 
-The extension draws diagrams itself, with no browser and no network, so the preview, Word export, PDF export and the CLI show the same picture. In the preview it appears on a white background, as it will on the page. To see it larger, right-click it and choose **Open Diagram**, or click the button in its corner: it opens in a tab of its own, as export draws it, with zoom (the toolbar, or Ctrl or Cmd with the mouse wheel) and dragging to pan. The button is a link to the extension, which VS Code asks you to allow the first time. Its text is in Calibri, or in the frontmatter's `diagram-font`:
+For Word and PDF export, and in the CLI, the extension draws diagrams itself, with no browser and no network. In the preview, VS Code draws them with its own Mermaid renderer (VS Code 1.121 and later), in the color theme, and with every kind of diagram Mermaid has. Its layout and font differ from export's.
+
+To see in the preview what export will draw, set `manuscriptMarkdown.previewDiagrams` to **As Exported**. The preview then draws each diagram as export does, on a white background, as it will on the page, and shows a diagram export can't draw as its code, with why. This is also how the preview draws diagrams where VS Code has no renderer of its own, before 1.121 or with its Mermaid extension disabled. To see one larger, right-click it and choose **Open Diagram**, or click the button in its corner: it opens in a tab of its own, as export draws it, with zoom (the toolbar, or Ctrl or Cmd with the mouse wheel) and dragging to pan. The button is a link to the extension, which VS Code asks you to allow the first time.
+
+Exported, a diagram's text is in Calibri, or in the frontmatter's `diagram-font`:
 
 ```yaml
 ---
@@ -988,7 +992,7 @@ flowchart LR
 
 It's captioned and numbered as an image's figure is, in one series with them, and `@fig-flow` refers to it (see [Figures](#figures) and [Cross-References](#cross-references)). Its caption is Markdown, read as an image's alt text is, and its value is YAML on its line: in double quotes, single quotes or none. `%%| fig-alt:` gives the picture's alt text, figure or not; without it, the alt text is the diagram's kind, as `Flowchart`. Mermaid reads the lines as comments.
 
-A diagram with `fig-cap` but no `fig-` label, or whose caption has a line break or a `]` alone, gets no caption, with a warning. One that doesn't draw is code, with no caption.
+A diagram with `fig-cap` but no `fig-` label, or whose caption has a line break or a `]` alone, gets no caption, with a warning. One that export doesn't draw is code, with no caption; drawn by VS Code's renderer in the preview, it's captioned and numbered there.
 
 Converting the `.docx` back writes Word's caption into the options: the lines stay as written where the label and caption are the same, change where they were edited in Word, and are added at the top where Word added a caption. Where the caption was deleted in Word, the `label` and `fig-cap` lines go too.
 
