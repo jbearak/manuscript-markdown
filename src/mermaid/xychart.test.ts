@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import { inflateSync } from 'zlib';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
 import { linearScale, niceTicks } from './axis';
@@ -43,8 +44,9 @@ function textBox(t: Text) {
   const x0 = t.anchor === 'start' ? t.x : t.anchor === 'middle' ? t.x - w / 2 : t.x - w;
   const box = { x0, y0: t.y - h / 2, x1: x0 + w, y1: t.y + h / 2 };
   if (!t.rotate) return box;
-  // A quarter turn about (x, y)
-  const turn = (x: number, y: number) => [t.x - (y - t.y), t.y + (x - t.x)] as const;
+  // A quarter turn back about (x, y), as rotate(-90 x y) turns it
+  if (t.rotate !== -90) throw new Error('only a quarter turn back is measured');
+  const turn = (x: number, y: number) => [t.x + (y - t.y), t.y - (x - t.x)] as const;
   const [a, b] = [turn(box.x0, box.y0), turn(box.x1, box.y1)];
   return { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) };
 }
@@ -67,6 +69,16 @@ function expectInside(s: Scene) {
 
 const overlaps = (a: { x0: number; y0: number; x1: number; y1: number }, b: typeof a) =>
   Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.5 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.5;
+
+/** No two axis labels of `s` overlapping */
+function expectLabelsApart(s: Scene, name = '') {
+  const labels = textsOfSize(s, P.labelFontSize).map(textBox);
+  for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) {
+    expect(overlaps(labels[i], labels[j]), name + ' ' + i + ' ' + j).toBe(false);
+  }
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const SALES = '\n  title "Sales Revenue"\n  x-axis [jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov, dec]\n  y-axis "Revenue (in $)" 4000 --> 11000\n'
   + '  bar [5000, 6000, 7500, 8200, 9500, 10500, 11000, 10200, 9200, 8500, 7000, 6000]\n'
@@ -163,6 +175,12 @@ describe('XY charts: reading', () => {
     expect(c.horizontal).toBe(true);
     expect(c.title).toBe('Q');
     expect(c.series.map(s => s.type)).toEqual(['line', 'bar']);
+  });
+
+  it('reads an empty accessibility line or an open accDescr block at the end, as Mermaid\'s lexer does', () => {
+    for (const end of ['accTitle:', 'accDescr:', 'accTitle:   ', 'accDescr {\n  never closed']) {
+      expect(renderMermaid('xychart\n  line [1, 2]\n  ' + end).ok, end).toBe(true);
+    }
   });
 
   it('refuses what Mermaid\'s grammar refuses, on its line', () => {
@@ -367,6 +385,50 @@ describe('XY charts: drawing', () => {
     expectInside(s);
   });
 
+  it('turns category labels that can\'t fit side by side a quarter turn, and keeps them apart', () => {
+    const s = scene('\n  title "Revenue"\n  x-axis [' + MONTHS.join(', ') + ']\n  bar "Monthly revenue" [' + MONTHS.map((_, i) => 5000 + 500 * i).join(', ') + ']');
+    const cats = textsOfSize(s, P.labelFontSize).filter(t => MONTHS.includes(t.lines.join(' ')));
+    expect(cats).toHaveLength(12);
+    for (const t of cats) expect(t.rotate).toBe(-90);
+    // Each hangs down from below its tick, ending there
+    const b = plotBox(s);
+    for (const t of cats) expect(textBox(t).y0).toBeGreaterThanOrEqual(b.y1 + P.tickLength);
+    expectLabelsApart(s);
+    expectInside(s);
+    // Where they fit, they stay level
+    expect(textsOfSize(scene(SALES), P.labelFontSize).some(t => t.rotate)).toBe(false);
+  });
+
+  it('takes fewer ticks where a value axis\'s labels wouldn\'t fit', () => {
+    const s = scene(' horizontal\n  x-axis [a, b, c]\n  y-axis 4000000 --> 11000000\n  bar [5000000, 9000000, 7000000]');
+    const values = textsOfSize(s, P.labelFontSize).filter(t => t.anchor === 'middle');
+    expect(values.length).toBeGreaterThan(2);
+    expect(values.length).toBeLessThan(niceTicks(4000000, 11000000).length);
+    // Nice values still: those of a smaller count
+    const shown = values.map(t => Number(t.lines[0]));
+    expect(Array.from({ length: 9 }, (_, c) => niceTicks(4000000, 11000000, c + 1)).some(t => JSON.stringify(t) === JSON.stringify(shown))).toBe(true);
+    expectLabelsApart(s);
+  });
+
+  it('keeps every axis\'s labels apart', () => {
+    const sources: Record<string, string> = {
+      sales: SALES,
+      months: '\n  x-axis [' + MONTHS.join(', ') + ']\n  line "Monthly revenue" [' + MONTHS.map((_, i) => i).join(', ') + ']\n  bar "Costs" [' + MONTHS.map((_, i) => 12 - i).join(', ') + ']',
+      monthsSideways: ' horizontal\n  x-axis [' + MONTHS.join(', ') + ']\n  bar [' + MONTHS.map((_, i) => i * 1000000).join(', ') + ']',
+      bigX: '\n  x-axis 4000000 --> 11000000\n  line [1, 5, 3, 8]',
+      bigXSideways: ' horizontal\n  x-axis 4000000 --> 11000000\n  bar [1, 5, 3, 8]',
+      decimals: '\n  y-axis 0.0001 --> 0.0009\n  x-axis 0.123456 --> 0.987654\n  line [1, 2]',
+      manyBars: ' horizontal\n  x-axis [' + Array.from({ length: 40 }, (_, i) => 'Category ' + i).join(', ') + ']\n  bar [' + Array.from({ length: 40 }, (_, i) => i).join(', ') + ']',
+      manyCats: '\n  x-axis [' + Array.from({ length: 120 }, (_, i) => 'c' + i).join(', ') + ']\n  bar "a long legend entry" [' + Array.from({ length: 120 }, (_, i) => i).join(', ') + ']',
+      longWords: '\n  x-axis ["Supercalifragilisticexpialidocious", "Antidisestablishmentarianism", "Pneumonoultramicroscopic"]\n  bar "Words" [1, 2, 3]',
+    };
+    for (const [name, body] of Object.entries(sources)) {
+      const s = scene(body);
+      expectLabelsApart(s, name);
+      expectInside(s);
+    }
+  });
+
   it('keeps a chart of one value, of equal values, and of many plots inside its picture', () => {
     for (const body of [
       '\n  line [5]', '\n  bar [3, 3, 3]', '\n  x-axis [only]\n  bar [1]', '\n  y-axis 10 --> 0\n  bar [2, 8]',
@@ -389,11 +451,14 @@ describe('XY charts: drawing', () => {
   it('draws turned text turned in the PNG', () => {
     const base = { width: 60, height: 200, background: '#ffffff' };
     const text: Text = { kind: 'text', x: 30, y: 100, lines: ['A long turned title'], size: 14, lineHeight: 18, anchor: 'middle', color: '#000000' };
-    const ink = (png: Uint8Array) => png.length;
-    const flat = sceneToPng({ ...base, shapes: [text] }, 1);
-    const turned = sceneToPng({ ...base, shapes: [{ ...text, rotate: -90 }] }, 1);
-    expect(ink(turned)).toBeGreaterThan(0);
-    expect(Buffer.from(turned).equals(Buffer.from(flat))).toBe(false);
+    const flat = inkBox(sceneToPng({ ...base, shapes: [text] }, 1));
+    const turned = inkBox(sceneToPng({ ...base, shapes: [{ ...text, rotate: -90 }] }, 1))!;
+    // Ink in a box taller than wide, about the text's length tall, around its middle
+    expect(turned.h).toBeGreaterThan(3 * turned.w);
+    expect(turned.h).toBeGreaterThan(0.8 * textWidth('A long turned title', 14));
+    expect(Math.abs(turned.y + turned.h / 2 - 100)).toBeLessThan(3);
+    // Unturned it's wider than tall, and cut off by the narrow picture
+    expect(flat!.w).toBeGreaterThan(flat!.h);
     // A shape with no turn is written as before
     expect(sceneToSvg({ ...base, shapes: [text] })).not.toContain('transform');
   });
@@ -405,3 +470,22 @@ describe('XY charts: drawing', () => {
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });
+
+/** The box of a PNG's pixels that aren't white, as raster.ts writes it: one IDAT, RGBA, no filter */
+function inkBox(png: Uint8Array): { x: number; y: number; w: number; h: number } | undefined {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const width = view.getUint32(16), height = view.getUint32(20);
+  let at = 8, data: Uint8Array | undefined;
+  while (at < png.length) {
+    const length = view.getUint32(at), type = String.fromCharCode(...png.subarray(at + 4, at + 8));
+    if (type === 'IDAT') data = png.subarray(at + 8, at + 8 + length);
+    at += 12 + length;
+  }
+  const raw = inflateSync(data!);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const o = y * (width * 4 + 1) + 1 + x * 4;
+    if (raw[o] < 200 || raw[o + 1] < 200 || raw[o + 2] < 200) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  }
+  return Number.isFinite(x0) ? { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } : undefined;
+}

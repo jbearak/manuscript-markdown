@@ -148,9 +148,13 @@ function tokenize(src: string, firstLine: number): Token[] {
     }
     if (!matched) unexpected(pos, line);
   }
-  // A string or block left open: Mermaid's lexer has no end of text in these states
+  // At the end, Mermaid's lexer tries the state's rules once more on no
+  // text: an accessibility line's value may be empty there, and an open
+  // accDescr block or markdown string just ends; a string left open
+  // gives a second, empty string, which no statement takes
   const last = stack[stack.length - 1];
-  if (EXCLUSIVE.has(last.state)) unexpected(last.pos, last.line);
+  if (last.state === 'acc_title' || last.state === 'acc_descr') tokens.push({ type: 'ACC_VALUE', text: '', pos, line });
+  else if (last.state === 'string') unexpected(last.pos, last.line);
   tokens.push({ type: 'EOF', text: '', pos: src.length, line });
   return tokens;
 }

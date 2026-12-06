@@ -1,10 +1,10 @@
-// An XY chart laid out as Mermaid lays one out. The picture is a fixed
-// size (theme.ts), the plot taking what the title above, the axes and the
-// legend right of it leave. Upright, the categories (or the numeric x
-// range) run left to right along the bottom and values up the left;
-// horizontal, the categories run top to bottom down the left and values
-// left to right along the top. The axis on the left has its title turned a
-// quarter turn, reading bottom to top.
+// An XY chart laid out as Mermaid lays one out. The picture is a fixed size
+// (theme.ts), the plot taking what the title above, the axes and the legend
+// right of it leave. Upright, the categories (or the numeric x range) run
+// left to right along the bottom and values up the left; horizontal, the
+// categories run top to bottom down the left and values left to right along
+// the top. The axis on the left has its title turned a quarter turn,
+// reading bottom to top.
 //
 // As in Mermaid: each axis line runs the plot's length, ticks out from it,
 // labels beyond them and the title beyond those. A numeric axis's ticks
@@ -16,15 +16,21 @@
 // fit; a lone category sits in the middle. Plots are drawn in the order
 // written, each over those before: every bar plot's bars stand at their
 // category, all the same width, so a later plot's bars cover an earlier
-// one's. Bars rise from the plot's edge, not from zero, so the lowest
-// value of a range gives a short bar, not none. Lines join their points
-// straight. A plot's color is the
-// categorical palette's, by its place among all plots, bars and lines
-// alike; the legend, right of the plot, lists the plots with titles.
+// one's. Bars rise from the plot's edge, not from zero, so the lowest value
+// of a range gives a short bar, not none. Lines join their points straight.
+// A plot's color is the categorical palette's, by its place among all
+// plots, bars and lines alike; the legend, right of the plot, lists the
+// plots with titles.
 //
-// Unlike Mermaid: category labels wrap to the room between them; values outside a given range are cut off at the plot's edge, not
-// drawn over the axes; a line of one point is a dot; a point's label is
-// in the text color, and kept inside the plot.
+// Unlike Mermaid, no two axis labels overlap: category labels wrap to the
+// room between them, all turn a quarter turn where a word is still too wide
+// (as Mermaid's labelRotation turns them), and only every so many are shown
+// where even turned ones can't stand apart; a numeric axis takes fewer than
+// Mermaid's ten ticks where their labels wouldn't fit; a horizontal chart
+// grows taller to fit its categories. Also: values outside a given range
+// are cut off at the plot's edge, not drawn over the axes; a line of one
+// point is a dot; a point's label is in the text color, and kept inside the
+// plot.
 
 import { maxOf } from '../arrays';
 import { linearScale, niceTicks } from './axis';
@@ -75,12 +81,12 @@ export function renderXYChart(chart: XYChart): Scene {
   const x = chart.x;
   const n = x.kind === 'band' ? x.categories.length : 0;
   const [vMin, vMax] = Number.isFinite(chart.y.min) && Number.isFinite(chart.y.max) ? [chart.y.min, chart.y.max] : [0, 1];
-  const valueTicks = niceTicks(vMin, vMax);
-  const valueLabels = valueTicks.map(tickLabel);
-  const xTicks = x.kind === 'linear' ? niceTicks(x.min, x.max) : [];
   const hasBars = chart.series.some(s => s.type === 'bar');
   let width: number = P.width, height: number = P.height;
   const m = P.margin;
+  const lh = P.labelLineHeight;
+  const labelWidth = (l: string) => textWidth(l, P.labelFontSize);
+  const widest = (labels: readonly string[][]) => maxOf(labels.map(l => linesWidth(l, P.labelFontSize)), 0);
 
   // The legend: the plots with titles, each a row
   const legend = chart.series.map((s, i) => ({ s, i })).filter(e => e.s.title)
@@ -94,78 +100,127 @@ export function renderXYChart(chart: XYChart): Scene {
   const axisTitleBlock = (lines: string[]) => lines.length ? lines.length * P.axisTitleLineHeight + 2 * P.axisTitlePad : 0;
   const tickBand = P.tickLength + 2 * P.labelPad;
 
-  // Labels along the category axis: the categories, or a numeric axis's ticks
-  const rawCategoryLabels = x.kind === 'band' ? x.categories : xTicks.map(tickLabel);
-
-  const ticksAlong = x.kind === 'band' ? n : xTicks.length;
-  /** The ends' room `p` along an axis `length` long, widened where there
-   *  are bars so a category's bars fit, as Mermaid widens it */
-  const forBars = (p: number, length: number) => {
-    const tickDistance = (length - 2 * p) / Math.max(1, ticksAlong);
+  /** The ends' room `p` along an axis `length` long with `count` ticks,
+   *  widened where there are bars so a category's bars fit, as Mermaid
+   *  widens it */
+  const forBars = (p: number, length: number, count: number) => {
+    const tickDistance = (length - 2 * p) / Math.max(1, count);
     return hasBars && P.barShare * tickDistance > 2 * p ? Math.floor(P.barShare * tickDistance / 2) : p;
+  };
+  /** A numeric axis's ticks from lo to hi: the most, up to Mermaid's ten,
+   *  whose labels, `extent` px along the axis, stand apart over the
+   *  length `usable` gives for them; one where none do */
+  const fittingTicks = (lo: number, hi: number, extent: (label: string) => number, usable: (labels: string[], count: number) => number): number[] => {
+    let ticks: number[] = [];
+    for (let count = 10; count >= 1; count--) {
+      ticks = niceTicks(lo, hi, count);
+      if (ticks.length < 2) return ticks;
+      const labels = ticks.map(tickLabel);
+      const spacing = Math.abs(ticks[1] / 2 - ticks[0] / 2) / Math.abs(hi / 2 - lo / 2) * usable(labels, ticks.length);
+      if (spacing >= maxOf(labels.map(extent), 0) + P.labelPad) return ticks;
+    }
+    return ticks.slice(0, 1);
   };
 
   let plotX0: number, plotX1: number, plotY0: number, plotY1: number;
+  let xTicks: number[] = [];
+  let valueTicks: number[];
   let categoryLabels: string[][];
   let xTitle: string[], yTitle: string[];
   let pad: number;            // the category axis's ends kept in from the plot's
   let valuePad: number;       // the value axis's
+  // Category labels turned a quarter turn, and which of them are shown
+  let turned = false, labelEvery = 1;
 
   if (!horizontal) {
     // Room below for the x-axis, taken first as one line of labels, so
     // the y-axis title can be wrapped to the plot's height
     xTitle = x.title ? wrapText(x.title, P.axisTitleFontSize, width - 2 * m) : [];
-    const baseBelow = tickBand + P.labelLineHeight + axisTitleBlock(xTitle);
+    const baseBelow = tickBand + lh + axisTitleBlock(xTitle);
     yTitle = chart.y.title ? wrapText(chart.y.title, P.axisTitleFontSize, Math.max(P.minPlot, height - top - m - baseBelow)) : [];
-    const left = axisTitleBlock(yTitle) + maxOf(valueLabels.map(l => textWidth(l, P.labelFontSize)), 0) + tickBand;
+    // As wide as the widest of Mermaid's ten ticks' labels, the most shown
+    const left = axisTitleBlock(yTitle) + maxOf(niceTicks(vMin, vMax).map(t => labelWidth(tickLabel(t))), 0) + tickBand;
     plotX0 = m + left;
     plotX1 = Math.max(plotX0 + P.minPlot, width - m - legendWidth);
     width = plotX1 + legendWidth + m;
     const plotW = plotX1 - plotX0;
-    // Categories wrapped to the room between them, with the ends' room
-    // taken from the widest label as written, then from the wrapped ones
-    const widest = (labels: string[][]) => maxOf(labels.map(l => linesWidth(l, P.labelFontSize)), 0);
-    pad = Math.min(widest(rawCategoryLabels.map(l => [l])) / 2, 0.2 * plotW);
     if (x.kind === 'band') {
-      const ends = forBars(pad, plotW);
+      // Categories wrapped to the room between them, the end ones inside
+      // the picture; where a word is still too wide, all turned a quarter
+      // turn, as Mermaid's labelRotation turns them, and where even those
+      // can't stand apart, every so many shown
+      const ends = forBars(Math.min(widest(x.categories.map(c => [c])) / 2, 0.2 * plotW), plotW, n);
       const step = n > 1 ? (plotW - 2 * ends) / (n - 1) : plotW;
-      // Each label in its room, the end ones inside the picture
       const room = Math.max(1, Math.min(step - P.labelPad, 2 * (ends + plotX0 - m), 2 * (ends + width - m - plotX1)) + 0.01);
-      categoryLabels = x.categories.map(c => wrapText(c, P.labelFontSize, room));
-      pad = Math.min(widest(categoryLabels) / 2, 0.2 * plotW);
+      const level = x.categories.map(c => wrapText(c, P.labelFontSize, room));
+      if (widest(level) <= room) {
+        categoryLabels = level;
+        pad = Math.min(widest(level) / 2, 0.2 * plotW);
+      } else {
+        turned = true;
+        categoryLabels = x.categories.map(c => wrapText(c, P.labelFontSize, P.height * P.turnedLabelShare));
+        const thick = maxOf(categoryLabels.map(l => l.length), 1) * lh;
+        pad = Math.min(thick / 2, 0.2 * plotW);
+        const end = forBars(pad, plotW, n);
+        const finalStep = n > 1 ? (plotW - 2 * end) / (n - 1) : plotW;
+        labelEvery = Math.max(1, Math.ceil((thick + P.labelPad) / finalStep));
+      }
     } else {
-      categoryLabels = rawCategoryLabels.map(l => [l]);
+      const padFor = (labels: string[]) => Math.min(maxOf(labels.map(labelWidth), 0) / 2, 0.2 * plotW);
+      xTicks = fittingTicks(x.min, x.max, labelWidth, (labels, count) => plotW - 2 * forBars(padFor(labels), plotW, count));
+      categoryLabels = xTicks.map(t => [tickLabel(t)]);
+      pad = padFor(xTicks.map(tickLabel));
     }
-    const lines = maxOf(categoryLabels.map(l => l.length), 1);
-    const below = tickBand + lines * P.labelLineHeight + axisTitleBlock(xTitle);
+    const labelsBelow = turned ? widest(categoryLabels) : maxOf(categoryLabels.map(l => l.length), 1) * lh;
+    const below = tickBand + labelsBelow + axisTitleBlock(xTitle);
     plotY0 = top;
     plotY1 = Math.max(plotY0 + P.minPlot, plotY0 + legendHeight, height - m - below);
     height = plotY1 + below + m;
-    valuePad = Math.min(P.labelLineHeight / 2, 0.2 * (plotY1 - plotY0));
+    valuePad = Math.min(lh / 2, 0.2 * (plotY1 - plotY0));
+    const plotH = plotY1 - plotY0;
+    valueTicks = fittingTicks(vMin, vMax, () => lh, () => plotH - 2 * valuePad);
   } else {
     // The value axis along the top: its title, its labels and ticks
     yTitle = chart.y.title ? wrapText(chart.y.title, P.axisTitleFontSize, width - 2 * m) : [];
-    const above = axisTitleBlock(yTitle) + P.labelLineHeight + tickBand;
+    const above = axisTitleBlock(yTitle) + lh + tickBand;
     plotY0 = top + above;
-    categoryLabels = x.kind === 'band'
-      ? x.categories.map(c => wrapText(c, P.labelFontSize, width * P.sideLabelShare))
-      : rawCategoryLabels.map(l => [l]);
-    const block = maxOf(categoryLabels.map(l => l.length), 1) * P.labelLineHeight;
-    plotY1 = Math.max(plotY0 + P.minPlot, plotY0 + legendHeight, plotY0 + n * block, height - m);
+    plotY1 = Math.max(plotY0 + P.minPlot, plotY0 + legendHeight, height - m);
+    if (x.kind === 'band') {
+      categoryLabels = x.categories.map(c => wrapText(c, P.labelFontSize, width * P.sideLabelShare));
+      // Tall enough that the categories' labels stand apart, with the
+      // ends widened for bars
+      const block = maxOf(categoryLabels.map(l => l.length), 1) * lh;
+      const need = block + 2;
+      const stepFor = (h: number) => n > 1 ? (h - 2 * forBars(Math.min(block / 2, 0.2 * h), h, n)) / (n - 1) : Infinity;
+      let h = Math.max(plotY1 - plotY0, n * need);
+      for (let i = 0; i < 30 && stepFor(h) < need; i++) h = Math.max(h + 1, h * need / stepFor(h));
+      plotY1 = plotY0 + h;
+      pad = Math.min(block / 2, 0.2 * h);
+    } else {
+      const plotH = plotY1 - plotY0;
+      const base = Math.min(lh / 2, 0.2 * plotH);
+      xTicks = fittingTicks(x.min, x.max, () => lh, (_, count) => plotH - 2 * forBars(base, plotH, count));
+      categoryLabels = xTicks.map(t => [tickLabel(t)]);
+      pad = base;
+    }
     height = plotY1 + m;
     const plotH = plotY1 - plotY0;
     xTitle = x.title ? wrapText(x.title, P.axisTitleFontSize, plotH) : [];
-    const left = axisTitleBlock(xTitle) + maxOf(categoryLabels.map(l => linesWidth(l, P.labelFontSize)), 0) + tickBand;
+    const left = axisTitleBlock(xTitle) + widest(categoryLabels) + tickBand;
     plotX0 = m + left;
     plotX1 = Math.max(plotX0 + P.minPlot, width - m - legendWidth);
     width = plotX1 + legendWidth + m;
-    pad = Math.min(block / 2, 0.2 * plotH);
-    valuePad = Math.min(maxOf(valueLabels.map(l => textWidth(l, P.labelFontSize)), 0) / 2, 0.2 * (plotX1 - plotX0));
+    const plotW = plotX1 - plotX0;
+    const padFor = (labels: string[]) => Math.min(maxOf(labels.map(labelWidth), 0) / 2, 0.2 * plotW);
+    valueTicks = fittingTicks(vMin, vMax, labelWidth, labels => plotW - 2 * padFor(labels));
+    valuePad = padFor(valueTicks.map(tickLabel));
   }
+  const valueLabels = valueTicks.map(tickLabel);
+  const ticksAlong = x.kind === 'band' ? n : xTicks.length;
 
   // The category axis: from its start (left, or top) to its end
   const [c0, c1] = horizontal ? [plotY0, plotY1] : [plotX0, plotX1];
-  pad = forBars(pad, c1 - c0);
+  pad = forBars(pad, c1 - c0, ticksAlong);
   const barWidth = Math.min(2 * pad, (c1 - c0 - 2 * pad) / Math.max(1, ticksAlong)) * (1 - P.barGap);
   const along: (v: number) => number = x.kind === 'band'
     ? (i => n > 1 ? c0 + pad + i * (c1 - c0 - 2 * pad) / (n - 1) : (c0 + c1) / 2)
@@ -238,7 +293,7 @@ export function renderXYChart(chart: XYChart): Scene {
 
   // The axes: lines, ticks, labels and titles
   const axis = { stroke: P.axisColor, strokeWidth: P.axisWidth };
-  const tickAt = rawCategoryLabels.map((_, k) => along(x.kind === 'band' ? k : xTicks[k]));
+  const tickAt = categoryLabels.map((_, k) => along(x.kind === 'band' ? k : xTicks[k]));
   const valueAt = valueTicks.map(value);
   const labelHalf = P.labelLineHeight / 2;
   if (!horizontal) {
@@ -247,7 +302,11 @@ export function renderXYChart(chart: XYChart): Scene {
     tickAt.forEach((a, k) => {
       shapes.push({ kind: 'line', x1: a, y1: plotY1, x2: a, y2: plotY1 + P.tickLength, paint: axis });
       const lines = categoryLabels[k];
-      shapes.push(text(a, labelTop + lines.length * labelHalf, lines, P.labelFontSize, P.labelLineHeight, 'middle'));
+      if (k % labelEvery) return;
+      // A turned label hangs down from below its tick, ending there
+      shapes.push(turned
+        ? text(a, labelTop, lines, P.labelFontSize, P.labelLineHeight, 'end', { rotate: -90 })
+        : text(a, labelTop + lines.length * labelHalf, lines, P.labelFontSize, P.labelLineHeight, 'middle'));
     });
     if (xTitle.length) {
       const h = xTitle.length * P.axisTitleLineHeight;

@@ -257,6 +257,9 @@ export const THEME = {
     /** The widest a category's label may be on a horizontal chart's left
      *  axis, as a share of the picture's width, before it wraps */
     sideLabelShare: 0.3,
+    /** The longest a turned category label may run, as a share of the
+     *  picture's height, before it wraps */
+    turnedLabelShare: 0.3,
     axisTitleFontSize: 14,
     axisTitleLineHeight: 18,
     axisTitlePad: 5,
