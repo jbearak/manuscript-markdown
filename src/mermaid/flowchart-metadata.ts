@@ -123,6 +123,19 @@ function quoteOpens(s: string, i: number): boolean {
   return j < 0 || ',:{['.includes(s[j]);
 }
 
+/** A block's line without its comment: from a # after a space (or at its
+ *  start) outside a quoted string to its end */
+function withoutComment(line: string): string {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if ((c === '"' || c === '\'') && quoteOpens(line, i)) quote = c;
+    else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+
 /** `s` split at `sep` outside quoted strings and brackets */
 function splitOutside(s: string, sep: string): string[] {
   const out: string[] = [];
@@ -176,7 +189,7 @@ export function readMetadata(text: string, line: number): Metadata {
   const entries = block ? body.split('\n') : splitOutside(body, ',');
   const out: Metadata = new Map();
   for (let i = 0; i < entries.length; i++) {
-    const entry = block ? entries[i].replace(/,\s*$/, '') : entries[i];
+    const entry = block ? withoutComment(entries[i]).replace(/,\s*$/, '') : entries[i];
     if (!entry.trim() || /^\s*#/.test(entry)) continue;
     // A key and a value need a space between them: YAML reads shape:rect
     // as a key with no value

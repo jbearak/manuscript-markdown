@@ -135,6 +135,13 @@ describe('flowchart node metadata: reading', () => {
     expect(parse('A@{ label: \'One, two\', shape: doc }').nodes.get('A')).toMatchObject({ shape: 'doc', label: 'One, two' });
   });
 
+  it('reads a # after a space in a block\'s line as a comment, but not in a quoted value or a block label', () => {
+    const c = parse('A@{\n  shape: doc # output\n  label: "Item #3" # its name\n}\nB@{\n  label: Item#4\n}\nC@{\n  label: |\n    Line # one\n  shape: tri\n}');
+    expect(c.nodes.get('A')).toMatchObject({ shape: 'doc', label: 'Item #3' });
+    expect(c.nodes.get('B')!.label).toBe('Item#4');
+    expect(c.nodes.get('C')).toMatchObject({ shape: 'tri', label: 'Line # one' });
+  });
+
   it('reads metadata over several lines, a key on each', () => {
     const c = parse('A@{\n  shape: cyl\n  label: "Two\n  lines"\n}\nA --> B');
     expect(c.nodes.get('A')).toMatchObject({ shape: 'cylinder', label: 'Two\nlines' });
