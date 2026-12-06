@@ -155,6 +155,15 @@ describe('user journeys: drawing', () => {
     expect(taskBoxes(s).map(b => b.w)).toEqual([w, w]);
   });
 
+  it('sizes tasks by the words wrapping breaks between, keeping non-breaking spaces whole', () => {
+    const s = scene('\n  section Check#nbsp;out#nbsp;and#nbsp;leave\n  Verify#nbsp;identity#nbsp;and#nbsp;payment: 5\n  b: 3');
+    const label = 'Verify\u00a0identity\u00a0and\u00a0payment';
+    const w = textWidth(label, J.fontSize) + 2 * J.padX;
+    expect(taskBoxes(s).map(b => b.w)).toEqual([w, w]);
+    expect(texts(s).find(t => t.lines[0] === label)!.lines).toEqual([label]);
+    expectInside(s);
+  });
+
   it('places each task\'s face under it, higher the better its score, with a smile, a straight mouth or a frown', () => {
     const s = scene('\n  a: 1\n  b: 2\n  c: 3\n  d: 4\n  e: 5\n  f: 9\n  g: 0');
     const tasks = taskBoxes(s), f = faces(s);

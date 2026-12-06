@@ -19,7 +19,7 @@ import { maxOf } from '../arrays';
 import { legibleText } from './common';
 import type { JourneyChart } from './journey-parse';
 import { num, type Scene, type Shape } from './scene';
-import { linesWidth, textWidth, wrapText } from './text-metrics';
+import { linesWidth, textWidth, widestWord, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
 const J = THEME.journey;
@@ -71,10 +71,10 @@ export function renderJourney(chart: JourneyChart): Scene {
   });
   const hasSections = groups.some(g => g.section !== undefined);
 
-  // Every task as wide as the widest word of a task's or section's name
-  const words = (s: string) => s.split(/\s+/).filter(w => w !== '');
-  const widestWord = maxOf([...tasks.map(t => t.name), ...groups.map(g => g.section ?? '')].flatMap(words).map(w => textWidth(w, J.fontSize)), 0);
-  const taskW = Math.max(J.taskWidth, widestWord + 2 * J.padX);
+  // Every task as wide as the widest word wrapping keeps whole in a
+  // task's or section's name
+  const longest = maxOf([...tasks.map(t => t.name), ...groups.map(g => g.section ?? '')].map(s => widestWord(s, J.fontSize)), 0);
+  const taskW = Math.max(J.taskWidth, longest + 2 * J.padX);
   const taskLines = tasks.map(t => wrapText(t.name, J.fontSize, taskW - 2 * J.padX));
   const taskH = Math.max(J.taskMinHeight, maxOf(taskLines.map(l => l.length), 1) * J.lineHeight + 2 * J.padY);
   const spanOf = (count: number) => count * taskW + (count - 1) * J.taskGap;
