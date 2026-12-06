@@ -365,6 +365,17 @@ describe('radar charts: drawing', () => {
     expect(Math.max(...radii)).toBeCloseTo(R, 6);
   });
 
+  it('keeps every axis label apart on a crowded chart', () => {
+    const words = ['Engineering documentation', 'Accessibility and inclusive design', 'Performance under load', 'Security review', 'Testing culture', 'Release cadence', 'Code review depth', 'On-call health', 'Observability and alerting', 'Data privacy', 'Developer experience', 'Onboarding new staff', 'Cost control', 'Technical debt', 'API design', 'Mobile support', 'Internationalization', 'Incident response'];
+    for (const n of [12, 18, 30]) {
+      const axes = Array.from({ length: n }, (_, i) => 'a' + i + '["' + words[i % words.length] + '"]').join(', ');
+      const s = scene('\n  axis ' + axes + '\n  curve c{' + Array.from({ length: n }, (_, i) => i % 5 + 1).join(', ') + '}\n  showLegend false');
+      const labels = texts(s);
+      expect(labels.length).toBe(n);
+      for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) expect(overlap(textBox(labels[i]), textBox(labels[j]))).toBe(false);
+    }
+  });
+
   it('is deterministic, and its SVG and PNG are written', () => {
     expect(sceneToSvg(scene(GRADES))).toBe(sceneToSvg(scene(GRADES)));
     const png = sceneToPng(scene(RESTAURANTS), 1);

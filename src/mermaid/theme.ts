@@ -925,6 +925,8 @@ export const THEME = {
     /** Past the label's spot (axisLabelFactor of the radius), outward */
     labelPad: 4,
     labelWrap: 150,
+    /** The least room between two axes' labels */
+    labelGap: 2,
 
     /** Rings stacked as Mermaid's see-through ones: each the fill at this
      *  opacity over those it covers */
