@@ -183,15 +183,27 @@
       withIds[d].setAttribute('data-reference-id', withIds[d].id);
       withIds[d].removeAttribute('id');
     }
+    // Measured at the left edge, where nothing narrows it, not where it was
+    citationPopup.style.left = '0';
+    citationPopup.style.maxHeight = '';
     citationPopup.style.display = 'block';
     citationShown = citation;
     var rect = citation.getBoundingClientRect();
     var popupRect = citationPopup.getBoundingClientRect();
     var left = rect.left;
-    var top = rect.bottom + 4;
     if (left + popupRect.width > window.innerWidth) left = window.innerWidth - popupRect.width - 8;
     if (left < 4) left = 4;
-    if (top + popupRect.height > window.innerHeight) top = Math.max(4, rect.top - popupRect.height - 4);
+    // Below the citation, or above where only there it fits; where it fits
+    // on neither side, as a long note, on the side with more room, no
+    // taller than that room, scrolling, so the citation stays in view
+    var below = window.innerHeight - rect.bottom - 8;
+    var above = rect.top - 8;
+    var height = popupRect.height;
+    if (height > below && height > above) {
+      height = Math.max(below, above);
+      citationPopup.style.maxHeight = height + 'px';
+    }
+    var top = height <= below ? rect.bottom + 4 : Math.max(4, rect.top - height - 4);
     citationPopup.style.left = left + 'px';
     citationPopup.style.top = top + 'px';
   }

@@ -99,8 +99,14 @@ th.manuscript-markdown-changed::before {
   position: fixed;
   z-index: 10001;
   max-width: min(520px, calc(100vw - 16px));
-  max-height: 60vh;
+  /* A long note scrolls, in a popup no taller than a few paragraphs, and
+     its scrolling stops at its end rather than going on to the page, which
+     would close it; the script lowers the height where the view has less
+     room (its max-height counting the border, as the script measures) */
+  box-sizing: border-box;
+  max-height: min(60vh, 30em);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 6px 10px;
   border-radius: 4px;
   /* Smaller than the text it describes, as 10pt is to 12pt; it sits in
