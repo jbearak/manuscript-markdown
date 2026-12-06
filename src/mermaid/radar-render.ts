@@ -24,7 +24,8 @@
 // Unlike Mermaid, nothing is cut off or drawn over: the picture grows to
 // take the labels, legend and title, the config's margins being the least
 // room round the chart's square; the legend moves right of whatever of the
-// chart is level with it; long labels and legend names wrap.
+// chart is level with it; long labels and legend names wrap; the outer
+// ring is at the radius however many ticks there are.
 
 import { maxOf } from '../arrays';
 import { mixColor } from './common';
@@ -72,11 +73,12 @@ export function renderRadar(chart: RadarChart): Scene {
   // Where max is under min every value is at max, the rim, as in Mermaid
   const radiusOf = (v: number) => span > 0 ? R * (Math.min(Math.max(v, min), max) - min) / span : span < 0 ? R : 0;
 
-  // Rings: as many as the loop up to `ticks` makes, each (i + 1) / ticks of
-  // the radius, as Mermaid's are
+  // Rings: as many as Mermaid's loop up to `ticks` makes, evenly out to
+  // the radius; Mermaid spaces them by `ticks` itself, so where it's a
+  // fraction the last runs past the radius (ten times it at 0.1)
   const ringCount = chart.ticks > 0 ? Math.ceil(chart.ticks) : 0;
   const ring = (i: number, paint: Paint): Shape | undefined => {
-    const r = R * (i + 1) / chart.ticks;
+    const r = R * (i + 1) / ringCount;
     if (chart.graticule === 'circle') return { kind: 'ellipse', cx: 0, cy: 0, rx: r, ry: r, paint };
     return n ? { kind: 'polygon', points: chart.axes.map((_, j) => onAxis(j, r)), paint } : undefined;
   };
