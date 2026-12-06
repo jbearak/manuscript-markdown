@@ -1762,7 +1762,7 @@ function withoutCommentMarkers(xml: string, ids: ReadonlySet<number>): string {
  * from which import writes the fence back. One that doesn't draw stays the
  * code block it is, with a warning saying why. A fence in a list or a
  * quote, which export doesn't write as code, or in a note, stays as it is.
- * Its text is in the frontmatter's diagram-font, `font`, or Calibri.
+ * Its text is in `font`, the frontmatter's diagram-font, or else Calibri.
  */
 export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string): void {
   let styleDepth = 0;

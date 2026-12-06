@@ -63,10 +63,11 @@ const EXACT: Record<string, [FaceMetrics, string, RasterFace, string]> = {
 const SERIF = /serif|roman|georgia|cambria|caladea|garamond|palatino|baskerville|bookantiqua|bookman|centuryschoolbook|constantia|didot|minion|charter|sabon|caslon|bodoni|hoefler|newyork|literata|merriweather|sourceserif|notoserif|ptserif|crimson|lora/;
 const MONO = /mono|courier|consol|menlo|monaco|code|inconsolata|lucidaconsole|andale/;
 
-/** A font's name as a CSS font-family list holds it in quotes: without
- *  quotes, backslashes, semicolons, braces or angle brackets */
+/** A font's name as a CSS font-family list holds it without quotes, as
+ *  the default's names are: its words, without quotes, commas,
+ *  backslashes, semicolons, braces or angle brackets */
 function familyName(name: string): string {
-  return name.replace(/["'\\;{}<>]/g, '').replace(/\s+/g, ' ').trim();
+  return name.replace(/["',\\;{}<>]/g, '').replace(/\s+/g, ' ').trim();
 }
 
 /** The typeface of the font named `name`, or the default without one */
@@ -75,17 +76,18 @@ export function diagramTypeface(name: string | undefined): Typeface {
   if (!font) return DEFAULT_TYPEFACE;
   const k = key(font);
   if (k === 'calibri') return DEFAULT_TYPEFACE;
-  const exact = EXACT[k];
+  // Its own keys only, not an object's, as constructor
+  const exact = Object.hasOwn(EXACT, k) ? EXACT[k] : undefined;
   if (exact) {
     const [metrics, twin, raster, generic] = exact;
-    return { family: "'" + font + "', '" + twin + "', " + generic, metrics, slack: 1, raster };
+    return { family: font + ', ' + twin + ', ' + generic, metrics, slack: 1, raster };
   }
   // Sans-serif fonts' kind isn't named: measured as the widest of them
   const serif = SERIF.test(k) && !/sansserif|sans$/.test(k);
   const mono = !serif && MONO.test(k);
   return serif
-    ? { family: "'" + font + "', 'Liberation Serif', serif", metrics: FONT_METRICS.liberationSerif, slack: UNKNOWN_SLACK, raster: 'LiberationSerif' }
+    ? { family: font + ', Liberation Serif, serif', metrics: FONT_METRICS.liberationSerif, slack: UNKNOWN_SLACK, raster: 'LiberationSerif' }
     : mono
-      ? { family: "'" + font + "', 'Liberation Mono', monospace", metrics: FONT_METRICS.liberationMono, slack: UNKNOWN_SLACK, raster: 'LiberationMono' }
-      : { family: "'" + font + "', 'Liberation Sans', Arial, sans-serif", metrics: FONT_METRICS.liberationSans, slack: UNKNOWN_SLACK, raster: 'Carlito' };
+      ? { family: font + ', Liberation Mono, monospace', metrics: FONT_METRICS.liberationMono, slack: UNKNOWN_SLACK, raster: 'LiberationMono' }
+      : { family: font + ', Liberation Sans, Arial, sans-serif', metrics: FONT_METRICS.liberationSans, slack: UNKNOWN_SLACK, raster: 'Carlito' };
 }
