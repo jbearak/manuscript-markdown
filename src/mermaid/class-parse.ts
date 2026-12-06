@@ -117,7 +117,7 @@ function splitName(raw: string): { id: string; type: string } {
 /** Mermaid's generic types: in each comma-separated part, ~ pairs from the
  *  outside in as < and > (List~List~int~~ is List<List<int>>), a lone
  *  leading ~ (the package visibility) kept */
-function genericTypes(input: string): string {
+export function genericTypes(input: string): string {
   const sets = input.split(/(,)/);
   const out: string[] = [];
   const count = (s: string) => s.split('~').length - 1;
