@@ -298,7 +298,13 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
   const aliased = new Set<string>();
   let k = 0;
 
-  const size = () => d.entities.size + d.subgraphs.size;
+  /** Every entity's and subgraph's name, each once: a subgraph named in a
+   *  relationship before or after it's defined is one */
+  const seen = new Set<string>();
+  const count = (n: string, line: number) => {
+    if (!seen.has(n) && seen.size >= MAX_ENTITIES) throw new MermaidError('Too many entities to draw (at most ' + MAX_ENTITIES + ')', line);
+    seen.add(n);
+  };
   const fail = (tok: Tok | undefined): never => {
     if (!tok) throw new MermaidError('Unexpected end of diagram', toks.length ? toks[toks.length - 1].line : firstLine);
     const what = 'v' in tok && typeof tok.v === 'string' && tok.t === 'name' ? '"' + tok.v + '"' : DESCRIBE[tok.t];
@@ -307,7 +313,7 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
   const entity = (name: string, line: number): ErEntity => {
     let e = d.entities.get(name);
     if (!e) {
-      if (size() >= MAX_ENTITIES) throw new MermaidError('Too many entities to draw (at most ' + MAX_ENTITIES + ')', line);
+      count(name, line);
       e = { id: name, label: label(name), attributes: [], classes: [], style: {} };
       d.entities.set(name, e);
     }
@@ -349,7 +355,7 @@ export function parseErDiagram(source: string, firstLine = 1): ErDiagram {
         if (toks[k]?.t === 'alias') title = (toks[k++] as { v: string }).v;
         if (k < toks.length && toks[k].t !== 'nl') fail(toks[k]);
         if (d.subgraphs.has(id.v)) throw new MermaidError('Subgraph ' + id.v + ' is defined twice', id.line);
-        if (size() >= MAX_ENTITIES) throw new MermaidError('Too many entities to draw (at most ' + MAX_ENTITIES + ')', id.line);
+        count(id.v, id.line);
         open[open.length - 1]?.names.push(id.v);
         d.subgraphs.set(id.v, { id: id.v, title, classes: [], style: {} });
         open.push({ id: id.v, line: id.line, names: [] });

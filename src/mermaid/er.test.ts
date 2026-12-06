@@ -248,6 +248,13 @@ describe('entity relationship diagrams: reading', () => {
     expect([...parse('  A ||--|| B : "has" C').entities.keys()]).toEqual(['A', 'B', 'C']);
   });
 
+  it('counts a subgraph named in a relationship once toward the limit, before or after it is defined', () => {
+    const many = Array.from({ length: MAX_ENTITIES - 1 }, (_, i) => '  E' + i).join('\n');
+    expect(error(many + '\n  subgraph s\n  end\n  E0 ||--|| s : r')).toBe('');
+    expect(error(many + '\n  E0 ||--|| s : r\n  subgraph s\n  end')).toBe('');
+    expect(error(many + '\n  E' + (MAX_ENTITIES - 1) + '\n  subgraph s\n  end')).toMatch(/Too many entities/);
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const parts = ['A', ' B', '"q x"', ' ||', '--', '..', 'o{', '|o', '}|', ' :', ' r', '{', '}', '[', ']', ':::', 'c', ',', '\n', ' 1', ' u', 'subgraph ', 'end', ' to ', 'one or more', 'string x PK', 'style ', 'class ', '%%', '"', '`'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...parts), { maxLength: 30 }), arr => {
