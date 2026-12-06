@@ -132,50 +132,65 @@ export function renderXYChart(chart: XYChart): Scene {
   // Category labels turned a quarter turn, and which of them are shown
   let turned = false, labelEvery = 1;
 
+  // Bars are as wide as Mermaid's ten ticks of a numeric x-axis make
+  // them, however few of those are labelled
+  const barTicks = x.kind === 'band' ? n : niceTicks(x.min, x.max).length;
+
   if (!horizontal) {
-    // Room below for the x-axis, taken first as one line of labels, so
-    // the y-axis title can be wrapped to the plot's height
+    // The y-axis title wrapped to the plot's height, first taken as all
+    // but one line of labels below, then as it comes out, as turned or
+    // wrapped labels take more room, until its lines fit
     xTitle = x.title ? wrapText(x.title, P.axisTitleFontSize, width - 2 * m) : [];
     const baseBelow = tickBand + lh + axisTitleBlock(xTitle);
-    yTitle = chart.y.title ? wrapText(chart.y.title, P.axisTitleFontSize, Math.max(P.minPlot, height - top - m - baseBelow)) : [];
-    // As wide as the widest of Mermaid's ten ticks' labels, the most shown
-    const left = axisTitleBlock(yTitle) + maxOf(niceTicks(vMin, vMax).map(t => labelWidth(tickLabel(t))), 0) + tickBand;
-    plotX0 = m + left;
-    plotX1 = Math.max(plotX0 + P.minPlot, width - m - legendWidth);
-    width = plotX1 + legendWidth + m;
-    const plotW = plotX1 - plotX0;
-    if (x.kind === 'band') {
-      // Categories wrapped to the room between them, the end ones inside
-      // the picture; where a word is still too wide, all turned a quarter
-      // turn, as Mermaid's labelRotation turns them, and where even those
-      // can't stand apart, every so many shown
-      const ends = forBars(Math.min(widest(x.categories.map(c => [c])) / 2, 0.2 * plotW), plotW, n);
-      const step = n > 1 ? (plotW - 2 * ends) / (n - 1) : plotW;
-      const room = Math.max(1, Math.min(step - P.labelPad, 2 * (ends + plotX0 - m), 2 * (ends + width - m - plotX1)) + 0.01);
-      const level = x.categories.map(c => wrapText(c, P.labelFontSize, room));
-      if (widest(level) <= room) {
-        categoryLabels = level;
-        pad = Math.min(widest(level) / 2, 0.2 * plotW);
+    const [startWidth, startHeight] = [width, height];
+    let wrapTo = Math.max(P.minPlot, height - top - m - baseBelow);
+    for (let pass = 0; ; pass++) {
+      [width, height, turned, labelEvery] = [startWidth, startHeight, false, 1];
+      yTitle = chart.y.title ? wrapText(chart.y.title, P.axisTitleFontSize, wrapTo) : [];
+      // As wide as the widest of Mermaid's ten ticks' labels, the most shown
+      const left = axisTitleBlock(yTitle) + maxOf(niceTicks(vMin, vMax).map(t => labelWidth(tickLabel(t))), 0) + tickBand;
+      plotX0 = m + left;
+      plotX1 = Math.max(plotX0 + P.minPlot, width - m - legendWidth);
+      width = plotX1 + legendWidth + m;
+      const plotW = plotX1 - plotX0;
+      if (x.kind === 'band') {
+        // Categories wrapped to the room between them, the end ones inside
+        // the picture; where a word is still too wide, all turned a quarter
+        // turn, as Mermaid's labelRotation turns them, and where even those
+        // can't stand apart, every so many shown
+        const ends = forBars(Math.min(widest(x.categories.map(c => [c])) / 2, 0.2 * plotW), plotW, n);
+        const step = n > 1 ? (plotW - 2 * ends) / (n - 1) : plotW;
+        const room = Math.max(1, Math.min(step - P.labelPad, 2 * (ends + plotX0 - m), 2 * (ends + width - m - plotX1)) + 0.01);
+        const level = x.categories.map(c => wrapText(c, P.labelFontSize, room));
+        if (widest(level) <= room) {
+          categoryLabels = level;
+          pad = Math.min(widest(level) / 2, 0.2 * plotW);
+        } else {
+          turned = true;
+          categoryLabels = x.categories.map(c => wrapText(c, P.labelFontSize, P.height * P.turnedLabelShare));
+          const thick = maxOf(categoryLabels.map(l => l.length), 1) * lh;
+          pad = Math.min(thick / 2, 0.2 * plotW);
+          const end = forBars(pad, plotW, n);
+          const finalStep = n > 1 ? (plotW - 2 * end) / (n - 1) : plotW;
+          labelEvery = Math.max(1, Math.ceil((thick + P.labelPad) / finalStep));
+        }
       } else {
-        turned = true;
-        categoryLabels = x.categories.map(c => wrapText(c, P.labelFontSize, P.height * P.turnedLabelShare));
-        const thick = maxOf(categoryLabels.map(l => l.length), 1) * lh;
-        pad = Math.min(thick / 2, 0.2 * plotW);
-        const end = forBars(pad, plotW, n);
-        const finalStep = n > 1 ? (plotW - 2 * end) / (n - 1) : plotW;
-        labelEvery = Math.max(1, Math.ceil((thick + P.labelPad) / finalStep));
+        const padFor = (labels: string[]) => Math.min(maxOf(labels.map(labelWidth), 0) / 2, 0.2 * plotW);
+        xTicks = fittingTicks(x.min, x.max, labelWidth, labels => plotW - 2 * forBars(padFor(labels), plotW, barTicks));
+        categoryLabels = xTicks.map(t => [tickLabel(t)]);
+        pad = padFor(xTicks.map(tickLabel));
       }
-    } else {
-      const padFor = (labels: string[]) => Math.min(maxOf(labels.map(labelWidth), 0) / 2, 0.2 * plotW);
-      xTicks = fittingTicks(x.min, x.max, labelWidth, (labels, count) => plotW - 2 * forBars(padFor(labels), plotW, count));
-      categoryLabels = xTicks.map(t => [tickLabel(t)]);
-      pad = padFor(xTicks.map(tickLabel));
+      const labelsBelow = turned ? widest(categoryLabels) : maxOf(categoryLabels.map(l => l.length), 1) * lh;
+      const below = tickBand + labelsBelow + axisTitleBlock(xTitle);
+      plotY0 = top;
+      const natural = Math.max(P.minPlot, legendHeight, height - m - below - plotY0);
+      const titleLength = linesWidth(yTitle, P.axisTitleFontSize);
+      if (titleLength > natural + 0.01 && pass < 3) { wrapTo = natural; continue; }
+      // A word of the title longer than the plot is high: the plot grows to it
+      plotY1 = plotY0 + Math.max(natural, titleLength);
+      height = plotY1 + below + m;
+      break;
     }
-    const labelsBelow = turned ? widest(categoryLabels) : maxOf(categoryLabels.map(l => l.length), 1) * lh;
-    const below = tickBand + labelsBelow + axisTitleBlock(xTitle);
-    plotY0 = top;
-    plotY1 = Math.max(plotY0 + P.minPlot, plotY0 + legendHeight, height - m - below);
-    height = plotY1 + below + m;
     valuePad = Math.min(lh / 2, 0.2 * (plotY1 - plotY0));
     const plotH = plotY1 - plotY0;
     valueTicks = fittingTicks(vMin, vMax, () => lh, () => plotH - 2 * valuePad);
@@ -195,17 +210,18 @@ export function renderXYChart(chart: XYChart): Scene {
       let h = Math.max(plotY1 - plotY0, n * need);
       for (let i = 0; i < 30 && stepFor(h) < need; i++) h = Math.max(h + 1, h * need / stepFor(h));
       plotY1 = plotY0 + h;
-      pad = Math.min(block / 2, 0.2 * h);
     } else {
       const plotH = plotY1 - plotY0;
       const base = Math.min(lh / 2, 0.2 * plotH);
-      xTicks = fittingTicks(x.min, x.max, () => lh, (_, count) => plotH - 2 * forBars(base, plotH, count));
+      xTicks = fittingTicks(x.min, x.max, () => lh, () => plotH - 2 * forBars(base, plotH, barTicks));
       categoryLabels = xTicks.map(t => [tickLabel(t)]);
-      pad = base;
     }
+    xTitle = x.title ? wrapText(x.title, P.axisTitleFontSize, plotY1 - plotY0) : [];
+    // A word of the title longer than the plot is high: the plot grows to it
+    plotY1 = Math.max(plotY1, plotY0 + linesWidth(xTitle, P.axisTitleFontSize));
     height = plotY1 + m;
     const plotH = plotY1 - plotY0;
-    xTitle = x.title ? wrapText(x.title, P.axisTitleFontSize, plotH) : [];
+    pad = Math.min((x.kind === 'band' ? maxOf(categoryLabels.map(l => l.length), 1) : 1) * lh / 2, 0.2 * plotH);
     const left = axisTitleBlock(xTitle) + widest(categoryLabels) + tickBand;
     plotX0 = m + left;
     plotX1 = Math.max(plotX0 + P.minPlot, width - m - legendWidth);
@@ -216,12 +232,11 @@ export function renderXYChart(chart: XYChart): Scene {
     valuePad = padFor(valueTicks.map(tickLabel));
   }
   const valueLabels = valueTicks.map(tickLabel);
-  const ticksAlong = x.kind === 'band' ? n : xTicks.length;
 
   // The category axis: from its start (left, or top) to its end
   const [c0, c1] = horizontal ? [plotY0, plotY1] : [plotX0, plotX1];
-  pad = forBars(pad, c1 - c0, ticksAlong);
-  const barWidth = Math.min(2 * pad, (c1 - c0 - 2 * pad) / Math.max(1, ticksAlong)) * (1 - P.barGap);
+  pad = forBars(pad, c1 - c0, barTicks);
+  let barWidth = Math.min(2 * pad, (c1 - c0 - 2 * pad) / Math.max(1, barTicks)) * (1 - P.barGap);
   const along: (v: number) => number = x.kind === 'band'
     ? (i => n > 1 ? c0 + pad + i * (c1 - c0 - 2 * pad) / (n - 1) : (c0 + c1) / 2)
     // A numeric x-axis on the left runs bottom to top, as Mermaid's does
@@ -231,6 +246,15 @@ export function renderXYChart(chart: XYChart): Scene {
   /** A point's place, as (x, y) */
   const place = (a: number, v: number): [number, number] => horizontal ? [v, a] : [a, v];
   const drawn = (s: XYSeries) => s.points.filter(p => s.on === x.kind && (x.kind !== 'band' || p.x < n));
+  // On a numeric axis, no wider than a plot's bars are apart, so they
+  // don't run into each other where it has more values than ticks
+  if (x.kind === 'linear') {
+    for (const sr of chart.series) {
+      if (sr.type !== 'bar') continue;
+      const at = drawn(sr).map(p => along(p.x));
+      for (let i = 1; i < at.length; i++) barWidth = Math.min(barWidth, Math.abs(at[i] - at[i - 1]) * (1 - P.barGap));
+    }
+  }
 
   const shapes: Shape[] = [];
   if (title.length) {

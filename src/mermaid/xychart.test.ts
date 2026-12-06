@@ -233,6 +233,7 @@ describe('XY charts: drawing', () => {
     const s = scene(SALES);
     const b = plotBox(s);
     expect(s.width).toBe(P.width);
+    expect(s.height).toBe(P.height);
     // The y-axis line on the plot's left, the x-axis line along its bottom, meeting at the corner
     expect(b.horizontal.x1).toBeCloseTo(b.x0, 5);
     expect(b.horizontal.y1).toBeCloseTo(b.y1, 5);
@@ -408,6 +409,44 @@ describe('XY charts: drawing', () => {
     const shown = values.map(t => Number(t.lines[0]));
     expect(Array.from({ length: 9 }, (_, c) => niceTicks(4000000, 11000000, c + 1)).some(t => JSON.stringify(t) === JSON.stringify(shown))).toBe(true);
     expectLabelsApart(s);
+  });
+
+  it('sizes bars on a numeric x-axis by Mermaid\'s ticks, not by the fewer it labels, and keeps them apart', () => {
+    const box = (r: Rect) => ({ x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h });
+    for (const body of [
+      '\n  x-axis 4000000000 --> 11000000000\n  bar [1, 2, 3, 4, 5, 6, 7, 8]',
+      ' horizontal\n  x-axis 4000000000 --> 11000000000\n  bar [1, 2, 3, 4, 5, 6, 7, 8]',
+      '\n  x-axis 0 --> 10\n  bar [' + Array.from({ length: 30 }, (_, i) => i + 1).join(', ') + ']',
+    ]) {
+      const s = scene(body);
+      const rects = bars(s);
+      for (let i = 1; i < rects.length; i++) expect(overlaps(box(rects[i - 1]), box(rects[i])), body + ' ' + i).toBe(false);
+      expectLabelsApart(s, body);
+    }
+    // Labelled with fewer ticks than Mermaid's, the bars as wide as Mermaid's ten-tick axis makes them
+    const s = scene('\n  x-axis 4000000000 --> 11000000000\n  bar [1, 2, 3, 4, 5, 6, 7, 8]');
+    const b = plotBox(s);
+    const labelled = textsOfSize(s, P.labelFontSize).filter(t => t.anchor === 'middle').length;
+    const all = niceTicks(4000000000, 11000000000).length;
+    expect(labelled).toBeLessThan(all);
+    expect(bars(s)[0].w).toBeLessThan((b.x1 - b.x0) / all);
+  });
+
+  it('wraps the y-axis title to the plot\'s height once its labels are turned, and keeps it inside', () => {
+    const cats = [...MONTHS.slice(0, 8), 'SeptemberInternational', ...MONTHS.slice(9)];
+    const s = scene('\n  x-axis [' + cats.join(', ') + ']\n  y-axis "Total Monthly Bookings in the Northeastern United States"\n  bar "Bookings" [' + cats.map((_, i) => i + 1).join(', ') + ']');
+    const b = plotBox(s);
+    const yTitle = textsOfSize(s, P.axisTitleFontSize).find(t => t.rotate)!;
+    expect(textBox(yTitle).y1 - textBox(yTitle).y0).toBeLessThanOrEqual(b.y1 - b.y0 + 0.01);
+    expect(yTitle.lines.length).toBe(2);
+    // Wrapped, not grown: the picture keeps its size
+    expect(s.height).toBe(P.height);
+    expectInside(s);
+    // A title of one word longer than the plot is high: the plot grows to hold it
+    const long = scene('\n  y-axis "' + 'W'.repeat(60) + '"\n  line [1, 2]');
+    expectInside(long);
+    const sideways = scene(' horizontal\n  x-axis "' + 'W'.repeat(60) + '" [a, b]\n  bar [1, 2]');
+    expectInside(sideways);
   });
 
   it('keeps every axis\'s labels apart', () => {
