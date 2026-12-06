@@ -31,6 +31,8 @@ import { renderGitGraph } from './gitgraph-render';
 import { wallClockNow } from './clock';
 import { parseQuadrantChart } from './quadrant-parse';
 import { renderQuadrantChart } from './quadrant-render';
+import { parseRadar } from './radar-parse';
+import { renderRadar } from './radar-render';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { parseState } from './state-parse';
@@ -204,7 +206,13 @@ const KINDS: DiagramKind[] = [
   { header: /^packet(-beta)?\b/, kind: 'packet diagram' },
   { header: /^kanban\b/, kind: 'Kanban board' },
   { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
-  { header: /^radar(-beta)?\b/, kind: 'radar chart' },
+  {
+    // Mermaid 12 reads radar-beta only
+    header: /^radar-beta\b/, kind: 'radar chart', draw: (body, firstLine, frontMatter) => {
+      const chart = parseRadar(body, firstLine, frontMatter);
+      return chart.axes.length === 0 ? undefined : renderRadar(chart);
+    },
+  },
   { header: /^treemap(-beta)?\b/, kind: 'treemap' },
   {
     header: /^venn-beta\b/, kind: 'Venn diagram', draw: (body, firstLine, frontMatter) => {
