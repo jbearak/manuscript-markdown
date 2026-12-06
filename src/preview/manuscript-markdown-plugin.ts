@@ -44,6 +44,7 @@ import { REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
+import { diagramContext, diagramLink } from '../diagram-view';
 import { diagramFigure } from '../mermaid/cell-options';
 import { isMermaidInfo } from '../mermaid/info';
 
@@ -64,6 +65,9 @@ export interface ManuscriptMarkdownIt extends MarkdownIt {
    *  it can't (see mermaid/index.ts). Set by the extension, so a parser
    *  without it, as the language server's, shows the fence as code and
    *  takes in no renderer */
+  /** Where the preview's Open Diagram button links to: the extension's
+   *  URI handler, as vscode://publisher.name (see diagram-view.ts) */
+  manuscriptDiagramLinkBase?: string;
   manuscriptDiagrams?: (source: string, font?: string) => { ok: true; svg: string; kind: string } | { ok: false; error: string };
 }
 
@@ -2689,6 +2693,8 @@ function captionsRule(state: StateCore): void {
       const figure = mermaidFigureTokens(state, token);
       if (!figure) continue;
       const caption = figureCaption(figure.label, figure.caption);
+      // Its tab's title, as Open Diagram opens it
+      token.meta = { ...(token.meta || {}), diagramTitle: captionLabelText(options.figTitle, number) };
       // The diagram, drawn by the fence's rule, in the figure, whose lines
       // are the fence's
       const open = Object.assign(new state.Token('paragraph_open', 'figure', 1), { map: token.map, block: true, meta: { ...(token.meta || {}), mermaidLabelLine: figure.labelLine } });
@@ -3245,6 +3251,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // fence rule, which in VS Code 1.121 and later can draw Mermaid itself,
   // so the preview never shows a diagram export can't write.
   const hostFence = md.renderer.rules.fence;
+  // Codicon's open-preview, as VS Code's own diagrams' button has
+  const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
     const draw = md.manuscriptDiagrams;
@@ -3253,8 +3261,16 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     if (result.ok) {
+      const kind = result.kind[0].toUpperCase() + result.kind.slice(1);
+      // Open Diagram, on its right-click menu and as a button, where the
+      // extension can open it (see diagram-view.ts)
+      const request = { source: token.content, font: (env as PreviewEnvironment).diagramFont, title: token.meta?.diagramTitle ?? kind };
+      const context = md.manuscriptDiagramLinkBase !== undefined ? ' data-vscode-context="' + md.utils.escapeHtml(diagramContext(request)) + '"' : '';
+      const open = md.manuscriptDiagramLinkBase !== undefined
+        ? '<a class="manuscript-mermaid-open" href="' + md.utils.escapeHtml(diagramLink(md.manuscriptDiagramLinkBase, request)) + '" title="Open Diagram" aria-label="Open diagram">' + OPEN_DIAGRAM_ICON + '</a>'
+        : '';
       // In a figure, whose element has the fence's line, none of its own
-      return '<div class="manuscript-mermaid' + (line ? ' code-line' : '') + '"' + line + ' role="img" aria-label="' + md.utils.escapeHtml(diagramFigure(token.content).alt ?? result.kind[0].toUpperCase() + result.kind.slice(1)) + '">' + result.svg + '</div>\n';
+      return '<div class="manuscript-mermaid' + (line ? ' code-line' : '') + '"' + line + context + '><div role="img" aria-label="' + md.utils.escapeHtml(diagramFigure(token.content).alt ?? kind) + '">' + result.svg + '</div>' + open + '</div>\n';
     }
     return '<pre class="code-line"' + line + '><code class="language-mermaid">' + md.utils.escapeHtml(token.content) + '</code></pre>\n'
       + '<div class="manuscript-mermaid-error">Mermaid: ' + md.utils.escapeHtml(result.error) + '</div>\n';

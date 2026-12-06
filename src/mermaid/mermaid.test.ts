@@ -438,7 +438,7 @@ describe('preview', () => {
 
   it('shows a diagram as the SVG export writes, on the fence\'s line', () => {
     const html = render('Text\n\n```mermaid\ngraph LR\n  A --> B\n```\n');
-    expect(html).toContain('<div class="manuscript-mermaid code-line" data-line="2" role="img" aria-label="Flowchart"><svg ');
+    expect(html).toContain('<div class="manuscript-mermaid code-line" data-line="2"><div role="img" aria-label="Flowchart"><svg ');
     expect(html).toContain(draw('graph LR\n  A --> B\n').svg);
   });
 
@@ -530,7 +530,7 @@ describe('captions', () => {
     const md = 'See @fig-flow.\n\n![Map](map.png){#fig-map}\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: "Patient *flow*"\n%%| fig-alt: Arms\n') + '\n';
     const html = preview(md);
     expect(html).toContain('<a href="#fig-flow" class="manuscript-markdown-cross-reference">Figure 2</a>');
-    expect(html).toContain('<figure id="fig-flow" class="manuscript-markdown-figure"><div class="manuscript-mermaid" role="img" aria-label="Arms"><svg/></div>\n<figcaption>Figure 2: Patient <em>flow</em></figcaption></figure>');
+    expect(html).toContain('<figure id="fig-flow" class="manuscript-markdown-figure"><div class="manuscript-mermaid"><div role="img" aria-label="Arms"><svg/></div></div>\n<figcaption>Figure 2: Patient <em>flow</em></figcaption></figure>');
     expect(preview('---\nfig-cap-location: top\n---\n\n' + flow('%%| label: fig-flow\n%%| fig-cap: A\n') + '\n')).toMatch(/<figure [^>]*><figcaption>Figure 1: A<\/figcaption><div class="manuscript-mermaid"/);
     // Nor in a quote, as export draws none there
     expect(preview('> ' + flow('%%| label: fig-q\n%%| fig-cap: Q\n').replace(/\n/g, '\n> ') + '\n')).not.toContain('<figure');
