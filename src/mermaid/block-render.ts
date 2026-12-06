@@ -212,14 +212,22 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const dir = { x: dx / len, y: dy / len }, back = { x: -dir.x, y: -dir.y };
     const start = rayExit(a.c, dir, a.outline), end = rayExit(z.c, back, z.outline);
     const width = e.stroke === 'thick' ? T.thickWidth : T.edgeWidth;
-    const headSize = T.arrowLength * Math.max(1, Math.sqrt(width / T.edgeWidth));
+    // The marks shrink to fit the gap between the blocks, where it's
+    // shorter than they are, so the line never runs back past itself
+    const gap = (end.x - start.x) * dir.x + (end.y - start.y) * dir.y;
+    const full = T.arrowLength * Math.max(1, Math.sqrt(width / T.edgeWidth));
+    const length = (end: EdgeEnd) => end === 'arrow' ? full : end === 'circle' ? T.circleHead * 2 : end === 'cross' ? T.crossHead * 1.06 : 0;
+    const marks = length(e.head) + length(e.tail);
+    const k = marks > gap ? Math.max(0, gap) / marks : 1, headSize = full * k;
     // The line stops at a head's base
-    const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 : 0;
+    const cut = (end: EdgeEnd) => end === 'arrow' ? headSize * 0.85 : end === 'circle' ? T.circleHead * 2 * k : 0;
     const p0 = { x: start.x + dir.x * cut(e.tail), y: start.y + dir.y * cut(e.tail) };
     const p1 = { x: end.x - dir.x * cut(e.head), y: end.y - dir.y * cut(e.head) };
-    shapes.push({ kind: 'path', d: 'M' + num(p0.x) + ' ' + num(p0.y) + ' L' + num(p1.x) + ' ' + num(p1.y), paint: { fill: 'none', stroke: T.edgeColor, strokeWidth: width, dash: e.stroke === 'dotted' ? T.dottedDash : undefined } });
-    pushHead(shapes, e.head, end, dir, T.edgeColor, width, headSize);
-    pushHead(shapes, e.tail, start, back, T.edgeColor, width, headSize);
+    if (gap > 0) {
+      shapes.push({ kind: 'path', d: 'M' + num(p0.x) + ' ' + num(p0.y) + ' L' + num(p1.x) + ' ' + num(p1.y), paint: { fill: 'none', stroke: T.edgeColor, strokeWidth: width, dash: e.stroke === 'dotted' ? T.dottedDash : undefined } });
+      pushHead(shapes, e.head, end, dir, T.edgeColor, width, headSize, k);
+      pushHead(shapes, e.tail, start, back, T.edgeColor, width, headSize, k);
+    }
     if (e.label) {
       const l = edgeLabel(e.label);
       const at = { x: (a.c.x + z.c.x) / 2, y: (a.c.y + z.c.y) / 2 };

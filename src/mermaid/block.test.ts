@@ -400,6 +400,22 @@ describe('block diagrams: layout', () => {
     expect(label.x).toBeCloseTo((a.x0 + a.x1 + b.x0 + b.x1) / 4);
   });
 
+  it('keeps an edge and its heads in the gap between blocks next to each other', () => {
+    // x and o before a link are marks only after a label (before one they're names)
+    for (const link of ['==>', '<-->', '-->', '<==>', '--o', '==x', '-- "l" o--o', '-- "l" x--x', '== "l" x==>']) {
+      const s = scene('block\n  A B\n  A ' + link + ' B');
+      const a = boxOf(s, 'A'), b = boxOf(s, 'B');
+      const [line] = strokes(s);
+      const n = numbers(line.d);
+      expect(n[2], link).toBeGreaterThanOrEqual(n[0]);
+      for (const x of s.shapes.filter(x => x.kind !== 'text' && x !== line && !(x.kind === 'rect' && (x.paint.fill === F.nodeFill || x.paint.fill === F.labelFill)))) {
+        const bx = x.kind === 'line' ? { x0: Math.min(x.x1, x.x2), x1: Math.max(x.x1, x.x2) } : boxOfShape(x)!;
+        expect(bx.x0, link).toBeGreaterThanOrEqual(a.x1 - 0.01);
+        expect(bx.x1, link).toBeLessThanOrEqual(b.x0 + 0.01);
+      }
+    }
+  });
+
   it('draws thick, dotted and headless edges as flowcharts do', () => {
     const s = scene('block\n  A space B space C space D\n  A==>B\n  B-.->C\n  C---D');
     const [thick, dotted, plain] = strokes(s);
