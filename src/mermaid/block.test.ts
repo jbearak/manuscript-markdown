@@ -467,7 +467,8 @@ describe('block diagrams: layout', () => {
   });
 
   it('draws an edge from a block to itself as a loop beside it, with its label', () => {
-    const s = scene('block\n  A B\n  A -- "again" --> A\n  A --> A');
+    // Out of its right side where nothing is there
+    const s = scene('block\n  A\n  A -- "again" --> A\n  A --> A');
     const a = boxOf(s, 'A'), label = textOf(s, 'again');
     const loops = strokes(s).filter(x => x.d.includes('C'));
     expect(loops).toHaveLength(2);
@@ -478,6 +479,35 @@ describe('block diagrams: layout', () => {
     }
     expect(label.x).toBeGreaterThan(a.x1);
     expect(heads(s)).toHaveLength(2);
+  });
+
+  it('puts a loop on a side of its block with room for it and its label, widening the grid where none has', () => {
+    /** Points along a path's cubics */
+    const curve = (d: string) => {
+      const n = numbers(d), out: Array<[number, number]> = [];
+      for (let i = 2; i + 5 < n.length; i += 6) {
+        const [x0, y0] = [n[i - 2], n[i - 1]], [c1x, c1y, c2x, c2y, x3, y3] = n.slice(i, i + 6);
+        for (let t = 0; t <= 1; t += 0.05) {
+          const u = 1 - t;
+          out.push([u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x3, u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y3]);
+        }
+      }
+      return out;
+    };
+    const sources = [
+      ['block\n  A B\n  A -- "again" --> A', 'A', ['B']],
+      ['block\n  B A\n  A -- "again" --> A', 'A', ['B']],
+      ['block\n  columns 3\n  a b c\n  d X e\n  f g h\n  X -- "self" --> X\n  X --> X', 'X', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']],
+    ] as const;
+    for (const [src, own, others] of sources) {
+      const s = scene(src);
+      const loops = strokes(s).filter(x => x.d.includes('C'));
+      expect(loops.length, src).toBeGreaterThan(0);
+      const boxes = others.map(o => boxOf(s, o));
+      for (const l of loops) for (const [x, y] of curve(l.d)) for (const b of boxes) expect(inside({ x0: x, y0: y, x1: x, y1: y }, { x0: b.x0 + 0.5, y0: b.y0 + 0.5, x1: b.x1 - 0.5, y1: b.y1 - 0.5 }), src).toBe(false);
+      const labelBoxes = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === F.labelFill).map(x => boxOfShape(x)!);
+      for (const l of labelBoxes) for (const b of [...boxes, boxOf(s, own)]) expect(overlaps(l, b), src).toBe(false);
+    }
   });
 
   it('starts and ends a loop on its block\'s outline, not its box', () => {

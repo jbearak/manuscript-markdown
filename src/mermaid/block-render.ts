@@ -15,8 +15,9 @@
 // it would cover a block, a mark or a label), drawn over the blocks (one
 // between a block and a composite it's in from the block to the
 // composite's side, out the way the block is from its middle); an
-// edge from a block to itself is a loop beside it, with its label, where
-// Mermaid's runs from the block's center to its center.
+// edge from a block to itself is a loop beside it, with its label, on a
+// side with room for them (see loopSides), where Mermaid's runs from the
+// block's center to its center.
 //
 // Unlike Mermaid, a composite's label is in a band above its cells, not
 // behind them at its middle.
@@ -24,7 +25,7 @@
 import { maxOf, pushAll } from '../arrays';
 import { MermaidError, type StyleProps } from './common';
 import type { Block, BlockDiagram, ArrowDirection } from './block-parse';
-import { fitShapes, loopPath, rayExit, selfLoop } from './drawing';
+import { fitShapes, loopPath, rayExit, selfLoop, selfLoopRoom } from './drawing';
 import { geometry } from './flowchart-render';
 import { edgeLabel, pushHead, type EdgeEnd, type Point } from './graph-render';
 import { num, type Paint, type Scene, type Shape } from './scene';
@@ -189,6 +190,11 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     return out;
   }
 
+  /** The gaps between a composite's columns and between its rows: the
+   *  padding, or more where a block's loop needs the room (see below) */
+  const gapX = new Map<string, number>(), gapY = new Map<string, number>();
+  const gx = (b: Block) => gapX.get(b.id) ?? pad, gy = (b: Block) => gapY.get(b.id) ?? pad;
+
   const sizes = new Map<string, Size>();
   /** A block's own size: its shape's around its label, or a composite's
    *  around its grid */
@@ -200,8 +206,8 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
       const g = gridOf(b), m = measure(b);
       const { tw } = textSize(b);
       size = {
-        width: Math.max(g.columns * (m.columnWidth + pad) + pad, b.label ? tw + 2 * pad : 0),
-        height: m.rows.reduce((sum, h) => sum + h + pad, pad) + band(b),
+        width: Math.max(g.columns ? g.columns * m.columnWidth + (g.columns - 1) * gx(b) + 2 * pad : pad, b.label ? tw + 2 * pad : 0),
+        height: (g.rows ? m.rows.reduce((sum, h) => sum + h, 0) + (g.rows - 1) * gy(b) + 2 * pad : pad) + band(b),
       };
     } else if (b.kind === 'arrow') {
       // Its outline's size, tips and all, as Mermaid measures it
@@ -247,12 +253,12 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
       const extra = Math.max(0, box.height - natural(b).height) / g.rows;
       const rowTop: number[] = [];
       let y = box.y + band(b) + pad;
-      for (const h of m.rows) { rowTop.push(y); y += h + extra + pad; }
-      const cw = (box.width - pad - g.columns * pad) / g.columns;
+      for (const h of m.rows) { rowTop.push(y); y += h + extra + gy(b); }
+      const cw = (box.width - 2 * pad - (g.columns - 1) * gx(b)) / g.columns;
       for (const cell of g.cells) {
         parentOf.set(cell.id, b.id);
         const rowH = m.rows[cell.row] + extra, h = extra > 1e-9 ? rowH : m.heights.get(cell.id)!;
-        place(block(cell.id), { x: box.x + pad + cell.col * (cw + pad), y: rowTop[cell.row] + (rowH - h) / 2, width: cell.span * cw + (cell.span - 1) * pad, height: h });
+        place(block(cell.id), { x: box.x + pad + cell.col * (cw + gx(b)), y: rowTop[cell.row] + (rowH - h) / 2, width: cell.span * cw + (cell.span - 1) * gx(b), height: h });
       }
       return;
     }
@@ -277,19 +283,72 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     placed.set(b.id, { c, outline: geo.outline.map(([x, y]) => [x + c.x, y + c.y] as const) });
   }
 
-  const size = natural(d.root);
-  if (size.width * size.height > 1e8) throw new MermaidError('Diagram too large to draw');
-  place(d.root, { x: 0, y: 0, ...size });
+  /** Every block placed, afresh */
+  const layout = () => {
+    sizes.clear(); measured.clear(); placed.clear(); parentOf.clear();
+    shapes.length = 0;
+    const size = natural(d.root);
+    if (size.width * size.height > 1e8) throw new MermaidError('Diagram too large to draw');
+    place(d.root, { x: 0, y: 0, ...size });
+  };
+  const boundsOf = (outline: ReadonlyArray<readonly [number, number]>): Bounds => {
+    const xs = outline.map(q => q[0]), ys = outline.map(q => q[1]);
+    return { x0: -maxOf(xs.map(x => -x)), y0: -maxOf(ys.map(y => -y)), x1: maxOf(xs), y1: maxOf(ys) };
+  };
+
+  // A block's edges to itself are loops, one after another along one of
+  // its sides (see drawing.ts): the first of its right, left, top and
+  // bottom with room for them and their labels before the next block;
+  // where none has, the one with the most, and the gaps of the composite
+  // the block is in are widened that way to make the room
+  type Side = 'right' | 'left' | 'top' | 'bottom';
+  const loops = new Map<string, BlockDiagram['edges']>();
+  for (const e of d.edges) if (e.from === e.to && d.blocks.has(e.from)) loops.set(e.from, [...(loops.get(e.from) ?? []), e]);
+  const loopLabels = new Map([...loops].map(([id, list]) => [id, list.map(e => e.label ? edgeLabel(e.label) : undefined)]));
+  const sideOf = (id: string): { side: Side; room: number; need: number } => {
+    const own = boundsOf(placed.get(id)!.outline);
+    const others = [...placed].filter(([o]) => o !== id && block(o).kind !== 'composite').map(([, p]) => boundsOf(p.outline));
+    const room = (side: Side) => {
+      let r = Infinity;
+      for (const o of others) {
+        const across = side === 'left' || side === 'right' ? o.y0 < own.y1 && o.y1 > own.y0 : o.x0 < own.x1 && o.x1 > own.x0;
+        if (!across) continue;
+        const gap = side === 'right' ? o.x0 - own.x1 : side === 'left' ? own.x0 - o.x1 : side === 'bottom' ? o.y0 - own.y1 : own.y0 - o.y1;
+        if (gap >= -0.5) r = Math.min(r, gap);
+      }
+      return r;
+    };
+    const need = (side: Side) => side === 'left' || side === 'right'
+      ? selfLoopRoom(loopLabels.get(id)!, true, T.loopSize, own.y1 - own.y0).out
+      : selfLoopRoom(loopLabels.get(id)!, false, T.loopSize, own.x1 - own.x0).out;
+    const sides: Side[] = ['right', 'left', 'top', 'bottom'];
+    const fits = sides.find(sd => room(sd) >= need(sd));
+    const side = fits ?? sides.reduce((a, b) => room(b) - need(b) > room(a) - need(a) ? b : a);
+    return { side, room: room(side), need: need(side) };
+  };
+  const loopSides = new Map<string, Side>();
+  for (let round = 0; ; round++) {
+    layout();
+    loopSides.clear();
+    let widened = false;
+    const before = { x: new Map(gapX), y: new Map(gapY) };
+    for (const id of loops.keys()) {
+      const { side, room, need } = sideOf(id);
+      loopSides.set(id, side);
+      if (room >= need || round >= 3) continue;
+      const parent = parentOf.get(id)!, across = side === 'left' || side === 'right';
+      const gaps = across ? gapX : gapY, was = (across ? before.x : before.y).get(parent) ?? pad;
+      gaps.set(parent, Math.max(gaps.get(parent) ?? pad, was + need - room + 1));
+      widened = true;
+    }
+    if (!widened) break;
+  }
 
   const labels: Shape[] = [];
   /** What an edge's label must not cover: blocks (not composites), marks,
    *  and the labels placed before it */
   const obstacles: Bounds[] = [];
-  for (const [id, p] of placed) {
-    if (block(id).kind === 'composite') continue;
-    const xs = p.outline.map(q => q[0]), ys = p.outline.map(q => q[1]);
-    obstacles.push({ x0: -maxOf(xs.map(x => -x)), y0: -maxOf(ys.map(y => -y)), x1: maxOf(xs), y1: maxOf(ys) });
-  }
+  for (const [id, p] of placed) if (block(id).kind !== 'composite') obstacles.push(boundsOf(p.outline));
   const pushMarks = (from: number) => {
     for (let i = from; i < shapes.length; i++) { const b = markBounds(shapes[i]); if (b) obstacles.push(b); }
   };
@@ -311,18 +370,17 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   };
   const edgeWidth = (e: BlockDiagram['edges'][number]) => e.stroke === 'thick' ? T.thickWidth : T.edgeWidth;
   const edgePaint = (e: BlockDiagram['edges'][number]): Paint => ({ fill: 'none', stroke: T.edgeColor, strokeWidth: edgeWidth(e), dash: e.stroke === 'dotted' ? T.dottedDash : undefined });
-  // A block's edges to itself: loops out of its right side, one after
-  // another down it, each with its label beside it (see drawing.ts)
-  const loops = new Map<string, BlockDiagram['edges']>();
-  for (const e of d.edges) if (e.from === e.to && placed.has(e.from)) loops.set(e.from, [...(loops.get(e.from) ?? []), e]);
   for (const [id, list] of loops) {
     const { outline } = placed.get(id)!;
-    const xs = outline.map(p => p[0]), ys = outline.map(p => p[1]);
-    const x0 = -maxOf(xs.map(x => -x)), x1 = maxOf(xs), y0 = -maxOf(ys.map(y => -y)), y1 = maxOf(ys);
+    const { x0, y0, x1, y1 } = boundsOf(outline);
     const c = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
-    const sizes = list.map(e => e.label ? edgeLabel(e.label) : undefined);
+    const sizes = loopLabels.get(id)!, side = loopSides.get(id)!;
+    // Drawn right or below, and turned over for left or above
+    const flip = (q: Point): Point => side === 'left' ? { x: 2 * c.x - q.x, y: q.y } : side === 'top' ? { x: q.x, y: 2 * c.y - q.y } : q;
+    const turn = (v: Point): Point => side === 'left' ? { x: -v.x, y: v.y } : side === 'top' ? { x: v.x, y: -v.y } : v;
     list.forEach((e, k) => {
-      const loop = selfLoop(c, x1 - x0, y1 - y0, k, sizes, true, T.loopSize);
+      const drawn = selfLoop(c, x1 - x0, y1 - y0, k, sizes, side === 'left' || side === 'right', T.loopSize);
+      const loop = { start: flip(drawn.start), back: flip(drawn.back), out: turn(drawn.out), reach: turn(drawn.reach), label: drawn.label && flip(drawn.label) };
       // Its ends on the shape's outline, not its box's side: where a line
       // out of the side, through the block's middle, leaves the shape
       const onOutline = (q: Point) => rayExit({ x: loop.out.x ? c.x : q.x, y: loop.out.y ? c.y : q.y }, loop.out, outline);
