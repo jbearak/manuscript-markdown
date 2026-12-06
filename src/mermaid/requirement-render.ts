@@ -37,23 +37,25 @@ function mergeStyle(...styles: StyleProps[]): StyleProps {
   return out;
 }
 
-/** A requirement's or element's box, sized to its text */
-function requirementBox(n: RequirementNode, style: StyleProps): Placed {
+/** A requirement's or element's box, sized to its text, at least `minW`
+ *  wide and `minH` tall: a box with fields keeps its text at the top, one
+ *  without in the middle */
+function requirementBox(n: RequirementNode, style: StyleProps, minW: number, minH: number): Placed {
   const color = style.color ?? T.textColor;
   const type = ('«' + n.type + '»').split('\n');
   const name = n.label.split('\n');
   const fields = n.fields.map(([k, v]) => wrapText(k + ': ' + v, T.fieldFontSize, T.wrapWidth, style.bold));
   let tw = Math.max(linesWidth(type, T.typeFontSize), linesWidth(name, T.nameFontSize, true));
   for (const f of fields) tw = Math.max(tw, linesWidth(f, T.fieldFontSize, style.bold));
-  const w = Math.max(T.minWidth, tw + 2 * T.padX);
+  const w = Math.max(T.minWidth, tw + 2 * T.padX, minW);
   const head = 2 * T.padY + type.length * T.typeLineHeight + name.length * T.nameLineHeight;
   const body = fields.length ? T.fieldGap + T.padY + fields.reduce((s, f) => s + f.length * T.fieldLineHeight, 0) : 0;
-  const h = head + body;
+  const h = Math.max(head + body, minH);
   return {
     w, h, draw: (cx, cy) => {
-      const x = cx - w / 2, y = cy - h / 2;
+      const x = cx - w / 2, y = cy - h / 2 + (fields.length ? 0 : (h - head) / 2);
       const paint: Paint = { fill: style.fill ?? T.boxFill, stroke: style.stroke ?? T.boxStroke, strokeWidth: style.strokeWidth ?? T.boxStrokeWidth, dash: style.dash };
-      const out: Shape[] = [{ kind: 'rect', x, y, w, h, paint }];
+      const out: Shape[] = [{ kind: 'rect', x, y: cy - h / 2, w, h, paint }];
       let at = y + T.padY;
       out.push({ kind: 'text', x: cx, y: at + type.length * T.typeLineHeight / 2, lines: type, size: T.typeFontSize, italic: style.italic, anchor: 'middle', color: style.color ?? T.typeColor, lineHeight: T.typeLineHeight });
       at += type.length * T.typeLineHeight;
@@ -98,12 +100,16 @@ export function renderRequirementDiagram(d: RequirementDiagram): Scene {
   const dir = d.direction;
   const vertical = dir === 'TB' || dir === 'BT';
 
+  const rels = d.relationships;
   const nodes = new Map<string, Placed>();
   for (const n of d.nodes.values()) {
     const style = mergeStyle(d.classDefs.get('default') ?? {}, ...n.classes.map(k => d.classDefs.get(k) ?? {}), n.style);
-    nodes.set(n.name, requirementBox(n, style));
+    // Wide enough across the ranks for its relationships' ends to be
+    // portGapMin apart, all of them on one face, so their marks stay apart
+    const ends = rels.filter(r => (r.from === n.name) !== (r.to === n.name)).length;
+    const portSide = ends > 1 ? (ends - 1) * T.portGapMin / T.portSpan : 0;
+    nodes.set(n.name, requirementBox(n, style, vertical ? portSide : 0, vertical ? 0 : portSide));
   }
-  const rels = d.relationships;
   const labels = rels.map(r => {
     const lines = ['«' + r.type + '»'];
     return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
@@ -175,7 +181,7 @@ export function renderRequirementDiagram(d: RequirementDiagram): Scene {
   for (const [key, list] of faces) {
     const id = key.slice(0, key.indexOf('\u0001'));
     const p = nodes.get(id)!, c = center.get(id)!;
-    const span = (vertical ? p.w : p.h) * 0.7;
+    const span = (vertical ? p.w : p.h) * T.portSpan;
     list.sort((a, b) => a.toward - b.toward || a.edge - b.edge);
     const gap = list.length > 1 ? Math.min(T.portGap, span / (list.length - 1)) : 0;
     list.forEach((end, k) => {

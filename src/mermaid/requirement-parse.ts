@@ -7,9 +7,11 @@
 //   body of `id`, `text`, `risk` (low, medium, high) and `verifymethod`
 //   (analysis, inspection, test, demonstration); an element is `element`,
 //   a name and a body of `type` and `docref`. The `{` ends the name's line
-//   and the `}` stands on a line of its own; each field is a line. A field
-//   given twice keeps its last value; a name defined twice, as either kind,
-//   keeps its first definition.
+//   and the `}` stands on a line of its own; each field is a line, a
+//   quoted value running on over lines to its closing quote. A field given
+//   twice keeps its first value (Mermaid's grammar sets the fields from the
+//   last up); a name defined twice, as either kind, keeps its first
+//   definition.
 // - The fields shown are those given, in Mermaid's order and words: ID,
 //   Text, Risk, Verification for a requirement; Type, Doc Ref for an
 //   element.
@@ -19,8 +21,11 @@
 //   after it (Mermaid can't draw one to a name it doesn't know).
 // - Names and values are quoted or not; an unquoted name stops at what
 //   Mermaid's lexer stops it at (`:`, `,`, `{`, `<`, `>`, `-`, `=`), an
-//   unquoted value is the rest of its line. Markdown emphasis in them is
-//   shown as plain text.
+//   unquoted value is the rest of its line, %% and all, but for a risk or a
+//   verification method, which a %% comment may follow, as it may a quoted
+//   value, a direction and a definition's {. Markdown emphasis in names and
+//   values is shown as plain text: its delimiters are dropped where
+//   markdown reads them as such, not an _ inside a word.
 // - Keywords and field names are read whatever their case, as Mermaid's
 //   lexer reads them.
 // - classDef, class, ::: (on a definition or after it) and style are read
@@ -89,10 +94,11 @@ const RELATIONSHIPS = 'contains|copies|derives|satisfies|verifies|refines|traces
  *  at, ending on no space (so the spaces after it are read once, not
  *  tried both ways on a long line) */
 const NAME = '"[^"\\n]*"|[\\p{L}\\p{N}_](?:[^:,{}<>\\-="\\n]*[^:,{}<>\\-="\\s])?';
-const DEFINITION = new RegExp('^(\\w+)\\s+(' + NAME + ')\\s*(?::::\\s*([^{]+?))?\\s*\\{$', 'iu');
+// Its classes start and end on no space, so no two runs of spaces overlap
+const DEFINITION = new RegExp('^(\\w+)\\s+(' + NAME + ')\\s*(?::::\\s*([^{\\s](?:[^{]*[^{\\s])?)\\s*)?\\{$', 'iu');
 const ARROW_RIGHT = new RegExp('^(' + NAME + ')\\s*-\\s*(' + RELATIONSHIPS + ')\\s*->\\s*(' + NAME + ')$', 'iu');
 const ARROW_LEFT = new RegExp('^(' + NAME + ')\\s*<-\\s*(' + RELATIONSHIPS + ')\\s*-\\s*(' + NAME + ')$', 'iu');
-const CLASS_SHORTHAND = new RegExp('^(' + NAME + ')\\s*:::\\s*(.+)$', 'u');
+const CLASS_SHORTHAND = new RegExp('^(' + NAME + ')\\s*:::\\s*(\\S.*)$', 'u');
 /** Names, with commas between and maybe spaces around them, then the rest */
 const ID_LIST = /^((?:"[^"]*"|[^\s,"]+)(?:\s*,\s*(?:"[^"]*"|[^\s,"]+))*)\s+(.+)$/;
 
@@ -103,15 +109,38 @@ function unquote(raw: string): string {
   return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
 }
 
-/** Text as shown: Mermaid reads it as markdown, whose emphasis markers
- *  (`**`, `__`, `*`, `_`) are dropped, its text drawn plain */
-function shown(raw: string): string {
-  return decodeLabel('`' + raw.replace(/__(.+?)__/g, '$1') + '`');
+const isWord = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+
+/** `s` without markdown's emphasis delimiters (runs of * or _), where
+ *  markdown reads them as such: an opening run before a non-space, a
+ *  closing one after one, paired with the latest open run like it; a run
+ *  of _ opens only after no letter or digit and closes only before none,
+ *  so one inside a word is text */
+function plain(s: string): string {
+  const parts = s.split(/(\*+|_+)/);
+  const open = new Map<string, number[]>();
+  const drop = new Set<number>();
+  for (let k = 1; k < parts.length; k += 2) {
+    const run = parts[k], before = parts[k - 1].slice(-1), after = parts[k + 1].charAt(0);
+    const under = run[0] === '_';
+    const canOpen = after !== '' && !/\s/.test(after) && !(under && isWord(before));
+    const canClose = before !== '' && !/\s/.test(before) && !(under && isWord(after));
+    const waiting = open.get(run);
+    if (canClose && waiting?.length) { drop.add(waiting.pop()!); drop.add(k); }
+    else if (canOpen) open.set(run, [...(waiting ?? []), k]);
+  }
+  return parts.filter((_, k) => !drop.has(k)).join('');
 }
 
-/** `a, "b c" ,d` as names */
+/** Text as shown: Mermaid reads it as markdown, whose emphasis is drawn
+ *  plain; <br> is a line break, entity codes their characters */
+function shown(raw: string): string {
+  return decodeLabel(plain(raw));
+}
+
+/** `a, "b, c" ,d` as names, at the commas outside quotes */
 function names(list: string): string[] {
-  return list.split(/\s*,\s*/).map(unquote).filter(Boolean);
+  return (list.match(/"[^"]*"|[^,"\s](?:[^,"]*[^,"\s])?/g) ?? []).map(unquote).filter(Boolean);
 }
 
 /** The requirement diagram in `source`, whose first line is its header */
@@ -133,7 +162,7 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
       continue;
     }
     let m: RegExpExecArray | null;
-    if ((m = /^direction\s+(TB|BT|LR|RL)\s*$/i.exec(text))) { d.direction = m[1].toUpperCase() as RequirementDirection; continue; }
+    if ((m = /^direction\s+(TB|BT|LR|RL)\s*(?:%%.*)?$/i.exec(text))) { d.direction = m[1].toUpperCase() as RequirementDirection; continue; }
     if ((m = /^(style|classDef|class)\s+(.*)$/i.exec(text))) {
       const kw = m[1].toLowerCase();
       const body = m[2].replace(/\s*;+$/, '');
@@ -151,7 +180,8 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
       }
       continue;
     }
-    if ((m = DEFINITION.exec(text)) && TYPES[m[1].toLowerCase()]) {
+    const definition = text.replace(/\{\s*%%.*$/, '{');
+    if (definition.endsWith('{') && (m = DEFINITION.exec(definition)) && TYPES[m[1].toLowerCase()]) {
       const kind = m[1].toLowerCase() === 'element' ? 'element' : 'requirement';
       const name = unquote(m[2]);
       const values = new Map<string, string>();
@@ -166,14 +196,26 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
         const f = /^(\w+)\s*:(.*)$/.exec(l);
         const field = f && FIELDS[kind].find(([k]) => k === f[1].toLowerCase());
         if (!f || !field) throw new MermaidError('Expected ' + (kind === 'element' ? 'type or docref' : 'id, text, risk or verifymethod') + ' in ' + name, at);
-        const value = unquote(f[2]);
-        if (!value) throw new MermaidError(f[1] + ' needs a value', at);
         const allowed = field[2];
+        let raw = f[2].trim(), value: string;
+        if (raw.startsWith('"')) {
+          // Quoted: on to the closing quote, over lines, then maybe a comment
+          let close = raw.indexOf('"', 1);
+          while (close < 0) {
+            if (++i >= lines.length) throw new MermaidError('A quote with no end', at);
+            const next = lines[i].replace(/\r$/, '').trim(), q = next.indexOf('"');
+            if (q >= 0) close = raw.length + 1 + q;
+            raw += '\n' + next;
+          }
+          if (!/^\s*(?:%%.*)?$/.test(raw.slice(close + 1))) throw new MermaidError('Unexpected text after the quoted ' + f[1], at);
+          value = raw.slice(1, close);
+        } else value = allowed ? raw.replace(/\s*%%.*$/, '') : raw;
+        if (!value) throw new MermaidError(f[1] + ' needs a value', at);
         if (allowed) {
           const v = allowed[value.toLowerCase()];
           if (!v) throw new MermaidError(f[1] + ' is one of ' + Object.keys(allowed).join(', ') + ', not "' + value + '"', at);
-          values.set(field[0], v);
-        } else values.set(field[0], shown(value));
+          if (!values.has(field[0])) values.set(field[0], v);
+        } else if (!values.has(field[0])) values.set(field[0], shown(value));
       }
       if (!d.nodes.has(name)) {
         if (d.nodes.size >= MAX_REQUIREMENTS) throw new MermaidError('Too many requirements and elements to draw (at most ' + MAX_REQUIREMENTS + ')', start);
@@ -193,6 +235,8 @@ export function parseRequirementDiagram(source: string, firstLine = 1): Requirem
       relLines.push(line);
       continue;
     }
+    const first = /^(\w+)\s/.exec(text);
+    if (first && TYPES[first[1].toLowerCase()]) throw new MermaidError('Expected ' + first[1] + ', a name and { at the end of the line', line);
     if ((m = CLASS_SHORTHAND.exec(text))) { classes.push({ ids: [unquote(m[1])], names: names(m[2]) }); continue; }
     throw new MermaidError('Unexpected "' + (text.length > 40 ? text.slice(0, 40) + '…' : text) + '"', line);
   }

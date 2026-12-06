@@ -117,6 +117,38 @@ describe('requirement diagrams: reading', () => {
     expect(d.nodes.get('a')!.fields).toEqual([['Type', 'one']]);
   });
 
+  it('keeps a field\'s first value where it is given twice, as Mermaid does', () => {
+    expect(parse('  requirement r {\n    id: 1\n    id: 2\n    risk: low\n    risk: high\n  }').nodes.get('r')!.fields).toEqual([['ID', '1'], ['Risk', 'Low']]);
+  });
+
+  it('reads a quoted value over several lines, keeping its line breaks', () => {
+    const d = parse('  requirement r {\n    text: "first line\n    second, with %% in it"\n    risk: high\n  }\n  element e {\n  }');
+    expect(d.nodes.get('r')!.fields).toEqual([['Text', 'first line\nsecond, with %% in it'], ['Risk', 'High']]);
+    expect(error('  requirement r {\n    text: "never closed\n  }')).toMatch(/line 3/);
+  });
+
+  it('reads %% comments after a direction, a definition\'s { and a field, as Mermaid does', () => {
+    const d = parse('  direction LR %% across\n  requirement r { %% the first\n    risk: high %% for now\n    verifymethod: test%%x\n    text: "quoted" %% after it\n  }');
+    expect(d.direction).toBe('LR');
+    expect(d.nodes.get('r')!.fields).toEqual([['Text', 'quoted'], ['Risk', 'High'], ['Verification', 'Test']]);
+  });
+
+  it('styles and classes a quoted name with a comma in it', () => {
+    const d = parse('  element "Gateway, primary" {\n  }\n  element b {\n  }\n  style "Gateway, primary",b fill:#ff0000\n  class b,"Gateway, primary" hot');
+    expect(d.nodes.get('Gateway, primary')).toMatchObject({ style: { fill: '#ff0000' }, classes: ['hot'] });
+    expect(d.nodes.get('b')).toMatchObject({ style: { fill: '#ff0000' }, classes: ['hot'] });
+  });
+
+  it('drops only markdown\'s emphasis delimiters, not underscores or stars inside words', () => {
+    const label = (name: string) => parse('  element "' + name + '" {\n  }').nodes.get(name)!.label;
+    expect(label('REQ__001__B')).toBe('REQ__001__B');
+    expect(label('snake_case_name')).toBe('snake_case_name');
+    expect(label('__test_req__')).toBe('test_req');
+    expect(label('*italic* and **bold** and _it_')).toBe('italic and bold and it');
+    expect(label('a * b * c')).toBe('a * b * c');
+    expect(label('x**y**z')).toBe('xyz');
+  });
+
   it('says which line is wrong', () => {
     expect(error('  requirement r {\n    risk: severe\n  }')).toMatch(/line 3/);
     expect(error('  requirement r {\n    verifymethod: guess\n  }')).toMatch(/line 3/);
@@ -154,7 +186,10 @@ describe('requirement diagrams: reading', () => {
   it('reads a long line of spaces between words in time linear in it', () => {
     const spaces = ' '.repeat(45_000);
     const t = performance.now();
-    for (const line of ['a' + spaces + 'x', 'a' + spaces + ':::', 'requirement a' + spaces + 'b', 'style a' + spaces]) expect(error('  ' + line)).toMatch(/line 2/);
+    for (const line of [
+      'a' + spaces + 'x', 'a' + spaces + ':::', 'requirement a' + spaces + 'b', 'style a' + spaces,
+      'requirement a:::' + spaces, 'requirement a:::' + spaces + 'b', 'requirement a:::b' + spaces + '{ {', 'requirement a' + spaces + '<{',
+    ]) expect(error('  ' + line)).toMatch(/line 2/);
     expect(performance.now() - t).toBeLessThan(500);
   });
 });
@@ -217,6 +252,21 @@ describe('requirement diagrams: drawing', () => {
     for (const l of ['«contains»', '«derives»']) {
       const t = textOf(s.shapes, l);
       expect(s.shapes.some(x => x.kind === 'rect' && x.paint.fill === R.labelFill && t.x > x.x && t.x < x.x + x.w && t.y > x.y && t.y < x.y + x.h)).toBe(true);
+    }
+  });
+
+  it('makes a box wide enough across the ranks that its ends\' marks stay apart', () => {
+    const others = ['b', 'c', 'd', 'e'];
+    for (const dir of ['TB', 'LR']) {
+      const s = scene('  direction ' + dir + '\n  requirement a {\n  }\n' + others.map(o => '  element ' + o + ' {\n  }\n  a - contains -> ' + o).join('\n'));
+      const circles = s.shapes.filter((x): x is Ellipse => x.kind === 'ellipse');
+      expect(circles).toHaveLength(4);
+      for (let i = 0; i < circles.length; i++) for (let j = i + 1; j < circles.length; j++) {
+        expect(Math.hypot(circles[i].cx - circles[j].cx, circles[i].cy - circles[j].cy)).toBeGreaterThanOrEqual(2 * R.containsRadius + 2);
+      }
+      // Still inside the box's face
+      const a = boxOf(s.shapes, 'a');
+      for (const c of circles) expect(dir === 'TB' ? c.cx > a.x && c.cx < a.x + a.w : c.cy > a.y && c.cy < a.y + a.h).toBe(true);
     }
   });
 
