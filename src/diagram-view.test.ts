@@ -126,12 +126,16 @@ describe('the preview\'s diagrams: VS Code\'s or as exported', () => {
 
   it('hands VS Code\'s renderer the fence, in its figure with its caption, any kind of diagram', () => {
     const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
-    // As VS Code's Mermaid extension marks a mermaid fence for its script to draw
-    md.set({ highlight: (code: string, lang: string) => lang === 'mermaid' ? '<pre class="mermaid" style="all: unset;">' + md.utils.escapeHtml(code) + '</pre>' : '' });
+    // As VS Code's own Mermaid extension marks a fence: by its language,
+    // matched as a word, so {mermaid} too
+    md.set({ highlight: (code: string, lang: string) => /\b(mermaid)\b/i.test(lang) ? '<pre class="mermaid" style="all: unset;">' + md.utils.escapeHtml(code) + '</pre>' : '' });
     md.use(manuscriptMarkdownPlugin);
     const html = md.render('```mermaid\n%%| label: fig-share\n%%| fig-cap: Share by *arm*\npie\n  "A": 1\n```\n\nSee @fig-share.\n');
     expect(html).toContain('<pre class="mermaid" style="all: unset;">%%| label: fig-share\n%%| fig-cap: Share by *arm*\npie\n');
     expect(html).toMatch(/<figure[^>]* id="fig-share"[^>]*>[\s\S]*<pre class="mermaid"[\s\S]*<figcaption>Figure 1: Share by <em>arm<\/em><\/figcaption>/);
     expect(html).not.toContain('manuscript-mermaid');
+    // A {mermaid} fence, as Quarto writes it, too
+    const braced = md.render('```{mermaid}\n%%| label: fig-flow\n%%| fig-cap: Flow\ngraph LR\n  A --> B\n```\n');
+    expect(braced).toMatch(/<figure[^>]* id="fig-flow"[^>]*>[\s\S]*<pre class="mermaid" style="all: unset;">%%\| label: fig-flow[\s\S]*<figcaption>Figure 1: Flow<\/figcaption>/);
   });
 });

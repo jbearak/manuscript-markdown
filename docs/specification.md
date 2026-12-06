@@ -1018,7 +1018,7 @@ Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `dir
 
 Lifelines are spaced to fit the text of the messages and notes between them. Participants created or destroyed partway (`create`, `destroy`) and participant types (`@{ "type": … }`) aren't drawn yet; `link`, `links` and `properties` lines are ignored.
 
-Other diagram types (class, state, Gantt, pie and so on) aren't drawn yet. They stay code blocks: the preview notes why, and export gives a warning. A diagram in a list, a quote, a footnote or a custom style block also stays code.
+Export doesn't draw other diagram types (class, state, Gantt, pie and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 
