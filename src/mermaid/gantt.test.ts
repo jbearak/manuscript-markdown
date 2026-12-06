@@ -237,6 +237,15 @@ describe('Gantt charts: reading', () => {
     expect(parse(body, 'config:\n  gantt:\n    displayMode: "compact"').compact).toBe(true);
   });
 
+  it('gives coincident milestones in compact mode rows of their own', () => {
+    const c = parse('A :a, 2014-01-01, 10d\nM1 :milestone, 2014-01-05, 0d\nM2 :milestone, 2014-01-05, 0d\nB :2014-01-05, 2d', 'displayMode: compact');
+    const row = (name: string) => task(c, name).row;
+    expect(new Set([row('A'), row('M1'), row('M2'), row('B')]).size).toBe(4);
+    // A task that starts where another ends still shares its row
+    const d = parse('A :a, 2014-01-01, 2d\nB :after a, 2d', 'displayMode: compact');
+    expect(task(d, 'B').row).toBe(task(d, 'A').row);
+  });
+
   it('reads keywords in any case, and a section name with a colon', () => {
     const c = parse('DateFormat YYYY-MM-DD\nSECTION Phase: one\nA :2014-01-01, 1d');
     expect(c.sections).toEqual(['Phase: one']);

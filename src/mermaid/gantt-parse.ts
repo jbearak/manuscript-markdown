@@ -196,11 +196,15 @@ export function parseGantt(source: string, firstLine = 1, frontMatter?: string):
     for (const tasks of bySection.values()) {
       const order = new Map(tasks.map((r, k) => [r, k]));
       const sorted = [...tasks].sort((a, b) => a.start! - b.start! || order.get(a)! - order.get(b)!);
-      const free: number[] = [];
+      // Each row's last task: where it ends, and whether it's an instant,
+      // whose marker takes room where it is, so nothing at that time
+      // shares the row, nor an instant at the end of a task
+      const free: Array<{ end: number; instant: boolean }> = [];
       for (const r of sorted) {
-        let j = free.findIndex(end => r.start! >= end);
+        const instant = r.end === r.start;
+        let j = free.findIndex(f => r.start! > f.end || (r.start === f.end && !f.instant && !instant));
         if (j < 0) j = free.length;
-        free[j] = r.end!;
+        free[j] = { end: r.end!, instant };
         rows.set(r, offset + j);
       }
       offset += free.length;
