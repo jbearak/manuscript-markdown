@@ -478,4 +478,25 @@ describe('git graphs: as Mermaid reads and places them', () => {
       expectInside(s);
     }
   });
+
+  it('places commits bottom up with parallelCommits as Mermaid does: lanes halfway, tags from the commit', () => {
+    const src = '%%{init: {"gitGraph":{"parallelCommits":true,"mainBranchName":"production"}}}%%\ngitGraph BT:\ncommit id:"base" tag:"production"\nbranch feature\ncommit id:"f1"\ncheckout production\ncommit id:"p1"\ncommit id:"p2"\ncheckout feature\ncommit id:"f2"\nmerge production tag:"release"';
+    const s = draw(src);
+    const lanes = s.shapes.filter((x): x is Extract<Shape, { kind: 'line' }> => x.kind === 'line' && !!x.paint.dash).map(l => l.x1);
+    const rerouted = arrows(s).filter(p => (p.d.match(/C/g) ?? []).length === 2);
+    expect(rerouted).toHaveLength(1);
+    const n = numbers(rerouted[0].d), xs = n.filter((_, i) => i % 2 === 0);
+    const run = xs.find((x, i) => i > 0 && x === xs[i - 1])!;
+    expect(run).toBeCloseTo((lanes[0] + lanes[1]) / 2, 1);
+    // The tag turns about the commit itself, its point 12 px right of and below it
+    const [base] = bullets(s);
+    const tag = s.shapes.find((x): x is Extract<Shape, { kind: 'polygon' }> => x.kind === 'polygon' && x.paint.fill === G.tagFill)!;
+    const tip = [(tag.points[0][0] + tag.points[1][0]) / 2, (tag.points[0][1] + tag.points[1][1]) / 2];
+    expect(tip[0] - base.cx).toBeCloseTo(12, 1);
+    expect(tip[1] - base.cy).toBeCloseTo(12, 1);
+    // The newest commit is a step above the line's start, as in Mermaid
+    const top = Math.min(...bullets(s).map(b => b.cy));
+    const start = Math.min(...s.shapes.filter((x): x is Extract<Shape, { kind: 'line' }> => x.kind === 'line' && !!x.paint.dash).map(l => Math.min(l.y1, l.y2)));
+    expect(start - top).toBeCloseTo(10, 1);
+  });
 });

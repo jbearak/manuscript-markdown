@@ -56,6 +56,7 @@ interface Layout {
 
 const colorOf = (L: Layout, branch: string) => THEME.categorical[(L.index.get(branch) ?? 0) % THEME.categorical.length];
 const tagHeight = G.tagLineHeight + 4;
+const btParallel = (graph: GitGraph) => graph.direction === 'BT' && graph.parallelCommits;
 /** A branch's name in lines, broken where Mermaid breaks it: at a line
  *  break, a written \n or <br> */
 const nameLines = (name: string) => name.split(/\\n|\n|<br\s*\/?>/i).map(l => l.trim());
@@ -121,12 +122,15 @@ function layout(graph: GitGraph): Layout {
     along.push(along[r] + step);
   }
   const last = along[along.length - 1];
-  const place = (r: number) => graph.direction === 'BT' ? along[0] + last - along[r] : along[r];
+  // Mermaid places commits bottom up with parallelCommits 20 px higher, the
+  // newest above where the branches' lines start
+  const lift = btParallel(graph) ? 20 : 0;
+  const place = (r: number) => graph.direction === 'BT' ? along[0] + last - along[r] - lift : along[r];
   const at = graph.commits.map((c, i) => {
     const a = place(rank[i]), b = lane.get(c.branch)!;
     return vertical ? { x: b, y: a } : { x: a, y: b };
   });
-  return { vertical, lane, index, at, lineStart: vertical ? 30 : 0, lineEnd: last + 40 };
+  return { vertical, lane, index, at, lineStart: vertical ? 30 : 0, lineEnd: last + 40 - lift };
 }
 
 /** A path through `pts`, each turn between them rounded to radius `r` */
@@ -284,6 +288,9 @@ function drawGraph(graph: GitGraph, L: Layout, ox: number, oy: number): Shape[] 
       const body = w + 2 * G.tagPad, half = tagHeight / 2;
       // Each tag in a frame where it points left from (0, 0) along x: above
       // the commit left to right, turned below right of it otherwise
+      // Turned about a point 10 px above the commit, or, bottom up with
+      // parallelCommits, the commit itself, as Mermaid turns them
+      const tagLift = btParallel(graph) ? 0 : 10;
       const place = (k: number): ((u: number, v: number) => readonly [number, number]) => {
         if (!vertical) {
           const tipX = x - body / 2 - G.tagPoint, ly = y - 19.2 - k * G.tagStep;
@@ -291,7 +298,7 @@ function drawGraph(graph: GitGraph, L: Layout, ox: number, oy: number): Shape[] 
         }
         return (u, v) => {
           const lv = v + k * G.tagStep;
-          return [x + (u - lv) * SQRT1_2 + 12, y - 10 + (u + lv) * SQRT1_2 + 12];
+          return [x + (u - lv) * SQRT1_2 + 12, y - tagLift + (u + lv) * SQRT1_2 + 12];
         };
       };
       [...c.tags].reverse().forEach((tag, k) => {
