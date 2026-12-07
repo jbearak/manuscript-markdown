@@ -70,6 +70,7 @@ const GALLERY: Record<string, string> = {
   vennStyled: 'venn-beta\n  set A["Frontend"]:20\n    text A1["React"]\n    text A2["Design Systems"]\n  set B["Backend"]:12\n    text B1["API"]\n  union A,B["Shared"]:3\n    text AB1["OpenAPI"]\n  set C["Ops"]:6\n  style A fill:#ff6b6b\n  style A,B color:#333, fill:#fff0c0\n  style A1 color:red',
   radar: 'radar-beta\n  title Restaurant Comparison\n  axis food["Food Quality"], service["Service"], price["Price"]\n  axis ambiance["Ambiance"]\n  curve a["Restaurant A"]{4, 3, 2, 4}\n  curve b["Restaurant B"]{3, 4, 3, 3}\n  curve c{ ambiance: 1, food: 5, price: 2, service: 3 }\n  max 5',
   radarPolygon: '---\nconfig:\n  radar:\n    axisScaleFactor: 0.8\n    curveTension: 0.1\n---\nradar-beta\n  axis a, b, c, d, e\n  curve c1{1,2,3,4,5}, c2{5,4,3,2,1}\n  graticule polygon\n  ticks 4\n  showLegend false',
+  ishikawa: 'ishikawa-beta\n  Blurry Photo\n  Process\n    Out of focus\n    Shutter speed too slow\n  User\n    Shaky hands\n  Equipment\n    LENS\n      Inappropriate lens\n      Dirty lens\n    SENSOR\n      Dirty sensor\n  Environment',
 };
 
 /** The box a shape covers */

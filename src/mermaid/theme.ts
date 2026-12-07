@@ -952,4 +952,50 @@ export const THEME = {
     titleLineHeight: 20,
     titleGap: 12,
   },
+  ishikawa: {
+    fontSize: 14,
+    lineHeight: 17,
+    textColor: '#1b2430',
+    lineColor: '#50617d',
+    fill: '#eef2f8',
+    spineWidth: 2,
+    boneWidth: 2,
+    causeWidth: 1,
+    /** Arrowheads where a bone meets the spine, and where a cause's meets
+     *  its parent's: as long as they are wide, as Mermaid's */
+    boneArrow: 10,
+    causeArrow: 6,
+
+    /** The head's text wraps at this; the head is at least so big, and as
+     *  tall as twice its text and headPadY */
+    headWrap: 110,
+    headMinWidth: 60,
+    headMinHeight: 40,
+    headPadY: 40,
+    /** Between the head and the first bones */
+    headGap: 20,
+    /** A category's box round its label */
+    boxPadX: 20,
+    boxPadY: 2,
+    /** A cause's label wraps at this */
+    labelWrap: 100,
+
+    /** Bones' length, shared between the two sides by their causes, the
+     *  least share of it a side has, and a cause with no causes' share of
+     *  its side's */
+    boneLength: 250,
+    minShare: 0.3,
+    leafShare: 0.2,
+    /** A bone's slant from the spine, in degrees */
+    angle: 82,
+    /** A level bone's length: stub with no causes, base and perCause with */
+    stub: 30,
+    boneBase: 60,
+    bonePerCause: 5,
+    /** The least room down a bone between causes' labels, past their height */
+    labelGap: 8,
+    /** Between a pair of bones and the pair before it, where they'd meet */
+    pairGap: 10,
+    margin: 10,
+  },
 } as const;
