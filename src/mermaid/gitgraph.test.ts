@@ -593,7 +593,9 @@ describe('git graphs: as Mermaid reads and places them', () => {
     renderMermaid(src);
     const start = Date.now();
     expect(error(src + '\n')).toBe('');
-    expect(Date.now() - start).toBeLessThan(100);
+    // About 20 ms locally, and about 340 ms before commits stopped moving by
+    // no more than rounding: room for a slower CI runner, still below that
+    expect(Date.now() - start).toBeLessThan(200);
   });
 
   it('moves a commit only where its marker stays clear of earlier ids and tags, and its own of earlier markers', () => {
