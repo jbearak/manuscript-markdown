@@ -101,7 +101,10 @@ function unexpectedAt(src: string, pos: number, line: number): MermaidError {
  *  with `markdown` false, a ticket's or an assignee's, as entity codes and
  *  <br> alone */
 function display(raw: string, markdown = true): string {
-  const lines = decodeLabel(markdown ? '`' + raw + '`' : raw).split('\n').map(l => l.replace(/\s+/g, ' ').trim());
+  // A \n is text: Mermaid's markdown keeps it, where a markdown string's
+  // reading (decodeLabel) would break the line there
+  const decoded = markdown ? raw.split('\\n').map(p => decodeLabel('`' + p + '`')).join('\\n') : decodeLabel(raw);
+  const lines = decoded.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
   // Empty lines off both ends, counted rather than matched, as a pattern
   // for those at the end retries at each break of a long run inside
   let start = 0, end = lines.length;

@@ -216,6 +216,8 @@ describe('kanban boards: reading', () => {
     // Only entity codes and <br>, as Mermaid's labels for them read: no \\n escapes or markdown
     const u = parseKanban("kanban\n  c\n    a@{ assigned: 'C:\\new **x**', ticket: 'A<br>B' }").columns[0].tasks[0];
     expect(u).toMatchObject({ assigned: 'C:\\new **x**', ticket: 'A\nB' });
+    // Nor in labels, where Mermaid's markdown keeps a \\n as written
+    expect(parseKanban('kanban\n  c\n    a[C:\\new **bold**]').columns[0].tasks[0].label).toBe('C:\\new bold');
   });
 
   it('refuses what Mermaid can\'t read, naming its line', () => {
