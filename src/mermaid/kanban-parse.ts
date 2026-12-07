@@ -93,10 +93,12 @@ function unexpectedAt(src: string, pos: number, line: number): MermaidError {
   return new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).trim() + '"', line);
 }
 
-/** Text as drawn: entity codes read, <br> a line break, markdown emphasis
- *  dropped, and each line's runs of blanks one space, trimmed */
-function display(raw: string): string {
-  const lines = decodeLabel('`' + raw + '`').split('\n').map(l => l.replace(/\s+/g, ' ').trim());
+/** A label as drawn: entity codes read, <br> a line break, markdown
+ *  emphasis dropped, and each line's runs of blanks one space, trimmed;
+ *  with `markdown` false, a ticket's or an assignee's, as entity codes and
+ *  <br> alone */
+function display(raw: string, markdown = true): string {
+  const lines = decodeLabel(markdown ? '`' + raw + '`' : raw).split('\n').map(l => l.replace(/\s+/g, ' ').trim());
   // Empty lines off both ends, counted rather than matched, as a pattern
   // for those at the end retries at each break of a long run inside
   let start = 0, end = lines.length;
@@ -330,8 +332,9 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string)
         }
         const label = meta.get('label');
         if (label) node.label = display(label);
-        // Decoded as a label is: Mermaid reads entity codes in the whole source
-        const text = (key: string) => { const v = meta.get(key); return v === undefined ? undefined : display(v) || undefined; };
+        // Entity codes and <br> read: Mermaid reads entity codes in the
+        // whole source, and breaks these labels' lines at <br>
+        const text = (key: string) => { const v = meta.get(key); return v === undefined ? undefined : display(v, false) || undefined; };
         node.assigned = text('assigned');
         node.ticket = text('ticket');
         node.priority = meta.get('priority');

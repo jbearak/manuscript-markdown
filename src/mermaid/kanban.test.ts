@@ -177,6 +177,9 @@ describe('kanban boards: reading', () => {
   it('decodes entity codes in tickets and assignees, as in labels', () => {
     const t = parseKanban('kanban\n  c\n    a@{ assigned: Alex #amp; Terry, ticket: A#9829; }').columns[0].tasks[0];
     expect(t).toMatchObject({ assigned: 'Alex & Terry', ticket: 'A\u2665' });
+    // Only entity codes and <br>, as Mermaid's labels for them read: no \\n escapes or markdown
+    const u = parseKanban("kanban\n  c\n    a@{ assigned: 'C:\\new **x**', ticket: 'A<br>B' }").columns[0].tasks[0];
+    expect(u).toMatchObject({ assigned: 'C:\\new **x**', ticket: 'A\nB' });
   });
 
   it('refuses what Mermaid can\'t read, naming its line', () => {
