@@ -455,6 +455,11 @@ describe('git graphs: as Mermaid reads and places them', () => {
     const colon = diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: O:\'Brien, # comment\n  showBranches: false}}\ntitle: T', 'gitGraph');
     expect([[...colon.settings], colon.title]).toEqual([[['mainBranchName', "O:'Brien"], ['showBranches', 'false']], 'T']);
     expect(diagramConfig('gitGraph', 'config: {gitGraph: {"mainBranchName":\'trunk\'}}', 'gitGraph').settings.get('mainBranchName')).toBe('trunk');
+    // Nor quotes anywhere in a plain value, a colon between them or not
+    for (const name of ['O\':"Brien', 'a"b\'c', 'x:y"z']) {
+      const c = diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: ' + name + ', # comment\n  showBranches: false}}\ntitle: T', 'gitGraph');
+      expect([[...c.settings], c.title]).toEqual([[['mainBranchName', name], ['showBranches', 'false']], 'T']);
+    }
     // A # in a plain value, or in quotes, isn't a comment
     expect(diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: trunk#1, x: "a # b"}}', 'gitGraph').settings.get('mainBranchName')).toBe('trunk#1');
   });

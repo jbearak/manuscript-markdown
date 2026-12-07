@@ -80,52 +80,65 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
   return config;
 }
 
-/** Whether a quote at text[i] opens a quoted scalar: where one starts, at
- *  the text's start or after a {, [ or , past blanks, or after a : that
- *  ends a key, with a blank after it or a quoted key before it. In a plain
- *  scalar (O'Brien, O:'Brien) it's just a character */
-function opensQuote(text: string, i: number): boolean {
-  let j = i - 1;
-  while (j >= 0 && /\s/.test(text[j])) j--;
-  if (j < 0 || '{[,'.includes(text[j])) return true;
-  return text[j] === ':' && (j < i - 1 || text[j - 1] === '"' || text[j - 1] === "'");
-}
-
-/** `text` with its YAML comments blanked: a # at a line's start or after
- *  a blank, outside quotes, to the end of its line; lines kept */
-function withoutComments(text: string): string {
-  let out = '';
+/** The quoted scalars and comments of flow-style YAML `text`, in order,
+ *  read as YAML reads them. A quote opens a scalar only where one starts:
+ *  at the start, after a {, [ or , or after a : that ends a key (with a
+ *  blank after it, or right after a quoted key), past blanks. Within a
+ *  plain scalar (O'Brien, O:'Brien, O':"Brien) a quote is a character. A
+ *  comment is a # at the start or after a blank, outside quotes, to the
+ *  end of its line. An unclosed quote runs to the end */
+function flowSpans(text: string): Array<{ from: number; to: number; comment: boolean }> {
+  const spans: Array<{ from: number; to: number; comment: boolean }> = [];
+  // Whether a scalar may start here, and whether the last token was a
+  // quoted one (so a : right after it ends a key)
+  let start = true, quoted = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if ((c === '"' || c === "'") && opensQuote(text, i)) {
-      const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
-      close.lastIndex = i;
-      if (!close.test(text)) return out + text.slice(i);
-      out += text.slice(i, close.lastIndex);
-      i = close.lastIndex - 1;
-    } else if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
+    if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
       const end = text.indexOf('\n', i);
-      if (end < 0) return out;
+      spans.push({ from: i, to: end < 0 ? text.length : end, comment: true });
+      if (end < 0) break;
       i = end - 1;
-    } else {
-      out += c;
+      continue;
     }
-  }
-  return out;
-}
-
-/** Where the flow collection `text` starts with closes, past quotes: just
- *  after its close, or the end where it doesn't */
-function flowEnd(text: string): number {
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if ((c === '"' || c === "'") && opensQuote(text, i)) {
+    if (/\s/.test(c)) continue;
+    if ((c === '"' || c === "'") && start) {
       const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
       close.lastIndex = i;
-      if (!close.test(text)) return text.length;
-      i = close.lastIndex - 1;
-    } else if (c === '{' || c === '[') {
+      const to = close.test(text) ? close.lastIndex : text.length;
+      spans.push({ from: i, to, comment: false });
+      i = to - 1;
+      start = false;
+      quoted = true;
+      continue;
+    }
+    start = '{[,'.includes(c) || (c === ':' && (quoted || i + 1 >= text.length || /\s/.test(text[i + 1])));
+    quoted = false;
+  }
+  return spans;
+}
+
+/** `text` with its YAML comments blanked (see flowSpans); lines kept */
+function withoutComments(text: string): string {
+  let out = '', at = 0;
+  for (const span of flowSpans(text)) {
+    if (!span.comment) continue;
+    out += text.slice(at, span.from);
+    at = span.to;
+  }
+  return out + text.slice(at);
+}
+
+/** Where the flow collection `text` starts with closes, past quotes (see
+ *  flowSpans): just after its close, or the end where it doesn't */
+function flowEnd(text: string): number {
+  const spans = flowSpans(text);
+  let depth = 0, k = 0;
+  for (let i = 0; i < text.length; i++) {
+    while (k < spans.length && spans[k].to <= i) k++;
+    if (k < spans.length && spans[k].from <= i) { i = spans[k].to - 1; continue; }
+    const c = text[i];
+    if (c === '{' || c === '[') {
       depth++;
     } else if ((c === '}' || c === ']') && --depth === 0) {
       return i + 1;
@@ -162,12 +175,7 @@ function flowMap(text: string, at: number, path: string[], visit: (path: string[
       at = end;
     } else if (text[at] === '[') {
       // Skipped to its close, past quotes
-      let depth = 0;
-      for (; at < text.length; at++) {
-        if ((text[at] === '"' || text[at] === "'") && opensQuote(text, at)) { if (take(quoted) === undefined) return undefined; at--; continue; }
-        if (text[at] === '[' || text[at] === '{') depth++;
-        else if ((text[at] === ']' || text[at] === '}') && --depth === 0) { at++; break; }
-      }
+      at += flowEnd(text.slice(at));
     } else {
       const raw = take(quoted) ?? take(/[^,{}[\]\n]*/y) ?? '';
       visit([...path, key], yamlScalar(raw) ?? '');
