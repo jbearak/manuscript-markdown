@@ -182,6 +182,19 @@ describe('radar charts: reading', () => {
     const curves = Array.from({ length: MAX_CURVES + 1 }, (_, i) => '  curve c' + i + '{1}').join('\n');
     expect(error('radar-beta\n  axis a\n' + curves)).toBe('Too many curves to draw (at most ' + MAX_CURVES + ') (line ' + (MAX_CURVES + 3) + ')');
     expect(error('radar-beta\n  axis a\n  curve c{' + '9'.repeat(400) + '}')).toMatch(/^Value too large to draw.*\(line 3\)$/);
+    // Values that fit a number but overflow once multiplied by the radius
+    // draw where the radius puts them
+    for (const big of ['1' + '0'.repeat(307), '9'.repeat(307), '17' + '0'.repeat(307)]) {
+      const r = renderMermaid('radar-beta\n  axis a, b, c\n  curve c{' + [big, big, big].join(', ') + '}\n  max ' + big);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      const s = r.diagram.scene;
+      expect(Number.isFinite(s.width) && Number.isFinite(s.height)).toBe(true);
+      expect(r.diagram.svg).not.toMatch(/NaN|Infinity/);
+    }
+    const big = '1' + '0'.repeat(307);
+    const r = renderMermaid('radar-beta\n  axis a, b, c\n  curve c{' + [big, big, big].join(', ') + '}');
+    expect(r.ok && r.diagram.svg).not.toMatch(/NaN|Infinity/);
   });
 
   it('never throws anything but a MermaidError, on any text', () => {

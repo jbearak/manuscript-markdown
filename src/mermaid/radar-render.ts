@@ -71,7 +71,8 @@ export function renderRadar(chart: RadarChart): Scene {
   const max = chart.max ?? maxOf(chart.curves.flatMap(c => c.values), min);
   const span = max - min;
   // Where max is under min every value is at max, the rim, as in Mermaid
-  const radiusOf = (v: number) => span > 0 ? R * (Math.min(Math.max(v, min), max) - min) / span : span < 0 ? R : 0;
+  // The share first, so a value near the largest number doesn't overflow
+  const radiusOf = (v: number) => span > 0 ? R * ((Math.min(Math.max(v, min), max) - min) / span) : span < 0 ? R : 0;
 
   // Rings: as many as Mermaid's loop up to `ticks` makes, evenly out to
   // the radius; Mermaid spaces them by `ticks` itself, so where it's a
