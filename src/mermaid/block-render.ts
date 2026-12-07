@@ -320,20 +320,24 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const others = [...placed].filter(([o]) => o !== id && !within(id, o)).map(([, p]) => boundsOf(p.outline));
     pushAll(others, captions);
     const walls = [...placed].filter(([o]) => within(id, o)).map(([, p]) => boundsOf(p.outline));
+    const extent = (side: Side) => side === 'left' || side === 'right'
+      ? selfLoopRoom(loopLabels.get(id)!, true, T.loopSize, own.y1 - own.y0)
+      : selfLoopRoom(loopLabels.get(id)!, false, T.loopSize, own.x1 - own.x0);
+    const cx = (own.x0 + own.x1) / 2, cy = (own.y0 + own.y1) / 2;
     const room = (side: Side) => {
       let r = Infinity;
+      // Along the side, as far as the loops and their labels reach
+      const half = Math.max(side === 'left' || side === 'right' ? own.y1 - own.y0 : own.x1 - own.x0, extent(side).along) / 2;
       for (const w of walls) r = Math.min(r, side === 'right' ? w.x1 - own.x1 : side === 'left' ? own.x0 - w.x0 : side === 'bottom' ? w.y1 - own.y1 : own.y0 - w.y0);
       for (const o of others) {
-        const across = side === 'left' || side === 'right' ? o.y0 < own.y1 && o.y1 > own.y0 : o.x0 < own.x1 && o.x1 > own.x0;
+        const across = side === 'left' || side === 'right' ? o.y0 < cy + half && o.y1 > cy - half : o.x0 < cx + half && o.x1 > cx - half;
         if (!across) continue;
         const gap = side === 'right' ? o.x0 - own.x1 : side === 'left' ? own.x0 - o.x1 : side === 'bottom' ? o.y0 - own.y1 : own.y0 - o.y1;
         if (gap >= -0.5) r = Math.min(r, gap);
       }
       return r;
     };
-    const need = (side: Side) => side === 'left' || side === 'right'
-      ? selfLoopRoom(loopLabels.get(id)!, true, T.loopSize, own.y1 - own.y0).out
-      : selfLoopRoom(loopLabels.get(id)!, false, T.loopSize, own.x1 - own.x0).out;
+    const need = (side: Side) => extent(side).out;
     const sides: Side[] = ['right', 'left', 'top', 'bottom'];
     const fits = sides.find(sd => room(sd) >= need(sd));
     const side = fits ?? sides.reduce((a, b) => room(b) - need(b) > room(a) - need(a) ? b : a);

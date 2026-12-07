@@ -519,6 +519,12 @@ describe('block diagrams: layout', () => {
     }
   });
 
+  it('finds room for a loop\'s label as wide as it is, not as its block', () => {
+    const s = scene('block\n  columns 3\n  A["Input"] space B["Cache"]\n  C X["Retry"] D\n  X -- "Retry after a temporary network failure" --> X');
+    const label = boxOfShape(s.shapes.find(x => x.kind === 'rect' && x.paint.fill === F.labelFill)!)!;
+    for (const b of ['Input', 'Cache', 'C', 'Retry', 'D']) expect(overlaps(label, boxOf(s, b)), b).toBe(false);
+  });
+
   it('keeps a loop inside its composite where an empty cell there has room', () => {
     const s = scene('block\n  block:g\n    space A["Worker"]\n  end\n  A --> A');
     const frame = s.shapes.find((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.paint.fill === F.clusterFill)!;
