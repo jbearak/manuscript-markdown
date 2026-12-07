@@ -8,7 +8,7 @@
 // double ones and the rest is JSON; one that isn't is ignored. Only
 // scalar settings are kept, as text: what a type does with them is its own.
 
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 
 export interface DiagramConfig {
   /** The front matter's top-level title */

@@ -9,6 +9,9 @@ import {
   type TableDecimalMark,
   type TableDigitGrouping,
 } from './table-number-format';
+import { yamlScalar } from './yaml-scalar';
+
+export { yamlScalar };
 
 export type { TableDigits, TableDecimalMark, TableDigitGrouping } from './table-number-format';
 
@@ -385,54 +388,6 @@ export function nestedKeyMessage(key: string, parent?: string): string {
     + (parent !== undefined ? ' under `' + parent + '`, which makes it part of `' + parent + '`,' : ',')
     + ' so export doesn\'t read it. To set `' + key + '`, move it to the start of its line.';
 }
-
-/**
- * The text of a YAML scalar on one line, `raw`, as after a key's colon:
- * one in double quotes, with its escapes read, one in single quotes, where
- * '' is a quote, or one in none, to a comment, which a space and a # start.
- * Undefined where a quote doesn't close on the line or text follows it.
- */
-export function yamlScalar(raw: string): string | undefined {
-  const text = raw.trim();
-  const quote = text[0];
-  if (quote !== '"' && quote !== "'") return text.replace(/(^|[ \t])#.*$/, '').trim();
-  let value = '';
-  let at = 1;
-  for (; at < text.length; at++) {
-    const c = text[at];
-    if (quote === "'") {
-      if (c !== "'") value += c;
-      else if (text[at + 1] === "'") value += text[++at];
-      else break;
-    } else if (c === '"') {
-      break;
-    } else if (c !== '\\') {
-      value += c;
-    } else {
-      const e = text[++at];
-      const hex = e === 'x' ? 2 : e === 'u' ? 4 : e === 'U' ? 8 : 0;
-      if (hex > 0) {
-        const digits = text.slice(at + 1, at + 1 + hex);
-        const code = parseInt(digits, 16);
-        if (digits.length < hex || !/^[0-9A-Fa-f]+$/.test(digits) || code > 0x10FFFF) return undefined;
-        value += String.fromCodePoint(code);
-        at += hex;
-      } else {
-        const escaped = YAML_ESCAPES[e];
-        if (escaped === undefined) return undefined;
-        value += escaped;
-      }
-    }
-  }
-  if (at >= text.length) return undefined;
-  const rest = text.slice(at + 1).trim();
-  return rest === '' || rest.startsWith('#') ? value : undefined;
-}
-
-const YAML_ESCAPES: Record<string, string> = {
-  '0': '\0', 'a': '\x07', 'b': '\b', 't': '\t', '\t': '\t', 'n': '\n', 'v': '\v', 'f': '\f', 'r': '\r', 'e': '\x1b',
-  ' ': ' ', '"': '"', '/': '/', '\\': '\\', 'N': '\x85', '_': '\xa0', 'L': '\u2028', 'P': '\u2029',
-};
 
 /** `value` as a YAML scalar yamlScalar reads back as it is: as written
  *  where it's words, digits and periods YAML reads as text, in double

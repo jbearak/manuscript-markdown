@@ -6,7 +6,7 @@
 // so with spaces, as a node's name in `nodeColors:`), a value quoted or to
 // a comment. Flow style ({a: b}), lists and block scalars aren't read.
 
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 
 export interface FrontMatterEntry {
   path: string[];

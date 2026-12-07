@@ -1,7 +1,7 @@
 // What every diagram type reads alike: errors with their line, labels'
 // entity codes and line breaks, and style properties.
 
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 import { decodeHtmlCharacterReferences } from '../html-entities';
 
 /** The most edges a flowchart may have: past these, layout's passes would

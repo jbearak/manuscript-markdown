@@ -12,7 +12,7 @@
 // line.
 
 import { wallClockNow } from './clock';
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 import { decodeLabel, MermaidError } from './common';
 import { addDuration, DAY_MS, DAY_NAMES, formatDate, parseDate, parseDuration, parseIsoDate, startOfDay, weekdayOf } from './gantt-dates';
 import type { TickUnit, Weekday } from './time-scale';

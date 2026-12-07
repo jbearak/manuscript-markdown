@@ -10,7 +10,7 @@ import * as formatting from './formatting';
 import * as author from './author';
 import { randomBytes } from 'crypto';
 import { BUILT_IN_MERMAID, diagramPageHtml, diagramRequestFromContext, diagramRequestOf, previewDrawsAsExported, type DiagramRequest } from './diagram-view';
-import { renderMermaid } from './mermaid';
+import { mermaidRenderer } from './mermaid/load';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
@@ -1297,7 +1297,7 @@ function setPreviewDiagrams(md: ManuscriptMarkdownIt, extensionId: string): void
 	if (previewDrawsAsExported(setting, vscode.extensions.getExtension(BUILT_IN_MERMAID) !== undefined)) {
 		md.manuscriptDiagramLinkBase = vscode.env.uriScheme + '://' + extensionId;
 		md.manuscriptDiagrams = (source, font) => {
-			const result = renderMermaid(source, font);
+			const result = mermaidRenderer().renderMermaid(source, font);
 			return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
 		};
 	} else {
@@ -2142,7 +2142,7 @@ function openDiagram(request: DiagramRequest): void {
 	const panel = vscode.window.createWebviewPanel('manuscriptMarkdown.diagram', request.title, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
 	diagramPanels.set(key, panel);
 	panel.onDidDispose(() => diagramPanels.delete(key));
-	const result = renderMermaid(request.source, request.font);
+	const result = mermaidRenderer().renderMermaid(request.source, request.font);
 	panel.webview.html = diagramPageHtml({
 		...(result.ok ? { svg: result.diagram.svg } : { error: result.error }),
 		title: request.title,

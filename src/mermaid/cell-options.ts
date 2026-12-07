@@ -12,7 +12,7 @@
 // writes them back here from Word's caption (see withFigureOptions).
 
 import { FIGURE_LABEL_RE } from '../captions';
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 
 /** One `%%|` line's option: its key, its value read as YAML, or undefined
  *  where YAML can't read it on its line, and its line's index in the code */
