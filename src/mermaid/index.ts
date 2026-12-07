@@ -251,8 +251,8 @@ const KINDS: DiagramKind[] = [
     },
   },
   {
-    header: /^kanban\b/, kind: 'Kanban board', draw: (body, firstLine, frontMatter) => {
-      const board = parseKanban(body, firstLine, frontMatter);
+    header: /^kanban\b/, kind: 'Kanban board', draw: (body, firstLine, frontMatter, source) => {
+      const board = parseKanban(body, firstLine, frontMatter, source);
       return board.columns.length === 0 ? undefined : renderKanban(board);
     },
   },

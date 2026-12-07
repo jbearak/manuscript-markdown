@@ -110,6 +110,16 @@ describe('kanban boards: reading', () => {
     expect(error('kanban\n  ::icon(x)\n  c')).toBe('An icon or class needs a node before it (line 2)');
   });
 
+  it('takes the column width from an init directive or flow-style front matter too, as Mermaid does', () => {
+    const body = 'kanban\n  c';
+    expect(parseKanban(body, 1, 'config: {kanban: {sectionWidth: 260}}').sectionWidth).toBe(260);
+    expect(parseKanban(body, 1, undefined, '%%{init: {"kanban": {"sectionWidth": 260}}}%%\n' + body).sectionWidth).toBe(260);
+    // A directive's setting wins over the front matter's
+    expect(parseKanban(body, 1, 'config:\n  kanban:\n    sectionWidth: 300', '%%{init: {"kanban": {"sectionWidth": 260}}}%%\n' + body).sectionWidth).toBe(260);
+    const drawn = renderMermaid('%%{init: {"kanban": {"sectionWidth": 300}}}%%\n' + body), plain = renderMermaid(body);
+    expect(drawn.ok && plain.ok && drawn.diagram.width !== plain.diagram.width).toBe(true);
+  });
+
   it('takes the column width from the front matter', () => {
     expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 260\n    ticketBaseUrl: x').sectionWidth).toBe(260);
     expect(parseKanban('kanban\n  c', 1, 'kanban:\n  sectionWidth: 260').sectionWidth).toBe(200);

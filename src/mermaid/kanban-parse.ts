@@ -28,10 +28,12 @@
 //
 // Columns sharing an id each hold the tasks of all of them, as Mermaid
 // gathers a column's tasks by its id. The front matter's
-// `config: kanban: sectionWidth` sets the columns' width; its
+// `config: kanban: sectionWidth`, in the front matter or an init
+// directive, sets the columns' width; its
 // `ticketBaseUrl`, a link, isn't drawn, and nothing else there is read.
 
 import { decodeLabel, MermaidError } from './common';
+import { diagramConfig } from './diagram-config';
 import { THEME } from './theme';
 
 export interface KanbanTask {
@@ -473,31 +475,19 @@ function metadata(text: string, line: number): Map<string, MetaValue> {
   return out;
 }
 
-/** The section width the front matter sets, under config: kanban:, its
- *  keys quoted or not */
-function sectionWidth(yaml: string | undefined): number {
-  const stack: Array<{ indent: number; key: string }> = [];
-  for (const l of (yaml ?? '').split('\n')) {
-    // The value after one blank, to the end: a pattern for blanks then
-    // the rest would retry each split of a long run of blanks
-    const m = /^(\s*)(?:"([^"]*)"|'([^']*)'|([A-Za-z_][\w-]*))\s*:(?:\s([\s\S]*))?$/.exec(l);
-    if (!m) continue;
-    const key = m[2] ?? m[3] ?? m[4];
-    while (stack.length && stack[stack.length - 1].indent >= m[1].length) stack.pop();
-    if (stack.map(s => s.key).join('.') === 'config.kanban' && key === 'sectionWidth') {
-      // To a comment: a # after a blank
-      const value = m[5] ?? '', hash = value.search(/\s#/);
-      const n = Number((hash < 0 ? value : value.slice(0, hash)).trim().replace(/^(["'])(.*)\1$/, '$2'));
-      if (Number.isFinite(n) && n > 0) return Math.min(Math.max(n, THEME.kanban.minSectionWidth), THEME.kanban.maxSectionWidth);
-    }
-    stack.push({ indent: m[1].length, key });
-  }
-  return THEME.kanban.sectionWidth;
+/** The section width set under config: kanban: in the front matter's
+ *  YAML, or kanban in the init directives in `whole` (see
+ *  diagram-config.ts) */
+function sectionWidth(frontMatter: string | undefined, whole: string): number {
+  const value = diagramConfig('kanban', frontMatter, whole).settings.get('sectionWidth');
+  const n = value === undefined || value.trim() === '' ? NaN : Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.max(n, THEME.kanban.minSectionWidth), THEME.kanban.maxSectionWidth) : THEME.kanban.sectionWidth;
 }
 
 /** The board `source` holds, its header on line `firstLine`, its front
- *  matter's YAML `frontMatter` */
-export function parseKanban(source: string, firstLine = 1, frontMatter?: string): KanbanBoard {
+ *  matter's YAML `frontMatter`, and the config of the init directives in
+ *  `whole` (the diagram's source, directives before its header too) */
+export function parseKanban(source: string, firstLine = 1, frontMatter?: string, whole = source): KanbanBoard {
   const src = source.replace(/\r\n?/g, '\n');
   const tokens = lex(src, firstLine);
   const sections: Array<KanbanColumn & { level: number }> = [];
@@ -569,5 +559,5 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string)
   const columns = sections.map(s => ({
     id: s.id, label: s.label, tasks: sections.filter(o => o.id === s.id).flatMap(o => o.tasks),
   }));
-  return { columns, sectionWidth: sectionWidth(frontMatter) };
+  return { columns, sectionWidth: sectionWidth(frontMatter, whole) };
 }
