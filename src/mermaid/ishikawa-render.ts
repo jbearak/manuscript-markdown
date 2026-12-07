@@ -124,7 +124,10 @@ function drawBranch(cause: IshikawaNode, x: number, dir: 1 | -1, len: number): S
       // Level, from where its parent's slanted bone is at its height
       x0 = par.x0 + (par.x1 - par.x0) * (par.y1 !== par.y0 ? (y - par.y0) / (par.y1 - par.y0) : 0.5);
       y0 = y;
-      x1 = x0 - (count ? K.boneBase + count * K.bonePerCause : K.stub);
+      // Long enough that the slanted bone nearest its label, a share of it
+      // from the end, clears the label, however tall
+      const clear = (count + 1) * (e.lines.length * K.lineHeight / 2 + K.labelGap) * COS / SIN;
+      x1 = x0 - (count ? Math.max(K.boneBase + count * K.bonePerCause, clear) : K.stub);
       shapes.push(line(x0, y, x1, y, K.causeWidth), arrow(x0, y, x1, y, K.causeArrow), text(x1, y, e.lines, 'end'));
     } else {
       // Slanted, from a point along its parent's level bone, the first

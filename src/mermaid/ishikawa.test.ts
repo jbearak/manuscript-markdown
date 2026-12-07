@@ -125,6 +125,10 @@ describe('Ishikawa diagrams: reading', () => {
     expect(root('ishikawa\nEffect\nA %%{ {} }%%\n%%{ {} }%%\nC')).toEqual(['Effect', ['A %%{ {} }%%'], ['C']]);
     // Lines still counted from the source's own
     expect(error('ishikawa\nE\n%%{init:\n{}}%%\nishikawa')).toBe('Unexpected "ishikawa" (line 5)');
+    // A line whose text starts past a directive, on the line where the text is
+    expect(error('ishikawa\nE\n%%{init:\n{}}%%ishikawa')).toBe('Unexpected "ishikawa" (line 4)');
+    expect(error('ishikawa\nE\n  %%{init:\n{}}%%ishikawa')).toBe('Unexpected "ishikawa" (line 4)');
+    expect(error('ishikawa\nE\nx %%{init:\n{}}%%ishikawa')).toBe('');
   });
 
   it('drops many unclosed directives in linear time', () => {
@@ -142,6 +146,23 @@ describe('Ishikawa diagrams: reading', () => {
     time(1000);
     // Within the 50,000 characters a diagram may have
     const small = time(4000), large = time(16_000);
+    expect(large).toBeLessThan(8 * small + 5);
+  }, 30000);
+
+  it('drops many named directives on one line in linear time', () => {
+    const time = (n: number) => {
+      const src = 'ishikawa\nEffect\nCause ' + '%%{a b '.repeat(n);
+      let best = Infinity;
+      for (let k = 0; k < 5; k++) {
+        const t = performance.now();
+        parseIshikawa(src);
+        best = Math.min(best, performance.now() - t);
+      }
+      return best;
+    };
+    time(500);
+    // Within the 50,000 characters a diagram may have
+    const small = time(1500), large = time(6000);
     expect(large).toBeLessThan(8 * small + 5);
   }, 30000);
 
@@ -227,6 +248,19 @@ describe('Ishikawa diagrams: reading', () => {
 });
 
 describe('Ishikawa diagrams: drawing', () => {
+  it('keeps a slanted bone clear of its parent\'s label, however many lines it has', () => {
+    const tall = Array.from({ length: 30 }, () => 'P').join('<br>');
+    const s = scene('ishikawa\nE\nA\n  ' + tall + '\n    C');
+    const parent = textBox(texts(s).find(t => t.lines.length === 30)!);
+    const c = textOf(s, 'C');
+    // C's bone: the slanted line ending at its label
+    const bone = lines(s).find(l => l.y1 !== l.y2 && Math.abs(l.x2 - c.x) < 1e-6)!;
+    for (let k = 0; k <= 200; k++) {
+      const x = bone.x1 + (bone.x2 - bone.x1) * k / 200, y = bone.y1 + (bone.y2 - bone.y1) * k / 200;
+      expect(x > parent.x0 && x < parent.x1 && y > parent.y0 && y < parent.y1).toBe(false);
+    }
+  });
+
   it('draws the effect as the head at the spine\'s right end, the spine level', () => {
     const s = scene(BLURRY);
     const spine = lines(s).find(l => l.paint.strokeWidth === I.spineWidth && l.y1 === l.y2 && Math.abs(l.x2 - l.x1) > 100)!;

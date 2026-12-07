@@ -58,15 +58,27 @@ const DIRECTIVE_NAME = /\s*(?:\w+\s*:|\w+)\s*/y;
 function withoutDirectives(text: string): { lines: string[]; starts: number[] } {
   let out = '', from = 0, line = 0;
   const starts = [0];
+  // The next line break at or after i, found once for every i before it
+  // (-2: none after here)
+  let newline = -1;
+  const newlineFrom = (i: number) => {
+    if (newline !== -2 && newline < i) { newline = text.indexOf('\n', i); if (newline < 0) newline = -2; }
+    return newline;
+  };
   // Text kept, its line breaks starting lines; text dropped, its line
-  // breaks only counted
+  // breaks only counted, and a line with no text kept yet starting where
+  // the text after it does
+  let blank = true;
   const keep = (to: number) => {
-    for (let nl = text.indexOf('\n', from); nl >= 0 && nl < to; nl = text.indexOf('\n', nl + 1)) starts.push(++line);
-    out += text.slice(from, to);
+    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) starts.push(++line);
+    const kept = text.slice(from, to), last = kept.lastIndexOf('\n');
+    blank = (last >= 0 || blank) && /^[ \t]*$/.test(kept.slice(last + 1));
+    out += kept;
     from = to;
   };
   const drop = (to: number) => {
-    for (let nl = text.indexOf('\n', from); nl >= 0 && nl < to; nl = text.indexOf('\n', nl + 1)) line++;
+    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) line++;
+    if (blank) starts[starts.length - 1] = line;
     from = to;
   };
   let close = -1, separator = -1;
