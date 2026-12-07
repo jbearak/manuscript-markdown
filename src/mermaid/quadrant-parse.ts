@@ -64,9 +64,17 @@ type State = 'INITIAL' | 'string' | 'md_string' | 'title' | 'acc_title' | 'acc_d
 interface Token { type: string; text: string; pos: number; line: number }
 
 type Action = { token?: string; push?: State; pop?: true };
-interface Rule { re: RegExp; states?: State[]; action: Action }
+// A rule whose pattern starts with blanks (` *` or `\s*`) matches from a
+// blank in a run of them only where it does from the run's first: its
+// blanks take the run, and what follows is the same. So a failure is
+// kept for the run (`blanks` names which blanks), and the rule isn't
+// tried again in it, which keeps a long run linear
+interface Rule { re: RegExp; states?: State[]; action: Action; blanks?: RegExp }
 
-const rule = (pattern: string, action: Action, states?: State[]): Rule => ({ re: new RegExp(pattern, 'iy'), action, states });
+const rule = (pattern: string, action: Action, states?: State[]): Rule => ({
+  re: new RegExp(pattern, 'iy'), action, states,
+  blanks: pattern.startsWith(' *') ? / +/y : pattern.startsWith('\\s*') ? /\s+/y : undefined,
+});
 const VALUE = '1|0(?:\\.\\d+)?';
 // Mermaid's lexer rules, in its order. Each of its states is exclusive:
 // a rule with no states is the initial state's only
@@ -135,15 +143,37 @@ function tokenize(src: string, firstLine: number): Token[] {
     const end = src.indexOf('\n', at);
     throw new MermaidError('Unexpected "' + src.slice(at, end < 0 ? undefined : end).trim() + '"', atLine);
   };
+  /** For a rule that starts with blanks, the end of the run it failed in */
+  const failedTo = new Map<Rule, number>();
+  /** Where the run of blanks at `at` ends, by `blanks` */
+  const runEnd = (blanks: RegExp, at: number): number => {
+    blanks.lastIndex = at;
+    return blanks.test(src) ? blanks.lastIndex : at;
+  };
+  const ends = new Map<RegExp, { from: number; to: number }>();
   while (pos < src.length) {
     const state = stack[stack.length - 1].state;
     let matched = false;
     for (const r of RULES) {
       if (r.states ? !r.states.includes(state) : state !== 'INITIAL') continue;
+      // The run of blanks this rule's would take, found once per run
+      let end = -1;
+      if (r.blanks) {
+        const run = ends.get(r.blanks);
+        if (run && pos >= run.from && pos < run.to) end = run.to;
+        else {
+          end = runEnd(r.blanks, pos);
+          if (end > pos) ends.set(r.blanks, { from: pos, to: end });
+        }
+        if (end > pos && failedTo.get(r) === end) continue;
+      }
       r.re.lastIndex = pos;
       const m = r.re.exec(src);
       // An empty match only where it moves the lexer on, by its state
-      if (!m || (m[0] === '' && !r.action.push && !r.action.pop)) continue;
+      if (!m || (m[0] === '' && !r.action.push && !r.action.pop)) {
+        if (r.blanks && end > pos) failedTo.set(r, end);
+        continue;
+      }
       const { token, push, pop } = r.action;
       if (token) tokens.push({ type: token, text: m[0], pos, line });
       if (pop && stack.length > 1) stack.pop();
