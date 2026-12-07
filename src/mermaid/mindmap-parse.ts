@@ -83,7 +83,10 @@ function flattenEmphasis(text: string): string {
     if (c !== '*' && c !== '_') { plain += c; i++; continue; }
     let j = i;
     while (text[j] === c) j++;
-    const before = text[i - 1] ?? ' ', after = text[j] ?? ' ';
+    // The whole characters either side, an astral one too
+    const prev = text.charCodeAt(i - 1);
+    const before = i === 0 ? ' ' : prev >= 0xdc00 && prev <= 0xdfff && i >= 2 ? text.slice(i - 2, i) : text[i - 1];
+    const after = j >= text.length ? ' ' : String.fromCodePoint(text.codePointAt(j)!);
     const space = (s: string) => /\s/.test(s), punct = (s: string) => PUNCTUATION.test(s);
     const left = !space(after) && (!punct(after) || space(before) || punct(before));
     const right = !space(before) && (!punct(before) || space(after) || punct(after));

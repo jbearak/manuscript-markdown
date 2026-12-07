@@ -84,6 +84,10 @@ describe('mind maps: reading', () => {
   it('flattens only real emphasis, keeping other asterisks and underscores', () => {
     const labels = parse('  r\n    a["`x * 3 * y`"]\n    b["`**bold *italic* here**`"]\n    c["`snake_case_name and 2 * 3 * 4`"]\n    d["`_under_ and \\*escaped\\*`"]\n    e[a * b]').root!.children.map(n => n.label);
     expect(labels).toEqual(['x * 3 * y', 'bold italic here', 'snake_case_name and 2 * 3 * 4', 'under and *escaped*', 'a * b']);
+    // A symbol beside a marker is the whole character, not half of an
+    // astral one: these asterisks stay, as CommonMark keeps them
+    const astral = parse('  r\n    a[a*💡*b]\n    b[a*word*b]').root!.children.map(n => n.label);
+    expect(astral).toEqual(['a*💡*b', 'awordb']);
   });
 
   it('keeps an escaped asterisk, whatever the label is wrapped in', () => {
