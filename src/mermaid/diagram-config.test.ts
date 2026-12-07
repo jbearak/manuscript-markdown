@@ -62,6 +62,19 @@ describe('diagram config', () => {
     expect(r.ok && plain.ok && r.diagram.width).toBe(plain.ok ? plain.diagram.width : -1);
   });
 
+  it('reads a block scalar as one value, and none of its lines as keys', () => {
+    for (const [fm, title] of [['title: |\n  Quarterly\n  results\nconfig:\n  radar:\n    width: 250', 'Quarterly\nresults'], ['title: >-\n  Quarterly\n  results\nconfig:\n  radar:\n    width: 250', 'Quarterly results']]) {
+      const c = diagramConfig('radar', fm, 'radar-beta');
+      expect([c.title, c.settings.get('width')]).toEqual([title, '250']);
+    }
+    expect(diagramConfig('radar', 'config:\n  radar: |\n    width: 271', 'radar-beta').settings.get('width')).toBeUndefined();
+  });
+
+  it('reads a plain scalar in a flow map over lines, as YAML folds it', () => {
+    const c = diagramConfig('radar', '{title: Quarterly\n  results, config: {radar: {width: 271}}}', 'radar-beta');
+    expect([c.title, c.settings.get('width')]).toEqual(['Quarterly results', '271']);
+  });
+
   it('reads a flow sequence of one-pair maps, and the keys after it', () => {
     expect(diagramConfig('radar', '{other: [ignored: 1, {b: 2}, c], config: {radar: {width: 271}}}', 'radar-beta').settings.get('width')).toBe('271');
   });

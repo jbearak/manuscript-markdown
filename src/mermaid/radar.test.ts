@@ -319,6 +319,15 @@ describe('radar charts: drawing', () => {
     const t = scene('\n  axis a, b\n  curve x{2, 1}\n  curve y{4, 4}\n  graticule polygon');
     const first = curveOutlines(t, 0)[0] as Polygon;
     expect(Math.hypot(first.points[0][0] - center(t).x, first.points[0][1] - center(t).y)).toBeCloseTo(R / 2, 1);
+    const radii = (u: Scene) => (curveOutlines(u, 0)[0] as Polygon).points.map(([x, y]) => Math.round(Math.hypot(x - center(u).x, y - center(u).y) * 10) / 10);
+    // No max, and values all below min: the largest value is the max, and
+    // each is clipped to it, at the rim, as in Mermaid
+    expect(radii(scene('\n  axis a, b, c\n  curve x{1, 2, 3}\n  min 10\n  graticule polygon'))).toEqual([R, R, R].map(d => Math.round(d * 10) / 10));
+    // Values of some 300 digits, max given or not, at the rim
+    const big = '9'.repeat(307);
+    for (const max of ['', '\n  max ' + big]) {
+      expect(radii(scene('\n  axis a, b, c\n  curve x{' + [big, big, big].join(', ') + '}' + max + '\n  graticule polygon'))).toEqual([R, R, R].map(d => Math.round(d * 10) / 10));
+    }
   });
 
   it('draws curves round through their points on circles, straight on polygons, fills under all outlines', () => {

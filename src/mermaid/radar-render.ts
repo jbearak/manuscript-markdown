@@ -68,7 +68,10 @@ export function renderRadar(chart: RadarChart): Scene {
   const onAxis = (i: number, r: number): Point => [r * Math.cos(angle(i)), r * Math.sin(angle(i))];
 
   const min = chart.min;
-  const max = chart.max ?? maxOf(chart.curves.flatMap(c => c.values), min);
+  // Where none is given, the largest value, as Mermaid has it, even below
+  // min (each value is then clipped to the rim); min where there are none
+  const values = chart.curves.flatMap(c => c.values);
+  const max = chart.max ?? (values.length ? maxOf(values) : min);
   const span = max - min;
   // Where max is under min every value is at max, the rim, as in Mermaid
   // The share first, so a value near the largest number doesn't overflow

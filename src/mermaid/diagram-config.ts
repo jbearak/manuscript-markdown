@@ -88,6 +88,25 @@ function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at
             next = lineEnd + 1;
           }
         }
+      } else if (/^[|>][-+]?[1-9]?[-+]?(?:\s+#.*)?$/.test(value)) {
+        // A block scalar: its lines, blank or more indented than its key,
+        // without the first one's indent, a literal one's kept apart, a
+        // folded one's joined by spaces; and its last line breaks dropped,
+        // as a title or setting has no use for them
+        const lines: string[] = [];
+        let body = -1;
+        while (next < text.length) {
+          const e = text.indexOf('\n', next);
+          const lineEnd = e < 0 ? text.length : e;
+          const content = text.slice(next, lineEnd).replace(/\r$/, '');
+          const lead = /^[ \t]*/.exec(content)![0].length;
+          if (lead < content.length && lead <= indent) break;
+          if (body < 0 && lead < content.length) body = lead;
+          lines.push(content.slice(Math.max(0, body)));
+          next = lineEnd + 1;
+        }
+        const joined = value[0] === '|' ? lines.join('\n') : fold(lines);
+        scalar(parent, key, JSON.stringify(joined.trimEnd()));
       } else if (m[3] !== undefined) {
         scalar(parent, key, value);
       }
@@ -107,9 +126,9 @@ function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at
  *
  *  As YAML reads flow style: a quote opens a scalar only where one starts,
  *  so in a plain scalar (O'Brien, O:'Brien, O':"Brien) it's a character; a
- *  plain scalar runs to a flow indicator (`,`, `{`, `}`, `[`, `]`), the end
- *  of its line, a `:` followed by a blank or an indicator, or a # after a
- *  blank, which starts a comment to the line's end; a `:` right after a
+ *  plain scalar runs to a flow indicator (`,`, `{`, `}`, `[`, `]`), a `:`
+ *  followed by a blank or an indicator, or a # after a blank, which starts
+ *  a comment to the line's end, over lines, which are folded; a `:` right after a
  *  quoted key ends it too; and a key with no value is null, which sets
  *  nothing */
 function readFlow(text: string, start: number, at: At, inside: (at: At, key: string) => At, scalar: (at: At, key: string, raw: string) => void): { end: number; closed: boolean } {
@@ -167,11 +186,13 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
       let j = i;
       for (; j < text.length; j++) {
         const d = text[j];
-        if (d === ',' || d === '{' || d === '}' || d === '[' || d === ']' || d === '\n') break;
+        if (d === ',' || d === '{' || d === '}' || d === '[' || d === ']') break;
         if (d === ':' && (j + 1 >= text.length || /[\s,{}[\]]/.test(text[j + 1]))) break;
         if (d === '#' && /\s/.test(text[j - 1])) break;
       }
-      raw = text.slice(i, j);
+      // Over lines, folded as YAML folds it
+      const piece = text.slice(i, j);
+      raw = piece.includes('\n') ? fold(piece.split('\n').map(l => l.trim())) : piece;
       i = j;
     }
     if (top.map && top.next === 'key') {
@@ -183,6 +204,18 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
     }
   }
   return { end: text.length, closed: false };
+}
+
+/** `lines` folded as YAML folds a scalar's lines: each joined to the next
+ *  by a space, or, past blank ones, by a line break for each */
+function fold(lines: readonly string[]): string {
+  let out = lines[0] ?? '', blanks = 0;
+  for (let k = 1; k < lines.length; k++) {
+    if (lines[k].trim() === '') { blanks++; continue; }
+    out += (blanks ? '\n'.repeat(blanks) : ' ') + lines[k];
+    blanks = 0;
+  }
+  return out;
 }
 
 /** The type's settings the init directives in `source` give, over those
