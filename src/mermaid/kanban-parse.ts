@@ -188,48 +188,70 @@ function lex(src: string, firstLine: number): Token[] {
   return tokens;
 }
 
-/** A YAML scalar as written in metadata: unquoted, or as text where it's
- *  quoted; undefined where YAML reads it as false, null, 0 or empty */
-function scalar(raw: string, line: number): string | undefined {
-  const v = raw.trim();
-  if (v.startsWith("'") || v.startsWith('"')) {
-    const m = v.startsWith("'") ? /^'((?:[^']|'')*)'$/.exec(v) : /^"((?:[^"\\]|\\.)*)"$/.exec(v);
-    if (!m) throw new MermaidError("Can't read the metadata: " + v, line);
-    const text = v.startsWith("'") ? m[1].replace(/''/g, "'") : m[1].replace(/\\(.)/g, (_, c: string) => c === 'n' ? '\n' : c === 't' ? '\t' : c);
-    return text || undefined;
-  }
-  if (v === '' || v === 'null' || v === 'false' || /^[-+]?(0+\.?0*|\.0+)(e[-+]?\d+)?$/i.test(v)) return undefined;
-  return v;
+/** A plain YAML scalar as written in metadata; undefined where YAML
+ *  reads it as false, null, 0 or empty, which Mermaid takes as no value */
+function plainValue(v: string): string | undefined {
+  return v === '' || v === 'null' || v === 'false' || /^[-+]?(0+\.?0*|\.0+)(e[-+]?\d+)?$/i.test(v) ? undefined : v;
 }
 
-/** The metadata's keys and values, `text` being what was in @{ } */
+/** The metadata's keys and values, `text` being what was in @{ }: a flow
+ *  mapping on one line, its entries split at commas, or a block over
+ *  lines, an entry to a line. Read in one pass; a key or value is quoted
+ *  only where it starts with a quote, so an apostrophe inside (O'Connor)
+ *  is text, and a double-quoted one reads \ escapes, as YAML has them */
 function metadata(text: string, line: number): Map<string, string | undefined> {
   const out = new Map<string, string | undefined>();
-  const entry = (s: string, block: boolean) => {
-    const t = s.trim();
-    if (t === '') return;
-    // The key: quoted, or up to the first colon with a blank or the end
-    // after it; searched for once, as a pattern that backtracks over the
-    // blanks around it would take time growing with their square
-    const close = t[0] === '"' || t[0] === "'" ? t.indexOf(t[0], 1) : -1;
-    const colon = close > 0 ? -1 : t.search(/:(?:\s|$)/);
-    const key = close > 0 ? t.slice(1, close) : colon < 0 ? t : t.slice(0, colon).trimEnd();
-    const rest = close > 0 ? t.slice(close + 1).trimStart() : colon < 0 ? '' : t.slice(colon);
-    if ((rest !== '' && !/^:(?:\s|$)/.test(rest)) || (block && rest === '')) throw new MermaidError("Can't read the metadata: " + t, line);
-    out.set(key, rest === '' ? undefined : scalar(rest.slice(1), line));
-  };
-  if (!text.includes('\n')) {
-    // A flow mapping, split at commas outside quotes
-    let start = 0, quote = '';
-    for (let i = 0; i <= text.length; i++) {
-      const c = text[i];
-      if (quote) { if (c === quote) quote = ''; continue; }
-      if (c === '"' || c === "'") quote = c;
-      else if (c === ',' || i === text.length) { entry(text.slice(start, i), false); start = i + 1; }
+  const fail = (): never => { throw new MermaidError("Can't read the metadata: " + text.trim(), line); };
+  const block = text.includes('\n');
+  const sep = block ? '\n' : ',';
+  let i = 0;
+  const blanks = () => { while (text[i] === ' ' || text[i] === '\t') i++; };
+  const atQuote = () => text[i] === '"' || text[i] === "'";
+  /** The quoted scalar whose opening quote is at i: '' is a quote in
+   *  single quotes, \ starts an escape in double ones */
+  const quoted = (): string => {
+    const q = text[i++];
+    let s = '';
+    for (;;) {
+      if (i >= text.length) fail();
+      const c = text[i++];
+      if (c === q) {
+        if (q === "'" && text[i] === "'") { s += "'"; i++; continue; }
+        return s;
+      }
+      if (q === '"' && c === '\\' && i < text.length) {
+        const e = text[i++];
+        s += e === 'n' ? '\n' : e === 't' ? '\t' : e;
+        continue;
+      }
+      s += c;
     }
-    if (quote) throw new MermaidError("Can't read the metadata: " + text.trim(), line);
-  } else {
-    for (const l of text.split('\n')) entry(l, true);
+  };
+  /** Plain text to the entry's end, or a key's to a colon with a blank
+   *  or the end after it */
+  const plain = (key: boolean): string => {
+    const start = i;
+    while (i < text.length && text[i] !== sep
+      && !(key && text[i] === ':' && (i + 1 === text.length || /\s/.test(text[i + 1])))) i++;
+    return text.slice(start, i).trim();
+  };
+  while (i < text.length) {
+    blanks();
+    if (i >= text.length) break;
+    if (text[i] === sep) { i++; continue; }
+    const key = atQuote() ? quoted() : plain(true);
+    blanks();
+    let value: string | undefined;
+    if (text[i] === ':') {
+      i++;
+      blanks();
+      value = atQuote() ? quoted() || undefined : plainValue(plain(false));
+      blanks();
+    } else if (block) {
+      fail();
+    }
+    if (i < text.length && text[i] !== sep) fail();
+    out.set(key, value);
   }
   return out;
 }

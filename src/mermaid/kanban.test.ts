@@ -144,6 +144,12 @@ describe('kanban boards: reading', () => {
     expect(large).toBeLessThan(8 * small + 20);
   });
 
+  it('opens a quote in metadata only where a value starts, and reads escapes in double quotes', () => {
+    const [a, b] = parseKanban('kanban\n  c\n    a@{ assigned: O\'Connor, ticket: ENG-42 }\n    b@{ assigned: "Jo \\"J, Jr.\\" Doe", ticket: \'it\'\'s\' }').columns[0].tasks;
+    expect(a).toMatchObject({ assigned: "O'Connor", ticket: 'ENG-42' });
+    expect(b).toMatchObject({ assigned: 'Jo "J, Jr." Doe', ticket: "it's" });
+  });
+
   it('refuses what Mermaid can\'t read, naming its line', () => {
     expect(error('kanban\n  c\n    a[A] b')).toBe('Unexpected "b" (line 3)');
     expect(error('kanban\n  c\n    a[]')).toBe('Unexpected "]" (line 3)');
