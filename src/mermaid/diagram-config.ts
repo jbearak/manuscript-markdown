@@ -19,181 +19,201 @@ export interface DiagramConfig {
   settings: Map<string, string>;
 }
 
+/** Where a key's value lies, as far as this reader cares: at the top (where
+ *  `title` and `config` are), in `config`, in `config` → `<type>` (where
+ *  the settings are), or anywhere else */
+const enum At { Top, Config, Type, Other }
+
 /** The settings of diagram type `type` (as in `gitGraph`) from the front
  *  matter's YAML `frontMatter` and the directives in `source` */
 export function diagramConfig(type: string, frontMatter: string | undefined, source: string): DiagramConfig {
   const config: DiagramConfig = { settings: new Map() };
-  const visit = (path: string[], value: string) => {
+  const inside = (at: At, key: string): At =>
+    at === At.Top && key === 'config' ? At.Config : at === At.Config && key === type ? At.Type : At.Other;
+  const scalar = (at: At, key: string, raw: string) => {
+    const value = yamlScalar(raw) ?? '';
     if (value === '') return;
-    if (path.length === 1 && path[0] === 'title') config.title = value;
-    else if (path.length === 3 && path[0] === 'config' && path[1] === type) config.settings.set(path[2], value);
+    if (at === At.Top && key === 'title') config.title = value;
+    else if (at === At.Type) config.settings.set(key, value);
   };
-  // Block-style YAML, by indentation, keys plain or quoted: values as YAML
-  // reads them on their line, or a flow map ({…}), which may run on
-  const stack: Array<{ indent: number; key: string }> = [];
-  // A document that is a flow map from its start
-  const whole = withoutComments(frontMatter ?? '');
-  const start = whole.search(/\S/);
-  const lines = start >= 0 && whole[start] === '{' ? [] : (frontMatter ?? '').split('\n');
-  if (!lines.length && start >= 0) flowMap(whole, start, [], visit);
-  for (let i = 0; i < lines.length; i++) {
-    // The value after one blank, to the end, trimmed after: a pattern for
-    // blanks, the value and blanks to the end would try each split of a
-    // long run of blanks
-    const m = /^(\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][\w-]*)\s*:(?:\s([\s\S]*))?$/.exec(lines[i]);
-    if (!m) continue;
-    const value = m[3]?.trim();
-    const key = /^["']/.test(m[2]) ? yamlScalar(m[2]) ?? '' : m[2];
-    const indent = m[1].length;
-    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-    const path = [...stack.map(s => s.key), key];
-    if (value?.startsWith('{')) {
-      const rest = withoutComments([value, ...lines.slice(i + 1)].join('\n'));
-      const text = rest.slice(0, flowEnd(rest));
-      i += text.split('\n').length - 1;
-      flowMap(text, 0, path, visit);
-    } else if (value !== undefined) {
-      visit(path, yamlScalar(value) ?? '');
-    }
-    stack.push({ indent, key });
-  }
-  // Each init directive's object in turn, scanned once: past one with no
-  // close, none closes
-  const inits: Array<Record<string, unknown>> = [];
-  for (let at = source.indexOf('%%{'); at >= 0; at = source.indexOf('%%{', at)) {
-    const close = source.indexOf('}%%', at + 3);
-    if (close < 0) break;
-    const m = /^\s*(?:init|initialize)\s*:/.exec(source.slice(at + 3, close));
-    const body = m ? source.slice(at + 3 + m[0].length, close) : undefined;
-    at = close + 3;
-    if (body === undefined) continue;
-    let args: unknown;
-    try {
-      args = JSON.parse(body.replace(/'/g, '"'));
-    } catch {
-      // As Mermaid, which reads them all at once
-      inits.length = 0;
-      break;
-    }
-    inits.push(args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {});
-  }
-  const objects = inits.length === 1 && inits[0].config !== undefined ? [inits[0].config] : inits.map(a => a[type]);
-  for (const value of objects) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-    for (const [k, v] of Object.entries(value)) {
-      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') config.settings.set(k, String(v));
-    }
-  }
+  readYaml(frontMatter ?? '', inside, scalar);
+  readDirectives(type, source, config.settings);
   return config;
 }
 
-/** The quoted scalars and comments of flow-style YAML `text`, in order,
- *  read as YAML reads them. A quote opens a scalar only where one starts:
- *  at the start, after a {, [ or , or after a : that ends a key (with a
- *  blank after it, or right after a quoted key), past blanks. Within a
- *  plain scalar (O'Brien, O:'Brien, O':"Brien) a quote is a character. A
- *  comment is a # at the start or after a blank, outside quotes, to the
- *  end of its line. An unclosed quote runs to the end */
-function flowSpans(text: string): Array<{ from: number; to: number; comment: boolean }> {
-  const spans: Array<{ from: number; to: number; comment: boolean }> = [];
-  // Whether a scalar may start here, and whether the last token was a
-  // quoted one (so a : right after it ends a key)
-  let start = true, quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
-      const end = text.indexOf('\n', i);
-      spans.push({ from: i, to: end < 0 ? text.length : end, comment: true });
-      if (end < 0) break;
-      i = end - 1;
-      continue;
-    }
-    if (/\s/.test(c)) continue;
-    if ((c === '"' || c === "'") && start) {
-      const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
-      close.lastIndex = i;
-      const to = close.test(text) ? close.lastIndex : text.length;
-      spans.push({ from: i, to, comment: false });
-      i = to - 1;
-      start = false;
-      quoted = true;
-      continue;
-    }
-    start = '{[,'.includes(c) || (c === ':' && (quoted || i + 1 >= text.length || /\s/.test(text[i + 1])));
-    quoted = false;
+/** The scalars of YAML `text`, each given to `scalar` with where its key
+ *  lies, by `inside`: block style, by indentation, keys plain or quoted,
+ *  values as YAML reads them on their line, or flow collections (see
+ *  readFlow), the document itself one where it starts with `{`. Read in
+ *  one pass: each line once, and each flow collection from where it starts */
+function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at: At, key: string, raw: string) => void): void {
+  // A document that is a flow map from its start, past blanks and comments
+  const first = /^(?:\s|#[^\n]*)*/.exec(text)![0].length;
+  if (text[first] === '{') {
+    readFlow(text, first, At.Top, inside, scalar);
+    return;
   }
-  return spans;
+  const stack: Array<{ indent: number; at: At }> = [];
+  for (let pos = 0; pos < text.length;) {
+    const nl = text.indexOf('\n', pos);
+    const end = nl < 0 ? text.length : nl;
+    const line = text.slice(pos, end);
+    let next = end + 1;
+    // The value after one blank, to the end, trimmed after: a pattern for
+    // blanks, the value and blanks to the end would try each split of a
+    // long run of blanks
+    const m = /^(\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][\w-]*)\s*:(?:\s([\s\S]*))?$/.exec(line);
+    if (m) {
+      const key = /^["']/.test(m[2]) ? yamlScalar(m[2]) ?? '' : m[2];
+      const indent = m[1].length;
+      while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+      const parent = stack.length ? stack[stack.length - 1].at : At.Top;
+      const value = m[3]?.trimStart() ?? '';
+      if (value.startsWith('{') || value.startsWith('[')) {
+        const after = readFlow(text, pos + line.length - value.length, inside(parent, key), inside, scalar);
+        if (after >= 0) {
+          // On after the collection's line
+          const close = text.indexOf('\n', Math.max(after - 1, pos));
+          next = close < 0 ? text.length : close + 1;
+        } else {
+          // One that isn't read: past its lines, blank or more indented
+          // than its key
+          while (next < text.length) {
+            const e = text.indexOf('\n', next);
+            const lineEnd = e < 0 ? text.length : e;
+            let k = next;
+            while (k < lineEnd && (text[k] === ' ' || text[k] === '\t')) k++;
+            if (k < lineEnd && text[k] !== '\r' && k - next <= indent) break;
+            next = lineEnd + 1;
+          }
+        }
+      } else if (m[3] !== undefined) {
+        scalar(parent, key, value);
+      }
+      stack.push({ indent, at: inside(parent, key) });
+    }
+    pos = next;
+  }
 }
 
-/** `text` with its YAML comments blanked (see flowSpans); lines kept */
-function withoutComments(text: string): string {
-  let out = '', at = 0;
-  for (const span of flowSpans(text)) {
-    if (!span.comment) continue;
-    out += text.slice(at, span.from);
-    at = span.to;
-  }
-  return out + text.slice(at);
-}
-
-/** Where the flow collection `text` starts with closes, past quotes (see
- *  flowSpans): just after its close, or the end where it doesn't */
-function flowEnd(text: string): number {
-  const spans = flowSpans(text);
-  let depth = 0, k = 0;
-  for (let i = 0; i < text.length; i++) {
-    while (k < spans.length && spans[k].to <= i) k++;
-    if (k < spans.length && spans[k].from <= i) { i = spans[k].to - 1; continue; }
+/** The flow collection (`{…}` or `[…]`) at text[start], its scalars given
+ *  to `scalar` with where their keys lie (a sequence's items have no key,
+ *  and aren't); where it ends, just past its close, or -1 where it isn't
+ *  one this reads (it doesn't close, or a key isn't a scalar). Read in one
+ *  pass, nested ones with a stack of its own, not by recursion, so a deep
+ *  one takes no more stack.
+ *
+ *  As YAML reads flow style: a quote opens a scalar only where one starts,
+ *  so in a plain scalar (O'Brien, O:'Brien, O':"Brien) it's a character; a
+ *  plain scalar runs to a flow indicator (`,`, `{`, `}`, `[`, `]`), the end
+ *  of its line, a `:` followed by a blank or an indicator, or a # after a
+ *  blank, which starts a comment to the line's end; a `:` right after a
+ *  quoted key ends it too; and a key with no value is null, which sets
+ *  nothing */
+function readFlow(text: string, start: number, at: At, inside: (at: At, key: string) => At, scalar: (at: At, key: string, raw: string) => void): number {
+  // Each open collection: a map or not, where its keys lie, its current
+  // key, and what comes next in it
+  const open: Array<{ map: boolean; at: At; key: string; next: 'key' | 'colon' | 'value' | 'sep' }> = [];
+  const push = (c: string, where: At) => open.push({ map: c === '{', at: where, key: '', next: c === '{' ? 'key' : 'value' });
+  const QUOTED = { '"': /"(?:[^"\\]|\\.)*"/y, "'": /'(?:[^']|'')*'/y } as const;
+  push(text[start], at);
+  for (let i = start + 1; i < text.length;) {
     const c = text[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i++; continue; }
+    if (c === '#' && /\s/.test(text[i - 1])) {
+      const e = text.indexOf('\n', i);
+      i = e < 0 ? text.length : e;
+      continue;
+    }
+    const top = open[open.length - 1];
+    if (c === '}' || c === ']') {
+      if ((c === '}') !== top.map) return -1;
+      open.pop();
+      i++;
+      if (!open.length) return i;
+      open[open.length - 1].next = 'sep';
+      continue;
+    }
+    if (c === ',') {
+      top.next = top.map ? 'key' : 'value';
+      i++;
+      continue;
+    }
+    if (c === ':' && top.map && top.next === 'colon') {
+      top.next = 'value';
+      i++;
+      continue;
+    }
+    if (top.next === 'sep' || top.next === 'colon') return -1;
     if (c === '{' || c === '[') {
-      depth++;
-    } else if ((c === '}' || c === ']') && --depth === 0) {
-      return i + 1;
+      if (top.map && top.next === 'key') return -1;
+      push(c, top.map ? inside(top.at, top.key) : At.Other);
+      i++;
+      continue;
+    }
+    // A scalar: quoted, or plain
+    let raw: string;
+    if (c === '"' || c === "'") {
+      const re = QUOTED[c];
+      re.lastIndex = i;
+      if (!re.test(text)) return -1;
+      raw = text.slice(i, re.lastIndex);
+      i = re.lastIndex;
+    } else {
+      let j = i;
+      for (; j < text.length; j++) {
+        const d = text[j];
+        if (d === ',' || d === '{' || d === '}' || d === '[' || d === ']' || d === '\n') break;
+        if (d === ':' && (j + 1 >= text.length || /[\s,{}[\]]/.test(text[j + 1]))) break;
+        if (d === '#' && /\s/.test(text[j - 1])) break;
+      }
+      raw = text.slice(i, j);
+      i = j;
+    }
+    if (top.map && top.next === 'key') {
+      top.key = /^["']/.test(raw) ? yamlScalar(raw) ?? '' : raw.trim();
+      top.next = 'colon';
+    } else {
+      if (top.map) scalar(top.at, top.key, raw);
+      top.next = 'sep';
     }
   }
-  return text.length;
+  return -1;
 }
 
-/** The scalars of the YAML flow map at text[at], a `{`, each given to
- *  `visit` with its keys after `path`; where it ends, or undefined where
- *  it isn't one we read. A flow sequence's values are skipped. */
-function flowMap(text: string, at: number, path: string[], visit: (path: string[], value: string) => void): number | undefined {
-  const take = (re: RegExp): string | undefined => {
-    re.lastIndex = at;
-    const m = re.exec(text);
-    if (!m) return undefined;
-    at = re.lastIndex;
-    return m[0];
-  };
-  const blank = /\s*/y, quoted = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/y;
-  at++;
-  for (;;) {
-    take(blank);
-    if (text[at] === '}') return at + 1;
-    // A key to the next delimiter, in one pass (a lazy one, looking ahead
-    // for its colon past blanks, took each length in turn)
-    const rawKey = take(quoted) ?? take(/[^\s:,{}[\]"'][^:,{}[\]\n]*/y);
-    if (rawKey === undefined) return undefined;
-    const key = /^["']/.test(rawKey) ? yamlScalar(rawKey) ?? '' : rawKey.trim();
-    take(blank);
-    // A key with no value is null, which sets nothing
-    if (text[at] === ',' || text[at] === '}') { if (take(/,/y)) continue; return at + 1; }
-    if (!take(/:/y)) return undefined;
-    take(blank);
-    if (text[at] === '{') {
-      const end = flowMap(text, at, [...path, key], visit);
-      if (end === undefined) return undefined;
-      at = end;
-    } else if (text[at] === '[') {
-      // Skipped to its close, past quotes
-      at += flowEnd(text.slice(at));
-    } else {
-      const raw = take(quoted) ?? take(/[^,{}[\]\n]*/y) ?? '';
-      visit([...path, key], yamlScalar(raw) ?? '');
+/** The type's settings the init directives in `source` give, over those
+ *  in `settings`, as Mermaid 12's detectInit reads them: each %%{…}%% whose
+ *  name is init or initialize (an unclosed one runs to the end), its single
+ *  quotes double ones; nothing after the name (or its colon) is null, a
+ *  word is no object, and anything else is JSON, where one that isn't
+ *  leaves them all unread. A lone directive's `config` object is the type's
+ *  settings in place of its `<type>` one; where there are several, their
+ *  `<type>` objects are merged in turn and `config` is dropped */
+function readDirectives(type: string, source: string, settings: Map<string, string>): void {
+  const inits: unknown[] = [];
+  for (let at = source.indexOf('%%{'); at >= 0;) {
+    const close = source.indexOf('}%%', at + 3);
+    const inner = source.slice(at + 3, close < 0 ? source.length : close).replace(/'/g, '"');
+    at = close < 0 ? -1 : source.indexOf('%%{', close + 3);
+    const m = /^\s*(\w+)\s*:?\s*/.exec(inner);
+    if (!m || !/(?:init|initialize)\b/.test(m[1])) continue;
+    const rest = inner.slice(m[0].length);
+    if (rest === '') { inits.push(null); continue; }
+    if (/^\w/.test(rest)) { inits.push(undefined); continue; }
+    try {
+      inits.push(JSON.parse(rest.trim()));
+    } catch {
+      return;
     }
-    take(blank);
-    if (take(/,/y)) continue;
-    if (text[at] === '}') return at + 1;
-    return undefined;
+  }
+  const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+  const lone = inits.length === 1 ? object(inits[0]) : undefined;
+  const objects = lone && lone.config !== undefined ? [lone.config] : inits.map(a => object(a)?.[type]);
+  for (const value of objects) {
+    const o = object(value);
+    if (!o) continue;
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') settings.set(k, String(v));
+    }
   }
 }

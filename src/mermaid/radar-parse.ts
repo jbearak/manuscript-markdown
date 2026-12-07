@@ -92,7 +92,7 @@ const KEYWORDS = ['radar-beta:', 'showLegend', 'radar-beta', 'graticule', 'curve
   .map(k => ({ k, re: new RegExp(k.replace(/[[\]{}]/g, c => '\\' + c) + (k === 'radar-beta' ? '(?:(?=%%)|(?!\\S))' : ''), 'y'), word: /^\w/.test(k) }));
 const ID = /[\w](?:[-\w]*\w)?/y;
 // The terminals in the grammar's order; a kind of undefined is hidden
-const TERMINALS: Array<{ kind?: Kind; re: RegExp }> = [
+const TERMINALS: Array<{ kind?: Kind; re: RegExp; directive?: true }> = [
   { kind: 'GRATICULE', re: /circle|polygon/y },
   { kind: 'BOOLEAN', re: /true|false/y },
   { kind: 'ACC', re: /[\t ]*accDescr(?:[\t ]*:(?:[^\n\r]*?(?=%%)|[^\n\r]*)|\s*\{[^}]*\})/y },
@@ -103,7 +103,7 @@ const TERMINALS: Array<{ kind?: Kind; re: RegExp }> = [
   { kind: 'ID', re: ID },
   { kind: 'NEWLINE', re: /\r?\n/y },
   { re: /---[\t ]*\r?\n(?:[\S\s]*?\r?\n)?---(?:\r?\n|(?!\S))/y },
-  { re: /[\t ]*%%\{[\S\s]*?\}%%(?:\r?\n|(?!\S))/y },
+  { re: /[\t ]*%%\{[\S\s]*?\}%%(?:\r?\n|(?!\S))/y, directive: true },
   { re: /[\t ]*%%[^\n\r]*/y },
 ];
 
@@ -132,6 +132,9 @@ function tokenize(src: string, firstLine: number): Token[] {
   // run of zeros is read a digit at a time, so trying it again from each
   // took time that grew as the square of the run
   let noDecimalUntil = -1;
+  // Where a directive opening found no close after it: one at a later
+  // place finds none either
+  let noDirectiveFrom = Infinity;
   while (pos < src.length) {
     const ws = matchAt(/[\t \uE000]+/y, src, pos);
     if (ws) { pos += ws.length; line += lineBreaks(ws); continue; }
@@ -147,6 +150,9 @@ function tokenize(src: string, firstLine: number): Token[] {
     let hidden = false;
     if (!kind) {
       for (const t of TERMINALS) {
+        // A directive opening with no close after it has none from any
+        // later place either: tried once, not from each (see noDirectiveFrom)
+        if (t.directive && pos >= noDirectiveFrom) continue;
         const number = t.kind === 'NUMBER';
         text = matchAt(number && pos < noDecimalUntil ? INTEGER : t.re, src, pos);
         if (number && pos >= noDecimalUntil && !text?.includes('.')) {
@@ -154,6 +160,7 @@ function tokenize(src: string, firstLine: number): Token[] {
           while (end < src.length && src.charCodeAt(end) >= 48 && src.charCodeAt(end) <= 57) end++;
           noDecimalUntil = end;
         }
+        if (t.directive && !text && matchAt(/[\t ]*%%\{/y, src, pos)) noDirectiveFrom = pos;
         if (!text) continue;
         kind = t.kind;
         hidden = !t.kind;

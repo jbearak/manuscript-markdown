@@ -197,6 +197,17 @@ describe('radar charts: reading', () => {
     expect(r.ok && r.diagram.svg).not.toMatch(/NaN|Infinity/);
   });
 
+  it('reads many unclosed directive openings in linear time', () => {
+    const time = (n: number) => {
+      const t = performance.now();
+      error('radar-beta\n  axis a\n' + '%%{\n'.repeat(n) + '  curve c{1}');
+      return performance.now() - t;
+    };
+    time(1000);
+    const small = time(3000), large = time(12_000);
+    expect(large).toBeLessThan(8 * small + 20);
+  }, 30000);
+
   it('reads a long run of digits in linear time', () => {
     // Zeros are read one at a time, and a decimal tried from each scanned
     // the rest of the run for its point

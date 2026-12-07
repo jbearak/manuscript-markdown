@@ -78,7 +78,10 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
   // them before Mermaid reads the code, so front matter may follow them
   while (i < lines.length && (lines[i].trim() === '' || /^\s*%%\|/.test(lines[i]))) i++;
   if (lines[i]?.trim() === '---') {
-    const end = lines.findIndex((l, k) => k > i && l.trim() === '---');
+    // Its close is a --- as indented as its opening (as Mermaid has both,
+    // at a line's start), not one inside a block scalar, which is more
+    const indent = /^\s*/.exec(lines[i])![0];
+    const end = lines.findIndex((l, k) => k > i && l.trimEnd() === indent + '---');
     if (end > i) {
       frontMatter = lines.slice(i + 1, end).join('\n');
       i = end + 1;
