@@ -96,6 +96,12 @@ const CSS_NUMBER = '[+-]?(?:\\d*\\.\\d+|\\d+)(?:e[+-]?\\d+)?';
 const HSL = new RegExp('^hsla?\\(\\s*(' + CSS_NUMBER + ')(deg|grad|rad|turn)?\\s*[, ]\\s*(' + CSS_NUMBER + ')%?\\s*[, ]\\s*('
   + CSS_NUMBER + ')%?\\s*(?:[,/]\\s*' + CSS_NUMBER + '%?\\s*)?\\)$');
 
+/** rgb() and rgba(): three channels, each a number to 255 or a
+ *  percentage, separated by commas or spaces, and an alpha, which a color
+ *  on white doesn't need */
+const RGB = new RegExp('^rgba?\\(\\s*(' + CSS_NUMBER + '%?)\\s*[, ]\\s*(' + CSS_NUMBER + '%?)\\s*[, ]\\s*(' + CSS_NUMBER
+  + '%?)\\s*(?:[,/]\\s*' + CSS_NUMBER + '%?\\s*)?\\)$');
+
 /** Degrees in one of each unit a CSS hue may be in */
 const HUE_UNITS: Record<string, number> = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
 
@@ -120,8 +126,15 @@ export function parseColor(value: string): string | undefined {
   if (m) return '#' + m[1].slice(0, 3).split('').map(c => c + c).join('');
   m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/.exec(v);
   if (m) return '#' + m[1];
-  m = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*(?:[,/]\s*[\d.]+%?\s*)?\)$/.exec(v);
-  if (m) return '#' + [m[1], m[2], m[3]].map(n => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0')).join('');
+  m = RGB.exec(v);
+  if (m) {
+    const channels = [m[1], m[2], m[3]];
+    // With commas, all three are numbers or all percentages
+    if (m[0].includes(',') && new Set(channels.map(c => c.endsWith('%'))).size > 1) return undefined;
+    const bytes = channels.map(c => c.endsWith('%') ? Number(c.slice(0, -1)) / 100 * 255 : Number(c));
+    if (!bytes.every(Number.isFinite)) return undefined;
+    return '#' + bytes.map(n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')).join('');
+  }
   m = HSL.exec(v);
   if (m) {
     const h = Number(m[1]) * HUE_UNITS[m[2] ?? 'deg'], sat = Number(m[3]) / 100, light = Number(m[4]) / 100;

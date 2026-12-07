@@ -80,9 +80,10 @@ function readConfig(frontMatter: string | undefined): SankeyConfig {
     height: numberSetting(settings.get('height'), S.height, S.minExtent, S.maxExtent),
     linkColor: linkColor === 'none' ? 'gradient' : linkColor,
     nodeAlignment: align === 'left' || align === 'right' || align === 'center' ? align : 'justify',
-    showValues: settings.get('showValues') !== 'false',
-    prefix: settings.get('prefix') ?? '',
-    suffix: settings.get('suffix') ?? '',
+    // YAML's false, in any of its cases
+    showValues: !/^(?:false|False|FALSE)$/.test(settings.get('showValues') ?? ''),
+    prefix: Array.from(settings.get('prefix') ?? '').slice(0, S.maxAffix).join(''),
+    suffix: Array.from(settings.get('suffix') ?? '').slice(0, S.maxAffix).join(''),
     nodeWidth: numberSetting(settings.get('nodeWidth'), S.nodeWidth, 1, S.maxNodeWidth),
     nodePadding: numberSetting(settings.get('nodePadding'), S.nodePadding, 0, S.maxNodePadding),
     labelStyle: settings.get('labelStyle') === 'outlined' ? 'outlined' : 'legacy',

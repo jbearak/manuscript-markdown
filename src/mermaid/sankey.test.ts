@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import JSZip from 'jszip';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
 import { MermaidError, mixColor, parseColor } from './common';
@@ -140,6 +141,32 @@ describe('Sankey diagrams: reading', () => {
     const c = parse('a,b,1', front('linkColor: "hsl(0, 100%, 50%)"\nnodeColors:\n  a: royalblue\n  b: "hsl(120, 100%, 25%)"')).config;
     expect(c.linkColor).toBe('#ff0000');
     expect([...c.nodeColors]).toEqual([['a', '#4169e1'], ['b', '#008000']]);
+  });
+
+  it('reads rgb() channels as numbers or percentages, as CSS does', () => {
+    expect(parseColor('rgb(100%, 0%, 0%)')).toBe('#ff0000');
+    expect(parseColor('rgb(50% 25% 100% / 40%)')).toBe('#8040ff');
+    expect(parseColor('rgba(0%, 100%, 0%, 50%)')).toBe('#00ff00');
+    expect(parseColor('rgb(255 50% 0)')).toBe('#ff8000');
+    expect(parseColor('rgb(.5e3, -4, 12.7)')).toBe('#ff000d');
+    expect(parseColor('rgb(120%, 0%, 0%)')).toBe('#ff0000');
+    // The comma form takes numbers or percentages, not both
+    expect(parseColor('rgb(255, 50%, 0)')).toBeUndefined();
+    expect(parseColor('rgb(1e400, 0, 0)')).toBeUndefined();
+    expect(parseColor('rgb(1e400%, 0%, 0%)')).toBeUndefined();
+    expect(parseColor('rgb(0, 0, 255)')).toBe('#0000ff');
+  });
+
+  it('reads YAML\'s true and false in each of their cases', () => {
+    for (const no of ['false', 'False', 'FALSE']) expect(parse('a,b,1', front('showValues: ' + no)).config.showValues, no).toBe(false);
+    for (const yes of ['true', 'True', 'TRUE', 'fAlSe']) expect(parse('a,b,1', front('showValues: ' + yes)).config.showValues, yes).toBe(true);
+  });
+
+  it('keeps a prefix and a suffix to their first 100 characters', () => {
+    const c = parse('a,b,1', front('prefix: "' + 'p'.repeat(40000) + '"\nsuffix: "' + '😀'.repeat(150) + '"')).config;
+    expect(c.prefix).toBe('p'.repeat(100));
+    expect(c.suffix).toBe('😀'.repeat(100));
+    expect(parse('a,b,1', front('prefix: "£"\nsuffix: " TWh"')).config).toMatchObject({ prefix: '£', suffix: ' TWh' });
   });
 
   it('takes a width and height of any size from 1 px up to its limit', () => {
@@ -325,6 +352,31 @@ describe('Sankey diagrams: drawing', () => {
     expect(texts(scene('a,b,1', front('showValues: false'))).map(t => t.lines[0])).toEqual(['a', 'b']);
   });
 
+  it('narrows the padding where it would leave links less than a third of the height', () => {
+    const fan = Array.from({ length: 17 }, (_, i) => 'hub,t' + i + ',' + (i + 1)).join('\n');
+    const s = scene(fan);
+    const targets = bars(s).slice(1).sort((p, q) => p.y - q.y);
+    const total = targets.reduce((a, r) => a + r.h, 0);
+    expect(total).toBeGreaterThanOrEqual(400 / 3 - 1e-6);
+    // The gaps are even (but where a node under 1 px is drawn 1 px tall),
+    // and narrower than the 27 px asked for
+    const gaps = targets.slice(1).map((r, i) => r.y - (targets[i].y + targets[i].h));
+    for (const g of gaps) expect(Math.abs(g - gaps[0])).toBeLessThan(0.2);
+    expect(gaps[0]).toBeLessThan(27);
+  });
+
+  it('narrows the nodes where the width leaves no room between columns for links', () => {
+    const s = scene('a,b,1', front('width: 20\nlinkColor: source'));
+    const [a, b] = bars(s);
+    expect(b.x - (a.x + a.w)).toBeGreaterThan(1);
+    expect(a.w).toBeLessThan(10);
+    const n = numbers(paths(s)[0].d);
+    expect(n[6] - n[0]).toBeGreaterThan(1);
+    // Where they fit, nodes are as wide as asked, however close
+    const wide = bars(scene('a,b,1\nb,c,1', front('nodeWidth: 150')));
+    expect(wide.map(r => r.w)).toEqual([150, 150, 150]);
+  });
+
   it('pads nodes 15 px more where values are shown, as Mermaid does', () => {
     const gap = (s: Scene) => { const [, b, c] = bars(s); return c.y - (b.y + b.h); };
     expect(gap(scene('a,b,1\na,c,1'))).toBeCloseTo(27, 6);
@@ -381,6 +433,14 @@ describe('Sankey diagrams: drawing', () => {
     const md = 'Before.\n\n```mermaid\nsankey\n\nA,B,10\nA,C,5\n```\n\nAfter.\n';
     const { docx, warnings } = await convertMdToDocx(md);
     expect(warnings).toEqual([]);
+    // A drawing, its picture an SVG in the package, not the fence as code
+    const zip = await JSZip.loadAsync(docx);
+    const blip = (await zip.file('word/document.xml')!.async('string')).match(/<asvg:svgBlip [^>]*r:embed="(rId\d+)"/);
+    expect(blip).not.toBeNull();
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    const target = rels.match(new RegExp('<Relationship [^>]*Id="' + blip![1] + '"[^>]*Target="([^"]+)"'))?.[1] ?? rels.match(new RegExp('<Relationship [^>]*Target="([^"]+)"[^>]*Id="' + blip![1] + '"'))?.[1];
+    expect(target).toMatch(/\.svg$/);
+    expect(zip.file('word/' + target)).not.toBeNull();
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });

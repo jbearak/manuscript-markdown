@@ -20,6 +20,7 @@
 import { maxOf } from '../arrays';
 import { MermaidError } from './common';
 import type { SankeyAlignment, SankeyLink } from './sankey-parse';
+import { THEME } from './theme';
 
 export interface SankeyNodeBox {
   name: string;
@@ -130,7 +131,7 @@ function column(node: SankeyNodeBox, n: number, align: SankeyAlignment): number 
 }
 
 export function layoutSankey(names: readonly string[], input: readonly SankeyLink[], opts: SankeyLayoutOptions): SankeyLayout {
-  const { width: x1, height: y1, nodeWidth: dx, align } = opts;
+  const { width: x1, height: y1, align } = opts;
   const x0 = 0, y0 = 0;
   // Passes of relaxation, as d3-sankey makes
   const iterations = 6;
@@ -164,8 +165,11 @@ export function layoutSankey(names: readonly string[], input: readonly SankeyLin
   distances(nodes, true);
   distances(nodes, false);
 
-  // Columns, spread across the width
+  // Columns, spread across the width, the nodes narrowed where the width
+  // leaves too little room between them for links
   const n = maxOf(nodes.map(d => d.depth), 0) + 1;
+  const gap = Math.min(THEME.sankey.minColumnGap, (x1 - x0) / (2 * n - 1));
+  const dx = Math.min(opts.nodeWidth, (x1 - x0 - (n - 1) * gap) / n);
   const kx = (x1 - x0 - dx) / (n - 1);
   const columns: SankeyNodeBox[][] = Array.from({ length: n }, () => []);
   for (const node of nodes) {
@@ -176,7 +180,10 @@ export function layoutSankey(names: readonly string[], input: readonly SankeyLin
     columns[i].push(node);
   }
   const filled = columns.filter(c => c.length > 0);
-  const py = Math.min(opts.nodePadding, (y1 - y0) / (maxOf(filled.map(c => c.length), 0) - 1));
+  // The padding, narrowed where a full column's nodes would take less than
+  // minNodeShare of the height (d3-sankey only keeps them above none)
+  const spaces = maxOf(filled.map(c => c.length), 0) - 1;
+  const py = Math.min(opts.nodePadding, (y1 - y0) * (1 - THEME.sankey.minNodeShare) / spaces);
 
   const reorderLinks = (ns: SankeyNodeBox[]) => {
     for (const { sourceLinks, targetLinks } of ns) {
