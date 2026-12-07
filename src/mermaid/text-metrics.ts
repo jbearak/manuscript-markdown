@@ -99,6 +99,14 @@ export function widestWord(text: string, size: number, bold = false): number {
   return max;
 }
 
+/** The width of the widest character (grapheme cluster) in `text`, in
+ *  px: the least a line can be where wrapText breaks words */
+export function widestGrapheme(text: string, size: number, bold = false): number {
+  let max = 0;
+  for (const { segment } of GRAPHEMES.segment(text)) if (segment !== '\n') max = Math.max(max, textWidth(segment, size, bold));
+  return max;
+}
+
 /** `text`'s lines: its own, split at newlines, each broken between words
  *  to fit `maxWidth` where it can be. A word wider than that stays whole,
  *  or with `breakWords` is broken across lines (see breakWord) */

@@ -810,4 +810,47 @@ export const THEME = {
     sliceOverlap: 0.6,
     margin: 8,
   },
+  venn: {
+    /** The box the circles are fitted in, Mermaid's 16:9 at the width of
+     *  a 6.5-inch text column, less `padding` all round */
+    width: 624,
+    height: 351,
+    padding: 12,
+    /** How much of its color a set's fill shows, over white: Mermaid's
+     *  circles are 0.1 opaque; a little more reads in print */
+    fillOpacity: 0.2,
+    strokeWidth: 2,
+    /** The most area overlaps' fills may cover, in all, as a multiple of
+     *  the box's: past it, deeper overlaps are left undrawn, so a picture
+     *  of many sets all overlapping draws in good time */
+    overlapBudget: 8,
+    /** The same for see-through unions' fills laid over the overlaps:
+     *  past it, they're laid over the shallower overlaps only */
+    unionBudget: 1.5,
+    /** The most paints, in all, see-through unions' fills are checked
+     *  against, so a diagram of many draws in good time */
+    unionChecks: 4000,
+    /** How much darker than its circle, in HSL lightness points, a set's
+     *  label is, as Mermaid has it */
+    labelDarken: 30,
+    setFontSize: 17,
+    setLineHeight: 21,
+    unionFontSize: 15,
+    unionLineHeight: 19,
+    textFontSize: 13,
+    textLineHeight: 16,
+    /** Between an area's label and its text nodes, and between their rows */
+    textGap: 6,
+    /** Between text nodes side by side */
+    textColumnGap: 10,
+    /** The least width text nodes are set out across, where their part
+     *  is narrower */
+    textMinWidth: 60,
+    textColor: '#1b2430',
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 8,
+    margin: 8,
+  },
 } as const;

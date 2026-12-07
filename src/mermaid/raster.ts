@@ -73,12 +73,20 @@ class Canvas {
     const S = 4, W = this.width;
     const y0 = Math.max(0, Math.floor(top)), y1 = Math.min(this.height - 1, Math.ceil(bottom));
     const xs: Array<[number, number]> = [];
+    // The edges a sub-scanline crosses, kept as y moves down: those that
+    // start above it join, those that end above it leave. Their order
+    // differs from the edges', but only crossings at one x tie, and the
+    // spans between those are empty, so what's filled is the same
+    edges.sort((a, b) => a[1] - b[1]);
+    let active: typeof edges = [], next = 0;
     for (let py = y0; py <= y1; py++) {
       let lo = W, hi = -1;
       for (let s = 0; s < S; s++) {
         const y = py + (s + 0.5) / S;
+        while (next < edges.length && edges[next][1] <= y) active.push(edges[next++]);
+        if (active.some(e => e[3] <= y)) active = active.filter(e => e[3] > y);
         xs.length = 0;
-        for (const [ax, ay, bx, by, dir] of edges) if (y >= ay && y < by) xs.push([ax + (y - ay) * (bx - ax) / (by - ay), dir]);
+        for (const [ax, ay, bx, by, dir] of active) xs.push([ax + (y - ay) * (bx - ax) / (by - ay), dir]);
         if (xs.length < 2) continue;
         xs.sort((a, b) => a[0] - b[0]);
         let wind = 0;
