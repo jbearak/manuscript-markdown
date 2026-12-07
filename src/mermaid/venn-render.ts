@@ -145,9 +145,11 @@ export function renderVenn(chart: VennChart): Scene {
     if (g.members.length > 1 && (budget -= g.area) < 0) break;
     painted.push(g);
   }
-  for (const { members } of uncovered(painted, list.length)) {
+  const drawn: Array<{ members: number[]; area: number; fill: string }> = [];
+  for (const { members, area } of uncovered(painted, list.length)) {
     let fill = '#ffffff';
     for (const i of members) fill = composite(looks[i].base, looks[i].alpha, fill);
+    drawn.push({ members, area, fill });
     if (members.length === 1) {
       const c = list[members[0]];
       shapes.push({ kind: 'ellipse', cx: c.x, cy: c.y, rx: c.radius, ry: c.radius, paint: { fill } });
@@ -156,15 +158,25 @@ export function renderVenn(chart: VennChart): Scene {
     const d = regionPath(members.map(i => list[i]));
     if (d) shapes.push({ kind: 'path', d, paint: { fill } });
   }
-  // Over the tints of its circles, where its color has an opacity
+  // A union's fill, where its color has an opacity, over each paint drawn
+  // in its part, in the order they're drawn, from the white under them
+  // all: what shows through is what's there. Past the budget, deeper
+  // paints are left as they are
+  let overlayBudget = V.unionBudget * V.width * V.height;
   for (const area of areas) {
     const style = chart.styles.get(areaKey(area.sets));
     const alpha = style?.fillAlpha ?? 1;
     if (area.sets.length < 2 || !style?.fill || style.fill === 'none' || !(alpha > 0) || !area.sets.every(s => circles.has(s))) continue;
-    const d = regionPath(area.sets.map(s => circles.get(s)!));
-    let under = '#ffffff';
-    for (const s of area.sets) { const i = ids.indexOf(s); under = composite(looks[i].base, looks[i].alpha, under); }
-    if (d) shapes.push({ kind: 'path', d, paint: { fill: composite(style.fill, alpha, under) } });
+    const own = area.sets.map(s => ids.indexOf(s));
+    const d = regionPath(own.map(i => list[i]));
+    if (!d) continue;
+    shapes.push({ kind: 'path', d, paint: { fill: composite(style.fill, alpha) } });
+    for (const g of drawn) {
+      const part = regionPath([...new Set([...g.members, ...own])].map(i => list[i]));
+      if (!part) continue;
+      if ((overlayBudget -= g.area) < 0) break;
+      shapes.push({ kind: 'path', d: part, paint: { fill: composite(style.fill, alpha, g.fill) } });
+    }
   }
   list.forEach((c, i) => {
     shapes.push({ kind: 'ellipse', cx: c.x, cy: c.y, rx: c.radius, ry: c.radius, paint: { fill: 'none', stroke: looks[i].stroke, strokeWidth: looks[i].strokeWidth } });
@@ -224,7 +236,8 @@ function placeBlock(shapes: Shape[], centre: Point, own: readonly Circle[], labe
   const innerWidth = Math.max(V.textMinWidth, room * 2 * 0.95);
   const cell = innerWidth / cols;
   const cells: TextBlock[] = nodes.map(n => ({
-    lines: wrapText(decodeLabel(n.label ?? n.id), V.textFontSize, cell - V.textColumnGap),
+    // A word too long for its cell is broken, so it keeps clear of the next
+    lines: wrapText(decodeLabel(n.label ?? n.id), V.textFontSize, Math.max(1, cell - V.textColumnGap), false, true),
     size: V.textFontSize, lineHeight: V.textLineHeight,
     color: chart.styles.get(n.id)?.color ?? V.textColor,
   }));

@@ -824,6 +824,9 @@ export const THEME = {
      *  the box's: past it, deeper overlaps are left undrawn, so a picture
      *  of many sets all overlapping draws in good time */
     overlapBudget: 8,
+    /** The same for see-through unions' fills laid over the overlaps:
+     *  past it, they're laid over the shallower overlaps only */
+    unionBudget: 1.5,
     /** How much darker than its circle, in HSL lightness points, a set's
      *  label is, as Mermaid has it */
     labelDarken: 30,

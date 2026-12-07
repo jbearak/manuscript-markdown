@@ -228,7 +228,7 @@ const toHex = (rgb: readonly number[]) => '#' + rgb.map(v => Math.max(0, Math.mi
  *  it gives none */
 export function colorAlpha(value: string): number {
   const v = value.trim().toLowerCase();
-  let m = /^rgba?\(\s*[\d.]+\s*[, ]\s*[\d.]+\s*[, ]\s*[\d.]+\s*[,/]\s*([\d.]+)(%?)\s*\)$/.exec(v);
+  let m = /^rgba?\(\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[,/]\s*([\d.]+)(%?)\s*\)$/.exec(v);
   if (m) return Math.max(0, Math.min(1, Number(m[1]) / (m[2] ? 100 : 1)));
   if ((m = /^#[0-9a-f]{6}([0-9a-f]{2})$/.exec(v))) return parseInt(m[1], 16) / 255;
   if ((m = /^#[0-9a-f]{3}([0-9a-f])$/.exec(v))) return parseInt(m[1] + m[1], 16) / 255;

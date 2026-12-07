@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
-import { contrastRatio, darken, MermaidError, composite } from './common';
+import { colorAlpha, contrastRatio, darken, MermaidError, composite } from './common';
 import { renderMermaid } from './index';
 import { sceneToPng } from './raster';
 import type { Scene, Shape } from './scene';
@@ -262,14 +262,19 @@ describe('Venn diagrams: drawing', () => {
     const [a, b] = [circleOf(s, 0), circleOf(s, 1)];
     const d = s.shapes.find((x): x is Path => x.kind === 'path')!.d;
     const n = numbers(d);
-    // Every curve's end on one circle or the other
+    // Every curve's end on one circle or the other, and two of them, apart,
+    // on both: the crossings
+    const offA = (p: { x: number; y: number }) => Math.abs(Math.hypot(p.x - a.x, p.y - a.y) - a.radius);
+    const offB = (p: { x: number; y: number }) => Math.abs(Math.hypot(p.x - b.x, p.y - b.y) - b.radius);
+    const crossings: Array<{ x: number; y: number }> = [];
     for (let i = 0; i < n.length; i += 2) {
       if (i === 0 || (i - 2) % 6 === 4) {
         const p = { x: n[i], y: n[i + 1] };
-        const off = Math.min(Math.abs(Math.hypot(p.x - a.x, p.y - a.y) - a.radius), Math.abs(Math.hypot(p.x - b.x, p.y - b.y) - b.radius));
-        expect(off).toBeLessThan(0.05);
+        expect(Math.min(offA(p), offB(p))).toBeLessThan(0.05);
+        if (Math.max(offA(p), offB(p)) < 0.05) crossings.push(p);
       }
     }
+    expect(Math.max(...crossings.map(p => Math.hypot(p.x - crossings[0].x, p.y - crossings[0].y)))).toBeGreaterThan(1);
   });
 
   it('draws a set\'s and a union\'s style, and a text node\'s color', () => {
@@ -286,9 +291,36 @@ describe('Venn diagrams: drawing', () => {
     expect(text(s, 'Alpha').color).toBe(darken('#ff6b6b', V.labelDarken));
   });
 
+  it('lays a union\'s see-through fill over the paint drawn under it, in the order drawn', () => {
+    // B is drawn first, A over it: their overlap shows A's red
+    let s = scene('  set B\n  set A\n  union A,B\n  style B fill:#0000ff, fill-opacity:1\n  style A fill:#ff0000, fill-opacity:1\n  style A,B fill:#00000080');
+    let paths = s.shapes.filter((x): x is Path => x.kind === 'path');
+    expect(paths[paths.length - 1].paint.fill).toBe(composite('#000000', 128 / 255, '#ff0000'));
+    // A, B and C are one circle, and only C has a fill: A∩B shows C's blue
+    s = scene('  set A:10\n  set B:10\n  set C:10\n  union A,B:10\n  union A,C:10\n  union B,C:10\n  union A,B,C:10\n  style A fill:none\n  style B fill:none\n  style C fill:#0000ff, fill-opacity:1\n  style A,B fill:#ff000080');
+    paths = s.shapes.filter((x): x is Path => x.kind === 'path');
+    expect(paths[paths.length - 1].paint.fill).toBe(composite('#ff0000', 128 / 255, '#0000ff'));
+    // C crosses A∩B, and is drawn over it: where it does, A∩B shows C's
+    // paint under the union's fill
+    s = scene('  set A:10\n  set B:10\n  set C:10\n  union A,B:5\n  union A,C:2\n  union B,C:2\n  style A fill:none\n  style B fill:none\n  style C fill:#0000ff, fill-opacity:1\n  style A,B fill:#ff000080');
+    paths = s.shapes.filter((x): x is Path => x.kind === 'path');
+    expect(paths.map(x => x.paint.fill)).toContain(composite('#ff0000', 128 / 255, '#0000ff'));
+    // Over unfilled circles, it's over white
+    s = scene('  set A\n  set B\n  union A,B\n  style A fill:none\n  style B fill:none\n  style A,B fill:#ff000080');
+    paths = s.shapes.filter((x): x is Path => x.kind === 'path');
+    expect(paths.map(x => x.paint.fill)).toEqual([composite('#ff0000', 128 / 255)]);
+  });
+
   it('fills a styled pair that a union of three implies', () => {
     const s = scene('  set A\n  set B\n  set C\n  union A,B,C\n  style A,B fill:#ff0000');
     expect(s.shapes.some(x => x.kind === 'path' && x.paint.fill === '#ff0000')).toBe(true);
+  });
+
+  it('keeps the transparency of a fill written with percentages', () => {
+    expect(colorAlpha('rgb(100% 0% 0% / 25%)')).toBe(0.25);
+    expect(colorAlpha('rgba(50%, 25%, 100%, 0.4)')).toBe(0.4);
+    expect(colorAlpha('rgb(50% 25% 100%)')).toBe(1);
+    expect(parse('  set A\n  style A fill:"rgb(100% 0% 0% / 25%)"').styles.get('A')).toEqual({ fill: '#ff0000', fillAlpha: 0.25 });
   });
 
   it('draws a fill\'s own transparency, times its fill-opacity', () => {
@@ -306,14 +338,20 @@ describe('Venn diagrams: drawing', () => {
     // overlaps of the ten use up the budget before it
     const x = outlines(s)[10];
     const fills = s.shapes.filter(f => f.kind !== 'text' && f.paint.fill === '#ffff00');
-    expect(fills.length).toBeGreaterThan(0);
-    for (const f of fills) if (f.kind === 'ellipse') expect([f.cx, f.cy, f.rx]).toEqual([x.cx, x.cy, x.rx]);
+    // X's own tint, and not the X∩Y path that has its color
+    expect(fills.map(f => f.kind === 'ellipse' ? [f.cx, f.cy, f.rx] : f.kind)).toEqual([[x.cx, x.cy, x.rx]]);
   });
 
   it('draws a part a later one covers whole only once', () => {
     const s = scene('  set A\n  set B\n  set C\n  union A,B:10\n  union A,C:2.5\n  union B,C:2.5');
     // A and B are one circle: A∩B is all of it, and A∩C, B∩C and A∩B∩C one lens
     expect(s.shapes.filter(x => x.kind === 'path')).toHaveLength(2);
+  });
+
+  it('breaks a text node\'s word too long for its cell, so it keeps clear of the next', () => {
+    const s = scene('  set A:20\n    text A1["Supercalifragilisticexpialidocious"]\n    text A2["Antidisestablishmentarianism"]');
+    const [a1, a2] = texts(s).filter(t => t.lines.join('').length > 20).map(box);
+    expect(a1.x1).toBeLessThanOrEqual(a2.x0);
   });
 
   it('places text nodes in their part, below its label, apart from each other', () => {
