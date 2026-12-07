@@ -70,14 +70,15 @@ function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at
       const parent = stack.length ? stack[stack.length - 1].at : At.Top;
       const value = m[3]?.trimStart() ?? '';
       if (value.startsWith('{') || value.startsWith('[')) {
-        const after = readFlow(text, pos + line.length - value.length, inside(parent, key), inside, scalar);
-        if (after >= 0) {
-          // On after the collection's line
-          const close = text.indexOf('\n', Math.max(after - 1, pos));
-          next = close < 0 ? text.length : close + 1;
-        } else {
-          // One that isn't read: past its lines, blank or more indented
-          // than its key
+        const flow = readFlow(text, pos + line.length - value.length, inside(parent, key), inside, scalar);
+        // On after the line where it closed, or where it stopped being one
+        // this reads: never back over what it read, so a run of unclosed
+        // ones is read once
+        const stop = text.indexOf('\n', Math.max(flow.end - 1, pos));
+        next = stop < 0 ? text.length : stop + 1;
+        if (!flow.closed) {
+          // Then past the lines of its value, blank or more indented than
+          // its key
           while (next < text.length) {
             const e = text.indexOf('\n', next);
             const lineEnd = e < 0 ? text.length : e;
@@ -98,8 +99,9 @@ function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at
 
 /** The flow collection (`{…}` or `[…]`) at text[start], its scalars given
  *  to `scalar` with where their keys lie (a sequence's items have no key,
- *  and aren't); where it ends, just past its close, or -1 where it isn't
- *  one this reads (it doesn't close, or a key isn't a scalar). Read in one
+ *  and aren't, nor are the one-pair maps a sequence may hold); where it
+ *  ends, just past its close, or, where it isn't one this reads (it doesn't
+ *  close, or a key isn't a scalar), where it stopped. Read in one
  *  pass, nested ones with a stack of its own, not by recursion, so a deep
  *  one takes no more stack.
  *
@@ -110,7 +112,7 @@ function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at
  *  blank, which starts a comment to the line's end; a `:` right after a
  *  quoted key ends it too; and a key with no value is null, which sets
  *  nothing */
-function readFlow(text: string, start: number, at: At, inside: (at: At, key: string) => At, scalar: (at: At, key: string, raw: string) => void): number {
+function readFlow(text: string, start: number, at: At, inside: (at: At, key: string) => At, scalar: (at: At, key: string, raw: string) => void): { end: number; closed: boolean } {
   // Each open collection: a map or not, where its keys lie, its current
   // key, and what comes next in it
   const open: Array<{ map: boolean; at: At; key: string; next: 'key' | 'colon' | 'value' | 'sep' }> = [];
@@ -127,10 +129,10 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
     }
     const top = open[open.length - 1];
     if (c === '}' || c === ']') {
-      if ((c === '}') !== top.map) return -1;
+      if ((c === '}') !== top.map) return { end: i, closed: false };
       open.pop();
       i++;
-      if (!open.length) return i;
+      if (!open.length) return { end: i, closed: true };
       open[open.length - 1].next = 'sep';
       continue;
     }
@@ -139,14 +141,16 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
       i++;
       continue;
     }
-    if (c === ':' && top.map && top.next === 'colon') {
+    // A key's colon, or one after a sequence's item, which makes it a
+    // one-pair map
+    if (c === ':' && (top.map ? top.next === 'colon' : top.next === 'sep')) {
       top.next = 'value';
       i++;
       continue;
     }
-    if (top.next === 'sep' || top.next === 'colon') return -1;
+    if (top.next === 'sep' || top.next === 'colon') return { end: i, closed: false };
     if (c === '{' || c === '[') {
-      if (top.map && top.next === 'key') return -1;
+      if (top.map && top.next === 'key') return { end: i, closed: false };
       push(c, top.map ? inside(top.at, top.key) : At.Other);
       i++;
       continue;
@@ -156,7 +160,7 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
     if (c === '"' || c === "'") {
       const re = QUOTED[c];
       re.lastIndex = i;
-      if (!re.test(text)) return -1;
+      if (!re.test(text)) return { end: text.length, closed: false };
       raw = text.slice(i, re.lastIndex);
       i = re.lastIndex;
     } else {
@@ -178,7 +182,7 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
       top.next = 'sep';
     }
   }
-  return -1;
+  return { end: text.length, closed: false };
 }
 
 /** The type's settings the init directives in `source` give, over those
@@ -191,13 +195,17 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
  *  `<type>` objects are merged in turn and `config` is dropped */
 function readDirectives(type: string, source: string, settings: Map<string, string>): void {
   const inits: unknown[] = [];
+  // A directive's name, and its colon, after %%{
+  const NAME = /\s*(\w+)\s*:?\s*/y;
   for (let at = source.indexOf('%%{'); at >= 0;) {
-    const close = source.indexOf('}%%', at + 3);
-    const inner = source.slice(at + 3, close < 0 ? source.length : close).replace(/'/g, '"');
+    NAME.lastIndex = at + 3;
+    const m = NAME.exec(source);
+    // An opening with no name isn't one: the next may be
+    if (!m) { at = source.indexOf('%%{', at + 3); continue; }
+    const close = source.indexOf('}%%', NAME.lastIndex);
+    const rest = source.slice(NAME.lastIndex, close < 0 ? source.length : close).replace(/'/g, '"');
     at = close < 0 ? -1 : source.indexOf('%%{', close + 3);
-    const m = /^\s*(\w+)\s*:?\s*/.exec(inner);
-    if (!m || !/(?:init|initialize)\b/.test(m[1])) continue;
-    const rest = inner.slice(m[0].length);
+    if (!/(?:init|initialize)\b/.test(m[1])) continue;
     if (rest === '') { inits.push(null); continue; }
     if (/^\w/.test(rest)) { inits.push(undefined); continue; }
     try {

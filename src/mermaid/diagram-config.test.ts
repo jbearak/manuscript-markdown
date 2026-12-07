@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'bun:test';
+import { build } from 'esbuild';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { diagramConfig } from './diagram-config';
 import { renderMermaid } from './index';
 
@@ -57,6 +61,57 @@ describe('diagram config', () => {
     const plain = renderMermaid('---\nconfig:\n  radar:\n    width: 250\n---\nradar-beta\n  axis a, b, c\n  curve c{1, 2, 3}');
     expect(r.ok && plain.ok && r.diagram.width).toBe(plain.ok ? plain.diagram.width : -1);
   });
+
+  it('reads a flow sequence of one-pair maps, and the keys after it', () => {
+    expect(diagramConfig('radar', '{other: [ignored: 1, {b: 2}, c], config: {radar: {width: 271}}}', 'radar-beta').settings.get('width')).toBe('271');
+  });
+
+  it('reads past unclosed flow collections in linear time', () => {
+    const run = (n: number) => () => { diagramConfig('radar', 'k: {\n'.repeat(n) + 'config:\n  radar:\n    width: 1', 'radar-beta'); diagramConfig('radar', 'k: [\n'.repeat(n), 'radar-beta'); };
+    timed(run(500));
+    const small = timed(run(2000)), large = timed(run(8000));
+    expect(large).toBeLessThan(8 * small + 20);
+  }, 30000);
+
+  it('reads an init directive after a bare opening, as Mermaid does', () => {
+    expect(diagramConfig('radar', undefined, 'radar-beta\n%%{\n%%{init: {"radar": {"width": 333}}}%%').settings.get('width')).toBe('333');
+    // Many bare openings, in linear time
+    const run = (n: number) => () => diagramConfig('radar', undefined, 'radar-beta\n' + '%%{\n'.repeat(n) + '%%{init: {"radar": {"width": 333}}}%%');
+    timed(run(500));
+    const small = timed(run(3000)), large = timed(run(12_000));
+    expect(large).toBeLessThan(8 * small + 20);
+  }, 30000);
+
+  it('reads front matter whose fences are indented, without their indent, as Mermaid does', () => {
+    const src = '  ---\ntitle: Example\n  config:\n    radar:\n      width: 250\n  ---\nradar-beta\n  axis a, b, c\n  curve c{1, 2, 3}';
+    const plain = '---\ntitle: Example\nconfig:\n  radar:\n    width: 250\n---\nradar-beta\n  axis a, b, c\n  curve c{1, 2, 3}';
+    const r = renderMermaid(src), q = renderMermaid(plain);
+    expect(r.ok && q.ok && r.diagram.svg).toBe(q.ok ? q.diagram.svg : '');
+  });
+
+  it('ends a directive before the header in linear time, however its line goes on', () => {
+    const run = (n: number) => () => renderMermaid('%%{init: {}' + '}%%%%'.repeat(n) + '\u2028x\nradar-beta\n  axis a');
+    timed(run(500));
+    const small = timed(run(2000)), large = timed(run(8000));
+    expect(large).toBeLessThan(8 * small + 20);
+  }, 30000);
+
+  // Under Node, the extension's runtime, whose stack is smaller than Bun's
+  const node = Bun.which('node');
+  it.skipIf(!node)('reads deeply nested flow maps within Node\'s stack', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'diagram-config-'));
+    try {
+      const bundle = join(dir, 'diagram-config.cjs');
+      await build({ entryPoints: [join(import.meta.dir, 'diagram-config.ts')], bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error' });
+      const fm = '{x: ' + '{a: '.repeat(9500) + '1' + '}'.repeat(9500) + ', config: {radar: {width: 271}}}';
+      const script = 'console.log(require(' + JSON.stringify(bundle) + ').diagramConfig("radar", ' + JSON.stringify(fm) + ', "radar-beta").settings.get("width"))';
+      const result = Bun.spawnSync([node!, '-e', script]);
+      expect(result.stderr.toString()).toBe('');
+      expect(result.stdout.toString()).toBe('271\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 
   it('reads a flow map\'s keys in linear time, blanks after one too', () => {
     const run = (n: number) => () => {

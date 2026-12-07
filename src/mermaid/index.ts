@@ -70,6 +70,23 @@ export type MermaidResult = { ok: true; diagram: MermaidDiagram } | { ok: false;
  *  and %%{…}%% directives;
  *  the line its header is on; and the front matter's YAML, for a kind
  *  whose config there changes what it draws */
+/** Whether line `l` closes a directive: a }%% with nothing after it but
+ *  blanks, then perhaps a %% comment (as /\}%%\s*(?:%%.*)?$/ has it,
+ *  whose `.` takes no line terminator), found in one pass where the
+ *  pattern tried each }%% to the end of the line */
+function closesDirective(l: string): boolean {
+  // The last line terminator a comment can't run past
+  const stop = Math.max(l.lastIndexOf('\r'), l.lastIndexOf('\u2028'), l.lastIndexOf('\u2029'));
+  for (let c = l.indexOf('}%%'); c >= 0; c = l.indexOf('}%%', c + 1)) {
+    let j = c + 3;
+    while (j < l.length && /\s/.test(l[j])) j++;
+    if (j === l.length || (l.startsWith('%%', j) && j > stop)) return true;
+    // Blanks after one aren't another's: on past them
+    c = Math.max(c, j - 1);
+  }
+  return false;
+}
+
 function header(source: string): { body: string; firstLine: number; frontMatter?: string; afterFrontMatter: string } {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
@@ -83,7 +100,8 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
     const indent = /^\s*/.exec(lines[i])![0];
     const end = lines.findIndex((l, k) => k > i && l.trimEnd() === indent + '---');
     if (end > i) {
-      frontMatter = lines.slice(i + 1, end).join('\n');
+      // Each line without the fences' indent, as Mermaid reads it
+      frontMatter = lines.slice(i + 1, end).map(l => l.startsWith(indent) ? l.slice(indent.length) : l).join('\n');
       i = end + 1;
     }
   }
@@ -94,7 +112,7 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
     while (i < lines.length && (lines[i].trim() === '' || /^\s*%%/.test(lines[i]))) {
       // A directive may run over lines: skip to its closing }%%
       // (a %% comment may follow it)
-      const closes = (l: string) => /\}%%\s*(?:%%.*)?$/.test(l);
+      const closes = closesDirective;
       if (/^\s*%%\{/.test(lines[i]) && !closes(lines[i])) {
         while (i < lines.length && !closes(lines[i])) i++;
       }

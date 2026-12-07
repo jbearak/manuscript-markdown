@@ -208,6 +208,26 @@ describe('radar charts: reading', () => {
     expect(large).toBeLessThan(8 * small + 20);
   }, 30000);
 
+  it('reads many unclosed accDescr braces in linear time', () => {
+    // The best of five, as each takes some milliseconds at most
+    const time = (n: number) => {
+      const src = 'radar-beta\n  axis a\n' + 'accDescr {\n'.repeat(n) + '  curve c';
+      let best = Infinity;
+      for (let k = 0; k < 5; k++) {
+        const t = performance.now();
+        // No } after any of them. The parser, not renderMermaid, which
+        // keeps what it drew
+        expect(() => parseRadar(src)).toThrow(MermaidError);
+        best = Math.min(best, performance.now() - t);
+      }
+      return best;
+    };
+    // Within the 50,000 characters a diagram may have
+    time(250);
+    const small = time(1000), large = time(4000);
+    expect(large).toBeLessThan(8 * small + 5);
+  }, 30000);
+
   it('reads a long run of digits in linear time', () => {
     // Zeros are read one at a time, and a decimal tried from each scanned
     // the rest of the run for its point
