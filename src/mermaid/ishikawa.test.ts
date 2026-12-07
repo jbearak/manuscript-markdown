@@ -119,6 +119,10 @@ describe('Ishikawa diagrams: reading', () => {
     expect(root('ishikawa\nEffect\nCause %%{init: {"theme":"dark"}\nOther')).toEqual(['Effect', ['Cause']]);
     // A word for arguments ends it, with the blanks and close after it
     expect(root('ishikawa\nEffect\nA %%{wrap}%% B\nC')).toEqual(['Effect', ['A  B'], ['C']]);
+    // Unclosed, it ends after its word and the blanks after it, line breaks too
+    expect(root('ishikawa\nEffect\n%%{wrap foo\nOther\nMore')).toEqual(['Effect', ['Other'], ['More']]);
+    expect(root('ishikawa\nEffect\nA %%{wrap foo\nOther')).toEqual(['Effect', ['A Other']]);
+    expect(error('ishikawa\nEffect\n%%{wrap foo\nishikawa')).toBe('Unexpected "ishikawa" (line 4)');
     // A directive over lines joins the text either side of it into one line
     expect(root('ishikawa\nEffect\nA %%{init:\n{}}%%B\nC')).toEqual(['Effect', ['A B'], ['C']]);
     // With no name it isn't one, and a line starting %% is a comment
