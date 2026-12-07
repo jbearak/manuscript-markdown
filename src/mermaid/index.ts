@@ -20,6 +20,8 @@ import { renderRequirementDiagram } from './requirement-render';
 import { parseGantt } from './gantt-parse';
 import { renderGantt } from './gantt-render';
 import { wallClockNow } from './clock';
+import { parseQuadrantChart } from './quadrant-parse';
+import { renderQuadrantChart } from './quadrant-render';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { parseState } from './state-parse';
@@ -134,7 +136,10 @@ const KINDS: DiagramKind[] = [
       return chart.slices.length === 0 ? undefined : renderPie(chart);
     },
   },
-  { header: /^quadrantChart\b/, kind: 'quadrant chart' },
+  {
+    // Drawn with nothing in it too: the empty quadrants, as Mermaid draws them
+    header: /^quadrantChart\b/, kind: 'quadrant chart', draw: (body, firstLine) => renderQuadrantChart(parseQuadrantChart(body, firstLine)),
+  },
   {
     header: /^requirementDiagram\b/, kind: 'requirement diagram', draw: (body, firstLine) => {
       const chart = parseRequirementDiagram(body, firstLine);
