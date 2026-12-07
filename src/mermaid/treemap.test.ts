@@ -250,6 +250,27 @@ describe('treemaps: layout', () => {
 });
 
 describe('treemaps: drawing', () => {
+  it('refuses values whose total is too small to lay out, rather than drawing an infinite picture', () => {
+    const tiny = '0.' + '0'.repeat(310) + '1';
+    expect(error('treemap-beta\n"A": ' + tiny + '\n"B": ' + tiny)).toBe('The treemap\'s values are too small to draw');
+    // Zero is still drawn as nothing
+    expect(error('treemap-beta\n"A": 0')).not.toMatch(/too small/);
+  });
+
+  it('keeps a section\'s leaves inside it where its header leaves no room below', () => {
+    const chart = parse('"S"\n  "L": 1', 'config:\n  treemap:\n    nodeHeight: 6');
+    const { nodes } = layoutTreemap(chart);
+    const section = nodes.find(p => p.node.name === 'S')!, leaf = nodes.find(p => p.node.name === 'L')!;
+    expect(leaf.y0 >= section.y0 && leaf.y1 <= section.y1 && leaf.x0 >= section.x0 && leaf.x1 <= section.x1).toBe(true);
+  });
+
+  it('breaks a title word wider than the map rather than widening the picture', () => {
+    const plain = layoutTreemap(parse('"A": 1'));
+    const long = layoutTreemap(parse('title https://example.org/' + 'a'.repeat(300) + '\n"A": 1'));
+    expect(long.width).toBe(plain.width);
+    expect(long.titleLines.length).toBeGreaterThan(1);
+  });
+
   it('draws each section with its name at the left of its header band and its total at the right', () => {
     const s = scene(BASIC);
     const { nodes, dx, dy, scale } = layoutTreemap(parse(BASIC));

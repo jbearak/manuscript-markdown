@@ -171,16 +171,19 @@ function tile(root: PlacedNode, padding: number, band: number): void {
     y0 += band + T.sectionPad - inner;
     x1 -= T.sectionPad - inner;
     y1 -= T.sectionPad - inner;
-    if (x1 < x0) x0 = x1 = (x0 + x1) / 2;
-    if (y1 < y0) y0 = y1 = (y0 + y1) / 2;
+    // Where the header and paddings leave no room, the rows collapse to a
+    // line, kept within the section
+    const within = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+    if (x1 < x0) x0 = x1 = within((x0 + x1) / 2, p.x0, p.x1);
+    if (y1 < y0) y0 = y1 = within((y0 + y1) / 2, p.y0, p.y1);
     squarify(p, x0, y0, x1, y1);
     for (let i = p.children.length - 1; i >= 0; i--) todo.push(p.children[i]);
   }
   for (const p of all) { p.x0 = Math.round(p.x0); p.y0 = Math.round(p.y0); p.x1 = Math.round(p.x1); p.y1 = Math.round(p.y1); }
 }
 
-/** The most the values may total */
-const MAX_TOTAL = 1e150;
+/** The most the values may total, and the least above 0 */
+const MAX_TOTAL = 1e150, MIN_TOTAL = 1e-150;
 
 /** The treemap's nodes laid out, and where they go in the picture */
 export function layoutTreemap(chart: TreemapChart): TreemapLayout {
@@ -188,6 +191,8 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   for (const c of root.children) c.parent = undefined;
   // Squarifying squares a row's total: past 1e150 it overflows
   if (!(root.value <= MAX_TOTAL)) throw new MermaidError('The treemap\'s values are too large to draw');
+  // and dividing by one too small does
+  if (root.value > 0 && root.value < MIN_TOTAL) throw new MermaidError('The treemap\'s values are too small to draw');
   const canvasW = chart.nodeWidth * 10, canvasH = chart.nodeHeight * 10;
   // Laid out at Mermaid's size, with its paddings, then scaled, so that the
   // boxes are Mermaid's; a picture at most 2000 px tall
@@ -221,11 +226,14 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   const reach = maxOf(drawn.map(p => (p.node.style.strokeWidth ?? (isSection(p) ? T.sectionStrokeWidth : T.leafStrokeWidth)) * scale / 2), 0);
   const pad = Math.max(chart.diagramPadding, reach + T.hairline / 2);
   const mapW = (box.x1 - box.x0) * scale;
-  const titleLines = chart.title ? wrapText(chart.title, T.titleFontSize, mapW, true) : [];
+  // A word wider than the map broken, so the title never widens the picture
+  const titleLines = chart.title ? wrapText(chart.title, T.titleFontSize, mapW, true, true) : [];
   const titleW = linesWidth(titleLines, T.titleFontSize, true);
   const width = Math.max(mapW + 2 * pad, titleW + 2 * T.margin);
   const top = titleLines.length ? Math.max(pad, T.margin) + titleLines.length * T.titleLineHeight + T.titleGap : pad;
-  return { nodes, scale, band, dx: (width - mapW) / 2 - box.x0 * scale, dy: top - box.y0 * scale, width, height: top + (box.y1 - box.y0) * scale + pad, titleLines };
+  const height = top + (box.y1 - box.y0) * scale + pad;
+  if (!Number.isFinite(width) || !Number.isFinite(height)) throw new MermaidError('The treemap could not be laid out');
+  return { nodes, scale, band, dx: (width - mapW) / 2 - box.x0 * scale, dy: top - box.y0 * scale, width, height, titleLines };
 }
 
 /** How a valueFormat writes a value: d3-format's specifier, or one of
