@@ -15,7 +15,7 @@
 // do; that message carries the mark, and the renderer draws the
 // participant's box at its row.
 
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 import { decodeLabel, MermaidError, parseColor } from './common';
 
 /** How a participant is drawn: a box (participant, collections, queue)

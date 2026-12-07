@@ -12,7 +12,7 @@
 // line.
 
 import { wallClockNow } from './clock';
-import { yamlScalar } from '../frontmatter';
+import { yamlScalar } from '../yaml-scalar';
 import { decodeLabel, MermaidError } from './common';
 import { addDuration, DAY_MS, DAY_NAMES, formatDate, parseDate, parseDuration, parseIsoDate, startOfDay, weekdayOf } from './gantt-dates';
 import type { TickUnit, Weekday } from './time-scale';
@@ -87,7 +87,10 @@ function frontMatterSettings(yaml: string | undefined): { top: Map<string, strin
   const top = new Map<string, string>(), gantt = new Map<string, string>();
   const stack: Array<{ indent: number; key: string }> = [];
   for (const line of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(line);
+    // The value after one blank, to the end: a pattern for blanks, the
+    // value and blanks to the end would try each split of a long run of
+    // blanks
+    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s([\s\S]*))?$/.exec(line);
     if (!m) continue;
     const indent = m[1].length;
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();

@@ -10,6 +10,9 @@
 // y)" on it, the one transform any shape has.
 
 import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
+import { escapeAttr, escapeText, NON_XML } from './xml';
+
+export { escapeAttr, escapeText, NON_XML } from './xml';
 
 export interface Paint {
   fill?: string;          // a color, or 'none'
@@ -44,18 +47,6 @@ export function num(n: number): string {
   const r = Math.round(n * 100) / 100;
   return Object.is(r, -0) ? '0' : String(r);
 }
-
-export function escapeText(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-export function escapeAttr(s: string): string {
-  return escapeText(s).replace(/"/g, '&quot;');
-}
-
-// Characters XML 1.0 can't hold, which a diagram's text never needs
-// eslint-disable-next-line no-control-regex
-export const NON_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
 function paintAttrs(p: Paint): string {
   let s = ' fill="' + escapeAttr(p.fill ?? 'none') + '"';

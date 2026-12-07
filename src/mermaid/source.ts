@@ -7,7 +7,7 @@
 // none) imports as the picture it is.
 
 import { decodeHtmlCharacterReferences } from '../html-entities';
-import { escapeAttr, escapeText, NON_XML } from './scene';
+import { escapeAttr, escapeText, NON_XML } from './xml';
 
 const NAMESPACE = 'https://github.com/jbearak/manuscript-markdown/mermaid';
 

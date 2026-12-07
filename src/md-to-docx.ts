@@ -14,9 +14,8 @@ import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
 import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
-import { isMermaidInfo, renderMermaid } from './mermaid';
-import { sceneToPng } from './mermaid/raster';
-import { sceneToSvg } from './mermaid/scene';
+import { isMermaidInfo } from './mermaid/info';
+import { mermaidRenderer } from './mermaid/load';
 import { diagramFigure } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
@@ -1772,6 +1771,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
     else if (token.customStyleClose) styleDepth = Math.max(0, styleDepth - 1);
     if (token.type !== 'code_block' || !isMermaidInfo(token.language) || styleDepth > 0 || token.listContinuation) continue;
     const code = token.runs[0]?.text ?? '';
+    const { renderMermaid, sceneToSvg } = mermaidRenderer();
     const result = renderMermaid(code, font);
     if (!result.ok) {
       warnings.push('A Mermaid diagram is written as code: ' + result.error);
@@ -1826,7 +1826,7 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
   const scale = Math.min(1, pageContentWidthPx(state) / scene.width, pageContentHeightPx(state) * 0.85 / scene.height);
   let png: Uint8Array | undefined;
   try {
-    png = sceneToPng(scene, 2 * scale);
+    png = mermaidRenderer().sceneToPng(scene, 2 * scale);
   } catch (e) {
     // The SVG alone, which Word 2016 and later show
     state.warnings.push('A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
