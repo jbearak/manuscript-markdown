@@ -15,9 +15,12 @@
 //   indented less than the first is an error, where Mermaid misplaces it;
 // - `@{ … }` after a node is its metadata, YAML in braces (or a block over
 //   lines), read for `label`, `assigned`, `ticket` and `priority`; a
-//   `shape` not lowercase, or with an _, is an error, as in Mermaid. A
-//   value YAML reads as false, null, 0 or empty is no value, as Mermaid
-//   tests them for truth;
+//   `shape` not lowercase, or with an _, is an error, as in Mermaid.
+//   Values are read as js-yaml's JSON schema reads them (plain ones as
+//   null, booleans and numbers where they're those, quoted ones with
+//   their escapes, | and > block scalars), and other keys' values, lists
+//   and maps included, are skipped. A value read as false, null, 0, NaN
+//   or empty is no value, as Mermaid tests them for truth;
 // - `::icon(…)` and `:::class` on lines of their own apply to the node
 //   before them in Mermaid; neither is drawn, so they're read and dropped;
 // - a %% comment runs to its line's end where a statement could start or
@@ -193,10 +196,37 @@ const ESCAPES: Record<string, string> = {
   ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\x85', _: '\xa0', L: '\u2028', P: '\u2029',
 };
 
-/** A plain YAML scalar as written in metadata; undefined where YAML
- *  reads it as false, null, 0 or empty, which Mermaid takes as no value */
+/** A plain YAML scalar as js-yaml's JSON schema, which Mermaid reads
+ *  metadata with, resolves it, as text: null, true and false in their
+ *  three cases each, and numbers; undefined where it's false, null, 0,
+ *  NaN or empty, which Mermaid takes as no value */
 function plainValue(v: string): string | undefined {
-  return v === '' || v === 'null' || v === 'false' || /^[-+]?(0+(\.0*)?|\.0+)(e[-+]?\d+)?$/i.test(v) ? undefined : v;
+  if (v === '' || v === '~' || /^(null|Null|NULL|false|False|FALSE)$/.test(v)) return undefined;
+  if (/^(true|True|TRUE)$/.test(v)) return 'true';
+  const n = yamlNumber(v);
+  return n === undefined ? v : n === 0 || Number.isNaN(n) ? undefined : String(n);
+}
+
+// js-yaml's numbers: binary, octal and hex integers, decimal ones (any
+// leading zeros), and floats, with _ between digits, none at the end
+const BASED_INT = /^([-+]?)0([box])([0-9a-fA-F_]+)$/;
+const DIGITS: Record<string, RegExp> = { b: /^[01]+$/, o: /^[0-7]+$/, x: /^[0-9a-fA-F]+$/ };
+const FLOAT = /^(?:[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?|\.[0-9_]+(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
+
+/** The number `v` is in YAML, where it's one */
+function yamlNumber(v: string): number | undefined {
+  if (v.endsWith('_')) return undefined;
+  const based = BASED_INT.exec(v);
+  if (based) {
+    const digits = based[3].replace(/_/g, '');
+    if (!DIGITS[based[2]].test(digits)) return undefined;
+    return (based[1] === '-' ? -1 : 1) * parseInt(digits, { b: 2, o: 8, x: 16 }[based[2]]!);
+  }
+  if (!FLOAT.test(v)) return undefined;
+  const plain = v.replace(/_/g, '').toLowerCase();
+  const sign = plain.startsWith('-') ? -1 : 1;
+  const unsigned = plain.replace(/^[-+]/, '');
+  return unsigned === '.inf' ? sign * Infinity : unsigned === '.nan' ? NaN : sign * parseFloat(unsigned);
 }
 
 /** The metadata's keys and values, `text` being what was in @{ }: a flow

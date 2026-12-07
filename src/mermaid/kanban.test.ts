@@ -171,6 +171,20 @@ describe('kanban boards: reading', () => {
     expect(error('kanban\n  c\n    a@{\n      label: |\n    x: y\n    }')).toMatch(/^Can't read the metadata[\s\S]*\(line 3\)$/);
   });
 
+  it('resolves plain metadata values as YAML\'s JSON schema does, and keeps quoted ones as written', () => {
+    const value = (v: string) => parseKanban('kanban\n  c\n    a@{ ticket: ' + v + ' }').columns[0].tasks[0].ticket;
+    const cases: Array<[string, string | undefined]> = [
+      ['False', undefined], ['FALSE', undefined], ['NULL', undefined], ['Null', undefined], ['~', undefined], ['TRUE', 'true'], ['True', 'true'],
+      ['00123', '123'], ['0x1F', '31'], ['-0x1A', '-26'], ['0o17', '15'], ['0b101', '5'], ['1_000', '1000'], ['+12', '12'], ['1__0', '10'],
+      ['1.50', '1.5'], ['1e3', '1000'], ['12e3', '12000'], ['1.', '1'], ['.5', '0.5'], ['0123.5', '123.5'], ['1_000.5_0', '1000.5'],
+      ['.inf', 'Infinity'], ['-.Inf', '-Infinity'], ['.NaN', undefined], ['0.0', undefined], ['-0', undefined], ['0x0', undefined],
+      ['12345678901234567890', '12345678901234567000'],
+      ['yes', 'yes'], ['1_', '1_'], ['_1', '_1'], ['0x', '0x'], ['0b', '0b'], ['1e', '1e'], ['0b12', '0b12'],
+      ["'False'", 'False'], ['"00123"', '00123'], ["'~'", '~'],
+    ];
+    for (const [v, want] of cases) expect(value(v), v).toBe(want);
+  });
+
   it('drops # comments in metadata, after a value or on a line of their own', () => {
     const [a, b] = parseKanban('kanban\n  c\n    a@{\n      # who and when\n      priority: High # escalate today\n      assigned: \'jb # not a comment\'\n    }\n    b@{ ticket: A#1, priority: Low # a comment }').columns[0].tasks;
     expect(a).toMatchObject({ priority: 'High', assigned: 'jb # not a comment' });
