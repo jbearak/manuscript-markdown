@@ -257,6 +257,20 @@ describe('treemaps: drawing', () => {
     expect(error('treemap-beta\n"A": 0')).not.toMatch(/too small/);
   });
 
+  it('lays out tiny values beside ordinary ones with every box finite', () => {
+    const tiny = '0.' + '0'.repeat(310) + '1';
+    for (const body of [
+      '"A": 1\n"S"\n  "t1": ' + tiny + '\n  "t2": ' + tiny,
+      '"S"\n  "big": 1\n  "small": ' + tiny,
+      '"A": 1\n"B": ' + tiny,
+    ]) {
+      const layout = layoutTreemap(parse(body));
+      for (const p of layout.nodes) for (const v of [p.x0, p.y0, p.x1, p.y1]) expect(Number.isFinite(v)).toBe(true);
+      expect(Number.isFinite(layout.width) && Number.isFinite(layout.height)).toBe(true);
+      expect(renderMermaid('treemap-beta\n' + body).ok).toBe(true);
+    }
+  });
+
   it('keeps a section\'s leaves inside it where its header leaves no room below', () => {
     const chart = parse('"S"\n  "L": 1', 'config:\n  treemap:\n    nodeHeight: 6');
     const { nodes } = layoutTreemap(chart);
@@ -269,6 +283,12 @@ describe('treemaps: drawing', () => {
     const long = layoutTreemap(parse('title https://example.org/' + 'a'.repeat(300) + '\n"A": 1'));
     expect(long.width).toBe(plain.width);
     expect(long.titleLines.length).toBeGreaterThan(1);
+    // With no padding round the map too, the title's margin within it
+    for (const title of ['x'.repeat(200), 'word '.repeat(60)]) {
+      const fm = 'config:\n  treemap:\n    diagramPadding: 0';
+      const bare = layoutTreemap(parse('"A": 1', fm)), titled = layoutTreemap(parse('title ' + title + '\n"A": 1', fm));
+      expect(titled.width).toBe(bare.width);
+    }
   });
 
   it('draws each section with its name at the left of its header band and its total at the right', () => {

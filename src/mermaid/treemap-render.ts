@@ -226,13 +226,15 @@ export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   const reach = maxOf(drawn.map(p => (p.node.style.strokeWidth ?? (isSection(p) ? T.sectionStrokeWidth : T.leafStrokeWidth)) * scale / 2), 0);
   const pad = Math.max(chart.diagramPadding, reach + T.hairline / 2);
   const mapW = (box.x1 - box.x0) * scale;
-  // A word wider than the map broken, so the title never widens the picture
-  const titleLines = chart.title ? wrapText(chart.title, T.titleFontSize, mapW, true, true) : [];
+  // Within the map, and within its margins where the padding is less than
+  // them, a word wider broken, so the title never widens the picture
+  const titleRoom = Math.max(1, Math.min(mapW, mapW + 2 * pad - 2 * T.margin));
+  const titleLines = chart.title ? wrapText(chart.title, T.titleFontSize, titleRoom, true, true) : [];
   const titleW = linesWidth(titleLines, T.titleFontSize, true);
   const width = Math.max(mapW + 2 * pad, titleW + 2 * T.margin);
   const top = titleLines.length ? Math.max(pad, T.margin) + titleLines.length * T.titleLineHeight + T.titleGap : pad;
   const height = top + (box.y1 - box.y0) * scale + pad;
-  if (!Number.isFinite(width) || !Number.isFinite(height)) throw new MermaidError('The treemap could not be laid out');
+  if (![width, height, ...nodes.flatMap(p => [p.x0, p.y0, p.x1, p.y1])].every(Number.isFinite)) throw new MermaidError('The treemap could not be laid out');
   return { nodes, scale, band, dx: (width - mapW) / 2 - box.x0 * scale, dy: top - box.y0 * scale, width, height, titleLines };
 }
 
