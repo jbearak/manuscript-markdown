@@ -689,4 +689,57 @@ export const THEME = {
     portSpan: 0.7,
     margin: 8,
   },
+  /** A Sankey diagram's sizes are Mermaid's (its config can change most);
+   *  its nodes take the categorical colors */
+  sankey: {
+    /** The extent nodes are laid out in, labels aside: Mermaid's 600 by
+     *  400, which with its margin fits a 6.5-inch column at its size */
+    width: 600,
+    height: 400,
+    /** What a config's width and height are kept within */
+    minExtent: 1,
+    maxExtent: 2400,
+    nodeWidth: 10,
+    nodePadding: 12,
+    maxNodeWidth: 200,
+    maxNodePadding: 200,
+    /** Added to the padding between nodes where values are shown, as
+     *  Mermaid adds it */
+    valuePadding: 15,
+    /** The least height a node or a link is drawn at, so one of no value
+     *  still shows */
+    minThickness: 1,
+    /** The least share of the height that nodes take in a full column:
+     *  where the padding would leave less, it's narrowed (Mermaid keeps it,
+     *  and its nodes and links shrink to nothing) */
+    minNodeShare: 1 / 3,
+    /** The least room between columns for links, or a third of the width
+     *  for each column and each room where that's less: where the width
+     *  leaves less, nodes are narrowed */
+    minColumnGap: 20,
+    /** The most characters of a prefix or suffix */
+    maxAffix: 100,
+
+    fontSize: 14,
+    lineHeight: 18,
+    labelGap: 6,
+    textColor: '#1b2430',
+    /** An outlined label's backing, and the space it leaves round the text */
+    outlineFill: '#ffffff',
+    outlinePadX: 2,
+    outlinePadY: 1,
+    outlineRadius: 2,
+    /** How much of a link's color is white: Mermaid draws links at half
+     *  opacity, on white here */
+    linkWhite: 0.5,
+    /** A gradient link is drawn as slices, each a step of the gradient of
+     *  at most `sliceStep` in any of red, green and blue (of 255), and no
+     *  narrower than `sliceWidth`, each overlapping the next by
+     *  `sliceOverlap` */
+    sliceStep: 4,
+    sliceWidth: 8,
+    maxSlices: 32,
+    sliceOverlap: 0.6,
+    margin: 8,
+  },
 } as const;

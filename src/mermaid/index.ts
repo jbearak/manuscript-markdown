@@ -19,6 +19,8 @@ import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
 import { parseRequirementDiagram } from './requirement-parse';
 import { renderRequirementDiagram } from './requirement-render';
+import { parseSankey } from './sankey-parse';
+import { renderSankey } from './sankey-render';
 import { parseGantt } from './gantt-parse';
 import { renderGantt } from './gantt-render';
 import { wallClockNow } from './clock';
@@ -163,7 +165,12 @@ const KINDS: DiagramKind[] = [
     },
   },
   { header: /^zenuml\b/, kind: 'ZenUML diagram' },
-  { header: /^sankey(-beta)?\b/, kind: 'Sankey diagram' },
+  {
+    header: /^sankey(-beta)?\b/, kind: 'Sankey diagram', draw: (body, firstLine, frontMatter) => {
+      const chart = parseSankey(body, firstLine, frontMatter);
+      return chart.links.length === 0 ? undefined : renderSankey(chart);
+    },
+  },
   {
     header: /^xychart(-beta)?\b/, kind: 'XY chart', draw: (body, firstLine) => {
       const chart = parseXYChart(body, firstLine);
