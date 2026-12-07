@@ -248,8 +248,8 @@ const KINDS: DiagramKind[] = [
     },
   },
   {
-    header: /^ishikawa(-beta)?\b/i, kind: 'Ishikawa diagram', draw: (body, firstLine, frontMatter) => {
-      const diagram = parseIshikawa(body, firstLine, frontMatter);
+    header: /^ishikawa(-beta)?\b/i, kind: 'Ishikawa diagram', draw: (body, firstLine, frontMatter, source) => {
+      const diagram = parseIshikawa(body, firstLine, frontMatter, source);
       return diagram.root ? renderIshikawa(diagram) : undefined;
     },
   },

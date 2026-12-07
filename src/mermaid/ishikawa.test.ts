@@ -162,6 +162,15 @@ describe('Ishikawa diagrams: reading', () => {
     expect(padded.ok && padded.diagram.width).toBeCloseTo(plain.width + 2 * (40 - I.margin), 5);
   });
 
+  it('reads diagramPadding from an init directive or flow-style front matter too, as Mermaid does', () => {
+    const width = (src: string) => { const r = renderMermaid(src); if (!r.ok) throw new Error(r.error); return r.diagram.width; };
+    const padded = width('---\nconfig:\n  ishikawa:\n    diagramPadding: 40\n---\nishikawa\n  E');
+    expect(width('%%{init: {"ishikawa": {"diagramPadding": 40}}}%%\nishikawa\n  E')).toBe(padded);
+    expect(width('---\nconfig: {ishikawa: {diagramPadding: 40}}\n---\nishikawa\n  E')).toBe(padded);
+    // A directive's setting wins over the front matter's
+    expect(width('---\nconfig:\n  ishikawa:\n    diagramPadding: 4\n---\n%%{init: {"ishikawa": {"diagramPadding": 40}}}%%\nishikawa\n  E')).toBe(padded);
+  });
+
   it('never throws but a MermaidError, on any text', () => {
     const piece = fc.constantFrom('ishikawa', 'ishikawa-beta', 'Effect', 'Cause', '  ', '\t', '    ', '\n', '%%', '%%{init: {}}%%', 'a b', '#amp;', '<br>', ' ', '\r\n');
     fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), fc.string({ maxLength: 40 }), (parts, noise) => {

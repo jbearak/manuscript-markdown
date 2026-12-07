@@ -18,11 +18,12 @@
 // is a line break and its entity codes (#amp;, #9829;) are read, and the
 // rest is shown as written (see display).
 //
-// The front matter's config: ishikawa: diagramPadding is the picture's
-// margin; it is read here with a few lines of its own.
+// config: ishikawa: diagramPadding, in the front matter or an init
+// directive (see diagram-config.ts), is the picture's margin.
 
 import { decodeHtmlCharacterReferences } from '../html-entities';
 import { MermaidError } from './common';
+import { diagramConfig } from './diagram-config';
 
 export interface IshikawaNode {
   text: string;
@@ -57,36 +58,25 @@ function display(raw: string): string {
   });
 }
 
-/** config: ishikawa: diagramPadding in front matter `yaml`, a number of 0
- *  or more */
-function diagramPadding(yaml: string | undefined): number | undefined {
-  const path: Array<{ indent: number; key: string }> = [];
-  let padding: number | undefined;
-  for (const line of (yaml ?? '').split('\n')) {
-    // A key, quoted or not, and its value
-    const m = /^(\s*)(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*:\s*(.*?)\s*$/.exec(line);
-    if (!m) continue;
-    const key = m[2] ?? m[3] ?? m[4];
-    while (path.length && path[path.length - 1].indent >= m[1].length) path.pop();
-    if (key === 'diagramPadding' && path.map(p => p.key).join('.') === 'config.ishikawa') {
-      // To a comment (a # after a blank), unquoted
-      const value = m[5].replace(/(^|\s)#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
-      const n = Number(value);
-      if (value !== '' && Number.isFinite(n) && n >= 0) padding = n;
-    }
-    path.push({ indent: m[1].length, key });
-  }
-  return padding;
+/** config: ishikawa: diagramPadding, from the front matter's YAML
+ *  `frontMatter` or the init directives in `whole`, a number of 0 or more */
+function diagramPadding(frontMatter: string | undefined, whole: string): number | undefined {
+  const value = diagramConfig('ishikawa', frontMatter, whole).settings.get('diagramPadding');
+  const n = Number(value);
+  return value !== undefined && value !== '' && Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
-/** The diagram `source` holds, its header on line `firstLine` */
-export function parseIshikawa(source: string, firstLine = 1, frontMatter?: string): IshikawaDiagram {
+/** The diagram `source` holds, its header on line `firstLine`, with the
+ *  front matter's YAML where it has one, and the config of the init
+ *  directives in `whole` (the diagram's source, directives before its
+ *  header too) */
+export function parseIshikawa(source: string, firstLine = 1, frontMatter?: string, whole = source): IshikawaDiagram {
   // Directives out, their line breaks kept
   const lines = source.replace(/\r\n?/g, '\n')
     .replace(/%%\{[\s\S]*?\}%%/g, m => m.replace(/[^\n]/g, ''))
     .split('\n');
   lines[0] = lines[0].replace(HEADER, '');
-  const diagram: IshikawaDiagram = { padding: diagramPadding(frontMatter) };
+  const diagram: IshikawaDiagram = { padding: diagramPadding(frontMatter, whole) };
   let stack: Array<{ level: number; node: IshikawaNode }> = [];
   let baseLevel: number | undefined;
   let causes = 0;
