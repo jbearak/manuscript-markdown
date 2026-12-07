@@ -159,6 +159,18 @@ describe('kanban boards: reading', () => {
     expect(error('kanban\n  c\n    a@{ assigned: "\\u00G9" }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
   });
 
+  it('reads block scalars and values over lines in metadata, and skips nested values it doesn\'t draw', () => {
+    const src = 'kanban\n  c\n    a[A]@{\n      label: >-\n        Sign off on\n        the proposal\n      reviewers:\n        - ana\n        - ben\n      meta:\n        due: friday\n        tags: [x, y]\n      assigned: |\n        Ana\n        # not a comment\n\n      ticket: ENG-1\n        continued # a comment\n      priority: >-\n        High\n    }\n    b@{\n      priority: >\n        High\n      label: |2\n          indented\n        text\n    }';
+    const [a, b] = parseKanban(src).columns[0].tasks;
+    expect(a).toMatchObject({ label: 'Sign off on the proposal', assigned: 'Ana\n# not a comment', ticket: 'ENG-1 continued', priority: 'High' });
+    // > keeps one line break at the end, so it's no priority Mermaid knows
+    expect(b.priority).toBe('High\n');
+    expect(b.label).toBe('indented\ntext');
+    expect(scene(src).shapes.filter(x => x.kind === 'line')).toHaveLength(1);
+    // A line less indented than the keys, as YAML has it
+    expect(error('kanban\n  c\n    a@{\n      label: |\n    x: y\n    }')).toMatch(/^Can't read the metadata[\s\S]*\(line 3\)$/);
+  });
+
   it('drops # comments in metadata, after a value or on a line of their own', () => {
     const [a, b] = parseKanban('kanban\n  c\n    a@{\n      # who and when\n      priority: High # escalate today\n      assigned: \'jb # not a comment\'\n    }\n    b@{ ticket: A#1, priority: Low # a comment }').columns[0].tasks;
     expect(a).toMatchObject({ priority: 'High', assigned: 'jb # not a comment' });

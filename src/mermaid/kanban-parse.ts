@@ -264,26 +264,112 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
       && !(key && text[i] === ':' && (i + 1 === text.length || /\s/.test(text[i + 1])))) i++;
     return text.slice(start, i).trim();
   };
-  while (i < text.length) {
+  /** A block scalar (| or >, its header at i), the mapping's keys at
+   *  indent `top`: its lines, those blank or indented past `top`, literal
+   *  or folded, with its chomping (- none of the line breaks at its end,
+   *  + all, else one). Leaves i at the next line's start */
+  const blockScalar = (top: number): string => {
+    const folded = text[i++] === '>';
+    let chomp = '', explicit = 0;
+    for (let k = 0; k < 2; k++) {
+      const c = text[i];
+      if ((c === '-' || c === '+') && !chomp) { chomp = c; i++; } else if (c >= '1' && c <= '9' && !explicit) { explicit = Number(c); i++; }
+    }
     blanks();
+    comment();
+    if (i < text.length && text[i] !== '\n') fail();
+    i++;
+    const lines: string[] = [];
+    let indent = explicit ? top + explicit : 0;
+    while (i < text.length) {
+      const end = text.indexOf('\n', i), lineEnd = end < 0 ? text.length : end;
+      const raw = text.slice(i, lineEnd);
+      const lead = raw.length - raw.trimStart().length;
+      if (raw.trim() !== '') {
+        if (lead <= top) break;
+        indent ||= lead;
+        if (lead < indent) fail();
+      }
+      lines.push(raw.trim() === '' ? '' : raw.slice(indent));
+      i = Math.min(lineEnd + 1, text.length);
+    }
+    let last = lines.length;
+    while (last > 0 && lines[last - 1] === '') last--;
+    const body = lines.slice(0, last);
+    // Folded: a line break between lines a blank, an empty line a break,
+    // and lines more indented than the rest kept on lines of their own
+    const deeper = (l: string) => l.startsWith(' ') || l.startsWith('\t');
+    let s = folded ? '' : body.join('\n');
+    if (folded) {
+      body.forEach((l, k) => {
+        const prev = body[k - 1];
+        s += k === 0 || prev === '' ? l : l === '' ? '\n' : deeper(l) || deeper(prev) ? '\n' + l : ' ' + l;
+      });
+    }
+    if (body.length && chomp !== '-') s += '\n'.repeat(chomp === '+' ? lines.length - last + 1 : 1);
+    return s;
+  };
+
+  // In a block, the keys' indent, and the entry being read: a plain value
+  // may go on over lines indented past the keys, and lines so indented
+  // under a key with nothing after it are its value, a list or a map,
+  // skipped as no field drawn has one
+  let top: number | undefined;
+  let entry: { key: string; plain?: string; value?: string; nested?: boolean } | undefined;
+  const finish = () => {
+    if (entry) out.set(entry.key, entry.plain !== undefined ? plainValue(entry.plain) : entry.value || undefined);
+    entry = undefined;
+  };
+  const lineEnd = () => {
+    blanks();
+    comment();
+    if (i < text.length && text[i] !== sep) fail();
+  };
+  while (i < text.length) {
+    const start = i;
+    blanks();
+    const indent = i - start;
     comment();
     if (i >= text.length) break;
     if (text[i] === sep) { i++; continue; }
+    if (block) {
+      top ??= indent;
+      if (indent < top) fail();
+      if (indent > top) {
+        if (entry?.plain !== undefined) {
+          entry.plain += ' ' + plain(false);
+          lineEnd();
+        } else if (entry?.nested) {
+          const end = text.indexOf('\n', i);
+          i = end < 0 ? text.length : end;
+        } else {
+          fail();
+        }
+        continue;
+      }
+    }
+    finish();
     const key = atQuote() ? quoted() : plain(true);
+    entry = { key };
     blanks();
-    let value: string | undefined;
     if (text[i] === ':') {
       i++;
       blanks();
-      value = atQuote() ? quoted() || undefined : plainValue(plain(false));
-      blanks();
+      if (block && (text[i] === '|' || text[i] === '>')) {
+        entry.value = blockScalar(top!);
+        continue;
+      }
+      if (atQuote()) entry.value = quoted();
+      else {
+        entry.plain = plain(false);
+        if (block && entry.plain === '') { entry.plain = undefined; entry.nested = true; }
+      }
     } else if (block) {
       fail();
     }
-    comment();
-    if (i < text.length && text[i] !== sep) fail();
-    out.set(key, value);
+    lineEnd();
   }
+  finish();
   return out;
 }
 
