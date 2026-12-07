@@ -112,6 +112,10 @@ describe('Sankey diagrams: reading', () => {
     // Defaults, and what isn't one of the settings' values
     expect(parse('a,b,1').config).toMatchObject({ showValues: true, prefix: '', suffix: '', linkColor: 'gradient', nodeAlignment: 'justify', nodeWidth: 10, nodePadding: 12, width: 600, height: 400, labelStyle: 'legacy' });
     expect(parse('a,b,1', front('linkColor: rainbow\nnodeAlignment: middle\nwidth: 1e9\nnodeWidth: wide')).config).toMatchObject({ linkColor: 'gradient', nodeAlignment: 'justify', width: S.maxExtent, nodeWidth: 10 });
+    // A number past a double's range is at the range's nearest end; one that
+    // isn't a number, or is blank, is the default
+    expect(parse('a,b,1', front('width: 1e400\nheight: -1e400\nnodePadding: Infinity')).config).toMatchObject({ width: S.maxExtent, height: S.minExtent, nodePadding: S.maxNodePadding });
+    expect(parse('a,b,1', front('width: NaN\nheight: ""\nnodeWidth: "  "')).config).toMatchObject({ width: S.width, height: S.height, nodeWidth: S.nodeWidth });
     // Another kind's config is not this one's
     expect(parse('a,b,1', 'config:\n  pie:\n    showValues: false').config.showValues).toBe(true);
   });

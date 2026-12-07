@@ -57,8 +57,10 @@ export const MAX_LINKS = 500;
 
 /** A number setting from the front matter, kept within what draws */
 function numberSetting(value: string | undefined, fallback: number, min: number, max: number): number {
-  const n = value === undefined ? NaN : Number(value);
-  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  // Blank is no number (Number reads it as 0); one past a double's range
+  // (Infinity) is at the range's nearest end, as one inside it is
+  const n = value === undefined || value.trim() === '' ? NaN : Number(value);
+  return Number.isNaN(n) ? fallback : Math.max(min, Math.min(max, n));
 }
 
 function readConfig(frontMatter: string | undefined): SankeyConfig {
