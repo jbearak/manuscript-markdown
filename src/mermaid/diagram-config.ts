@@ -80,13 +80,22 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
   return config;
 }
 
+/** Whether a quote at text[i] opens a quoted scalar: where one starts, at
+ *  the text's start or after a {, [, , or :, past blanks. In a plain
+ *  scalar (O'Brien) it's just a character */
+function opensQuote(text: string, i: number): boolean {
+  let j = i - 1;
+  while (j >= 0 && /\s/.test(text[j])) j--;
+  return j < 0 || '{[,:'.includes(text[j]);
+}
+
 /** `text` with its YAML comments blanked: a # at a line's start or after
  *  a blank, outside quotes, to the end of its line; lines kept */
 function withoutComments(text: string): string {
   let out = '';
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === '"' || c === "'") {
+    if ((c === '"' || c === "'") && opensQuote(text, i)) {
       const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
       close.lastIndex = i;
       if (!close.test(text)) return out + text.slice(i);
@@ -109,7 +118,7 @@ function flowEnd(text: string): number {
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === '"' || c === "'") {
+    if ((c === '"' || c === "'") && opensQuote(text, i)) {
       const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
       close.lastIndex = i;
       if (!close.test(text)) return text.length;
@@ -153,7 +162,7 @@ function flowMap(text: string, at: number, path: string[], visit: (path: string[
       // Skipped to its close, past quotes
       let depth = 0;
       for (; at < text.length; at++) {
-        if (text[at] === '"' || text[at] === "'") { if (take(quoted) === undefined) return undefined; at--; continue; }
+        if ((text[at] === '"' || text[at] === "'") && opensQuote(text, at)) { if (take(quoted) === undefined) return undefined; at--; continue; }
         if (text[at] === '[' || text[at] === '{') depth++;
         else if ((text[at] === ']' || text[at] === '}') && --depth === 0) { at++; break; }
       }
