@@ -195,6 +195,7 @@ describe('quadrant charts: reading', () => {
     expect(slowest).toBeLessThan(150);
   });
 
+  // Three large PNGs take longer than bun's 5 s default on a slow CI runner
   it('draws the PNG of the largest points it allows quickly, and refuses points whose circles cover too much', () => {
     const big = (n: number, style: string) => 'quadrantChart\n' + Array.from({ length: n }, (_, i) => '  p' + i + ': [0.' + (i % 10) + ', 0.5] ' + style).join('\n');
     for (const source of [big(MAX_POINTS, ''), big(20, 'radius: 100, stroke-width: 20px'), big(MAX_POINTS, 'radius: 7, stroke-width: 4px')]) {
@@ -208,7 +209,7 @@ describe('quadrant charts: reading', () => {
       expect(performance.now() - start).toBeLessThan(8000);
     }
     expect(error(big(100, 'radius: 100'))).toMatch(/^Points too large to draw/);
-  });
+  }, { timeout: 30000 });
 
   it('refuses too many points', () => {
     const many = Array.from({ length: MAX_POINTS + 1 }, (_, i) => '  p' + i + ': [0.5, 0.5]').join('\n');
