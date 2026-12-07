@@ -15,6 +15,8 @@ import { parseFlowchart } from './flowchart-parse';
 import { parseMindmap } from './mindmap-parse';
 import { renderMindmap } from './mindmap-render';
 import { renderFlowchart } from './flowchart-render';
+import { parseJourney } from './journey-parse';
+import { renderJourney } from './journey-render';
 import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
 import { parseRequirementDiagram } from './requirement-parse';
@@ -127,7 +129,12 @@ const KINDS: DiagramKind[] = [
       return chart.entities.size + chart.subgraphs.size === 0 ? undefined : renderErDiagram(chart);
     },
   },
-  { header: /^journey\b/, kind: 'user journey' },
+  {
+    header: /^journey\b/, kind: 'user journey', draw: (body, firstLine) => {
+      const chart = parseJourney(body, firstLine);
+      return chart.tasks.length === 0 ? undefined : renderJourney(chart);
+    },
+  },
   {
     header: /^gantt\b/, kind: 'Gantt chart', clock: true, draw: (body, firstLine, frontMatter) => {
       const chart = parseGantt(body, firstLine, frontMatter);

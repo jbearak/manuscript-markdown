@@ -86,13 +86,26 @@ function breakWord(word: string, size: number, maxWidth: number, bold: boolean):
   return out;
 }
 
+/** The words of one line of `text` that wrapText breaks between: split
+ *  at plain spaces only, so a non-breaking space holds its words together */
+function lineWords(line: string): string[] {
+  return line.split(/ +/).filter(w => w !== '');
+}
+
+/** The width of the widest word wrapText keeps whole in `text`, in px */
+export function widestWord(text: string, size: number, bold = false): number {
+  let max = 0;
+  for (const line of text.split('\n')) for (const w of lineWords(line)) max = Math.max(max, textWidth(w, size, bold));
+  return max;
+}
+
 /** `text`'s lines: its own, split at newlines, each broken between words
  *  to fit `maxWidth` where it can be. A word wider than that stays whole,
  *  or with `breakWords` is broken across lines (see breakWord) */
 export function wrapText(text: string, size: number, maxWidth: number, bold = false, breakWords = false): string[] {
   const out: string[] = [];
   for (const line of text.split('\n')) {
-    const words = line.split(/ +/).filter(w => w !== '');
+    const words = lineWords(line);
     if (words.length === 0) { out.push(''); continue; }
     let current: string | undefined;
     for (const word of words) {

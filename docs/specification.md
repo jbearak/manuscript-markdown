@@ -1148,7 +1148,17 @@ The root is in the middle, its children split between its right and left sides i
 
 Nodes take their colors in turn from the set pie slices use, by the order they're first named; a node in `nodeColors` takes its own and skips its turn, as in Mermaid. Links are drawn under the nodes, in their color mixed half with white, which is how Mermaid's half-transparent links look on a white page. Where two links cross, the one written later covers the other. A `gradient` link, Mermaid's default, shifts from its source's color to its target's in narrow steps. Links can't run in a loop, nor from a node to itself; a negative value is an error, and a diagram may have at most 500 links, and the values into or out of a node must add up to a number within range (under about 1.8e308). Unlike Mermaid, names may have letters outside ASCII. Also unlike Mermaid, where a column has so many nodes that the padding between them would leave the nodes less than a third of the height, the padding is narrowed to leave them that third; Mermaid keeps the padding, and its nodes and links shrink to a pixel. Where the width leaves less than 20 px between columns (or a third of the width for each column and each space between, if that's less), nodes are drawn narrower than `nodeWidth` so links have room. Other settings, a `title`, and `%%{init}%%` directives are ignored.
 
-Export doesn't draw other diagram types (user journeys, Venn diagrams and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
+**User journeys** (`journey`):
+
+- Tasks written `Task name: score: Actor, Actor`, left to right in one row in the order written, each with a dot on its top edge for each of its actors, in the actor's color
+- `section`, drawn as a box over its tasks; each section's box and tasks take the next color of the set pie charts use. A section written again right after itself is one box, and tasks before the first section are gray, with no box, as in Mermaid.
+- Each task's score as a face below the row, higher the better the score: smiling for 4 and 5, a straight mouth for 3, frowning for 1 and 2, on a dashed line down from the task, under an arrow across the diagram
+- A legend of the actors at the left, sorted, each with their color; `title`, above the tasks
+- `<br>` line breaks and entity codes like `#amp;`
+
+A task's name wraps to its box, and every task is as wide as the longest word in a task's or section's name. A score is a number, as in Mermaid; one below 1 or above 5 is drawn at 1 or 5, and one that isn't a number is an error. What follows a second colon after the actors is ignored, as in Mermaid, and so are empty actor names, which Mermaid draws as unnamed actors. A line that starts with `title ` is the title, as Mermaid reads it. `accTitle` and `accDescr` lines and comments are ignored: `#`, outside an entity code, to the end of its line, and `%%` anywhere on a line (Mermaid reads a `%%` after other text as part of the name). A `;` is an error, as in Mermaid. A journey may have at most 200 tasks and 100 actors.
+
+Export doesn't draw other diagram types (Venn diagrams, gitGraphs and so on) yet. They stay code blocks: export gives a warning, and a preview that draws diagrams as exported notes why. A diagram in a list, a quote, a footnote or a custom style block also stays code there. The default preview leaves all of these to VS Code's renderer, which draws them.
 
 ## CriticMarkup
 

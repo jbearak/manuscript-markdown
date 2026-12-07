@@ -62,6 +62,8 @@ const GALLERY: Record<string, string> = {
   mindmapShapes: 'mindmap\n  %% each shape\n  id1["`**Shapes** of\nnodes`"]\n    a[Square]\n      b(Rounded)\n    c((Circle))\n    d))Bang((\n      e)Cloud(\n    f{{Hexagon}}\n    :::urgent large\n    Default #9829;',
   sankey: 'sankey\n\n%% source,target,value\nSolar,Grid,60\nWind,Grid,290\nGas,"Thermal, gas",150\n"Thermal, gas",Grid,95\n"Thermal, gas",Losses,55\nGrid,Homes,250\nGrid,Industry,195',
   sankeyConfig: '---\nconfig:\n  sankey:\n    showValues: false\n    linkColor: source\n    nodeAlignment: left\n    labelStyle: outlined\n---\nsankey-beta\nA,B,10\nA,C,4\nB,D,6\nC,D,3',
+  journey: 'journey\n  title My working day\n  section Go to work\n    Make tea: 5: Me\n    Go upstairs: 3: Me\n    Do work: 1: Me, Cat\n  section Go home\n    Go downstairs: 5: Me\n    Sit down: 5: Me',
+  journeyPlain: 'journey\n  accTitle: Errands\n  Wake up: 2: Me # before any section\n  section Errands #amp; chores\n    Buy groceries for the week<br>and pay: 4: Me, Partner, Kid\n    Wait in line: 1: Partner'
 };
 
 /** The box a shape covers */
