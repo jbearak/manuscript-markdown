@@ -208,8 +208,8 @@ const KINDS: DiagramKind[] = [
   { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
   {
     // Mermaid 12 reads radar-beta only
-    header: /^radar-beta\b/, kind: 'radar chart', draw: (body, firstLine, frontMatter) => {
-      const chart = parseRadar(body, firstLine, frontMatter);
+    header: /^radar-beta\b/, kind: 'radar chart', draw: (body, firstLine, frontMatter, source) => {
+      const chart = parseRadar(body, firstLine, frontMatter, source);
       return chart.axes.length === 0 ? undefined : renderRadar(chart);
     },
   },

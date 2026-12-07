@@ -156,6 +156,17 @@ describe('radar charts: reading', () => {
     expect(renderMermaid('radar-beta\n  axis a, b, c').ok).toBe(true);
   });
 
+  it('reads the drawing\'s config from an init directive or flow-style front matter too, as Mermaid does', () => {
+    const body = 'radar-beta\n  axis a, b, c\n  curve x{1, 2, 3}';
+    const drawn = (src: string) => { const r = renderMermaid(src); if (!r.ok) throw new Error(r.error); return r.diagram.scene; };
+    const block = drawn('---\nconfig:\n  radar:\n    width: 400\n    curveTension: 0.1\n---\n' + body);
+    expect(block).not.toEqual(drawn(body));
+    expect(drawn('%%{init: {"radar": {"width": 400, "curveTension": 0.1}}}%%\n' + body)).toEqual(block);
+    expect(drawn('---\nconfig: {radar: {width: 400, curveTension: 0.1}}\n---\n' + body)).toEqual(block);
+    // A directive's setting wins over the front matter's
+    expect(drawn('---\nconfig:\n  radar:\n    width: 250\n    curveTension: 0.1\n---\n%%{init: {"radar": {"width": 400}}}%%\n' + body)).toEqual(block);
+  });
+
   it('reads the drawing\'s config from the front matter', () => {
     const c = parse('\n  axis a', 'config:\n  radar:\n    width: 400\n    height: 300\n    marginTop: 40\n    axisScaleFactor: 0.25\n    axisLabelFactor: 1.2\n    curveTension: 0.1\n  theme: base');
     expect(c.config).toEqual({ ...c.config, width: 400, height: 300, marginTop: 40, axisScaleFactor: 0.25, axisLabelFactor: 1.2, curveTension: 0.1 });
