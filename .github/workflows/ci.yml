@@ -91,6 +91,8 @@ jobs:
           for f in \
             extension/out/extension.js \
             extension/out/server.js \
+            extension/out/mermaid.js \
+            extension/out/fontkit.js \
             extension/out/csl-styles/bmj.csl \
             extension/out/csl-styles/chicago-author-date.csl \
             extension/out/csl-styles/chicago-notes-bibliography.csl \

@@ -1,4 +1,5 @@
 import * as esbuild from 'esbuild';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -73,8 +74,9 @@ export const configs = [
   },
 ];
 
-// Built when run (node esbuild.mjs), not when a test imports the configs
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Built when run (node esbuild.mjs), not when a test imports the configs;
+// run by a symlink too, as Node gives import.meta.url its real path
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (watch) {
     const contexts = await Promise.all(configs.map(c => esbuild.context(c)));
     await Promise.all(contexts.map(ctx => ctx.watch()));
