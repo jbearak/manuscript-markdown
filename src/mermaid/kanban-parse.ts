@@ -297,6 +297,8 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string)
   const unexpected = (tok: Token | undefined): never => {
     throw tok ? unexpectedAt(src, tok.at, tok.line) : unexpectedAt(src, src.length, tokens[tokens.length - 1]?.line ?? firstLine);
   };
+  // Blanks may come before the header, as Mermaid draws it so
+  if (tokens[i]?.t === 'space') i++;
   if (tokens[i]?.t !== 'kanban') unexpected(tokens[i]);
   i++;
   while (i < tokens.length) {

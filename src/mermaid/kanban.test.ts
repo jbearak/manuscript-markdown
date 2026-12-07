@@ -156,6 +156,13 @@ describe('kanban boards: reading', () => {
     expect(b).toMatchObject({ ticket: 'A#1', priority: 'Low' });
   });
 
+  it('reads a header with blanks before it', () => {
+    const b = parseKanban('  kanban\n  todo[Todo]\n    t[Sign off]');
+    expect(b.columns.map(c => c.label)).toEqual(['Todo']);
+    expect(b.columns[0].tasks.map(t => t.label)).toEqual(['Sign off']);
+    expect(renderMermaid('  kanban\n  todo[Todo]\n    t[Sign off]').ok).toBe(true);
+  });
+
   it('refuses what Mermaid can\'t read, naming its line', () => {
     expect(error('kanban\n  c\n    a[A] b')).toBe('Unexpected "b" (line 3)');
     expect(error('kanban\n  c\n    a[]')).toBe('Unexpected "]" (line 3)');
