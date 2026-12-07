@@ -188,6 +188,17 @@ describe('block diagrams: reading', () => {
     expect(d.root.children).toEqual(['a']);
   });
 
+  it('reads the padding from an init directive or flow-style front matter too, as Mermaid does', () => {
+    const body = 'block\n  a';
+    expect(parseBlockDiagram(body, 1, 'config: {block: {padding: 20}}').padding).toBe(20);
+    expect(parseBlockDiagram(body, 1, 'config:\n  block:\n    padding: "20" # quoted').padding).toBe(20);
+    expect(parseBlockDiagram(body, 1, undefined, '%%{init: {"block": {"padding": 20}}}%%\n' + body).padding).toBe(20);
+    // A directive's setting wins over the front matter's
+    expect(parseBlockDiagram(body, 1, 'config:\n  block:\n    padding: 5', '%%{init: {"block": {"padding": 20}}}%%\n' + body).padding).toBe(20);
+    const drawn = renderMermaid('%%{init: {"block": {"padding": 30}}}%%\nblock\n  a b'), plain = renderMermaid('block\n  a b');
+    expect(drawn.ok && plain.ok && drawn.diagram.svg !== plain.diagram.svg).toBe(true);
+  });
+
   it('reads the padding in the front matter', () => {
     expect(parseBlockDiagram('block\n  a', 1, 'config:\n  block:\n    padding: 20').padding).toBe(20);
     expect(parseBlockDiagram('block\n  a', 1, 'title: x').padding).toBe(P);

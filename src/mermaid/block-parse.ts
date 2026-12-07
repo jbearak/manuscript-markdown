@@ -15,6 +15,7 @@
 
 import { pushAll } from '../arrays';
 import { MAX_EDGES, MermaidError, decodeLabel, parseStyle, type StyleProps } from './common';
+import { diagramConfig } from './diagram-config';
 import type { NodeShape } from './flowchart-parse';
 import type { EdgeEnd } from './graph-render';
 import { THEME } from './theme';
@@ -79,19 +80,12 @@ const START_LINK = /<?(?:--|==|-\.)\s*/y;
 // After a label, where no name can start, x and o mark the tail
 const LABEL_END = /\s*[xo<]?(?:--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?)/y;
 
-/** The padding under `config:` → `block:` in the front matter, if any */
-function frontMatterPadding(yaml: string | undefined): number | undefined {
-  let inConfig = false, inBlock = false;
-  for (const line of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([\w-]+)\s*:\s*(.*?)\s*$/.exec(line);
-    if (!m) continue;
-    const depth = m[1].length;
-    if (depth === 0) { inConfig = m[2] === 'config'; inBlock = false; continue; }
-    if (!inConfig) continue;
-    if (m[3] === '') { inBlock = m[2] === 'block'; continue; }
-    if (inBlock && m[2] === 'padding' && /^\d+(\.\d+)?$/.test(m[3])) return Math.min(Number(m[3]), 100);
-  }
-  return undefined;
+/** The padding under `config:` → `block:` in the front matter's YAML, or
+ *  `block` in the init directives in `whole` (see diagram-config.ts), if
+ *  any */
+function configPadding(frontMatter: string | undefined, whole: string): number | undefined {
+  const value = diagramConfig('block', frontMatter, whole).settings.get('padding')?.trim();
+  return value !== undefined && /^\d+(\.\d+)?$/.test(value) ? Math.min(Number(value), 100) : undefined;
 }
 
 function edgeEnds(link: string): { head: EdgeEnd; tail: EdgeEnd; stroke: BlockEdge['stroke'] } {
@@ -103,7 +97,11 @@ function edgeEnds(link: string): { head: EdgeEnd; tail: EdgeEnd; stroke: BlockEd
   };
 }
 
-export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: string): BlockDiagram {
+/** The block diagram `source` holds, its header on line `firstLine`, with
+ *  the front matter's YAML where it has one, and the config of the init
+ *  directives in `whole` (the diagram's source, directives before its
+ *  header too) */
+export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: string, whole = source): BlockDiagram {
   const text = source.replace(/\r\n?/g, '\n')
     // Comment lines, as Mermaid drops them before reading
     .replace(/^[ \t]*%%(?!\{).*$/gm, '');
@@ -335,5 +333,5 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
       b.style = parseStyle(spec);
     }
   }
-  return { root, blocks, edges, classDefs, padding: frontMatterPadding(frontMatter) ?? THEME.block.padding };
+  return { root, blocks, edges, classDefs, padding: configPadding(frontMatter, whole) ?? THEME.block.padding };
 }

@@ -237,8 +237,8 @@ const KINDS: DiagramKind[] = [
     },
   },
   {
-    header: /^block(-beta)?\b/, kind: 'block diagram', draw: (body, firstLine, frontMatter) => {
-      const chart = parseBlockDiagram(body, firstLine, frontMatter);
+    header: /^block(-beta)?\b/, kind: 'block diagram', draw: (body, firstLine, frontMatter, source) => {
+      const chart = parseBlockDiagram(body, firstLine, frontMatter, source);
       return chart.blocks.size === 0 ? undefined : renderBlockDiagram(chart);
     },
   },
