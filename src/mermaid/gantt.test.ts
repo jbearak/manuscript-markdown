@@ -227,6 +227,21 @@ describe('Gantt charts: reading', () => {
     expect(parse('tickInterval 1decade\nA :2014-01-01, 1d').tickInterval).toBeUndefined();
   });
 
+  it('reads front matter with long runs of blanks in linear time', () => {
+    const body = 'section S\nA task :a1, 2014-01-01, 30d';
+    const time = (n: number) => {
+      const t = performance.now();
+      parse(body, 'config:\n  gantt:\n    displayMode:' + ' '.repeat(n) + 'x\u2028y');
+      parse(body, 'title:' + ' '.repeat(n) + 'x\u2029y');
+      return performance.now() - t;
+    };
+    time(1000);
+    const small = time(12_000), large = time(48_000);
+    // Four times the length: about four times the time where it's linear
+    expect(large).toBeLessThan(8 * small + 20);
+    expect(parse(body, 'config:\n  gantt:\n    displayMode:   compact   # yes').compact).toBe(true);
+  }, 30000);
+
   it('reads compact mode from the front matter, at the top or under config: gantt:', () => {
     const body = 'section Section\nA task :a1, 2014-01-01, 30d\nAnother task :a2, 2014-01-20, 25d\nAnother one :a3, 2014-02-10, 20d';
     for (const fm of ['displayMode: compact', 'title: x\nconfig:\n  gantt:\n    displayMode: compact\n    topAxis: true']) {

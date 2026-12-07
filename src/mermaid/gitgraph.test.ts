@@ -492,6 +492,22 @@ describe('git graphs: as Mermaid reads and places them', () => {
     expect(g.commits.map(c => [c.id, c.branch, c.parents])).toEqual([['root', 'main', []], ['root', 'feature', [0]], ['next', 'main', [1]]]);
   });
 
+  it('reads front matter with long runs of blanks in linear time', () => {
+    // Blanks after a key's colon, then a value a line separator breaks:
+    // a pattern for blanks, the value and blanks to the end tried each
+    // split of the run, in cubic time
+    const time = (n: number) => {
+      const t = performance.now();
+      for (const fm of ['config:\n  gitGraph:\n    mainBranchName:' + ' '.repeat(n) + 'x\u2028y', 'config:' + ' '.repeat(n) + 'x\u2029y', 'title:' + ' '.repeat(n) + '\u2028y']) diagramConfig('gitGraph', fm, 'gitGraph');
+      return performance.now() - t;
+    };
+    time(1000);
+    const small = time(12_000), large = time(48_000);
+    // Four times the length: about four times the time where it's linear
+    expect(large).toBeLessThan(8 * small + 20);
+    expect(diagramConfig('gitGraph', 'config:\n  gitGraph:\n    mainBranchName:   trunk   # main', 'gitGraph').settings.get('mainBranchName')).toBe('trunk');
+  }, 30000);
+
   it('reads a source full of unclosed directives in linear time', () => {
     const src = 'gitGraph\n' + '%%{init:\n'.repeat(20000) + '  commit';
     let start = Date.now();

@@ -31,19 +31,23 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
   const stack: Array<{ indent: number; key: string }> = [];
   const lines = (frontMatter ?? '').split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = /^(\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(lines[i]);
+    // The value after one blank, to the end, trimmed after: a pattern for
+    // blanks, the value and blanks to the end would try each split of a
+    // long run of blanks
+    const m = /^(\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][\w-]*)\s*:(?:\s([\s\S]*))?$/.exec(lines[i]);
     if (!m) continue;
+    const value = m[3]?.trim();
     const key = /^["']/.test(m[2]) ? yamlScalar(m[2]) ?? '' : m[2];
     const indent = m[1].length;
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
     const path = [...stack.map(s => s.key), key];
-    if (m[3]?.startsWith('{')) {
-      const rest = withoutComments([m[3], ...lines.slice(i + 1)].join('\n'));
+    if (value?.startsWith('{')) {
+      const rest = withoutComments([value, ...lines.slice(i + 1)].join('\n'));
       const text = rest.slice(0, flowEnd(rest));
       i += text.split('\n').length - 1;
       flowMap(text, 0, path, visit);
-    } else if (m[3] !== undefined) {
-      visit(path, yamlScalar(m[3]) ?? '');
+    } else if (value !== undefined) {
+      visit(path, yamlScalar(value) ?? '');
     }
     stack.push({ indent, key });
   }
