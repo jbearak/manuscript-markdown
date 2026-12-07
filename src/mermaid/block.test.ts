@@ -7,6 +7,7 @@ import { MAX_EDGES } from './common';
 import { renderMermaid } from './index';
 import { sceneToPng } from './raster';
 import type { Scene, Shape } from './scene';
+import { linesWidth } from './text-metrics';
 import { THEME } from './theme';
 
 const P = THEME.block.padding;
@@ -425,6 +426,14 @@ describe('block diagrams: layout', () => {
         expect(bx.x1, link).toBeLessThanOrEqual(b.x0 + 0.01);
       }
     }
+  });
+
+  it('keeps an edge\'s label off a composite\'s caption', () => {
+    const s = scene('block\n  columns 1\n  A["Start"]\n  block:g["Import pipeline"]\n    columns 1\n    space\n    B["Process"]\n  end\n  A -- "begin processing" --> B');
+    const t = textOf(s, 'Import pipeline'), w = linesWidth(t.lines, t.size, t.bold);
+    const caption = { x0: t.x - w / 2, y0: t.y - t.lineHeight / 2, x1: t.x + w / 2, y1: t.y + t.lineHeight / 2 };
+    const labelBox = boxOfShape(s.shapes.find(x => x.kind === 'rect' && x.paint.fill === F.labelFill)!)!;
+    expect(overlaps(labelBox, caption)).toBe(false);
   });
 
   it('moves an edge\'s label off the line where it would cover a block or an arrowhead', () => {

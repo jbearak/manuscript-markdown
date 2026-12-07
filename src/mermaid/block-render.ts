@@ -228,6 +228,8 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   const placed = new Map<string, { c: Point; outline: Array<readonly [number, number]> }>();
   /** The composite each block is in */
   const parentOf = new Map<string, string>();
+  /** Where composites' captions are */
+  const captions: Bounds[] = [];
   const within = (inner: string, outer: string) => {
     for (let p = parentOf.get(inner); p !== undefined; p = parentOf.get(p)) if (p === outer) return true;
     return false;
@@ -243,7 +245,11 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
       if (b !== d.root) {
         shapes.push({ kind: 'rect', x: box.x, y: box.y, w: box.width, h: box.height, r: T.clusterRadius, paint: { fill: style.fill ?? T.clusterFill, stroke: style.stroke ?? T.clusterStroke, strokeWidth: style.strokeWidth ?? T.clusterStrokeWidth, dash: style.dash } });
         placed.set(b.id, { c, outline: [[box.x, box.y], [box.x + box.width, box.y], [box.x + box.width, box.y + box.height], [box.x, box.y + box.height]] });
-        if (linesOf(b).length) shapes.push(text(box.y + pad + linesOf(b).length * T.lineHeight / 2));
+        if (linesOf(b).length) {
+          const lines = linesOf(b), w = textSize(b).tw;
+          shapes.push(text(box.y + pad + lines.length * T.lineHeight / 2));
+          captions.push({ x0: c.x - w / 2, y0: box.y + pad, x1: c.x + w / 2, y1: box.y + pad + lines.length * T.lineHeight });
+        }
       }
       const g = gridOf(b), m = measure(b);
       if (!g.cells.length) return;
@@ -286,6 +292,7 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   /** Every block placed, afresh */
   const layout = () => {
     sizes.clear(); measured.clear(); placed.clear(); parentOf.clear();
+    captions.length = 0;
     shapes.length = 0;
     const size = natural(d.root);
     if (size.width * size.height > 1e8) throw new MermaidError('Diagram too large to draw');
@@ -345,9 +352,9 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   }
 
   const labels: Shape[] = [];
-  /** What an edge's label must not cover: blocks (not composites), marks,
-   *  and the labels placed before it */
-  const obstacles: Bounds[] = [];
+  /** What an edge's label must not cover: blocks (not composites),
+   *  composites' captions, marks, and the labels placed before it */
+  const obstacles: Bounds[] = [...captions];
   for (const [id, p] of placed) if (block(id).kind !== 'composite') obstacles.push(boundsOf(p.outline));
   const pushMarks = (from: number) => {
     for (let i = from; i < shapes.length; i++) { const b = markBounds(shapes[i]); if (b) obstacles.push(b); }
