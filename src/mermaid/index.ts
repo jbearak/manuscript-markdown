@@ -12,6 +12,8 @@ import { MermaidError } from './common';
 import { parseErDiagram } from './er-parse';
 import { renderErDiagram } from './er-render';
 import { parseFlowchart } from './flowchart-parse';
+import { parseMindmap } from './mindmap-parse';
+import { renderMindmap } from './mindmap-render';
 import { renderFlowchart } from './flowchart-render';
 import { parsePie } from './pie-parse';
 import { renderPie } from './pie-render';
@@ -148,7 +150,12 @@ const KINDS: DiagramKind[] = [
   },
   { header: /^gitGraph\b/, kind: 'Git graph' },
   { header: /^C4\w+\b/, kind: 'C4 diagram' },
-  { header: /^mindmap\b/, kind: 'mind map' },
+  {
+    header: /^mindmap\b/, kind: 'mind map', draw: (body, firstLine) => {
+      const map = parseMindmap(body, firstLine);
+      return map.root ? renderMindmap(map) : undefined;
+    },
+  },
   {
     header: /^timeline\b/, kind: 'timeline', draw: (body, firstLine) => {
       const timeline = parseTimeline(body, firstLine);

@@ -411,6 +411,51 @@ export const THEME = {
     portGap: 24,
     margin: 8,
   },
+  mindmap: {
+    // 6.5 inches at 96 px an inch, the text column a mind map is laid out
+    // to fit where narrower labels let it
+    width: 624,
+    /** The widths labels wrap at, tried in turn until the map fits: first
+     *  Mermaid's own (maxNodeWidth, 200) */
+    wrapWidths: [200, 170, 140, 120, 100] as readonly number[],
+    /** A circle's label wraps at this share of the others' width */
+    circleWrap: 0.7,
+    fontSize: 14,
+    lineHeight: 18,
+    padX: 14,
+    padY: 6,
+    minWidth: 36,
+    defaultRadius: 4,
+    roundedRadius: 12,
+    circlePad: 5,
+    minCircleRadius: 18,
+    /** Each bump of a cloud's outline, or point of a bang's, about this long */
+    cloudBump: 26,
+    bangBump: 22,
+    /** The default shape's line along its bottom: its fill this much darker */
+    underlineShade: 0.35,
+    underlineWidth: 2,
+
+    rootFill: '#33415c',
+    textColor: '#1b2430',
+    lightText: '#ffffff',
+
+    /** Between the root and its children; a node and its children */
+    rootGap: 40,
+    levelGap: 28,
+    /** Between siblings' subtrees; the root's children's subtrees */
+    siblingGap: 8,
+    branchGap: 16,
+    /** Between the two sides, where a branch sits over or under the root */
+    centerGap: 16,
+    /** An edge's width where it leaves a node at each depth, the root's
+     *  first; it narrows to the next one's on its way to the child, and
+     *  the last holds for those deeper */
+    edgeWidths: [7, 5, 3.5, 2.25, 1.5] as readonly number[],
+    /** How far an edge's end reaches under its node, at most */
+    edgeInset: 12,
+    margin: 8,
+  },
   gantt: {
     // 6.5 inches at 96 px an inch: a US Letter page's text column with
     // one-inch margins, so Word shows the chart at the size it's drawn
