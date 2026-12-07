@@ -81,6 +81,26 @@ describe('preview note script', () => {
     expect(p.document.querySelectorAll('[id="mm-fn-a"]').length).toBe(1);
   });
 
+  test('a note too tall for either side of its reference scrolls on the side with more room, clear of the reference', () => {
+    const p = page(NOTES);
+    // A view 600px tall, a reference at 280-296, a note 500px tall (linkedom
+    // sets the view's size on globalThis, put back after)
+    const view = p.window as unknown as { innerHeight: number; innerWidth: number };
+    const was = { innerHeight: view.innerHeight, innerWidth: view.innerWidth };
+    view.innerHeight = 600;
+    view.innerWidth = 1000;
+    const box = (top: number, height: number) => ({ top, bottom: top + height, left: 100, right: 120, width: 20, height });
+    (p.document.querySelector('#mm-fnref-a-1') as unknown as { getBoundingClientRect: () => object }).getBoundingClientRect = () => box(280, 16);
+    const popup = p.document.querySelector('.manuscript-markdown-citation-hover') as HTMLElement;
+    (popup as unknown as { getBoundingClientRect: () => object }).getBoundingClientRect = () => box(0, 500);
+    p.hover('#mm-fnref-a-1');
+    // 296px below (600 - 296 - 8) against 272px above (280 - 8)
+    view.innerHeight = was.innerHeight;
+    view.innerWidth = was.innerWidth;
+    expect(popup.style.maxHeight).toBe('296px');
+    expect(popup.style.top).toBe('300px');
+  });
+
   test('a click on a reference goes to its note', () => {
     const p = page(NOTES);
     expect(p.click('#mm-fnref-a-2 a')).toBe(true);
