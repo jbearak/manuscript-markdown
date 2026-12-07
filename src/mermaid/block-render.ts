@@ -306,31 +306,35 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   // A block's edges to itself are loops, one after another along one of
   // its sides (see drawing.ts): the first of its right, left, top and
   // bottom with room for them and their labels before the next block,
-  // caption or side of a composite it's in;
+  // caption, side of a composite it's in, or room an earlier loop took;
   // where none has, the one with the most, and the gaps of the composite
   // the block is in are widened that way to make the room
   type Side = 'right' | 'left' | 'top' | 'bottom';
   const loops = new Map<string, BlockDiagram['edges']>();
   for (const e of d.edges) if (e.from === e.to && d.blocks.has(e.from)) loops.set(e.from, [...(loops.get(e.from) ?? []), e]);
   const loopLabels = new Map([...loops].map(([id, list]) => [id, list.map(e => e.label ? edgeLabel(e.label) : undefined)]));
-  const sideOf = (id: string): { side: Side; room: number; need: number } => {
+  /** The room the loops placed so far take, with their labels */
+  const taken: Bounds[] = [];
+  const sideOf = (id: string): { side: Side; room: number; need: number; region: Bounds } => {
     const own = boundsOf(placed.get(id)!.outline);
     // Other blocks, composites it's not in, and captions are in its way;
     // so are the sides of the composites it's in, from the inside
     const others = [...placed].filter(([o]) => o !== id && !within(id, o)).map(([, p]) => boundsOf(p.outline));
     pushAll(others, captions);
+    pushAll(others, taken);
     const walls = [...placed].filter(([o]) => within(id, o)).map(([, p]) => boundsOf(p.outline));
     const extent = (side: Side) => side === 'left' || side === 'right'
       ? selfLoopRoom(loopLabels.get(id)!, true, T.loopSize, own.y1 - own.y0)
       : selfLoopRoom(loopLabels.get(id)!, false, T.loopSize, own.x1 - own.x0);
     const cx = (own.x0 + own.x1) / 2, cy = (own.y0 + own.y1) / 2;
+    // Along the side, as far as the loops and their labels reach
+    const half = (side: Side) => Math.max(side === 'left' || side === 'right' ? own.y1 - own.y0 : own.x1 - own.x0, extent(side).along) / 2;
     const room = (side: Side) => {
       let r = Infinity;
-      // Along the side, as far as the loops and their labels reach
-      const half = Math.max(side === 'left' || side === 'right' ? own.y1 - own.y0 : own.x1 - own.x0, extent(side).along) / 2;
+      const h = half(side);
       for (const w of walls) r = Math.min(r, side === 'right' ? w.x1 - own.x1 : side === 'left' ? own.x0 - w.x0 : side === 'bottom' ? w.y1 - own.y1 : own.y0 - w.y0);
       for (const o of others) {
-        const across = side === 'left' || side === 'right' ? o.y0 < cy + half && o.y1 > cy - half : o.x0 < cx + half && o.x1 > cx - half;
+        const across = side === 'left' || side === 'right' ? o.y0 < cy + h && o.y1 > cy - h : o.x0 < cx + h && o.x1 > cx - h;
         if (!across) continue;
         const gap = side === 'right' ? o.x0 - own.x1 : side === 'left' ? own.x0 - o.x1 : side === 'bottom' ? o.y0 - own.y1 : own.y0 - o.y1;
         if (gap >= -0.5) r = Math.min(r, gap);
@@ -341,17 +345,24 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     const sides: Side[] = ['right', 'left', 'top', 'bottom'];
     const fits = sides.find(sd => room(sd) >= need(sd));
     const side = fits ?? sides.reduce((a, b) => room(b) - need(b) > room(a) - need(a) ? b : a);
-    return { side, room: room(side), need: need(side) };
+    const n = need(side), h = half(side);
+    const region = side === 'right' ? { x0: own.x1, y0: cy - h, x1: own.x1 + n, y1: cy + h }
+      : side === 'left' ? { x0: own.x0 - n, y0: cy - h, x1: own.x0, y1: cy + h }
+        : side === 'bottom' ? { x0: cx - h, y0: own.y1, x1: cx + h, y1: own.y1 + n }
+          : { x0: cx - h, y0: own.y0 - n, x1: cx + h, y1: own.y0 };
+    return { side, room: room(side), need: n, region };
   };
   const loopSides = new Map<string, Side>();
   for (let round = 0; ; round++) {
     layout();
     loopSides.clear();
+    taken.length = 0;
     let widened = false;
     const before = { x: new Map(gapX), y: new Map(gapY) };
     for (const id of loops.keys()) {
-      const { side, room, need } = sideOf(id);
+      const { side, room, need, region } = sideOf(id);
       loopSides.set(id, side);
+      taken.push(region);
       if (room >= need || round >= 3) continue;
       const parent = parentOf.get(id)!, across = side === 'left' || side === 'right';
       const gaps = across ? gapX : gapY, was = (across ? before.x : before.y).get(parent) ?? pad;

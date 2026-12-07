@@ -519,6 +519,14 @@ describe('block diagrams: layout', () => {
     }
   });
 
+  it('keeps a loop and its label out of the room an earlier loop took', () => {
+    const s = scene('block\n  A["Worker"] space B["Cache"] C["Store"]\n  A -- "retry" --> A\n  B -- "again" --> B');
+    const [l1, l2] = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === F.labelFill).map(x => boxOfShape(x)!);
+    const apart = Math.max(l2.x0 - l1.x1, l1.x0 - l2.x1, l2.y0 - l1.y1, l1.y0 - l2.y1);
+    expect(apart).toBeGreaterThanOrEqual(4);
+    for (const l of [l1, l2]) for (const b of ['Worker', 'Cache', 'Store']) expect(overlaps(l, boxOf(s, b)), b).toBe(false);
+  });
+
   it('finds room for a loop\'s label as wide as it is, not as its block', () => {
     const s = scene('block\n  columns 3\n  A["Input"] space B["Cache"]\n  C X["Retry"] D\n  X -- "Retry after a temporary network failure" --> X');
     const label = boxOfShape(s.shapes.find(x => x.kind === 'rect' && x.paint.fill === F.labelFill)!)!;
