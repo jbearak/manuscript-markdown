@@ -171,8 +171,8 @@ describe('quadrant charts: reading', () => {
     // Mermaid's regex for a style line's ; backtracks on this for seconds
     const start = performance.now();
     const r = renderMermaid('quadrantChart\n  title ' + 'style:'.repeat(2000));
-    // About 3 ms here; the regex took 6 s
-    expect(performance.now() - start).toBeLessThan(25);
+    // About 3 ms here, and some 2.5 times that on a CI runner; the regex took 6 s
+    expect(performance.now() - start).toBeLessThan(250);
     expect(r.ok).toBe(true);
     // And the rule is kept: the last ; of a line with style, a colon and a # goes
     expect(parse('title style:#abc; x;').title).toBe('style:#abc; x');
@@ -206,8 +206,9 @@ describe('quadrant charts: reading', () => {
       slowest = Math.max(slowest, performance.now() - start);
       expect(r.ok).toBe(true);
     }
-    // About 20 ms here at its slowest; remeasuring the line each time took 16 s
-    expect(slowest).toBeLessThan(150);
+    // About 20 ms here at its slowest, and past 150 ms on a CI runner;
+    // remeasuring the line each time took 16 s
+    expect(slowest).toBeLessThan(1500);
   });
 
   // Three large PNGs take longer than bun's 5 s default on a slow CI runner
