@@ -451,6 +451,10 @@ describe('git graphs: as Mermaid reads and places them', () => {
     const apostrophe = diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: O\'Brien, # comment\n  showBranches: false}}\ntitle: T', 'gitGraph');
     expect([[...apostrophe.settings], apostrophe.title]).toEqual([[['mainBranchName', "O'Brien"], ['showBranches', 'false']], 'T']);
     expect([...diagramConfig('gitGraph', 'config: {gitGraph: {tags: [O\'Brien, "x"], showBranches: false}}', 'gitGraph').settings]).toEqual([['showBranches', 'false']]);
+    // Nor a colon in one, where no blank follows it
+    const colon = diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: O:\'Brien, # comment\n  showBranches: false}}\ntitle: T', 'gitGraph');
+    expect([[...colon.settings], colon.title]).toEqual([[['mainBranchName', "O:'Brien"], ['showBranches', 'false']], 'T']);
+    expect(diagramConfig('gitGraph', 'config: {gitGraph: {"mainBranchName":\'trunk\'}}', 'gitGraph').settings.get('mainBranchName')).toBe('trunk');
     // A # in a plain value, or in quotes, isn't a comment
     expect(diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: trunk#1, x: "a # b"}}', 'gitGraph').settings.get('mainBranchName')).toBe('trunk#1');
   });

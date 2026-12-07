@@ -81,12 +81,14 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
 }
 
 /** Whether a quote at text[i] opens a quoted scalar: where one starts, at
- *  the text's start or after a {, [, , or :, past blanks. In a plain
- *  scalar (O'Brien) it's just a character */
+ *  the text's start or after a {, [ or , past blanks, or after a : that
+ *  ends a key, with a blank after it or a quoted key before it. In a plain
+ *  scalar (O'Brien, O:'Brien) it's just a character */
 function opensQuote(text: string, i: number): boolean {
   let j = i - 1;
   while (j >= 0 && /\s/.test(text[j])) j--;
-  return j < 0 || '{[,:'.includes(text[j]);
+  if (j < 0 || '{[,'.includes(text[j])) return true;
+  return text[j] === ':' && (j < i - 1 || text[j - 1] === '"' || text[j - 1] === "'");
 }
 
 /** `text` with its YAML comments blanked: a # at a line's start or after
