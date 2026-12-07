@@ -165,19 +165,6 @@ function styleParts(spec: string): string[] {
   return parts;
 }
 
-/** A CSS color's alpha, 0 to 1, from #rgba, #rrggbbaa or rgba(); 1 for
- *  one with none (parseColor reads the color without it) */
-export function colorAlpha(value: string): number {
-  const v = value.trim().toLowerCase();
-  let m = /^#[0-9a-f]{3}([0-9a-f])$/.exec(v);
-  if (m) return parseInt(m[1] + m[1], 16) / 255;
-  m = /^#[0-9a-f]{6}([0-9a-f]{2})$/.exec(v);
-  if (m) return parseInt(m[1], 16) / 255;
-  m = /^rgba?\([^)]*[,/]\s*([\d.]+)(%?)\s*\)$/.exec(v);
-  if (m && (v.match(/[\d.]+%?/g) ?? []).length === 4) return Math.max(0, Math.min(1, Number(m[1]) / (m[2] ? 100 : 1)));
-  return 1;
-}
-
 /** `fill:#f9f,stroke:#333,stroke-width:4px` as properties; those it can't
  *  read (an unknown color, a font) are left out */
 export function parseStyle(spec: string): StyleProps {

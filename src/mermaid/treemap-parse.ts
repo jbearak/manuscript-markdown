@@ -17,12 +17,12 @@
 // Anything else is an error, with its line.
 //
 // From the diagram's front matter it reads `title`, where the chart has
-// none (as Mermaid sets it before parsing), and under config: treemap:
-// what changes the drawing: padding, diagramPadding, showValues,
-// nodeWidth, nodeHeight and valueFormat. This is a small reader of its
-// own, of block YAML only, as gantt-parse.ts has.
+// none (as Mermaid sets it before parsing), and under config: treemap: in
+// the front matter or `treemap` in an init directive (see
+// diagram-config.ts), what changes the drawing: padding, diagramPadding,
+// showValues, nodeWidth, nodeHeight and valueFormat.
 
-import { yamlScalar } from '../frontmatter';
+import { diagramConfig } from './diagram-config';
 import { colorAlpha, decodeLabel, MermaidError, parseColor, parseStyle, type StyleProps } from './common';
 
 export interface TreemapNode {
@@ -63,35 +63,6 @@ const NUMBER = /^[0-9_.,]+/;
 const CLASS = /^:::([A-Za-z_]\w*)/;
 const TITLE = /^title(?:[\t ](.*?)(?=%%)|[\t ](.*)|)/;
 
-/** A plain YAML scalar that YAML reads as no string: a number, a
- *  boolean or null (YAML 1.2's core schema) */
-const YAML_NON_STRING = /^(?:[-+]?(?:\.\d+|\d+(?:\.\d*)?)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|true|True|TRUE|false|False|FALSE|null|Null|NULL|~|)$/;
-
-/** The settings of a treemap's front matter: its title, and those under
- *  config: treemap: */
-function frontMatterSettings(yaml: string | undefined): { title?: string; treemap: Map<string, string>; strings: Set<string> } {
-  let title: string | undefined;
-  const treemap = new Map<string, string>();
-  // The settings whose values YAML reads as strings
-  const strings = new Set<string>();
-  const stack: Array<{ indent: number; key: string }> = [];
-  for (const line of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(line);
-    if (!m) continue;
-    const indent = m[1].length;
-    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-    const path = stack.map(s => s.key).join('.');
-    const value = yamlScalar(m[3] ?? '') ?? '';
-    if (path === '' && m[2] === 'title' && value) title = value;
-    else if (path === 'config.treemap') {
-      treemap.set(m[2], value);
-      if (!YAML_NON_STRING.test((m[3] ?? '').replace(/(^|[ \t])#.*$/, '').trim())) strings.add(m[2]);
-    }
-    stack.push({ indent, key: m[2] });
-  }
-  return { title, treemap, strings };
-}
-
 /** The alpha of the last fill in a classDef's styles that parseStyle
  *  reads, split as it splits them */
 function fillAlpha(spec: string): number {
@@ -118,10 +89,13 @@ export function treemapTotal(nodes: readonly TreemapNode[]): number {
   return total;
 }
 
-/** The treemap `source` holds, its header on line `firstLine` */
-export function parseTreemap(source: string, firstLine = 1, frontMatter?: string): TreemapChart {
-  const fm = frontMatterSettings(frontMatter);
-  const config = fm.treemap;
+/** The treemap `source` holds, its header on line `firstLine`, with the
+ *  front matter's YAML where it has one, and the config of the init
+ *  directives in `whole` (the diagram's source, directives before its
+ *  header too) */
+export function parseTreemap(source: string, firstLine = 1, frontMatter?: string, whole = source): TreemapChart {
+  const fm = diagramConfig('treemap', frontMatter, whole);
+  const config = fm.settings;
   const showValues = config.get('showValues');
   const chart: TreemapChart = {
     title: fm.title,

@@ -85,6 +85,23 @@ describe('treemaps: reading', () => {
     expect(r.ok).toBe(true);
   });
 
+  it('reads its settings from an init directive or flow-style front matter too, as Mermaid does', () => {
+    const chart = (src: string) => parseTreemap(src.slice(src.indexOf('treemap-beta')), 1, /^---\n([\s\S]*?)\n---/.exec(src)?.[1], src);
+    const body = 'treemap-beta\n"A": 1';
+    const want = { padding: 4, showValues: false, valueFormat: '$0,0' };
+    expect(chart('---\nconfig: {treemap: {padding: 4, showValues: false, valueFormat: \'$0,0\'}}\n---\n' + body)).toMatchObject(want);
+    expect(chart('%%{init: {"treemap": {"padding": 4, "showValues": false, "valueFormat": "$0,0"}}}%%\n' + body)).toMatchObject(want);
+    // A directive's setting wins over the front matter's, and a number in
+    // one is no valueFormat, as in YAML
+    expect(chart('---\nconfig:\n  treemap:\n    padding: 9\n    valueFormat: \'.1f\'\n---\n%%{init: {"treemap": {"padding": 4, "valueFormat": 5}}}%%\n' + body)).toMatchObject({ padding: 4, valueFormat: ',' });
+    expect(chart('---\nconfig: {treemap: {valueFormat: 1000}}\n---\n' + body).valueFormat).toBe(',');
+    expect(chart('---\nconfig: {treemap: {valueFormat: "1000"}}\n---\n' + body).valueFormat).toBe('1000');
+    // Drawn so through renderMermaid too
+    const drawn = renderMermaid('%%{init: {"treemap": {"showValues": false}}}%%\n' + body);
+    const plain = renderMermaid(body);
+    expect(drawn.ok && plain.ok && drawn.diagram.svg !== plain.diagram.svg).toBe(true);
+  });
+
   it('refuses an accDescr { with no closing }, on its line', () => {
     expect(error('treemap-beta\n"A"\n  "R&D": 10\naccDescr {\n  "Sales": 7')).toBe('accDescr { has no closing } (line 4)');
   });

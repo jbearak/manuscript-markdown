@@ -243,8 +243,8 @@ const KINDS: DiagramKind[] = [
     },
   },
   {
-    header: /^treemap(-beta)?\b/, kind: 'treemap', draw: (body, firstLine, frontMatter) => {
-      const chart = parseTreemap(body, firstLine, frontMatter);
+    header: /^treemap(-beta)?\b/, kind: 'treemap', draw: (body, firstLine, frontMatter, source) => {
+      const chart = parseTreemap(body, firstLine, frontMatter, source);
       return treemapTotal(chart.nodes) > 0 ? renderTreemap(chart) : undefined;
     },
   },
