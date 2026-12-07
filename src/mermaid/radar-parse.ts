@@ -21,13 +21,13 @@
 // wins; ticks are at most 32. A title in the front matter is the title
 // unless the last title line has text.
 //
-// Config under `config: radar:` in the front matter that changes what is
-// drawn is honored: width, height, the four margins, axisScaleFactor,
-// axisLabelFactor and curveTension. (Directives' config isn't read; this
-// small reader stands in until diagrams share one.)
+// Config that changes what is drawn is honored, under `config: radar:` in
+// the front matter or `radar` in an init directive (see diagram-config.ts):
+// width, height, the four margins, axisScaleFactor, axisLabelFactor and
+// curveTension.
 
-import { yamlScalar } from '../frontmatter';
 import { decodeLabel, MermaidError } from './common';
+import { diagramConfig } from './diagram-config';
 import { THEME } from './theme';
 
 export interface RadarAxis { name: string; label: string }
@@ -83,24 +83,6 @@ const CONFIG: Record<keyof RadarConfig, [number, number, number]> = {
   axisLabelFactor: [1.05, 0, 10],
   curveTension: [0.17, -2, 2],
 };
-
-/** The front matter's title, and its settings under config: radar: */
-function frontMatterSettings(yaml: string | undefined): { title?: string; radar: Map<string, string> } {
-  let title: string | undefined;
-  const radar = new Map<string, string>();
-  const stack: Array<{ indent: number; key: string }> = [];
-  for (const line of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(line);
-    if (!m) continue;
-    while (stack.length && stack[stack.length - 1].indent >= m[1].length) stack.pop();
-    const path = stack.map(s => s.key).join('.');
-    const value = yamlScalar(m[3] ?? '') ?? '';
-    if (path === '' && m[2] === 'title' && value) title = value;
-    else if (path === 'config.radar') radar.set(m[2], value);
-    stack.push({ indent: m[1].length, key: m[2] });
-  }
-  return { title, radar };
-}
 
 type Kind = 'KW' | 'GRATICULE' | 'BOOLEAN' | 'ACC' | 'TITLE' | 'NUMBER' | 'STRING' | 'ID' | 'NEWLINE' | 'EOF';
 interface Token { kind: Kind; text: string; pos: number; line: number }
@@ -187,8 +169,10 @@ const display = (text: string) => decodeLabel(text.split(BREAK).join('')).replac
 const lineBreaks = (text: string) => text.split(/\n|\uE000/).length - 1;
 
 /** The radar chart `source` holds, its header on line `firstLine`, with
- *  the front matter's YAML where it has one */
-export function parseRadar(source: string, firstLine = 1, frontMatter?: string): RadarChart {
+ *  the front matter's YAML where it has one, and the config of the init
+ *  directives in `whole` (the diagram's source, directives before its
+ *  header too) */
+export function parseRadar(source: string, firstLine = 1, frontMatter?: string, whole = source): RadarChart {
   const src = source.replace(/\r\n?/g, '\n').replace(DIRECTIVE, d => d.replace(/[^\n]/g, '').split('\n').join(BREAK));
   const tokens = tokenize(src, firstLine);
   let k = 0;
@@ -221,10 +205,10 @@ export function parseRadar(source: string, firstLine = 1, frontMatter?: string):
     return { name, label };
   };
 
-  const fm = frontMatterSettings(frontMatter);
+  const fm = diagramConfig('radar', frontMatter, whole);
   const config = {} as RadarConfig;
   for (const [key, [fallback, lo, hi]] of Object.entries(CONFIG) as Array<[keyof RadarConfig, [number, number, number]]>) {
-    const raw = fm.radar.get(key);
+    const raw = fm.settings.get(key);
     const n = raw === undefined || raw === '' ? NaN : Number(raw);
     config[key] = Number.isNaN(n) ? fallback : Math.min(hi, Math.max(lo, n));
   }
