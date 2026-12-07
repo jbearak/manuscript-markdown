@@ -204,11 +204,25 @@ const ESCAPES: Record<string, string> = {
  *  three cases each, and numbers; undefined where it's false, null, 0,
  *  NaN or empty, which Mermaid takes as no value */
 function plainValue(v: string): string | undefined {
-  if (v === '' || v === '~' || /^(null|Null|NULL|false|False|FALSE)$/.test(v)) return undefined;
-  if (/^(true|True|TRUE)$/.test(v)) return 'true';
-  const n = yamlNumber(v);
-  return n === undefined ? v : n === 0 || Number.isNaN(n) ? undefined : String(n);
+  const x = resolvePlain(v);
+  return x ? String(x) : undefined;
 }
+
+/** A plain YAML scalar as js-yaml's JSON schema resolves it: null, a
+ *  boolean, a number or text */
+function resolvePlain(v: string): null | boolean | number | string {
+  if (v === '~' || /^(null|Null|NULL)$/.test(v)) return null;
+  if (/^(true|True|TRUE|false|False|FALSE)$/.test(v)) return v.toLowerCase() === 'true';
+  return yamlNumber(v) ?? v;
+}
+
+/** A metadata value: text, or a flow collection's, as String() writes the
+ *  list or map js-yaml reads (items joined with commas, a map as
+ *  [object Object]); undefined for no value */
+type MetaValue = string | { list: string } | undefined;
+
+/** The deepest flow collections ([…] in […]) metadata may nest */
+const FLOW_DEPTH = 64;
 
 // js-yaml's numbers: binary, octal and hex integers, decimal ones (any
 // leading zeros), and floats, with _ between digits, none at the end
@@ -239,8 +253,8 @@ function yamlNumber(v: string): number | undefined {
  *  is text, and a double-quoted one reads YAML's escapes (see ESCAPES).
  *  A # at the start or after a blank, outside quotes, starts a comment,
  *  to the line's end, unless it starts an entity code */
-function metadata(text: string, line: number): Map<string, string | undefined> {
-  const out = new Map<string, string | undefined>();
+function metadata(text: string, line: number): Map<string, MetaValue> {
+  const out = new Map<string, MetaValue>();
   const fail = (): never => { throw new MermaidError("Can't read the metadata: " + text.trim(), line); };
   const block = text.includes('\n');
   const sep = block ? '\n' : ',';
@@ -348,10 +362,56 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
   // under a key with nothing after it are its value, a list or a map,
   // skipped as no field drawn has one
   let top: number | undefined;
-  let entry: { key: string; plain?: string; value?: string; nested?: boolean } | undefined;
+  let entry: { key: string; plain?: string; value?: string; list?: string; nested?: boolean } | undefined;
   const finish = () => {
-    if (entry) out.set(entry.key, entry.plain !== undefined ? plainValue(entry.plain) : entry.value || undefined);
+    if (entry) out.set(entry.key, entry.list !== undefined ? { list: entry.list } : entry.plain !== undefined ? plainValue(entry.plain) : entry.value || undefined);
     entry = undefined;
+  };
+  /** Past blanks, line breaks and comments, inside a flow collection */
+  const space = () => {
+    for (;;) {
+      blanks();
+      comment();
+      if (text[i] !== '\n') return;
+      i++;
+    }
+  };
+  /** The flow collection ([…] or {…}) at i, read to the text String()
+   *  writes for it; nested ones, quoted items and a sequence's pairs
+   *  (`[a: b]`, a map each) read as js-yaml reads them */
+  const collection = (depth: number): string => {
+    if (depth > FLOW_DEPTH) fail();
+    const close = text[i++] === '[' ? ']' : '}';
+    const items: string[] = [];
+    space();
+    while (text[i] !== close) {
+      if (i >= text.length) fail();
+      let item = flowItem(depth);
+      space();
+      if (text[i] === ':') {
+        i++;
+        space();
+        if (text[i] !== ',' && text[i] !== close) flowItem(depth);
+        space();
+        item = '[object Object]';
+      }
+      items.push(item);
+      if (text[i] === ',') { i++; space(); } else if (text[i] !== close) fail();
+    }
+    i++;
+    return close === '}' ? '[object Object]' : items.join(',');
+  };
+  /** An item of a flow collection, or a key of a map in one, as text */
+  const flowItem = (depth: number): string => {
+    if (text[i] === '[' || text[i] === '{') return collection(depth + 1);
+    if (atQuote()) return quoted();
+    const start = i;
+    while (i < text.length && !',[]{}\n'.includes(text[i]) && !atComment()
+      && !(text[i] === ':' && (i + 1 === text.length || /[\s,[\]{}]/.test(text[i + 1])))) i++;
+    const v = text.slice(start, i).trim();
+    if (v === '') fail();
+    const x = resolvePlain(v);
+    return x === null ? '' : String(x);
   };
   const lineEnd = () => {
     blanks();
@@ -392,7 +452,8 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
         entry.value = blockScalar(top!);
         continue;
       }
-      if (atQuote()) entry.value = quoted();
+      if (text[i] === '[' || text[i] === '{') entry.list = collection(0);
+      else if (atQuote()) entry.value = quoted();
       else {
         entry.plain = plain(false);
         if (block && entry.plain === '') { entry.plain = undefined; entry.nested = true; }
@@ -462,18 +523,22 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string)
       if (tokens[i]?.t === 'data') {
         const data = tokens[i] as Extract<Token, { t: 'data' }>;
         const meta = metadata(data.text, data.line);
+        // A list where text goes is the text String() writes for it; as a
+        // priority, it's none Mermaid knows
+        const textOf = (v: MetaValue) => typeof v === 'object' ? v.list : v;
         const shape = meta.get('shape');
-        if (shape && (shape !== shape.toLowerCase() || shape.includes('_'))) {
+        if (typeof shape === 'string' && (shape !== shape.toLowerCase() || shape.includes('_'))) {
           throw new MermaidError('No such shape: ' + shape + '. Shape names should be lowercase.', data.line);
         }
-        const label = meta.get('label');
+        const label = textOf(meta.get('label'));
         if (label) node.label = display(label);
         // Entity codes and <br> read: Mermaid reads entity codes in the
         // whole source, and breaks these labels' lines at <br>
-        const text = (key: string) => { const v = meta.get(key); return v === undefined ? undefined : display(v, false) || undefined; };
+        const text = (key: string) => { const v = textOf(meta.get(key)); return v === undefined ? undefined : display(v, false) || undefined; };
         node.assigned = text('assigned');
         node.ticket = text('ticket');
-        node.priority = meta.get('priority');
+        const priority = meta.get('priority');
+        node.priority = typeof priority === 'string' ? priority : undefined;
         i++;
       }
       const columnLevel = sections[0]?.level ?? level;

@@ -185,6 +185,20 @@ describe('kanban boards: reading', () => {
     for (const [v, want] of cases) expect(value(v), v).toBe(want);
   });
 
+  it('reads a flow sequence in metadata as one value, its items joined with commas where it\'s drawn', () => {
+    const tasks = parseKanban('kanban\n  c\n    a@{ reviewers: ["Alex", "Terry"], ticket: ENG-42 }\n    b@{ assigned: [Alex, Terry] }\n    d@{ assigned: [1, ~, true, 007, \'x\', [a, "b, c"], [], 0.0, .nan], ticket: [a: b, c] }\n    e@{ priority: [High], assigned: [], ticket: [a, b,] }\n    f@{\n      assigned: [Alex,\n        Terry]\n      ticket: T-1\n    }').columns[0].tasks;
+    const [a, b, d, e, f] = tasks;
+    expect(a.ticket).toBe('ENG-42');
+    expect(b.assigned).toBe('Alex,Terry');
+    // As String() writes the list js-yaml reads
+    expect(d).toMatchObject({ assigned: '1,,true,7,x,a,b, c,,0,NaN', ticket: '[object Object],c' });
+    // A list is no priority Mermaid knows; an empty one shows nothing
+    expect(e).toMatchObject({ priority: undefined, assigned: undefined, ticket: 'a,b' });
+    expect(f).toMatchObject({ assigned: 'Alex,Terry', ticket: 'T-1' });
+    expect(error('kanban\n  c\n    a@{ assigned: [a, b }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
+    expect(error('kanban\n  c\n    a@{ assigned: ' + '['.repeat(5000) + ' }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
+  });
+
   it('drops # comments in metadata, after a value or on a line of their own', () => {
     const [a, b] = parseKanban('kanban\n  c\n    a@{\n      # who and when\n      priority: High # escalate today\n      assigned: \'jb # not a comment\'\n    }\n    b@{ ticket: A#1, priority: Low # a comment }').columns[0].tasks;
     expect(a).toMatchObject({ priority: 'High', assigned: 'jb # not a comment' });
