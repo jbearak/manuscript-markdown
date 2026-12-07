@@ -309,6 +309,11 @@ describe('Venn diagrams: drawing', () => {
     s = scene('  set A:10\n  set B:10\n  set C:10\n  union A,B:10\n  union A,C:10\n  union B,C:10\n  union A,B,C:10\n  style A fill:none\n  style B fill:none\n  style C fill:none\n  style A,B fill:#0000ff\n  style B,C fill:#ff000080');
     paths = s.shapes.filter((x): x is Path => x.kind === 'path');
     expect(paths[paths.length - 1].paint.fill).toBe(composite('#ff0000', 128 / 255, '#0000ff'));
+    // Three opaque circles as one, under two see-through unions: the
+    // second is over the first, over blue, however many layers came before
+    s = scene('  set A:10\n  set B:10\n  set C:10\n  union A,B:10\n  union A,C:10\n  union B,C:10\n  union A,B,C:10\n' + ['A', 'B', 'C'].map(x => '  style ' + x + ' fill:#0000ff, fill-opacity:1').join('\n') + '\n  style A,B fill:#0000ff80\n  style B,C fill:#ff000080');
+    paths = s.shapes.filter((x): x is Path => x.kind === 'path');
+    expect(paths[paths.length - 1].paint.fill).toBe(composite('#ff0000', 128 / 255, '#0000ff'));
     // Over unfilled circles, it's over white
     s = scene('  set A\n  set B\n  union A,B\n  style A fill:none\n  style B fill:none\n  style A,B fill:#ff000080');
     paths = s.shapes.filter((x): x is Path => x.kind === 'path');

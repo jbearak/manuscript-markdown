@@ -125,6 +125,26 @@ function uncovered<T extends { members: number[]; area: number }>(groups: readon
   });
 }
 
+interface Layer { members: number[]; area: number; fill: string; d: string }
+
+/** Of a union's `layers`, in the order drawn, each its circles' indexes in
+ *  order, those no later one covers whole: one of the same circles, or of
+ *  one more, with as much area */
+function uncoveredLayers(layers: readonly Layer[], count: number): Layer[] {
+  const last = new Map<string, { index: number; area: number }>();
+  layers.forEach((l, index) => last.set(l.members.join(), { index, area: l.area }));
+  return layers.filter((l, k) => {
+    const same = last.get(l.members.join())!;
+    if (same.index > k) return false;
+    for (let j = 0; j < count; j++) {
+      if (l.members.includes(j)) continue;
+      const bigger = last.get([...l.members, j].sort((a, b) => a - b).join());
+      if (bigger && bigger.index > k && bigger.area >= l.area * (1 - 1e-6)) return false;
+    }
+    return true;
+  });
+}
+
 interface TextBlock { lines: string[]; size: number; lineHeight: number; color: string }
 
 export function renderVenn(chart: VennChart): Scene {
@@ -169,29 +189,35 @@ export function renderVenn(chart: VennChart): Scene {
     if (d) shapes.push({ kind: 'path', d, paint: { fill } });
   }
   // A union's fill over its part. Where its color has an opacity, it's
-  // over each paint drawn in its part, earlier unions' too, in the order
-  // they're drawn, from the white under them all: what shows through is
-  // what's there. Past the budget, or after as many parts as it allows,
-  // deeper paints are left as they are
+  // laid over each paint drawn in its part, earlier unions' too, in the
+  // order they're drawn, from the white under them all: what shows through
+  // is what's there. Only the layers no later one covers whole are drawn.
+  // Where they'd be past the budget, or need more checks than it allows,
+  // the union is one layer, over the last paint found in its part
   let overlayBudget = V.unionBudget * V.width * V.height;
   let checks = V.unionChecks;
   for (const area of areas) {
     const style = chart.styles.get(areaKey(area.sets));
     const alpha = style?.fillAlpha ?? 1;
     if (area.sets.length < 2 || !style?.fill || style.fill === 'none' || !(alpha > 0) || !area.sets.every(s => circles.has(s))) continue;
-    const own = area.sets.map(s => ids.indexOf(s));
+    const own = area.sets.map(s => ids.indexOf(s)).sort((a, b) => a - b);
     const whole = region(own.map(i => list[i]));
     if (!whole) continue;
-    const layers = [{ members: own, area: whole.area, fill: composite(style.fill, alpha), d: whole.d }];
+    const layer = (members: number[], part: { d: string; area: number }, under: string): Layer =>
+      ({ members, area: part.area, fill: composite(style.fill!, alpha, under), d: part.d });
+    let layers: Layer[] = [layer(own, whole, '#ffffff')];
+    let complete = true, lastUnder = '#ffffff';
     if (alpha < 1) {
       for (const g of drawn) {
-        if (--checks < 0) break;
-        const members = [...new Set([...g.members, ...own])];
+        if (--checks < 0) { complete = false; break; }
+        const members = [...new Set([...g.members, ...own])].sort((a, b) => a - b);
         const part = region(members.map(i => list[i]));
-        if (!part) continue;
-        if ((overlayBudget -= part.area) < 0) break;
-        layers.push({ members, area: part.area, fill: composite(style.fill, alpha, g.fill), d: part.d });
+        if (part) { layers.push(layer(members, part, g.fill)); lastUnder = g.fill; }
       }
+      layers = uncoveredLayers(layers, list.length);
+      const cost = layers.reduce((sum, l) => sum + l.area, 0);
+      if (complete && cost <= overlayBudget) overlayBudget -= cost;
+      else layers = [layer(own, whole, lastUnder)];
     }
     for (const { members, area: size, fill, d } of layers) {
       shapes.push({ kind: 'path', d, paint: { fill } });
