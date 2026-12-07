@@ -187,7 +187,7 @@ function lex(src: string, firstLine: number): Token[] {
 /** A plain YAML scalar as written in metadata; undefined where YAML
  *  reads it as false, null, 0 or empty, which Mermaid takes as no value */
 function plainValue(v: string): string | undefined {
-  return v === '' || v === 'null' || v === 'false' || /^[-+]?(0+\.?0*|\.0+)(e[-+]?\d+)?$/i.test(v) ? undefined : v;
+  return v === '' || v === 'null' || v === 'false' || /^[-+]?(0+(\.0*)?|\.0+)(e[-+]?\d+)?$/i.test(v) ? undefined : v;
 }
 
 /** The metadata's keys and values, `text` being what was in @{ }: a flow
@@ -273,7 +273,9 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
 function sectionWidth(yaml: string | undefined): number {
   const stack: Array<{ indent: number; key: string }> = [];
   for (const l of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)(?:"([^"]*)"|'([^']*)'|([A-Za-z_][\w-]*))\s*:(?:\s+(.*))?$/.exec(l);
+    // The value after one blank, to the end: a pattern for blanks then
+    // the rest would retry each split of a long run of blanks
+    const m = /^(\s*)(?:"([^"]*)"|'([^']*)'|([A-Za-z_][\w-]*))\s*:(?:\s([\s\S]*))?$/.exec(l);
     if (!m) continue;
     const key = m[2] ?? m[3] ?? m[4];
     while (stack.length && stack[stack.length - 1].indent >= m[1].length) stack.pop();
