@@ -235,8 +235,8 @@ const KINDS: DiagramKind[] = [
   },
   { header: /^block(-beta)?\b/, kind: 'block diagram' },
   {
-    header: /^packet(-beta)?\b/, kind: 'packet diagram', draw: (body, firstLine, frontMatter) => {
-      const chart = parsePacket(body, firstLine, frontMatter);
+    header: /^packet(-beta)?\b/, kind: 'packet diagram', draw: (body, firstLine, frontMatter, source) => {
+      const chart = parsePacket(body, firstLine, frontMatter, source);
       return chart.rows.length === 0 ? undefined : renderPacket(chart);
     },
   },

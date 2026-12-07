@@ -91,6 +91,19 @@ describe('packet diagrams: reading', () => {
     ]);
   });
 
+  it('reads the packet config from an init directive or flow-style front matter too, as Mermaid does', () => {
+    const body = 'packet\n  0-15: "a"';
+    const want = { bitsPerRow: 16, showBits: false, bitOrder: 'descending' };
+    expect(parsePacket(body, 1, 'config: {packet: {bitsPerRow: 16, showBits: false, bitOrder: descending}}').settings).toMatchObject(want);
+    const directive = '%%{init: {"packet": {"bitsPerRow": 16, "showBits": false, "bitOrder": "descending"}}}%%\n' + body;
+    expect(parsePacket(body, 1, undefined, directive).settings).toMatchObject(want);
+    // A directive's setting wins over the front matter's
+    expect(parsePacket(body, 1, 'config:\n  packet:\n    bitsPerRow: 8', '%%{init: {"packet": {"bitsPerRow": 16}}}%%\n' + body).settings.bitsPerRow).toBe(16);
+    // Drawn so through renderMermaid too
+    const drawn = renderMermaid(directive), plain = renderMermaid(body);
+    expect(drawn.ok && plain.ok && drawn.diagram.svg !== plain.diagram.svg).toBe(true);
+  });
+
   it('reads the packet config in the front matter, keeping defaults for what it lacks or can\'t use', () => {
     const fm = 'title: x\nconfig:\n  theme: base\n  packet:\n    bitsPerRow: 16 # a comment\n    bitWidth: "20"\n    rowHeight: 40\n    showBits: false\n    bitOrder: descending\n    paddingX: 2\n    paddingY: 8\n    useMaxWidth: false';
     expect(parse('\n  0: "a"', fm).settings).toEqual({ bitsPerRow: 16, bitWidth: 20, rowHeight: 40, showBits: false, bitOrder: 'descending', paddingX: 2, paddingY: 8 });

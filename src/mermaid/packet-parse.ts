@@ -11,12 +11,13 @@
 // %% comments and %%{…}%% directives are dropped. Rows are bitsPerRow
 // bits each; a field that crosses a row's end is split there, a part on
 // each row, as Mermaid splits it. Config under `config:` → `packet:` in
-// the front matter that changes what is drawn (bitsPerRow, bitWidth,
+// the front matter or `packet` in an init directive (see
+// diagram-config.ts) that changes what is drawn (bitsPerRow, bitWidth,
 // rowHeight, showBits, bitOrder, paddingX, paddingY) is read; a value out
 // of range keeps the default. Anything else is an error, with its line.
 
-import { yamlScalar } from '../frontmatter';
 import { decodeLabel, MermaidError } from './common';
+import { diagramConfig } from './diagram-config';
 
 export interface PacketField {
   start: number;
@@ -54,23 +55,11 @@ export const MAX_BLOCKS = 2000;
 
 const DEFAULTS: PacketSettings = { bitsPerRow: 32, bitWidth: 32, rowHeight: 32, showBits: true, bitOrder: 'ascending', paddingX: 5, paddingY: 5 };
 
-/** The settings under config: packet: in a front matter's YAML, block
- *  style only, each that's in range */
-function frontMatterSettings(yaml: string | undefined): { title?: string; settings: PacketSettings } {
-  const raw = new Map<string, string>();
-  let title: string | undefined;
-  const stack: Array<{ indent: number; key: string }> = [];
-  for (const line of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?\s*$/.exec(line);
-    if (!m) continue;
-    const indent = m[1].length;
-    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-    const path = stack.map(s => s.key).join('.');
-    const value = yamlScalar(m[3] ?? '') ?? '';
-    if (path === '' && m[2] === 'title' && value) title = value;
-    else if (path === 'config.packet') raw.set(m[2], value);
-    stack.push({ indent, key: m[2] });
-  }
+/** The packet settings of the front matter's YAML `frontMatter` and the
+ *  init directives in `whole`, each that's in range, and the front
+ *  matter's title */
+function frontMatterSettings(frontMatter: string | undefined, whole: string): { title?: string; settings: PacketSettings } {
+  const { title, settings: raw } = diagramConfig('packet', frontMatter, whole);
   const settings = { ...DEFAULTS };
   const number = (key: string, ok: (n: number) => boolean) => {
     const v = raw.get(key);
@@ -119,10 +108,12 @@ function label(quoted: string): string {
 }
 
 /** The packet diagram `source` holds, its header on line `firstLine`,
- *  with the front matter's YAML `frontMatter` */
-export function parsePacket(source: string, firstLine = 1, frontMatter?: string): PacketChart {
+ *  with the front matter's YAML `frontMatter`, and the config of the init
+ *  directives in `whole` (the diagram's source, directives before its
+ *  header too) */
+export function parsePacket(source: string, firstLine = 1, frontMatter?: string, whole = source): PacketChart {
   const src = source.replace(/\r\n?/g, '\n').replace(DIRECTIVE, d => d.replace(/[^\n]/g, '').split('\n').join(BREAK));
-  const fm = frontMatterSettings(frontMatter);
+  const fm = frontMatterSettings(frontMatter, whole);
   const { bitsPerRow } = fm.settings;
   const chart: PacketChart = { settings: fm.settings, fields: [], rows: [] };
   let title: string | undefined;
