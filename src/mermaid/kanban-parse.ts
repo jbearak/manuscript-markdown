@@ -97,7 +97,13 @@ function unexpectedAt(src: string, pos: number, line: number): MermaidError {
 /** Text as drawn: entity codes read, <br> a line break, markdown emphasis
  *  dropped, and each line's runs of blanks one space, trimmed */
 function display(raw: string): string {
-  return decodeLabel('`' + raw + '`').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n').replace(/^\n+|\n+$/g, '');
+  const lines = decodeLabel('`' + raw + '`').split('\n').map(l => l.replace(/\s+/g, ' ').trim());
+  // Empty lines off both ends, counted rather than matched, as a pattern
+  // for those at the end retries at each break of a long run inside
+  let start = 0, end = lines.length;
+  while (start < end && lines[start] === '') start++;
+  while (end > start && lines[end - 1] === '') end--;
+  return lines.slice(start, end).join('\n');
 }
 
 /** The tokens of `src`, its first line numbered `firstLine` */
@@ -200,10 +206,17 @@ function scalar(raw: string, line: number): string | undefined {
 function metadata(text: string, line: number): Map<string, string | undefined> {
   const out = new Map<string, string | undefined>();
   const entry = (s: string, block: boolean) => {
-    if (s.trim() === '') return;
-    const m = /^\s*("[^"]*"|'[^']*'|(?:[^:]|:(?!\s|$))*?)\s*(?::(?:\s+|$)([\s\S]*))?$/.exec(s);
-    if (!m || (block && m[2] === undefined && !s.includes(':'))) throw new MermaidError("Can't read the metadata: " + s.trim(), line);
-    out.set(m[1].replace(/^["']|["']$/g, ''), m[2] === undefined ? undefined : scalar(m[2], line));
+    const t = s.trim();
+    if (t === '') return;
+    // The key: quoted, or up to the first colon with a blank or the end
+    // after it; searched for once, as a pattern that backtracks over the
+    // blanks around it would take time growing with their square
+    const close = t[0] === '"' || t[0] === "'" ? t.indexOf(t[0], 1) : -1;
+    const colon = close > 0 ? -1 : t.search(/:(?:\s|$)/);
+    const key = close > 0 ? t.slice(1, close) : colon < 0 ? t : t.slice(0, colon).trimEnd();
+    const rest = close > 0 ? t.slice(close + 1).trimStart() : colon < 0 ? '' : t.slice(colon);
+    if ((rest !== '' && !/^:(?:\s|$)/.test(rest)) || (block && rest === '')) throw new MermaidError("Can't read the metadata: " + t, line);
+    out.set(key, rest === '' ? undefined : scalar(rest.slice(1), line));
   };
   if (!text.includes('\n')) {
     // A flow mapping, split at commas outside quotes
@@ -229,7 +242,9 @@ function sectionWidth(yaml: string | undefined): number {
     if (!m) continue;
     while (stack.length && stack[stack.length - 1].indent >= m[1].length) stack.pop();
     if (stack.map(s => s.key).join('.') === 'config.kanban' && m[2] === 'sectionWidth') {
-      const n = Number((m[3] ?? '').replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2'));
+      // To a comment: a # after a blank
+      const value = m[3] ?? '', hash = value.search(/\s#/);
+      const n = Number((hash < 0 ? value : value.slice(0, hash)).trim().replace(/^(["'])(.*)\1$/, '$2'));
       if (Number.isFinite(n) && n > 0) return Math.min(Math.max(n, THEME.kanban.minSectionWidth), THEME.kanban.maxSectionWidth);
     }
     stack.push({ indent: m[1].length, key: m[2] });

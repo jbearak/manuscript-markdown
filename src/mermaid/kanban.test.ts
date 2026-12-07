@@ -119,6 +119,31 @@ describe('kanban boards: reading', () => {
     expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 5').sectionWidth).toBe(K.minSectionWidth);
   });
 
+  it('reads metadata in time linear in its length', () => {
+    const time = (n: number) => {
+      const src = 'kanban\n  c\n    a@{ reviewer' + ' '.repeat(n) + 'note: proofread, ticket: ENG-42 }';
+      const t = performance.now();
+      expect(parseKanban(src).columns[0].tasks[0].ticket).toBe('ENG-42');
+      return performance.now() - t;
+    };
+    time(1000);
+    const small = time(12_000), large = time(48_000);
+    // Four times the length: about four times the time where it's linear, sixteen where it's quadratic
+    expect(large).toBeLessThan(8 * small + 20);
+  });
+
+  it('reads long runs of line breaks in a label, and of blanks in the front matter, in time linear in them', () => {
+    const time = (n: number) => {
+      const t = performance.now();
+      expect(parseKanban('kanban\n  c\n    a[x' + '\n'.repeat(n) + 'y]').columns[0].tasks[0].label).toBe('x\n' + '\n'.repeat(n - 1) + 'y');
+      expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 300' + ' '.repeat(n) + 'x').sectionWidth).toBe(200);
+      return performance.now() - t;
+    };
+    time(1000);
+    const small = time(12_000), large = time(48_000);
+    expect(large).toBeLessThan(8 * small + 20);
+  });
+
   it('refuses what Mermaid can\'t read, naming its line', () => {
     expect(error('kanban\n  c\n    a[A] b')).toBe('Unexpected "b" (line 3)');
     expect(error('kanban\n  c\n    a[]')).toBe('Unexpected "]" (line 3)');
