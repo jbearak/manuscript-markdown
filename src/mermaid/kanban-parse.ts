@@ -77,6 +77,7 @@ const STRING = /"([^"]*)"/y;
 const DESCR = /[^)\](}]+/y;
 // And in metadata, outside quotes
 const DATA_TEXT = /[^}^"]+/y;
+const ENTITY = /#\w+;/y;
 
 /** A token, where it starts in the source, and on which line */
 type Token = { at: number; line: number } & (
@@ -200,7 +201,7 @@ function plainValue(v: string): string | undefined {
  *  only where it starts with a quote, so an apostrophe inside (O'Connor)
  *  is text, and a double-quoted one reads \ escapes, as YAML has them.
  *  A # at the start or after a blank, outside quotes, starts a comment,
- *  to the line's end */
+ *  to the line's end, unless it starts an entity code */
 function metadata(text: string, line: number): Map<string, string | undefined> {
   const out = new Map<string, string | undefined>();
   const fail = (): never => { throw new MermaidError("Can't read the metadata: " + text.trim(), line); };
@@ -209,7 +210,12 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
   let i = 0;
   const blanks = () => { while (text[i] === ' ' || text[i] === '\t') i++; };
   const atQuote = () => text[i] === '"' || text[i] === "'";
-  const atComment = () => text[i] === '#' && (i === 0 || /\s/.test(text[i - 1]));
+  // Not an entity code (#amp;), which Mermaid reads before the YAML
+  const atComment = () => {
+    if (text[i] !== '#' || (i > 0 && !/\s/.test(text[i - 1]))) return false;
+    ENTITY.lastIndex = i;
+    return !ENTITY.test(text);
+  };
   /** Past a comment at i, to its line's end, where there's one */
   const comment = () => {
     if (!atComment()) return;
@@ -327,8 +333,10 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string)
         }
         const label = meta.get('label');
         if (label) node.label = display(label);
-        node.assigned = meta.get('assigned');
-        node.ticket = meta.get('ticket');
+        // Decoded as a label is: Mermaid reads entity codes in the whole source
+        const text = (key: string) => { const v = meta.get(key); return v === undefined ? undefined : display(v) || undefined; };
+        node.assigned = text('assigned');
+        node.ticket = text('ticket');
         node.priority = meta.get('priority');
         i++;
       }

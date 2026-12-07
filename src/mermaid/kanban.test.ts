@@ -164,6 +164,11 @@ describe('kanban boards: reading', () => {
     expect(renderMermaid('  kanban\n  todo[Todo]\n    t[Sign off]').ok).toBe(true);
   });
 
+  it('decodes entity codes in tickets and assignees, as in labels', () => {
+    const t = parseKanban('kanban\n  c\n    a@{ assigned: Alex #amp; Terry, ticket: A#9829; }').columns[0].tasks[0];
+    expect(t).toMatchObject({ assigned: 'Alex & Terry', ticket: 'A\u2665' });
+  });
+
   it('refuses what Mermaid can\'t read, naming its line', () => {
     expect(error('kanban\n  c\n    a[A] b')).toBe('Unexpected "b" (line 3)');
     expect(error('kanban\n  c\n    a[]')).toBe('Unexpected "]" (line 3)');
