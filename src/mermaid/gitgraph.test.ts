@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import JSZip from 'jszip';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
 import { contrastRatio, MermaidError } from './common';
@@ -421,11 +422,35 @@ describe('git graphs: as a whole', () => {
     const md = 'Before.\n\n```mermaid\n' + BASIC + '\n```\n\nAfter.\n';
     const { docx, warnings } = await convertMdToDocx(md);
     expect(warnings).toEqual([]);
+    // Drawn: a PNG with the SVG beside it, not left as code
+    const zip = await JSZip.loadAsync(docx);
+    expect(Object.keys(zip.files).filter(f => f.startsWith('word/media/')).sort()).toEqual(['word/media/image0.png', 'word/media/image1.svg']);
+    expect(await zip.file('word/document.xml')!.async('string')).toMatch(/<a:blip r:embed="rId\d+"><a:extLst><a:ext uri="\{96DAC541-7B7A-43D3-8B79-37D633B846F1\}"><asvg:svgBlip [^>]*r:embed="rId\d+"\/>/);
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });
 
 describe('git graphs: as Mermaid reads and places them', () => {
+  it('reads a title or acc line on the header\'s line, as Mermaid\'s grammar does, but not after a statement', () => {
+    for (const head of ['gitGraph', 'gitGraph:', 'gitGraph TB:']) {
+      const g = parseGitGraph(head + ' title Release flow\ncommit id:"a"');
+      expect([g.title, ids(g)]).toEqual(['Release flow', ['a']]);
+      expect(ids(parseGitGraph(head + ' accTitle: Releases\ncommit id:"a"'))).toEqual(['a']);
+      expect(ids(parseGitGraph(head + ' accDescr { How we ship }\ncommit id:"a"'))).toEqual(['a']);
+    }
+    expect(ids(parseGitGraph('gitGraph commit id:"a"'))).toEqual(['a']);
+    expect(error('gitGraph\ncommit id:"a" title x')).toMatch(/\(line 2\)$/);
+  });
+
+  it('reads comments in flow-style front matter, a brace in one too', () => {
+    const fm = 'config: {\n  # Display options {\n  gitGraph: {showBranches: false, # hide them }\n    showCommitLabel: false}, # labels too\n  theme: base\n}\ntitle: "Release # 2"';
+    const c = diagramConfig('gitGraph', fm, 'gitGraph');
+    expect([...c.settings]).toEqual([['showBranches', 'false'], ['showCommitLabel', 'false']]);
+    expect(c.title).toBe('Release # 2');
+    // A # in a plain value, or in quotes, isn't a comment
+    expect(diagramConfig('gitGraph', 'config: {gitGraph: {mainBranchName: trunk#1, x: "a # b"}}', 'gitGraph').settings.get('mainBranchName')).toBe('trunk#1');
+  });
+
   it('reads flow-style maps and quoted keys in front matter', () => {
     expect([...diagramConfig('gitGraph', 'config: {gitGraph: {showBranches: false, showCommitLabel: false}}', 'gitGraph').settings])
       .toEqual([['showBranches', 'false'], ['showCommitLabel', 'false']]);
@@ -573,13 +598,25 @@ describe('git graphs: as Mermaid reads and places them', () => {
       if (x.kind === 'polygon' && (x.paint.fill === G.labelFill || x.paint.fill === G.tagFill)) return [x.points];
       return [];
     });
-    const sources = [
+    const sources: string[] = [
       'gitGraph\ncommit id:"base"\nbranch feature\ncheckout main\ncommit id:"release-candidate-2026.12"\ncheckout feature\ncommit id:"preview" tag:"client-desktop-preview-2026.12.06" tag:"v2.1"',
       '---\nconfig:\n  gitGraph:\n    rotateCommitLabel: false\n---\ngitGraph\ncommit id:"a fairly long commit label"\nbranch b\ncommit id:"x" tag:"a long tag on another branch"\ncheckout main\ncommit id:"another long label" tag:"and a tag"',
     ];
+    // Parallel commits a step apart side by side, whose id and tag would
+    // cross; and two on one branch at one step, as a reused id puts them
+    const parallel = '%%{init: {"gitGraph":{"parallelCommits":true}}}%%\n';
+    sources.push(
+      parallel + 'gitGraph TB:\ncommit id:"root"\nbranch feature\ncommit id:"a-very-long-feature-commit-identifier"\ncheckout main\ncommit id:"m1" tag:"release-candidate-2026.12.06-final"',
+      parallel + 'gitGraph\ncommit id:"base"\nbranch feature\ncheckout main\ncommit id:"prep"\ncommit id:"test"\ncommit id:"release" tag:"release-candidate-2026.12.06"\ncheckout feature\ncommit id:"release"\ncheckout main\ncommit id:"publish" tag:"production-release-2026.12.06"',
+    );
     for (const src of sources) {
-      const bs = boxes(draw(src));
+      const s = draw(src);
+      const bs = boxes(s);
       for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) expect(overlap(bs[i], bs[j]), src + ' ' + i + ' ' + j).toBe(false);
+      const marks = bullets(s);
+      for (let i = 0; i < marks.length; i++) for (let j = i + 1; j < marks.length; j++) {
+        expect(Math.hypot(marks[i].cx - marks[j].cx, marks[i].cy - marks[j].cy), src).toBeGreaterThanOrEqual(2 * G.commitRadius);
+      }
     }
     // Where nothing would cross, Mermaid's step, labels turned or flat
     for (const fm of ['', '---\nconfig:\n  gitGraph:\n    rotateCommitLabel: false\n---\n']) {

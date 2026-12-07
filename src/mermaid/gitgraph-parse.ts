@@ -137,6 +137,11 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
     return m;
   };
   const endLine = () => { if (tokens.length) lines.push(tokens); tokens = []; };
+  // A line's start, or just after the header on its line (gitGraph, with a
+  // direction and colon or a colon), where a title or acc line may be
+  const lineOpen = () => !tokens.length || (!lines.length && tokens[0].text === 'gitGraph' && (
+    tokens.length === 1 || (tokens.length === 2 && tokens[1].kind === 'colon')
+    || (tokens.length === 3 && /^(LR|TB|BT)$/.test(tokens[1].text) && tokens[2].kind === 'colon')));
   let m: RegExpExecArray | undefined;
   while (pos < src.length) {
     const at = line;
@@ -144,9 +149,9 @@ export function parseGitGraph(source: string, firstLine = 1, config?: DiagramCon
     // comment and isn't scanned to the end again from each line
     if (take(BLANKS) || (lastClose > pos && take(DIRECTIVE)) || take(COMMENT)) continue;
     if (src[pos] === '\n') { pos++; line++; endLine(); continue; }
-    if (!tokens.length && (m = take(TITLE))) {
+    if (lineOpen() && (m = take(TITLE))) {
       graph.title = m[0].slice(5).trim().replace(/[\t ]{2,}/g, ' ') || undefined;
-    } else if (!tokens.length && (take(ACC_TITLE) || take(ACC_DESCR))) {
+    } else if (lineOpen() && (take(ACC_TITLE) || take(ACC_DESCR))) {
       // Read and dropped
     } else if ((m = take(STRING))) {
       tokens.push({ kind: 'string', text: m[0], value: unescape(m[0].slice(1, -1)), line: at });

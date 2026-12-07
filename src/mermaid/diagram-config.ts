@@ -38,7 +38,7 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
     const path = [...stack.map(s => s.key), key];
     if (m[3]?.startsWith('{')) {
-      const rest = [m[3], ...lines.slice(i + 1)].join('\n');
+      const rest = withoutComments([m[3], ...lines.slice(i + 1)].join('\n'));
       const text = rest.slice(0, flowEnd(rest));
       i += text.split('\n').length - 1;
       flowMap(text, 0, path, visit);
@@ -78,6 +78,29 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
   // the type's own settings
   for (const [k, v] of hasConfig ? given : own) config.settings.set(k, v);
   return config;
+}
+
+/** `text` with its YAML comments blanked: a # at a line's start or after
+ *  a blank, outside quotes, to the end of its line; lines kept */
+function withoutComments(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const close = c === '"' ? /"(?:[^"\\]|\\.)*"/y : /'(?:[^']|'')*'/y;
+      close.lastIndex = i;
+      if (!close.test(text)) return out + text.slice(i);
+      out += text.slice(i, close.lastIndex);
+      i = close.lastIndex - 1;
+    } else if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
+      const end = text.indexOf('\n', i);
+      if (end < 0) return out;
+      i = end - 1;
+    } else {
+      out += c;
+    }
+  }
+  return out;
 }
 
 /** Where the flow collection `text` starts with closes, past quotes: just

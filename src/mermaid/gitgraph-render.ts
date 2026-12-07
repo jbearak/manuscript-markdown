@@ -129,14 +129,19 @@ function layout(graph: GitGraph): Layout {
   });
   const byRank: number[][] = Array.from({ length: ranks }, () => []);
   rank.forEach((r, i) => byRank[r].push(i));
-  const along: number[] = [];
+  // Each commit's place along. A step's commits share one, clear of the
+  // commits before them; one whose outlines would still cross those of a
+  // commit of its own step before it (as parallel commits' ids and tags
+  // can, or two at one step on one branch) moves on alone
+  const placeOf: number[] = new Array(graph.commits.length);
   const placed: number[] = [];
-  for (let r = 0; r < ranks; r++) {
-    let at = r === 0 ? (vertical ? 40 : 10) : along[r - 1] + G.commitStep;
+  /** `at`, moved on past where outlines of commit `i`'s would cross those
+   *  of `others`' */
+  const clear = (i: number, at: number, others: readonly number[]): number => {
     for (let moved = true, passes = 0; moved && passes < 100; passes++) {
       moved = false;
-      for (const i of byRank[r]) for (const a of outlines[i]) for (const j of placed) for (const b of outlines[j]) {
-        const from = along[rank[j]];
+      for (const a of outlines[i]) for (const j of others) for (const b of outlines[j]) {
+        const from = placeOf[j];
         // Apart across, or already clear past it
         if (a.y0 >= b.y1 || b.y0 >= a.y1 || at + a.x0 >= from + b.x1 + G.gap) continue;
         const hit = crossing(b.pts, a.pts);
@@ -149,16 +154,25 @@ function layout(graph: GitGraph): Layout {
         }
       }
     }
-    along.push(at);
-    pushAll(placed, byRank[r]);
+    return at;
+  };
+  let next = vertical ? 40 : 10;
+  for (let r = 0; r < ranks; r++) {
+    let shared = next;
+    for (const i of byRank[r]) shared = clear(i, shared, placed);
+    for (const i of byRank[r]) {
+      // Alone at its step, it's already clear
+      placeOf[i] = byRank[r].length === 1 ? shared : clear(i, shared, placed);
+      placed.push(i);
+    }
+    next = maxOf(byRank[r].map(i => placeOf[i])) + G.commitStep;
   }
-  const last = along[along.length - 1];
+  const first = vertical ? 40 : 10, last = next - G.commitStep;
   // Mermaid places commits bottom up with parallelCommits 20 px higher, the
   // newest above where the branches' lines start
   const lift = btParallel(graph) ? 20 : 0;
-  const place = (r: number) => graph.direction === 'BT' ? along[0] + last - along[r] - lift : along[r];
   const at = graph.commits.map((c, i) => {
-    const a = place(rank[i]), b = lane.get(c.branch)!;
+    const a = graph.direction === 'BT' ? first + last - placeOf[i] - lift : placeOf[i], b = lane.get(c.branch)!;
     return vertical ? { x: b, y: a } : { x: a, y: b };
   });
   return { vertical, lane, index, at, lineStart: vertical ? 30 : 0, lineEnd: last + 40 - lift };
