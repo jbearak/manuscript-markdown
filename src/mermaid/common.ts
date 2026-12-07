@@ -149,7 +149,7 @@ export function parseColor(value: string): string | undefined {
  *  comma in a value with, as in stroke-dasharray: 5\, 3) nor those whose
  *  next parenthesis closes one, as in rgb(); in one pass, as a lookahead
  *  for the parenthesis at each comma would rescan the rest of the line */
-function styleParts(spec: string): string[] {
+export function styleParts(spec: string): string[] {
   // Whether the next parenthesis at or after each position is a )
   const closes: boolean[] = new Array<boolean>(spec.length + 1).fill(false);
   for (let i = spec.length - 1; i >= 0; i--) closes[i] = spec[i] === ')' ? true : spec[i] === '(' ? false : closes[i + 1];
@@ -267,4 +267,81 @@ export function darken(hex: string, points: number): string {
   const m = l2 - c / 2;
   const [r2, g2, b2] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
   return toHex([r2 + m, g2 + m, b2 + m].map(v => v * 255));
+}
+
+/** A directive's opening, its name and the blanks after it, as Mermaid's
+ *  directive pattern reads them after %%{ */
+const DIRECTIVE_NAME = /\s*(?:\w+\s*:|\w+)\s*/y;
+
+/** `text`'s lines with its directives dropped as Mermaid's removeDirectives
+ *  drops them, with the number of the line of `text` each starts on (from
+ *  0). As its pattern, /%%{\s*(?:\w+\s*:|\w+)\s*(?:\w+|(?:(?!}%%).|\n)*)?
+ *  \s*(?:}%%)?/, reads one: %%{ and a name, then a word, or anything up to
+ *  a }%% (or a line separator, or the end), then blanks and its }%% where
+ *  it has one. A %%{ with no name stays. Scanned once: the next }%% and
+ *  line separator are each found once for every directive after them */
+export function withoutDirectives(text: string): { lines: string[]; starts: number[] } {
+  let out = '', from = 0, line = 0;
+  const starts = [0];
+  // The next line break at or after i, found once for every i before it
+  // (-2: none after here)
+  let newline = -1;
+  const newlineFrom = (i: number) => {
+    if (newline !== -2 && newline < i) { newline = text.indexOf('\n', i); if (newline < 0) newline = -2; }
+    return newline;
+  };
+  // Text kept, its line breaks starting lines; text dropped, its line
+  // breaks only counted, and a line with no text kept yet starting where
+  // the text after it does
+  let blank = true;
+  const keep = (to: number) => {
+    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) starts.push(++line);
+    const kept = text.slice(from, to), last = kept.lastIndexOf('\n');
+    blank = (last >= 0 || blank) && /^[ \t]*$/.test(kept.slice(last + 1));
+    out += kept;
+    from = to;
+  };
+  const drop = (to: number) => {
+    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) line++;
+    if (blank) starts[starts.length - 1] = line;
+    from = to;
+  };
+  let close = -1, separator = -1;
+  const nextAt = (found: number, at: number, find: () => number) => found >= at || found === -2 ? found : find();
+  for (let at = text.indexOf('%%{'); at >= 0; at = text.indexOf('%%{', at)) {
+    DIRECTIVE_NAME.lastIndex = at + 3;
+    if (!DIRECTIVE_NAME.test(text)) { at += 3; continue; }
+    keep(at);
+    let end = DIRECTIVE_NAME.lastIndex;
+    if (/\w/.test(text[end] ?? '')) {
+      while (end < text.length && /\w/.test(text[end])) end++;
+    } else {
+      // -2: none after here
+      close = nextAt(close, end, () => { const i = text.indexOf('}%%', end); return i < 0 ? -2 : i; });
+      separator = nextAt(separator, end, () => { const m = /[\u2028\u2029]/g; m.lastIndex = end; return m.exec(text)?.index ?? -2; });
+      end = Math.min(close < 0 ? text.length : close, separator < 0 ? text.length : separator);
+    }
+    while (end < text.length && /\s/.test(text[end])) end++;
+    if (text.startsWith('}%%', end)) end += 3;
+    drop(end);
+    at = end;
+  }
+  keep(text.length);
+  return { lines: out.split('\n'), starts };
+}
+
+/** `text` with each run of blanks holding a line break as one space, in
+ *  one pass. A pattern for blanks, a line break and blanks would try each
+ *  start in a long run of blanks with no line break */
+export function joinLines(text: string): string {
+  if (!text.includes('\n')) return text;
+  const parts = text.split('\n');
+  let out = parts[0].trimEnd();
+  for (let i = 1; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    const part = last ? parts[i].trimStart() : parts[i].trim();
+    // A run of blanks over several line breaks is one space
+    if (part !== '' || last) out += ' ' + part;
+  }
+  return out;
 }

@@ -24,7 +24,7 @@
 // halo, sits on a white box.
 
 import { maxOf, pushAll } from '../arrays';
-import { mixColor } from './common';
+import { joinLines, mixColor } from './common';
 import { fitShapes } from './drawing';
 import { layoutSankey, type SankeyLinkBand } from './sankey-layout';
 import type { SankeyChart } from './sankey-parse';
@@ -136,7 +136,7 @@ export function renderSankey(chart: SankeyChart): Scene {
   const backs: Shape[] = [];
   const labels: Shape[] = [];
   for (const node of nodes) {
-    const name = node.name.replace(/\s*\n\s*/g, ' ');
+    const name = joinLines(node.name);
     const text = cfg.showValues ? name + ' ' + cfg.prefix + valueText(node.value) + cfg.suffix : name;
     const leftOfNode = cfg.labelStyle === 'outlined' ? node.layer < centralLayer : node.x0 >= cfg.width / 2;
     const x = leftOfNode ? node.x0 - S.labelGap : node.x1 + S.labelGap;

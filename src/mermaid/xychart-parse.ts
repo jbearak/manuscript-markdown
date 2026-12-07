@@ -19,7 +19,7 @@
 // kind is placed on it as if read after it. Text is trimmed and its entity
 // codes read.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeLabel, joinLines, MermaidError } from './common';
 
 export interface XYPoint {
   /** The category's index, on a band axis; the value along it, on a numeric one */
@@ -163,7 +163,7 @@ function tokenize(src: string, firstLine: number): Token[] {
 
 /** Text as drawn: trimmed, entity codes read, on one line */
 function display(text: string, markdown: boolean): string {
-  return decodeLabel(markdown ? '`' + text.trim() + '`' : text.trim()).replace(/\s*\n\s*/g, ' ').trim();
+  return joinLines(decodeLabel(markdown ? '`' + text.trim() + '`' : text.trim())).trim();
 }
 
 /** The XY chart `source` holds, its header on line `firstLine` */
