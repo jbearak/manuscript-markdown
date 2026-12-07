@@ -107,6 +107,10 @@ const TERMINALS: Array<{ kind?: Kind; re: RegExp }> = [
   { re: /[\t ]*%%[^\n\r]*/y },
 ];
 
+// A number but a decimal, which the lexer tries where a decimal can't
+// start: past one that failed, to the end of its run of digits
+const INTEGER = /0|[1-9][0-9]*(?!\.)/y;
+
 const matchAt = (re: RegExp, src: string, pos: number): string | undefined => {
   re.lastIndex = pos;
   const m = re.exec(src);
@@ -123,6 +127,11 @@ const BREAK = '\uE000';
 function tokenize(src: string, firstLine: number): Token[] {
   const tokens: Token[] = [];
   let pos = 0, line = firstLine;
+  // Where the run of digits ends in which a decimal failed: the same digits
+  // and what follows them fail it from any later place in the run, and a
+  // run of zeros is read a digit at a time, so trying it again from each
+  // took time that grew as the square of the run
+  let noDecimalUntil = -1;
   while (pos < src.length) {
     const ws = matchAt(/[\t \uE000]+/y, src, pos);
     if (ws) { pos += ws.length; line += lineBreaks(ws); continue; }
@@ -138,7 +147,13 @@ function tokenize(src: string, firstLine: number): Token[] {
     let hidden = false;
     if (!kind) {
       for (const t of TERMINALS) {
-        text = matchAt(t.re, src, pos);
+        const number = t.kind === 'NUMBER';
+        text = matchAt(number && pos < noDecimalUntil ? INTEGER : t.re, src, pos);
+        if (number && pos >= noDecimalUntil && !text?.includes('.')) {
+          let end = pos;
+          while (end < src.length && src.charCodeAt(end) >= 48 && src.charCodeAt(end) <= 57) end++;
+          noDecimalUntil = end;
+        }
         if (!text) continue;
         kind = t.kind;
         hidden = !t.kind;

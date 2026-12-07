@@ -479,7 +479,9 @@ describe('git graphs: as Mermaid reads and places them', () => {
   it('takes a directive\'s config as the diagram\'s settings in place of its own key, as Mermaid does', () => {
     const config = (src: string) => [...diagramConfig('gitGraph', undefined, src).settings];
     expect(config('%%{init: {"config":{"showBranches":false},"gitGraph":{"showBranches":true}}}%%\ngitGraph')).toEqual([['showBranches', 'false']]);
-    expect(config('%%{init: {"gitGraph":{"showCommitLabel":false}}}%%\n%%{init: {"config":{"showBranches":false}}}%%\ngitGraph')).toEqual([['showBranches', 'false']]);
+    // Where there are several, Mermaid drops a config object, as it isn't
+    // a setting of its own
+    expect(config('%%{init: {"gitGraph":{"showCommitLabel":false}}}%%\n%%{init: {"config":{"showBranches":false}}}%%\ngitGraph')).toEqual([['showCommitLabel', 'false']]);
     expect(config('%%{init: {"gitGraph":{"showCommitLabel":false}}}%%\n%%{init: {"gitGraph":{"showBranches":false}}}%%\ngitGraph'))
       .toEqual([['showCommitLabel', 'false'], ['showBranches', 'false']]);
     expect(texts(draw('%%{init: {"config":{"showBranches":false},"gitGraph":{"showBranches":true}}}%%\ngitGraph\n  commit id: "a"')).map(t => t.lines[0])).toEqual(['a']);

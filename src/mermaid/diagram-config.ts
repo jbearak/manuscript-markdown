@@ -2,11 +2,13 @@
 // matter's `config:` → `<type>:` map (and its top-level `title:`), in
 // block style or flow style ({…}), keys plain or quoted, and
 // %%{init: …}%% (or %%{initialize: …}%%) directives anywhere in the
-// source, whose `<type>` object wins over the front matter, a later
-// directive's over an earlier one's; as Mermaid has it, a `config` object
-// in any directive is the type's settings in place of every `<type>` one. As Mermaid reads a directive, its single quotes are
-// double ones and the rest is JSON; one that isn't is ignored. Only
-// scalar settings are kept, as text: what a type does with them is its own.
+// source after its front matter, whose `<type>` object wins over the front
+// matter, a later directive's over an earlier one's. As Mermaid has it, a
+// lone directive's `config` object is the type's settings in place of its
+// `<type>` one, and where there are several, `config` is dropped. As
+// Mermaid reads a directive, its single quotes are double ones and the
+// rest is JSON; where one isn't, none is read. Only scalar settings are
+// kept, as text: what a type does with them is its own.
 
 import { yamlScalar } from '../yaml-scalar';
 
@@ -29,7 +31,11 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
   // Block-style YAML, by indentation, keys plain or quoted: values as YAML
   // reads them on their line, or a flow map ({…}), which may run on
   const stack: Array<{ indent: number; key: string }> = [];
-  const lines = (frontMatter ?? '').split('\n');
+  // A document that is a flow map from its start
+  const whole = withoutComments(frontMatter ?? '');
+  const start = whole.search(/\S/);
+  const lines = start >= 0 && whole[start] === '{' ? [] : (frontMatter ?? '').split('\n');
+  if (!lines.length && start >= 0) flowMap(whole, start, [], visit);
   for (let i = 0; i < lines.length; i++) {
     // The value after one blank, to the end, trimmed after: a pattern for
     // blanks, the value and blanks to the end would try each split of a
@@ -51,9 +57,9 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
     }
     stack.push({ indent, key });
   }
-  const given = new Map<string, string>(), own = new Map<string, string>();
-  let hasConfig = false;
-  // Each %%{…}%% in turn, scanned once: past one with no close, none closes
+  // Each init directive's object in turn, scanned once: past one with no
+  // close, none closes
+  const inits: Array<Record<string, unknown>> = [];
   for (let at = source.indexOf('%%{'); at >= 0; at = source.indexOf('%%{', at)) {
     const close = source.indexOf('}%%', at + 3);
     if (close < 0) break;
@@ -65,22 +71,19 @@ export function diagramConfig(type: string, frontMatter: string | undefined, sou
     try {
       args = JSON.parse(body.replace(/'/g, '"'));
     } catch {
-      continue;
+      // As Mermaid, which reads them all at once
+      inits.length = 0;
+      break;
     }
-    if (!args || typeof args !== 'object') continue;
-    for (const [key, into] of [['config', given], [type, own]] as const) {
-      if (!(key in args)) continue;
-      if (key === 'config') hasConfig = true;
-      const value = (args as Record<string, unknown>)[key];
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-      for (const [k, v] of Object.entries(value)) {
-        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') into.set(k, String(v));
-      }
+    inits.push(args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {});
+  }
+  const objects = inits.length === 1 && inits[0].config !== undefined ? [inits[0].config] : inits.map(a => a[type]);
+  for (const value of objects) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    for (const [k, v] of Object.entries(value)) {
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') config.settings.set(k, String(v));
     }
   }
-  // As Mermaid merges the directives, then puts their config in place of
-  // the type's own settings
-  for (const [k, v] of hasConfig ? given : own) config.settings.set(k, v);
   return config;
 }
 
@@ -167,10 +170,14 @@ function flowMap(text: string, at: number, path: string[], visit: (path: string[
   for (;;) {
     take(blank);
     if (text[at] === '}') return at + 1;
-    const rawKey = take(quoted) ?? take(/[^\s:,{}[\]"'][^:,{}[\]\n]*?(?=\s*:)/y);
+    // A key to the next delimiter, in one pass (a lazy one, looking ahead
+    // for its colon past blanks, took each length in turn)
+    const rawKey = take(quoted) ?? take(/[^\s:,{}[\]"'][^:,{}[\]\n]*/y);
     if (rawKey === undefined) return undefined;
     const key = /^["']/.test(rawKey) ? yamlScalar(rawKey) ?? '' : rawKey.trim();
     take(blank);
+    // A key with no value is null, which sets nothing
+    if (text[at] === ',' || text[at] === '}') { if (take(/,/y)) continue; return at + 1; }
     if (!take(/:/y)) return undefined;
     take(blank);
     if (text[at] === '{') {

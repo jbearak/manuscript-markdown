@@ -70,7 +70,7 @@ export type MermaidResult = { ok: true; diagram: MermaidDiagram } | { ok: false;
  *  and %%{…}%% directives;
  *  the line its header is on; and the front matter's YAML, for a kind
  *  whose config there changes what it draws */
-function header(source: string): { body: string; firstLine: number; frontMatter?: string } {
+function header(source: string): { body: string; firstLine: number; frontMatter?: string; afterFrontMatter: string } {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
   let frontMatter: string | undefined;
@@ -84,6 +84,9 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
       i = end + 1;
     }
   }
+  // What Mermaid reads directives in: the source with its front matter
+  // removed, directives before the header too
+  const afterFrontMatter = lines.slice(i).join('\n');
   for (;;) {
     while (i < lines.length && (lines[i].trim() === '' || /^\s*%%/.test(lines[i]))) {
       // A directive may run over lines: skip to its closing }%%
@@ -96,12 +99,13 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
     }
     break;
   }
-  return { body: lines.slice(i).join('\n'), firstLine: i + 1, frontMatter };
+  return { body: lines.slice(i).join('\n'), firstLine: i + 1, frontMatter, afterFrontMatter };
 }
 
 /** A kind of diagram: the header that starts it, what its alt text calls
  *  it, and how it's drawn, where it is: a scene, or none where it's empty;
- *  given the whole source too, for a kind that reads its directives.
+ *  given its source after its front matter too (directives before its
+ *  header with it), for a kind that reads its directives.
  *  A kind with no `draw` is one this renderer doesn't draw yet; one that
  *  reads the clock draws anew once its minute has passed. */
 interface DiagramKind {
@@ -261,7 +265,7 @@ export function renderMermaid(source: string, font?: string): MermaidResult {
 
 function renderUncached(source: string, typeface: Typeface, found: (kind: DiagramKind) => void): MermaidResult {
   if (source.length > MAX_SOURCE_LENGTH) return { ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' };
-  const { body, firstLine, frontMatter } = header(source);
+  const { body, firstLine, frontMatter, afterFrontMatter } = header(source);
   const first = body.split('\n')[0].trim();
   const diagramKind = KINDS.find(k => k.header.test(first));
   if (!diagramKind) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
@@ -269,7 +273,7 @@ function renderUncached(source: string, typeface: Typeface, found: (kind: Diagra
   const { kind, draw } = diagramKind;
   if (!draw) return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet' };
   try {
-    const scene = draw(body, firstLine, frontMatter, source);
+    const scene = draw(body, firstLine, frontMatter, afterFrontMatter);
     if (!scene) return { ok: false, error: 'Empty diagram' };
     if (typeface !== DEFAULT_TYPEFACE) scene.typeface = typeface;
     const svg = sceneToSvg(scene);

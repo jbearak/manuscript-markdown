@@ -197,6 +197,23 @@ describe('radar charts: reading', () => {
     expect(r.ok && r.diagram.svg).not.toMatch(/NaN|Infinity/);
   });
 
+  it('reads a long run of digits in linear time', () => {
+    // Zeros are read one at a time, and a decimal tried from each scanned
+    // the rest of the run for its point
+    const time = (n: number) => {
+      const t = performance.now();
+      for (const src of ['radar-beta\n  axis a\n  ticks ' + '0'.repeat(n), 'radar-beta\n  axis a\n  curve c{' + '0'.repeat(n) + '}', 'radar-beta\n  axis a\n  max ' + '0'.repeat(n) + '.']) error(src);
+      return performance.now() - t;
+    };
+    time(1000);
+    const small = time(12_000), large = time(48_000);
+    // Four times the length: about four times the time where it's linear
+    expect(large).toBeLessThan(8 * small + 20);
+    // Read as before: a decimal, and a number that a point follows
+    expect(parse('\n  axis a\n  curve c{00.5}').curves[0].values).toEqual([0.5]);
+    expect(error('radar-beta\n  axis a\n  ticks 12.')).toMatch(/\(line 3\)$/);
+  }, 30000);
+
   it('never throws anything but a MermaidError, on any text', () => {
     const piece = fc.constantFrom('axis', 'curve', 'title', 'max', 'min', 'ticks', 'showLegend', 'graticule', 'true', 'circle', 'polygon', 'a', 'b-c', '[', ']', '{', '}', ',', ':', '1', '2.5', '"x"', '\'y\'', 'accTitle: t', 'accDescr {', '%%', '%%{init: {}}%%', '\n', ' ', '"');
     fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), fc.string({ maxLength: 40 }), (parts, noise) => {
