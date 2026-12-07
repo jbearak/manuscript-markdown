@@ -203,7 +203,9 @@ describe('quadrant charts: reading', () => {
       if (!r.ok) continue;
       const start = performance.now();
       sceneToPng(r.diagram.scene);
-      expect(performance.now() - start).toBeLessThan(3000);
+      // Under 2 s here; a CI runner takes some 2.5 times as long, and what
+      // this guards against is a picture that freezes the preview
+      expect(performance.now() - start).toBeLessThan(8000);
     }
     expect(error(big(100, 'radius: 100'))).toMatch(/^Points too large to draw/);
   });
