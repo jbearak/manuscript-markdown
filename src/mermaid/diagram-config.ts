@@ -293,10 +293,18 @@ function readDirectives(type: string, source: string, config: DiagramConfig): vo
   const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
   const lone = inits.length === 1 ? object(inits[0]) : undefined;
   const objects = lone && lone.config !== undefined ? [lone.config] : inits.map(a => object(a)?.[type]);
+  // A lone directive's null is put over the front matter's setting, as
+  // Mermaid merges them; several directives' are skipped, as Mermaid's
+  // assignWithDepth skips them
+  const drop = (k?: string) => {
+    for (const k2 of k === undefined ? [...config.settings.keys()] : [k]) { config.settings.delete(k2); config.strings.delete(k2); }
+  };
   for (const value of objects) {
+    if (value === null && inits.length === 1) drop();
     const o = object(value);
     if (!o) continue;
     for (const [k, v] of Object.entries(o)) {
+      if (v === null && inits.length === 1) drop(k);
       if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') continue;
       config.settings.set(k, String(v));
       if (typeof v === 'string') config.strings.add(k); else config.strings.delete(k);

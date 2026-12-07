@@ -179,11 +179,15 @@ function tile(root: PlacedNode, padding: number, band: number): void {
   for (const p of all) { p.x0 = Math.round(p.x0); p.y0 = Math.round(p.y0); p.x1 = Math.round(p.x1); p.y1 = Math.round(p.y1); }
 }
 
+/** The most the values may total */
+const MAX_TOTAL = 1e150;
+
 /** The treemap's nodes laid out, and where they go in the picture */
 export function layoutTreemap(chart: TreemapChart): TreemapLayout {
   const root = place({ name: '', children: chart.nodes, style: {} }, 0, undefined);
   for (const c of root.children) c.parent = undefined;
-  if (!Number.isFinite(root.value)) throw new MermaidError('The treemap\'s values are too large to draw');
+  // Squarifying squares a row's total: past 1e150 it overflows
+  if (!(root.value <= MAX_TOTAL)) throw new MermaidError('The treemap\'s values are too large to draw');
   const canvasW = chart.nodeWidth * 10, canvasH = chart.nodeHeight * 10;
   // Laid out at Mermaid's size, with its paddings, then scaled, so that the
   // boxes are Mermaid's; a picture at most 2000 px tall
@@ -246,11 +250,15 @@ function valueFormatter(spec: string): (n: number) => string {
 function ellipsize(text: string, size: number, bold: boolean, room: number): string {
   if (textWidth(text, size, bold) <= room) return text;
   const chars = Array.from(text);
-  for (let n = chars.length - 1; n >= 0; n--) {
-    const cut = chars.slice(0, n).join('').trimEnd() + '…';
-    if (textWidth(cut, size, bold) <= room) return cut;
+  const cut = (n: number) => chars.slice(0, n).join('').trimEnd() + '…';
+  // The longest cut that fits, found by halves: a longer one is never
+  // narrower, so this is the one trying each from the longest finds
+  let lo = -1, hi = chars.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (textWidth(cut(mid), size, bold) <= room) lo = mid; else hi = mid - 1;
   }
-  return '';
+  return lo < 0 ? '' : cut(lo);
 }
 
 export function renderTreemap(chart: TreemapChart): Scene {

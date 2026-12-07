@@ -23,7 +23,7 @@
 // showValues, nodeWidth, nodeHeight and valueFormat.
 
 import { diagramConfig } from './diagram-config';
-import { colorAlpha, decodeLabel, MermaidError, parseColor, parseStyle, type StyleProps } from './common';
+import { colorAlpha, decodeLabel, joinLines, MermaidError, parseColor, parseStyle, styleParts, withoutDirectives, type StyleProps } from './common';
 
 export interface TreemapNode {
   /** As drawn: entity codes read, line breaks as spaces */
@@ -67,10 +67,11 @@ const TITLE = /^title(?:[\t ](.*?)(?=%%)|[\t ](.*)|)/;
  *  reads, split as it splits them */
 function fillAlpha(spec: string): number {
   let alpha = 1;
-  for (const part of spec.split(/(?<!\\)[,;](?![^(]*\))/)) {
+  for (const part of styleParts(spec)) {
     const m = /^\s*(?:fill|background|background-color)\s*:(.*)$/i.exec(part);
     // Read as parseStyle reads it: \, as a comma, and !important dropped
-    const value = m?.[1].trim().replace(/\\,/g, ',').replace(/\s*!important$/, '');
+    let value = m?.[1].trim().replace(/\\,/g, ',');
+    if (value?.endsWith('!important')) value = value.slice(0, -'!important'.length).trimEnd();
     if (value && parseColor(value)) alpha = colorAlpha(value);
   }
   return alpha;
@@ -102,7 +103,8 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
     nodes: [],
     padding: setting(config.get('padding'), 10, 0, 100),
     diagramPadding: setting(config.get('diagramPadding'), 8, 0, 500),
-    showValues: showValues === 'false' ? false : true,
+    // As Mermaid's, hidden only by a boolean false
+    showValues: fm.strings.has('showValues') || !/^(?:false|False|FALSE)$/.test(showValues ?? ''),
     nodeWidth: setting(config.get('nodeWidth'), 100, 1, 1000),
     nodeHeight: setting(config.get('nodeHeight'), 40, 1, 1000),
     // As Mermaid's, one that isn't a string is none
@@ -113,20 +115,17 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
   const sections: Array<{ node: TreemapNode; level: number }> = [];
   let count = 0;
 
-  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  // Directives out, as Mermaid takes them out before parsing
+  const { lines, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
   lines[0] = lines[0].replace(/^\s*treemap(?:-beta)?/, '');
-  let inAccDescr = false, inDirective = false, accDescrLine = 0;
+  let inAccDescr = false, accDescrLine = 0;
   lines.forEach((raw, i) => {
-    const line = firstLine + i;
+    const line = firstLine + starts[i];
     if (inAccDescr) {
       const close = raw.indexOf('}');
       if (close < 0) return;
       inAccDescr = false;
       raw = raw.slice(close + 1);
-    }
-    if (inDirective) {
-      if (/\}%%/.test(raw)) inDirective = false;
-      return;
     }
     const indent = /^[\t ]*/.exec(raw)![0].length;
     let rest = raw.slice(indent);
@@ -135,10 +134,7 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
       const after = rest.trimStart();
       if (after !== '' && !after.startsWith('%%')) throw new MermaidError('Unexpected "' + after.trim() + '"', line);
     };
-    if (rest === '' || rest.startsWith('%%')) {
-      if (/^%%\{/.test(rest) && !/\}%%/.test(rest)) inDirective = true;
-      return;
-    }
+    if (rest === '' || rest.startsWith('%%')) return;
     let m: RegExpExecArray | null;
     if ((m = TITLE.exec(rest)) && /^(%%|$)/.test(rest.slice(m[0].length))) {
       chart.title = (m[1] ?? m[2] ?? '').trim() || undefined;
@@ -168,7 +164,7 @@ export function parseTreemap(source: string, firstLine = 1, frontMatter?: string
     m = NAME.exec(rest);
     if (!m) { end(); return; }
     const written = m[1].slice(1, -1);
-    const node: TreemapNode = { name: decodeLabel(written).replace(/\s*\n\s*/g, ' '), style: {} };
+    const node: TreemapNode = { name: joinLines(decodeLabel(written)), style: {} };
     rest = rest.slice(m[0].length).replace(/^[\t ]+/, '');
     const sep = rest[0];
     if (sep === ':' && !rest.startsWith(':::') || sep === ',') {

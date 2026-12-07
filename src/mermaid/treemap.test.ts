@@ -102,6 +102,64 @@ describe('treemaps: reading', () => {
     expect(drawn.ok && plain.ok && drawn.diagram.svg !== plain.diagram.svg).toBe(true);
   });
 
+  it('reads showValues as Mermaid does: hidden only by a boolean false', () => {
+    const chart = (src: string) => parseTreemap(src.slice(src.indexOf('treemap-beta')), 1, /^---\n([\s\S]*?)\n---/.exec(src)?.[1], src);
+    const body = 'treemap-beta\n"A": 1234';
+    expect(chart('---\nconfig:\n  treemap:\n    showValues: False\n---\n' + body).showValues).toBe(false);
+    expect(chart('---\nconfig:\n  treemap:\n    showValues: FALSE\n---\n' + body).showValues).toBe(false);
+    expect(chart('---\nconfig:\n  treemap:\n    showValues: "false"\n---\n' + body).showValues).toBe(true);
+    expect(chart('%%{init: {"treemap": {"showValues": "false"}}}%%\n' + body).showValues).toBe(true);
+    expect(chart('%%{init: {"treemap": {"showValues": false}}}%%\n' + body).showValues).toBe(false);
+  });
+
+  it('drops a front-matter setting a lone directive makes null, as Mermaid merges them', () => {
+    const chart = (src: string) => parseTreemap(src.slice(src.indexOf('treemap-beta')), 1, /^---\n([\s\S]*?)\n---/.exec(src)?.[1], src);
+    const fm = '---\nconfig:\n  treemap:\n    valueFormat: .1f\n---\n';
+    const body = 'treemap-beta\n"A": 1234';
+    expect(chart(fm + '%%{init: {"treemap": {"valueFormat": null}}}%%\n' + body).valueFormat).toBe(',');
+    // Several directives skip a null, as Mermaid's assignWithDepth does
+    expect(chart(fm + '%%{init: {"treemap": {"valueFormat": null}}}%%\n%%{init: {}}%%\n' + body).valueFormat).toBe('.1f');
+  });
+
+  it('drops a directive over lines after a leaf, as Mermaid does before parsing', () => {
+    const r = renderMermaid('treemap-beta\n"A": 1234 %%{init: {\n"treemap": {"showValues": false}\n}}%%\n"B": 1');
+    expect(r.ok).toBe(true);
+    expect(parseTreemap('treemap-beta\n"A": 1234 %%{init: {\n"treemap": {"showValues": false}\n}}%%\n"B": 1').nodes.map(n => n.name)).toEqual(['A', 'B']);
+    // Errors still counted from the source's own lines
+    expect(error('treemap-beta\n"A": 1 %%{init: {\n}}%%\n"B" x')).toBe('Unexpected "x" (line 4)');
+  });
+
+  it('refuses values whose total is too large to lay out, rather than drawing an infinite picture', () => {
+    expect(error('treemap-beta\n"A": 1' + '0'.repeat(306))).toBe('The treemap\'s values are too large to draw');
+  });
+
+  it('reads long styles and names, and cuts long section names short, in linear time', () => {
+    const growth = (make: (n: number) => string, run: (src: string) => void) => {
+      const time = (n: number) => {
+        const src = make(n);
+        let best = Infinity;
+        for (let k = 0; k < 3; k++) {
+          const t = performance.now();
+          run(src);
+          best = Math.min(best, performance.now() - t);
+        }
+        return best;
+      };
+      time(1000);
+      return [time(4000), time(16_000)];
+    };
+    // Within the 50,000 characters a diagram may have
+    for (const [make, run] of [
+      [(n: number) => 'treemap-beta\nclassDef red fill:red,' + ','.repeat(n) + '\n"A": 1:::red', (src: string) => parseTreemap(src)],
+      [(n: number) => 'treemap-beta\nclassDef red fill:red' + ' '.repeat(n) + 'x\n"A": 1:::red', (src: string) => parseTreemap(src)],
+      [(n: number) => 'treemap-beta\n"A' + ' '.repeat(n) + 'B": 1', (src: string) => parseTreemap(src)],
+      [(n: number) => 'treemap-beta\n"' + 'A'.repeat(n) + '"\n  "B": 1', (src: string) => renderTreemap(parseTreemap(src))],
+    ] as const) {
+      const [small, large] = growth(make, run);
+      expect(large).toBeLessThan(8 * small + 20);
+    }
+  }, 60000);
+
   it('refuses an accDescr { with no closing }, on its line', () => {
     expect(error('treemap-beta\n"A"\n  "R&D": 10\naccDescr {\n  "Sales": 7')).toBe('accDescr { has no closing } (line 4)');
   });
