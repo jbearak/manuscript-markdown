@@ -827,6 +827,9 @@ export const THEME = {
     /** The same for see-through unions' fills laid over the overlaps:
      *  past it, they're laid over the shallower overlaps only */
     unionBudget: 1.5,
+    /** The most paints, in all, see-through unions' fills are checked
+     *  against, so a diagram of many draws in good time */
+    unionChecks: 4000,
     /** How much darker than its circle, in HSL lightness points, a set's
      *  label is, as Mermaid has it */
     labelDarken: 30,

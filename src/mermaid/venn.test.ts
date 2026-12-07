@@ -305,6 +305,10 @@ describe('Venn diagrams: drawing', () => {
     s = scene('  set A:10\n  set B:10\n  set C:10\n  union A,B:5\n  union A,C:2\n  union B,C:2\n  style A fill:none\n  style B fill:none\n  style C fill:#0000ff, fill-opacity:1\n  style A,B fill:#ff000080');
     paths = s.shapes.filter((x): x is Path => x.kind === 'path');
     expect(paths.map(x => x.paint.fill)).toContain(composite('#ff0000', 128 / 255, '#0000ff'));
+    // An earlier union's fill is paint under a later one too
+    s = scene('  set A:10\n  set B:10\n  set C:10\n  union A,B:10\n  union A,C:10\n  union B,C:10\n  union A,B,C:10\n  style A fill:none\n  style B fill:none\n  style C fill:none\n  style A,B fill:#0000ff\n  style B,C fill:#ff000080');
+    paths = s.shapes.filter((x): x is Path => x.kind === 'path');
+    expect(paths[paths.length - 1].paint.fill).toBe(composite('#ff0000', 128 / 255, '#0000ff'));
     // Over unfilled circles, it's over white
     s = scene('  set A\n  set B\n  union A,B\n  style A fill:none\n  style B fill:none\n  style A,B fill:#ff000080');
     paths = s.shapes.filter((x): x is Path => x.kind === 'path');
@@ -352,6 +356,17 @@ describe('Venn diagrams: drawing', () => {
     const s = scene('  set A:20\n    text A1["Supercalifragilisticexpialidocious"]\n    text A2["Antidisestablishmentarianism"]');
     const [a1, a2] = texts(s).filter(t => t.lines.join('').length > 20).map(box);
     expect(a1.x1).toBeLessThanOrEqual(a2.x0);
+  });
+
+  it('sets out many text nodes in a small part in as many columns as their letters fit', () => {
+    const s = scene('  set A:1\n' + Array.from({ length: 100 }, (_, i) => '    text A' + i + '["W"]').join('\n') + '\n  set B:400');
+    const ws = texts(s).filter(t => t.lines.join('') === 'W');
+    expect(ws).toHaveLength(100);
+    for (const a of ws) for (const b of ws) {
+      if (a === b || Math.abs(a.y - b.y) > 0.01) continue;
+      const [p, q] = [box(a), box(b)];
+      expect(p.x1 <= q.x0 || q.x1 <= p.x0).toBe(true);
+    }
   });
 
   it('places text nodes in their part, below its label, apart from each other', () => {

@@ -29,7 +29,7 @@ import { maxOf, pushAll } from '../arrays';
 import { composite, darken, decodeLabel } from './common';
 import { arcCurves, fitShapes, translate } from './drawing';
 import { num, type Scene, type Shape } from './scene';
-import { linesWidth, wrapText } from './text-metrics';
+import { linesWidth, widestGrapheme, wrapText } from './text-metrics';
 import { THEME } from './theme';
 import { areaKey, distance, intersectionArea, layoutVenn, type Circle, type Point, type VennInput } from './venn-layout';
 import type { VennArea, VennChart, VennText } from './venn-parse';
@@ -58,8 +58,18 @@ function withImpliedPairs(areas: readonly VennArea[]): VennInput[] {
 /** The outline of where all of `circles` overlap, or undefined where
  *  they don't */
 function regionPath(circles: readonly Circle[]): string | undefined {
-  const { arcs } = intersectionArea(circles);
+  return region(circles)?.d;
+}
+
+/** Where all of `circles` overlap, its outline and its area, or undefined
+ *  where they don't */
+function region(circles: readonly Circle[]): { d: string; area: number } | undefined {
+  const { arcs, area } = intersectionArea(circles);
   if (arcs.length === 0) return undefined;
+  return { d: outline(arcs), area };
+}
+
+function outline(arcs: ReturnType<typeof intersectionArea>['arcs']): string {
   const at = (p: Point) => num(p.x) + ' ' + num(p.y);
   if (arcs.length === 1) {
     const c = arcs[0].circle;
@@ -158,24 +168,34 @@ export function renderVenn(chart: VennChart): Scene {
     const d = regionPath(members.map(i => list[i]));
     if (d) shapes.push({ kind: 'path', d, paint: { fill } });
   }
-  // A union's fill, where its color has an opacity, over each paint drawn
-  // in its part, in the order they're drawn, from the white under them
-  // all: what shows through is what's there. Past the budget, deeper
-  // paints are left as they are
+  // A union's fill over its part. Where its color has an opacity, it's
+  // over each paint drawn in its part, earlier unions' too, in the order
+  // they're drawn, from the white under them all: what shows through is
+  // what's there. Past the budget, or after as many parts as it allows,
+  // deeper paints are left as they are
   let overlayBudget = V.unionBudget * V.width * V.height;
+  let checks = V.unionChecks;
   for (const area of areas) {
     const style = chart.styles.get(areaKey(area.sets));
     const alpha = style?.fillAlpha ?? 1;
     if (area.sets.length < 2 || !style?.fill || style.fill === 'none' || !(alpha > 0) || !area.sets.every(s => circles.has(s))) continue;
     const own = area.sets.map(s => ids.indexOf(s));
-    const d = regionPath(own.map(i => list[i]));
-    if (!d) continue;
-    shapes.push({ kind: 'path', d, paint: { fill: composite(style.fill, alpha) } });
-    for (const g of drawn) {
-      const part = regionPath([...new Set([...g.members, ...own])].map(i => list[i]));
-      if (!part) continue;
-      if ((overlayBudget -= g.area) < 0) break;
-      shapes.push({ kind: 'path', d: part, paint: { fill: composite(style.fill, alpha, g.fill) } });
+    const whole = region(own.map(i => list[i]));
+    if (!whole) continue;
+    const layers = [{ members: own, area: whole.area, fill: composite(style.fill, alpha), d: whole.d }];
+    if (alpha < 1) {
+      for (const g of drawn) {
+        if (--checks < 0) break;
+        const members = [...new Set([...g.members, ...own])];
+        const part = region(members.map(i => list[i]));
+        if (!part) continue;
+        if ((overlayBudget -= part.area) < 0) break;
+        layers.push({ members, area: part.area, fill: composite(style.fill, alpha, g.fill), d: part.d });
+      }
+    }
+    for (const { members, area: size, fill, d } of layers) {
+      shapes.push({ kind: 'path', d, paint: { fill } });
+      drawn.push({ members, area: size, fill });
     }
   }
   list.forEach((c, i) => {
@@ -230,16 +250,21 @@ export function renderVenn(chart: VennChart): Scene {
  *  the square root of their count, as Mermaid sets them out, across the
  *  widest circle about `centre` inside the part's circles */
 function placeBlock(shapes: Shape[], centre: Point, own: readonly Circle[], label: TextBlock | undefined, nodes: readonly VennText[], chart: VennChart): void {
-  const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
   let room = -maxOf(own.map(c => distance(centre, c) - c.radius));
   if (!(room > 0)) room = -maxOf(own.map(c => -c.radius)) * 0.6;
   const innerWidth = Math.max(V.textMinWidth, room * 2 * 0.95);
-  const cell = innerWidth / cols;
-  const cells: TextBlock[] = nodes.map(n => ({
+  const names = nodes.map(n => decodeLabel(n.label ?? n.id));
+  // No more columns than leave each cell room for its widest character
+  // and the gap after it, so no two side by side run into each other
+  const least = maxOf(names.map(s => widestGrapheme(s, V.textFontSize))) + V.textColumnGap;
+  const cols = Math.max(1, Math.min(Math.ceil(Math.sqrt(nodes.length)), Math.floor(innerWidth / least)));
+  const cell = Math.max(innerWidth / cols, least);
+  const gridWidth = cell * cols;
+  const cells: TextBlock[] = names.map((name, i) => ({
     // A word too long for its cell is broken, so it keeps clear of the next
-    lines: wrapText(decodeLabel(n.label ?? n.id), V.textFontSize, Math.max(1, cell - V.textColumnGap), false, true),
+    lines: wrapText(name, V.textFontSize, cell - V.textColumnGap, false, true),
     size: V.textFontSize, lineHeight: V.textLineHeight,
-    color: chart.styles.get(n.id)?.color ?? V.textColor,
+    color: chart.styles.get(nodes[i].id)?.color ?? V.textColor,
   }));
   const rows: TextBlock[][] = [];
   for (let i = 0; i < cells.length; i += cols) rows.push(cells.slice(i, i + cols));
@@ -254,7 +279,7 @@ function placeBlock(shapes: Shape[], centre: Point, own: readonly Circle[], labe
   }
   rows.forEach((row, r) => {
     row.forEach((b, c) => {
-      shapes.push({ kind: 'text', x: centre.x - innerWidth / 2 + cell * (c + 0.5), y: top + rowHeights[r] / 2, ...b, anchor: 'middle' });
+      shapes.push({ kind: 'text', x: centre.x - gridWidth / 2 + cell * (c + 0.5), y: top + rowHeights[r] / 2, ...b, anchor: 'middle' });
     });
     top += rowHeights[r] + V.textGap;
   });
