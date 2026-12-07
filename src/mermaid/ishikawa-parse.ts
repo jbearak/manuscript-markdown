@@ -9,9 +9,9 @@
 //   one) from the first cause's, so the effect's own doesn't count, and a
 //   cause indented less than the first is a cause of the effect.
 //
-// A line that is only a %% comment, a blank line and a %%{…}%% directive
-// anywhere are dropped; a %% after text is text, as Mermaid's lexer reads
-// it. There is no other statement: accTitle, accDescr and title lines are
+// A line that is only a %% comment and a blank line are dropped, and so
+// is a directive anywhere, as Mermaid drops it (see withoutDirectives); a
+// %% after text is text, as Mermaid's lexer reads it. There is no other statement: accTitle, accDescr and title lines are
 // causes, as Mermaid draws them. A line starting with the header word is
 // an error, as Mermaid's lexer reads it as the header; one where the word
 // runs on into a longer one (`ishikawa_analysis`) is text. A label's <br>
@@ -44,26 +44,79 @@ export const MAX_CAUSES = 500;
 // ending in a letter a \b, so `ishikawa_x` is text, `ishikawa-x` the word
 const HEADER = /^\s*ishikawa(?:-beta\b|\b)/i;
 
+/** A directive's opening, its name and the blanks after it, as Mermaid's
+ *  directive pattern reads them after %%{ */
+const DIRECTIVE_NAME = /\s*(?:\w+\s*:|\w+)\s*/y;
+
+/** `text`'s lines with its directives dropped as Mermaid's removeDirectives
+ *  drops them, with the number of the line of `text` each starts on (from
+ *  0). As its pattern, /%%{\s*(?:\w+\s*:|\w+)\s*(?:\w+|(?:(?!}%%).|\n)*)?
+ *  \s*(?:}%%)?/, reads one: %%{ and a name, then a word, or anything up to
+ *  a }%% (or a line separator, or the end), then blanks and its }%% where
+ *  it has one. A %%{ with no name stays. Scanned once: the next }%% and
+ *  line separator are each found once for every directive after them */
+function withoutDirectives(text: string): { lines: string[]; starts: number[] } {
+  let out = '', from = 0, line = 0;
+  const starts = [0];
+  // Text kept, its line breaks starting lines; text dropped, its line
+  // breaks only counted
+  const keep = (to: number) => {
+    for (let nl = text.indexOf('\n', from); nl >= 0 && nl < to; nl = text.indexOf('\n', nl + 1)) starts.push(++line);
+    out += text.slice(from, to);
+    from = to;
+  };
+  const drop = (to: number) => {
+    for (let nl = text.indexOf('\n', from); nl >= 0 && nl < to; nl = text.indexOf('\n', nl + 1)) line++;
+    from = to;
+  };
+  let close = -1, separator = -1;
+  const nextAt = (found: number, at: number, find: () => number) => found >= at || found === -2 ? found : find();
+  for (let at = text.indexOf('%%{'); at >= 0; at = text.indexOf('%%{', at)) {
+    DIRECTIVE_NAME.lastIndex = at + 3;
+    if (!DIRECTIVE_NAME.test(text)) { at += 3; continue; }
+    keep(at);
+    let end = DIRECTIVE_NAME.lastIndex;
+    if (/\w/.test(text[end] ?? '')) {
+      while (end < text.length && /\w/.test(text[end])) end++;
+    } else {
+      // -2: none after here
+      close = nextAt(close, end, () => { const i = text.indexOf('}%%', end); return i < 0 ? -2 : i; });
+      separator = nextAt(separator, end, () => { const m = /[\u2028\u2029]/g; m.lastIndex = end; return m.exec(text)?.index ?? -2; });
+      end = Math.min(close < 0 ? text.length : close, separator < 0 ? text.length : separator);
+    }
+    while (end < text.length && /\s/.test(text[end])) end++;
+    if (text.startsWith('}%%', end)) end += 3;
+    drop(end);
+    at = end;
+  }
+  keep(text.length);
+  return { lines: out.split('\n'), starts };
+}
+
 /** A label as Mermaid shows it: <br> a line break, then its entity codes
  *  read, as Mermaid reads them before parsing. Not markdown, nor HTML's
  *  character references, nor a written \n, which it shows as written */
 function display(raw: string): string {
   return raw.replace(/<br\s*\/?>/gi, '\n').replace(/#(\w+);/g, (m, code: string) => {
     if (/^\d+$/.test(code)) {
-      const n = Number(code);
-      return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : m;
+      // As the browser reads the &#…; Mermaid makes of it
+      return decodeHtmlCharacterReferences('&#' + code + ';');
     }
     const decoded = decodeHtmlCharacterReferences('&' + code + ';');
     return decoded === '&' + code + ';' ? m : decoded;
   });
 }
 
+/** The most diagramPadding drawn, as a radar chart's margins */
+const MAX_PADDING = 1000;
+
 /** config: ishikawa: diagramPadding, from the front matter's YAML
- *  `frontMatter` or the init directives in `whole`, a number of 0 or more */
+ *  `frontMatter` or the init directives in `whole`, a number of 0 or more,
+ *  held to MAX_PADDING */
 function diagramPadding(frontMatter: string | undefined, whole: string): number | undefined {
   const value = diagramConfig('ishikawa', frontMatter, whole).settings.get('diagramPadding');
   const n = Number(value);
-  return value !== undefined && value !== '' && Number.isFinite(n) && n >= 0 ? n : undefined;
+  return value !== undefined && value !== '' && !Number.isNaN(n) && n >= 0 ? Math.min(MAX_PADDING, n) : undefined;
 }
 
 /** The diagram `source` holds, its header on line `firstLine`, with the
@@ -71,17 +124,14 @@ function diagramPadding(frontMatter: string | undefined, whole: string): number 
  *  directives in `whole` (the diagram's source, directives before its
  *  header too) */
 export function parseIshikawa(source: string, firstLine = 1, frontMatter?: string, whole = source): IshikawaDiagram {
-  // Directives out, their line breaks kept
-  const lines = source.replace(/\r\n?/g, '\n')
-    .replace(/%%\{[\s\S]*?\}%%/g, m => m.replace(/[^\n]/g, ''))
-    .split('\n');
+  const { lines, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
   lines[0] = lines[0].replace(HEADER, '');
   const diagram: IshikawaDiagram = { padding: diagramPadding(frontMatter, whole) };
   let stack: Array<{ level: number; node: IshikawaNode }> = [];
   let baseLevel: number | undefined;
   let causes = 0;
   lines.forEach((raw, i) => {
-    const line = firstLine + i;
+    const line = firstLine + starts[i];
     if (/^\s*(%%.*)?$/.test(raw)) return;
     const indent = /^\s*/.exec(raw)![0].length;
     const text = raw.trim();

@@ -114,9 +114,42 @@ describe('Ishikawa diagrams: reading', () => {
     expect(error('ishikawa ishikawa')).toBe('Unexpected "ishikawa" (line 1)');
   });
 
+  it('drops directives as Mermaid does: an unclosed one runs to the end, one with no name stays', () => {
+    // Unclosed: the rest of the source is its arguments
+    expect(root('ishikawa\nEffect\nCause %%{init: {"theme":"dark"}\nOther')).toEqual(['Effect', ['Cause']]);
+    // A word for arguments ends it, with the blanks and close after it
+    expect(root('ishikawa\nEffect\nA %%{wrap}%% B\nC')).toEqual(['Effect', ['A  B'], ['C']]);
+    // A directive over lines joins the text either side of it into one line
+    expect(root('ishikawa\nEffect\nA %%{init:\n{}}%%B\nC')).toEqual(['Effect', ['A B'], ['C']]);
+    // With no name it isn't one, and a line starting %% is a comment
+    expect(root('ishikawa\nEffect\nA %%{ {} }%%\n%%{ {} }%%\nC')).toEqual(['Effect', ['A %%{ {} }%%'], ['C']]);
+    // Lines still counted from the source's own
+    expect(error('ishikawa\nE\n%%{init:\n{}}%%\nishikawa')).toBe('Unexpected "ishikawa" (line 5)');
+  });
+
+  it('drops many unclosed directives in linear time', () => {
+    const time = (n: number) => {
+      const src = 'ishikawa\nEffect\nCause ' + '%%{'.repeat(n);
+      let best = Infinity;
+      for (let k = 0; k < 5; k++) {
+        const t = performance.now();
+        // The parser, not renderMermaid, which keeps what it drew
+        parseIshikawa(src);
+        best = Math.min(best, performance.now() - t);
+      }
+      return best;
+    };
+    time(1000);
+    // Within the 50,000 characters a diagram may have
+    const small = time(4000), large = time(16_000);
+    expect(large).toBeLessThan(8 * small + 5);
+  }, 30000);
+
   it('reads entity codes and <br> in a label', () => {
     expect(root('ishikawa\n  Fish #amp; chips<br>gone cold\n  Too #quot;slow#quot;')).toEqual(['Fish & chips\ngone cold', ['Too "slow"']]);
     expect(root('ishikawa\n  A<BR/>B<br />C #9829; #nosuch;')).toEqual(['A\nB\nC \u2665 #nosuch;']);
+    // A number read as HTML reads one: 128 is Windows-1252's euro, 0 none
+    expect(root('ishikawa\n  Cost #128; #0;')).toEqual(['Cost \u20ac \ufffd']);
   });
 
   it('shows backticks, markdown marks, a written \\n and HTML references as written, as Mermaid doesn\'t read them', () => {
@@ -169,6 +202,12 @@ describe('Ishikawa diagrams: reading', () => {
     expect(width('---\nconfig: {ishikawa: {diagramPadding: 40}}\n---\nishikawa\n  E')).toBe(padded);
     // A directive's setting wins over the front matter's
     expect(width('---\nconfig:\n  ishikawa:\n    diagramPadding: 4\n---\n%%{init: {"ishikawa": {"diagramPadding": 40}}}%%\nishikawa\n  E')).toBe(padded);
+  });
+
+  it('holds diagramPadding to at most 1000, so a huge one still draws', () => {
+    expect(parseIshikawa('ishikawa\n  E', 1, 'config: {ishikawa: {diagramPadding: 1e308}}').padding).toBe(1000);
+    const r = renderMermaid('%%{init: {"ishikawa": {"diagramPadding": 1e308}}}%%\nishikawa\n  E');
+    expect(r.ok && Number.isFinite(r.diagram.width) && Number.isFinite(r.diagram.height)).toBe(true);
   });
 
   it('never throws but a MermaidError, on any text', () => {
