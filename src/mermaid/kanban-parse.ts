@@ -198,7 +198,9 @@ function plainValue(v: string): string | undefined {
  *  mapping on one line, its entries split at commas, or a block over
  *  lines, an entry to a line. Read in one pass; a key or value is quoted
  *  only where it starts with a quote, so an apostrophe inside (O'Connor)
- *  is text, and a double-quoted one reads \ escapes, as YAML has them */
+ *  is text, and a double-quoted one reads \ escapes, as YAML has them.
+ *  A # at the start or after a blank, outside quotes, starts a comment,
+ *  to the line's end */
 function metadata(text: string, line: number): Map<string, string | undefined> {
   const out = new Map<string, string | undefined>();
   const fail = (): never => { throw new MermaidError("Can't read the metadata: " + text.trim(), line); };
@@ -207,6 +209,13 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
   let i = 0;
   const blanks = () => { while (text[i] === ' ' || text[i] === '\t') i++; };
   const atQuote = () => text[i] === '"' || text[i] === "'";
+  const atComment = () => text[i] === '#' && (i === 0 || /\s/.test(text[i - 1]));
+  /** Past a comment at i, to its line's end, where there's one */
+  const comment = () => {
+    if (!atComment()) return;
+    const end = text.indexOf('\n', i);
+    i = end < 0 ? text.length : end;
+  };
   /** The quoted scalar whose opening quote is at i: '' is a quote in
    *  single quotes, \ starts an escape in double ones */
   const quoted = (): string => {
@@ -231,12 +240,13 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
    *  or the end after it */
   const plain = (key: boolean): string => {
     const start = i;
-    while (i < text.length && text[i] !== sep
+    while (i < text.length && text[i] !== sep && !atComment()
       && !(key && text[i] === ':' && (i + 1 === text.length || /\s/.test(text[i + 1])))) i++;
     return text.slice(start, i).trim();
   };
   while (i < text.length) {
     blanks();
+    comment();
     if (i >= text.length) break;
     if (text[i] === sep) { i++; continue; }
     const key = atQuote() ? quoted() : plain(true);
@@ -250,6 +260,7 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
     } else if (block) {
       fail();
     }
+    comment();
     if (i < text.length && text[i] !== sep) fail();
     out.set(key, value);
   }

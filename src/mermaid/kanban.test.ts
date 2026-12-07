@@ -150,6 +150,12 @@ describe('kanban boards: reading', () => {
     expect(b).toMatchObject({ assigned: 'Jo "J, Jr." Doe', ticket: "it's" });
   });
 
+  it('drops # comments in metadata, after a value or on a line of their own', () => {
+    const [a, b] = parseKanban('kanban\n  c\n    a@{\n      # who and when\n      priority: High # escalate today\n      assigned: \'jb # not a comment\'\n    }\n    b@{ ticket: A#1, priority: Low # a comment }').columns[0].tasks;
+    expect(a).toMatchObject({ priority: 'High', assigned: 'jb # not a comment' });
+    expect(b).toMatchObject({ ticket: 'A#1', priority: 'Low' });
+  });
+
   it('refuses what Mermaid can\'t read, naming its line', () => {
     expect(error('kanban\n  c\n    a[A] b')).toBe('Unexpected "b" (line 3)');
     expect(error('kanban\n  c\n    a[]')).toBe('Unexpected "]" (line 3)');
