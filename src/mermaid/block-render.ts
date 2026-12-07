@@ -305,7 +305,8 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
 
   // A block's edges to itself are loops, one after another along one of
   // its sides (see drawing.ts): the first of its right, left, top and
-  // bottom with room for them and their labels before the next block;
+  // bottom with room for them and their labels before the next block,
+  // caption or side of a composite it's in;
   // where none has, the one with the most, and the gaps of the composite
   // the block is in are widened that way to make the room
   type Side = 'right' | 'left' | 'top' | 'bottom';
@@ -314,9 +315,14 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
   const loopLabels = new Map([...loops].map(([id, list]) => [id, list.map(e => e.label ? edgeLabel(e.label) : undefined)]));
   const sideOf = (id: string): { side: Side; room: number; need: number } => {
     const own = boundsOf(placed.get(id)!.outline);
-    const others = [...placed].filter(([o]) => o !== id && block(o).kind !== 'composite').map(([, p]) => boundsOf(p.outline));
+    // Other blocks, composites it's not in, and captions are in its way;
+    // so are the sides of the composites it's in, from the inside
+    const others = [...placed].filter(([o]) => o !== id && !within(id, o)).map(([, p]) => boundsOf(p.outline));
+    pushAll(others, captions);
+    const walls = [...placed].filter(([o]) => within(id, o)).map(([, p]) => boundsOf(p.outline));
     const room = (side: Side) => {
       let r = Infinity;
+      for (const w of walls) r = Math.min(r, side === 'right' ? w.x1 - own.x1 : side === 'left' ? own.x0 - w.x0 : side === 'bottom' ? w.y1 - own.y1 : own.y0 - w.y0);
       for (const o of others) {
         const across = side === 'left' || side === 'right' ? o.y0 < own.y1 && o.y1 > own.y0 : o.x0 < own.x1 && o.x1 > own.x0;
         if (!across) continue;

@@ -519,6 +519,18 @@ describe('block diagrams: layout', () => {
     }
   });
 
+  it('keeps a loop inside its composite where an empty cell there has room', () => {
+    const s = scene('block\n  block:g\n    space A["Worker"]\n  end\n  A --> A');
+    const frame = s.shapes.find((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect' && x.paint.fill === F.clusterFill)!;
+    const a = boxOf(s, 'Worker');
+    const n = numbers(strokes(s).find(x => x.d.includes('C'))!.d);
+    expect(n[0]).toBeCloseTo(a.x0);
+    for (let i = 0; i < n.length; i += 2) {
+      expect(n[i]).toBeGreaterThanOrEqual(frame.x);
+      expect(n[i]).toBeLessThanOrEqual(frame.x + frame.w);
+    }
+  });
+
   it('starts and ends a loop on its block\'s outline, not its box', () => {
     const s = scene('block\n  A(("Retry"))\n  A --> A');
     const circle = s.shapes.find((x): x is Extract<Shape, { kind: 'ellipse' }> => x.kind === 'ellipse')!;
