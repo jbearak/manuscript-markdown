@@ -90,22 +90,24 @@ function readYaml(text: string, inside: (at: At, key: string) => At, scalar: (at
         }
       } else if (/^[|>][-+]?[1-9]?[-+]?(?:\s+#.*)?$/.test(value)) {
         // A block scalar: its lines, blank or more indented than its key,
-        // without the first one's indent, a literal one's kept apart, a
-        // folded one's joined by spaces; and its last line breaks dropped,
-        // as a title or setting has no use for them
+        // without its indent (its indicator's, past the key's, or else the
+        // first line's), a literal one's kept apart, a folded one's folded
+        // (see foldBlock); and its last line breaks dropped, as a title or
+        // setting has no use for them
         const lines: string[] = [];
-        let body = -1;
+        const indicator = /[1-9]/.exec(value.slice(0, 3));
+        let body = indicator ? indent + Number(indicator[0]) : -1;
         while (next < text.length) {
           const e = text.indexOf('\n', next);
           const lineEnd = e < 0 ? text.length : e;
           const content = text.slice(next, lineEnd).replace(/\r$/, '');
           const lead = /^[ \t]*/.exec(content)![0].length;
-          if (lead < content.length && lead <= indent) break;
+          if (lead < content.length && (lead <= indent || lead < body)) break;
           if (body < 0 && lead < content.length) body = lead;
           lines.push(content.slice(Math.max(0, body)));
           next = lineEnd + 1;
         }
-        const joined = value[0] === '|' ? lines.join('\n') : fold(lines);
+        const joined = value[0] === '|' ? lines.join('\n') : foldBlock(lines);
         scalar(parent, key, JSON.stringify(joined.trimEnd()));
       } else if (m[3] !== undefined) {
         scalar(parent, key, value);
@@ -204,6 +206,23 @@ function readFlow(text: string, start: number, at: At, inside: (at: At, key: str
     }
   }
   return { end: text.length, closed: false };
+}
+
+/** A folded block scalar's `lines`, without its indent, folded as YAML
+ *  folds them: a line joined to the next by a space, or, past blank ones,
+ *  by a line break for each; but beside a more indented line (one starting
+ *  with a blank), every line break kept */
+function foldBlock(lines: readonly string[]): string {
+  let out = '', blanks = 0, last: string | undefined;
+  for (const line of lines) {
+    if (line === '') { blanks++; continue; }
+    if (last === undefined) out = '\n'.repeat(blanks) + line;
+    else if (/^[ \t]/.test(line) || /^[ \t]/.test(last)) out += '\n'.repeat(blanks + 1) + line;
+    else out += (blanks ? '\n'.repeat(blanks) : ' ') + line;
+    last = line;
+    blanks = 0;
+  }
+  return out;
 }
 
 /** `lines` folded as YAML folds a scalar's lines: each joined to the next

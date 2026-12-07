@@ -70,6 +70,21 @@ describe('diagram config', () => {
     expect(diagramConfig('radar', 'config:\n  radar: |\n    width: 271', 'radar-beta').settings.get('width')).toBeUndefined();
   });
 
+  it('reads a block scalar by its indentation indicator, where it has one', () => {
+    expect(diagramConfig('radar', 'title: |2\n    Quarterly\n  results', 'radar-beta').title).toBe('  Quarterly\nresults');
+    expect(diagramConfig('radar', 'config:\n  radar:\n    x: >1\n      wide\n     narrow\n    width: 250', 'radar-beta').settings.get('width')).toBe('250');
+  });
+
+  it('folds a block scalar as YAML does: more indented lines keep their line breaks', () => {
+    const title = (fm: string) => diagramConfig('radar', fm, 'radar-beta').title;
+    expect(title('title: >-\n  Quarterly\n    regional\n  results')).toBe('Quarterly\n  regional\nresults');
+    // Past blank lines, one break for each between text lines; one more
+    // beside a more indented line
+    expect(title('title: >\n  a\n\n  b\n\n    c\n  d')).toBe('a\nb\n\n  c\nd');
+    // Lines as indented as each other still joined by spaces
+    expect(title('title: >\n  a\n  b\n  c')).toBe('a b c');
+  });
+
   it('reads a plain scalar in a flow map over lines, as YAML folds it', () => {
     const c = diagramConfig('radar', '{title: Quarterly\n  results, config: {radar: {width: 271}}}', 'radar-beta');
     expect([c.title, c.settings.get('width')]).toEqual(['Quarterly results', '271']);
