@@ -990,7 +990,7 @@ flowchart LR
 ```
 ````
 
-It's captioned and numbered as an image's figure is, in one series with them, and `@fig-flow` refers to it (see [Figures](#figures) and [Cross-References](#cross-references)). Its caption is Markdown, read as an image's alt text is, and its value is YAML on its line: in double quotes, single quotes or none. `%%| fig-alt:` gives the picture's alt text, figure or not; without it, the alt text is the diagram's kind, as `Flowchart`. Mermaid reads the lines as comments.
+It's captioned and numbered as an image's figure is, in one series with them, and `@fig-flow` refers to it (see [Figures](#figures) and [Cross-References](#cross-references)). Its caption is Markdown, read as an image's alt text is, and its value is YAML on its line: in double quotes, single quotes or none. `%%| fig-alt:` gives the picture's alt text, figure or not; without it, the alt text is the diagram's kind, as `Flowchart`. Mermaid reads the lines as comments. A diagram's front matter (a Gantt chart's `displayMode: compact`, say) goes after them, as in Quarto, which drops the lines before Mermaid reads the code; the preview does the same for VS Code's renderer.
 
 A diagram with `fig-cap` but no `fig-` label, or whose caption has a line break or a `]` alone, gets no caption, with a warning. One that export doesn't draw is code, with no caption; drawn by VS Code's renderer in the preview, it's captioned and numbered there.
 

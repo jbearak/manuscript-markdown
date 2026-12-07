@@ -261,6 +261,21 @@ describe('drawing', () => {
     expect(renderMermaid('---\ntitle: X\n---\n%%{init: {"theme": "dark"}}%%\n%% note\ngraph TD\n  A --> B').ok).toBe(true);
   });
 
+  it('skips a directive over several lines whose close a comment follows', () => {
+    expect(renderMermaid('%%{init: {\n  "theme": "dark"\n}}%% %% a comment\ngraph TD\n  A --> B').ok).toBe(true);
+  });
+
+  it('reads front matter after a figure\'s %%| options, which Quarto drops before Mermaid reads the code', () => {
+    // Tasks that don't overlap, so compact mode puts them on one row
+    const gantt = 'gantt\n  dateFormat YYYY-MM-DD\n  todayMarker off\n  A :a, 2014-01-01, 3d\n  B :b, 2014-01-10, 3d';
+    const normal = renderMermaid(gantt);
+    const compact = renderMermaid('---\ndisplayMode: compact\n---\n' + gantt);
+    const captioned = renderMermaid('%%| label: fig-plan\n%%| fig-cap: "The plan"\n---\ndisplayMode: compact\n---\n' + gantt);
+    if (!normal.ok || !compact.ok || !captioned.ok) throw new Error('not drawn');
+    expect(compact.diagram.height).toBeLessThan(normal.diagram.height);
+    expect(captioned.diagram.svg).toBe(compact.diagram.svg);
+  });
+
   it('refuses a diagram too large to lay out on each keystroke', () => {
     const big = 'graph TD\n' + Array.from({ length: MAX_NODES + 1 }, (_, i) => 'n' + i + ' --> n' + (i + 1)).join('\n');
     expect(renderMermaid(big)).toMatchObject({ ok: false, error: expect.stringContaining('Too many nodes') });
@@ -492,6 +507,24 @@ describe('preview', () => {
 
   it('leaves the fence to the host where no renderer is given, as the language server\'s parser', () => {
     expect(render('```mermaid\ngraph LR\n  A --> B\n```\n', false)).toContain('<code class="language-mermaid">');
+  });
+
+  it('hands the host\'s renderer the code without a figure\'s %%| options where front matter follows them, as Quarto does', () => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    const seen: string[] = [];
+    md.renderer.rules.fence = (tokens, idx) => { seen.push(tokens[idx].content); return '<host/>'; };
+    md.use(manuscriptMarkdownPlugin);
+    const code = '%%| label: fig-plan\n%%| fig-cap: "The plan"\n---\ndisplayMode: compact\n---\ngantt\n  A :a, 2014-01-01, 3d\n';
+    expect(md.render('```mermaid\n' + code + '```\n')).toContain('<host/>');
+    expect(seen).toEqual(['---\ndisplayMode: compact\n---\ngantt\n  A :a, 2014-01-01, 3d\n']);
+    // Blank lines alone before front matter are left as written
+    seen.length = 0;
+    md.render('```mermaid\n\n---\ntitle: T\n---\ngraph LR\n  A --> B\n```\n');
+    expect(seen).toEqual(['\n---\ntitle: T\n---\ngraph LR\n  A --> B\n']);
+    // Without front matter after them, the host has the code as written
+    seen.length = 0;
+    md.render('```mermaid\n%%| label: fig-flow\ngraph LR\n  A --> B\n```\n');
+    expect(seen).toEqual(['%%| label: fig-flow\ngraph LR\n  A --> B\n']);
   });
 });
 
