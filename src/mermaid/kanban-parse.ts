@@ -5,8 +5,8 @@
 // - a node is an id, an id with a label in brackets (`id[Label]`), or a
 //   label in brackets alone, which is also its id. Mermaid's other brackets
 //   (`( )`, `(( ))`, `{{ }}`, `) (`, `)) ((`, `-) (-`) are read too and
-//   drawn alike; `[ ]`, `( )` and `{{ }}` give a card Mermaid's wider
-//   padding. A label in brackets may run over lines and holds no bracket
+//   drawn alike, as Mermaid draws every task the same card whatever its
+//   brackets. A label in brackets may run over lines and holds no bracket
 //   but `[`, unless it's in quotes ("…", or "`…`" for a markdown string);
 //   a bare id runs to its line's end, a %% in it and all, as in Mermaid;
 // - each node's indent is its count of blanks, tabs counting one. The first
@@ -34,8 +34,6 @@ import { THEME } from './theme';
 export interface KanbanTask {
   id: string;
   label: string;
-  /** Written in [ ], ( ) or {{ }}, which Mermaid pads twice as wide */
-  framed: boolean;
   assigned?: string;
   ticket?: string;
   /** As written: Mermaid marks Very High, High, Low and Very Low */
@@ -81,7 +79,7 @@ const ENTITY = /#\w+;/y;
 
 /** A token, where it starts in the source, and on which line */
 type Token = { at: number; line: number } & (
-  | { t: 'node'; id: string; label: string; framed: boolean }
+  | { t: 'node'; id: string; label: string }
   | { t: 'data'; text: string }
   | { t: 'decor' }
   | { t: 'space'; level: number }
@@ -120,14 +118,12 @@ function lex(src: string, firstLine: number): Token[] {
     return m;
   };
   const unexpected = (): never => { throw unexpectedAt(src, pos, line); };
-  /** The label in the brackets `start` opened, and whether Mermaid pads
-   *  them twice: a box, a rounded box or a hexagon */
-  const bracketed = (start: string): { label: string; framed: boolean } => {
+  /** The label in the brackets just opened */
+  const bracketed = (): string => {
     const m = take(MD_STRING) ?? take(STRING) ?? take(DESCR);
     if (!m) unexpected();
-    const end = take(NODE_END);
-    if (!end) unexpected();
-    return { label: m![1] ?? m![0], framed: start === '[' || start === '{{' || (start === '(' && end![0] === ')') };
+    if (!take(NODE_END)) unexpected();
+    return m![1] ?? m![0];
   };
 
   while (pos < src.length) {
@@ -173,15 +169,14 @@ function lex(src: string, firstLine: number): Token[] {
       push({ t: 'decor' });
     } else if (take(SPACELINE) || take(NL)) {
       push({ t: 'stop' });
-    } else if ((m = take(NODE_START))) {
-      const { label, framed } = bracketed(m[0]);
-      push({ t: 'node', id: label, label, framed });
+    } else if (take(NODE_START)) {
+      const label = bracketed();
+      push({ t: 'node', id: label, label });
     } else if ((m = take(SPACELIST))) {
       push({ t: 'space', level: m[0].length });
     } else if ((m = take(NODE_ID))) {
       const id = m[0];
-      const open = take(NODE_START);
-      push({ t: 'node', id, ...(open ? bracketed(open[0]) : { label: id, framed: false }) });
+      push({ t: 'node', id, label: take(NODE_START) ? bracketed() : id });
     } else {
       unexpected();
     }
@@ -322,7 +317,7 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string)
       if (!hasNode) throw new MermaidError('An icon or class needs a node before it', tok.line);
       i++;
     } else if (tok.t === 'node') {
-      const node: KanbanTask = { id: tok.id.trim(), label: display(tok.label), framed: tok.framed };
+      const node: KanbanTask = { id: tok.id.trim(), label: display(tok.label) };
       i++;
       if (tokens[i]?.t === 'data') {
         const data = tokens[i] as Extract<Token, { t: 'data' }>;

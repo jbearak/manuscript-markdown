@@ -83,8 +83,6 @@ describe('kanban boards: reading', () => {
     expect(b.columns[0].tasks.map(t => t.label)).toEqual([
       'Circle', 'Hex', 'Cloud', 'Bang', 'Quoted (with) brackets]', 'Bold and it', 'A label\nover lines', 'Ampersand & and\nbreak', 'plain words here',
     ]);
-    // [ ], ( ) and {{ }} have Mermaid's wider padding
-    expect(b.columns[0].tasks.map(t => t.framed)).toEqual([false, true, false, false, true, true, true, true, false]);
   });
 
   it('reads metadata as YAML, on one line or several, and ignores keys it doesn\'t draw', () => {
@@ -286,9 +284,9 @@ describe('kanban boards: drawing', () => {
     }
   });
 
-  it('indents text further in a card written in brackets, as Mermaid pads it', () => {
-    const s = scene('kanban\n  c\n    plain\n    b[boxed]');
-    expect(textOf(s, 'boxed').x - rectOf(s, 'boxed').x).toBeGreaterThan(textOf(s, 'plain').x - rectOf(s, 'plain').x);
+  it('insets a card\'s text alike whatever brackets it\'s written in, as Mermaid does', () => {
+    const s = scene('kanban\n  c\n    plain\n    b[boxed]\n    r(round)\n    h{{hex}}');
+    for (const l of ['plain', 'boxed', 'round', 'hex']) expect(textOf(s, l).x - rectOf(s, l).x).toBe(K.padX);
   });
 
   it('keeps everything inside the picture, nothing overlapping that shouldn\'t', () => {

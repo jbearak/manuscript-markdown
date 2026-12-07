@@ -807,10 +807,9 @@ export const THEME = {
     cardStrokeWidth: 1,
     fontSize: 14,
     lineHeight: 18,
-    /** Text's inset from a card's left, and from its right */
+    /** Text's inset from a card's left, whatever its brackets, as
+     *  Mermaid draws it, and from its right */
     padX: 10,
-    /** A card written in [ ], ( ) or {{ }}, which Mermaid pads twice */
-    framedPadX: 20,
     padRight: 10,
     /** Above and below a card's text; Mermaid takes a quarter of a line
      *  off both where a ticket or assignee is under the title */

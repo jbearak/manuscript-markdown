@@ -25,8 +25,7 @@ const K = THEME.kanban;
 
 /** A card's shapes for `task`, its top-left at (x, y), and its height */
 function card(out: Shape[], task: KanbanTask, x: number, y: number, w: number): number {
-  const padX = task.framed ? K.framedPadX : K.padX;
-  const room = Math.max(1, w - padX - K.padRight);
+  const room = Math.max(1, w - K.padX - K.padRight);
   const title = wrapText(task.label, K.fontSize, room, false, true);
   const ticket = task.ticket ? wrapText(task.ticket, K.fontSize, room, false, true) : [];
   const assigned = task.assigned ? wrapText(task.assigned, K.fontSize, room, false, true) : [];
@@ -46,7 +45,7 @@ function card(out: Shape[], task: KanbanTask, x: number, y: number, w: number): 
     out.push({ kind: 'line', x1: lx, y1: y + K.priorityInset, x2: lx, y2: y + h - K.priorityInset, paint: { stroke: color, strokeWidth: K.priorityWidth } });
   }
   const text = (lines: string[], top: number, right: boolean) => out.push({
-    kind: 'text', x: right ? x + w - K.padRight : x + padX, y: top + lines.length * K.lineHeight / 2, lines,
+    kind: 'text', x: right ? x + w - K.padRight : x + K.padX, y: top + lines.length * K.lineHeight / 2, lines,
     size: K.fontSize, lineHeight: K.lineHeight, color: K.textColor, anchor: right ? 'end' : 'start',
   });
   text(title, y + pad, false);
