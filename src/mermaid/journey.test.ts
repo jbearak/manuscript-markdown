@@ -72,6 +72,13 @@ describe('user journeys: reading', () => {
     expect(chart.actors).toEqual(['Me']);
   });
 
+  it('reads a task whose name starts with a longer word than journey, and any blank after title or section', () => {
+    expect(parse('\n  Journeys: 4: Me\n  journeyman: 3: Me').tasks.map(t => t.name)).toEqual(['Journeys', 'journeyman']);
+    const d = parse('\n  title\u00a0My day\n  section\u00a0Checkout\n    Pay: 3: Me');
+    expect(d.title).toBe('My day');
+    expect(d.tasks.map(t => t.section)).toEqual(['Checkout']);
+  });
+
   it('reads a line starting with title as the title, as Mermaid\'s lexer does', () => {
     expect(parse('\n  Title page: 5: Me').title).toBe('page: 5: Me');
   });

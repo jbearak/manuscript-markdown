@@ -41,8 +41,8 @@ const NAME = /(?:#\w+;|%(?!%)|[^#:\n;%])+/y;
 const TEXT = '(?:#\\w+;|%(?!%)|[^#\\n;%])*';
 // What Mermaid's lexer reads where a statement starts, each from where
 // it's tried (sticky)
-const TITLE = new RegExp('title[\\t ]' + TEXT, 'iy');
-const SECTION = /section[\t ](?:#\w+;|%(?!%)|[^#:\n;%])+/iy;
+const TITLE = new RegExp('title[^\\S\\n]' + TEXT, 'iy');
+const SECTION = /section[^\S\n](?:#\w+;|%(?!%)|[^#:\n;%])+/iy;
 const ACC_TITLE = /accTitle[\t ]*:[^\n]*/iy;
 const ACC_DESCR = /accDescr(?:[\t ]*:[^\n]*|\s*\{[^}]*\}?)/iy;
 const DATA = new RegExp(':' + TEXT, 'y');
@@ -79,7 +79,8 @@ export function parseJourney(source: string, firstLine = 1): JourneyChart {
     if (pos >= src.length) break;
     if (src[pos] === '\n') { take(/\n/y); continue; }
     let m: string | undefined;
-    if (/^journey/i.test(src.slice(pos, pos + 7))) unexpected();
+    // The keyword only as a whole word, as Mermaid's lexer reads it
+    if (/^journey\b/i.test(src.slice(pos, pos + 8))) unexpected();
     if ((m = take(TITLE)) !== undefined) {
       chart.title = oneLine(m.slice(6)) || undefined;
     } else if ((m = take(SECTION)) !== undefined) {
