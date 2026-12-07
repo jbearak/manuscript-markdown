@@ -360,7 +360,8 @@ function metadata(text: string, line: number): Map<string, MetaValue> {
   // In a block, the keys' indent, and the entry being read: a plain value
   // may go on over lines indented past the keys, and lines so indented
   // under a key with nothing after it are its value, a list or a map,
-  // skipped as no field drawn has one
+  // skipped as no field drawn has one; so is a list's `- ` lines at the
+  // key's own indent, as YAML allows
   let top: number | undefined;
   let entry: { key: string; plain?: string; value?: string; list?: string; nested?: boolean } | undefined;
   const finish = () => {
@@ -438,6 +439,11 @@ function metadata(text: string, line: number): Map<string, MetaValue> {
         } else {
           fail();
         }
+        continue;
+      }
+      if (entry?.nested && text[i] === '-' && (i + 1 === text.length || /\s/.test(text[i + 1]))) {
+        const end = text.indexOf('\n', i);
+        i = end < 0 ? text.length : end;
         continue;
       }
     }

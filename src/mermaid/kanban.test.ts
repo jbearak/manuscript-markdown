@@ -199,6 +199,13 @@ describe('kanban boards: reading', () => {
     expect(error('kanban\n  c\n    a@{ assigned: ' + '['.repeat(5000) + ' }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
   });
 
+  it('skips a block sequence at its key\'s indent in metadata, and reads the keys after it', () => {
+    const [a] = parseKanban('kanban\n  c\n    a@{\n      reviewers:\n      - Alex\n      - name: Terry\n        role: lead\n      -\n      ticket: ENG-42\n    }').columns[0].tasks;
+    expect(a.ticket).toBe('ENG-42');
+    // A sequence there after a value is one YAML refuses
+    expect(error('kanban\n  c\n    a@{\n      ticket: x\n      - Alex\n    }')).toMatch(/^Can't read the metadata[\s\S]*\(line 3\)$/);
+  });
+
   it('drops # comments in metadata, after a value or on a line of their own', () => {
     const [a, b] = parseKanban('kanban\n  c\n    a@{\n      # who and when\n      priority: High # escalate today\n      assigned: \'jb # not a comment\'\n    }\n    b@{ ticket: A#1, priority: Low # a comment }').columns[0].tasks;
     expect(a).toMatchObject({ priority: 'High', assigned: 'jb # not a comment' });
