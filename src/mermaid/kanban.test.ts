@@ -117,6 +117,7 @@ describe('kanban boards: reading', () => {
     expect(parseKanban('kanban\n  c', 1, 'kanban:\n  sectionWidth: 260').sectionWidth).toBe(200);
     expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: wide').sectionWidth).toBe(200);
     expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 5').sectionWidth).toBe(K.minSectionWidth);
+    expect(parseKanban('kanban\n  c', 1, '"config":\n  \'kanban\':\n    "sectionWidth": 300').sectionWidth).toBe(300);
   });
 
   it('reads metadata in time linear in its length', () => {

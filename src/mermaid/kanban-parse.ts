@@ -267,20 +267,22 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
   return out;
 }
 
-/** The section width the front matter sets, under config: kanban: */
+/** The section width the front matter sets, under config: kanban:, its
+ *  keys quoted or not */
 function sectionWidth(yaml: string | undefined): number {
   const stack: Array<{ indent: number; key: string }> = [];
   for (const l of (yaml ?? '').split('\n')) {
-    const m = /^(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?$/.exec(l);
+    const m = /^(\s*)(?:"([^"]*)"|'([^']*)'|([A-Za-z_][\w-]*))\s*:(?:\s+(.*))?$/.exec(l);
     if (!m) continue;
+    const key = m[2] ?? m[3] ?? m[4];
     while (stack.length && stack[stack.length - 1].indent >= m[1].length) stack.pop();
-    if (stack.map(s => s.key).join('.') === 'config.kanban' && m[2] === 'sectionWidth') {
+    if (stack.map(s => s.key).join('.') === 'config.kanban' && key === 'sectionWidth') {
       // To a comment: a # after a blank
-      const value = m[3] ?? '', hash = value.search(/\s#/);
+      const value = m[5] ?? '', hash = value.search(/\s#/);
       const n = Number((hash < 0 ? value : value.slice(0, hash)).trim().replace(/^(["'])(.*)\1$/, '$2'));
       if (Number.isFinite(n) && n > 0) return Math.min(Math.max(n, THEME.kanban.minSectionWidth), THEME.kanban.maxSectionWidth);
     }
-    stack.push({ indent: m[1].length, key: m[2] });
+    stack.push({ indent: m[1].length, key });
   }
   return THEME.kanban.sectionWidth;
 }
