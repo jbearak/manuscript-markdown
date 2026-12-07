@@ -67,7 +67,9 @@ const GALLERY: Record<string, string> = {
   journey: 'journey\n  title My working day\n  section Go to work\n    Make tea: 5: Me\n    Go upstairs: 3: Me\n    Do work: 1: Me, Cat\n  section Go home\n    Go downstairs: 5: Me\n    Sit down: 5: Me',
   journeyPlain: 'journey\n  accTitle: Errands\n  Wake up: 2: Me # before any section\n  section Errands #amp; chores\n    Buy groceries for the week<br>and pay: 4: Me, Partner, Kid\n    Wait in line: 1: Partner',
   venn: 'venn-beta\n  title What makes a good feature\n  set Desirable\n  set Feasible\n  set Viable\n  union Desirable,Feasible["Buildable"]\n  union Feasible,Viable["Sustainable"]\n  union Desirable,Viable["Marketable"]\n  union Desirable,Feasible,Viable["Ship it"]',
-  vennStyled: 'venn-beta\n  set A["Frontend"]:20\n    text A1["React"]\n    text A2["Design Systems"]\n  set B["Backend"]:12\n    text B1["API"]\n  union A,B["Shared"]:3\n    text AB1["OpenAPI"]\n  set C["Ops"]:6\n  style A fill:#ff6b6b\n  style A,B color:#333, fill:#fff0c0\n  style A1 color:red'
+  vennStyled: 'venn-beta\n  set A["Frontend"]:20\n    text A1["React"]\n    text A2["Design Systems"]\n  set B["Backend"]:12\n    text B1["API"]\n  union A,B["Shared"]:3\n    text AB1["OpenAPI"]\n  set C["Ops"]:6\n  style A fill:#ff6b6b\n  style A,B color:#333, fill:#fff0c0\n  style A1 color:red',
+  radar: 'radar-beta\n  title Restaurant Comparison\n  axis food["Food Quality"], service["Service"], price["Price"]\n  axis ambiance["Ambiance"]\n  curve a["Restaurant A"]{4, 3, 2, 4}\n  curve b["Restaurant B"]{3, 4, 3, 3}\n  curve c{ ambiance: 1, food: 5, price: 2, service: 3 }\n  max 5',
+  radarPolygon: '---\nconfig:\n  radar:\n    axisScaleFactor: 0.8\n    curveTension: 0.1\n---\nradar-beta\n  axis a, b, c, d, e\n  curve c1{1,2,3,4,5}, c2{5,4,3,2,1}\n  graticule polygon\n  ticks 4\n  showLegend false',
 };
 
 /** The box a shape covers */

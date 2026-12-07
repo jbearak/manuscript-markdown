@@ -169,10 +169,9 @@ export function translate(s: Shape, dx: number, dy: number): void {
   }
 }
 
-/** The shapes moved to sit `margin` inside the picture, and its size: the
- *  bounds of everything drawn (a curve within its control points) and the
- *  margin around them */
-export function fitShapes(shapes: Shape[], margin: number): { width: number; height: number } {
+/** The box everything drawn covers (a curve within its control points),
+ *  all zero where nothing is */
+export function shapesBounds(shapes: readonly Shape[]): { minX: number; minY: number; maxX: number; maxY: number } {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const see = (x: number, y: number) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); };
   for (const sh of shapes) {
@@ -191,6 +190,13 @@ export function fitShapes(shapes: Shape[], margin: number): { width: number; hei
     }
   }
   if (!Number.isFinite(minX)) { minX = minY = 0; maxX = maxY = 0; }
+  return { minX, minY, maxX, maxY };
+}
+
+/** The shapes moved to sit `margin` inside the picture, and its size: the
+ *  bounds of everything drawn and the margin around them */
+export function fitShapes(shapes: Shape[], margin: number): { width: number; height: number } {
+  const { minX, minY, maxX, maxY } = shapesBounds(shapes);
   for (const sh of shapes) translate(sh, margin - minX, margin - minY);
   return { width: maxX - minX + 2 * margin, height: maxY - minY + 2 * margin };
 }

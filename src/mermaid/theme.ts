@@ -909,4 +909,47 @@ export const THEME = {
     titleGap: 12,
     margin: 8,
   },
+  radar: {
+    /** The chart's square, its radius half the smaller side, as Mermaid's
+     *  width and height (600) make it; these leave room in a 6.5-inch
+     *  column for the labels and legend */
+    width: 340,
+    height: 340,
+    margin: 10,
+    textColor: '#1b2430',
+
+    axisColor: '#50617d',
+    axisWidth: 1.5,
+    labelFontSize: 12,
+    labelLineHeight: 15,
+    /** Past the label's spot (axisLabelFactor of the radius), outward */
+    labelPad: 4,
+    labelWrap: 150,
+    /** The least room between two axes' labels */
+    labelGap: 2,
+
+    /** Rings stacked as Mermaid's see-through ones: each the fill at this
+     *  opacity over those it covers */
+    graticuleColor: '#d3d9e2',
+    graticuleFill: '#dfe4eb',
+    graticuleOpacity: 0.3,
+    graticuleWidth: 1,
+
+    /** A curve's fill is its color at this opacity on white, as Mermaid's
+     *  curveOpacity */
+    curveOpacity: 0.5,
+    curveWidth: 2,
+
+    legendFontSize: 12,
+    legendLineHeight: 15,
+    legendBox: 12,
+    legendRow: 20,
+    legendTextGap: 4,
+    legendGap: 16,
+    legendWrap: 160,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 12,
+  },
 } as const;

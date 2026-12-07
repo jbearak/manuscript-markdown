@@ -31,6 +31,8 @@ import { renderGitGraph } from './gitgraph-render';
 import { wallClockNow } from './clock';
 import { parseQuadrantChart } from './quadrant-parse';
 import { renderQuadrantChart } from './quadrant-render';
+import { parseRadar } from './radar-parse';
+import { renderRadar } from './radar-render';
 import { parseSequence } from './sequence-parse';
 import { renderSequence } from './sequence-render';
 import { parseState } from './state-parse';
@@ -68,7 +70,24 @@ export type MermaidResult = { ok: true; diagram: MermaidDiagram } | { ok: false;
  *  and %%{…}%% directives;
  *  the line its header is on; and the front matter's YAML, for a kind
  *  whose config there changes what it draws */
-function header(source: string): { body: string; firstLine: number; frontMatter?: string } {
+/** Whether line `l` closes a directive: a }%% with nothing after it but
+ *  blanks, then perhaps a %% comment (as /\}%%\s*(?:%%.*)?$/ has it,
+ *  whose `.` takes no line terminator), found in one pass where the
+ *  pattern tried each }%% to the end of the line */
+function closesDirective(l: string): boolean {
+  // The last line terminator a comment can't run past
+  const stop = Math.max(l.lastIndexOf('\r'), l.lastIndexOf('\u2028'), l.lastIndexOf('\u2029'));
+  for (let c = l.indexOf('}%%'); c >= 0; c = l.indexOf('}%%', c + 1)) {
+    let j = c + 3;
+    while (j < l.length && /\s/.test(l[j])) j++;
+    if (j === l.length || (l.startsWith('%%', j) && j > stop)) return true;
+    // Blanks after one aren't another's: on past them
+    c = Math.max(c, j - 1);
+  }
+  return false;
+}
+
+function header(source: string): { body: string; firstLine: number; frontMatter?: string; afterFrontMatter: string } {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
   let frontMatter: string | undefined;
@@ -76,17 +95,24 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
   // them before Mermaid reads the code, so front matter may follow them
   while (i < lines.length && (lines[i].trim() === '' || /^\s*%%\|/.test(lines[i]))) i++;
   if (lines[i]?.trim() === '---') {
-    const end = lines.findIndex((l, k) => k > i && l.trim() === '---');
+    // Its close is a --- as indented as its opening (as Mermaid has both,
+    // at a line's start), not one inside a block scalar, which is more
+    const indent = /^\s*/.exec(lines[i])![0];
+    const end = lines.findIndex((l, k) => k > i && l.trimEnd() === indent + '---');
     if (end > i) {
-      frontMatter = lines.slice(i + 1, end).join('\n');
+      // Each line without the fences' indent, as Mermaid reads it
+      frontMatter = lines.slice(i + 1, end).map(l => l.startsWith(indent) ? l.slice(indent.length) : l).join('\n');
       i = end + 1;
     }
   }
+  // What Mermaid reads directives in: the source with its front matter
+  // removed, directives before the header too
+  const afterFrontMatter = lines.slice(i).join('\n');
   for (;;) {
     while (i < lines.length && (lines[i].trim() === '' || /^\s*%%/.test(lines[i]))) {
       // A directive may run over lines: skip to its closing }%%
       // (a %% comment may follow it)
-      const closes = (l: string) => /\}%%\s*(?:%%.*)?$/.test(l);
+      const closes = closesDirective;
       if (/^\s*%%\{/.test(lines[i]) && !closes(lines[i])) {
         while (i < lines.length && !closes(lines[i])) i++;
       }
@@ -94,12 +120,13 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
     }
     break;
   }
-  return { body: lines.slice(i).join('\n'), firstLine: i + 1, frontMatter };
+  return { body: lines.slice(i).join('\n'), firstLine: i + 1, frontMatter, afterFrontMatter };
 }
 
 /** A kind of diagram: the header that starts it, what its alt text calls
  *  it, and how it's drawn, where it is: a scene, or none where it's empty;
- *  given the whole source too, for a kind that reads its directives.
+ *  given its source after its front matter too (directives before its
+ *  header with it), for a kind that reads its directives.
  *  A kind with no `draw` is one this renderer doesn't draw yet; one that
  *  reads the clock draws anew once its minute has passed. */
 interface DiagramKind {
@@ -204,7 +231,13 @@ const KINDS: DiagramKind[] = [
   { header: /^packet(-beta)?\b/, kind: 'packet diagram' },
   { header: /^kanban\b/, kind: 'Kanban board' },
   { header: /^architecture(-beta)?\b/, kind: 'architecture diagram' },
-  { header: /^radar(-beta)?\b/, kind: 'radar chart' },
+  {
+    // Mermaid 12 reads radar-beta only
+    header: /^radar-beta\b/, kind: 'radar chart', draw: (body, firstLine, frontMatter, source) => {
+      const chart = parseRadar(body, firstLine, frontMatter, source);
+      return chart.axes.length === 0 ? undefined : renderRadar(chart);
+    },
+  },
   { header: /^treemap(-beta)?\b/, kind: 'treemap' },
   {
     header: /^venn-beta\b/, kind: 'Venn diagram', draw: (body, firstLine, frontMatter) => {
@@ -253,7 +286,7 @@ export function renderMermaid(source: string, font?: string): MermaidResult {
 
 function renderUncached(source: string, typeface: Typeface, found: (kind: DiagramKind) => void): MermaidResult {
   if (source.length > MAX_SOURCE_LENGTH) return { ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' };
-  const { body, firstLine, frontMatter } = header(source);
+  const { body, firstLine, frontMatter, afterFrontMatter } = header(source);
   const first = body.split('\n')[0].trim();
   const diagramKind = KINDS.find(k => k.header.test(first));
   if (!diagramKind) return { ok: false, error: first ? 'Unknown diagram type: ' + first.split(/\s/)[0] : 'Empty diagram' };
@@ -261,7 +294,7 @@ function renderUncached(source: string, typeface: Typeface, found: (kind: Diagra
   const { kind, draw } = diagramKind;
   if (!draw) return { ok: false, error: kind[0].toUpperCase() + kind.slice(1) + 's are not supported yet' };
   try {
-    const scene = draw(body, firstLine, frontMatter, source);
+    const scene = draw(body, firstLine, frontMatter, afterFrontMatter);
     if (!scene) return { ok: false, error: 'Empty diagram' };
     if (typeface !== DEFAULT_TYPEFACE) scene.typeface = typeface;
     const svg = sceneToSvg(scene);
