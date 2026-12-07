@@ -149,6 +149,16 @@ describe('kanban boards: reading', () => {
     expect(b).toMatchObject({ assigned: 'Jo "J, Jr." Doe', ticket: "it's" });
   });
 
+  it('reads YAML\'s escapes in double-quoted metadata', () => {
+    const [a, b, c] = parseKanban('kanban\n  c\n    a@{ assigned: "L\\u00E9a", ticket: "\\x41\\\\\\/\\"B\\"\\U0001F600" }\n    b@{ assigned: "\\N\\e\\0\\a" }\n    c@{ assigned: "x\\ty\\_z\\ \\nw\\L\\P\\v\\f\\r" }').columns[0].tasks;
+    expect(a).toMatchObject({ assigned: 'Léa', ticket: 'A\\/"B"\u{1F600}' });
+    expect(b.assigned).toBe('\u0085\u001b\u0000\u0007');
+    // Blanks and line breaks, drawn as text's blanks and breaks are
+    expect(c.assigned).toBe('x y z\nw');
+    expect(error('kanban\n  c\n    a@{ assigned: "\\q" }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
+    expect(error('kanban\n  c\n    a@{ assigned: "\\u00G9" }')).toMatch(/^Can't read the metadata.*\(line 3\)$/);
+  });
+
   it('drops # comments in metadata, after a value or on a line of their own', () => {
     const [a, b] = parseKanban('kanban\n  c\n    a@{\n      # who and when\n      priority: High # escalate today\n      assigned: \'jb # not a comment\'\n    }\n    b@{ ticket: A#1, priority: Low # a comment }').columns[0].tasks;
     expect(a).toMatchObject({ priority: 'High', assigned: 'jb # not a comment' });

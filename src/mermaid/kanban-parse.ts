@@ -186,6 +186,13 @@ function lex(src: string, firstLine: number): Token[] {
   return tokens;
 }
 
+/** What each of YAML's short escapes in double quotes stands for; \x, \u
+ *  and \U take two, four and eight hex digits */
+const ESCAPES: Record<string, string> = {
+  '0': '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b',
+  ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\x85', _: '\xa0', L: '\u2028', P: '\u2029',
+};
+
 /** A plain YAML scalar as written in metadata; undefined where YAML
  *  reads it as false, null, 0 or empty, which Mermaid takes as no value */
 function plainValue(v: string): string | undefined {
@@ -196,7 +203,7 @@ function plainValue(v: string): string | undefined {
  *  mapping on one line, its entries split at commas, or a block over
  *  lines, an entry to a line. Read in one pass; a key or value is quoted
  *  only where it starts with a quote, so an apostrophe inside (O'Connor)
- *  is text, and a double-quoted one reads \ escapes, as YAML has them.
+ *  is text, and a double-quoted one reads YAML's escapes (see ESCAPES).
  *  A # at the start or after a blank, outside quotes, starts a comment,
  *  to the line's end, unless it starts an entity code */
 function metadata(text: string, line: number): Map<string, string | undefined> {
@@ -231,9 +238,19 @@ function metadata(text: string, line: number): Map<string, string | undefined> {
         if (q === "'" && text[i] === "'") { s += "'"; i++; continue; }
         return s;
       }
-      if (q === '"' && c === '\\' && i < text.length) {
+      if (q === '"' && c === '\\') {
         const e = text[i++];
-        s += e === 'n' ? '\n' : e === 't' ? '\t' : e;
+        const digits = e === 'x' ? 2 : e === 'u' ? 4 : e === 'U' ? 8 : 0;
+        if (digits) {
+          const hex = text.slice(i, i + digits);
+          const code = /^[0-9a-fA-F]+$/.test(hex) && hex.length === digits ? parseInt(hex, 16) : NaN;
+          if (!(code <= 0x10ffff)) fail();
+          s += String.fromCodePoint(code);
+          i += digits;
+        } else {
+          if (!Object.hasOwn(ESCAPES, e)) fail();
+          s += ESCAPES[e];
+        }
         continue;
       }
       s += c;
