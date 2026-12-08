@@ -448,7 +448,8 @@ describe('kanban boards: as a whole', () => {
   it('exports to Word as a picture that reads back as its fence', async () => {
     const md = 'Before.\n\n```mermaid\n' + FULL + '\n```\n\nAfter.\n';
     const { docx, warnings } = await convertMdToDocx(md);
-    expect(warnings).toEqual([]);
+    // Its six columns side by side, shrunk to fit the page
+    expect(warnings).toEqual(['A Mermaid diagram is shrunk to fit the page, and its text is 5.3 pt, too small to read: shorten its labels, draw it in another direction where it has one, as flowchart TB for LR, or put it in a landscape section.']);
     // Drawn: a PNG with its SVG beside it
     const zip = await JSZip.loadAsync(docx);
     expect(Object.keys(zip.files).filter(f => f.startsWith('word/media/')).sort()).toEqual(['word/media/image0.png', 'word/media/image1.svg']);

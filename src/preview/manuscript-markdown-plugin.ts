@@ -45,7 +45,7 @@ import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from 
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
-import { diagramFigure, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
+import { diagramFigure, diagramSize, sizedScale, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
 import { isMermaidInfo } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
@@ -3258,6 +3258,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   const hostFence = md.renderer.rules.fence;
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
+  // The SVG at the size its fence's fig-width and fig-height give it, as
+  // export has it, which the preview's width still bounds
+  const svgSized = (svg: string, code: string): string => {
+    const m = /^<svg [^>]*?width="([\d.]+)" height="([\d.]+)"/.exec(svg);
+    const scale = m ? sizedScale(Number(m[1]), Number(m[2]), diagramSize(code)) : undefined;
+    if (!m || scale === undefined) return svg;
+    const px = (n: number) => String(Math.round(n * scale * 100) / 100);
+    return svg.replace(/^(<svg [^>]*?)width="[\d.]+" height="[\d.]+"/, (_, start: string) => start + 'width="' + px(Number(m[1])) + '" height="' + px(Number(m[2])) + '"');
+  };
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
     const draw = md.manuscriptDiagrams;
@@ -3289,7 +3298,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
         ? '<a class="manuscript-mermaid-open" href="' + md.utils.escapeHtml(diagramLink(md.manuscriptDiagramLinkBase, request)) + '" title="Open Diagram" aria-label="Open diagram">' + OPEN_DIAGRAM_ICON + '</a>'
         : '';
       // In a figure, whose element has the fence's line, none of its own
-      return '<div class="manuscript-mermaid' + (line ? ' code-line' : '') + '"' + line + context + '><div role="img" aria-label="' + md.utils.escapeHtml(diagramFigure(token.content).alt ?? kind) + '">' + result.svg + '</div>' + open + '</div>\n';
+      return '<div class="manuscript-mermaid' + (line ? ' code-line' : '') + '"' + line + context + '><div role="img" aria-label="' + md.utils.escapeHtml(diagramFigure(token.content).alt ?? kind) + '">' + svgSized(result.svg, token.content) + '</div>' + open + '</div>\n';
     }
     return '<pre class="code-line"' + line + '><code class="language-mermaid">' + md.utils.escapeHtml(token.content) + '</code></pre>\n'
       + '<div class="manuscript-mermaid-error">Mermaid: ' + md.utils.escapeHtml(result.error) + '</div>\n';
