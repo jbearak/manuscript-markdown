@@ -159,8 +159,8 @@
 			}
 		},
 		"cross_reference_in_citation": {
-			"comment": "A citation's brackets with a cross-reference's key in them among other text, as [-@fig-map] or [see @fig-map], which citation_list begins none of and export reads as text",
-			"match": "(?<!\\\\)\\[(?=\\s*-?@|(?:[^\\[\\];`\\\\]|\\\\[^\\[\\];])*\\s-?@[\\p{L}\\p{N}_](?![^\\[\\]]*\\][(\\[]))(?=[^\\]]*?(?<![^\\s;\\[])-?@(?:[Ff]ig|[Tt]bl)-[^\\s,;\\]])[^\\]]*\\]",
+			"comment": "A citation's brackets with a cross-reference's key in them among other text, as [-@fig-map] or [see @fig-map], which citation_list begins none of and export reads as text: a [ in them only where they open with @ or -@, as export reads brackets (see bracketEnd in src/citation-syntax.ts)",
+			"match": "(?<!\\\\)\\[(?=[^\\]]*?(?<![^\\s;\\[])-?@(?:[Ff]ig|[Tt]bl)-[^\\s,;\\]])(?:(?=-?@)[^\\]]*|(?=(?:[^\\[\\];`\\\\]|\\\\[^\\[\\];])*\\s-?@[\\p{L}\\p{N}_](?![^\\[\\]]*\\][(\\[]))[^\\[\\]]*)\\]",
 			"name": "meta.cross-reference.text.manuscript-markdown"
 		},
 		"cross_reference_bare": {

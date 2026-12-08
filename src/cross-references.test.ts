@@ -581,7 +581,10 @@ describe('the grammar and cross-references', () => {
       // Lines the property once drew at random
       { numRuns: 3000, examples: [['>', '[', '@', ']', ':', '@Fig-', 'a'], ['~', '~', '~', '@', 'fig-', 'fig-', '@'], ['<', '!', 'B', '=', '@Fig-', 'x@', '@'], ['>', '~', '~', '~', '@tbl-', 'a'],
         ['-', ' ', '[', '@', ']', ':', '@fig-', 'a'], ['-', ' ', '~', '~', '~', '@fig-', 'a'],
-        ['a', '<', 'B', ' ', 'a', '=', '@fig-', 'a', '>'], ['a', '<', '!', '-', '-', ' ', '@fig-', 'a', ' ', '-', '-', '>']].map(pieces => [pieces]) }
+        ['a', '<', 'B', ' ', 'a', '=', '@fig-', 'a', '>'], ['a', '<', '!', '-', '-', ' ', '@fig-', 'a', ' ', '-', '-', '>'],
+        // Brackets with a [ in them, which a citation's hold only where
+        // they open with @ or -@
+        ['[', ' ', '@fig-', '1', '[', ']'], ['[', 'a', ' ', '@fig-', '1', ' ', '[', 'B', ']', ']'], ['[', '@fig-', '1', '[', ']'], ['[', '-', '@fig-', '1', ' ', '[', ']']].map(pieces => [pieces]) }
     );
   });
 });
