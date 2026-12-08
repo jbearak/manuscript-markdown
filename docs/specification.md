@@ -973,7 +973,7 @@ diagram-font: Times New Roman
 ---
 ```
 
-The extension measures each label's width without looking at the fonts installed, so a diagram is laid out the same everywhere. Calibri, Arial, Helvetica, Times New Roman and Courier New, and the Liberation fonts and Carlito that share their metrics, are measured exactly. Consolas is measured as Courier New, which is a little wider, so its boxes may be a little roomy. Any other font is measured as the widest common fonts of its kind are, so for ordinary text its boxes and spacing may be a little roomy but not too tight. The SVG names the font first, then a font with the same metrics, then the generic family. PDF export draws the first of these it has, or its bundled stand-in, as for document text (see [Export to PDF](converter.md#export-to-pdf)); browsers draw the first they have; LibreOffice draws the font, or its own stand-in for it. The PNG copy for older Word versions draws Carlito, Liberation Serif or Liberation Mono, a line narrowed where its face draws it wider than the font was measured, so it fits its box. Word export embeds the diagram as an SVG picture with a PNG copy for Word versions that can't show SVG, scaled down to fit the page if needed. PDF export draws the SVG.
+The extension measures each label's width without looking at the fonts installed, so a diagram is laid out the same everywhere. Calibri, Arial, Helvetica, Times New Roman and Courier New, and the Liberation fonts and Carlito that share their metrics, are measured exactly. Consolas is measured as Courier New, which is a little wider, so its boxes may be a little roomy. Any other font is measured as the widest common fonts of its kind are, so for ordinary text its boxes and spacing may be a little roomy but not too tight. The SVG names the font first, then a font with the same metrics, then the generic family. PDF export draws the first of these it has, or its bundled stand-in, as for document text (see [Export to PDF](converter.md#export-to-pdf)); browsers draw the first they have; LibreOffice draws the font, or its own stand-in for it. The PNG copy for older Word versions draws Carlito, Liberation Serif or Liberation Mono, a line narrowed where its face draws it wider than the font was measured, so it fits its box. Word export embeds the diagram as an SVG picture with a PNG copy for Word versions that can't show SVG, at its `fig-width` or `fig-height`, scaled down to fit the page if needed (see [Diagram Captions](#diagram-captions)). PDF export draws the SVG.
 
 The picture carries its source. Converting the `.docx` back to Markdown writes the fence again, as long as the picture is still alone in its paragraph. A picture that was replaced or moved into a paragraph's text in Word comes back as an image.
 
@@ -991,6 +991,24 @@ flowchart LR
 ````
 
 It's captioned and numbered as an image's figure is, in one series with them, and `@fig-flow` refers to it (see [Figures](#figures) and [Cross-References](#cross-references)). Its caption is Markdown, read as an image's alt text is, and its value is YAML on its line: in double quotes, single quotes or none. `%%| fig-alt:` gives the picture's alt text, figure or not; without it, the alt text is the diagram's kind, as `Flowchart`. Mermaid reads the lines as comments. A diagram's front matter (a Gantt chart's `displayMode: compact`, say) goes after them, as in Quarto, which drops the lines before Mermaid reads the code; the preview does the same for VS Code's renderer.
+
+`%%| fig-width:` and `%%| fig-height:` give the diagram's size in inches, as in Quarto, figure or not:
+
+````markdown
+```{mermaid}
+%%| label: fig-flow
+%%| fig-cap: "Patient flow"
+%%| fig-height: 5
+flowchart TB
+  A[Screened] --> B[Randomized]
+```
+````
+
+With one, the other follows from the diagram's shape. With both, the diagram is as large as fits in both, its shape kept. A diagram may be larger than drawn. Without either, it's as large as drawn. Either way, Word export, PDF export and the preview make it smaller where it has to be to fit the page's text: its width, and the page's height, or most of it without a size, leaving room for a caption. Export warns where a size is larger than that, or where a value isn't a number of inches above 0, which it ignores.
+
+A diagram shrunk to fit the page keeps its text in proportion. Where that makes the text most of it is in smaller than 6 pt, export warns that it's too small to read. A diagram that runs from left to right with long labels, as `flowchart LR`, is often several page widths wide: drawing it top to bottom (`flowchart TB`), shortening its labels or putting it in a landscape section (`<!-- landscape -->`) gives its text room. Export doesn't keep the text larger and let the diagram run off the page.
+
+A diagram is a picture in its paragraph, as Word places a picture in line with text, so one taller than the room left on its page goes to the next page with its caption, and the text after it stays after it, leaving the rest of the page blank. Word and LibreOffice lay out the `.docx` this way too. A `fig-height` that fits the room left keeps it on the page.
 
 A diagram with `fig-cap` but no `fig-` label, or whose caption has a line break or a `]` alone, gets no caption, with a warning. One that export doesn't draw is code, with no caption; drawn by VS Code's renderer in the preview, it's captioned and numbered there.
 

@@ -8,8 +8,10 @@
 // more, makes the diagram a figure, numbered with the images' figures, its
 // caption its `fig-cap`, read as an image's alt text is (see captionRuns in
 // md-to-docx.ts). `fig-alt` is its picture's alt text, figure or not.
-// Export, the preview and the language server read them here, and import
-// writes them back here from Word's caption (see withFigureOptions).
+// `fig-width` and `fig-height` give its size, in inches, as in Quarto
+// (see diagramSize). Export, the preview and the language server read
+// them here, and import writes them back here from Word's caption (see
+// withFigureOptions).
 
 import { FIGURE_LABEL_RE } from '../captions';
 import { yamlScalar } from '../yaml-scalar';
@@ -65,6 +67,39 @@ export function diagramFigure(code: string): DiagramFigure {
     ...(caption !== undefined ? { caption } : {}),
     ...(alt !== undefined ? { alt } : {}),
   };
+}
+
+/** The size `fig-width` and `fig-height` give a diagram, in inches, as
+ *  Quarto reads them: each a positive number, or absent */
+export interface DiagramSize {
+  width?: number;
+  height?: number;
+}
+
+/** The size `code`'s cell options give its diagram, and the options whose
+ *  value isn't a positive number of inches, which give none */
+export function diagramSize(code: string): DiagramSize & { invalid: string[] } {
+  const size: DiagramSize & { invalid: string[] } = { invalid: [] };
+  if (!/^[ \t]*%%\|/.test(code)) return size;
+  const options = cellOptions(code);
+  for (const key of ['fig-width', 'fig-height'] as const) {
+    const option = optionOf(options, key);
+    if (!option) continue;
+    const value = option.value !== undefined && /^\s*(\d+(\.\d*)?|\.\d+)\s*$/.test(option.value) ? Number(option.value) : NaN;
+    if (value > 0) size[key === 'fig-width' ? 'width' : 'height'] = value;
+    else size.invalid.push(key);
+  }
+  return size;
+}
+
+/** The scale a diagram drawn `width` × `height` px is shown at for `size`,
+ *  96 px to the inch: the size it gives, or with both, the largest that
+ *  fits in both, as the diagram keeps its shape; or undefined, for none */
+export function sizedScale(width: number, height: number, size: DiagramSize): number | undefined {
+  const byWidth = size.width !== undefined ? size.width * 96 / width : Infinity;
+  const byHeight = size.height !== undefined ? size.height * 96 / height : Infinity;
+  const scale = Math.min(byWidth, byHeight);
+  return scale === Infinity ? undefined : scale;
 }
 
 /** `value` as a YAML scalar in single quotes, which yamlScalar reads back
