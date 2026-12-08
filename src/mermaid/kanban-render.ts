@@ -39,7 +39,8 @@ function card(out: Shape[], task: KanbanTask, x: number, y: number, w: number): 
   const h = 2 * pad + titleH + metaH;
 
   out.push({ kind: 'rect', x, y, w, h, r: K.cardRadius, paint: { fill: K.cardFill, stroke: K.cardStroke, strokeWidth: K.cardStrokeWidth } });
-  const color = task.priority === undefined ? undefined : K.priority[task.priority];
+  // Only a priority it has a color for: not a name every object has
+  const color = task.priority !== undefined && Object.hasOwn(K.priority, task.priority) ? K.priority[task.priority as keyof typeof K.priority] : undefined;
   if (color) {
     const lx = x + K.priorityInset;
     out.push({ kind: 'line', x1: lx, y1: y + K.priorityInset, x2: lx, y2: y + h - K.priorityInset, paint: { stroke: color, strokeWidth: K.priorityWidth } });

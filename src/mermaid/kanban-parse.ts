@@ -34,7 +34,7 @@
 // directive, sets the columns' width; its
 // `ticketBaseUrl`, a link, isn't drawn, and nothing else there is read.
 
-import { decodeLabel, MermaidError, withoutDirectives } from './common';
+import { decodeBreaksAndEntities, dropEmphasis, MermaidError, withoutDirectives } from './common';
 import { diagramConfig } from './diagram-config';
 import { THEME } from './theme';
 
@@ -105,9 +105,10 @@ function unexpectedAt(src: string, pos: number, line: number): MermaidError {
  *  with `markdown` false, a ticket's or an assignee's, as entity codes and
  *  <br> alone */
 function display(raw: string, markdown = true): string {
-  // A \n is text: Mermaid's markdown keeps it, where a markdown string's
-  // reading (decodeLabel) would break the line there
-  const decoded = markdown ? raw.split('\\n').map(p => decodeLabel('`' + p + '`')).join('\\n') : decodeLabel(raw);
+  // Emphasis dropped across the whole label; a \n is text, as Mermaid's
+  // markdown keeps it, where a markdown string's reading would break the
+  // line there. A ticket's or an assignee's is as written, backticks too
+  const decoded = decodeBreaksAndEntities(markdown ? dropEmphasis(raw) : raw);
   const lines = decoded.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
   // Empty lines off both ends, counted rather than matched, as a pattern
   // for those at the end retries at each break of a long run inside
@@ -492,12 +493,13 @@ function sectionWidth(frontMatter: string | undefined, whole: string): number {
 export function parseKanban(source: string, firstLine = 1, frontMatter?: string, whole = source): KanbanBoard {
   // Directives out, each line numbered from where it starts in the source:
   // lexed from line 1, then numbered so
-  const { lines: kept, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
+  const { lines: kept, starts, lineAt } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
   const src = kept.join('\n');
   const lineOf = (l: number) => firstLine + starts[l - 1];
   let tokens: Token[];
   try {
-    tokens = lex(src, 1).map(t => ({ ...t, line: lineOf(t.line) }));
+    // Each token's line where it starts, past a directive over lines too
+    tokens = lex(src, 1).map(t => ({ ...t, line: firstLine + lineAt(t.at) }));
   } catch (e) {
     if (e instanceof MermaidError && e.line) throw new MermaidError(e.message.slice(0, -(' (line ' + e.line + ')').length), lineOf(e.line));
     throw e;
@@ -567,7 +569,13 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string,
     // A statement ends at a line break, a comment or the end
     if (i < tokens.length && tokens[i].t !== 'stop') unexpected(tokens[i]);
   }
-  // A column holds every task of the columns with its id
+  // A column holds every task of the columns with its id: those it draws
+  // counted against the limit before they're gathered
+  const byId = new Map<string, number>();
+  for (const s of sections) byId.set(s.id, (byId.get(s.id) ?? 0) + s.tasks.length);
+  let drawn = 0;
+  for (const s of sections) drawn += byId.get(s.id)!;
+  if (drawn > MAX_TASKS) throw new MermaidError('Too many tasks to draw (at most ' + MAX_TASKS + '), counting each column that shares an id as holding the tasks of all of them');
   const columns = sections.map(s => ({
     id: s.id, label: s.label, tasks: sections.filter(o => o.id === s.id).flatMap(o => o.tasks),
   }));

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import JSZip from 'jszip';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
 import { MermaidError } from './common';
@@ -117,6 +118,24 @@ describe('kanban boards: reading', () => {
     expect(error('kanban\n  Todo\n  %%{init: {\n  }}%%\n    a[Task]\n  ]')).toBe('Unexpected "]" (line 6)');
     // A comment's error line too, on a directive's lines: from the source
     expect(error('kanban\n  %%{init: {\n  }}%%\n  Todo\n    a[x]@{ shape: Bad }')).toBe('No such shape: Bad. Shape names should be lowercase. (line 5)');
+  });
+
+  it('counts a line past a directive over lines in its line from the source', () => {
+    expect(error('kanban\n  Todo\n    a[x]%%{init: {\n}}%%@{ shape: Bad }')).toBe('No such shape: Bad. Shape names should be lowercase. (line 4)');
+  });
+
+  it('counts the cards columns sharing an id draw against the task limit', () => {
+    // 600 tasks written, each of the two columns drawing all 600
+    const half = Array.from({ length: 300 }, (_, i) => '    t' + i).join('\n');
+    expect(error('kanban\n  c[One]\n' + half + '\n  c[Two]\n' + half.split('t').join('u'))).toMatch(/^Too many tasks to draw \(at most 1000\)/);
+    // Fewer, drawn
+    expect(error('kanban\n  c[One]\n    a\n  c[Two]\n    b')).toBe('');
+  });
+
+  it('drops a label\'s markdown emphasis around a written \\n, and keeps a ticket\'s backticks', () => {
+    expect(parseKanban('kanban\n  Todo\n    a[**C:\\new**]').columns[0].tasks[0].label).toBe('C:\\new');
+    const t = parseKanban("kanban\n  Todo\n    a[x]@{ ticket: '`OPS-42`', assigned: '`me`' }").columns[0].tasks[0];
+    expect([t.ticket, t.assigned]).toEqual(['`OPS-42`', '`me`']);
   });
 
   it('takes the column width from an init directive or flow-style front matter too, as Mermaid does', () => {
@@ -297,6 +316,14 @@ describe('kanban boards: reading', () => {
 });
 
 describe('kanban boards: drawing', () => {
+  it('marks only the priorities it knows, not a name objects have, as constructor', () => {
+    for (const p of ['constructor', 'toString', '__proto__']) {
+      const r = renderMermaid('kanban\n  Todo\n    a[x]@{ priority: ' + p + ' }');
+      expect(r.ok ? '' : r.error, p).toBe('');
+      if (r.ok) expect(r.diagram.scene.shapes.filter(x => x.kind === 'line'), p).toEqual([]);
+    }
+  });
+
   it('puts columns side by side in the order written, each as wide as the section width, and cards in them', () => {
     const s = scene(FULL);
     const cols = ['Todo', 'In progress', 'Ready for deploy', 'Ready for test', 'Done', "Can't reproduce"].map(l => rectOf(s, l));
@@ -420,6 +447,10 @@ describe('kanban boards: as a whole', () => {
     const md = 'Before.\n\n```mermaid\n' + FULL + '\n```\n\nAfter.\n';
     const { docx, warnings } = await convertMdToDocx(md);
     expect(warnings).toEqual([]);
+    // Drawn: a PNG with its SVG beside it
+    const zip = await JSZip.loadAsync(docx);
+    expect(Object.keys(zip.files).filter(f => f.startsWith('word/media/')).sort()).toEqual(['word/media/image0.png', 'word/media/image1.svg']);
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('<w:drawing>');
     expect((await convertDocx(docx)).markdown).toBe(md);
   });
 });

@@ -23,8 +23,14 @@ export class MermaidError extends Error {
 export function decodeLabel(raw: string): string {
   let s = raw;
   const md = /^`([\s\S]*)`$/.exec(s);
-  if (md) s = md[1].replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^\w*])[*_]([^*_]+)[*_](?![\w*])/g, '$1$2');
+  if (md) s = dropEmphasis(md[1]);
   return decodeBreaksAndEntities(s).replace(/\\n/g, md ? '\n' : '\\n');
+}
+
+/** A markdown string's text with its ** / * / _ emphasis markers dropped,
+ *  as its text is drawn plain */
+export function dropEmphasis(text: string): string {
+  return text.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^\w*])[*_]([^*_]+)[*_](?![\w*])/g, '$1$2');
 }
 
 /** `<br>` as a line break, and Mermaid's entity codes (#quot;, #9829;) and
