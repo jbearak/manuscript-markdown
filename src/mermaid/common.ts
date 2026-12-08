@@ -363,6 +363,22 @@ export function directiveEnds(text: string): (at: number) => number {
   };
 }
 
+/** `text` with each %%{ through the first }%% after it blanked but for
+ *  its line breaks, as `text.replace(/%%\{[\s\S]*?\}%%/g, ...)` would,
+ *  in one pass: that pattern tries to the end from each %%{ with no }%%
+ *  after it */
+export function blankDirectives(text: string): string {
+  let out = '', from = 0;
+  for (let at = text.indexOf('%%{'); at >= 0; at = text.indexOf('%%{', from)) {
+    const close = text.indexOf('}%%', at + 3);
+    // None after this %%{, so none after a later one either
+    if (close < 0) break;
+    out += text.slice(from, at) + text.slice(at, close + 3).replace(/[^\n]/g, '');
+    from = close + 3;
+  }
+  return out + text.slice(from);
+}
+
 /** `text` with each run of blanks holding a line break as one space, in
  *  one pass. A pattern for blanks, a line break and blanks would try each
  *  start in a long run of blanks with no line break */

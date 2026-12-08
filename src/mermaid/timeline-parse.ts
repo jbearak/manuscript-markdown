@@ -20,7 +20,7 @@
 // event, `10:30` in a period) and `timeline` past the header are errors,
 // with their line.
 
-import { decodeLabel, MermaidError } from './common';
+import { blankDirectives, decodeLabel, MermaidError } from './common';
 
 export interface TimelinePeriod {
   label: string;
@@ -66,8 +66,7 @@ function display(raw: string): string {
 /** The timeline `source` holds, its header on line `firstLine` */
 export function parseTimeline(source: string, firstLine = 1): Timeline {
   // Directives and comment lines out, their line breaks kept
-  const src = source.replace(/\r\n?/g, '\n')
-    .replace(/%%\{[\s\S]*?\}%%/g, m => m.replace(/[^\n]/g, ''))
+  const src = blankDirectives(source.replace(/\r\n?/g, '\n'))
     .replace(/^[ \t]*%%(?!\{)[^\n]+/gm, '');
   const timeline: Timeline = { direction: 'LR', sections: [] };
   let section: TimelineSection | undefined;
