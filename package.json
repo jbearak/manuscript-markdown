@@ -1589,7 +1589,7 @@
           ],
           "enumDescriptions": [
             "Draw Mermaid diagrams with VS Code's own renderer, in the color theme, every kind of diagram Mermaid has",
-            "Draw Mermaid diagrams as Word and PDF export draws them, in the document's diagram-font, with Open Diagram; a diagram export can't draw shows as its code"
+            "Draw Mermaid diagrams as Word and PDF export draws them, in the document's diagram-font; a diagram export can't draw shows as its code"
           ],
           "default": "vscode",
           "markdownDescription": "How the Markdown preview draws Mermaid diagrams. Word and PDF export always draws them as exported. Where VS Code has no Mermaid renderer of its own (before VS Code 1.121, or with its Mermaid extension disabled), the preview draws them as exported."
