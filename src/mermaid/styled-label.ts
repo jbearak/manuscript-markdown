@@ -172,7 +172,7 @@ function emphasis(tokens: Token[]): Token[] {
   const openers: Delim[] = [];
   // CommonMark's rule of three: where either run may both open and
   // close, their lengths may not sum to a multiple of 3 unless both are
-  // one (so *foo**bar stays as written). The floor is kept by what a
+  // multiples of 3 (so *foo**bar stays as written). The floor is kept by what a
   // closer may match: its kind, whether it may open, its length mod 3
   const floor = new Map<string, number>();
   const matches = (o: Delim, c: Delim) => o.ch === c.ch
