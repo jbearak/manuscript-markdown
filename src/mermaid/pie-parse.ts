@@ -9,7 +9,7 @@
 // %%{…}%% directives are read and dropped. Anything else is an error, with
 // its line.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeLabel, joinLines, MermaidError } from './common';
 
 export interface PieSlice {
   label: string;
@@ -53,7 +53,7 @@ function unquote(quoted: string): string {
 /** A label as drawn: its entity codes read, and its line breaks as
  *  spaces, as a legend's line is one */
 function display(label: string): string {
-  return decodeLabel(label).replace(/\s*\n\s*/g, ' ');
+  return joinLines(decodeLabel(label));
 }
 
 /** The pie chart `source` holds, its header on line `firstLine` */

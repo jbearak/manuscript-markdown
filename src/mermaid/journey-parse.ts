@@ -13,7 +13,7 @@
 // whatever follows. A score is any number JavaScript's Number reads, as
 // Mermaid's is; one that isn't a number, or is blank, is an error.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeLabel, joinLines, MermaidError } from './common';
 
 export interface JourneyTask {
   name: string;
@@ -70,7 +70,7 @@ export function parseJourney(source: string, firstLine = 1): JourneyChart {
     const end = src.indexOf('\n', pos);
     throw new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).trim() + '"', line);
   };
-  const oneLine = (raw: string) => decodeLabel(raw.trim()).replace(/\s*\n\s*/g, ' ');
+  const oneLine = (raw: string) => joinLines(decodeLabel(raw.trim()));
 
   take(/\s*/y);
   if (take(/journey/iy) === undefined) unexpected();

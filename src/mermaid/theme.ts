@@ -243,6 +243,65 @@ export const THEME = {
     titleGap: 12,
     margin: 10,
   },
+  treemap: {
+    /** Mermaid's canvas (nodeWidth by nodeHeight, times ten) is scaled to
+     *  this width where it's wider, a 6.5-inch column */
+    fitWidth: 624,
+    /** A section's header band, and the room round its rows, in px of
+     *  Mermaid's canvas, as are the strokes and header offsets below */
+    headerHeight: 25,
+    sectionPad: 10,
+    /** A palette color is first lightened to this share of itself, as
+     *  Mermaid's section colors are pastel; then a section is drawn at 60%
+     *  over what is behind it and a leaf at 30% over its section, as
+     *  Mermaid's opacities draw them */
+    pastel: 0.5,
+    sectionTint: 0.6,
+    leafTint: 0.3,
+    /** A section's outline: its color this much toward black, at 40% */
+    peerShade: 0.25,
+    sectionStrokeTint: 0.4,
+    sectionStrokeWidth: 2,
+    leafStrokeWidth: 3,
+    /** The least a header band is, in the picture's px, for its name */
+    minBand: 15,
+    /** The least width or height a box with a value is drawn at */
+    hairline: 0.5,
+    /** Leaves at the top level, outside any section */
+    plainColor: '#50617d',
+    textColor: '#1b2430',
+    lightText: '#ffffff',
+
+    sectionFontSize: 12,
+    sectionValueFontSize: 10,
+    sectionLabelX: 6,
+    sectionValueRight: 10,
+    labelValueGap: 10,
+
+    /** A leaf's name starts at this size and shrinks to fit its box, its
+     *  value 0.6 of it; with more leaves than complexLeaves, the smaller
+     *  sizes */
+    leafFontSize: 24,
+    leafValueMax: 17,
+    leafMinFontSize: 7,
+    leafPad: 4,
+    leafMinRoom: 10,
+    leafSpacing: 2,
+    complexLeaves: 20,
+    complexFontSize: 14,
+    complexValueMax: 12,
+    complexMinFontSize: 6,
+    complexPad: 2,
+    complexMinRoom: 8,
+    complexSpacing: 1,
+    minValueFontSize: 6,
+    valueShare: 0.6,
+
+    titleFontSize: 16,
+    titleLineHeight: 20,
+    titleGap: 10,
+    margin: 8,
+  },
   xychart: {
     /** The picture's size, the plot taking what the title, axes and
      *  legend leave; Mermaid's is 700 by 500, this fits a 6.5-inch column */

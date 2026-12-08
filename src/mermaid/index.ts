@@ -45,6 +45,8 @@ import { renderVenn } from './venn-render';
 import { withTypeface } from './text-metrics';
 import { parseTimeline } from './timeline-parse';
 import { renderTimeline } from './timeline-render';
+import { parseTreemap, treemapTotal } from './treemap-parse';
+import { renderTreemap } from './treemap-render';
 import { DEFAULT_TYPEFACE, diagramTypeface, type Typeface } from './typeface';
 import { parseXYChart } from './xychart-parse';
 import { renderXYChart } from './xychart-render';
@@ -240,7 +242,12 @@ const KINDS: DiagramKind[] = [
       return chart.axes.length === 0 ? undefined : renderRadar(chart);
     },
   },
-  { header: /^treemap(-beta)?\b/, kind: 'treemap' },
+  {
+    header: /^treemap(-beta)?\b/, kind: 'treemap', draw: (body, firstLine, frontMatter, source) => {
+      const chart = parseTreemap(body, firstLine, frontMatter, source);
+      return treemapTotal(chart.nodes) > 0 ? renderTreemap(chart) : undefined;
+    },
+  },
   {
     header: /^venn-beta\b/, kind: 'Venn diagram', draw: (body, firstLine, frontMatter) => {
       const chart = parseVenn(body, firstLine, frontMatter);

@@ -17,6 +17,27 @@ export interface DiagramConfig {
   title?: string;
   /** Each setting's value as written: `false`, `2`, `trunk` */
   settings: Map<string, string>;
+  /** The settings whose values are strings: in YAML, quoted or a plain
+   *  scalar that isn't a number, boolean or null; in a directive, a JSON
+   *  string. Some settings Mermaid reads only as one (a treemap's
+   *  valueFormat) */
+  strings: Set<string>;
+}
+
+/** A plain YAML scalar that YAML reads as no string: a number, a
+ *  boolean or null (YAML 1.2's core schema) */
+const YAML_NON_STRING = /^(?:[-+]?(?:\.\d+|\d+(?:\.\d*)?)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|true|True|TRUE|false|False|FALSE|null|Null|NULL|~|)$/;
+
+/** Whether YAML reads scalar `raw` as written, before any comment (a #
+ *  at the start or after a blank), as a string */
+function yamlString(raw: string): boolean {
+  const text = raw.trim();
+  if (text.startsWith('"') || text.startsWith("'")) return true;
+  let end = text.length;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '#' && (i === 0 || text[i - 1] === ' ' || text[i - 1] === '\t')) { end = i; break; }
+  }
+  return !YAML_NON_STRING.test(text.slice(0, end).trim());
 }
 
 /** Where a key's value lies, as far as this reader cares: at the top (where
@@ -27,17 +48,20 @@ const enum At { Top, Config, Type, Other }
 /** The settings of diagram type `type` (as in `gitGraph`) from the front
  *  matter's YAML `frontMatter` and the directives in `source` */
 export function diagramConfig(type: string, frontMatter: string | undefined, source: string): DiagramConfig {
-  const config: DiagramConfig = { settings: new Map() };
+  const config: DiagramConfig = { settings: new Map(), strings: new Set() };
   const inside = (at: At, key: string): At =>
     at === At.Top && key === 'config' ? At.Config : at === At.Config && key === type ? At.Type : At.Other;
   const scalar = (at: At, key: string, raw: string) => {
     const value = yamlScalar(raw) ?? '';
     if (value === '') return;
     if (at === At.Top && key === 'title') config.title = value;
-    else if (at === At.Type) config.settings.set(key, value);
+    else if (at === At.Type) {
+      config.settings.set(key, value);
+      if (yamlString(raw)) config.strings.add(key); else config.strings.delete(key);
+    }
   };
   readYaml(frontMatter ?? '', inside, scalar);
-  readDirectives(type, source, config.settings);
+  readDirectives(type, source, config);
   return config;
 }
 
@@ -238,14 +262,14 @@ function fold(lines: readonly string[]): string {
 }
 
 /** The type's settings the init directives in `source` give, over those
- *  in `settings`, as Mermaid 12's detectInit reads them: each %%{…}%% whose
+ *  in `config` (and which are strings), as Mermaid 12's detectInit reads them: each %%{…}%% whose
  *  name is init or initialize (an unclosed one runs to the end), its single
  *  quotes double ones; nothing after the name (or its colon) is null, a
  *  word is no object, and anything else is JSON, where one that isn't
  *  leaves them all unread. A lone directive's `config` object is the type's
  *  settings in place of its `<type>` one; where there are several, their
  *  `<type>` objects are merged in turn and `config` is dropped */
-function readDirectives(type: string, source: string, settings: Map<string, string>): void {
+function readDirectives(type: string, source: string, config: DiagramConfig): void {
   const inits: unknown[] = [];
   // A directive's name, and its colon, after %%{
   const NAME = /\s*(\w+)\s*:?\s*/y;
@@ -269,11 +293,21 @@ function readDirectives(type: string, source: string, settings: Map<string, stri
   const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
   const lone = inits.length === 1 ? object(inits[0]) : undefined;
   const objects = lone && lone.config !== undefined ? [lone.config] : inits.map(a => object(a)?.[type]);
+  // A lone directive's null is put over the front matter's setting, as
+  // Mermaid merges them; several directives' are skipped, as Mermaid's
+  // assignWithDepth skips them
+  const drop = (k?: string) => {
+    for (const k2 of k === undefined ? [...config.settings.keys()] : [k]) { config.settings.delete(k2); config.strings.delete(k2); }
+  };
   for (const value of objects) {
+    if (value === null && inits.length === 1) drop();
     const o = object(value);
     if (!o) continue;
     for (const [k, v] of Object.entries(o)) {
-      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') settings.set(k, String(v));
+      if (v === null && inits.length === 1) drop(k);
+      if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') continue;
+      config.settings.set(k, String(v));
+      if (typeof v === 'string') config.strings.add(k); else config.strings.delete(k);
     }
   }
 }
