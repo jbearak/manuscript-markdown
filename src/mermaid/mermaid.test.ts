@@ -519,6 +519,8 @@ describe('size', () => {
     const big = await extent(fence('%%| fig-width: 20\n'));
     expect(big.width).toBeCloseTo(6.5, 4);
     expect(big.warnings).toEqual(['A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text.']);
+    expect((await extent(fence('%%| fig-width: 6.505\n'))).warnings).toEqual(big.warnings);
+    expect((await extent(fence('%%| fig-width: 6.5\n'))).warnings).toEqual([]);
     const bad = await extent(fence('%%| fig-width: wide\n'));
     expect(bad.width).toBeCloseTo((await extent(fence(''))).width, 6);
     expect(bad.warnings).toEqual(['A Mermaid diagram\'s fig-width is a size in inches, a number above 0, as %%| fig-width: 4, so it\'s ignored.']);

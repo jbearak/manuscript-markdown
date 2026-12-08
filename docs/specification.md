@@ -1004,7 +1004,7 @@ flowchart TB
 ```
 ````
 
-With one, the other follows from the diagram's shape. With both, the diagram is as large as fits in both, its shape kept. A diagram may be larger than drawn. Without either, it's as large as drawn. Either way, Word export, PDF export and the preview make it smaller where it has to be to fit the page's text: its width, and the page's height, or most of it without a size, leaving room for a caption. Export warns where a size is larger than that, or where a value isn't a number of inches above 0, which it ignores.
+With one, the other follows from the diagram's shape. With both, the diagram is as large as fits in both, its shape kept. A diagram may be larger than drawn. Without either, it's as large as drawn. Either way, Word export and PDF export make it smaller where it has to be to fit the page's text: its width, and the page's height, or most of it without a size, leaving room for a caption. The preview, which has no page, shows it at the same size, narrower where the preview is. Export warns where a size is larger than that, or where a value isn't a number of inches above 0, which it ignores.
 
 A diagram shrunk to fit the page keeps its text in proportion. Where that makes the text most of it is in smaller than 6 pt, export warns that it's too small to read. A diagram that runs from left to right with long labels, as `flowchart LR`, is often several page widths wide: drawing it top to bottom (`flowchart TB`), shortening its labels or putting it in a landscape section (`<!-- landscape -->`) gives its text room. Export doesn't keep the text larger and let the diagram run off the page.
 
