@@ -562,18 +562,19 @@ function linesPath(pts: Point[]): string {
   return pts.map((p, k) => (k ? ' L' : 'M') + num(p.x) + ' ' + num(p.y)).join('');
 }
 
-/** An edge's end mark at `tip`, pointing along `dir` */
-function pushHead(out: Shape[], kind: EdgeEnd, tip: Point, dir: Point, color: string, width: number, size: number): void {
+/** An edge's end mark at `tip`, pointing along `dir`: an arrowhead `size`
+ *  long, a circle or cross `scale` times its size */
+export function pushHead(out: Shape[], kind: EdgeEnd, tip: Point, dir: Point, color: string, width: number, size: number, scale = 1): void {
   const n = { x: -dir.y, y: dir.x };
   if (kind === 'arrow') {
     const half = size * T.arrowWidthRatio / 2;
     const base = { x: tip.x - dir.x * size, y: tip.y - dir.y * size };
     out.push({ kind: 'polygon', points: [[tip.x, tip.y], [base.x + n.x * half, base.y + n.y * half], [base.x - n.x * half, base.y - n.y * half]], paint: { fill: color, stroke: color, strokeWidth: Math.min(width, 1) } });
   } else if (kind === 'circle') {
-    const r = T.circleHead;
+    const r = T.circleHead * scale;
     out.push({ kind: 'ellipse', cx: tip.x - dir.x * r, cy: tip.y - dir.y * r, rx: r, ry: r, paint: { fill: THEME.background, stroke: color, strokeWidth: width } });
   } else if (kind === 'cross') {
-    const s = T.crossHead / 2;
+    const s = T.crossHead / 2 * scale;
     const c = { x: tip.x - dir.x * s * 1.4, y: tip.y - dir.y * s * 1.4 };
     const u = { x: (dir.x + n.x) * s * 0.7071, y: (dir.y + n.y) * s * 0.7071 }, v = { x: (dir.x - n.x) * s * 0.7071, y: (dir.y - n.y) * s * 0.7071 };
     const paint = { fill: 'none', stroke: color, strokeWidth: Math.max(width, 1.5) };

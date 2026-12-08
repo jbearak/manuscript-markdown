@@ -766,6 +766,16 @@ export const THEME = {
     titleGap: 12,
     margin: 10,
   },
+  /** Block diagrams: blocks, edges and composites as flowcharts draw
+   *  nodes, edges and subgraphs */
+  block: {
+    /** Between blocks in a grid and inside a composite's sides, as
+     *  Mermaid's block padding */
+    padding: 8,
+    /** Around a block arrow's label */
+    arrowPad: 8,
+    margin: 8,
+  },
   requirement: {
     typeFontSize: 12.5,
     typeLineHeight: 16,
