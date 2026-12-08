@@ -559,20 +559,25 @@ describe('the grammar and cross-references', () => {
     fc.assert(
       fc.property(fc.array(piece, { minLength: 1, maxLength: 12 }), pieces => {
         const line = pieces.join('');
-        // A link's or a reference's brackets, which export reads by the
+        // A link's or a reference's brackets (a definition's, in a block
+        // quote too), which export reads by the
         // document's definitions and destinations, which the grammar can't,
         // an HTML link's text, after an <a> tag, or an email address's in
         // an autolink, as <me@fig-map>, which export reads none in either,
         // and a citation, whose text the grammar is injected into too, as
-        // into all text, which it can't tell from its own
-        if (/\][([]/.test(line) || /^\s*\[[^\]]*\]:/.test(line) || /<a[\s>]/i.test(line) || /<[^<>\s]*@[^<>\s]*>/.test(line)
-          || parseMd(line).some(token => token.runs?.some(run => run.type === 'citation'))) return true;
+        // into all text, which it can't tell from its own, and code, as a
+        // line opening a ~~~ fence, in a block quote too, and an HTML
+        // block, as <!x, which export reads none in either
+        if (/\][([]/.test(line) || /^\s*(?:>\s*)*\[[^\]]*\]:/.test(line) || /<a[\s>]/i.test(line) || /<[^<>\s]*@[^<>\s]*>/.test(line)
+          || /^\s*(?:>\s*)*~~~/.test(line)
+          || parseMd(line).some(token => token.type === 'code_block' || token.runs?.some(run => run.type === 'citation' || run.rawHtml))) return true;
         const colored = coloredKeys(line);
         const read = readKeys(line);
         if (JSON.stringify(colored) !== JSON.stringify(read)) throw new Error(JSON.stringify(line) + ' colored ' + JSON.stringify(colored) + ', not ' + JSON.stringify(read));
         return true;
       }),
-      { numRuns: 3000 }
+      // Lines the property once drew at random
+      { numRuns: 3000, examples: [['>', '[', '@', ']', ':', '@Fig-', 'a'], ['~', '~', '~', '@', 'fig-', 'fig-', '@'], ['<', '!', 'B', '=', '@Fig-', 'x@', '@'], ['>', '~', '~', '~', '@tbl-', 'a']].map(pieces => [pieces]) }
     );
   });
 });
