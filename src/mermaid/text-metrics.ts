@@ -169,7 +169,7 @@ export function wrapLabel(text: string, size: number, maxWidth: number, bold = f
       const mid = (lo + hi) / 2;
       if (wrapText(line, size, mid, bold).length <= lines.length) hi = mid; else lo = mid;
     }
-    pushAll(out, evenLines(lineWords(line), lines.length, hi, size, bold) ?? wrapText(line, size, hi, bold));
+    pushAll(out, evenLines(lineWords(line), lines.length, hi, size, bold) ?? lines);
   }
   return out;
 }
@@ -178,7 +178,7 @@ export function wrapLabel(text: string, size: number, maxWidth: number, bold = f
  *  they can be: the least sum of the squares of each line's room left,
  *  so the words spread over the lines rather than filling the first ones,
  *  as wrapText does, and leaving a word alone on the last. Undefined for
- *  more words than a label has, which wrapText breaks as it would. */
+ *  more words than a label has, which keeps wrapText's lines. */
 function evenLines(words: readonly string[], count: number, width: number, size: number, bold: boolean): string[] | undefined {
   const n = words.length;
   if (n > 64) return undefined;
