@@ -77,6 +77,15 @@ describe('decodeStyledLabel', () => {
     expect(decodeStyledLabel('a</b> b')).toEqual({ text: 'a b' });
     expect(decodeStyledLabel('#quot;<b>x</b>#quot;')).toEqual({ text: '"x"', spans: [{ text: '"' }, { text: 'x', bold: true }, { text: '"' }] });
   });
+  it('reads a label of many delimiters or tags in time near its length', () => {
+    for (const raw of ['`' + '*'.repeat(20000) + ' a*'.repeat(20000) + '`', '`' + 'a* '.repeat(40000) + '`', '<b>'.repeat(20000) + 'x' + '</i>'.repeat(20000)]) {
+      const start = performance.now();
+      decodeStyledLabel(raw);
+      // Each takes some milliseconds; looking back over every delimiter or
+      // tag for each would take seconds
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+  });
 });
 
 describe('parseFontSize', () => {

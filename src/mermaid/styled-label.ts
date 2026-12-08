@@ -73,12 +73,21 @@ export function decodeStyledLabel(raw: string): StyledLabel {
   // dropped, as a browser drops it)
   const spans: LabelSpan[] = [];
   const stack: Array<{ name: string; style: Omit<LabelSpan, 'text'> }> = [{ name: '', style: {} }];
+  // How many of each name are open, so a close tag with none open is
+  // passed over without looking through the stack
+  const open = new Map<string, number>();
   for (const t of all) {
     if (t.kind === 'open') {
       const outer = stack[stack.length - 1].style;
       stack.push({ name: t.name, style: { ...outer, ...t.style, size: nestSize(outer.size, t.style.size) } });
+      open.set(t.name, (open.get(t.name) ?? 0) + 1);
     } else if (t.kind === 'close') {
-      for (let i = stack.length - 1; i > 0; i--) if (stack[i].name === t.name) { stack.length = i; break; }
+      if (!open.get(t.name)) continue;
+      while (stack.length > 1) {
+        const top = stack.pop()!;
+        open.set(top.name, open.get(top.name)! - 1);
+        if (top.name === t.name) break;
+      }
     } else {
       let text = decodeBreaksAndEntities(t.text);
       if (md) text = text.replace(/\\n/g, '\n');
@@ -155,24 +164,29 @@ function emphasis(tokens: Token[]): Token[] {
     flush();
     offset += s.length;
   }
-  for (let i = 0; i < items.length; i++) {
-    const closer = items[i];
-    if (closer.kind !== 'delim' || !closer.canClose) continue;
-    while (closer.count > 0) {
-      let j = i - 1;
-      for (; j >= 0; j--) {
-        const o = items[j];
-        if (o.kind === 'delim' && o.ch === closer.ch && o.canOpen && o.count > 0) break;
+  // Runs that may open, in order, as CommonMark keeps them: a closer
+  // matches the nearest of its kind, and those between it and its opener
+  // are text after. Below each kind's floor none of that kind is left, so
+  // a label of many runs is read in time near its length
+  const openers: Delim[] = [];
+  const floor: Record<string, number> = { '*': 0, _: 0 };
+  for (const it of items) {
+    if (it.kind !== 'delim') continue;
+    if (it.canClose) {
+      while (it.count > 0) {
+        let j = openers.length - 1;
+        while (j >= floor[it.ch] && openers[j].ch !== it.ch) j--;
+        if (j < floor[it.ch]) { floor[it.ch] = openers.length; break; }
+        const opener = openers[j];
+        const n = opener.count >= 2 && it.count >= 2 ? 2 : 1;
+        const name = n === 2 ? '\0strong' : '\0em';
+        opener.count -= n; it.count -= n;
+        opener.opens.push(name); it.closes.push(name);
+        openers.length = opener.count ? j + 1 : j;
+        for (const ch in floor) floor[ch] = Math.min(floor[ch], openers.length);
       }
-      if (j < 0) break;
-      const opener = items[j] as Delim;
-      const n = opener.count >= 2 && closer.count >= 2 ? 2 : 1;
-      const name = n === 2 ? '\0strong' : '\0em';
-      opener.count -= n; closer.count -= n;
-      opener.opens.push(name); closer.closes.push(name);
-      // Runs between them are text now
-      for (let k = j + 1; k < i; k++) { const d = items[k]; if (d.kind === 'delim') d.canOpen = d.canClose = false; }
     }
+    if (it.canOpen && it.count > 0) openers.push(it);
   }
   const out: Token[] = [];
   for (const it of items) {
