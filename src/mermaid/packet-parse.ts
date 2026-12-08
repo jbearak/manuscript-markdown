@@ -16,7 +16,7 @@
 // rowHeight, showBits, bitOrder, paddingX, paddingY) is read; a value out
 // of range keeps the default. Anything else is an error, with its line.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeLabel, joinLines, MermaidError, withoutDirectives } from './common';
 import { diagramConfig } from './diagram-config';
 
 export interface PacketField {
@@ -59,23 +59,27 @@ const DEFAULTS: PacketSettings = { bitsPerRow: 32, bitWidth: 32, rowHeight: 32, 
  *  init directives in `whole`, each that's in range, and the front
  *  matter's title */
 function frontMatterSettings(frontMatter: string | undefined, whole: string): { title?: string; settings: PacketSettings } {
-  const { title, settings: raw } = diagramConfig('packet', frontMatter, whole);
+  const { title, settings: raw, strings } = diagramConfig('packet', frontMatter, whole);
   const settings = { ...DEFAULTS };
-  const number = (key: string, ok: (n: number) => boolean) => {
+  // One that can be drawn, held to at most `max`, as Mermaid draws sizes
+  // past it; one that can't (0 bits to a row, a box of no height) the default
+  const number = (key: string, ok: (n: number) => boolean, max = Infinity) => {
     const v = raw.get(key);
     const n = v === undefined || v === '' ? NaN : Number(v);
-    return Number.isFinite(n) && ok(n) ? n : undefined;
+    return !Number.isNaN(n) && ok(n) ? Math.min(max, n) : undefined;
   };
-  settings.bitsPerRow = number('bitsPerRow', n => Number.isInteger(n) && n >= 1 && n <= 256) ?? DEFAULTS.bitsPerRow;
-  settings.bitWidth = number('bitWidth', n => n >= 4 && n <= 200) ?? DEFAULTS.bitWidth;
-  settings.rowHeight = number('rowHeight', n => n >= 8 && n <= 200) ?? DEFAULTS.rowHeight;
+  settings.bitsPerRow = number('bitsPerRow', n => n >= 1 && (Number.isInteger(n) || n === Infinity), 1024) ?? DEFAULTS.bitsPerRow;
+  settings.bitWidth = number('bitWidth', n => n >= 4, 200) ?? DEFAULTS.bitWidth;
+  settings.rowHeight = number('rowHeight', n => n > 0, 200) ?? DEFAULTS.rowHeight;
   settings.paddingX = number('paddingX', n => n >= 0 && n < settings.bitWidth) ?? DEFAULTS.paddingX;
   // Bits no wider than Mermaid's paddingX, which would leave a bit's box
   // no width, keep the default width
   if (settings.paddingX >= settings.bitWidth) settings.bitWidth = DEFAULTS.bitWidth;
-  settings.paddingY = number('paddingY', n => n >= 0 && n <= 100) ?? DEFAULTS.paddingY;
+  settings.paddingY = number('paddingY', n => n >= 0, 100) ?? DEFAULTS.paddingY;
+  // As Mermaid's if (showBits): hidden by false or 0, as YAML or JSON
+  // reads them, not by a string
   const showBits = raw.get('showBits');
-  if (showBits === 'true' || showBits === 'false') settings.showBits = showBits === 'true';
+  if (showBits !== undefined && !strings.has('showBits')) settings.showBits = !(/^(?:false|False|FALSE)$/.test(showBits) || Number(showBits) === 0);
   const bitOrder = raw.get('bitOrder');
   if (bitOrder === 'ascending' || bitOrder === 'descending') settings.bitOrder = bitOrder;
   return { title, settings };
@@ -89,14 +93,8 @@ const ACC_DESCR = /accDescr(?:[\t ]*:(?:[^\n]*?(?=%%)|[^\n]*)|\s*\{[^}]*\})/y;
 // A label may run over lines, as Mermaid's may
 const STRING = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/y;
 const INT = /(?:0|[1-9][0-9]*)(?![0-9.])/y;
-// Mermaid drops directives before its lexer sees the text, with this
-// pattern (its directiveRegex), the line break after one staying; a line
-// break inside one is kept as BREAK, which is read as a blank but
-// counted, so later lines keep their numbers
-const DIRECTIVE = /%{2}\{\s*(?:(\w+)\s*:|(\w+))\s*(?:(\w+)|((?:(?!\}%{2}).|\r?\n)*))?\s*(?:\}%{2})?/gi;
-const BREAK = '\uE000';
 // Blanks and a comment to its line's end
-const HIDDEN = /(?:[\t \uE000]+|%%[^\n]*)+/y;
+const HIDDEN = /(?:[\t ]+|%%[^\n]*)+/y;
 const HEADER = /packet(?:-beta)?(?=%%|\s|$)/y;
 
 const ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '0': '\0' };
@@ -104,7 +102,7 @@ const ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t:
 /** A quoted label as drawn: its quotes dropped, its escapes and entity
  *  codes read, <br> and a line break in it a line break */
 function label(quoted: string): string {
-  return decodeLabel(quoted.slice(1, -1).split(BREAK).join('').replace(/\\([\s\S])/g, (_, c: string) => ESCAPES[c] ?? c));
+  return decodeLabel(quoted.slice(1, -1).replace(/\\([\s\S])/g, (_, c: string) => ESCAPES[c] ?? c));
 }
 
 /** The packet diagram `source` holds, its header on line `firstLine`,
@@ -112,25 +110,28 @@ function label(quoted: string): string {
  *  directives in `whole` (the diagram's source, directives before its
  *  header too) */
 export function parsePacket(source: string, firstLine = 1, frontMatter?: string, whole = source): PacketChart {
-  const src = source.replace(/\r\n?/g, '\n').replace(DIRECTIVE, d => d.replace(/[^\n]/g, '').split('\n').join(BREAK));
+  // Directives out, as Mermaid takes them out before its lexer sees the
+  // text, each line numbered from where it starts in the source
+  const { lines: kept, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
+  const src = kept.join('\n');
   const fm = frontMatterSettings(frontMatter, whole);
   const { bitsPerRow } = fm.settings;
   const chart: PacketChart = { settings: fm.settings, fields: [], rows: [] };
   let title: string | undefined;
-  let pos = 0, line = firstLine, blocks = 0;
+  let pos = 0, nl = 0, line = firstLine + starts[0], blocks = 0;
 
   /** What `re` reads at the cursor, which moves past it */
   const take = (re: RegExp): string | undefined => {
     re.lastIndex = pos;
     const m = re.exec(src);
     if (!m) return undefined;
-    for (let i = pos; i < re.lastIndex; i++) if (src[i] === '\n' || src[i] === BREAK) line++;
+    for (let i = pos; i < re.lastIndex; i++) if (src[i] === '\n') line = firstLine + starts[++nl];
     pos = re.lastIndex;
     return m[0];
   };
   const unexpected = (): never => {
     const end = src.indexOf('\n', pos);
-    throw new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).split(BREAK).join('').trim() + '"', line);
+    throw new MermaidError('Unexpected "' + src.slice(pos, end < 0 ? undefined : end).trim() + '"', line);
   };
   // A statement's end: its line's, or the source's
   const endOfLine = () => {
@@ -198,7 +199,7 @@ export function parsePacket(source: string, firstLine = 1, frontMatter?: string,
     let m: string | undefined;
     if ((m = take(TITLE)) !== undefined) {
       // The last is the one; a bare title sets none, as in Mermaid
-      title = decodeLabel(m.slice(5).split(BREAK).join('').trim().replace(/[\t ]{2,}/g, ' ')).replace(/\s*\n\s*/g, ' ');
+      title = joinLines(decodeLabel(m.slice(5).trim().replace(/[\t ]{2,}/g, ' ')));
     } else if (take(ACC_TITLE) === undefined && take(ACC_DESCR) === undefined) {
       if (src[pos] === '+' || /[0-9]/.test(src[pos])) {
         INT.lastIndex = pos;

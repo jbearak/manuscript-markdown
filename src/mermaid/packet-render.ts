@@ -18,6 +18,7 @@
 // its column stays inside the picture. A bit number that would run into
 // another on its row is left out, a box's first bit kept over its last.
 
+import { shapesBounds, translate } from './drawing';
 import type { PacketChart } from './packet-parse';
 import type { Scene, Shape } from './scene';
 import { linesWidth, textWidth, wrapText } from './text-metrics';
@@ -43,9 +44,16 @@ function fitLabel(text: string, w: number, h: number): { lines: string[]; size: 
   const all = wrapText(text, size, maxW, false, true);
   const lines = all.slice(0, Math.max(1, Math.floor(maxH / lineHeight)));
   if (lines.length < all.length) {
+    // The longest start of its last line that fits with the ellipsis,
+    // found by halves: a longer start is never narrower
     const chars = Array.from(lines[lines.length - 1]);
-    while (chars.length && textWidth(chars.join('') + '…', size) > maxW) chars.pop();
-    lines[lines.length - 1] = chars.join('') + '…';
+    const cut = (n: number) => chars.slice(0, n).join('') + '…';
+    let lo = 0, hi = chars.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (textWidth(cut(mid), size) <= maxW) lo = mid; else hi = mid - 1;
+    }
+    lines[lines.length - 1] = cut(lo);
   }
   if (size > maxH || linesWidth(lines, size) > maxW) return undefined;
   return { lines, size, lineHeight };
@@ -56,8 +64,15 @@ export function renderPacket(chart: PacketChart): Scene {
   // Room above each row for its bit numbers, which Mermaid adds to paddingY
   const gapY = showBits ? Math.max(paddingY + K.bitBand, K.bitLineHeight + 1) : paddingY;
   const rowStep = rowHeight + gapY;
-  const width = bitWidth * bitsPerRow + 2;
+  let width = bitWidth * bitsPerRow + 2;
   const shapes: Shape[] = [];
+  // A field's parts on full rows share a box size: each size fitted once
+  const fits = new Map<string, ReturnType<typeof fitLabel>>();
+  const fitted = (text: string, w: number, h: number) => {
+    const key = w + ' ' + h + ' ' + text;
+    if (!fits.has(key)) fits.set(key, fitLabel(text, w, h));
+    return fits.get(key);
+  };
 
   chart.rows.forEach((row, r) => {
     const top = r * rowStep + gapY;
@@ -70,7 +85,7 @@ export function renderPacket(chart: PacketChart): Scene {
       const w = bits * bitWidth - paddingX;
       shapes.push({ kind: 'rect', x, y: top, w, h: rowHeight, paint: { fill: K.blockFill, stroke: K.blockStroke, strokeWidth: K.blockStrokeWidth } });
       if (part.label.trim()) {
-        const fit = fitLabel(part.label, w, rowHeight);
+        const fit = fitted(part.label, w, rowHeight);
         if (fit) shapes.push({ kind: 'text', x: x + w / 2, y: top + rowHeight / 2, lines: fit.lines, size: fit.size, lineHeight: fit.lineHeight, color: K.textColor, anchor: 'middle' });
       }
       if (!showBits) continue;
@@ -110,5 +125,10 @@ export function renderPacket(chart: PacketChart): Scene {
   } else {
     height += gapY;
   }
+  // Wider where a bit number or the title's character is wider than the
+  // columns, so nothing is cut off
+  const { minX, maxX } = shapesBounds(shapes);
+  if (minX < 0) { for (const sh of shapes) translate(sh, -minX, 0); width -= minX; }
+  width = Math.max(width, maxX - Math.min(0, minX));
   return { width, height, background: THEME.background, shapes };
 }

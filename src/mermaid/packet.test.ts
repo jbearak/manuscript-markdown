@@ -116,6 +116,28 @@ describe('packet diagrams: reading', () => {
     expect(parse('\n  0: "a"', 'packet:\n  bitsPerRow: 8\nconfig:\n  packet:\n    bitsPerRow: 0\n    bitWidth: wide\n    paddingX: 32\n    showBits: maybe\n    bitOrder: up\n  gantt:\n    rowHeight: 50').settings).toEqual(defaults);
   });
 
+  it('reads showBits as Mermaid does: hidden only where it is falsy', () => {
+    const bits = (v: string) => parse('\n  0: "a"', 'config:\n  packet:\n    showBits: ' + v).settings.showBits;
+    expect([bits('FALSE'), bits('False'), bits('0'), bits('"false"'), bits('true'), bits('maybe')]).toEqual([false, false, false, true, true, true]);
+    const directive = (v: string) => parsePacket('packet\n0: "a"', 1, undefined, '%%{init: {"packet": {"showBits": ' + v + '}}}%%\npacket\n0: "a"').settings.showBits;
+    expect([directive('false'), directive('"false"'), directive('0')]).toEqual([false, true, false]);
+  });
+
+  it('holds sizes past its ranges to their ends, as Mermaid draws them, rather than dropping them', () => {
+    const settings = (fm: string) => parse('\n  0: "a"', 'config:\n  packet:\n' + fm).settings;
+    expect(settings('    bitsPerRow: 512\n    rowHeight: 6')).toMatchObject({ bitsPerRow: 512, rowHeight: 6 });
+    expect(settings('    bitsPerRow: 5000\n    rowHeight: 900\n    bitWidth: 900\n    paddingY: 900')).toMatchObject({ bitsPerRow: 1024, rowHeight: 200, bitWidth: 200, paddingY: 100 });
+  });
+
+  it('drops a directive over lines as Mermaid does, joining the text either side, and keeps a header after one', () => {
+    expect(parse('\n+1%%{init: {\n}}%%6: "A"').fields.map(f => [f.start, f.end])).toEqual([[0, 15]]);
+    // A private-use character in a label is the label's
+    expect(parse('\n0: "ab"').fields[0].label).toBe('ab');
+    expect(renderMermaid('%%{init: {}}%% packet\n0: "a"').ok).toBe(true);
+    expect(renderMermaid('%%{init: {\n}}%% packet-beta\n0: "a"').ok).toBe(true);
+    expect(renderMermaid('%%{init: {}}%% pie\n"a": 1').ok).toBe(true);
+  });
+
   it('refuses gaps, overlaps, backward ranges and zero-bit fields, naming the line', () => {
     expect(error('packet\n  0-16: "test"\n  18-20: "error"')).toBe('Bits 18-20 leave a gap after bit 16: the next field starts at bit 17 (line 3)');
     expect(error('packet\n  +16: "test"\n  18: "error"')).toBe('Bit 18 leaves a gap after bit 15: the next field starts at bit 16 (line 3)');
@@ -297,6 +319,42 @@ describe('packet diagrams: drawing', () => {
       expect(box.x1).toBeLessThanOrEqual(s.width);
     }
   });
+
+  it('widens the picture to hold a bit number or title wider than its columns', () => {
+    const fm = 'config:\n  packet:\n    bitsPerRow: 1\n    bitWidth: 4\n    paddingX: 0';
+    const s = renderPacket(parsePacket('packet\ntitle ABC\n+12: "A"', 1, fm));
+    for (const t of texts(s)) {
+      const box = textBox(t);
+      expect(box.x0).toBeGreaterThanOrEqual(0);
+      expect(box.x1).toBeLessThanOrEqual(s.width);
+    }
+  });
+
+  it('fits long labels and titles in linear time', () => {
+    const growth = (make: (n: number) => string, fm?: string) => {
+      const time = (n: number) => {
+        const src = make(n);
+        let best = Infinity;
+        for (let k = 0; k < 3; k++) {
+          const t = performance.now();
+          renderPacket(parsePacket(src, 1, fm));
+          best = Math.min(best, performance.now() - t);
+        }
+        return best;
+      };
+      time(500);
+      return [time(4000), time(16_000)];
+    };
+    // Within the 50,000 characters a diagram may have
+    for (const [make, fm] of [
+      [(n: number) => 'packet\n0-31: "WWW' + '́'.repeat(n) + '\nX"', 'config:\n  packet:\n    rowHeight: 11'],
+      [(n: number) => 'packet\n0-2047: "' + 'word '.repeat(n / 5) + '"', undefined],
+      [(n: number) => 'packet\ntitle A' + ' '.repeat(n) + 'B\n0: "a"', undefined],
+    ] as const) {
+      const [small, large] = growth(make, fm);
+      expect(large).toBeLessThan(8 * small + 20);
+    }
+  }, 60000);
 
   it('draws as part of renderMermaid, alike each time, and draws its PNG', () => {
     const src = '---\ntitle: "TCP Packet"\n---\npacket' + TCP;
