@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
-import { textWidth, wrapText } from './text-metrics';
+import { renderMermaid } from './index';
+import { textWidth, wrapLabel, wrapText } from './text-metrics';
 
 /** wrapText as it was, each line measured whole for each word, so the
  *  line grown a word at a time is checked against it */
@@ -44,4 +45,39 @@ describe('wrapText', () => {
     const small = time(5000), large = time(20_000);
     expect(large).toBeLessThan(8 * small + 10);
   }, 30000);
+});
+
+describe('wrapLabel', () => {
+  it('wraps a label with no breaks of its own as wrapText does', () => {
+    const text = 'Had she stopped all methods before she became pregnant?';
+    expect(wrapLabel(text, 14, 130)).toEqual(wrapText(text, 14, 130));
+  });
+
+  it('keeps the lines of a label with breaks of its own, up to half again the wrap width', () => {
+    // 201 px at 12.5 px, past the 200 px wrap width
+    expect(wrapLabel('No method, and not asked whether she\nhad stopped: 1995 to 2017–19', 12.5, 200))
+      .toEqual(['No method, and not asked whether she', 'had stopped: 1995 to 2017–19']);
+  });
+
+  it('breaks a line of its own longer than that into even lines, leaving no word alone', () => {
+    const long = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen';
+    expect(textWidth(long, 14)).toBeGreaterThan(300);
+    const lines = wrapLabel('Head\n' + long, 14, 200);
+    expect(lines[0]).toBe('Head');
+    const rest = lines.slice(1);
+    expect(rest).toHaveLength(wrapText(long, 14, 200).length);
+    expect(rest.join(' ')).toBe(long);
+    const widths = rest.map(l => textWidth(l, 14)).sort((a, b) => a - b);
+    expect(widths[widths.length - 1] - widths[0]).toBeLessThan(textWidth('fourteen', 14) + 10);
+    for (const l of rest) expect(l.includes(' ')).toBe(true);
+  });
+
+  it('draws the lines of a flowchart\'s <br> labels as written, in a diamond and on an edge', () => {
+    const r = renderMermaid('flowchart LR\n  why{"Was the reason that she<br>wanted to become pregnant?"}\n  x(["Not planned"])\n'
+      + '  why -->|"No method, and not asked whether she<br>had stopped: 1995 to 2017–19"| x\n');
+    if (!r.ok) throw new Error(r.error);
+    const lines = r.diagram.scene.shapes.flatMap(s => s.kind === 'text' ? [s.lines] : []);
+    expect(lines).toContainEqual(['Was the reason that she', 'wanted to become pregnant?']);
+    expect(lines).toContainEqual(['No method, and not asked whether she', 'had stopped: 1995 to 2017–19']);
+  });
 });

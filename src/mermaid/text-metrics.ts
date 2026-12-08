@@ -6,6 +6,7 @@
 // (CJK, emoji). The typeface is the one of the render under way, which
 // withTypeface sets for it.
 
+import { pushAll } from '../arrays';
 import { FONT_RANGES } from './font-widths';
 import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
 
@@ -142,6 +143,32 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
       else { out.push(current); current = word; units = unitsAfter(0, word, bold); }
     }
     out.push(current!);
+  }
+  return out;
+}
+
+/** A diagram's label's lines: as wrapText has them, except that where the
+ *  label has line breaks of its own, as `<br>`, its lines are its author's,
+ *  who has wrapped it already. Each is kept whole up to half again
+ *  `maxWidth`, a guard against a line that runs on rather than a width to
+ *  wrap at, and one longer is broken into as few lines as wrapText gives it
+ *  at `maxWidth`, as even as they can be, so no word is left alone on a
+ *  line of its own. */
+export function wrapLabel(text: string, size: number, maxWidth: number, bold = false): string[] {
+  if (!text.includes('\n')) return wrapText(text, size, maxWidth, bold);
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
+    if (textWidth(line, size, bold) <= maxWidth * 1.5) { pushAll(out, wrapText(line, size, Infinity, bold)); continue; }
+    const lines = wrapText(line, size, maxWidth, bold);
+    if (lines.length < 2) { pushAll(out, lines); continue; }
+    // The narrowest width that breaks it into no more lines, found by
+    // halves: a narrower width never gives fewer
+    let lo = widestWord(line, size, bold), hi = maxWidth;
+    for (let i = 0; i < 16 && hi - lo > 0.5; i++) {
+      const mid = (lo + hi) / 2;
+      if (wrapText(line, size, mid, bold).length <= lines.length) hi = mid; else lo = mid;
+    }
+    pushAll(out, wrapText(line, size, hi, bold));
   }
   return out;
 }
