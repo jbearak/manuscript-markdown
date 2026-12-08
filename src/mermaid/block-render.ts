@@ -380,19 +380,25 @@ export function renderBlockDiagram(d: BlockDiagram): Scene {
     loopSides.clear();
     taken.length = 0;
     let widened = false;
-    const before = { x: new Map(gapX), y: new Map(gapY), ix: new Map(insetX), iy: new Map(insetY) };
+    const before = { x: new Map(gapX), y: new Map(gapY) };
     for (const id of loops.keys()) {
       const { side, room, need, region, wall } = sideOf(id);
       loopSides.set(id, side);
       taken.push(region);
       if (room >= need || round >= 3) continue;
       const across = side === 'left' || side === 'right';
-      // A composite's side in the way: its inset widened; else the gaps
-      // between the blocks of the composite it's in
-      const [map, owner, was] = wall !== undefined
-        ? [across ? insetX : insetY, wall, (across ? before.ix : before.iy).get(wall) ?? pad]
-        : [across ? gapX : gapY, parentOf.get(id)!, (across ? before.x : before.y).get(parentOf.get(id)!) ?? pad];
-      map.set(owner, Math.max(map.get(owner) ?? pad, was + need - room + 1));
+      if (wall !== undefined) {
+        // A composite's side in the way: its inset made the whole room the
+        // loop needs, as a block is never nearer its side than that. Not
+        // the shortfall added: a composite a wider block stretches keeps
+        // its width, its blocks centered, till its inset outgrows the slack
+        const insets = across ? insetX : insetY;
+        insets.set(wall, Math.max(insets.get(wall) ?? pad, need + 1));
+      } else {
+        // Else the gaps between the blocks of the composite it's in
+        const gaps = across ? gapX : gapY, parent = parentOf.get(id)!;
+        gaps.set(parent, Math.max(gaps.get(parent) ?? pad, ((across ? before.x : before.y).get(parent) ?? pad) + need - room + 1));
+      }
       widened = true;
     }
     if (!widened) break;

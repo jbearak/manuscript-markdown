@@ -558,7 +558,13 @@ describe('block diagrams: layout', () => {
   it('reserves room for a loop as far as its marks move its ends out, widening a composite whose side is in the way', () => {
     // A thick two-headed loop with room for a plain one; a loop in a
     // composite of one column, whose side, not a gap, is in the way
-    for (const [src, fm] of [['block\n  block:g\n    A\n  end\n  A <==> A', 'config:\n  block:\n    padding: 34'], ['block\n  block:g\n    A\n  end\n  A --> A', undefined]] as const) {
+    for (const [src, fm] of [
+      ['block\n  block:g\n    A\n  end\n  A <==> A', 'config:\n  block:\n    padding: 34'],
+      ['block\n  block:g\n    A\n  end\n  A --> A', undefined],
+      // A composite stretched by a wider block in its column, its circle centered
+      ['block\n  columns 1\n  block:g\n    A(("A"))\n  end\n  h["xxxxxxxxxxx"]\n  A <==> A', 'config:\n  block:\n    padding: 4'],
+      ['block\n  columns 1\n  block:g\n    A(["A"])\n  end\n  h["xxxxxxxxxxxxx"]\n  A <==> A', 'config:\n  block:\n    padding: 4'],
+    ] as const) {
       const s = renderBlockDiagram(parseBlockDiagram(src, 1, fm));
       const a = boxOf(s, 'A');
       const frame = s.shapes.filter(x => x.kind === 'rect').map(x => boxOfShape(x)!).find(b => b.x0 < a.x0 - 1 && b.x1 > a.x1 + 1)!;
