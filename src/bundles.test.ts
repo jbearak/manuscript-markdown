@@ -41,14 +41,17 @@ const inputs = async (out: string): Promise<string[]> => {
 const EAGER = ['src/mermaid/info.ts', 'src/mermaid/cell-options.ts', 'src/mermaid/source.ts', 'src/mermaid/xml.ts', 'src/mermaid/load.ts'];
 const RENDERER = ['src/mermaid/index.ts', 'src/mermaid/theme.ts', 'src/mermaid/font-widths.ts', 'src/mermaid/raster.ts', 'src/mermaid/flowchart-render.ts'];
 
+// A package's files, wherever its node_modules is: esbuild names a
+// symlinked install's by the path it resolves to
+const pkg = (name: string, f: string) => f.includes('node_modules/' + name + '/');
 // Each file loaded when it's needed, and the inputs only it may hold
 const LAZY: Record<string, (f: string) => boolean> = {
   'out/mermaid.js': f => f.startsWith('src/mermaid/') && !EAGER.includes(f),
-  'out/pdf.js': f => f === 'src/pdf-export.ts' || f.startsWith('src/pdf/') || f.startsWith('node_modules/pdf-lib/'),
-  'out/xlsx.js': f => f === 'src/xlsx-parser.ts' || f.startsWith('node_modules/@e965/xlsx/'),
-  'out/dta.js': f => f === 'src/dta-parser.ts' || f.startsWith('node_modules/@jbearak/dta-parser/'),
-  'out/citeproc.js': f => f.startsWith('node_modules/citeproc/'),
-  'out/fontkit.js': f => f.startsWith('node_modules/@pdf-lib/fontkit/'),
+  'out/pdf.js': f => f === 'src/pdf-export.ts' || f.startsWith('src/pdf/') || pkg('pdf-lib', f),
+  'out/xlsx.js': f => f === 'src/xlsx-parser.ts' || pkg('@e965/xlsx', f),
+  'out/dta.js': f => f === 'src/dta-parser.ts' || pkg('@jbearak/dta-parser', f),
+  'out/citeproc.js': f => pkg('citeproc', f),
+  'out/fontkit.js': f => pkg('@pdf-lib/fontkit', f),
 };
 // What the renderer's PNGs share with PDF export: font files and PNG writing
 const SHARED_WITH_RENDERER = ['src/pdf/font-files.ts', 'src/pdf/embedded-fonts.ts', 'src/pdf/images.ts'];
@@ -75,7 +78,7 @@ describe('bundles', () => {
       }
     }
     // SheetJS's ES module, which doesn't load its codepage tables
-    expect(await inputs('out/xlsx.js')).toContain('node_modules/@e965/xlsx/xlsx.mjs');
+    expect((await inputs('out/xlsx.js')).some(f => f.endsWith('node_modules/@e965/xlsx/xlsx.mjs'))).toBe(true);
     expect((await inputs('out/mermaid.js')).filter(f => f.includes('markdown-it'))).toEqual([]);
     for (const f of RENDERER) expect(await inputs('out/mermaid.js')).toContain(f);
   }, 60000);
