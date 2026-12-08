@@ -35,6 +35,8 @@ function fitLabel(text: string, w: number, h: number): { lines: string[]; size: 
   for (const breakWords of [false, true]) {
     for (let size = K.labelFontSize; size >= K.minLabelFontSize; size -= 0.5) {
       const lineHeight = size * K.labelLeading;
+      // Not even a line of it fits: none to wrap
+      if (lineHeight > maxH) continue;
       const lines = wrapText(text, size, maxW, false, breakWords);
       if (lines.length * lineHeight <= maxH && linesWidth(lines, size) <= maxW) return { lines, size, lineHeight };
     }

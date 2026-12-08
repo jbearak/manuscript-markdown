@@ -70,7 +70,8 @@ function frontMatterSettings(frontMatter: string | undefined, whole: string): { 
   };
   settings.bitsPerRow = number('bitsPerRow', n => n >= 1 && (Number.isInteger(n) || n === Infinity), 1024) ?? DEFAULTS.bitsPerRow;
   settings.bitWidth = number('bitWidth', n => n >= 4, 200) ?? DEFAULTS.bitWidth;
-  settings.rowHeight = number('rowHeight', n => n > 0, 200) ?? DEFAULTS.rowHeight;
+  // A row under a pixel high is drawn as none
+  settings.rowHeight = number('rowHeight', n => n >= 1, 200) ?? DEFAULTS.rowHeight;
   settings.paddingX = number('paddingX', n => n >= 0 && n < settings.bitWidth) ?? DEFAULTS.paddingX;
   // Bits no wider than Mermaid's paddingX, which would leave a bit's box
   // no width, keep the default width

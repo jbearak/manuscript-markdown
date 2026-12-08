@@ -127,6 +127,8 @@ describe('packet diagrams: reading', () => {
     const settings = (fm: string) => parse('\n  0: "a"', 'config:\n  packet:\n' + fm).settings;
     expect(settings('    bitsPerRow: 512\n    rowHeight: 6')).toMatchObject({ bitsPerRow: 512, rowHeight: 6 });
     expect(settings('    bitsPerRow: 5000\n    rowHeight: 900\n    bitWidth: 900\n    paddingY: 900')).toMatchObject({ bitsPerRow: 1024, rowHeight: 200, bitWidth: 200, paddingY: 100 });
+    // A row under a pixel high would be drawn as none: the default
+    expect(settings('    rowHeight: 0.001').rowHeight).toBe(32);
   });
 
   it('drops a directive over lines as Mermaid does, joining the text either side, and keeps a header after one', () => {
@@ -350,6 +352,8 @@ describe('packet diagrams: drawing', () => {
       [(n: number) => 'packet\n0-31: "WWW' + '́'.repeat(n) + '\nX"', 'config:\n  packet:\n    rowHeight: 11'],
       [(n: number) => 'packet\n0-2047: "' + 'word '.repeat(n / 5) + '"', undefined],
       [(n: number) => 'packet\ntitle A' + ' '.repeat(n) + 'B\n0: "a"', undefined],
+      // A label on one line of a box 1,024 bits wide
+      [(n: number) => 'packet\n0-1023: "' + 'a '.repeat(n / 2) + '"', 'config:\n  packet:\n    bitsPerRow: 1024\n    bitWidth: 200'],
     ] as const) {
       const [small, large] = growth(make, fm);
       expect(large).toBeLessThan(8 * small + 20);

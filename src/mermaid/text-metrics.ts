@@ -39,18 +39,27 @@ function isCombining(c: number): boolean {
     || (c >= 0x20d0 && c <= 0x20ff) || (c >= 0xfe20 && c <= 0xfe2f) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f);
 }
 
-/** The width of `text` in px, at `size` px, bold or not */
-export function textWidth(text: string, size: number, bold = false): number {
-  const { metrics, slack } = active;
+/** `total`, the width in font units of some text, with `text`'s added
+ *  after it, character by character, as textWidth adds them: so a line
+ *  grown a word at a time has the width textWidth gives it whole */
+function unitsAfter(total: number, text: string, bold: boolean): number {
+  const { metrics } = active;
   const table = bold ? metrics.bold : metrics.regular;
-  let total = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
     const i = INDEX.get(c);
     const w = i === undefined ? -1 : table[i];
     total += w >= 0 ? w : isCombining(c) ? 0 : isWide(c) ? 1000 : metrics.average;
   }
-  return total * slack * size / 1000;
+  return total;
+}
+
+/** A width in font units in px, at `size` px */
+const unitsToPx = (units: number, size: number) => units * active.slack * size / 1000;
+
+/** The width of `text` in px, at `size` px, bold or not */
+export function textWidth(text: string, size: number, bold = false): number {
+  return unitsToPx(unitsAfter(0, text, bold), size);
 }
 
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -115,18 +124,22 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
   for (const line of text.split('\n')) {
     const words = lineWords(line);
     if (words.length === 0) { out.push(''); continue; }
-    let current: string | undefined;
+    // The line so far, and its width in font units, grown a word at a
+    // time rather than measured whole for each word
+    let current: string | undefined, units = 0;
     for (const word of words) {
       if (breakWords && textWidth(word, size, bold) > maxWidth) {
         if (current !== undefined) out.push(current);
         const pieces = breakWord(word, size, maxWidth, bold);
         for (const piece of pieces.slice(0, -1)) out.push(piece);
         current = pieces[pieces.length - 1];
+        units = unitsAfter(0, current, bold);
         continue;
       }
-      const next = current === undefined ? word : current + ' ' + word;
-      if (current === undefined || textWidth(next, size, bold) <= maxWidth) current = next;
-      else { out.push(current); current = word; }
+      if (current === undefined) { current = word; units = unitsAfter(0, word, bold); continue; }
+      const next = unitsAfter(units, ' ' + word, bold);
+      if (unitsToPx(next, size) <= maxWidth) { current += ' ' + word; units = next; }
+      else { out.push(current); current = word; units = unitsAfter(0, word, bold); }
     }
     out.push(current!);
   }
