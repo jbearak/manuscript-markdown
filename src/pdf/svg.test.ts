@@ -8,7 +8,7 @@ import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
 import { gifToPng, imageFormat } from './images';
 import { fastestRun } from '../test-timing';
-import { compileSvg, fontFamilies, parseColor, parsePath, parseSvg, parseTransform } from './svg';
+import { compileSvg, fontFamilies, markerVertices, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 /** The installed fonts a finder gives: `file`, or none */
@@ -295,6 +295,49 @@ describe('SVG compilation', () => {
     // Flipped to y down, then scaled by 2 and centered: (200 - 100) / 2 from the top
     expect(text).toContain('1 0 0 -1 0 200 cm');
     expect(text).toContain('2 0 0 2 0 50 cm');
+  });
+});
+
+describe('SVG markers', () => {
+  const arrow = '<marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#ff0000"/></marker>';
+
+  it('turns each vertex of a path the way into it, out of it, or between', () => {
+    const angles = (d: string) => markerVertices(parsePath(d)).map(v => [v.x, v.y, Math.round(v.angle)]);
+    expect(angles('M20 60 H150 V110')).toEqual([[20, 60, 0], [150, 60, 45], [150, 110, 90]]);
+    expect(angles('M250 110 V20')).toEqual([[250, 110, -90], [250, 20, -90]]);
+    // A curve leaves toward its first control point and arrives from its second
+    expect(angles('M0 0 C0 10 10 10 10 0')).toEqual([[0, 0, 90], [10, 0, -90]]);
+    // A closed subpath's start and end bisect its closing segment and its first
+    expect(angles('M0 0 H10 V10 Z')).toEqual([[0, 0, -67], [10, 0, 45], [10, 10, 158], [0, 0, -67]]);
+    // A bisector across the ±180° seam points the right way
+    expect(angles('M0 0 L-10 1 L-20 0')).toEqual([[0, 0, 174], [-10, 1, 180], [-20, 0, -174]]);
+    // An arc drawn as several curves is still one segment
+    expect(angles('M0 0 A10 10 0 0 1 20 0 L30 0')).toEqual([[0, 0, -90], [20, 0, 45], [30, 0, 0]]);
+  });
+
+  it('draws marker-end set by a style sheet class, scaled by the stroke width, at the end of the path', async () => {
+    const { ops, result } = await compiled('<defs>' + arrow + '<style>.r{stroke:black;stroke-width:2;marker-end:url( #m )}</style></defs><path class="r" d="M10 10 V40"/>');
+    expect(result.unsupported.size).toBe(0);
+    // Turned down onto (10, 40), scaled by the stroke width, its ref point (6.3, 3.5 in the box) on the vertex
+    expect(ops).toContain('0 1 -1 0 10 40 cm\n2 0 0 2 -12.6 -7 cm');
+    expect(ops).toContain('0 0 m\n7 0 l\n7 7 l\n0 7 l\nh\nW\nn\n0.7 0 0 0.7 0 0 cm');
+    expect(ops).toContain('1 0 0 rg');
+  });
+
+  it('reverses a start marker for auto-start-reverse, and reads the marker shorthand, units in user space and a fixed angle', async () => {
+    const rev = await compiled('<defs>' + arrow.replace('"auto"', '"auto-start-reverse"') + '</defs><path d="M10 10 H40" stroke="black" marker-start="url(#m)" marker-end="url(#m)"/>');
+    expect(rev.ops).toContain('-1 0 0 -1 10 10 cm');
+    expect(rev.ops).toContain('1 0 0 1 40 10 cm');
+    const short = await compiled('<defs><marker id="d" markerUnits="userSpaceOnUse" orient="90deg" overflow="visible"><circle r="1"/></marker><style>line{marker:url(#d)}</style></defs><line x2="10" y2="10" stroke="black" stroke-width="4"/>');
+    expect(short.result.unsupported.size).toBe(0);
+    expect(short.ops.match(/^0 1 -1 0 (0 0|10 10) cm\n1 0 0 1 -?0 -?0 cm$/gm)?.length).toBe(2);
+    expect(short.ops).not.toContain('W\nn');
+  });
+
+  it('draws markers on paths, lines and polylines only, a mid marker at each vertex between, and none in a marker', async () => {
+    const { ops } = await compiled('<defs><marker id="d" markerWidth="2" markerHeight="2" marker-end="url(#d)"><path d="M0 0 H1" stroke="lime" marker-end="url(#d)"/></marker></defs>'
+      + '<polyline points="0,0 10,0 10,10 20,10" stroke="black" marker-mid="url(#d)"/><rect width="5" height="5" marker-end="url(#d)"/><path d="M0 0 H5" stroke="black" marker-end="url(#nope)"/>');
+    expect(ops.match(/0 1 0 RG/g)?.length).toBe(2);
   });
 });
 

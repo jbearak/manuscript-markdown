@@ -11,12 +11,13 @@
 // polygon, text and tspan (in the first font of its font-family the PDF has:
 // one installed, else a generic family's bundled face, else the first
 // font's bundled stand-in, with a warning), use,
-// symbol without a viewBox, clipPath, and <style> rules with simple
-// selectors (*, tag, .class, #id); fill, stroke and their opacities, fill
-// and clip rules, stroke width, caps, joins and dashes, opacity, transform,
-// display and visibility. Everything else is noted in `unsupported`:
-// unknown elements, gradients and patterns (filled with a gradient's mean
-// color), filters, masks, markers, images, CSS it can't read. Layout draws
+// symbol without a viewBox, clipPath, marker (on path, line, polyline and
+// polygon), and <style> rules with simple selectors (*, tag, .class, #id);
+// fill, stroke and their opacities, fill and clip rules, stroke width, caps,
+// joins and dashes, opacity, transform, display and visibility. Everything
+// else is noted in `unsupported`: unknown elements, gradients and patterns
+// (filled with a gradient's mean color), filters, masks, images, CSS it
+// can't read. Layout draws
 // the docx's PNG fallback for such an SVG where there is one (Word's
 // asvg:svgBlip), else this drawing and a warning.
 //
@@ -232,6 +233,9 @@ export function parseTransform(value: string): Matrix | undefined {
 
 export type Segment = ['M', number, number] | ['L', number, number] | ['C', number, number, number, number, number, number] | ['Z'];
 
+/** The curves of an arc but its last, whose ends are no vertex of the path's, for markers */
+const ARC_PIECES = new WeakSet<Segment>();
+
 /** An elliptical arc as cubic Béziers (SVG 1.1 F.6.5) */
 function arc(x1: number, y1: number, rx: number, ry: number, angle: number, large: boolean, sweep: boolean, x2: number, y2: number): Segment[] {
   if (x1 === x2 && y1 === y2) return [];
@@ -264,6 +268,7 @@ function arc(x1: number, y1: number, rx: number, ry: number, angle: number, larg
   }
   const last = out[out.length - 1] as number[] & Segment;
   last[5] = x2; last[6] = y2;
+  for (const piece of out.slice(0, -1)) ARC_PIECES.add(piece);
   return out;
 }
 
@@ -338,6 +343,60 @@ export function parsePath(d: string): Segment[] {
   return out;
 }
 
+/** An angle in degrees: a number, or one in deg, grad, rad or turn */
+function angle(value: string): number | undefined {
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(deg|grad|rad|turn)?$/i.exec(value.trim());
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  const unit = (m[2] ?? 'deg').toLowerCase();
+  return unit === 'grad' ? n * 0.9 : unit === 'rad' ? n * 180 / Math.PI : unit === 'turn' ? n * 360 : n;
+}
+
+export interface MarkerVertex { x: number; y: number; angle: number }
+
+/** Where a path's markers go: its vertices, each with the angle in degrees
+ *  that orient="auto" turns a marker there to. As SVG says, the angle at a
+ *  vertex bisects the directions into and out of it; the first vertex has
+ *  only the direction out, the last only the direction in, unless its
+ *  subpath is closed, where the closing segment is the one in at its start
+ *  and its first segment the one out at its end. A curve's direction at an
+ *  end is toward its nearest control point that isn't on that end. */
+export function markerVertices(segs: Segment[]): MarkerVertex[] {
+  type Dir = [number, number];
+  interface Vertex { x: number; y: number; in?: Dir; out?: Dir; closes?: number }
+  const vs: Vertex[] = [];
+  let x = 0, y = 0, start = 0;
+  const nonzero = (...ds: Dir[]): Dir => ds.find(d => d[0] || d[1]) ?? [0, 0];
+  const to = (nx: number, ny: number, out: Dir, into: Dir, closes?: number) => {
+    const last = vs[vs.length - 1];
+    if (last && !last.out) last.out = out;
+    vs.push({ x: nx, y: ny, in: into, closes });
+    x = nx; y = ny;
+  };
+  for (const s of segs) {
+    if (s[0] === 'M') { vs.push({ x: s[1], y: s[2] }); start = vs.length - 1; x = s[1]; y = s[2]; }
+    else if (!vs.length) continue;
+    else if (s[0] === 'L') { const d: Dir = [s[1] - x, s[2] - y]; to(s[1], s[2], d, d); }
+    else if (s[0] === 'C') {
+      const [, x1, y1, x2, y2, ex, ey] = s;
+      // An arc's inner joins aren't vertices: its first curve gives the direction out of its start
+      if (ARC_PIECES.has(s)) { const last = vs[vs.length - 1]; if (!last.out) last.out = nonzero([x1 - x, y1 - y], [x2 - x, y2 - y], [ex - x, ey - y]); x = ex; y = ey; continue; }
+      to(ex, ey, nonzero([x1 - x, y1 - y], [x2 - x, y2 - y], [ex - x, ey - y]), nonzero([ex - x2, ey - y2], [ex - x1, ey - y1], [ex - x, ey - y]));
+    } else {
+      const first = vs[start];
+      const d = nonzero([first.x - x, first.y - y], vs[vs.length - 1].in ?? [0, 0]);
+      to(first.x, first.y, d, d, start);
+      first.in = d;
+    }
+  }
+  const degrees = (d: Dir | undefined) => d && (d[0] || d[1]) ? Math.atan2(d[1], d[0]) * 180 / Math.PI : undefined;
+  return vs.map(v => {
+    const a = degrees(v.in), b = degrees(v.out ?? (v.closes !== undefined ? vs[v.closes].out : undefined));
+    const angle = a === undefined ? b ?? 0 : b === undefined ? a : Math.abs(b - a) > 180 ? (a + b) / 2 + 180 : (a + b) / 2;
+    return { x: v.x, y: v.y, angle };
+  });
+}
+
 const K = 0.5522847498;
 function ellipse(cx: number, cy: number, rx: number, ry: number): Segment[] {
   return [
@@ -377,14 +436,15 @@ function pathOperators(segments: Segment[], m?: Matrix): PDFOperator[] {
 
 const INHERITED = new Set(['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
   'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-anchor',
-  'visibility', 'clip-rule', 'dominant-baseline', 'letter-spacing', 'word-spacing', 'writing-mode', 'paint-order']);
-const PROPERTIES = new Set([...INHERITED, 'opacity', 'display', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end',
+  'visibility', 'clip-rule', 'dominant-baseline', 'letter-spacing', 'word-spacing', 'writing-mode', 'paint-order',
+  'marker-start', 'marker-mid', 'marker-end']);
+const PROPERTIES = new Set([...INHERITED, 'opacity', 'display', 'clip-path', 'mask', 'filter', 'overflow',
   'transform', 'vector-effect', 'alignment-baseline', 'baseline-shift', 'mix-blend-mode', 'font', 'text-decoration']);
 /** Properties that change nothing drawn here, or are read elsewhere */
 const QUIET_VALUES: Record<string, RegExp> = {
   'letter-spacing': /^(normal|0(px)?)$/, 'word-spacing': /^(normal|0(px)?)$/, 'writing-mode': /^(horizontal-tb|lr|lr-tb)$/,
-  'paint-order': /^normal$/, 'mix-blend-mode': /^normal$/, 'filter': /^none$/, 'mask': /^none$/, 'marker-start': /^none$/,
-  'marker-mid': /^none$/, 'marker-end': /^none$/, 'vector-effect': /^none$/, 'baseline-shift': /^(baseline|0)$/, 'text-decoration': /^none$/,
+  'paint-order': /^normal$/, 'mix-blend-mode': /^normal$/, 'filter': /^none$/, 'mask': /^none$/,
+  'vector-effect': /^none$/, 'baseline-shift': /^(baseline|0)$/, 'text-decoration': /^none$/,
 };
 
 type Props = Record<string, string>;
@@ -398,7 +458,10 @@ function declarations(text: string): Props {
     if (at < 0) continue;
     const name = decl.slice(0, at).trim().toLowerCase();
     const value = decl.slice(at + 1).replace(/!important/i, '').trim();
-    if (name && value) out[name] = value;
+    if (!name || !value) continue;
+    // The marker shorthand (CSS only) sets all three
+    if (name === 'marker') for (const k of ['marker-start', 'marker-mid', 'marker-end']) out[k] = value;
+    else out[name] = value;
   }
   return out;
 }
@@ -459,11 +522,13 @@ function viewBoxMatrix(vb: number[], width: number, height: number, aspect: stri
 }
 
 const KNOWN = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'use', 'defs', 'symbol',
-  'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
+  'clipPath', 'marker', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
 const MAX_ELEMENTS = 100000;
 const MAX_OPERATORS = 2000000;
 const GEOMETRY = new Set(['x', 'y', 'width', 'height', 'r', 'rx', 'ry', 'cx', 'cy', 'x1', 'y1', 'x2', 'y2', 'd']);
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
+/** The shapes markers are drawn on */
+const MARKABLE = new Set(['path', 'line', 'polyline', 'polygon']);
 
 class Compiler {
   readonly ops: PDFOperator[] = [];
@@ -473,6 +538,10 @@ class Compiler {
   private fontNames = new Map<Face, string>();
   private stateNames = new Map<string, string>();
   private ids = new Map<string, SvgNode>();
+  private parents = new Map<SvgNode, SvgNode>();
+  private inheritedProps = new Map<SvgNode, Props>();
+  /** Drawing a marker's content, whose shapes draw no markers */
+  private inMarker = false;
   private rules: Rule[] = [];
   private useDepth = 0;
   /** Elements drawn so far: use can repeat a group of uses, so depth alone doesn't bound the work */
@@ -483,7 +552,7 @@ class Compiler {
       if (n.tag === '#text') return;
       if (n.attrs.id && !this.ids.has(n.attrs.id)) this.ids.set(n.attrs.id, n);
       if (local(n.tag) === 'style' && isSvg(n.tag)) this.readCss(n.children.map(c => c.text ?? '').join(''));
-      n.children.forEach(index);
+      for (const c of n.children) { this.parents.set(c, n); index(c); }
     };
     index(root);
   }
@@ -738,7 +807,7 @@ class Compiler {
     const tag = local(n.tag);
     if (!isSvg(n.tag)) return; // an editor's own elements (sodipodi:, inkscape:)
     if (!KNOWN.has(tag)) { this.note(tag + ' elements'); return; }
-    if (['defs', 'symbol', 'clipPath', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop'].includes(tag)) return;
+    if (['defs', 'symbol', 'clipPath', 'marker', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop'].includes(tag)) return;
     const p = this.computed(n, parent);
     if (p.display === 'none') return;
     const own = opacityOf(p.opacity);
@@ -756,8 +825,8 @@ class Compiler {
           const { pre, paint, then } = this.paintOps(p, alpha);
           const path = pathOperators(segs);
           if (paint) pushAll(this.ops, [pushGraphicsState(), ...pre, ...path, paint, ...(then ? [...path, then] : []), popGraphicsState()]);
+          if (MARKABLE.has(tag)) await this.markers(segs, p, alpha);
         }
-        if (['marker-start', 'marker-mid', 'marker-end'].some(k => p[k] && p[k] !== 'none')) this.note('markers');
       }
     } else if (tag === 'g' || tag === 'svg') {
       if (own < 1 && paintsMoreThanOnce(n)) this.note('group opacity');
@@ -805,6 +874,75 @@ class Compiler {
       if (p.visibility !== 'hidden') await this.text(n, p, alpha);
     }
     if (wrap) this.ops.push(popGraphicsState());
+  }
+
+  /** An element's properties where it is in the tree, as a marker's content
+   *  inherits from the marker's ancestors, not from what refers to it */
+  private propsOf(n: SvgNode): Props {
+    let p = this.inheritedProps.get(n);
+    if (!p) {
+      const parent = this.parents.get(n);
+      p = this.computed(n, parent ? this.propsOf(parent) : {});
+      this.inheritedProps.set(n, p);
+    }
+    return p;
+  }
+
+  /** A shape's markers: marker-start at its first vertex, marker-mid at
+   *  each between, marker-end at its last, drawn in that order over it */
+  private async markers(segs: Segment[], p: Props, opacity: number) {
+    if (this.inMarker) return;
+    const markerOf = (value: string | undefined) => {
+      const url = value && /^url\(\s*['"]?#([^'")\s]+)['"]?\s*\)$/.exec(value.trim());
+      const target = url ? this.ids.get(url[1]) : undefined;
+      return target && local(target.tag) === 'marker' && isSvg(target.tag) ? target : undefined;
+    };
+    const [start, mid, end] = [p['marker-start'], p['marker-mid'], p['marker-end']].map(markerOf);
+    if (!start && !mid && !end) return;
+    const vertices = markerVertices(segs);
+    const strokeWidth = length(p['stroke-width'] ?? '1', Math.hypot(...this.viewport) / Math.SQRT2, Number(p['font-size'])) ?? 1;
+    this.inMarker = true;
+    try {
+      for (let i = 0; i < vertices.length; i++) {
+        if (this.visited > MAX_ELEMENTS || this.ops.length > MAX_OPERATORS) { this.note('more than the PDF draws of an SVG'); break; }
+        if (i === 0 && start) await this.marker(start, vertices[i], true, strokeWidth, opacity);
+        if (i > 0 && i < vertices.length - 1 && mid) await this.marker(mid, vertices[i], false, strokeWidth, opacity);
+        if (i === vertices.length - 1 && end) await this.marker(end, vertices[i], false, strokeWidth, opacity);
+      }
+    } finally {
+      this.inMarker = false;
+    }
+  }
+
+  /** One marker at a vertex: its viewBox fit to markerWidth by markerHeight,
+   *  scaled by the stroke width (markerUnits), turned as orient says, its
+   *  refX, refY on the vertex, clipped to its box unless overflow shows it */
+  private async marker(marker: SvgNode, v: MarkerVertex, first: boolean, strokeWidth: number, opacity: number) {
+    const a = marker.attrs;
+    const mw = length(a.markerWidth ?? '3', this.viewport[0]) ?? 3, mh = length(a.markerHeight ?? '3', this.viewport[1]) ?? 3;
+    if (!(mw > 0) || !(mh > 0)) return;
+    const box = numbers(a.viewBox);
+    if (box.length === 4 && (box[2] <= 0 || box[3] <= 0)) { if (box[2] === 0 || box[3] === 0) return; box.length = 0; }
+    const fit: Matrix = box.length === 4 ? viewBoxMatrix(box, mw, mh, a.preserveAspectRatio ?? '') : IDENTITY;
+    const content: [number, number] = box.length === 4 ? [box[2], box[3]] : [mw, mh];
+    const refX = length(a.refX, content[0]) ?? 0, refY = length(a.refY, content[1]) ?? 0;
+    const rx = fit[0] * refX + fit[2] * refY + fit[4], ry = fit[1] * refX + fit[3] * refY + fit[5];
+    const orient = (a.orient ?? '0').trim();
+    const degrees = orient === 'auto' ? v.angle : orient === 'auto-start-reverse' ? v.angle + (first ? 180 : 0) : angle(orient) ?? 0;
+    const scale = a.markerUnits === 'userSpaceOnUse' ? 1 : strokeWidth;
+    // Right angles turn exactly, without a cosine of 6e-17
+    const r = degrees * Math.PI / 180, snap = (n: number) => Math.abs(n) < 1e-12 ? 0 : n, cos = snap(Math.cos(r)), sin = snap(Math.sin(r));
+    const props = this.propsOf(marker);
+    this.ops.push(pushGraphicsState(), concatTransformationMatrix(cos, sin, -sin, cos, v.x, v.y), concatTransformationMatrix(scale, 0, 0, scale, -rx * scale, -ry * scale));
+    if (!/^(visible|auto)$/.test(props.overflow ?? 'hidden')) this.ops.push(moveTo(0, 0), lineTo(mw, 0), lineTo(mw, mh), lineTo(0, mh), closePath(), clip(), endPath());
+    this.ops.push(concatTransformationMatrix(...fit));
+    const saved = this.viewport, savedSized = this.sized;
+    this.viewport = content;
+    this.sized = true;
+    for (const c of marker.children) await this.element(c, props, opacity * opacityOf(props.opacity));
+    this.viewport = saved;
+    this.sized = savedSized;
+    this.ops.push(popGraphicsState());
   }
 
   /** The first font of font-family the PDF has: a generic family in the
