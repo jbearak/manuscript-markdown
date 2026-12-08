@@ -8,7 +8,7 @@
 
 import { parseClassDiagram } from './class-parse';
 import { renderClassDiagram } from './class-render';
-import { MermaidError } from './common';
+import { directiveEnds, MermaidError } from './common';
 import { diagramConfig } from './diagram-config';
 import { parseErDiagram } from './er-parse';
 import { renderErDiagram } from './er-render';
@@ -76,23 +76,6 @@ export type MermaidResult = { ok: true; diagram: MermaidDiagram } | { ok: false;
  *  and %%{…}%% directives;
  *  the line its header is on; and the front matter's YAML, for a kind
  *  whose config there changes what it draws */
-/** Whether line `l` closes a directive: a }%% with nothing after it but
- *  blanks, then perhaps a %% comment (as /\}%%\s*(?:%%.*)?$/ has it,
- *  whose `.` takes no line terminator), found in one pass where the
- *  pattern tried each }%% to the end of the line */
-function closesDirective(l: string): boolean {
-  // The last line terminator a comment can't run past
-  const stop = Math.max(l.lastIndexOf('\r'), l.lastIndexOf('\u2028'), l.lastIndexOf('\u2029'));
-  for (let c = l.indexOf('}%%'); c >= 0; c = l.indexOf('}%%', c + 1)) {
-    let j = c + 3;
-    while (j < l.length && /\s/.test(l[j])) j++;
-    if (j === l.length || (l.startsWith('%%', j) && j > stop)) return true;
-    // Blanks after one aren't another's: on past them
-    c = Math.max(c, j - 1);
-  }
-  return false;
-}
-
 function header(source: string): { body: string; firstLine: number; frontMatter?: string; afterFrontMatter: string } {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
@@ -114,19 +97,37 @@ function header(source: string): { body: string; firstLine: number; frontMatter?
   // What Mermaid reads directives in: the source with its front matter
   // removed, directives before the header too
   const afterFrontMatter = lines.slice(i).join('\n');
+  // Past blank lines, comments and directives (each as Mermaid's pattern
+  // reads it, over lines where it runs over them) to the header: from its
+  // line's start, or, where a directive was before it on its line, from it
+  const text = afterFrontMatter, endOf = directiveEnds(text);
+  // `past`: a directive's text is on the line before p
+  let p = 0, lineStart = 0, line = 0, past = false;
+  const advance = (to: number) => {
+    for (; p < to; p++) if (text[p] === '\n') { line++; lineStart = p + 1; past = false; }
+  };
   for (;;) {
-    while (i < lines.length && (lines[i].trim() === '' || /^\s*%%/.test(lines[i]))) {
-      // A directive may run over lines: skip to its closing }%%
-      // (a %% comment may follow it)
-      const closes = closesDirective;
-      if (/^\s*%%\{/.test(lines[i]) && !closes(lines[i])) {
-        while (i < lines.length && !closes(lines[i])) i++;
-      }
-      i++;
+    let q = p;
+    while (q < text.length && /\s/.test(text[q])) q++;
+    advance(q);
+    const end = text.startsWith('%%{', p) ? endOf(p) : -1;
+    if (end >= 0) {
+      // Its own text ends before the blanks it takes after it
+      let own = end;
+      while (own > p && /\s/.test(text[own - 1])) own--;
+      advance(end);
+      if (own > lineStart) past = true;
+      continue;
+    }
+    if (text.startsWith('%%', p)) {
+      const nl = text.indexOf('\n', p);
+      advance(nl < 0 ? text.length : nl + 1);
+      continue;
     }
     break;
   }
-  return { body: lines.slice(i).join('\n'), firstLine: i + 1, frontMatter, afterFrontMatter };
+  const from = past ? p : lineStart;
+  return { body: text.slice(from), firstLine: i + line + 1, frontMatter, afterFrontMatter };
 }
 
 /** A kind of diagram: the header that starts it, what its alt text calls
