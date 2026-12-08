@@ -306,28 +306,43 @@ export function withoutDirectives(text: string): { lines: string[]; starts: numb
     if (blank) starts[starts.length - 1] = line;
     from = to;
   };
-  let close = -1, separator = -1;
-  const nextAt = (found: number, at: number, find: () => number) => found >= at || found === -2 ? found : find();
+  const endOf = directiveEnds(text);
   for (let at = text.indexOf('%%{'); at >= 0; at = text.indexOf('%%{', at)) {
-    DIRECTIVE_NAME.lastIndex = at + 3;
-    if (!DIRECTIVE_NAME.test(text)) { at += 3; continue; }
+    const end = endOf(at);
+    if (end < 0) { at += 3; continue; }
     keep(at);
-    let end = DIRECTIVE_NAME.lastIndex;
-    if (/\w/.test(text[end] ?? '')) {
-      while (end < text.length && /\w/.test(text[end])) end++;
-    } else {
-      // -2: none after here
-      close = nextAt(close, end, () => { const i = text.indexOf('}%%', end); return i < 0 ? -2 : i; });
-      separator = nextAt(separator, end, () => { const m = /[\u2028\u2029]/g; m.lastIndex = end; return m.exec(text)?.index ?? -2; });
-      end = Math.min(close < 0 ? text.length : close, separator < 0 ? text.length : separator);
-    }
-    while (end < text.length && /\s/.test(text[end])) end++;
-    if (text.startsWith('}%%', end)) end += 3;
     drop(end);
     at = end;
   }
   keep(text.length);
   return { lines: out.split('\n'), starts };
+}
+
+/** For the %%{ at each `at` in `text`, asked in order, where the directive
+ *  it opens ends, as Mermaid's directive pattern reads one (see
+ *  withoutDirectives), or -1 where it has no name and so isn't one. The
+ *  next }%% and line separator are each found once for every `at` before
+ *  them */
+export function directiveEnds(text: string): (at: number) => number {
+  // -2: none after here
+  let close = -1, separator = -1;
+  const nextAt = (found: number, at: number, find: () => number) => found >= at || found === -2 ? found : find();
+  return at => {
+    DIRECTIVE_NAME.lastIndex = at + 3;
+    if (!DIRECTIVE_NAME.test(text)) return -1;
+    let end = DIRECTIVE_NAME.lastIndex;
+    if (/\w/.test(text[end] ?? '')) {
+      while (end < text.length && /\w/.test(text[end])) end++;
+    } else {
+      const from = end;
+      close = nextAt(close, from, () => { const i = text.indexOf('}%%', from); return i < 0 ? -2 : i; });
+      separator = nextAt(separator, from, () => { const m = /[\u2028\u2029]/g; m.lastIndex = from; return m.exec(text)?.index ?? -2; });
+      end = Math.min(close < 0 ? text.length : close, separator < 0 ? text.length : separator);
+    }
+    while (end < text.length && /\s/.test(text[end])) end++;
+    if (text.startsWith('}%%', end)) end += 3;
+    return end;
+  };
 }
 
 /** `text` with each run of blanks holding a line break as one space, in

@@ -1057,4 +1057,28 @@ export const THEME = {
     pairGap: 10,
     margin: 10,
   },
+  packet: {
+    blockFill: '#eef2f8',
+    blockStroke: '#50617d',
+    blockStrokeWidth: 1,
+    textColor: '#1b2430',
+    /** The bit numbers over each box */
+    bitColor: '#3a4658',
+    labelFontSize: 14,
+    /** The least size a label shrinks to, to fit its box */
+    minLabelFontSize: 7,
+    /** A label's line height, as a share of its size */
+    labelLeading: 1.25,
+    /** Between a label and its box's sides, and its top and bottom */
+    labelPadX: 2,
+    labelPadY: 1,
+    bitFontSize: 11,
+    bitLineHeight: 13,
+    /** The band Mermaid adds above each row for its bit numbers */
+    bitBand: 10,
+    /** The least room between two bit numbers on a row */
+    bitGap: 2,
+    titleFontSize: 16,
+    titleLineHeight: 20,
+  },
 } as const;

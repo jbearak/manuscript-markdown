@@ -73,6 +73,8 @@ const GALLERY: Record<string, string> = {
   ishikawa: 'ishikawa-beta\n  Blurry Photo\n  Process\n    Out of focus\n    Shutter speed too slow\n  User\n    Shaky hands\n  Equipment\n    LENS\n      Inappropriate lens\n      Dirty lens\n    SENSOR\n      Dirty sensor\n  Environment',
   treemap: 'treemap-beta\n  title Budget\n"Operations"\n    "Salaries": 700000\n    "Equipment": 200000\n    "Supplies": 100000\n"Marketing"\n    "Advertising": 400000\n    "Events": 100000\n"Reserve": 50000',
   treemapStyled: '---\nconfig:\n  treemap:\n    valueFormat: "$,.0f"\n    padding: 6\n---\ntreemap\n"Section 1"\n    "Leaf 1.1": 12\n    "Section 1.2":::class1\n      "Leaf 1.2.1": 12\n"Section 2"\n    "Leaf 2.1": 20:::class1\n    "Leaf 2.2", 25\nclassDef class1 fill:red,color:blue,stroke:#FFD600;',
+  packet: '---\ntitle: "TCP Packet"\n---\npacket\n  0-15: "Source Port"\n  16-31: "Destination Port"\n  32-63: "Sequence Number"\n  64-95: "Acknowledgment Number"\n  96-99: "Data Offset"\n  100-105: "Reserved"\n  106: "URG"\n  107: "ACK"\n  108: "PSH"\n  109: "RST"\n  110: "SYN"\n  111: "FIN"\n  112-127: "Window"\n  128-143: "Checksum"\n  144-159: "Urgent Pointer"\n  160-191: "(Options and Padding)"\n  192-255: "Data (variable length)"',
+  packetDescending: '---\nconfig:\n  packet:\n    bitsPerRow: 16\n    bitOrder: descending\n---\npacket-beta\n  title Control register\n  +8: "DATA"\n  +4: "TYPE"\n  12: "EN"\n  13-15: "RESERVED"\n  +20: "A field that wraps onto the next two rows"',
 };
 
 /** The box a shape covers */
