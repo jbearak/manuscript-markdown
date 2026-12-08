@@ -209,6 +209,18 @@ describe('block diagrams: reading', () => {
     expect(drawn.ok && plain.ok && drawn.diagram.width > plain.diagram.width).toBe(true);
   });
 
+  it('counts the line of an error from the source, past a directive over lines in its line', () => {
+    expect(error('block\nA %%{init: {\n}}%% -')).toBe('Unexpected "-" (line 3)');
+    expect(error('block\nA %%{init: {\n}}%% B\n  end')).toBe('end with no block to close (line 4)');
+  });
+
+  it('keeps a composite a composite, its blocks in it, where its name is given a shape later', () => {
+    const d = parse('block\n  block:g\n    A\n  end\n  g["Group"]\n  B\n  A --> B\n  A --> A');
+    const g = d.blocks.get('g')!;
+    expect([g.kind, g.label, g.children]).toEqual(['composite', 'Group', ['A']]);
+    expect(renderMermaid('block\n  block:g\n    A\n  end\n  g["Group"]\n  B\n  A --> B\n  A --> A').ok).toBe(true);
+  });
+
   it('reads the padding in the front matter', () => {
     expect(parseBlockDiagram('block\n  a', 1, 'config:\n  block:\n    padding: 20').padding).toBe(20);
     expect(parseBlockDiagram('block\n  a', 1, 'title: x').padding).toBe(P);
@@ -249,8 +261,11 @@ describe('block diagrams: errors', () => {
     const edges = 'block\n  a b\n' + Array.from({ length: MAX_EDGES + 1 }, () => '  a --> b').join('\n');
     expect(error(edges)).toBe('Too many edges to draw (at most ' + MAX_EDGES + ') (line ' + (MAX_EDGES + 3) + ')');
     const t = performance.now();
-    renderMermaid('block\n' + Array.from({ length: 900 }, (_, i) => 'b' + i).join(' ') + '\n' + Array.from({ length: 400 }, (_, i) => 'b' + i + ' --> b' + (899 - i)).join('\n'));
-    expect(performance.now() - t).toBeLessThan(1000);
+    const big = renderMermaid('block\n' + Array.from({ length: 900 }, (_, i) => 'b' + i).join(' ') + '\n' + Array.from({ length: 400 }, (_, i) => 'b' + i + ' --> b' + (899 - i)).join('\n'));
+    const took = performance.now() - t;
+    // Drawn, not refused, in that time
+    expect(big.ok ? '' : big.error).toBe('');
+    expect(took).toBeLessThan(1000);
   });
 
   it('reads style lines in time that grows with their number, not its square', () => {
@@ -537,6 +552,22 @@ describe('block diagrams: layout', () => {
       for (const l of loops) for (const [x, y] of curve(l.d)) for (const b of boxes) expect(inside({ x0: x, y0: y, x1: x, y1: y }, { x0: b.x0 + 0.5, y0: b.y0 + 0.5, x1: b.x1 - 0.5, y1: b.y1 - 0.5 }), src).toBe(false);
       const labelBoxes = s.shapes.filter(x => x.kind === 'rect' && x.paint.fill === F.labelFill).map(x => boxOfShape(x)!);
       for (const l of labelBoxes) for (const b of [...boxes, boxOf(s, own)]) expect(overlaps(l, b), src).toBe(false);
+    }
+  });
+
+  it('reserves room for a loop as far as its marks move its ends out, widening a composite whose side is in the way', () => {
+    // A thick two-headed loop with room for a plain one; a loop in a
+    // composite of one column, whose side, not a gap, is in the way
+    for (const [src, fm] of [['block\n  block:g\n    A\n  end\n  A <==> A', 'config:\n  block:\n    padding: 34'], ['block\n  block:g\n    A\n  end\n  A --> A', undefined]] as const) {
+      const s = renderBlockDiagram(parseBlockDiagram(src, 1, fm));
+      const a = boxOf(s, 'A');
+      const frame = s.shapes.filter(x => x.kind === 'rect').map(x => boxOfShape(x)!).find(b => b.x0 < a.x0 - 1 && b.x1 > a.x1 + 1)!;
+      const loop = strokes(s).find(x => x.d.includes('C'))!;
+      // The curve's farthest reach: its ends', and the middle of its cubic
+      const [x0, , c1x, , c2x, , x3] = numbers(loop.d);
+      const mid = 0.125 * x0 + 0.375 * c1x + 0.375 * c2x + 0.125 * x3;
+      expect(Math.max(x0, x3, mid), src).toBeLessThanOrEqual(frame.x1);
+      expect(Math.min(x0, x3, mid), src).toBeGreaterThanOrEqual(frame.x0);
     }
   });
 

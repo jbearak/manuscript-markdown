@@ -104,8 +104,9 @@ function edgeEnds(link: string): { head: EdgeEnd; tail: EdgeEnd; stroke: BlockEd
 export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: string, whole = source): BlockDiagram {
   // Directives, then comment lines, as Mermaid drops them before reading,
   // each line numbered from where it starts in the source
-  const { lines, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
-  const text = lines.join('\n').replace(/^[ \t]*%%(?!\{).*$/gm, '');
+  const { lines, lineAt: sourceLine } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
+  // Comment lines blanked, so each place keeps its place in what's kept
+  const text = lines.join('\n').replace(/^[ \t]*%%(?!\{).*$/gm, m => ' '.repeat(m.length));
   const root: Block = { id: '', label: '', kind: 'composite', shape: 'rect', directions: [], span: 1, classes: [], style: {}, children: [] };
   const blocks = new Map<string, Block>();
   const edges: BlockEdge[] = [];
@@ -114,14 +115,8 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
   const classes: Array<{ ids: string[]; names: string[] }> = [];
   let pos = 0, anon = 0, cells = 0;
 
-  // The line of a position, counted on from the last one asked for, as
-  // they're asked for in order (from the start again for an earlier one)
-  let counted = 0, breaks = 0;
-  const lineAt = (at: number) => {
-    if (at < counted) { counted = 0; breaks = 0; }
-    for (let i = text.indexOf('\n', counted); i >= 0 && i < at; i = text.indexOf('\n', counted)) { breaks++; counted = i + 1; }
-    return firstLine + starts[breaks];
-  };
+  // The source line of a position
+  const lineAt = (at: number) => firstLine + sourceLine(at);
   const fail = (message: string, at = pos): never => { throw new MermaidError(message, lineAt(at)); };
   const eat = (re: RegExp): RegExpExecArray | null => {
     re.lastIndex = pos;
@@ -187,6 +182,9 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
     const old = blocks.get(n.id);
     if (old) {
       if (n.kind === 'composite') fail('Block ' + n.id + ' is already defined', n.at);
+      // A composite named again stays one, its blocks in it, a label given
+      // its caption: a shape can't hold blocks
+      if (old.kind === 'composite') { if (n.label !== undefined) old.label = n.label; return old; }
       if (n.kind === 'arrow') { old.kind = 'arrow'; old.directions = n.directions!; }
       else if (n.shape) { old.kind = 'shape'; old.shape = n.shape; }
       if (n.label !== undefined) old.label = n.label;

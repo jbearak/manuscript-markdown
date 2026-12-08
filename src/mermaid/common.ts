@@ -280,9 +280,12 @@ const DIRECTIVE_NAME = /\s*(?:\w+\s*:|\w+)\s*/y;
  *  a }%% (or a line separator, or the end), then blanks and its }%% where
  *  it has one. A %%{ with no name stays. Scanned once: the next }%% and
  *  line separator are each found once for every directive after them */
-export function withoutDirectives(text: string): { lines: string[]; starts: number[] } {
+export function withoutDirectives(text: string): { lines: string[]; starts: number[]; lineAt: (offset: number) => number } {
   let out = '', from = 0, line = 0;
   const starts = [0];
+  // Where in the text kept each kept line break is, and where each one
+  // dropped with a directive was, so any place in it has its source line
+  const kept: number[] = [], joined: number[] = [];
   // The next line break at or after i, found once for every i before it
   // (-2: none after here)
   let newline = -1;
@@ -295,14 +298,14 @@ export function withoutDirectives(text: string): { lines: string[]; starts: numb
   // the text after it does
   let blank = true;
   const keep = (to: number) => {
-    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) starts.push(++line);
-    const kept = text.slice(from, to), last = kept.lastIndexOf('\n');
-    blank = (last >= 0 || blank) && /^[ \t]*$/.test(kept.slice(last + 1));
-    out += kept;
+    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) { starts.push(++line); kept.push(out.length + nl - from); }
+    const piece = text.slice(from, to), last = piece.lastIndexOf('\n');
+    blank = (last >= 0 || blank) && /^[ \t]*$/.test(piece.slice(last + 1));
+    out += piece;
     from = to;
   };
   const drop = (to: number) => {
-    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) line++;
+    for (let nl = newlineFrom(from); nl >= 0 && nl < to; nl = newlineFrom(nl + 1)) { line++; joined.push(out.length); }
     if (blank) starts[starts.length - 1] = line;
     from = to;
   };
@@ -315,7 +318,16 @@ export function withoutDirectives(text: string): { lines: string[]; starts: numb
     at = end;
   }
   keep(text.length);
-  return { lines: out.split('\n'), starts };
+  // How many of sorted `at` are before `offset` (or at it, `orAt`)
+  const before = (at: number[], offset: number, orAt: boolean) => {
+    let lo = 0, hi = at.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (at[mid] < offset || orAt && at[mid] === offset) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  // A place after a kept line break is on the next line; one at or after
+  // where a dropped one was, on the line the directive ended on
+  const lineAt = (offset: number) => before(kept, offset, false) + before(joined, offset, true);
+  return { lines: out.split('\n'), starts, lineAt };
 }
 
 /** For the %%{ at each `at` in `text`, asked in order, where the directive
