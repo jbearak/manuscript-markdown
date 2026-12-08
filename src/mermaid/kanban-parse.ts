@@ -130,7 +130,8 @@ function lex(src: string, firstLine: number): Token[] {
     pos = re.lastIndex;
     return m;
   };
-  const unexpected = (): never => { throw unexpectedAt(src, pos, line); };
+  // Where in the text it's met, so its line can be counted from the source
+  const unexpected = (): never => { throw Object.assign(unexpectedAt(src, pos, line), { offset: pos }); };
   /** The label in the brackets just opened */
   const bracketed = (): string => {
     const m = take(MD_STRING) ?? take(STRING) ?? take(DESCR);
@@ -501,7 +502,10 @@ export function parseKanban(source: string, firstLine = 1, frontMatter?: string,
     // Each token's line where it starts, past a directive over lines too
     tokens = lex(src, 1).map(t => ({ ...t, line: firstLine + lineAt(t.at) }));
   } catch (e) {
-    if (e instanceof MermaidError && e.line) throw new MermaidError(e.message.slice(0, -(' (line ' + e.line + ')').length), lineOf(e.line));
+    if (e instanceof MermaidError && e.line) {
+      const offset = (e as MermaidError & { offset?: number }).offset;
+      throw new MermaidError(e.message.slice(0, -(' (line ' + e.line + ')').length), offset === undefined ? lineOf(e.line) : firstLine + lineAt(offset));
+    }
     throw e;
   }
   const sections: Array<KanbanColumn & { level: number }> = [];

@@ -122,6 +122,8 @@ describe('kanban boards: reading', () => {
 
   it('counts a line past a directive over lines in its line from the source', () => {
     expect(error('kanban\n  Todo\n    a[x]%%{init: {\n}}%%@{ shape: Bad }')).toBe('No such shape: Bad. Shape names should be lowercase. (line 4)');
+    // An error the lexer meets, too
+    expect(error('kanban\n  Todo\n    a[x]%%{init: {\n}}%%@{ a: x ^ }')).toBe('Unexpected "^ }" (line 4)');
   });
 
   it('counts the cards columns sharing an id draw against the task limit', () => {
