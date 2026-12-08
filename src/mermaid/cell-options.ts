@@ -85,8 +85,8 @@ export function diagramSize(code: string): DiagramSize & { invalid: string[] } {
   for (const key of ['fig-width', 'fig-height'] as const) {
     const option = optionOf(options, key);
     if (!option) continue;
-    const value = option.value !== undefined && /^\s*(\d+(\.\d*)?|\.\d+)\s*$/.test(option.value) ? Number(option.value) : NaN;
-    if (value > 0) size[key === 'fig-width' ? 'width' : 'height'] = value;
+    const value = option.value !== undefined && /^\s*\+?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/.test(option.value) ? Number(option.value) : NaN;
+    if (value > 0 && Number.isFinite(value)) size[key === 'fig-width' ? 'width' : 'height'] = value;
     else size.invalid.push(key);
   }
   return size;

@@ -490,6 +490,8 @@ describe('size', () => {
   it('reads fig-width and fig-height as inches, and says which aren\'t', () => {
     expect(diagramSize('%%| fig-width: 4\n%%| fig-height: 2.5\ngraph LR\n')).toEqual({ width: 4, height: 2.5, invalid: [] });
     expect(diagramSize('%%| fig-width: "3"\ngraph LR\n')).toEqual({ width: 3, invalid: [] });
+    expect(diagramSize('%%| fig-width: +3\n%%| fig-height: 2e0\ngraph LR\n')).toEqual({ width: 3, height: 2, invalid: [] });
+    expect(diagramSize('%%| fig-width: 1e999\ngraph LR\n')).toEqual({ invalid: ['fig-width'] });
     expect(diagramSize('%%| fig-width: 4in\n%%| fig-height: 0\ngraph LR\n')).toEqual({ invalid: ['fig-width', 'fig-height'] });
     expect(diagramSize('graph LR\n%%| fig-width: 4\n')).toEqual({ invalid: [] });
     // With both, the largest that fits in both, the diagram's shape kept
@@ -532,6 +534,9 @@ describe('size', () => {
     expect(width).toBeCloseTo(6.5, 4);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/^A Mermaid diagram is shrunk to fit the page, and its text is \d\.\d pt, too small to read: /);
+    // Sized larger than the page, with the same remedies
+    const sized = await extent(fence('%%| fig-width: 30\n', chain));
+    expect(sized.warnings[0]).toMatch(/^A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page's text, and its text is \d\.\d pt, too small to read: .* landscape section\.$/);
     // Not where it's shrunk only a little
     expect((await extent(fence('', 'flowchart LR\n' + Array.from({ length: 5 }, (_, i) => '  N' + i + ' --> N' + (i + 1) + '\n').join('')))).warnings).toEqual([]);
   });

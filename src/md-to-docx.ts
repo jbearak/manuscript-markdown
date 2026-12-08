@@ -1853,8 +1853,9 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
   const scale = Math.min(wanted, pageContentWidthPx(state) / scene.width, (sized ? pageHeight : pageHeight * 0.85) / scene.height);
   if (scale < wanted) {
     const textPt = bodyTextSize(scene) * scale * 0.75;
-    if (sized) state.warnings.push('A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + (textPt < MIN_DIAGRAM_TEXT_PT ? ', and its text is ' + textPt.toFixed(1) + ' pt' : '') + '.');
-    else if (textPt < MIN_DIAGRAM_TEXT_PT) state.warnings.push('A Mermaid diagram is shrunk to fit the page, and its text is ' + textPt.toFixed(1) + ' pt, too small to read: shorten its labels, draw it in another direction where it has one, as flowchart TB for LR, or put it in a landscape section.');
+    const small = textPt < MIN_DIAGRAM_TEXT_PT ? ', and its text is ' + textPt.toFixed(1) + ' pt, too small to read: shorten its labels, draw it in another direction where it has one, as flowchart TB for LR, or put it in a landscape section' : '';
+    if (sized) state.warnings.push('A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
+    else if (small) state.warnings.push('A Mermaid diagram is shrunk to fit the page' + small + '.');
   }
   let png: Uint8Array | undefined;
   try {
