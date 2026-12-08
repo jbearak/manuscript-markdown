@@ -1,65 +1,132 @@
 import { describe, expect, it } from 'bun:test';
-import { build, type BuildOptions, type Metafile } from 'esbuild';
-import { basename, dirname, join } from 'node:path';
+import { build, type BuildOptions, type BuildResult } from 'esbuild';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative } from 'node:path';
 // @ts-expect-error esbuild.mjs is plain JavaScript, outside the project
 import { configs } from '../esbuild.mjs';
 
-// What each bundle esbuild.mjs builds holds: the Mermaid renderer and
-// fontkit load only when they're needed (see src/mermaid/load.ts), so the
-// extension, which loads when a Markdown file opens, and the language
-// server carry neither.
+// What each bundle esbuild.mjs builds holds: the Mermaid renderer, PDF
+// export, the .xlsx and .dta embed readers, citeproc and fontkit load only
+// when they're needed (see `lazy` in esbuild.mjs), so the extension, which
+// loads when a Markdown file opens, and the language server carry none of
+// them.
 const root = join(import.meta.dir, '..');
 const all = configs as BuildOptions[];
-const built = new Map<BuildOptions, Promise<Metafile>>();
-const metafile = (config: BuildOptions): Promise<Metafile> => {
-  if (!built.has(config)) built.set(config, build({ ...config, absWorkingDir: root, write: false, metafile: true, sourcemap: false, logLevel: 'error' }).then(r => r.metafile!));
+const built = new Map<BuildOptions, Promise<BuildResult>>();
+const result = (config: BuildOptions): Promise<BuildResult> => {
+  if (!built.has(config)) built.set(config, build({ ...config, absWorkingDir: root, write: false, metafile: true, sourcemap: false, logLevel: 'error' }));
   return built.get(config)!;
 };
-const configOf = (entry: string) => all.find(c => JSON.stringify(c.entryPoints).includes(entry))!;
-const inputs = async (entry: string): Promise<string[]> => Object.keys((await metafile(configOf(entry))).inputs);
+/** Each output file, as out/<name>.js, and the inputs it holds */
+const bundles = async (): Promise<Map<string, string[]>> => {
+  const map = new Map<string, string[]>();
+  for (const r of await Promise.all(all.map(result))) {
+    for (const [out, { inputs }] of Object.entries(r.metafile!.outputs)) {
+      if (out.endsWith('.js')) map.set(out, Object.keys(inputs));
+    }
+  }
+  return map;
+};
+const inputs = async (out: string): Promise<string[]> => {
+  const files = (await bundles()).get(out);
+  if (!files) throw new Error('no bundle ' + out);
+  return files;
+};
+
 // The modules of src/mermaid that may load with the extension or the
 // language server: what import, export and the preview read before a
 // diagram is drawn, and the loader
 const EAGER = ['src/mermaid/info.ts', 'src/mermaid/cell-options.ts', 'src/mermaid/source.ts', 'src/mermaid/xml.ts', 'src/mermaid/load.ts'];
 const RENDERER = ['src/mermaid/index.ts', 'src/mermaid/theme.ts', 'src/mermaid/font-widths.ts', 'src/mermaid/raster.ts', 'src/mermaid/flowchart-render.ts'];
 
+// Each file loaded when it's needed, and the inputs only it may hold
+const LAZY: Record<string, (f: string) => boolean> = {
+  'out/mermaid.js': f => f.startsWith('src/mermaid/') && !EAGER.includes(f),
+  'out/pdf.js': f => f === 'src/pdf-export.ts' || f.startsWith('src/pdf/') || f.startsWith('node_modules/pdf-lib/'),
+  'out/xlsx.js': f => f === 'src/xlsx-parser.ts' || f.startsWith('node_modules/@e965/xlsx/'),
+  'out/dta.js': f => f === 'src/dta-parser.ts' || f.startsWith('node_modules/@jbearak/dta-parser/'),
+  'out/citeproc.js': f => f.startsWith('node_modules/citeproc/'),
+  'out/fontkit.js': f => f.startsWith('node_modules/@pdf-lib/fontkit/'),
+};
+// What the renderer's PNGs share with PDF export: font files and PNG writing
+const SHARED_WITH_RENDERER = ['src/pdf/font-files.ts', 'src/pdf/embedded-fonts.ts', 'src/pdf/images.ts'];
+
 describe('bundles', () => {
-  it('keeps the Mermaid renderer and fontkit out of the extension and the language server', async () => {
-    for (const entry of ['src/extension.ts', 'src/lsp/server.ts']) {
-      const files = await inputs(entry);
-      for (const f of files.filter(f => f.startsWith('src/mermaid/'))) expect(EAGER, entry + ' holds ' + f).toContain(f);
-      expect(files.some(f => f.includes('@pdf-lib/fontkit')), entry).toBe(false);
+  it('keeps what loads when needed out of the extension and the language server', async () => {
+    for (const out of ['out/extension.js', 'out/server.js']) {
+      const files = await inputs(out);
+      for (const [lazy, holds] of Object.entries(LAZY)) {
+        expect(files.filter(holds), out + ' holds what ' + lazy + ' does').toEqual([]);
+      }
     }
-    expect(await inputs('src/extension.ts')).toEqual(expect.arrayContaining(EAGER));
+    expect(await inputs('out/extension.js')).toEqual(expect.arrayContaining(EAGER));
   }, 60000);
 
-  it('builds the renderer on its own, without fontkit or markdown-it', async () => {
-    const files = await inputs('src/mermaid/renderer.ts');
-    for (const f of RENDERER) expect(files).toContain(f);
-    expect(files.some(f => f.includes('@pdf-lib/fontkit'))).toBe(false);
-    expect(files.some(f => f.includes('markdown-it'))).toBe(false);
+  it('builds each on its own, holding what no other bundle does', async () => {
+    const all = await bundles();
+    for (const [lazy, holds] of Object.entries(LAZY)) {
+      expect(all.get(lazy)?.some(holds), lazy).toBe(true);
+      for (const [out, files] of all) {
+        if (out === lazy) continue;
+        const stray = files.filter(holds).filter(f => !(out === 'out/mermaid.js' && SHARED_WITH_RENDERER.includes(f)));
+        expect(stray, out + ' holds what ' + lazy + ' does').toEqual([]);
+      }
+    }
+    // SheetJS's ES module, which doesn't load its codepage tables
+    expect(await inputs('out/xlsx.js')).toContain('node_modules/@e965/xlsx/xlsx.mjs');
+    expect((await inputs('out/mermaid.js')).filter(f => f.includes('markdown-it'))).toEqual([]);
+    for (const f of RENDERER) expect(await inputs('out/mermaid.js')).toContain(f);
   }, 60000);
 
   it('requires, beside each bundle, only files the build writes there', async () => {
     const written = new Map<string, Set<string>>();
-    const metas = await Promise.all(all.map(metafile));
+    const metas = (await Promise.all(all.map(result))).map(r => r.metafile!);
     for (const meta of metas) {
       for (const out of Object.keys(meta.outputs)) {
         if (!written.has(dirname(out))) written.set(dirname(out), new Set());
         written.get(dirname(out))!.add(basename(out));
       }
     }
-    let externals = 0;
+    const required = new Set<string>();
     for (const meta of metas) {
       for (const [out, { imports }] of Object.entries(meta.outputs)) {
         for (const { path, external } of imports) {
           if (!external || !path.startsWith('.')) continue;
-          externals++;
+          required.add(basename(path));
           expect(written.get(dirname(join(dirname(out), path)))?.has(basename(path)), out + ' requires ' + path).toBe(true);
         }
       }
     }
-    // mermaid.js from the extension, fontkit.js from the extension and the renderer
-    expect(externals).toBeGreaterThanOrEqual(3);
+    expect([...required].sort()).toEqual(Object.keys(LAZY).map(f => basename(f)).sort());
+  }, 60000);
+
+  it('loads none of them when the extension starts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bundles-'));
+    try {
+      for (const r of await Promise.all(all.map(result))) {
+        for (const file of r.outputFiles!) {
+          if (file.path.endsWith('.js')) writeFileSync(join(dir, relative(join(root, 'out'), file.path)), file.contents);
+        }
+      }
+      // Each request the extension makes as it loads, with vscode stubbed
+      const child = [
+        "const Module = require('module');",
+        'const load = Module._load;',
+        "const stub = new Proxy(function () {}, { get: (t, k) => k === '__esModule' ? false : stub, apply: () => stub, construct: () => stub });",
+        'const requests = [];',
+        "Module._load = function (request, ...rest) { requests.push(request); return request === 'vscode' ? stub : load.call(this, request, ...rest); };",
+        'require(' + JSON.stringify(join(dir, 'extension.js')) + ');',
+        'process.stdout.write(JSON.stringify(requests));',
+      ].join('\n');
+      const run = spawnSync('node', ['-e', child], { encoding: 'utf8' });
+      expect(run.stderr).toBe('');
+      const requests: string[] = JSON.parse(run.stdout);
+      expect(requests).toContain('vscode');
+      expect(requests.filter(r => Object.keys(LAZY).some(f => r === './' + basename(f)))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60000);
 });

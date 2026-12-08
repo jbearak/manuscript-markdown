@@ -1959,9 +1959,10 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		return;
 	}
 
-	// A PDF is the .docx Export to Word writes, laid out as pages. The renderer
-	// loads here, not at startup, for those who never export one.
-	const pdf = format === 'pdf' ? await (await import('./pdf-export')).convertDocxToPdf(result.docx) : undefined;
+	// A PDF is the .docx Export to Word writes, laid out as pages. PDF export
+	// loads here, not at startup, for those who never export one: in the
+	// bundle it's out/pdf.js (see esbuild.mjs).
+	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx) : undefined;
 	const output = pdf ? pdf.pdf : result.docx;
 	const warnings = pdf ? [...result.warnings, ...pdf.warnings] : result.warnings;
 

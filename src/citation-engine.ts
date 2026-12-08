@@ -95,12 +95,20 @@ interface CiteprocNamespace {
   Engine: new (system: CiteprocSystem, styleXml: string, locale: string) => CiteprocEngine;
 }
 
-// citeproc is a CommonJS module exporting the CSL namespace
-let CSL: CiteprocNamespace | undefined;
-try {
-  CSL = require('citeproc') as CiteprocNamespace;
-} catch {
-  // citeproc not available — fallback rendering will be used
+// citeproc, a CommonJS module exporting the CSL namespace, loaded the first
+// time it's asked for rather than when the extension or language server
+// starts: in the bundles it's out/citeproc.js (see esbuild.mjs). Undefined
+// where it can't load, and fallback rendering is used.
+let CSL: CiteprocNamespace | null | undefined;
+function csl(): CiteprocNamespace | undefined {
+  if (CSL === undefined) {
+    try {
+      CSL = require('citeproc') as CiteprocNamespace;
+    } catch {
+      CSL = null;
+    }
+  }
+  return CSL ?? undefined;
 }
 export interface CreateEngineResult {
   engine?: CiteprocEngine;
@@ -117,7 +125,7 @@ export function createCiteprocEngine(
   styleName: string,
   locale?: string
 ): CiteprocEngine | undefined {
-  if (!CSL) return undefined;
+  if (!csl()) return undefined;
 
   let styleXml: string;
   try {
@@ -139,7 +147,7 @@ export function createCiteprocEngineLocal(
   styleName: string,
   locale?: string
 ): CreateEngineResult {
-  if (!CSL) return {};
+  if (!csl()) return {};
 
   let styleXml: string;
   try {
@@ -162,7 +170,7 @@ export async function createCiteprocEngineAsync(
   styleName: string,
   locale?: string
 ): Promise<CreateEngineResult> {
-  if (!CSL) return {};
+  if (!csl()) return {};
 
   let styleXml: string;
   try {
@@ -230,7 +238,7 @@ function buildEngine(
   styleXml: string,
   locale?: string
 ): CiteprocEngine | undefined {
-  const citeproc = CSL;
+  const citeproc = csl();
   if (!citeproc) return undefined;
 
   // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
@@ -274,7 +282,7 @@ export function renderCitationText(
   suppressAuthorKeys?: Set<string>,
   prefixes?: string[]
 ): string | undefined {
-  if (!engine || !CSL) return undefined;
+  if (!engine || !csl()) return undefined;
 
   // Like Pandoc, keep a cluster with prefixes in written order so a leading
   // "e.g.," stays in front; the field code sets properties.unsorted to match.
@@ -356,7 +364,7 @@ function fromStandIns(html: string): string {
  * or undefined if rendering fails.
  */
 export function renderBibliography(engine: CiteprocEngine): { bibStart: string; bibEnd: string; entries: string[] } | undefined {
-  if (!engine || !CSL) return undefined;
+  if (!engine || !csl()) return undefined;
 
   try {
     const result = engine.makeBibliography();
@@ -465,7 +473,7 @@ export function missingKeyNote(key: string): string {
  *  bibliographyEntryAsShown), with the keys it lists. Undefined where the
  *  engine has no bibliography to show. */
 export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ keys: string[]; html: string }> | undefined {
-  if (!engine || !CSL) return undefined;
+  if (!engine || !csl()) return undefined;
   let result: ReturnType<CiteprocEngine['makeBibliography']>;
   try {
     result = engine.makeBibliography();

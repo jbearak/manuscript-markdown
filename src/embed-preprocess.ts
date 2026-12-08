@@ -1,6 +1,4 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { parseXlsx } from './xlsx-parser';
-import { parseDta } from './dta-parser';
 import type { HtmlTableMeta, HtmlTableRun } from './html-table-parser';
 import { LineMap, type LineMapSegment } from './preview/line-map';
 import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -10,6 +8,13 @@ import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true });
+
+// The .xlsx and .dta readers, with SheetJS and @jbearak/dta-parser, load the
+// first time a workbook or .dta file is embedded, not with the extension or
+// the language server: in the bundles they're out/xlsx.js and out/dta.js
+// (see esbuild.mjs).
+const xlsxParser = (): typeof import('./xlsx-parser') => require('./xlsx-parser');
+const dtaParser = (): typeof import('./dta-parser') => require('./dta-parser');
 
 function escapeHtml(text: string): string {
   return text
@@ -329,7 +334,7 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
       case '.md':
         return resolveMd(data);
       case '.dta':
-        return parseDta(data, directive, options?.maxDtaFileSize);
+        return dtaParser().parseDta(data, directive, options?.maxDtaFileSize);
       default:
         return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
     }
@@ -351,7 +356,7 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
 }
 
 function resolveXlsx(data: Uint8Array, directive: EmbedDirective): string {
-  const meta = parseXlsx(data, {
+  const meta = xlsxParser().parseXlsx(data, {
     sheet: directive.sheet,
     range: directive.range,
     headers: directive.headers,
