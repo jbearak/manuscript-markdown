@@ -57,9 +57,12 @@ describe('wrapLabel', () => {
     // 201 px at 12.5 px, past the 200 px wrap width
     expect(wrapLabel('No method, and not asked whether she\nhad stopped: 1995 to 2017–19', 12.5, 200))
       .toEqual(['No method, and not asked whether she', 'had stopped: 1995 to 2017–19']);
+    // Measured as drawn, a run of spaces as one
+    expect(wrapLabel('No method,' + ' '.repeat(40) + 'and not asked whether she\nx', 12.5, 200))
+      .toEqual(['No method, and not asked whether she', 'x']);
   });
 
-  it('breaks a line of its own longer than that into even lines, leaving no word alone', () => {
+  it('breaks a line of its own longer than that into even lines', () => {
     const long = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen';
     expect(textWidth(long, 14)).toBeGreaterThan(300);
     const lines = wrapLabel('Head\n' + long, 14, 200);

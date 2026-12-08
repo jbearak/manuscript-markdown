@@ -1004,7 +1004,7 @@ Converting the `.docx` back writes Word's caption into the options: the lines st
 - Edges: `-->`, `---`, `-.->`, `==>`, `~~~`, `--o`, `--x` and `<-->`, with longer forms like `--->`. Labels can be written `-- text -->` or `-->|text|`. Edges can be chained (`A --> B --> C`) or fanned out (`A & B --> C`).
 - Subgraphs, including nested ones, with titles. Edges can point to a subgraph.
 - `classDef`, `class`, `:::`, `style` and `linkStyle`, for fill, stroke, stroke width, dashes and text color
-- Quoted labels, `<br>` line breaks and entity codes like `#quot;`. A label wraps at about 200 px, a diamond's at 130 px. A label with `<br>` breaks keeps its own lines, in a diamond too, each as wide as it's written up to about 300 px; a line longer than that wraps into even lines, with no word left alone on one. Edge labels, here and in state and block diagrams, wrap the same way.
+- Quoted labels, `<br>` line breaks and entity codes like `#quot;`. A label wraps at about 200 px, a diamond's at 130 px. A label with `<br>` breaks keeps its own lines, in a diamond too, each as wide as it's written up to about 300 px; a line longer than that wraps into lines as even as they can be, rather than leaving a short last line. Edge labels, here and in state and block diagrams, wrap the same way.
 
 Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored. A collapsed subgraph (`@{ view: collapsed }`) isn't drawn yet; grid placement (`@{ row: 1, column: 2 }`) is ignored, as in Mermaid's default layout.
 

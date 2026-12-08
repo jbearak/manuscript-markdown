@@ -152,13 +152,14 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
  *  who has wrapped it already. Each is kept whole up to half again
  *  `maxWidth`, a guard against a line that runs on rather than a width to
  *  wrap at, and one longer is broken into as few lines as wrapText gives it
- *  at `maxWidth`, as even as they can be, so no word is left alone on a
- *  line of its own. */
+ *  at `maxWidth`, as even as they can be, which seldom leaves a word alone
+ *  on a line of its own. */
 export function wrapLabel(text: string, size: number, maxWidth: number, bold = false): string[] {
   if (!text.includes('\n')) return wrapText(text, size, maxWidth, bold);
   const out: string[] = [];
   for (const line of text.split('\n')) {
-    if (textWidth(line, size, bold) <= maxWidth * 1.5) { pushAll(out, wrapText(line, size, Infinity, bold)); continue; }
+    // Measured as drawn, its runs of spaces one
+    if (textWidth(lineWords(line).join(' '), size, bold) <= maxWidth * 1.5) { pushAll(out, wrapText(line, size, Infinity, bold)); continue; }
     const lines = wrapText(line, size, maxWidth, bold);
     if (lines.length < 2) { pushAll(out, lines); continue; }
     // The narrowest width that breaks it into no more lines, found by
