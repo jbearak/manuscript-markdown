@@ -15,7 +15,7 @@ import { parseColor, parseStyle } from './common';
 import { DAY_MS, startOfDay } from './gantt-dates';
 import { isExcludedDay, type GanttChart, type GanttTask } from './gantt-parse';
 import type { Paint, Scene, Shape } from './scene';
-import { linesWidth, textWidth, wrapText } from './text-metrics';
+import { ellipsize, linesWidth, textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 import { formatTime, intervalTicks, timeTicks } from './time-scale';
 
@@ -117,7 +117,7 @@ export function renderGantt(chart: GanttChart): Scene {
   // Down the page: the title, the top axis's dates, the rows, the axis
   // and its dates, and verts' names
   let y = G.margin;
-  const title = chart.title ? wrapText(chart.title, G.titleFontSize, W - 2 * G.margin, true) : [];
+  const title = chart.title ? wrapText(chart.title, G.titleFontSize, W - 2 * G.margin, true, true) : [];
   const titleY = y + title.length * G.titleLineHeight / 2;
   if (title.length) y += title.length * G.titleLineHeight + G.titleGap;
   const topLabelY = y + G.axisLineHeight / 2;
@@ -197,15 +197,17 @@ export function renderGantt(chart: GanttChart): Scene {
     placed.every(p => p === self || p.t.row !== row || p.x1 <= a || p.x0 >= b);
   for (const p of placed) {
     const { t, look, cy, startX, endX } = p;
-    const tw = textWidth(t.name, G.fontSize);
+    // Cut short where wider than the picture, which it's drawn in
+    const name = ellipsize(t.name, G.fontSize, W - 4);
+    const tw = textWidth(name, G.fontSize);
     const style = t.milestone ? { italic: true } : {};
     const right = endX + G.textGap, left = startX - G.textGap;
     const rightFits = right + tw <= W - 2, leftFits = left - tw >= Math.max(2, labelColumn);
-    if (tw + 2 * G.textPad <= endX - startX) text((startX + endX) / 2, cy, [t.name], G.fontSize, G.lineHeight, look.text, 'middle', style);
-    else if (rightFits && clear(t.row, right, right + tw, p)) text(right, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
-    else if (leftFits && clear(t.row, left - tw, left, p)) text(left, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
-    else if (rightFits || left - tw < 2) text(Math.min(right, W - 2 - tw), cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
-    else text(left, cy, [t.name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
+    if (tw + 2 * G.textPad <= endX - startX) text((startX + endX) / 2, cy, [name], G.fontSize, G.lineHeight, look.text, 'middle', style);
+    else if (rightFits && clear(t.row, right, right + tw, p)) text(right, cy, [name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
+    else if (leftFits && clear(t.row, left - tw, left, p)) text(left, cy, [name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
+    else if (rightFits || left - tw < 2) text(Math.min(right, W - 2 - tw), cy, [name], G.fontSize, G.lineHeight, G.outsideTextColor, 'start', style);
+    else text(left, cy, [name], G.fontSize, G.lineHeight, G.outsideTextColor, 'end', style);
   }
 
   // Verts: a line across the rows to its name under the axis
@@ -214,8 +216,9 @@ export function renderGantt(chart: GanttChart): Scene {
     // Across the rows, and on under the axis's dates to its name
     shapes.push({ kind: 'rect', x: vx - G.vertWidth / 2, y: gridTop, w: G.vertWidth, h: axisY - gridTop, paint: { fill: G.vertColor } });
     shapes.push({ kind: 'rect', x: vx - G.vertWidth / 2, y: bottomLabels, w: G.vertWidth, h: vertLabelY - G.vertLineHeight / 2 - bottomLabels, paint: { fill: G.vertColor } });
-    const tw = textWidth(t.name, G.vertFontSize);
-    text(Math.min(Math.max(vx, tw / 2 + 2), W - tw / 2 - 2), vertLabelY, [t.name], G.vertFontSize, G.vertLineHeight, G.vertColor, 'middle');
+    const name = ellipsize(t.name, G.vertFontSize, W - 4);
+    const tw = textWidth(name, G.vertFontSize);
+    text(Math.min(Math.max(vx, tw / 2 + 2), W - tw / 2 - 2), vertLabelY, [name], G.vertFontSize, G.vertLineHeight, G.vertColor, 'middle');
   }
 
   // Section names

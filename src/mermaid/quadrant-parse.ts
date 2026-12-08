@@ -25,7 +25,7 @@
 // definition winning) with its own written over it, each value checked as
 // Mermaid checks it.
 
-import { decodeLabel, MermaidError } from './common';
+import { blankDirectives, decodeLabel, MermaidError } from './common';
 
 export interface QuadrantPointStyle {
   radius?: number;
@@ -262,8 +262,7 @@ function dropStyleSemicolon(text: string, word: string): string {
 
 /** The quadrant chart `source` holds, its header on line `firstLine` */
 export function parseQuadrantChart(source: string, firstLine = 1): QuadrantChart {
-  const cleaned = source.replace(/\r\n?/g, '\n')
-    .replace(/%%\{[\s\S]*?\}%%/g, d => d.replace(/[^\n]/g, ''));
+  const cleaned = blankDirectives(source.replace(/\r\n?/g, '\n'));
   const src = dropStyleSemicolon(dropStyleSemicolon(cleaned, 'style'), 'classDef');
   const tokens = tokenize(src, firstLine);
   let k = 0;

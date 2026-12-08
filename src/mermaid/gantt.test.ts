@@ -477,7 +477,10 @@ describe('Gantt charts: drawing', () => {
 
   it('keeps everything inside the picture, and draws the same every time', () => {
     for (const body of [doc, 'topAxis\n' + doc, 'dateFormat HH:mm\naxisFormat %H:%M\nInitial vert : vert, v1, 17:30, 2m\nTask A : 3m\nTask B : 8m\nFinal vert : vert, v2, 17:58, 4m',
-      'A task with a long name at the end :2014-01-01, 30d\nAnother :2014-01-30, 1d\nM :milestone, 2014-01-31, 0d']) {
+      'A task with a long name at the end :2014-01-01, 30d\nAnother :2014-01-30, 1d\nM :milestone, 2014-01-31, 0d',
+      // Words wider than the picture: a title's, a task's and a vert's
+      'title ' + '研究'.repeat(40) + '\nA :2014-01-01, 3d', '名'.repeat(80) + ' :2014-01-01, 3d\nB :2014-01-02, 3d',
+      'A :2014-01-01, 3d\n' + 'v'.repeat(150) + ' : vert, v1, 2014-01-02, 0d']) {
       const s = scene(body);
       for (const x of s.shapes) {
         if (x.kind === 'rect') { expect(x.x).toBeGreaterThanOrEqual(-0.01); expect(x.x + x.w).toBeLessThanOrEqual(s.width + 0.01); expect(x.y + x.h).toBeLessThanOrEqual(s.height + 0.01); }
@@ -491,6 +494,15 @@ describe('Gantt charts: drawing', () => {
       }
       expect(JSON.stringify(scene(body))).toBe(JSON.stringify(s));
     }
+  });
+
+  it('breaks a title word wider than the picture, and cuts short a task\'s or vert\'s name wider than it', () => {
+    const title = '研究'.repeat(40);
+    expect(texts(scene('title ' + title + '\nA :2014-01-01, 3d')).find(x => x.bold)!.lines.join('')).toBe(title);
+    const name = texts(scene('名'.repeat(80) + ' :2014-01-01, 3d')).find(x => x.lines[0].startsWith('名'))!.lines[0];
+    expect(name.endsWith('…') && name.length < 80).toBe(true);
+    const vert = texts(scene('A :2014-01-01, 3d\n' + 'v'.repeat(150) + ' : vert, v1, 2014-01-02, 0d')).find(x => x.lines[0].startsWith('vvv'))!.lines[0];
+    expect(vert.endsWith('…') && vert.length < 150).toBe(true);
   });
 
   it('rasterizes', () => {

@@ -556,6 +556,7 @@ describe('the grammar and cross-references', () => {
     // Not a backtick, as the grammar is injected in no code
     const piece = fc.constantFrom('@', '@fig-', '@Fig-', '@tbl-', 'fig-', '[', ']', ' ', 'a', 'B', '1', '-', '.', ';', ',', '_', '/', ':', 'x@', '-@', '\u00E9',
       '*', '(', ')', '\\', '!', '{', '}', '+', '=', '~', '<', '>', '#', '"');
+    const markdownIt = createMarkdownIt();
     fc.assert(
       fc.property(fc.array(piece, { minLength: 1, maxLength: 12 }), pieces => {
         const line = pieces.join('');
@@ -564,15 +565,26 @@ describe('the grammar and cross-references', () => {
         // an HTML link's text, after an <a> tag, or an email address's in
         // an autolink, as <me@fig-map>, which export reads none in either,
         // and a citation, whose text the grammar is injected into too, as
-        // into all text, which it can't tell from its own
+        // into all text, which it can't tell from its own; and what
+        // Markdown reads as a definition, code, HTML or an HTML comment, in
+        // a block quote or list item too, which export reads none in either
+        const env: { references?: Record<string, unknown> } = {};
+        const blocks = markdownIt.parse(line, env);
         if (/\][([]/.test(line) || /^\s*\[[^\]]*\]:/.test(line) || /<a[\s>]/i.test(line) || /<[^<>\s]*@[^<>\s]*>/.test(line)
-          || parseMd(line).some(token => token.runs?.some(run => run.type === 'citation'))) return true;
+          || Object.keys(env.references ?? {}).length > 0 || blocks.some(token => ['fence', 'code_block', 'html_block'].includes(token.type))
+          || parseMd(line).some(token => token.runs?.some(run => run.type === 'citation' || run.type === 'html_comment' || run.rawHtml))) return true;
         const colored = coloredKeys(line);
         const read = readKeys(line);
         if (JSON.stringify(colored) !== JSON.stringify(read)) throw new Error(JSON.stringify(line) + ' colored ' + JSON.stringify(colored) + ', not ' + JSON.stringify(read));
         return true;
       }),
-      { numRuns: 3000 }
+      // Lines the property once drew at random
+      { numRuns: 3000, examples: [['>', '[', '@', ']', ':', '@Fig-', 'a'], ['~', '~', '~', '@', 'fig-', 'fig-', '@'], ['<', '!', 'B', '=', '@Fig-', 'x@', '@'], ['>', '~', '~', '~', '@tbl-', 'a'],
+        ['-', ' ', '[', '@', ']', ':', '@fig-', 'a'], ['-', ' ', '~', '~', '~', '@fig-', 'a'],
+        ['a', '<', 'B', ' ', 'a', '=', '@fig-', 'a', '>'], ['a', '<', '!', '-', '-', ' ', '@fig-', 'a', ' ', '-', '-', '>'],
+        // Brackets with a [ in them, which a citation's hold only where
+        // they open with @ or -@
+        ['[', ' ', '@fig-', '1', '[', ']'], ['[', 'a', ' ', '@fig-', '1', ' ', '[', 'B', ']', ']'], ['[', '@fig-', '1', '[', ']'], ['[', '-', '@fig-', '1', ' ', '[', ']']].map(pieces => [pieces]) }
     );
   });
 });

@@ -146,6 +146,22 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
   return out;
 }
 
+/** `text` cut short with an ellipsis to fit `room`, or '' where not even
+ *  that fits */
+export function ellipsize(text: string, size: number, room: number, bold = false): string {
+  if (textWidth(text, size, bold) <= room) return text;
+  const chars = Array.from(text);
+  const cut = (n: number) => chars.slice(0, n).join('').trimEnd() + '…';
+  // The longest cut that fits, found by halves: a longer one is never
+  // narrower, so this is the one trying each from the longest finds
+  let lo = -1, hi = chars.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (textWidth(cut(mid), size, bold) <= room) lo = mid; else hi = mid - 1;
+  }
+  return lo < 0 ? '' : cut(lo);
+}
+
 /** The width of the widest of `lines` */
 export function linesWidth(lines: readonly string[], size: number, bold = false): number {
   let max = 0;
