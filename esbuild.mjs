@@ -20,28 +20,37 @@ const shared = {
   // CSL styles relative to the output directory.
 };
 
-// The Mermaid renderer is a bundle of its own, out/mermaid.js, loaded the
-// first time a diagram is drawn (see src/mermaid/load.ts): this keeps it
-// out of the extension and language server bundles, turning load.ts's
-// require of ./renderer into a require of ./mermaid.js beside them.
-const loader = path.join('src', 'mermaid', 'load.ts');
-/** @type {import('esbuild').Plugin} */
-const lazyMermaid = {
-  name: 'lazy-mermaid',
-  setup(build) {
-    build.onResolve({ filter: /^\.\/renderer$/ }, args =>
-      args.importer.endsWith(loader) ? { path: './mermaid.js', external: true } : undefined);
-  },
+// Code that loads the first time it's needed, not when the extension or the
+// language server starts. Each is a file of its own in out/, built below,
+// and a bundle that imports it requires that file instead of holding a
+// copy. Our own modules are keyed by path, packages by name.
+const lazy = {
+  // The Mermaid renderer, reached through src/mermaid/load.ts
+  'src/mermaid/renderer.ts': './mermaid.js',
+  // PDF export and pdf-lib
+  'src/pdf-export.ts': './pdf.js',
+  // The .xlsx and .dta embed readers, with SheetJS and @jbearak/dta-parser
+  'src/xlsx-parser.ts': './xlsx.js',
+  'src/dta-parser.ts': './dta.js',
+  // citeproc, which src/citation-engine.ts requires the first time it's asked for
+  citeproc: './citeproc.js',
+  // fontkit, which PDF export and the Mermaid renderer's PNGs both read fonts with
+  '@pdf-lib/fontkit': './fontkit.js',
 };
-
-// fontkit, which PDF export and the Mermaid renderer's PNGs both read
-// fonts with, is one file of its own, out/fontkit.js, that each bundle
-// requires where it would have its own copy.
+// Each key's last part, the only imports the plugin looks at
+const lazyNames = Object.keys(lazy).map(k => path.basename(k, '.ts'));
 /** @type {import('esbuild').Plugin} */
-const sharedFontkit = {
-  name: 'shared-fontkit',
+const lazyFiles = {
+  name: 'lazy-files',
   setup(build) {
-    build.onResolve({ filter: /^@pdf-lib\/fontkit$/ }, () => ({ path: './fontkit.js', external: true }));
+    const root = build.initialOptions.absWorkingDir ?? process.cwd();
+    build.onResolve({ filter: new RegExp('(^|/)(' + lazyNames.join('|') + ')$') }, args => {
+      if (args.kind === 'entry-point') return undefined;
+      const key = args.path.startsWith('.')
+        ? path.relative(root, path.join(args.resolveDir, args.path + '.ts')).split(path.sep).join('/')
+        : args.path;
+      return Object.hasOwn(lazy, key) ? { path: lazy[key], external: true } : undefined;
+    });
   },
 };
 
@@ -52,7 +61,7 @@ export const configs = [
     entryPoints: ['src/extension.ts'],
     external: ['vscode'],
     outbase: 'src',
-    plugins: [lazyMermaid, sharedFontkit],
+    plugins: [lazyFiles],
   },
   {
     ...shared,
@@ -61,16 +70,17 @@ export const configs = [
     // extension can find it at context.asAbsolutePath('out/server.js').
     outbase: 'src/lsp',
     external: [],
-    plugins: [lazyMermaid, sharedFontkit],
+    plugins: [lazyFiles],
+  },
+  // The files in `lazy`: each its own bundle, without splitting
+  {
+    ...shared,
+    entryPoints: { mermaid: 'src/mermaid/renderer.ts', pdf: 'src/pdf-export.ts', xlsx: 'src/xlsx-parser.ts', dta: 'src/dta-parser.ts' },
+    plugins: [lazyFiles],
   },
   {
     ...shared,
-    entryPoints: { mermaid: 'src/mermaid/renderer.ts' },
-    plugins: [sharedFontkit],
-  },
-  {
-    ...shared,
-    entryPoints: { fontkit: '@pdf-lib/fontkit' },
+    entryPoints: { citeproc: 'citeproc', fontkit: '@pdf-lib/fontkit' },
   },
 ];
 
