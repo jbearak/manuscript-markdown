@@ -445,10 +445,11 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
       stack.pop();
       continue;
     }
-    if ((m = /^subgraph(?:\s+(.*))?$/i.exec(t))) {
+    // A title may run over lines, as a quoted or markdown string may
+    if ((m = /^subgraph(?:\s+(.*))?$/is.exec(t))) {
       const spec = (m[1] ?? '').trim();
       let id: string;
-      const sm = /^([^\s[\]"]+)\s*\[(.*)\]$/.exec(spec);
+      const sm = /^([^\s[\]"]+)\s*\[(.*)\]$/s.exec(spec);
       let styled: StyledLabel;
       if (sm) { id = sm[1]; styled = decodeStyledLabel(stripQuotes(sm[2].trim())); }
       else if (/^"[^"]*"$/.test(spec)) { styled = decodeStyledLabel(spec.slice(1, -1)); id = 'subgraph' + (++subgraphCount); }

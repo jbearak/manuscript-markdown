@@ -43,6 +43,9 @@ describe('decodeStyledLabel', () => {
     expect(decodeStyledLabel('`snake_case_name and 2 * 3 * 4`')).toEqual({ text: 'snake_case_name and 2 * 3 * 4' });
     expect(decodeStyledLabel('`**unclosed`')).toEqual({ text: '**unclosed' });
     expect(decodeStyledLabel('`\\*not italic\\*`')).toEqual({ text: '*not italic*' });
+    // CommonMark's rule of three, which marked follows
+    expect(decodeStyledLabel('`*foo**bar`')).toEqual({ text: '*foo**bar' });
+    expect(decodeStyledLabel('`*foo**bar**baz*`').spans).toEqual([{ text: 'foo', italic: true }, { text: 'bar', bold: true, italic: true }, { text: 'baz', italic: true }]);
     // Not in a label that isn't a markdown string
     expect(decodeStyledLabel('**plain**')).toEqual({ text: '**plain**' });
   });
@@ -67,6 +70,8 @@ describe('decodeStyledLabel', () => {
     expect(decodeStyledLabel("<b>a <span style='font-weight:normal;font-style:italic'>b</span></b>").spans).toEqual([
       { text: 'a ', bold: true }, { text: 'b', bold: false, italic: true },
     ]);
+    // Its quotes as Mermaid's #quot;, which a double-quoted label needs
+    expect(decodeStyledLabel('<span style=#quot;font-size:20px#quot;>a</span>').spans).toEqual([{ text: 'a', size: { px: 20 } }]);
     // A span with no style styles nothing
     expect(decodeStyledLabel('<span class="x">plain</span>')).toEqual({ text: 'plain' });
   });
@@ -197,6 +202,17 @@ describe('styled flowchart labels', () => {
     const t = textOf(scene, 'Italic title');
     expect([t.size, t.bold]).toEqual([20, true]);
     expect(t.runs![0].map(r => [r.text, r.bold, r.italic])).toEqual([['Italic', true, true], [' title', true, false]]);
+  });
+
+  it('reads a span\'s style in single quotes or #quot; in a quoted label, and in an unquoted one', () => {
+    for (const label of ['["a <span style=\'font-size:20px\'>b</span>"]', '["a <span style=#quot;font-size:20px#quot;>b</span>"]', '[a <span style="font-size:20px">b</span>]']) {
+      expect(textOf(draw('flowchart TB\n  A' + label), 'a b').runs![0][1]).toEqual({ text: 'b', bold: false, italic: false, size: 20 });
+    }
+  });
+
+  it('reads a subgraph title whose markdown string runs over lines', () => {
+    const scene = draw('flowchart TB\n  subgraph S ["`**bold\ntitle**`"]\n    A\n  end');
+    expect(textOf(scene, 'bold\ntitle').runs!.map(l => l.map(r => [r.text, r.bold]))).toEqual([[['bold', true]], [['title', true]]]);
   });
 
   it('leaves labels without styling as they were drawn', () => {

@@ -57,7 +57,8 @@ export function decodeStyledLabel(raw: string): StyledLabel {
     const name = m[2].toLowerCase();
     if (m[1]) { tokens.push({ kind: 'close', name }); continue; }
     const style = { ...TAGS[name] };
-    const css = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[3] ?? '');
+    // Its quotes may be Mermaid's #quot;, as a quoted label can't hold a "
+    const css = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(decodeBreaksAndEntities(m[3] ?? ''));
     if (name === 'span' && css) {
       const props = parseStyle(css[1] ?? css[2]);
       if (props.bold !== undefined) style.bold = props.bold;
@@ -122,7 +123,7 @@ function sameStyle(a: Omit<LabelSpan, 'text'>, b: Omit<LabelSpan, 'text'>): bool
 }
 
 /** A delimiter run of * or _ in a markdown string's text */
-interface Delim { kind: 'delim'; ch: string; count: number; canOpen: boolean; canClose: boolean; opens: string[]; closes: string[] }
+interface Delim { kind: 'delim'; ch: string; count: number; length: number; canOpen: boolean; canClose: boolean; opens: string[]; closes: string[] }
 
 const PUNCT = /[\p{P}\p{S}]/u;
 
@@ -155,7 +156,7 @@ function emphasis(tokens: Token[]): Token[] {
       const right = !spaceBefore && (!PUNCT.test(before) || spaceAfter || PUNCT.test(after));
       flush();
       items.push({
-        kind: 'delim', ch: c, count: j - i, opens: [], closes: [],
+        kind: 'delim', ch: c, count: j - i, length: j - i, opens: [], closes: [],
         canOpen: c === '*' ? left : left && (!right || PUNCT.test(before)),
         canClose: c === '*' ? right : right && (!left || PUNCT.test(after)),
       });
@@ -169,21 +170,29 @@ function emphasis(tokens: Token[]): Token[] {
   // are text after. Below each kind's floor none of that kind is left, so
   // a label of many runs is read in time near its length
   const openers: Delim[] = [];
-  const floor: Record<string, number> = { '*': 0, _: 0 };
+  // CommonMark's rule of three: where either run may both open and
+  // close, their lengths may not sum to a multiple of 3 unless both are
+  // one (so *foo**bar stays as written). The floor is kept by what a
+  // closer may match: its kind, whether it may open, its length mod 3
+  const floor = new Map<string, number>();
+  const matches = (o: Delim, c: Delim) => o.ch === c.ch
+    && !((o.canClose || c.canOpen) && (o.length + c.length) % 3 === 0 && !(o.length % 3 === 0 && c.length % 3 === 0));
   for (const it of items) {
     if (it.kind !== 'delim') continue;
     if (it.canClose) {
+      const key = it.ch + Number(it.canOpen) + it.length % 3;
       while (it.count > 0) {
+        const bottom = floor.get(key) ?? 0;
         let j = openers.length - 1;
-        while (j >= floor[it.ch] && openers[j].ch !== it.ch) j--;
-        if (j < floor[it.ch]) { floor[it.ch] = openers.length; break; }
+        while (j >= bottom && !matches(openers[j], it)) j--;
+        if (j < bottom) { floor.set(key, openers.length); break; }
         const opener = openers[j];
         const n = opener.count >= 2 && it.count >= 2 ? 2 : 1;
         const name = n === 2 ? '\0strong' : '\0em';
         opener.count -= n; it.count -= n;
         opener.opens.push(name); it.closes.push(name);
         openers.length = opener.count ? j + 1 : j;
-        for (const ch in floor) floor[ch] = Math.min(floor[ch], openers.length);
+        for (const [k, v] of floor) floor.set(k, Math.min(v, openers.length));
       }
     }
     if (it.canOpen && it.count > 0) openers.push(it);
