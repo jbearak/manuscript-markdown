@@ -5,6 +5,9 @@
 //
 // LibreOffice, which lays a .docx out much as Word does, is the yardstick
 // for page counts in tests (scripts/pdf-page-parity.ts); it is not used here.
+//
+// A bundle of its own, out/pdf.js, which export requires the first time a
+// PDF is asked for (see `lazy` in esbuild.mjs): import it only that way.
 
 import { readDocx } from './pdf/docx-model';
 import { renderPdf } from './pdf/layout';

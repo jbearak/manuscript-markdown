@@ -3,7 +3,8 @@
 //
 // Reads a .dta Uint8Array and returns an HTML <table> string.
 // @jbearak/dta-parser's reader is synchronous, which the embed
-// pipeline needs.
+// pipeline needs. A bundle of its own, out/dta.js, required the first
+// time a .dta file is embedded (see `lazy` in esbuild.mjs).
 // -----------------------------------------------------------
 
 import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';

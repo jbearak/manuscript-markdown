@@ -1,3 +1,5 @@
+// .xlsx embeds read with SheetJS. A bundle of its own, out/xlsx.js, required
+// the first time a workbook is embedded or checked (see `lazy` in esbuild.mjs).
 import * as XLSX from '@e965/xlsx';
 import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
