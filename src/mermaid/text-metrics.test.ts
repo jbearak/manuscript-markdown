@@ -75,6 +75,11 @@ describe('wrapLabel', () => {
     for (const l of rest) expect(l.includes(' ')).toBe(true);
   });
 
+  it('spreads the words of such a line over its lines, leaving none alone on the last', () => {
+    expect(wrapLabel('Head\nParticipants receive information about collaboration and clinical practice', 14, 200))
+      .toEqual(['Head', 'Participants receive information', 'about collaboration', 'and clinical practice']);
+  });
+
   it('draws the lines of a flowchart\'s <br> labels as written, in a diamond and on an edge', () => {
     const r = renderMermaid('flowchart LR\n  why{"Was the reason that she<br>wanted to become pregnant?"}\n  x(["Not planned"])\n'
       + '  why -->|"No method, and not asked whether she<br>had stopped: 1995 to 2017–19"| x\n');
