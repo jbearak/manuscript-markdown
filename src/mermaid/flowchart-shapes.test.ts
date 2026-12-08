@@ -142,6 +142,17 @@ describe('flowchart node metadata: reading', () => {
     expect(c.nodes.get('C')).toMatchObject({ shape: 'tri', label: 'Line # one' });
   });
 
+  it('reads an escaped quote in a quoted value as part of it, so a # or comma after it is too', () => {
+    const c = parse('A@{\n  shape: doc\n  label: "Item \\" #3\\"" # its name\n}\nB@{\n  label: \'It\'\'s # 4\'\n}\n'
+      // Pairs of escaped quotes on one line, as Mermaid finds the } that
+      // ends one there by its quotes alone
+      + 'C@{ label: "a \\"b\\", c", shape: doc }\nD@{ label: \'it\'\'s, ok\', shape: tri }');
+    expect(c.nodes.get('A')).toMatchObject({ shape: 'doc', label: 'Item " #3"' });
+    expect(c.nodes.get('B')!.label).toBe('It\'s # 4');
+    expect(c.nodes.get('C')).toMatchObject({ shape: 'doc', label: 'a "b", c' });
+    expect(c.nodes.get('D')).toMatchObject({ shape: 'tri', label: 'it\'s, ok' });
+  });
+
   it('reads metadata over several lines on a node whose id starts with a keyword', () => {
     const c = parse('class-doc@{\n  shape: doc\n}\nstyle_x@{\n  shape: tri\n}\nB');
     expect(c.nodes.get('class-doc')!.shape).toBe('doc');

@@ -123,13 +123,27 @@ function quoteOpens(s: string, i: number): boolean {
   return j < 0 || ',:{['.includes(s[j]);
 }
 
+/** Whether the quote `quote` at `i` in `s`, in a string it quotes, is
+ *  that string's last: not escaped, as \" is in a double-quoted string,
+ *  nor doubled, as '' is in a single-quoted one. A string's escapes are
+ *  read from its start, so `quote` is never the second of a '' */
+function closesQuote(s: string, i: number, quote: string): boolean {
+  if (quote === '\'') return s[i + 1] !== '\'';
+  let slashes = 0;
+  while (s[i - 1 - slashes] === '\\') slashes++;
+  return slashes % 2 === 0;
+}
+
 /** A block's line without its comment: from a # after a space (or at its
  *  start) outside a quoted string to its end */
 function withoutComment(line: string): string {
   let quote = '';
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (quote) { if (c === quote) quote = ''; continue; }
+    if (quote) {
+      if (c === quote) { if (closesQuote(line, i, quote)) quote = ''; else if (quote === '\'') i++; }
+      continue;
+    }
     if ((c === '"' || c === '\'') && quoteOpens(line, i)) quote = c;
     else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
   }
@@ -142,7 +156,10 @@ function splitOutside(s: string, sep: string): string[] {
   let start = 0, depth = 0, quote = '';
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (quote) { if (c === quote) quote = ''; continue; }
+    if (quote) {
+      if (c === quote) { if (closesQuote(s, i, quote)) quote = ''; else if (quote === '\'') i++; }
+      continue;
+    }
     if ((c === '"' || c === '\'') && quoteOpens(s, i)) quote = c;
     else if (c === '[' || c === '{') depth++;
     else if (c === ']' || c === '}') depth = Math.max(0, depth - 1);
