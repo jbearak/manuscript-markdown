@@ -2,11 +2,12 @@
 // joined by edges as graph-render.ts draws a graph; subgraphs as boxes with
 // their titles at the top left.
 
-import { MermaidError, type StyleProps } from './common';
+import { fontPx, MermaidError, type StyleProps } from './common';
 import type { Direction, FlowAsset, Flowchart, NodeShape } from './flowchart-parse';
 import { metaGeometry } from './flowchart-shapes';
 import { renderGraph, type GraphCluster, type GraphEdge, type GraphNode } from './graph-render';
 import { num, type Paint, type Scene, type Shape } from './scene';
+import { layoutSpans, type LabelSpan } from './styled-label';
 import { linesWidth, wrapLabel, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
@@ -157,6 +158,22 @@ function mergeStyle(base: StyleProps, ...over: StyleProps[]): StyleProps {
 }
 
 
+/** A label laid out in its style: at the font-size the style gives it
+ *  (`size` px where none), in its bold and italic, its styled pieces each
+ *  in their own (see styled-label.ts); its lines wrapped as wrapLabel
+ *  wraps them, or as wrapText (`ownLines` false). Its text shape's fields
+ *  but for where it's drawn, and the room it takes */
+function layoutLabel(text: string, spans: readonly LabelSpan[] | undefined, style: StyleProps, size: number, lineHeight: number, maxW: number, ownLines = true) {
+  const px = fontPx(style.fontSize, size), lh = lineHeight * px / size;
+  const face = { ...(style.bold ? { bold: true } : {}), ...(style.italic ? { italic: true } : {}) };
+  if (spans) {
+    const l = layoutSpans(spans, { size: px, lineHeight: lh, bold: !!style.bold, italic: !!style.italic }, maxW, ownLines);
+    return { width: l.width, height: l.height, text: { lines: l.lines, runs: l.runs, size: px, ...face, lineHeight: lh } };
+  }
+  const lines = ownLines ? wrapLabel(text, px, maxW, style.bold, style.italic) : wrapText(text, px, maxW, style.bold, false, style.italic);
+  return { width: linesWidth(lines, px, style.bold, style.italic), height: lines.length * lh, text: { lines, size: px, ...face, lineHeight: lh } };
+}
+
 /** The flowchart as a scene */
 export function renderFlowchart(chart: Flowchart): Scene {
   if (chart.nodes.size > MAX_NODES) throw new MermaidError('Too many nodes to draw (' + chart.nodes.size + '; at most ' + MAX_NODES + ')');
@@ -172,8 +189,8 @@ export function renderFlowchart(chart: Flowchart): Scene {
     // label broken into lines of its own, as with <br>, has its lines
     // kept as wide as any node's (see wrapLabel)
     const maxW = node.shape === 'diamond' && !node.label.includes('\n') ? T.diamondWrap : T.wrapWidth;
-    const lines = wrapLabel(node.label, T.fontSize, maxW, style.bold);
-    const tw = linesWidth(lines, T.fontSize, style.bold), th = lines.length * T.lineHeight;
+    const label = layoutLabel(node.label, node.spans, style, T.fontSize, T.lineHeight, maxW);
+    const tw = label.width, th = label.height;
     const geo = geometry(node.shape, tw, th, chart.direction, node.asset);
     const narrow = ['diamond', 'circle', 'doublecircle'].includes(node.shape) || geo.narrow;
     const paint: Paint = { fill: style.fill ?? T.nodeFill, stroke: style.stroke ?? T.nodeStroke, strokeWidth: style.strokeWidth ?? T.nodeStrokeWidth, dash: style.dash };
@@ -185,7 +202,7 @@ export function renderFlowchart(chart: Flowchart): Scene {
         // A cylinder's label sits below its top's rim
         const ty = node.shape === 'cylinder' ? cy + Math.min(T.cylinderRy, geo.width / 6) / 2 : cy;
         const shapes = geo.draw(cx, cy, paint);
-        if (!geo.noLabel) shapes.push({ kind: 'text', x: cx + (geo.labelDx ?? 0), y: ty + (geo.labelDy ?? 0), lines, size: T.fontSize, bold: style.bold, italic: style.italic, anchor: 'middle', color: style.color ?? T.textColor, lineHeight: T.lineHeight });
+        if (!geo.noLabel) shapes.push({ kind: 'text', x: cx + (geo.labelDx ?? 0), y: ty + (geo.labelDy ?? 0), ...label.text, anchor: 'middle', color: style.color ?? T.textColor });
         return shapes;
       },
     });
@@ -198,7 +215,9 @@ export function renderFlowchart(chart: Flowchart): Scene {
       color: style.stroke && style.stroke !== 'none' ? style.stroke : T.edgeColor,
       width: style.strokeWidth ?? (e.stroke === 'thick' ? T.thickWidth : T.edgeWidth),
       dash: style.dash ?? (e.stroke === 'dotted' ? T.dottedDash : undefined),
-      labelColor: style.color, head: e.head, tail: e.tail, curve: e.curve,
+      labelColor: style.color, head: e.head,
+      ...(e.labelSpans ? { labelSpans: e.labelSpans } : {}),
+      ...(style.fontSize || style.bold || style.italic ? { labelStyle: { size: fontPx(style.fontSize, T.labelFontSize), bold: style.bold, italic: style.italic } } : {}), tail: e.tail, curve: e.curve,
     };
   });
 
@@ -206,22 +225,22 @@ export function renderFlowchart(chart: Flowchart): Scene {
   // font where Calibri isn't, as the preview's on macOS or Linux, which a
   // node's padding gives its label
   const clusters: GraphCluster[] = [...chart.subgraphs.values()].map(sg => {
-    const lines = sg.title ? wrapText(sg.title, T.titleFontSize, T.wrapWidth * 1.5, true) : [];
     const style = mergeStyle({}, ...sg.classes.map(c => chart.classDefs.get(c) ?? {}), sg.style);
+    const title = sg.title ? layoutLabel(sg.title, sg.titleSpans, { bold: true, ...style }, T.titleFontSize, T.titleLineHeight, T.wrapWidth * 1.5, false) : undefined;
     const fill = style.fill ?? T.clusterFill;
     return {
       id: sg.id, parent: sg.parent, nodes: sg.nodes, children: sg.children,
-      titleWidth: linesWidth(lines, T.titleFontSize, true) * T.fallbackSlack,
-      titleHeight: lines.length ? lines.length * T.titleLineHeight + T.titleGap : 0,
+      titleWidth: (title?.width ?? 0) * T.fallbackSlack,
+      titleHeight: title ? title.height + T.titleGap : 0,
       // Its title at the top left, on the box's fill
       draw: b => {
         const under: Shape[] = [{ kind: 'rect', x: b.x, y: b.y, w: b.width, h: b.height, r: T.clusterRadius, paint: { fill, stroke: style.stroke ?? T.clusterStroke, strokeWidth: style.strokeWidth ?? T.clusterStrokeWidth, dash: style.dash } }];
         const over: Shape[] = [];
-        if (lines.length) {
-          const ty = b.y + T.clusterPad * 0.6 + lines.length * T.titleLineHeight / 2;
-          const w = linesWidth(lines, T.titleFontSize, true), h = lines.length * T.titleLineHeight;
+        if (title) {
+          const ty = b.y + T.clusterPad * 0.6 + title.height / 2;
+          const w = title.width, h = title.height;
           if (fill !== 'none') over.push({ kind: 'rect', x: b.x + T.clusterPad - 3, y: ty - h / 2, w: w + 6, h, r: 2, paint: { fill } });
-          over.push({ kind: 'text', x: b.x + T.clusterPad, y: ty, lines, size: T.titleFontSize, bold: true, anchor: 'start', color: style.color ?? T.titleColor, lineHeight: T.titleLineHeight });
+          over.push({ kind: 'text', x: b.x + T.clusterPad, y: ty, ...title.text, anchor: 'start', color: style.color ?? T.titleColor });
         }
         return { under, over };
       },

@@ -5,8 +5,8 @@
 
 import { maxOf } from '../arrays';
 import type { Point } from './layered-layout';
-import { num, type Shape } from './scene';
-import { linesWidth } from './text-metrics';
+import { num, textLines, type Shape } from './scene';
+import { linesWidth, runsWidth } from './text-metrics';
 
 /** Where the ray from `origin`, inside `polygon`, along `dir` leaves it */
 export function rayExit(origin: Point, dir: Point, polygon: ReadonlyArray<readonly [number, number]>): Point {
@@ -182,7 +182,9 @@ export function shapesBounds(shapes: readonly Shape[]): { minX: number; minY: nu
       case 'polygon': for (const [x, y] of sh.points) see(x, y); break;
       case 'path': for (const m of sh.d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)) see(Number(m[1]), Number(m[2])); break;
       case 'text': {
-        const w = linesWidth(sh.lines, sh.size, sh.bold), h = sh.lines.length * sh.lineHeight;
+        const lines = sh.runs ? textLines(sh) : undefined;
+        const w = lines ? maxOf(lines.map(l => runsWidth(l.runs)), 0) : linesWidth(sh.lines, sh.size, sh.bold, sh.italic);
+        const h = lines ? lines.reduce((t, l) => t + l.height, 0) : sh.lines.length * sh.lineHeight;
         const x0 = sh.anchor === 'middle' ? sh.x - w / 2 : sh.anchor === 'end' ? sh.x - w : sh.x;
         see(x0, sh.y - h / 2); see(x0 + w, sh.y + h / 2);
         break;

@@ -11,7 +11,8 @@ import { maxOf, pushAll } from '../arrays';
 import { MermaidError } from './common';
 import { fitShapes, midpoint, outerExit, rayExit, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
-import { num, type Paint, type Scene, type Shape } from './scene';
+import { num, type Paint, type Scene, type Shape, type TextRun } from './scene';
+import { layoutSpans, type LabelSpan } from './styled-label';
 import { linesWidth, wrapLabel } from './text-metrics';
 import { THEME } from './theme';
 
@@ -63,6 +64,10 @@ export interface GraphEdge {
   width: number;
   dash?: readonly number[];
   labelColor?: string;
+  /** Its label's styled pieces (see styled-label.ts), and the size and
+   *  face its style gives the whole label */
+  labelSpans?: readonly LabelSpan[];
+  labelStyle?: LabelStyle;
   head: EdgeEnd;   // at `to`
   tail: EdgeEnd;   // at `from`
   /** The curve its source names: linear and the step curves (d3's names)
@@ -108,10 +113,38 @@ export interface Graph {
   clusterLoops?: boolean;
 }
 
-/** An edge label's lines and the size of its box */
-export function edgeLabel(label: string): { lines: string[]; width: number; height: number } {
-  const lines = wrapLabel(label, T.labelFontSize, T.wrapWidth);
-  return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
+/** The size and face a style gives a whole label */
+export interface LabelStyle { size?: number; bold?: boolean; italic?: boolean }
+
+/** An edge label laid out: its lines, their runs where some are styled,
+ *  the size and face of its text, and the size of its box */
+export interface EdgeLabel {
+  lines: string[];
+  runs?: TextRun[][];
+  size: number;
+  lineHeight: number;
+  bold?: boolean;
+  italic?: boolean;
+  width: number;
+  height: number;
+}
+
+/** An edge label's lines and the size of its box: in its style's size and
+ *  face where it has one, each styled piece in its own */
+export function edgeLabel(label: string, spans?: readonly LabelSpan[], style: LabelStyle = {}): EdgeLabel {
+  const size = style.size ?? T.labelFontSize, lineHeight = T.labelLineHeight * size / T.labelFontSize;
+  const face = { ...(style.bold ? { bold: true } : {}), ...(style.italic ? { italic: true } : {}) };
+  if (spans) {
+    const l = layoutSpans(spans, { size, lineHeight, bold: !!style.bold, italic: !!style.italic }, T.wrapWidth);
+    return { lines: l.lines, runs: l.runs, size, lineHeight, ...face, width: l.width + 2 * T.labelPadX, height: l.height + 2 * T.labelPadY };
+  }
+  const lines = wrapLabel(label, size, T.wrapWidth, style.bold, style.italic);
+  return { lines, size, lineHeight, ...face, width: linesWidth(lines, size, style.bold, style.italic) + 2 * T.labelPadX, height: lines.length * lineHeight + 2 * T.labelPadY };
+}
+
+/** An edge label's text shape at (x, y) */
+function edgeLabelText(l: EdgeLabel, x: number, y: number, color: string): Shape {
+  return { kind: 'text', x, y, lines: l.lines, ...(l.runs ? { runs: l.runs } : {}), size: l.size, ...(l.bold ? { bold: true } : {}), ...(l.italic ? { italic: true } : {}), anchor: 'middle', color, lineHeight: l.lineHeight };
 }
 
 /** How far apart along a side `side` long a node's (or cluster's) several
@@ -178,7 +211,7 @@ export function renderGraph(graph: Graph): Scene {
     const free = [...inside].filter(n => !linked.has(n));
     return free.length ? free : [[...inside][0]];
   };
-  const labels = graph.edges.map(e => e.label && !e.invisible ? edgeLabel(e.label) : undefined);
+  const labels = graph.edges.map(e => e.label && !e.invisible ? edgeLabel(e.label, e.labelSpans, e.labelStyle) : undefined);
   const layoutEdges: LayoutEdgeInput[] = [];
   /** Each edge's index among layout's edges: its drawn one */
   const drawnAs: number[] = [];
@@ -379,7 +412,7 @@ export function renderGraph(graph: Graph): Scene {
       const lp = layout.edges[drawnAs[i]].label;
       const at = lp ? tf(lp) : midpoint(path);
       labelShapes.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
-      labelShapes.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: e.labelColor ?? T.labelColor, lineHeight: T.labelLineHeight });
+      labelShapes.push(edgeLabelText(l, at.x, at.y, e.labelColor ?? T.labelColor));
     }
   });
 
@@ -495,7 +528,7 @@ export function renderGraph(graph: Graph): Scene {
     if (l) {
       const at = vertical ? { x: c.x + sgn * w / 2 + sgn * s * 1.25 + sgn * l.width / 2, y: c.y + fan } : { x: c.x + fan, y: c.y + sgn * h / 2 + sgn * s * 1.25 + sgn * l.height / 2 };
       labelShapes.push({ kind: 'rect', x: at.x - l.width / 2, y: at.y - l.height / 2, w: l.width, h: l.height, r: 3, paint: { fill: T.labelFill } });
-      labelShapes.push({ kind: 'text', x: at.x, y: at.y, lines: l.lines, size: T.labelFontSize, anchor: 'middle', color: e.labelColor ?? T.labelColor, lineHeight: T.labelLineHeight });
+      labelShapes.push(edgeLabelText(l, at.x, at.y, e.labelColor ?? T.labelColor));
     }
   }
 

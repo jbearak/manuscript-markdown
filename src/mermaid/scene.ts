@@ -31,7 +31,26 @@ export type Shape =
     kind: 'text'; x: number; y: number; lines: readonly string[]; size: number; bold?: boolean; italic?: boolean; anchor: 'start' | 'middle' | 'end'; color: string; lineHeight: number;
     /** Degrees it's turned by, clockwise, about (x, y): -90 reads bottom to top */
     rotate?: number;
+    /** Each line's runs, where some differ from the text's own face or
+     *  size (a flowchart label's **bold**, <i>, <small>): each line's text
+     *  is its runs' text joined, as `lines` has it */
+    runs?: ReadonlyArray<readonly TextRun[]>;
   };
+
+/** A piece of a line of text in a face and size of its own */
+export interface TextRun { text: string; bold: boolean; italic: boolean; size: number }
+
+/** A text's lines: each one's runs (one in the text's own face where it
+ *  has none), its height and the size of its largest text. A line is as
+ *  tall as the text's line height, or taller in proportion where it has
+ *  larger text, as a browser's line box is */
+export function textLines(s: Extract<Shape, { kind: 'text' }>): Array<{ runs: readonly TextRun[]; height: number; size: number }> {
+  return s.lines.map((line, i) => {
+    const runs = s.runs?.[i] ?? [{ text: line, bold: !!s.bold, italic: !!s.italic, size: s.size }];
+    const size = runs.reduce((m, r) => Math.max(m, r.size), s.size);
+    return { runs, height: s.lineHeight * size / s.size, size };
+  });
+}
 
 export interface Scene {
   width: number;
@@ -78,6 +97,7 @@ function shapeSvg(s: Shape, capHeight: number): string {
         + ' text-anchor="' + s.anchor + '" fill="' + escapeAttr(s.color) + '"'
         + (s.rotate ? ' transform="rotate(' + num(s.rotate) + ' ' + num(s.x) + ' ' + num(s.y) + ')"' : '');
       const baseline = (i: number) => top + (i + 0.5) * s.lineHeight + s.size * capHeight / 2;
+      if (s.runs) return '<text' + attrs + '>' + styledLines(s, capHeight) + '</text>';
       if (s.lines.length === 1) {
         return '<text x="' + num(s.x) + '" y="' + num(baseline(0)) + '"' + attrs + '>' + escapeText(s.lines[0].replace(NON_XML, '')) + '</text>';
       }
@@ -85,6 +105,28 @@ function shapeSvg(s: Shape, capHeight: number): string {
         '<tspan x="' + num(s.x) + '" y="' + num(baseline(i)) + '">' + escapeText(l.replace(NON_XML, '')) + '</tspan>').join('') + '</text>';
     }
   }
+}
+
+/** A text's lines with runs as tspans: each line one at its place, its
+ *  runs in it, each one that differs from the text's face or size in a
+ *  tspan of its own. A line's baseline centers its largest text's capitals
+ *  in its line box */
+function styledLines(s: Extract<Shape, { kind: 'text' }>, capHeight: number): string {
+  const lines = textLines(s);
+  let y = s.y - lines.reduce((t, l) => t + l.height, 0) / 2;
+  let out = '';
+  for (const line of lines) {
+    const baseline = y + line.height / 2 + line.size * capHeight / 2;
+    y += line.height;
+    out += '<tspan x="' + num(s.x) + '" y="' + num(baseline) + '">' + line.runs.map(r => {
+      const text = escapeText(r.text.replace(NON_XML, ''));
+      const attrs = (r.size !== s.size ? ' font-size="' + num(r.size) + '"' : '')
+        + (r.bold !== !!s.bold ? ' font-weight="' + (r.bold ? 'bold' : 'normal') + '"' : '')
+        + (r.italic !== !!s.italic ? ' font-style="' + (r.italic ? 'italic' : 'normal') + '"' : '');
+      return attrs ? '<tspan' + attrs + '>' + text + '</tspan>' : text;
+    }).join('') + '</tspan>';
+  }
+  return out;
 }
 
 /** The SVG of `scene`: its size in px, and the scene on its background,

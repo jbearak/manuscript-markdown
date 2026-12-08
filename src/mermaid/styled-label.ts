@@ -1,0 +1,329 @@
+// A flowchart label's emphasis and sizes, as Mermaid's own renderer draws
+// them, and its lines laid out with each piece measured in its face and
+// size.
+//
+// What Mermaid draws in a label (its HTML labels, the default): a markdown
+// string's (`…`) **bold**, __bold__, *italic*, _italic_ and the two
+// together, which it reads with marked; and in any label the HTML its
+// sanitizer (DOMPurify) keeps, of which these are read: <b> and <strong>,
+// <i> and <em>, <small> and <big>, and <span style="…"> with font-weight,
+// font-style and font-size. A tag of another name stays text, as it was
+// before these were read. A label with none of these has no spans, and is
+// laid out as any other diagram's label is (text-metrics.ts's wrapLabel).
+
+import { maxOf } from '../arrays';
+import { decodeBreaksAndEntities, fontPx, parseStyle, type FontSize } from './common';
+import type { TextRun } from './scene';
+import { textWidth } from './text-metrics';
+
+/** A piece of a label's text in a style of its own; its text may hold
+ *  line breaks */
+export interface LabelSpan {
+  text: string;
+  /** Set where the label says so, else as the label's own style has it */
+  bold?: boolean;
+  italic?: boolean;
+  size?: FontSize;
+}
+
+/** A label as drawn: its text, and its spans where some of it is styled */
+export interface StyledLabel { text: string; spans?: LabelSpan[] }
+
+/** The tags read, by name, and the style each gives what's inside it */
+const TAGS: Record<string, Omit<LabelSpan, 'text'>> = {
+  b: { bold: true }, strong: { bold: true }, i: { italic: true }, em: { italic: true },
+  small: { size: { scale: 1 / 1.2 } }, big: { size: { scale: 1.2 } }, span: {},
+};
+
+const TAG = /<(\/?)(b|strong|i|em|small|big|span)(\s[^<>]*)?>|<br\s*\/?>/gi;
+
+type Token =
+  | { kind: 'text'; text: string }
+  | { kind: 'open'; name: string; style: Omit<LabelSpan, 'text'> }
+  | { kind: 'close'; name: string };
+
+/** A label as written to what it shows, with its styled spans: as
+ *  common.ts's decodeLabel reads it, its emphasis and tags read rather than
+ *  dropped or kept as text */
+export function decodeStyledLabel(raw: string): StyledLabel {
+  const md = /^`([\s\S]*)`$/.exec(raw);
+  const body = md ? md[1] : raw;
+  const tokens: Token[] = [];
+  let at = 0;
+  for (const m of body.matchAll(TAG)) {
+    if (m.index > at) tokens.push({ kind: 'text', text: body.slice(at, m.index) });
+    at = m.index + m[0].length;
+    if (!m[2]) { tokens.push({ kind: 'text', text: '\n' }); continue; }
+    const name = m[2].toLowerCase();
+    if (m[1]) { tokens.push({ kind: 'close', name }); continue; }
+    const style = { ...TAGS[name] };
+    const css = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[3] ?? '');
+    if (name === 'span' && css) {
+      const props = parseStyle(css[1] ?? css[2]);
+      if (props.bold !== undefined) style.bold = props.bold;
+      if (props.italic !== undefined) style.italic = props.italic;
+      if (props.fontSize) style.size = props.fontSize;
+    }
+    tokens.push({ kind: 'open', name, style });
+  }
+  if (at < body.length) tokens.push({ kind: 'text', text: body.slice(at) });
+  const all = md ? emphasis(tokens) : tokens;
+  // Text decoded, styles applied: an open tag's over those it's in, a
+  // close tag's ending the innermost one of its name (one with none is
+  // dropped, as a browser drops it)
+  const spans: LabelSpan[] = [];
+  const stack: Array<{ name: string; style: Omit<LabelSpan, 'text'> }> = [{ name: '', style: {} }];
+  for (const t of all) {
+    if (t.kind === 'open') {
+      const outer = stack[stack.length - 1].style;
+      stack.push({ name: t.name, style: { ...outer, ...t.style, size: nestSize(outer.size, t.style.size) } });
+    } else if (t.kind === 'close') {
+      for (let i = stack.length - 1; i > 0; i--) if (stack[i].name === t.name) { stack.length = i; break; }
+    } else {
+      let text = decodeBreaksAndEntities(t.text);
+      if (md) text = text.replace(/\\n/g, '\n');
+      if (!text) continue;
+      const style = stack[stack.length - 1].style;
+      const last = spans[spans.length - 1];
+      if (last && sameStyle(last, style)) last.text += text;
+      else spans.push({ text, ...clean(style) });
+    }
+  }
+  const text = spans.map(s => s.text).join('');
+  return spans.some(s => s.bold !== undefined || s.italic !== undefined || s.size) ? { text, spans } : { text };
+}
+
+/** A size inside another: a share of a size in px is a size in px */
+function nestSize(outer: FontSize | undefined, inner: FontSize | undefined): FontSize | undefined {
+  if (!inner) return outer;
+  if ('px' in inner || !outer) return inner;
+  return 'px' in outer ? { px: fontPx(inner, outer.px) } : { scale: outer.scale * inner.scale };
+}
+
+function clean(style: Omit<LabelSpan, 'text'>): Omit<LabelSpan, 'text'> {
+  const out: Omit<LabelSpan, 'text'> = {};
+  if (style.bold !== undefined) out.bold = style.bold;
+  if (style.italic !== undefined) out.italic = style.italic;
+  if (style.size) out.size = style.size;
+  return out;
+}
+
+function sameStyle(a: Omit<LabelSpan, 'text'>, b: Omit<LabelSpan, 'text'>): boolean {
+  return a.bold === b.bold && a.italic === b.italic && JSON.stringify(a.size) === JSON.stringify(b.size);
+}
+
+/** A delimiter run of * or _ in a markdown string's text */
+interface Delim { kind: 'delim'; ch: string; count: number; canOpen: boolean; canClose: boolean; opens: string[]; closes: string[] }
+
+const PUNCT = /[\p{P}\p{S}]/u;
+
+/** A markdown string's tokens with its emphasis read, as marked reads it
+ *  (CommonMark's delimiter runs): each * or _ run that opens or closes
+ *  matched with the nearest before it of its kind, two of each a strong
+ *  (bold) and one an em (italic); a backslash before punctuation keeps it
+ *  as text. Tags are passed over, the text either side of one read as one */
+function emphasis(tokens: Token[]): Token[] {
+  type Item = Token | Delim;
+  const items: Item[] = [];
+  // The text around each delimiter run, tags passed over
+  const flat = tokens.map(t => t.kind === 'text' ? t.text : '').join('');
+  let offset = 0;
+  for (const t of tokens) {
+    if (t.kind !== 'text') { items.push(t); continue; }
+    const s = t.text;
+    let i = 0, text = '';
+    const flush = () => { if (text) items.push({ kind: 'text', text }); text = ''; };
+    while (i < s.length) {
+      const c = s[i];
+      // \n is a line break (decodeStyledLabel reads it); \* is a *
+      if (c === '\\' && i + 1 < s.length && s[i + 1] !== 'n' && /[!-/:-@[-`{-~]/.test(s[i + 1])) { text += s[i + 1]; i += 2; continue; }
+      if (c !== '*' && c !== '_') { text += c; i++; continue; }
+      let j = i;
+      while (j < s.length && s[j] === c) j++;
+      const before = flat[offset + i - 1] ?? ' ', after = flat[offset + j] ?? ' ';
+      const spaceBefore = /\s/.test(before), spaceAfter = /\s/.test(after);
+      const left = !spaceAfter && (!PUNCT.test(after) || spaceBefore || PUNCT.test(before));
+      const right = !spaceBefore && (!PUNCT.test(before) || spaceAfter || PUNCT.test(after));
+      flush();
+      items.push({
+        kind: 'delim', ch: c, count: j - i, opens: [], closes: [],
+        canOpen: c === '*' ? left : left && (!right || PUNCT.test(before)),
+        canClose: c === '*' ? right : right && (!left || PUNCT.test(after)),
+      });
+      i = j;
+    }
+    flush();
+    offset += s.length;
+  }
+  for (let i = 0; i < items.length; i++) {
+    const closer = items[i];
+    if (closer.kind !== 'delim' || !closer.canClose) continue;
+    while (closer.count > 0) {
+      let j = i - 1;
+      for (; j >= 0; j--) {
+        const o = items[j];
+        if (o.kind === 'delim' && o.ch === closer.ch && o.canOpen && o.count > 0) break;
+      }
+      if (j < 0) break;
+      const opener = items[j] as Delim;
+      const n = opener.count >= 2 && closer.count >= 2 ? 2 : 1;
+      const name = n === 2 ? '\0strong' : '\0em';
+      opener.count -= n; closer.count -= n;
+      opener.opens.push(name); closer.closes.push(name);
+      // Runs between them are text now
+      for (let k = j + 1; k < i; k++) { const d = items[k]; if (d.kind === 'delim') d.canOpen = d.canClose = false; }
+    }
+  }
+  const out: Token[] = [];
+  for (const it of items) {
+    if (it.kind !== 'delim') { out.push(it); continue; }
+    for (const name of it.closes) out.push({ kind: 'close', name });
+    // What's left of a run: outside its opens, inside its closes
+    if (it.count) out.push({ kind: 'text', text: it.ch.repeat(it.count) });
+    for (const name of [...it.opens].reverse()) out.push({ kind: 'open', name, style: name === '\0strong' ? { bold: true } : { italic: true } });
+  }
+  return out;
+}
+
+/** A label's own style: its size in px and line height, bold, italic */
+export interface BaseStyle { size: number; lineHeight: number; bold: boolean; italic: boolean }
+
+/** A label's lines laid out: each one's runs, and its size */
+export interface StyledLines { lines: string[]; runs: TextRun[][]; width: number; height: number }
+
+/** A word of a line: its runs, its width, and the width of the space
+ *  before it (in the style of that space) */
+interface Word { runs: TextRun[]; width: number; space: number; spaceRun?: TextRun }
+
+/** `spans` broken into lines as wrapLabel breaks a label (its own lines
+ *  kept up to half again `maxWidth` where it has line breaks, a longer one
+ *  wrapped as evenly as it can be; with `ownLines` false, each wrapped at
+ *  `maxWidth` as wrapText wraps it), each piece measured in its face and
+ *  size. A line is as tall as `base`'s line height, or taller in
+ *  proportion where it has larger text */
+export function layoutSpans(spans: readonly LabelSpan[], base: BaseStyle, maxWidth: number, ownLines = true): StyledLines {
+  const runs = spans.map(s => ({ text: s.text, bold: s.bold ?? base.bold, italic: s.italic ?? base.italic, size: fontPx(s.size, base.size) }));
+  const hasBreaks = runs.some(r => r.text.includes('\n'));
+  // Source lines, each its runs
+  const source: TextRun[][] = [[]];
+  for (const r of runs) {
+    r.text.split('\n').forEach((piece, i) => {
+      if (i > 0) source.push([]);
+      if (piece) source[source.length - 1].push({ ...r, text: piece });
+    });
+  }
+  const out: TextRun[][] = [];
+  for (const line of source) {
+    const words = wordsOf(line);
+    if (!words.length) { out.push([]); continue; }
+    const width = lineWidth(words, 0, words.length);
+    let breaks: number[];
+    if (hasBreaks && ownLines) {
+      if (width <= maxWidth * 1.5) breaks = [];
+      else {
+        breaks = greedy(words, maxWidth);
+        if (breaks.length) {
+          // The narrowest width that breaks it into no more lines, found by
+          // halves, then the lines as even as they can be at it
+          let lo = maxOf(words.map(w => w.width)), hi = Math.max(lo, maxWidth);
+          for (let i = 0; i < 16 && hi - lo > 0.5; i++) {
+            const mid = (lo + hi) / 2;
+            if (greedy(words, mid).length <= breaks.length) hi = mid; else lo = mid;
+          }
+          breaks = even(words, breaks.length + 1, hi) ?? breaks;
+        }
+      }
+    } else breaks = greedy(words, maxWidth);
+    const starts = [0, ...breaks, words.length];
+    for (let k = 0; k + 1 < starts.length; k++) out.push(joinWords(words.slice(starts[k], starts[k + 1])));
+  }
+  const heights = out.map(l => base.lineHeight * maxOf(l.map(r => r.size), base.size) / base.size);
+  return {
+    lines: out.map(l => l.map(r => r.text).join('')),
+    runs: out,
+    width: maxOf(out.map(l => l.reduce((t, r) => t + textWidth(r.text, r.size, r.bold, r.italic), 0)), 0),
+    height: heights.reduce((t, h) => t + h, 0),
+  };
+}
+
+/** A line's words, split at plain spaces as wrapText splits them; a word
+ *  may run over several runs */
+function wordsOf(line: readonly TextRun[]): Word[] {
+  const words: Word[] = [];
+  let current: Word | undefined, space: TextRun | undefined;
+  for (const r of line) {
+    for (const part of r.text.split(/( +)/)) {
+      if (!part) continue;
+      if (part[0] === ' ') { current = undefined; space ??= { ...r, text: ' ' }; continue; }
+      if (!current) {
+        current = { runs: [], width: 0, space: space && words.length ? textWidth(' ', space.size, space.bold, space.italic) : 0, spaceRun: words.length ? space : undefined };
+        words.push(current);
+        space = undefined;
+      }
+      current.runs.push({ ...r, text: part });
+      current.width += textWidth(part, r.size, r.bold, r.italic);
+    }
+  }
+  return words;
+}
+
+function lineWidth(words: readonly Word[], from: number, to: number): number {
+  let w = 0;
+  for (let i = from; i < to; i++) w += words[i].width + (i > from ? words[i].space : 0);
+  return w;
+}
+
+/** Where lines start (but the first), each filled with words to `maxWidth` */
+function greedy(words: readonly Word[], maxWidth: number): number[] {
+  const breaks: number[] = [];
+  let w = words[0].width;
+  for (let i = 1; i < words.length; i++) {
+    const next = w + words[i].space + words[i].width;
+    if (next <= maxWidth) w = next;
+    else { breaks.push(i); w = words[i].width; }
+  }
+  return breaks;
+}
+
+/** Where lines start (but the first), `count` lines no wider than `width`
+ *  as even as they can be (see text-metrics.ts's evenLines) */
+function even(words: readonly Word[], count: number, width: number): number[] | undefined {
+  const n = words.length;
+  if (n > 64) return undefined;
+  const best: Array<Array<{ cost: number; from: number }>> = [[{ cost: 0, from: 0 }]];
+  for (let k = 1; k <= count; k++) {
+    const row: Array<{ cost: number; from: number }> = [];
+    for (let j = 0; j <= n; j++) {
+      row.push({ cost: Infinity, from: 0 });
+      for (let i = k - 1; i < j; i++) {
+        const before = best[k - 1][i]?.cost ?? Infinity;
+        if (before === Infinity) continue;
+        const w = lineWidth(words, i, j);
+        if (w > width) continue;
+        const cost = before + (width - w) ** 2;
+        if (cost < row[j].cost) row[j] = { cost, from: i };
+      }
+    }
+    best.push(row);
+  }
+  if (best[count][n].cost === Infinity) return undefined;
+  const starts: number[] = [];
+  for (let k = count, j = n; k > 1; k--) { j = best[k][j].from; starts.unshift(j); }
+  return starts;
+}
+
+/** Words as one line's runs, a space between each two, runs of one style
+ *  joined */
+function joinWords(words: readonly Word[]): TextRun[] {
+  const out: TextRun[] = [];
+  const push = (r: TextRun) => {
+    const last = out[out.length - 1];
+    if (last && last.bold === r.bold && last.italic === r.italic && last.size === r.size) last.text += r.text;
+    else out.push({ ...r });
+  };
+  words.forEach((w, i) => {
+    if (i > 0) push(w.spaceRun ?? { ...w.runs[0], text: ' ' });
+    w.runs.forEach(push);
+  });
+  return out;
+}

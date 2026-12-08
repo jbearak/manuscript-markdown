@@ -13,7 +13,7 @@ import { readFileSync } from 'fs';
 import { pushAll } from '../arrays';
 import { bundledFontPath } from '../pdf/font-files';
 import { rgbaToPng } from '../pdf/images';
-import type { Paint, Scene, Shape } from './scene';
+import { textLines, type Paint, type Scene, type Shape } from './scene';
 import { textWidth, withTypeface } from './text-metrics';
 import { DEFAULT_TYPEFACE, type RasterFace, type Typeface } from './typeface';
 
@@ -238,46 +238,54 @@ function paint(canvas: Canvas, outlines: Array<{ pts: Pt[]; closed: boolean }>, 
 function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: number, typeface: Typeface): void {
   const color = rgb(s.color);
   if (!color) return;
-  const f = face(typeface.raster, !!s.bold, !!s.italic);
-  const k = s.size / f.unitsPerEm * scale;
-  const top = s.y - s.lines.length * s.lineHeight / 2;
+  const lines = textLines(s);
+  let top = s.y - lines.reduce((t, l) => t + l.height, 0) / 2;
   const rings: Pt[][] = [];
-  s.lines.forEach((line, li) => {
-    const run = f.layout(line);
-    // Narrowed where the face draws it wider than the font it was measured
-    // in (Carlito for Arial, say), so it fits the room laid out for it; not
-    // for the hundredths of a pixel that kerning or the width tables'
-    // rounding make
-    const drawn = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
-    const room = withTypeface(typeface, () => textWidth(line, s.size, !!s.bold)) * scale;
-    const kx = drawn > room * 1.01 ? k * room / drawn : k;
-    const total = drawn * kx / k;
-    let x = s.x * scale - (s.anchor === 'middle' ? total / 2 : s.anchor === 'end' ? total : 0);
-    const baseline = (top + (li + 0.5) * s.lineHeight + s.size * typeface.metrics.capHeight / 2) * scale;
-    run.glyphs.forEach((g, gi) => {
-      const pos = run.positions[gi];
-      const ox = x + pos.xOffset * kx, oy = baseline - pos.yOffset * k;
-      let ring: Pt[] = [];
-      let last: Pt = [ox, oy];
-      for (const c of g.path.commands) {
-        const a = c.args;
-        const P = (i: number): Pt => [ox + a[i] * kx, oy - a[i + 1] * k];
-        if (c.command === 'moveTo') { if (ring.length > 2) rings.push(ring); ring = [P(0)]; last = P(0); }
-        else if (c.command === 'lineTo') { last = P(0); ring.push(last); }
-        else if (c.command === 'quadraticCurveTo') {
-          const [x1, y1] = P(0), [x2, y2] = P(2), [x0, y0] = last;
-          for (let t = 1; t <= 4; t++) { const u = t / 4, v = 1 - u; ring.push([v * v * x0 + 2 * v * u * x1 + u * u * x2, v * v * y0 + 2 * v * u * y1 + u * u * y2]); }
-          last = [x2, y2];
-        } else if (c.command === 'bezierCurveTo') {
-          const [x1, y1] = P(0), [x2, y2] = P(2), [x3, y3] = P(4), [x0, y0] = last;
-          for (let t = 1; t <= 6; t++) { const u = t / 6, v = 1 - u; ring.push([v * v * v * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x3, v * v * v * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y3]); }
-          last = [x3, y3];
-        } else if (c.command === 'closePath') { if (ring.length > 2) rings.push(ring); ring = []; }
-      }
-      if (ring.length > 2) rings.push(ring);
-      x += pos.xAdvance * kx;
+  for (const line of lines) {
+    const baseline = (top + line.height / 2 + line.size * typeface.metrics.capHeight / 2) * scale;
+    top += line.height;
+    // Each run laid out in its own face, then the line placed by its anchor
+    const laid = line.runs.map(r => {
+      const f = face(typeface.raster, r.bold, r.italic);
+      const k = r.size / f.unitsPerEm * scale;
+      const run = f.layout(r.text);
+      // Narrowed where the face draws it wider than the font it was
+      // measured in (Carlito for Arial, say), so it fits the room laid out
+      // for it; not for the hundredths of a pixel that kerning or the width
+      // tables' rounding make
+      const drawn = run.positions.reduce((t, p) => t + p.xAdvance, 0) * k;
+      const room = withTypeface(typeface, () => textWidth(r.text, r.size, r.bold, r.italic)) * scale;
+      const kx = drawn > room * 1.01 ? k * room / drawn : k;
+      return { run, k, kx, width: drawn * kx / k };
     });
-  });
+    const total = laid.reduce((t, l) => t + l.width, 0);
+    let x = s.x * scale - (s.anchor === 'middle' ? total / 2 : s.anchor === 'end' ? total : 0);
+    for (const { run, k, kx } of laid) {
+      run.glyphs.forEach((g, gi) => {
+        const pos = run.positions[gi];
+        const ox = x + pos.xOffset * kx, oy = baseline - pos.yOffset * k;
+        let ring: Pt[] = [];
+        let last: Pt = [ox, oy];
+        for (const c of g.path.commands) {
+          const a = c.args;
+          const P = (i: number): Pt => [ox + a[i] * kx, oy - a[i + 1] * k];
+          if (c.command === 'moveTo') { if (ring.length > 2) rings.push(ring); ring = [P(0)]; last = P(0); }
+          else if (c.command === 'lineTo') { last = P(0); ring.push(last); }
+          else if (c.command === 'quadraticCurveTo') {
+            const [x1, y1] = P(0), [x2, y2] = P(2), [x0, y0] = last;
+            for (let t = 1; t <= 4; t++) { const u = t / 4, v = 1 - u; ring.push([v * v * x0 + 2 * v * u * x1 + u * u * x2, v * v * y0 + 2 * v * u * y1 + u * u * y2]); }
+            last = [x2, y2];
+          } else if (c.command === 'bezierCurveTo') {
+            const [x1, y1] = P(0), [x2, y2] = P(2), [x3, y3] = P(4), [x0, y0] = last;
+            for (let t = 1; t <= 6; t++) { const u = t / 6, v = 1 - u; ring.push([v * v * v * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x3, v * v * v * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y3]); }
+            last = [x3, y3];
+          } else if (c.command === 'closePath') { if (ring.length > 2) rings.push(ring); ring = []; }
+        }
+        if (ring.length > 2) rings.push(ring);
+        x += pos.xAdvance * kx;
+      });
+    }
+  }
   if (s.rotate) {
     // Turned about (x, y), as the SVG's rotate(a x y) turns it
     const a = s.rotate * Math.PI / 180, c = Math.cos(a), n = Math.sin(a);

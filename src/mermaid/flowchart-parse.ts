@@ -9,8 +9,9 @@
 // metadata (e1@{ curve: linear }). click/callback lines and accessibility
 // lines are read and dropped. Anything else is an error, with its line.
 
-import { decodeLabel, MAX_EDGES, MermaidError, parseStyle, type StyleProps } from './common';
+import { MAX_EDGES, MermaidError, parseStyle, type StyleProps } from './common';
 import { readMetadata, shapeDataEnd, shapeNamed, type Metadata, type MetaShape } from './flowchart-metadata';
+import { decodeStyledLabel, type LabelSpan, type StyledLabel } from './styled-label';
 
 export type Direction = 'TB' | 'BT' | 'LR' | 'RL';
 
@@ -35,6 +36,8 @@ export interface FlowAsset {
 export interface FlowNode {
   id: string;
   label: string;
+  /** Its label's styled pieces, where some of it is (see styled-label.ts) */
+  spans?: LabelSpan[];
   shape: NodeShape;
   classes: string[];
   style: StyleProps;
@@ -48,6 +51,7 @@ export interface FlowEdge {
   from: string;
   to: string;
   label: string;
+  labelSpans?: LabelSpan[];
   stroke: EdgeStroke;
   head: EdgeEnd;   // at `to`
   tail: EdgeEnd;   // at `from`
@@ -63,6 +67,7 @@ export interface FlowEdge {
 export interface FlowSubgraph {
   id: string;
   title: string;
+  titleSpans?: LabelSpan[];
   /** Node ids directly in it (not in a subgraph inside it) */
   nodes: string[];
   /** Subgraph ids directly in it */
@@ -184,6 +189,12 @@ function openMetadata(raw: string): boolean {
   return inside;
 }
 
+/** A node's label and its styled pieces, set together */
+function setLabel(node: FlowNode, label: StyledLabel): void {
+  node.label = label.text;
+  if (label.spans) node.spans = label.spans; else delete node.spans;
+}
+
 class Reader {
   pos = 0;
   constructor(readonly s: string, readonly line: number) {}
@@ -217,7 +228,7 @@ function readId(r: Reader): string | undefined {
 }
 
 /** A label up to `closer`, quoted ("…") or not, decoded */
-function readLabel(r: Reader, closer: string): string {
+function readLabel(r: Reader, closer: string): StyledLabel {
   r.skipSpace();
   const s = r.s;
   if (s[r.pos] === '"') {
@@ -228,16 +239,16 @@ function readLabel(r: Reader, closer: string): string {
     r.skipSpace();
     if (!s.startsWith(closer, r.pos)) r.fail('Expected ' + closer + ' after a quoted label');
     r.pos += closer.length;
-    return decodeLabel(text);
+    return decodeStyledLabel(text);
   }
   const end = s.indexOf(closer, r.pos);
   if (end < 0) r.fail('Expected ' + closer);
   const text = s.slice(r.pos, end);
   r.pos = end + closer.length;
-  return decodeLabel(text.trim());
+  return decodeStyledLabel(text.trim());
 }
 
-interface NodeRef { id: string; label?: string; shape?: NodeShape; classes: string[]; meta?: Metadata }
+interface NodeRef { id: string; label?: StyledLabel; shape?: NodeShape; classes: string[]; meta?: Metadata }
 
 function readNode(r: Reader): NodeRef | undefined {
   const id = readId(r);
@@ -294,7 +305,7 @@ function findCloser(s: string, from: number, close: string): number {
   return -1;
 }
 
-interface Arrow { stroke: EdgeStroke; head: EdgeEnd; tail: EdgeEnd; length: number; label: string }
+interface Arrow { stroke: EdgeStroke; head: EdgeEnd; tail: EdgeEnd; length: number; label: StyledLabel }
 
 const END: Record<string, EdgeEnd> = { '>': 'arrow', x: 'cross', o: 'circle', '<': 'arrow' };
 
@@ -319,7 +330,7 @@ function readArrow(r: Reader, afterId = false): Arrow | undefined {
     const after = rest.slice(open[0].length);
     const m = closer.exec(after);
     if (m && after.slice(0, m.index).trim() !== '') {
-      const label = decodeLabel(stripQuotes(after.slice(0, m.index).trim()));
+      const label = decodeStyledLabel(stripQuotes(after.slice(0, m.index).trim()));
       r.pos += open[0].length + m.index + m[0].length;
       const stroke: EdgeStroke = kind === '--' ? 'solid' : kind === '==' ? 'thick' : 'dotted';
       // -- text --> and -- text --- span one rank; each - (or . or =) more, one more
@@ -336,12 +347,12 @@ function readArrow(r: Reader, afterId = false): Arrow | undefined {
   else if (body[0] === '=') { stroke = 'thick'; length = endHead ? body.length - 1 : body.length - 2; }
   else if (body.includes('.')) { stroke = 'dotted'; length = body.length - 2; }
   else { stroke = 'solid'; length = endHead ? body.length - 1 : body.length - 2; }
-  const arrow: Arrow = { stroke, head: END[endHead] ?? 'none', tail: startHead ? END[startHead] : 'none', length: Math.max(1, length), label: '' };
+  const arrow: Arrow = { stroke, head: END[endHead] ?? 'none', tail: startHead ? END[startHead] : 'none', length: Math.max(1, length), label: { text: '' } };
   r.skipSpace();
   if (r.s[r.pos] === '|') {
     const end = r.s.indexOf('|', r.pos + 1);
     if (end < 0) r.fail('Unclosed | in an edge label');
-    arrow.label = decodeLabel(stripQuotes(r.s.slice(r.pos + 1, end).trim()));
+    arrow.label = decodeStyledLabel(stripQuotes(r.s.slice(r.pos + 1, end).trim()));
     r.pos = end + 1;
   }
   return arrow;
@@ -401,7 +412,7 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
       node = { id: ref.id, label: ref.id, shape: 'rect', classes: [], style: {} };
       chart.nodes.set(ref.id, node);
     }
-    if (ref.label !== undefined) node.label = ref.label;
+    if (ref.label !== undefined) setLabel(node, ref.label);
     if (ref.shape) node.shape = ref.shape;
     for (const c of ref.classes) if (!node.classes.includes(c)) node.classes.push(c);
     if (ref.meta) applyNodeMeta(node, ref.meta, line);
@@ -420,9 +431,9 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
     if (shape) node.shape = shapeNamed(String(shape), line);
     const label = meta.get('label');
     // A YAML block's final line break draws no empty line
-    if (label) node.label = decodeLabel(String(label).replace(/\n+$/, ''));
+    if (label) setLabel(node, decodeStyledLabel(String(label).replace(/\n+$/, '')));
     // An icon or image with no label of its own shows none, not its id
-    if ((meta.get('icon') || meta.get('img')) && !String(label ?? '').trim() && node.label === node.id) node.label = '';
+    if ((meta.get('icon') || meta.get('img')) && !String(label ?? '').trim() && node.label === node.id) setLabel(node, { text: '' });
     merge(nodeMeta, node.id, meta);
   };
 
@@ -436,15 +447,17 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
     }
     if ((m = /^subgraph(?:\s+(.*))?$/i.exec(t))) {
       const spec = (m[1] ?? '').trim();
-      let id: string, title: string;
+      let id: string;
       const sm = /^([^\s[\]"]+)\s*\[(.*)\]$/.exec(spec);
-      if (sm) { id = sm[1]; title = decodeLabel(stripQuotes(sm[2].trim())); }
-      else if (/^"[^"]*"$/.test(spec)) { title = decodeLabel(spec.slice(1, -1)); id = 'subgraph' + (++subgraphCount); }
-      else if (spec === '') { id = 'subgraph' + (++subgraphCount); title = ''; }
-      else { id = /\s/.test(spec) ? 'subgraph' + (++subgraphCount) : spec; title = decodeLabel(spec); }
+      let styled: StyledLabel;
+      if (sm) { id = sm[1]; styled = decodeStyledLabel(stripQuotes(sm[2].trim())); }
+      else if (/^"[^"]*"$/.test(spec)) { styled = decodeStyledLabel(spec.slice(1, -1)); id = 'subgraph' + (++subgraphCount); }
+      else if (spec === '') { id = 'subgraph' + (++subgraphCount); styled = { text: '' }; }
+      else { id = /\s/.test(spec) ? 'subgraph' + (++subgraphCount) : spec; styled = decodeStyledLabel(spec); }
+      const title = styled.text;
       if (chart.subgraphs.has(id)) throw new MermaidError('Subgraph ' + id + ' is defined twice', st.line);
       const parent = stack[stack.length - 1];
-      const sg: FlowSubgraph = { id, title, nodes: [], children: [], parent: parent?.id, classes: [], style: {} };
+      const sg: FlowSubgraph = { id, title, ...(styled.spans ? { titleSpans: styled.spans } : {}), nodes: [], children: [], parent: parent?.id, classes: [], style: {} };
       chart.subgraphs.set(id, sg);
       if (parent) parent.children.push(id); else chart.rootSubgraphs.push(id);
       stack.push(sg);
@@ -509,7 +522,7 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
       right.forEach(ref => touch(ref, st.line));
       if (chart.edges.length + left.length * right.length > MAX_EDGES) throw new MermaidError('Too many edges to draw (at most ' + MAX_EDGES + ')', st.line);
       for (const a of left) for (const b of right) {
-        const e: FlowEdge = { from: a.id, to: b.id, label: arrow.label, stroke: arrow.stroke, head: arrow.head, tail: arrow.tail, length: arrow.length, style: {} };
+        const e: FlowEdge = { from: a.id, to: b.id, label: arrow.label.text, ...(arrow.label.spans ? { labelSpans: arrow.label.spans } : {}), stroke: arrow.stroke, head: arrow.head, tail: arrow.tail, length: arrow.length, style: {} };
         // In A & B e1@--> C & D the id is B to C's, as Mermaid has it; an id
         // already taken names no other edge
         if (idm && a === left[left.length - 1] && b === right[0] && !edgeIds.has(idm[1])) {

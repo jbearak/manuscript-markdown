@@ -8,6 +8,7 @@
 
 import { pushAll } from '../arrays';
 import { FONT_RANGES } from './font-widths';
+import type { TextRun } from './scene';
 import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
 
 let active: Typeface = DEFAULT_TYPEFACE;
@@ -43,9 +44,9 @@ function isCombining(c: number): boolean {
 /** `total`, the width in font units of some text, with `text`'s added
  *  after it, character by character, as textWidth adds them: so a line
  *  grown a word at a time has the width textWidth gives it whole */
-function unitsAfter(total: number, text: string, bold: boolean): number {
+function unitsAfter(total: number, text: string, bold: boolean, italic = false): number {
   const { metrics } = active;
-  const table = bold ? metrics.bold : metrics.regular;
+  const table = italic ? (bold ? metrics.boldItalic : metrics.italic) : bold ? metrics.bold : metrics.regular;
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
     const i = INDEX.get(c);
@@ -58,9 +59,9 @@ function unitsAfter(total: number, text: string, bold: boolean): number {
 /** A width in font units in px, at `size` px */
 const unitsToPx = (units: number, size: number) => units * active.slack * size / 1000;
 
-/** The width of `text` in px, at `size` px, bold or not */
-export function textWidth(text: string, size: number, bold = false): number {
-  return unitsToPx(unitsAfter(0, text, bold), size);
+/** The width of `text` in px, at `size` px, bold or not, italic or not */
+export function textWidth(text: string, size: number, bold = false, italic = false): number {
+  return unitsToPx(unitsAfter(0, text, bold, italic), size);
 }
 
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -71,7 +72,7 @@ const BREAK_AFTER = new Set(['/', '-', '.', '_', '?', '&', '=', '#']);
 /** `word` in pieces that each fit `maxWidth` (a character wider than that
  *  is a piece alone), each broken after the last of BREAK_AFTER in it where
  *  one is past its middle, else between characters */
-function breakWord(word: string, size: number, maxWidth: number, bold: boolean): string[] {
+function breakWord(word: string, size: number, maxWidth: number, bold: boolean, italic: boolean): string[] {
   // Characters as drawn (grapheme clusters), so an emoji sequence or a
   // letter with its combining marks is never split
   const chars = Array.from(GRAPHEMES.segment(word), g => g.segment);
@@ -80,7 +81,7 @@ function breakWord(word: string, size: number, maxWidth: number, bold: boolean):
   while (start < chars.length) {
     let end = start, width = 0;
     while (end < chars.length) {
-      const w = textWidth(chars[end], size, bold);
+      const w = textWidth(chars[end], size, bold, italic);
       if (end > start && width + w > maxWidth) break;
       width += w;
       end++;
@@ -103,9 +104,9 @@ function lineWords(line: string): string[] {
 }
 
 /** The width of the widest word wrapText keeps whole in `text`, in px */
-export function widestWord(text: string, size: number, bold = false): number {
+export function widestWord(text: string, size: number, bold = false, italic = false): number {
   let max = 0;
-  for (const line of text.split('\n')) for (const w of lineWords(line)) max = Math.max(max, textWidth(w, size, bold));
+  for (const line of text.split('\n')) for (const w of lineWords(line)) max = Math.max(max, textWidth(w, size, bold, italic));
   return max;
 }
 
@@ -120,7 +121,7 @@ export function widestGrapheme(text: string, size: number, bold = false): number
 /** `text`'s lines: its own, split at newlines, each broken between words
  *  to fit `maxWidth` where it can be. A word wider than that stays whole,
  *  or with `breakWords` is broken across lines (see breakWord) */
-export function wrapText(text: string, size: number, maxWidth: number, bold = false, breakWords = false): string[] {
+export function wrapText(text: string, size: number, maxWidth: number, bold = false, breakWords = false, italic = false): string[] {
   const out: string[] = [];
   for (const line of text.split('\n')) {
     const words = lineWords(line);
@@ -129,18 +130,18 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
     // time rather than measured whole for each word
     let current: string | undefined, units = 0;
     for (const word of words) {
-      if (breakWords && textWidth(word, size, bold) > maxWidth) {
+      if (breakWords && textWidth(word, size, bold, italic) > maxWidth) {
         if (current !== undefined) out.push(current);
-        const pieces = breakWord(word, size, maxWidth, bold);
+        const pieces = breakWord(word, size, maxWidth, bold, italic);
         for (const piece of pieces.slice(0, -1)) out.push(piece);
         current = pieces[pieces.length - 1];
-        units = unitsAfter(0, current, bold);
+        units = unitsAfter(0, current, bold, italic);
         continue;
       }
-      if (current === undefined) { current = word; units = unitsAfter(0, word, bold); continue; }
-      const next = unitsAfter(units, ' ' + word, bold);
+      if (current === undefined) { current = word; units = unitsAfter(0, word, bold, italic); continue; }
+      const next = unitsAfter(units, ' ' + word, bold, italic);
       if (unitsToPx(next, size) <= maxWidth) { current += ' ' + word; units = next; }
-      else { out.push(current); current = word; units = unitsAfter(0, word, bold); }
+      else { out.push(current); current = word; units = unitsAfter(0, word, bold, italic); }
     }
     out.push(current!);
   }
@@ -154,22 +155,22 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
  *  wrap at, and one longer is broken into as few lines as wrapText gives it
  *  at `maxWidth`, as even as they can be, which seldom leaves a word alone
  *  on a line of its own. */
-export function wrapLabel(text: string, size: number, maxWidth: number, bold = false): string[] {
-  if (!text.includes('\n')) return wrapText(text, size, maxWidth, bold);
+export function wrapLabel(text: string, size: number, maxWidth: number, bold = false, italic = false): string[] {
+  if (!text.includes('\n')) return wrapText(text, size, maxWidth, bold, false, italic);
   const out: string[] = [];
   for (const line of text.split('\n')) {
     // Measured as drawn, its runs of spaces one
-    if (textWidth(lineWords(line).join(' '), size, bold) <= maxWidth * 1.5) { pushAll(out, wrapText(line, size, Infinity, bold)); continue; }
-    const lines = wrapText(line, size, maxWidth, bold);
+    if (textWidth(lineWords(line).join(' '), size, bold, italic) <= maxWidth * 1.5) { pushAll(out, wrapText(line, size, Infinity, bold, false, italic)); continue; }
+    const lines = wrapText(line, size, maxWidth, bold, false, italic);
     if (lines.length < 2) { pushAll(out, lines); continue; }
     // The narrowest width that breaks it into no more lines, found by
     // halves: a narrower width never gives fewer
-    let lo = widestWord(line, size, bold), hi = Math.max(lo, maxWidth);
+    let lo = widestWord(line, size, bold, italic), hi = Math.max(lo, maxWidth);
     for (let i = 0; i < 16 && hi - lo > 0.5; i++) {
       const mid = (lo + hi) / 2;
-      if (wrapText(line, size, mid, bold).length <= lines.length) hi = mid; else lo = mid;
+      if (wrapText(line, size, mid, bold, false, italic).length <= lines.length) hi = mid; else lo = mid;
     }
-    pushAll(out, evenLines(lineWords(line), lines.length, hi, size, bold) ?? lines);
+    pushAll(out, evenLines(lineWords(line), lines.length, hi, size, bold, italic) ?? lines);
   }
   return out;
 }
@@ -179,7 +180,7 @@ export function wrapLabel(text: string, size: number, maxWidth: number, bold = f
  *  so the words spread over the lines rather than filling the first ones,
  *  as wrapText does, and leaving a word alone on the last. Undefined for
  *  more words than a label has, which keeps wrapText's lines. */
-function evenLines(words: readonly string[], count: number, width: number, size: number, bold: boolean): string[] | undefined {
+function evenLines(words: readonly string[], count: number, width: number, size: number, bold: boolean, italic: boolean): string[] | undefined {
   const n = words.length;
   if (n > 64) return undefined;
   // best[k][j]: the least cost of the first j words in k lines, and where
@@ -192,7 +193,7 @@ function evenLines(words: readonly string[], count: number, width: number, size:
       for (let i = k - 1; i < j; i++) {
         const before = best[k - 1][i]?.cost ?? Infinity;
         if (before === Infinity) continue;
-        const w = textWidth(words.slice(i, j).join(' '), size, bold);
+        const w = textWidth(words.slice(i, j).join(' '), size, bold, italic);
         if (w > width) continue;
         const cost = before + (width - w) ** 2;
         if (cost < row[j].cost) row[j] = { cost, from: i };
@@ -227,8 +228,15 @@ export function ellipsize(text: string, size: number, room: number, bold = false
 }
 
 /** The width of the widest of `lines` */
-export function linesWidth(lines: readonly string[], size: number, bold = false): number {
+export function linesWidth(lines: readonly string[], size: number, bold = false, italic = false): number {
   let max = 0;
-  for (const l of lines) max = Math.max(max, textWidth(l, size, bold));
+  for (const l of lines) max = Math.max(max, textWidth(l, size, bold, italic));
   return max;
+}
+
+/** The width of a line's runs, each in its own face and size */
+export function runsWidth(runs: readonly TextRun[]): number {
+  let w = 0;
+  for (const r of runs) w += textWidth(r.text, r.size, r.bold, r.italic);
+  return w;
 }
