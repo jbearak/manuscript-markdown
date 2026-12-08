@@ -6,6 +6,7 @@
 // (CJK, emoji). The typeface is the one of the render under way, which
 // withTypeface sets for it.
 
+import { pushAll } from '../arrays';
 import { FONT_RANGES } from './font-widths';
 import { DEFAULT_TYPEFACE, type Typeface } from './typeface';
 
@@ -144,6 +145,69 @@ export function wrapText(text: string, size: number, maxWidth: number, bold = fa
     out.push(current!);
   }
   return out;
+}
+
+/** A diagram's label's lines: as wrapText has them, except that where the
+ *  label has line breaks of its own, as `<br>`, its lines are its author's,
+ *  who has wrapped it already. Each is kept whole up to half again
+ *  `maxWidth`, a guard against a line that runs on rather than a width to
+ *  wrap at, and one longer is broken into as few lines as wrapText gives it
+ *  at `maxWidth`, as even as they can be, which seldom leaves a word alone
+ *  on a line of its own. */
+export function wrapLabel(text: string, size: number, maxWidth: number, bold = false): string[] {
+  if (!text.includes('\n')) return wrapText(text, size, maxWidth, bold);
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
+    // Measured as drawn, its runs of spaces one
+    if (textWidth(lineWords(line).join(' '), size, bold) <= maxWidth * 1.5) { pushAll(out, wrapText(line, size, Infinity, bold)); continue; }
+    const lines = wrapText(line, size, maxWidth, bold);
+    if (lines.length < 2) { pushAll(out, lines); continue; }
+    // The narrowest width that breaks it into no more lines, found by
+    // halves: a narrower width never gives fewer
+    let lo = widestWord(line, size, bold), hi = Math.max(lo, maxWidth);
+    for (let i = 0; i < 16 && hi - lo > 0.5; i++) {
+      const mid = (lo + hi) / 2;
+      if (wrapText(line, size, mid, bold).length <= lines.length) hi = mid; else lo = mid;
+    }
+    pushAll(out, evenLines(lineWords(line), lines.length, hi, size, bold) ?? lines);
+  }
+  return out;
+}
+
+/** `words` broken into `count` lines no wider than `width`, as even as
+ *  they can be: the least sum of the squares of each line's room left,
+ *  so the words spread over the lines rather than filling the first ones,
+ *  as wrapText does, and leaving a word alone on the last. Undefined for
+ *  more words than a label has, which keeps wrapText's lines. */
+function evenLines(words: readonly string[], count: number, width: number, size: number, bold: boolean): string[] | undefined {
+  const n = words.length;
+  if (n > 64) return undefined;
+  // best[k][j]: the least cost of the first j words in k lines, and where
+  // its last line starts
+  const best: Array<Array<{ cost: number; from: number }>> = [[{ cost: 0, from: 0 }]];
+  for (let k = 1; k <= count; k++) {
+    const row: Array<{ cost: number; from: number }> = [];
+    for (let j = 0; j <= n; j++) {
+      row.push({ cost: Infinity, from: 0 });
+      for (let i = k - 1; i < j; i++) {
+        const before = best[k - 1][i]?.cost ?? Infinity;
+        if (before === Infinity) continue;
+        const w = textWidth(words.slice(i, j).join(' '), size, bold);
+        if (w > width) continue;
+        const cost = before + (width - w) ** 2;
+        if (cost < row[j].cost) row[j] = { cost, from: i };
+      }
+    }
+    best.push(row);
+  }
+  if (best[count][n].cost === Infinity) return undefined;
+  const lines: string[] = [];
+  for (let k = count, j = n; k > 0; k--) {
+    const i = best[k][j].from;
+    lines.unshift(words.slice(i, j).join(' '));
+    j = i;
+  }
+  return lines;
 }
 
 /** `text` cut short with an ellipsis to fit `room`, or '' where not even

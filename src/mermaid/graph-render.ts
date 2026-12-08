@@ -12,7 +12,7 @@ import { MermaidError } from './common';
 import { fitShapes, midpoint, outerExit, rayExit, smoothPath } from './drawing';
 import { layeredLayout, type LayoutClusterInput, type LayoutEdgeInput, type LayoutNodeInput, type Point } from './layered-layout';
 import { num, type Paint, type Scene, type Shape } from './scene';
-import { linesWidth, wrapText } from './text-metrics';
+import { linesWidth, wrapLabel } from './text-metrics';
 import { THEME } from './theme';
 
 export type { Point };
@@ -110,7 +110,7 @@ export interface Graph {
 
 /** An edge label's lines and the size of its box */
 export function edgeLabel(label: string): { lines: string[]; width: number; height: number } {
-  const lines = wrapText(label, T.labelFontSize, T.wrapWidth);
+  const lines = wrapLabel(label, T.labelFontSize, T.wrapWidth);
   return { lines, width: linesWidth(lines, T.labelFontSize) + 2 * T.labelPadX, height: lines.length * T.labelLineHeight + 2 * T.labelPadY };
 }
 

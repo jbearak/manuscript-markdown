@@ -7,7 +7,7 @@ import type { Direction, FlowAsset, Flowchart, NodeShape } from './flowchart-par
 import { metaGeometry } from './flowchart-shapes';
 import { renderGraph, type GraphCluster, type GraphEdge, type GraphNode } from './graph-render';
 import { num, type Paint, type Scene, type Shape } from './scene';
-import { linesWidth, wrapText } from './text-metrics';
+import { linesWidth, wrapLabel, wrapText } from './text-metrics';
 import { THEME } from './theme';
 
 /** The most nodes and edges a flowchart may have: past these, layout's
@@ -168,8 +168,11 @@ export function renderFlowchart(chart: Flowchart): Scene {
     // The default class only where no class of the node's is defined
     const own = node.classes.filter(c => chart.classDefs.has(c));
     const style = mergeStyle({}, ...(own.length ? own.map(c => chart.classDefs.get(c)!) : [chart.classDefs.get('default') ?? {}]), node.style);
-    const maxW = node.shape === 'diamond' ? T.diamondWrap : T.wrapWidth;
-    const lines = wrapText(node.label, T.fontSize, maxW, style.bold);
+    // A diamond's narrower wrap keeps a long label from making it huge; a
+    // label broken into lines of its own, as with <br>, has its lines
+    // kept as wide as any node's (see wrapLabel)
+    const maxW = node.shape === 'diamond' && !node.label.includes('\n') ? T.diamondWrap : T.wrapWidth;
+    const lines = wrapLabel(node.label, T.fontSize, maxW, style.bold);
     const tw = linesWidth(lines, T.fontSize, style.bold), th = lines.length * T.lineHeight;
     const geo = geometry(node.shape, tw, th, chart.direction, node.asset);
     const narrow = ['diamond', 'circle', 'doublecircle'].includes(node.shape) || geo.narrow;
