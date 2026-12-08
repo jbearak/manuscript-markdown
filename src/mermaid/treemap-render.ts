@@ -43,7 +43,7 @@ import { maxOf } from '../arrays';
 import { legibleText, MermaidError, mixColor } from './common';
 import { numberFormat } from './number-format';
 import type { Scene, Shape } from './scene';
-import { linesWidth, textWidth, wrapText } from './text-metrics';
+import { ellipsize, linesWidth, textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
 import type { TreemapChart, TreemapNode } from './treemap-parse';
 
@@ -255,22 +255,6 @@ function valueFormatter(spec: string): (n: number) => string {
   }
 }
 
-/** `text` cut short with an ellipsis to fit `room`, or '' where not even
- *  that fits */
-function ellipsize(text: string, size: number, bold: boolean, room: number): string {
-  if (textWidth(text, size, bold) <= room) return text;
-  const chars = Array.from(text);
-  const cut = (n: number) => chars.slice(0, n).join('').trimEnd() + '…';
-  // The longest cut that fits, found by halves: a longer one is never
-  // narrower, so this is the one trying each from the longest finds
-  let lo = -1, hi = chars.length - 1;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (textWidth(cut(mid), size, bold) <= room) lo = mid; else hi = mid - 1;
-  }
-  return lo < 0 ? '' : cut(lo);
-}
-
 export function renderTreemap(chart: TreemapChart): Scene {
   const layout = layoutTreemap(chart);
   const { nodes, scale, dx, dy } = layout;
@@ -321,7 +305,7 @@ export function renderTreemap(chart: TreemapChart): Scene {
       const showValue = value !== '' && labelX + valueRight + valueW <= w;
       const room = w - labelX - (showValue ? valueRight + valueW + T.labelValueGap * scale : labelX);
       const bold = style.bold ?? true;
-      const label = ellipsize(p.node.name, T.sectionFontSize, bold, room);
+      const label = ellipsize(p.node.name, T.sectionFontSize, room, bold);
       if (label) {
         shapes.push({ kind: 'text', x: x + labelX, y: cy, lines: [label], size: T.sectionFontSize, lineHeight: T.sectionFontSize * 1.25, bold, italic: style.italic, anchor: 'start', color });
       }
