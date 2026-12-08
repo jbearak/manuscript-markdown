@@ -10,10 +10,11 @@ import { PDFDocument } from 'pdf-lib';
 import { convertDocx } from '../converter';
 import { findCrossRefProblems, scanCrossRefLabels } from '../lsp/crossref-language';
 import { convertMdToDocx } from '../md-to-docx';
+import { convertDocxToPdf } from '../pdf-export';
 import { FontSet } from '../pdf/fonts';
 import { compileSvg } from '../pdf/svg';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
-import { diagramFigure, withFigureOptions } from './cell-options';
+import { diagramFigure, diagramSize, sizedScale, withFigureOptions } from './cell-options';
 import { parseFlowchart } from './flowchart-parse';
 import { MAX_NODES } from './flowchart-render';
 import { isMermaidInfo, renderMermaid, type MermaidDiagram } from './index';
@@ -473,6 +474,97 @@ describe('Word export and import', () => {
       expect(back.markdown, body).not.toContain('```mermaid');
       expect(back.markdown, body).toMatch(/!\[Flowchart\]\([^)]*\.png\)/);
     }
+  });
+});
+
+describe('size', () => {
+  // 96 px to the inch, as Word's EMUs, 914400 to the inch, have it
+  const extent = async (md: string) => {
+    const { docx, warnings } = await convertMdToDocx(md);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"\/>/.exec(xml)!.map(Number);
+    return { width: cx / 914400, height: cy / 914400, warnings, docx };
+  };
+  const fence = (options: string, body = 'graph LR\n  A --> B\n') => '```{mermaid}\n' + options + body + '```\n';
+
+  it('reads fig-width and fig-height as inches, and says which aren\'t', () => {
+    expect(diagramSize('%%| fig-width: 4\n%%| fig-height: 2.5\ngraph LR\n')).toEqual({ width: 4, height: 2.5, invalid: [] });
+    expect(diagramSize('%%| fig-width: "3"\ngraph LR\n')).toEqual({ width: 3, invalid: [] });
+    expect(diagramSize('%%| fig-width: +3\n%%| fig-height: 2e0\ngraph LR\n')).toEqual({ width: 3, height: 2, invalid: [] });
+    expect(diagramSize('%%| fig-width: 1e999\ngraph LR\n')).toEqual({ invalid: ['fig-width'] });
+    expect(diagramSize('%%| fig-width: 4in\n%%| fig-height: 0\ngraph LR\n')).toEqual({ invalid: ['fig-width', 'fig-height'] });
+    expect(diagramSize('graph LR\n%%| fig-width: 4\n')).toEqual({ invalid: [] });
+    // With both, the largest that fits in both, the diagram's shape kept
+    expect(sizedScale(192, 96, { width: 4 })).toBe(2);
+    expect(sizedScale(192, 96, { height: 4 })).toBe(4);
+    expect(sizedScale(192, 96, { width: 4, height: 4 })).toBe(2);
+    expect(sizedScale(192, 96, {})).toBeUndefined();
+  });
+
+  it('gives a diagram the size its fig-width or fig-height gives it in Word, its shape kept, and reads the fence back', async () => {
+    const plain = await extent(fence(''));
+    const aspect = plain.height / plain.width;
+    const wide = await extent(fence('%%| fig-width: 5\n'));
+    expect(wide.warnings).toEqual([]);
+    expect(wide.width).toBeCloseTo(5, 4);
+    expect(wide.height).toBeCloseTo(5 * aspect, 4);
+    const tall = await extent(fence('%%| fig-height: 1\n'));
+    expect(tall.height).toBeCloseTo(1, 4);
+    expect(tall.width).toBeCloseTo(1 / aspect, 4);
+    const both = await extent(fence('%%| fig-width: 5\n%%| fig-height: 1\n'));
+    expect([both.width, both.height]).toEqual([tall.width, tall.height]);
+    const md = 'Before.\n\n' + fence('%%| label: fig-a\n%%| fig-cap: "A"\n%%| fig-width: 5\n') + '\nAfter.\n';
+    expect((await convertDocx((await convertMdToDocx(md)).docx)).markdown).toBe(md);
+  });
+
+  it('fits a size larger than the page\'s text in it, with a warning, and ignores one that is no size', async () => {
+    const big = await extent(fence('%%| fig-width: 20\n'));
+    expect(big.width).toBeCloseTo(6.5, 4);
+    expect(big.warnings).toEqual(['A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text.']);
+    expect((await extent(fence('%%| fig-width: 6.505\n'))).warnings).toEqual(big.warnings);
+    expect((await extent(fence('%%| fig-width: 6.5\n'))).warnings).toEqual([]);
+    const bad = await extent(fence('%%| fig-width: wide\n'));
+    expect(bad.width).toBeCloseTo((await extent(fence(''))).width, 6);
+    expect(bad.warnings).toEqual(['A Mermaid diagram\'s fig-width is a size in inches, a number above 0, as %%| fig-width: 4, so it\'s ignored.']);
+  });
+
+  it('warns where fitting a diagram to the page makes its text too small to read', async () => {
+    const chain = 'flowchart LR\n' + Array.from({ length: 14 }, (_, i) => '  N' + i + '["Step number ' + i + '"] --> N' + (i + 1) + '\n').join('');
+    const { width, warnings } = await extent(fence('', chain));
+    expect(width).toBeCloseTo(6.5, 4);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^A Mermaid diagram is shrunk to fit the page, and its text is \d\.\d pt, too small to read: /);
+    // Sized larger than the page, with the same remedies
+    const sized = await extent(fence('%%| fig-width: 30\n', chain));
+    expect(sized.warnings[0]).toMatch(/^A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page's text, and its text is \d\.\d pt, too small to read: .* landscape section\.$/);
+    // Not where it's shrunk only a little
+    expect((await extent(fence('', 'flowchart LR\n' + Array.from({ length: 5 }, (_, i) => '  N' + i + ' --> N' + (i + 1) + '\n').join('')))).warnings).toEqual([]);
+  });
+
+  it('lays a diagram out in PDF at its fig-height, so it fits the room left on a page', async () => {
+    // Twelve paragraphs fill about half a page; a tall diagram shrunk only
+    // to fit most of a page goes to the next one, one 3 inches tall doesn't
+    const text = Array.from({ length: 12 }, (_, i) => 'Line ' + i + '.').join('\n\n') + '\n\n';
+    const chain = 'flowchart TB\n' + Array.from({ length: 16 }, (_, i) => '  N' + i + ' --> N' + (i + 1) + '\n').join('');
+    const pages = async (options: string) => {
+      const { docx } = await convertMdToDocx(text + fence(options, chain) + '\nAfter.\n');
+      return (await PDFDocument.load((await convertDocxToPdf(docx)).pdf)).getPageCount();
+    };
+    expect(await pages('')).toBe(2);
+    expect(await pages('%%| fig-height: 3\n')).toBe(1);
+  });
+
+  it('shows a diagram in the preview at the size it has in Word', () => {
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptDiagrams = s => { const r = renderMermaid(s); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
+    md.use(manuscriptMarkdownPlugin);
+    const svg = draw('graph LR\n  A --> B\n').svg;
+    const [, w, h] = /^<svg [^>]*?width="([\d.]+)" height="([\d.]+)"/.exec(svg)!.map(Number);
+    const html = md.render(fence('%%| fig-width: 3\n'));
+    const [, sw, sh] = /<svg [^>]*?width="([\d.]+)" height="([\d.]+)"/.exec(html)!.map(Number);
+    expect(sw).toBe(288);
+    expect(sh).toBeCloseTo(288 * h / w, 1);
+    expect(md.render(fence(''))).toContain(svg);
   });
 });
 

@@ -16,7 +16,8 @@ import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
 import { isMermaidInfo } from './mermaid/info';
 import { mermaidRenderer } from './mermaid/load';
-import { diagramFigure } from './mermaid/cell-options';
+import type { Scene } from './mermaid/scene';
+import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
@@ -1786,11 +1787,13 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
     const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label, linkDefinitionsOf.get(tokens))?.figure : undefined;
     if (figure.label !== undefined && !captioned) warnings.push('The Mermaid diagram labeled ' + figure.label + ' gets no caption: its fig-cap reads as no image\'s alt text, as with a line break or a ] alone.');
     else if (figure.label === undefined && figure.caption !== undefined) warnings.push('A Mermaid diagram\'s fig-cap is a caption only with a figure\'s label, as %%| label: fig-flow, so Word gets none.');
+    const { invalid, ...size } = diagramSize(code);
+    for (const key of invalid) warnings.push('A Mermaid diagram\'s ' + key + ' is a size in inches, a number above 0, as %%| ' + key + ': 4, so it\'s ignored.');
     tokens[i] = {
       type: 'paragraph',
       sourceRange: token.sourceRange,
       runs: [{
-        type: 'image', text: '', imageAlt: figure.alt ?? kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md', diagram: { svg, scene },
+        type: 'image', text: '', imageAlt: figure.alt ?? kind[0].toUpperCase() + kind.slice(1), imageSyntax: 'md', diagram: { svg, scene, size },
         ...(captioned ? { figure: captioned } : {}),
       }],
     };
@@ -1806,11 +1809,29 @@ function pageContentHeightPx(state: DocxGenState): number {
   return Math.max(96, (pageHeight - Math.abs(twips('top')) - Math.abs(twips('bottom'))) / 15);
 }
 
+/** The text size, in points, below which a diagram shrunk to fit the
+ *  page warns that it's too small to read, as journals ask for 6 pt or
+ *  more in a figure. Export doesn't keep text this size: a diagram that
+ *  did would run off the page. */
+const MIN_DIAGRAM_TEXT_PT = 6;
+
+/** The size most of `scene`'s text is drawn at, by its characters, in px
+ *  as drawn, or Infinity where it has none; a diagram's few small texts,
+ *  as a packet's bit numbers, are read with the rest */
+function bodyTextSize(scene: Scene): number {
+  const chars = new Map<number, number>();
+  for (const shape of scene.shapes) if (shape.kind === 'text') chars.set(shape.size, (chars.get(shape.size) ?? 0) + shape.lines.join('').trim().length);
+  let size = Infinity, most = 0;
+  for (const [s, n] of chars) if (n > most || (n === most && s < size)) { size = s; most = n; }
+  return size;
+}
+
 /** A diagram's run: its picture, as Word keeps an SVG, a PNG of it in the
  *  blip and the SVG in the blip's asvg:svgBlip, which Word 2016 and later
- *  draw, and others the PNG. As large as drawn, or less, to fit the text's
- *  width and most of the page's height; the PNG twice the size it's shown
- *  at, which bounds it whatever the diagram's size. */
+ *  draw, and others the PNG. The size its fig-width and fig-height give
+ *  it, or else as large as drawn, either one less where it has to be to
+ *  fit the page (see below); the PNG twice the size it's shown at, which
+ *  bounds it whatever the diagram's size. */
 function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state: DocxGenState): string {
   const register = (ext: string, data: Uint8Array): string => {
     const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
@@ -1823,7 +1844,19 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     return rId;
   };
   const { scene } = diagram;
-  const scale = Math.min(1, pageContentWidthPx(state) / scene.width, pageContentHeightPx(state) * 0.85 / scene.height);
+  // Its fig-width and fig-height's size, within the page's text; or as
+  // drawn, within the text's width and most of the page's height, which
+  // leaves room for a caption
+  const sized = diagram.size && sizedScale(scene.width, scene.height, diagram.size);
+  const pageHeight = pageContentHeightPx(state);
+  const wanted = sized ?? 1;
+  const scale = Math.min(wanted, pageContentWidthPx(state) / scene.width, (sized ? pageHeight : pageHeight * 0.85) / scene.height);
+  if (scale < wanted) {
+    const textPt = bodyTextSize(scene) * scale * 0.75;
+    const small = textPt < MIN_DIAGRAM_TEXT_PT ? ', and its text is ' + textPt.toFixed(1) + ' pt, too small to read: shorten its labels, draw it in another direction where it has one, as flowchart TB for LR, or put it in a landscape section' : '';
+    if (sized) state.warnings.push('A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
+    else if (small) state.warnings.push('A Mermaid diagram is shrunk to fit the page' + small + '.');
+  }
   let png: Uint8Array | undefined;
   try {
     png = mermaidRenderer().sceneToPng(scene, 2 * scale);
