@@ -566,13 +566,13 @@ describe('the grammar and cross-references', () => {
         // an autolink, as <me@fig-map>, which export reads none in either,
         // and a citation, whose text the grammar is injected into too, as
         // into all text, which it can't tell from its own; and what
-        // Markdown reads as a definition, code or an HTML block, in a block
-        // quote or list item too, which export reads none in either
+        // Markdown reads as a definition, code or HTML, in a block quote or
+        // list item too, which export reads none in either
         const env: { references?: Record<string, unknown> } = {};
         const blocks = markdownIt.parse(line, env);
         if (/\][([]/.test(line) || /^\s*\[[^\]]*\]:/.test(line) || /<a[\s>]/i.test(line) || /<[^<>\s]*@[^<>\s]*>/.test(line)
           || Object.keys(env.references ?? {}).length > 0 || blocks.some(token => ['fence', 'code_block', 'html_block'].includes(token.type))
-          || parseMd(line).some(token => token.runs?.some(run => run.type === 'citation'))) return true;
+          || parseMd(line).some(token => token.runs?.some(run => run.type === 'citation' || run.rawHtml))) return true;
         const colored = coloredKeys(line);
         const read = readKeys(line);
         if (JSON.stringify(colored) !== JSON.stringify(read)) throw new Error(JSON.stringify(line) + ' colored ' + JSON.stringify(colored) + ', not ' + JSON.stringify(read));
@@ -580,7 +580,8 @@ describe('the grammar and cross-references', () => {
       }),
       // Lines the property once drew at random
       { numRuns: 3000, examples: [['>', '[', '@', ']', ':', '@Fig-', 'a'], ['~', '~', '~', '@', 'fig-', 'fig-', '@'], ['<', '!', 'B', '=', '@Fig-', 'x@', '@'], ['>', '~', '~', '~', '@tbl-', 'a'],
-        ['-', ' ', '[', '@', ']', ':', '@fig-', 'a'], ['-', ' ', '~', '~', '~', '@fig-', 'a']].map(pieces => [pieces]) }
+        ['-', ' ', '[', '@', ']', ':', '@fig-', 'a'], ['-', ' ', '~', '~', '~', '@fig-', 'a'],
+        ['a', '<', 'B', ' ', 'a', '=', '@fig-', 'a', '>']].map(pieces => [pieces]) }
     );
   });
 });
