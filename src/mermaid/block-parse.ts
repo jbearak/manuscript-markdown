@@ -14,7 +14,7 @@
 // ends from that link, as Mermaid's does.
 
 import { pushAll } from '../arrays';
-import { MAX_EDGES, MermaidError, decodeLabel, parseStyle, type StyleProps } from './common';
+import { MAX_EDGES, MermaidError, decodeLabel, parseStyle, type StyleProps, withoutDirectives } from './common';
 import { diagramConfig } from './diagram-config';
 import type { NodeShape } from './flowchart-parse';
 import type { EdgeEnd } from './graph-render';
@@ -102,9 +102,10 @@ function edgeEnds(link: string): { head: EdgeEnd; tail: EdgeEnd; stroke: BlockEd
  *  directives in `whole` (the diagram's source, directives before its
  *  header too) */
 export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: string, whole = source): BlockDiagram {
-  const text = source.replace(/\r\n?/g, '\n')
-    // Comment lines, as Mermaid drops them before reading
-    .replace(/^[ \t]*%%(?!\{).*$/gm, '');
+  // Directives, then comment lines, as Mermaid drops them before reading,
+  // each line numbered from where it starts in the source
+  const { lines, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
+  const text = lines.join('\n').replace(/^[ \t]*%%(?!\{).*$/gm, '');
   const root: Block = { id: '', label: '', kind: 'composite', shape: 'rect', directions: [], span: 1, classes: [], style: {}, children: [] };
   const blocks = new Map<string, Block>();
   const edges: BlockEdge[] = [];
@@ -115,11 +116,11 @@ export function parseBlockDiagram(source: string, firstLine = 1, frontMatter?: s
 
   // The line of a position, counted on from the last one asked for, as
   // they're asked for in order (from the start again for an earlier one)
-  let counted = 0, lineNo = firstLine;
+  let counted = 0, breaks = 0;
   const lineAt = (at: number) => {
-    if (at < counted) { counted = 0; lineNo = firstLine; }
-    for (let i = text.indexOf('\n', counted); i >= 0 && i < at; i = text.indexOf('\n', counted)) { lineNo++; counted = i + 1; }
-    return lineNo;
+    if (at < counted) { counted = 0; breaks = 0; }
+    for (let i = text.indexOf('\n', counted); i >= 0 && i < at; i = text.indexOf('\n', counted)) { breaks++; counted = i + 1; }
+    return firstLine + starts[breaks];
   };
   const fail = (message: string, at = pos): never => { throw new MermaidError(message, lineAt(at)); };
   const eat = (re: RegExp): RegExpExecArray | null => {

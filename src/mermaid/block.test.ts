@@ -199,6 +199,16 @@ describe('block diagrams: reading', () => {
     expect(drawn.ok && plain.ok && drawn.diagram.svg !== plain.diagram.svg).toBe(true);
   });
 
+  it('drops directives after the header as Mermaid does before reading, lines still counted from the source', () => {
+    expect([...parse('block-beta\n%%{init: {"block": {"padding": 20}}}%%\na b').blocks.keys()]).toEqual(['a', 'b']);
+    expect([...parse('block-beta\na %%{init: {}}%% b').blocks.keys()]).toEqual(['a', 'b']);
+    expect([...parse('block-beta\n  a\n  %%{init: {\n  }}%%\n  b').blocks.keys()]).toEqual(['a', 'b']);
+    expect(error('block-beta\n  a\n  %%{init: {\n  }}%%\n  b\n  end')).toBe('end with no block to close (line 6)');
+    // Through renderMermaid, its padding read from it
+    const drawn = renderMermaid('block-beta\n%%{init: {"block": {"padding": 30}}}%%\na b'), plain = renderMermaid('block-beta\na b');
+    expect(drawn.ok && plain.ok && drawn.diagram.width > plain.diagram.width).toBe(true);
+  });
+
   it('reads the padding in the front matter', () => {
     expect(parseBlockDiagram('block\n  a', 1, 'config:\n  block:\n    padding: 20').padding).toBe(20);
     expect(parseBlockDiagram('block\n  a', 1, 'title: x').padding).toBe(P);
