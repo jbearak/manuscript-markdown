@@ -110,6 +110,15 @@ describe('kanban boards: reading', () => {
     expect(error('kanban\n  ::icon(x)\n  c')).toBe('An icon or class needs a node before it (line 2)');
   });
 
+  it('drops directives as Mermaid does before reading, over lines and after a node, lines still counted from the source', () => {
+    const titles = (src: string) => parseKanban(src).columns.map(c => [c.label, c.tasks.map(t => t.label)]);
+    expect(titles('kanban\n  Todo\n    a[Task]\n  %%{init: {\n  "kanban": {"sectionWidth": 300}}}%%\n  Done\n    b[B]')).toEqual([['Todo', ['Task']], ['Done', ['B']]]);
+    expect(titles('kanban\n  Todo %%{init: {}}%%\n    a[Task]')).toEqual([['Todo', ['Task']]]);
+    expect(error('kanban\n  Todo\n  %%{init: {\n  }}%%\n    a[Task]\n  ]')).toBe('Unexpected "]" (line 6)');
+    // A comment's error line too, on a directive's lines: from the source
+    expect(error('kanban\n  %%{init: {\n  }}%%\n  Todo\n    a[x]@{ shape: Bad }')).toBe('No such shape: Bad. Shape names should be lowercase. (line 5)');
+  });
+
   it('takes the column width from an init directive or flow-style front matter too, as Mermaid does', () => {
     const body = 'kanban\n  c';
     expect(parseKanban(body, 1, 'config: {kanban: {sectionWidth: 260}}').sectionWidth).toBe(260);

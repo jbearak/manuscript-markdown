@@ -24,7 +24,9 @@
 // - `::icon(…)` and `:::class` on lines of their own apply to the node
 //   before them in Mermaid; neither is drawn, so they're read and dropped;
 // - a %% comment runs to its line's end where a statement could start or
-//   after a node's brackets; a %%{…}%% directive is one too.
+//   after a node's brackets. Directives are dropped first, as Mermaid
+//   drops them before its lexer sees the text (see withoutDirectives), so
+//   one may run over lines or follow a node.
 //
 // Columns sharing an id each hold the tasks of all of them, as Mermaid
 // gathers a column's tasks by its id. The front matter's
@@ -32,7 +34,7 @@
 // directive, sets the columns' width; its
 // `ticketBaseUrl`, a link, isn't drawn, and nothing else there is read.
 
-import { decodeLabel, MermaidError } from './common';
+import { decodeLabel, MermaidError, withoutDirectives } from './common';
 import { diagramConfig } from './diagram-config';
 import { THEME } from './theme';
 
@@ -488,8 +490,18 @@ function sectionWidth(frontMatter: string | undefined, whole: string): number {
  *  matter's YAML `frontMatter`, and the config of the init directives in
  *  `whole` (the diagram's source, directives before its header too) */
 export function parseKanban(source: string, firstLine = 1, frontMatter?: string, whole = source): KanbanBoard {
-  const src = source.replace(/\r\n?/g, '\n');
-  const tokens = lex(src, firstLine);
+  // Directives out, each line numbered from where it starts in the source:
+  // lexed from line 1, then numbered so
+  const { lines: kept, starts } = withoutDirectives(source.replace(/\r\n?/g, '\n'));
+  const src = kept.join('\n');
+  const lineOf = (l: number) => firstLine + starts[l - 1];
+  let tokens: Token[];
+  try {
+    tokens = lex(src, 1).map(t => ({ ...t, line: lineOf(t.line) }));
+  } catch (e) {
+    if (e instanceof MermaidError && e.line) throw new MermaidError(e.message.slice(0, -(' (line ' + e.line + ')').length), lineOf(e.line));
+    throw e;
+  }
   const sections: Array<KanbanColumn & { level: number }> = [];
   let hasNode = false;
   let tasks = 0;
