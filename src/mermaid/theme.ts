@@ -776,6 +776,55 @@ export const THEME = {
     arrowPad: 8,
     margin: 8,
   },
+  /** Columns side by side, each a tinted box with its title at the top
+   *  and its tasks as white cards stacked below, as Mermaid draws them */
+  kanban: {
+    /** A column's width, Mermaid's sectionWidth, and the least and most
+     *  the front matter may set it to */
+    sectionWidth: 200,
+    minSectionWidth: 80,
+    maxSectionWidth: 1000,
+    columnGap: 5,
+    columnRadius: 5,
+    /** Column fills: the categorical colors, in turn, this far to white */
+    columnTint: 0.82,
+    titleFontSize: 14,
+    titleLineHeight: 18,
+    titlePadX: 8,
+    titlePadY: 4,
+    /** The least height of the band the titles are in, alike in every column */
+    titleBand: 25,
+    /** Below a column's last card, and an empty column's room below its title */
+    columnPadBottom: 10,
+    emptyHeight: 25,
+
+    /** A card's inset from its column's sides, and the gap between cards */
+    cardInset: 7.5,
+    cardGap: 5,
+    cardRadius: 5,
+    cardFill: '#ffffff',
+    cardStroke: '#50617d',
+    cardStrokeWidth: 1,
+    fontSize: 14,
+    lineHeight: 18,
+    /** Text's inset from a card's left, whatever its brackets, as
+     *  Mermaid draws it, and from its right */
+    padX: 10,
+    padRight: 10,
+    /** Above and below a card's text; Mermaid takes a quarter of a line
+     *  off both where a ticket or assignee is under the title */
+    padY: 10,
+    /** The least gap between a ticket and an assignee on one row */
+    metaGap: 8,
+    textColor: '#1b2430',
+
+    /** The line down a card's left edge for its priority, by Mermaid's
+     *  names for them; Medium has none */
+    priority: { 'Very High': '#c43f3e', High: '#e8743b', Low: '#3570b8', 'Very Low': '#8fbce6' } as Readonly<Record<string, string>>,
+    priorityInset: 2,
+    priorityWidth: 4,
+    margin: 10,
+  },
   requirement: {
     typeFontSize: 12.5,
     typeLineHeight: 16,

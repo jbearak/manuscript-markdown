@@ -76,7 +76,8 @@ const GALLERY: Record<string, string> = {
   packet: '---\ntitle: "TCP Packet"\n---\npacket\n  0-15: "Source Port"\n  16-31: "Destination Port"\n  32-63: "Sequence Number"\n  64-95: "Acknowledgment Number"\n  96-99: "Data Offset"\n  100-105: "Reserved"\n  106: "URG"\n  107: "ACK"\n  108: "PSH"\n  109: "RST"\n  110: "SYN"\n  111: "FIN"\n  112-127: "Window"\n  128-143: "Checksum"\n  144-159: "Urgent Pointer"\n  160-191: "(Options and Padding)"\n  192-255: "Data (variable length)"',
   packetDescending: '---\nconfig:\n  packet:\n    bitsPerRow: 16\n    bitOrder: descending\n---\npacket-beta\n  title Control register\n  +8: "DATA"\n  +4: "TYPE"\n  12: "EN"\n  13-15: "RESERVED"\n  +20: "A field that wraps onto the next two rows"',
   block: 'block-beta\n  columns 3\n  a["A label"] b:2\n  block:g["Group"]:2\n    columns 2\n    h i j(("J"))\n  end\n  r<["Next"]>(right)\n  space db[("Store")] e{"Pick"}\n  a --> db\n  h -- "uses" --> e\n  classDef hot fill:#ffe0e0\n  class b hot\n  style e stroke:#c00',
-  blockArrows: 'block\n  columns 4\n  x1<["Both"]>(x) y1<["Up and down"]>(y) d1<["Fork"]>(x, down) all<[" "]>(x, y)\n  s1[/"lean"/] s2[\\"other"\\] s3[/"trap"\\] s4[\\"inv"/]\n  p1>"flag"] p2{{"hex"}} p3[["sub"]] p4((("double")))\n  p1 <--> p2\n  p2 -.-> p3\n  p3 ==x p4'
+  blockArrows: 'block\n  columns 4\n  x1<["Both"]>(x) y1<["Up and down"]>(y) d1<["Fork"]>(x, down) all<[" "]>(x, y)\n  s1[/"lean"/] s2[\\"other"\\] s3[/"trap"\\] s4[\\"inv"/]\n  p1>"flag"] p2{{"hex"}} p3[["sub"]] p4((("double")))\n  p1 <--> p2\n  p2 -.-> p3\n  p3 ==x p4',
+  kanban: 'kanban\n  todo[Todo]\n    a[Write the protocol]@{ assigned: \'jb\', priority: \'High\' }\n    b[Pilot the survey instrument with ten respondents]\n  [In progress]\n    c[Clean wave 2]@{ ticket: DATA-12, assigned: \'ab\', priority: \'Very Low\' }\n  done[Done]'
 };
 
 /** The box a shape covers */
