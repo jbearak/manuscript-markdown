@@ -554,6 +554,12 @@ describe('size', () => {
     const someSmall = await extent(fence('', chain(i => 'Step number <small>' + i + '</small>')));
     const size = (w: string[]) => Number(/its text is (\d+\.\d) pt/.exec(w[0])![1]);
     expect(size(someSmall.warnings)).toBeGreaterThanOrEqual(size(plain.warnings));
+    // Bold words don't change which size most of the text is in: the
+    // spaces around them count as the plain text's do
+    const mixed = (b: (w: string) => string) => fence('', chain(i => 'a ' + b('b') + ' c ' + b('d') + ' e' + i + ' <span style=\'font-size:28px\'>12345678</span>'));
+    const plainMix = size((await extent(mixed(w => w))).warnings), boldMix = size((await extent(mixed(w => '<b>' + w + '</b>'))).warnings);
+    expect(boldMix / plainMix).toBeGreaterThan(0.8);
+    expect(boldMix / plainMix).toBeLessThan(1.25);
   });
 
   it('keeps a styled diagram\'s source through Word and back', async () => {

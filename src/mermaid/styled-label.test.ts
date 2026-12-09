@@ -43,6 +43,9 @@ describe('decodeStyledLabel', () => {
     expect(decodeStyledLabel('`snake_case_name and 2 * 3 * 4`')).toEqual({ text: 'snake_case_name and 2 * 3 * 4' });
     expect(decodeStyledLabel('`**unclosed`')).toEqual({ text: '**unclosed' });
     expect(decodeStyledLabel('`\\*not italic\\*`')).toEqual({ text: '*not italic*' });
+    // An emoji beside a run is one character, punctuation as CommonMark has it
+    expect(decodeStyledLabel('`😀_word_😀`').spans).toEqual([{ text: '😀' }, { text: 'word', italic: true }, { text: '😀' }]);
+    expect(decodeStyledLabel('`a*😀b*`')).toEqual({ text: 'a*😀b*' });
     // CommonMark's rule of three, which marked follows
     expect(decodeStyledLabel('`*foo**bar`')).toEqual({ text: '*foo**bar' });
     expect(decodeStyledLabel('`*foo**bar**baz*`').spans).toEqual([{ text: 'foo', italic: true }, { text: 'bar', bold: true, italic: true }, { text: 'baz', italic: true }]);
@@ -72,6 +75,11 @@ describe('decodeStyledLabel', () => {
     ]);
     // Its quotes as Mermaid's #quot;, which a double-quoted label needs
     expect(decodeStyledLabel('<span style=#quot;font-size:20px#quot;>a</span>').spans).toEqual([{ text: 'a', size: { px: 20 } }]);
+    // Shares of shares, however huge and tiny, stay a size in range
+    const nested = decodeStyledLabel("<span style='font-size:1e300em'><span style='font-size:1e300em'><span style='font-size:1e-323%'>x</span></span></span>");
+    const size = layoutSpans(nested.spans!, { size: 14, lineHeight: 18, bold: false, italic: false }, 200).runs[0][0].size;
+    expect(size).toBeGreaterThanOrEqual(1);
+    expect(size).toBeLessThanOrEqual(100);
     // A span with no style styles nothing
     expect(decodeStyledLabel('<span class="x">plain</span>')).toEqual({ text: 'plain' });
   });

@@ -107,7 +107,9 @@ export function decodeStyledLabel(raw: string): StyledLabel {
 function nestSize(outer: FontSize | undefined, inner: FontSize | undefined): FontSize | undefined {
   if (!inner) return outer;
   if ('px' in inner || !outer) return inner;
-  return 'px' in outer ? { px: fontPx(inner, outer.px) } : { scale: outer.scale * inner.scale };
+  // A share of a share kept finite and above 0, so no nesting of huge and
+  // tiny ones makes it NaN, which no clamp would catch
+  return 'px' in outer ? { px: fontPx(inner, outer.px) } : { scale: Math.min(1e6, Math.max(1e-6, outer.scale * inner.scale)) };
 }
 
 function clean(style: Omit<LabelSpan, 'text'>): Omit<LabelSpan, 'text'> {
@@ -150,7 +152,10 @@ function emphasis(tokens: Token[]): Token[] {
       if (c !== '*' && c !== '_') { text += c; i++; continue; }
       let j = i;
       while (j < s.length && s[j] === c) j++;
-      const before = flat[offset + i - 1] ?? ' ', after = flat[offset + j] ?? ' ';
+      // Its neighbours as whole characters, an emoji not half of one
+      const at = offset + i, low = flat.charCodeAt(at - 1);
+      const before = at === 0 ? ' ' : low >= 0xdc00 && low <= 0xdfff && at >= 2 ? flat.slice(at - 2, at) : flat[at - 1];
+      const after = offset + j >= flat.length ? ' ' : String.fromCodePoint(flat.codePointAt(offset + j)!);
       const spaceBefore = /\s/.test(before), spaceAfter = /\s/.test(after);
       const left = !spaceAfter && (!PUNCT.test(after) || spaceBefore || PUNCT.test(before));
       const right = !spaceBefore && (!PUNCT.test(before) || spaceAfter || PUNCT.test(after));

@@ -1823,8 +1823,10 @@ function bodyTextSize(scene: Scene): number {
   const count = (size: number, text: string) => chars.set(size, (chars.get(size) ?? 0) + text.length);
   for (const shape of scene.shapes) {
     if (shape.kind !== 'text') continue;
-    // A label's runs each at its own size: a node's <small> words, say
-    if (shape.runs) for (const line of shape.runs) for (const run of line) count(run.size, run.text.trim());
+    // A label's runs each at its own size, its spaces counted as the
+    // plain text's are, wherever bold or italic splits it (a laid-out
+    // line has none at its ends)
+    if (shape.runs) for (const line of shape.runs) for (const run of line) count(run.size, run.text);
     else count(shape.size, shape.lines.join('').trim());
   }
   let size = Infinity, most = 0;
