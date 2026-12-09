@@ -1779,6 +1779,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
       continue;
     }
     const { scene, kind } = result.diagram;
+    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     const info = token.language ?? 'mermaid';
     const svg = sceneToSvg(scene, diagramMetadata(info, code));
     // A figure, where its options give it a figure's label, its caption

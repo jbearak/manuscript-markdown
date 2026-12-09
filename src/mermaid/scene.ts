@@ -37,8 +37,9 @@ export type Shape =
     runs?: ReadonlyArray<readonly TextRun[]>;
   };
 
-/** A piece of a line of text in a face and size of its own */
-export interface TextRun { text: string; bold: boolean; italic: boolean; size: number }
+/** A piece of a line of text in a face and size of its own, and its own
+ *  color where it has one (the text's where not) */
+export interface TextRun { text: string; bold: boolean; italic: boolean; size: number; color?: string }
 
 /** A text's lines: each one's runs (one in the text's own face where it
  *  has none), its height and the size of its largest text. A line is as
@@ -59,6 +60,8 @@ export interface Scene {
   shapes: Shape[];
   /** The typeface its text is in, Calibri where none is given */
   typeface?: Typeface;
+  /** What drawing it passed over in its source, for export to warn of */
+  warnings?: string[];
 }
 
 /** A number as the SVG has it: at most two decimals, no trailing zeros */
@@ -122,7 +125,8 @@ function styledLines(s: Extract<Shape, { kind: 'text' }>, capHeight: number): st
       const text = escapeText(r.text.replace(NON_XML, ''));
       const attrs = (r.size !== s.size ? ' font-size="' + num(r.size) + '"' : '')
         + (r.bold !== !!s.bold ? ' font-weight="' + (r.bold ? 'bold' : 'normal') + '"' : '')
-        + (r.italic !== !!s.italic ? ' font-style="' + (r.italic ? 'italic' : 'normal') + '"' : '');
+        + (r.italic !== !!s.italic ? ' font-style="' + (r.italic ? 'italic' : 'normal') + '"' : '')
+        + (r.color && r.color !== s.color ? ' fill="' + escapeAttr(r.color) + '"' : '');
       return attrs ? '<tspan' + attrs + '>' + text + '</tspan>' : text;
     }).join('') + '</tspan>';
   }

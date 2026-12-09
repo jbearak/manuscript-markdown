@@ -1021,11 +1021,49 @@ Converting the `.docx` back writes Word's caption into the options: the lines st
 - Edge ids, `A e1@--> B`, and an edge's metadata: `e1@{ curve: linear }` draws it straight from point to point, and `step`, `stepBefore` and `stepAfter` in horizontal and vertical runs, self-loops too; the smooth curves (`basis`, `natural`, `monotoneX`, `cardinal` and the like) are drawn as the default one, which is close to them. `animate: true` or `animation: fast` / `slow` dashes it, as Mermaid's animation does (the motion isn't drawn); `step` is ignored. `class e1 name` gives it a `classDef`'s stroke, width and dashes.
 - Edges: `-->`, `---`, `-.->`, `==>`, `~~~`, `--o`, `--x` and `<-->`, with longer forms like `--->`. Labels can be written `-- text -->` or `-->|text|`. Edges can be chained (`A --> B --> C`) or fanned out (`A & B --> C`).
 - Subgraphs, including nested ones, with titles. Edges can point to a subgraph.
-- `classDef`, `class`, `:::`, `style` and `linkStyle`, for fill, stroke, stroke width, dashes and text color, and for a label's `font-size`, `font-weight` and `font-style`: on a node, its label; on a subgraph, its title; with `linkStyle`, an edge's label. The label is measured at its size and in its bold and italic faces, so its box fits it, and its line height grows with its size. A size may be in `px`, `pt`, `em` or `%`, or a CSS keyword such as `large`; a number without a unit is ignored, as a browser ignores it.
-- Bold and italic words in a label, as Mermaid draws them: a markdown string's (`` "`**bold** and *italic*`" ``) `**bold**`, `__bold__`, `*italic*`, `_italic_` and `***both***`, with line breaks inside the string, and in any label the tags `<b>`, `<strong>`, `<i>` and `<em>`. Some words at a size of their own: `<small>` and `<big>` (a sixth smaller or a fifth larger, as a browser draws them), and `<span style="font-size:20px">`, which may also set `font-weight` and `font-style`. In a quoted label, whose `"` would end it, write the style in single quotes or with `#quot;`, as in Mermaid: `A["a <span style='font-size:20px'>b</span>"]`. Tags nest, and work in a markdown string too. A line with larger words in it is taller, as in a browser. Each word is measured in its own face and size, so the label fits its box. Other tags, such as `<u>`, are shown as written, and a `_` inside a word, as in `snake_case`, is no emphasis. This applies to node labels, edge labels and subgraph titles.
+- `classDef`, `class`, `:::`, `style` and `linkStyle`, for fill, stroke, stroke width, dashes and text color, a box's corners (`rx:8px`, or `ry`), and for a label's `font-size`, `font-weight`, `font-style` and `line-height` (in `px`): on a node, its label; on a subgraph, its title; with `linkStyle`, an edge's label. The label is measured at its size and in its bold and italic faces, so its box fits it, and its line height grows with its size. A size may be in `px`, `pt`, `em` or `%`, or a CSS keyword such as `large`; a number without a unit is ignored, as a browser ignores it.
+- Bold and italic words in a label, as Mermaid draws them: a markdown string's (`` "`**bold** and *italic*`" ``) `**bold**`, `__bold__`, `*italic*`, `_italic_` and `***both***`, with line breaks inside the string, and in any label the tags `<b>`, `<strong>`, `<i>` and `<em>`. Some words at a size of their own: `<small>` and `<big>` (a sixth smaller or a fifth larger, as a browser draws them), and `<span style="font-size:20px">`, which may also set `font-weight`, `font-style` and `color`. In a node's label, `<hr>` draws a rule across it on a line of its own, in the node's stroke color or its style's `border-color` (`<hr style='border-color:#b9b7b0'>`). In a quoted label, whose `"` would end it, write the style in single quotes or with `#quot;`, as in Mermaid: `A["a <span style='font-size:20px'>b</span>"]`. Tags nest, and work in a markdown string too. A line with larger words in it is taller, as in a browser. Each word is measured in its own face and size, so the label fits its box. Other tags, such as `<u>`, are shown as written, and a `_` inside a word, as in `snake_case`, is no emphasis. This applies to node labels, edge labels and subgraph titles.
 - Quoted labels, `<br>` line breaks and entity codes like `#quot;`. A label wraps at about 200 px, a diamond's at 130 px. A label with `<br>` breaks keeps its own lines, in a diamond too, each as wide as it's written up to about 300 px; a line longer than that wraps into lines as even as they can be, rather than leaving a short last line. Edge labels, here and in state and block diagrams, wrap the same way.
 
-Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored. A collapsed subgraph (`@{ view: collapsed }`) isn't drawn yet; grid placement (`@{ row: 1, column: 2 }`) is ignored, as in Mermaid's default layout.
+Directives (`%%{init}%%`), front matter, `click` lines and a subgraph's own `direction` are ignored.
+
+#### Placing a flowchart by hand
+
+A flowchart can say where each of its nodes and edges goes, for a figure that has to look exactly as designed. The layout is a block of Mermaid comments, which Mermaid and every other renderer skip, so on GitHub the same flowchart is laid out automatically. Its words are [Wermaid](https://github.com/LandoCole/Wermaid)'s, with what exact placement needs added:
+
+````markdown
+```mermaid
+flowchart TB
+  used["`**Had she used a method
+before this pregnancy?**`"]:::question
+  stopped["<b>Had she stopped?</b><hr><span style='font-size:14px;color:#52514e'>A note</span>"]:::question
+  planned("Planned")
+  used -->|Yes| stopped
+  used -->|No| planned
+  classDef question fill:#f4f3ef,stroke:#716f69,rx:8px,font-size:17px
+  linkStyle default font-size:15px,line-height:18px
+
+  %% @layout v1
+  %% @canvas 640x280
+  %% @heads 11x11
+  %% used     at 230,56 ; size 380x72 ; align left 16 ; baselines 30 53
+  %% stopped  at 230,200 ; size 380x110 ; align left 16 ; baselines 30 45 67
+  %% planned  at 540,200 ; size 150x52 ; align center ; baselines 33
+  %% used->stopped  from 230,92 ; to 230,141 ; label at 240,120
+  %% used->planned  from 420,56 ; via 540,56 ; to 540,170 ; label at 548,110
+  %% @end
+```
+````
+
+- `@canvas WxH` gives the drawing's size in px and turns the block on. Coordinates are the canvas's, in px, down from its top left, and may have decimals. Without `@canvas` the block changes nothing.
+- `@heads LxW` gives every arrowhead's length and width. Such a head is drawn without an outline, over its line, which runs to its tip.
+- A node's or subgraph's line starts with its id. `at X,Y` is its box's center and `size WxH` its size; every node and subgraph needs both. A stadium, circle or diamond is stretched to fill its box. For a node's label (a subgraph's title stays at its top left), `align left INSET` starts its lines INSET px in from the box's left, and `align center` centers them. `baselines B1 B2 …` gives each line's baseline, down from the box's top. An `<hr>` counts as a line at its own y, and runs from the inset to the box's width less the inset. With baselines, the lines are as written and none is wrapped. Lines past the last baseline go on at its spacing.
+- An edge's line starts with `edge ID` (its Mermaid id, `A e1@--> B`), `A->B` where there is one such edge, or `A->B#2` for the second in the source. `from X,Y` is where it leaves its node, `via X,Y X,Y …` its bends, and `to X,Y` the tip of its head. It runs in straight lines between them. An end not given is where a line from its box's center toward the next point leaves the box. `label at X,Y` puts its label's first line's start and baseline there, with nothing behind it, the next lines at the label's `line-height`. Wermaid's `label DX,DY` moves the label from the edge's middle.
+- Instructions are separated by `;`, points by spaces. Several lines for one id add to each other.
+- Edges are drawn over the nodes they meet, as each meets its node where its author says.
+- `@edges`, `@theme`, `@title` and an edge's `style` are Wermaid's and read without effect. `nudge` isn't drawn. A line or instruction the block can't use, such as an id the flowchart doesn't have, is passed over with a warning on export, and so is a loop back to its node without `from`, `via` and `to`, which isn't drawn. Where a node or subgraph has no `at` and `size`, the flowchart is laid out as without the block, with a warning.
+
+In a label also styled in its `<span>`s, put a node's text size and color in the spans rather than its `classDef`, which Mermaid lets win over them. Write a `;` in a label as `#59;`, and a color last in a `style`, as Mermaid reads `#52514e;` as a character code. A collapsed subgraph (`@{ view: collapsed }`) isn't drawn yet; grid placement (`@{ row: 1, column: 2 }`) is ignored, as in Mermaid's default layout.
 
 **Sequence diagrams** (`sequenceDiagram`):
 

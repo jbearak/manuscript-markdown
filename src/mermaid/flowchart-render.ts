@@ -4,9 +4,10 @@
 
 import { fontPx, MermaidError, type StyleProps } from './common';
 import type { Direction, FlowAsset, Flowchart, NodeShape } from './flowchart-parse';
+import { renderPlaced, type PlacedLabel, type PlacedNode } from './flowchart-placed';
 import { metaGeometry } from './flowchart-shapes';
 import { renderGraph, type GraphCluster, type GraphEdge, type GraphNode } from './graph-render';
-import { num, type Paint, type Scene, type Shape } from './scene';
+import { num, textLines, type Paint, type Scene, type Shape } from './scene';
 import { layoutSpans, type LabelSpan } from './styled-label';
 import { linesWidth, wrapLabel, wrapText } from './text-metrics';
 import { THEME } from './theme';
@@ -151,6 +152,38 @@ export function geometry(shape: NodeShape, tw: number, th: number, dir: Directio
   }
 }
 
+/** A shape that keeps its own proportions in a block's cell (a stadium,
+ *  a circle, a diamond), stretched to fill a box w by h, as a placed node's
+ *  box gives it (see flowchart-layout.ts); undefined for any other */
+function stretched(shape: NodeShape, w: number, h: number): Geometry | undefined {
+  const rect = (r: number): Geometry => ({ width: w, height: h, outline: [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], draw: (cx, cy, paint) => [{ kind: 'rect', x: cx - w / 2, y: cy - h / 2, w, h, r, paint }] });
+  switch (shape) {
+    case 'stadium': {
+      // Its round ends on its shorter sides: left and right, or top and bottom
+      const r = Math.min(w, h) / 2;
+      const outline = w >= h
+        ? [...arc(w / 2 - r, 0, r, r, -Math.PI / 2, Math.PI / 2), ...arc(-w / 2 + r, 0, r, r, Math.PI / 2, Math.PI * 1.5)]
+        : [...arc(0, h / 2 - r, r, r, 0, Math.PI), ...arc(0, -h / 2 + r, r, r, Math.PI, Math.PI * 2)];
+      return { ...rect(r), outline };
+    }
+    case 'circle': case 'doublecircle': {
+      const gap = shape === 'doublecircle' ? T.doubleCircleGap : 0;
+      return {
+        width: w, height: h, outline: arc(0, 0, w / 2, h / 2, 0, Math.PI * 2, 48), draw: (cx, cy, paint) => {
+          const out: Shape[] = [{ kind: 'ellipse', cx, cy, rx: w / 2, ry: h / 2, paint }];
+          if (gap) out.push({ kind: 'ellipse', cx, cy, rx: Math.max(0, w / 2 - gap), ry: Math.max(0, h / 2 - gap), paint: { ...paint, fill: 'none' } });
+          return out;
+        },
+      };
+    }
+    case 'diamond': {
+      const pts: Array<[number, number]> = [[0, -h / 2], [w / 2, 0], [0, h / 2], [-w / 2, 0]];
+      return { width: w, height: h, outline: pts, draw: (cx, cy, paint) => [{ kind: 'polygon', points: pts.map(([x, y]) => [x + cx, y + cy] as [number, number]), paint }] };
+    }
+    default: return undefined;
+  }
+}
+
 function mergeStyle(base: StyleProps, ...over: StyleProps[]): StyleProps {
   const out = { ...base };
   for (const o of over) Object.assign(out, o);
@@ -163,12 +196,12 @@ function mergeStyle(base: StyleProps, ...over: StyleProps[]): StyleProps {
  *  in their own (see styled-label.ts); its lines wrapped as wrapLabel
  *  wraps them, or as wrapText (`ownLines` false). Its text shape's fields
  *  but for where it's drawn, and the room it takes */
-function layoutLabel(text: string, spans: readonly LabelSpan[] | undefined, style: StyleProps, size: number, lineHeight: number, maxW: number, ownLines = true) {
-  const px = fontPx(style.fontSize, size), lh = lineHeight * px / size;
+function layoutLabel(text: string, spans: readonly LabelSpan[] | undefined, style: StyleProps, size: number, lineHeight: number, maxW: number, ownLines = true): PlacedLabel {
+  const px = fontPx(style.fontSize, size), lh = style.lineHeight ?? lineHeight * px / size;
   const face = { ...(style.bold ? { bold: true } : {}), ...(style.italic ? { italic: true } : {}) };
   if (spans) {
     const l = layoutSpans(spans, { size: px, lineHeight: lh, bold: !!style.bold, italic: !!style.italic }, maxW, ownLines);
-    return { width: l.width, height: l.height, text: { lines: l.lines, runs: l.runs, size: px, ...face, lineHeight: lh } };
+    return { width: l.width, height: l.height, text: { lines: l.lines, runs: l.runs, size: px, ...face, lineHeight: lh }, ...(l.rules ? { rules: l.rules } : {}) };
   }
   const lines = ownLines ? wrapLabel(text, px, maxW, style.bold, style.italic) : wrapText(text, px, maxW, style.bold, false, style.italic);
   return { width: linesWidth(lines, px, style.bold, style.italic), height: lines.length * lh, text: { lines, size: px, ...face, lineHeight: lh } };
@@ -181,19 +214,43 @@ export function renderFlowchart(chart: Flowchart): Scene {
   const vertical = chart.direction === 'TB' || chart.direction === 'BT';
 
   const nodes: GraphNode[] = [];
+  const looks: PlacedNode[] = [];
   for (const node of chart.nodes.values()) {
     // The default class only where no class of the node's is defined
     const own = node.classes.filter(c => chart.classDefs.has(c));
     const style = mergeStyle({}, ...(own.length ? own.map(c => chart.classDefs.get(c)!) : [chart.classDefs.get('default') ?? {}]), node.style);
+    const paint: Paint = { fill: style.fill ?? T.nodeFill, stroke: style.stroke ?? T.nodeStroke, strokeWidth: style.strokeWidth ?? T.nodeStrokeWidth, dash: style.dash };
+    const color = style.color ?? T.textColor;
+    const ruleColor = paint.stroke && paint.stroke !== 'none' ? paint.stroke : color;
+    /** Its shape around a label tw by th, in a box of its own size or of
+     *  `cell`'s; a box's corners rounded as its style's rx says */
+    const shapeOf = (tw: number, th: number, cell?: { width: number; height: number }) => {
+      const geo = geometry(node.shape, tw, th, chart.direction, node.asset, cell);
+      const radius = style.radius !== undefined && (node.shape === 'rect' || node.shape === 'rounded') ? Math.min(style.radius, geo.width / 2, geo.height / 2) : undefined;
+      const draw = radius === undefined ? geo.draw : (cx: number, cy: number, p: Paint) => geo.draw(cx, cy, p).map(sh => sh.kind === 'rect' ? { ...sh, r: radius } : sh);
+      return { ...geo, draw };
+    };
+    if (chart.layout) {
+      looks.push({
+        id: node.id, color, ruleColor,
+        label: maxW => layoutLabel(node.label, node.spans, style, T.fontSize, T.lineHeight, maxW),
+        shape: (tw, th, w, h) => {
+          const geo = stretched(node.shape, w, h) ?? shapeOf(tw, th, { width: w, height: h });
+          // A cylinder's label sits below its top's rim
+          const rim = node.shape === 'cylinder' ? Math.min(T.cylinderRy, w / 6) / 2 : 0;
+          return { outline: geo.outline, draw: (cx, cy) => geo.draw(cx, cy, paint), labelDx: geo.labelDx ?? 0, labelDy: (geo.labelDy ?? 0) + rim, noLabel: !!geo.noLabel };
+        },
+      });
+      continue;
+    }
     // A diamond's narrower wrap keeps a long label from making it huge; a
     // label broken into lines of its own, as with <br>, has its lines
     // kept as wide as any node's (see wrapLabel)
     const maxW = node.shape === 'diamond' && !node.label.includes('\n') ? T.diamondWrap : T.wrapWidth;
     const label = layoutLabel(node.label, node.spans, style, T.fontSize, T.lineHeight, maxW);
     const tw = label.width, th = label.height;
-    const geo = geometry(node.shape, tw, th, chart.direction, node.asset);
+    const geo = shapeOf(tw, th);
     const narrow = ['diamond', 'circle', 'doublecircle'].includes(node.shape) || geo.narrow;
-    const paint: Paint = { fill: style.fill ?? T.nodeFill, stroke: style.stroke ?? T.nodeStroke, strokeWidth: style.strokeWidth ?? T.nodeStrokeWidth, dash: style.dash };
     nodes.push({
       id: node.id, width: geo.width, height: geo.height, outline: geo.outline,
       portSpan: (vertical ? geo.width : geo.height) * (narrow ? 0.35 : 0.7),
@@ -202,7 +259,18 @@ export function renderFlowchart(chart: Flowchart): Scene {
         // A cylinder's label sits below its top's rim
         const ty = node.shape === 'cylinder' ? cy + Math.min(T.cylinderRy, geo.width / 6) / 2 : cy;
         const shapes = geo.draw(cx, cy, paint);
-        if (!geo.noLabel) shapes.push({ kind: 'text', x: cx + (geo.labelDx ?? 0), y: ty + (geo.labelDy ?? 0), ...label.text, anchor: 'middle', color: style.color ?? T.textColor });
+        if (geo.noLabel) return shapes;
+        const text: Shape = { kind: 'text', x: cx + (geo.labelDx ?? 0), y: ty + (geo.labelDy ?? 0), ...label.text, anchor: 'middle', color };
+        shapes.push(text);
+        // Each rule across the label, at its line's middle
+        if (label.rules && text.kind === 'text') {
+          let top = text.y - th / 2;
+          textLines(text).forEach((line, i) => {
+            const ry = top + line.height / 2;
+            top += line.height;
+            if (label.rules!.has(i)) shapes.push({ kind: 'line', x1: text.x - tw / 2, y1: ry, x2: text.x + tw / 2, y2: ry, paint: { stroke: label.rules!.get(i) ?? ruleColor, strokeWidth: 1 } });
+          });
+        }
         return shapes;
       },
     });
@@ -217,7 +285,7 @@ export function renderFlowchart(chart: Flowchart): Scene {
       dash: style.dash ?? (e.stroke === 'dotted' ? T.dottedDash : undefined),
       labelColor: style.color, head: e.head,
       ...(e.labelSpans ? { labelSpans: e.labelSpans } : {}),
-      ...(style.fontSize || style.bold || style.italic ? { labelStyle: { size: fontPx(style.fontSize, T.labelFontSize), bold: style.bold, italic: style.italic } } : {}), tail: e.tail, curve: e.curve,
+      ...(style.fontSize || style.bold || style.italic || style.lineHeight ? { labelStyle: { size: fontPx(style.fontSize, T.labelFontSize), bold: style.bold, italic: style.italic, lineHeight: style.lineHeight } } : {}), tail: e.tail, curve: e.curve,
     };
   });
 
@@ -246,5 +314,8 @@ export function renderFlowchart(chart: Flowchart): Scene {
       },
     };
   });
-  return renderGraph({ direction: chart.direction, nodes, edges, clusters });
+  const scene = chart.layout ? renderPlaced(chart.layout, looks, edges, clusters) : renderGraph({ direction: chart.direction, nodes, edges, clusters });
+  const warnings = [...chart.layoutWarnings ?? [], ...scene.warnings ?? []];
+  if (warnings.length) scene.warnings = warnings;
+  return scene;
 }

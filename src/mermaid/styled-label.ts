@@ -6,13 +6,15 @@
 // string's (`…`) **bold**, __bold__, *italic*, _italic_ and the two
 // together, which it reads with marked; and in any label the HTML its
 // sanitizer (DOMPurify) keeps, of which these are read: <b> and <strong>,
-// <i> and <em>, <small> and <big>, and <span style="…"> with font-weight,
-// font-style and font-size. A tag of another name stays text, as it was
+// <i> and <em>, <small> and <big>, <span style="…"> with font-weight,
+// font-style, font-size and color, and <hr>, a rule across the label on a
+// line of its own, in the color its style's border-color (or border's or
+// border-top's color) gives it. A tag of another name stays text, as it was
 // before these were read. A label with none of these has no spans, and is
 // laid out as any other diagram's label is (text-metrics.ts's wrapLabel).
 
 import { maxOf } from '../arrays';
-import { decodeBreaksAndEntities, fontPx, parseStyle, type FontSize } from './common';
+import { decodeBreaksAndEntities, fontPx, parseColor, parseStyle, type FontSize } from './common';
 import type { TextRun } from './scene';
 import { textWidth } from './text-metrics';
 
@@ -24,6 +26,11 @@ export interface LabelSpan {
   bold?: boolean;
   italic?: boolean;
   size?: FontSize;
+  /** Its text's color, where a span's style gives one */
+  color?: string;
+  /** A rule (<hr>) on a line of its own, its text empty, and its color
+   *  where its style gives one */
+  rule?: { color?: string };
 }
 
 /** A label as drawn: its text, and its spans where some of it is styled */
@@ -35,10 +42,11 @@ const TAGS: Record<string, Omit<LabelSpan, 'text'>> = {
   small: { size: { scale: 1 / 1.2 } }, big: { size: { scale: 1.2 } }, span: {},
 };
 
-const TAG = /<(\/?)(b|strong|i|em|small|big|span)(\s[^<>]*)?>|<br\s*\/?>/gi;
+const TAG = /<(\/?)(b|strong|i|em|small|big|span)(\s[^<>]*)?>|<br\s*\/?>|<hr(\s[^<>]*)?\/?>/gi;
 
 type Token =
   | { kind: 'text'; text: string }
+  | { kind: 'rule'; color?: string }
   | { kind: 'open'; name: string; style: Omit<LabelSpan, 'text'> }
   | { kind: 'close'; name: string };
 
@@ -53,6 +61,7 @@ export function decodeStyledLabel(raw: string): StyledLabel {
   for (const m of body.matchAll(TAG)) {
     if (m.index > at) tokens.push({ kind: 'text', text: body.slice(at, m.index) });
     at = m.index + m[0].length;
+    if (/^<hr/i.test(m[0])) { tokens.push({ kind: 'rule', ...ruleColor(m[4] ?? '') }); continue; }
     if (!m[2]) { tokens.push({ kind: 'text', text: '\n' }); continue; }
     const name = m[2].toLowerCase();
     if (m[1]) { tokens.push({ kind: 'close', name }); continue; }
@@ -64,6 +73,7 @@ export function decodeStyledLabel(raw: string): StyledLabel {
       if (props.bold !== undefined) style.bold = props.bold;
       if (props.italic !== undefined) style.italic = props.italic;
       if (props.fontSize) style.size = props.fontSize;
+      if (props.color) style.color = props.color;
     }
     tokens.push({ kind: 'open', name, style });
   }
@@ -78,7 +88,9 @@ export function decodeStyledLabel(raw: string): StyledLabel {
   // passed over without looking through the stack
   const open = new Map<string, number>();
   for (const t of all) {
-    if (t.kind === 'open') {
+    if (t.kind === 'rule') {
+      spans.push({ text: '', rule: t.color ? { color: t.color } : {} });
+    } else if (t.kind === 'open') {
       const outer = stack[stack.length - 1].style;
       stack.push({ name: t.name, style: { ...outer, ...t.style, size: nestSize(outer.size, t.style.size) } });
       open.set(t.name, (open.get(t.name) ?? 0) + 1);
@@ -99,8 +111,29 @@ export function decodeStyledLabel(raw: string): StyledLabel {
       else spans.push({ text, ...clean(style) });
     }
   }
-  const text = spans.map(s => s.text).join('');
-  return spans.some(s => s.bold !== undefined || s.italic !== undefined || s.size) ? { text, spans } : { text };
+  // A rule's line is an empty one in the text, between line breaks but
+  // at the label's start or end
+  const text = spans.map((s, i) => s.rule ? (i ? '\n' : '') + (i < spans.length - 1 ? '\n' : '') : s.text).join('');
+  return spans.some(s => s.bold !== undefined || s.italic !== undefined || s.size || s.color || s.rule) ? { text, spans } : { text };
+}
+
+/** The color an <hr>'s attributes give it: its style's border-color,
+ *  border-top-color, or the color in its border or border-top */
+function ruleColor(attrs: string): { color?: string } {
+  const css = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(' ' + decodeBreaksAndEntities(attrs));
+  let color: string | undefined;
+  for (const part of (css?.[1] ?? css?.[2] ?? '').split(';')) {
+    const i = part.indexOf(':');
+    if (i < 0) continue;
+    const key = part.slice(0, i).trim().toLowerCase(), value = part.slice(i + 1).trim();
+    if (key === 'border-color' || key === 'border-top-color') color = parseColor(value) ?? color;
+    else if (key === 'border' || key === 'border-top') {
+      // Its color is a word of it, or rgb() and the like
+      const word = value.match(/(?:rgba?|hsla?)\([^)]*\)|\S+/g)?.map(w => parseColor(w)).find(c => c && c !== 'none');
+      if (word) color = word;
+    }
+  }
+  return color && color !== 'none' ? { color } : {};
 }
 
 /** A size inside another: a share of a size in px is a size in px */
@@ -117,11 +150,12 @@ function clean(style: Omit<LabelSpan, 'text'>): Omit<LabelSpan, 'text'> {
   if (style.bold !== undefined) out.bold = style.bold;
   if (style.italic !== undefined) out.italic = style.italic;
   if (style.size) out.size = style.size;
+  if (style.color) out.color = style.color;
   return out;
 }
 
 function sameStyle(a: Omit<LabelSpan, 'text'>, b: Omit<LabelSpan, 'text'>): boolean {
-  return a.bold === b.bold && a.italic === b.italic && JSON.stringify(a.size) === JSON.stringify(b.size);
+  return !a.rule && a.bold === b.bold && a.italic === b.italic && a.color === b.color && JSON.stringify(a.size) === JSON.stringify(b.size);
 }
 
 /** A delimiter run of * or _ in a markdown string's text */
@@ -216,8 +250,9 @@ function emphasis(tokens: Token[]): Token[] {
 /** A label's own style: its size in px and line height, bold, italic */
 export interface BaseStyle { size: number; lineHeight: number; bold: boolean; italic: boolean }
 
-/** A label's lines laid out: each one's runs, and its size */
-export interface StyledLines { lines: string[]; runs: TextRun[][]; width: number; height: number }
+/** A label's lines laid out: each one's runs, and its size; the lines
+ *  that are rules (<hr>), empty, by index, and their colors where given */
+export interface StyledLines { lines: string[]; runs: TextRun[][]; width: number; height: number; rules?: Map<number, string | undefined> }
 
 /** A word of a line: its runs, its width, and the width of the space
  *  before it (in the style of that space) */
@@ -230,18 +265,30 @@ interface Word { runs: TextRun[]; width: number; space: number; spaceRun?: TextR
  *  size. A line is as tall as `base`'s line height, or taller in
  *  proportion where it has larger text */
 export function layoutSpans(spans: readonly LabelSpan[], base: BaseStyle, maxWidth: number, ownLines = true): StyledLines {
-  const runs = spans.map(s => ({ text: s.text, bold: s.bold ?? base.bold, italic: s.italic ?? base.italic, size: fontPx(s.size, base.size) }));
-  const hasBreaks = runs.some(r => r.text.includes('\n'));
-  // Source lines, each its runs
+  const hasBreaks = spans.some(s => s.text.includes('\n') || s.rule);
+  // Source lines, each its runs; a rule on a line of its own, ending the
+  // line it follows where that has text
   const source: TextRun[][] = [[]];
-  for (const r of runs) {
+  const ruleLines = new Map<TextRun[], string | undefined>();
+  for (const s of spans) {
+    if (s.rule) {
+      if (source[source.length - 1].length) source.push([]);
+      ruleLines.set(source[source.length - 1], s.rule.color);
+      source.push([]);
+      continue;
+    }
+    const r: TextRun = { text: s.text, bold: s.bold ?? base.bold, italic: s.italic ?? base.italic, size: fontPx(s.size, base.size), ...(s.color ? { color: s.color } : {}) };
     r.text.split('\n').forEach((piece, i) => {
       if (i > 0) source.push([]);
       if (piece) source[source.length - 1].push({ ...r, text: piece });
     });
   }
+  // No empty line after a rule that ends the label
+  if (source.length > 1 && !source[source.length - 1].length && ruleLines.has(source[source.length - 2])) source.pop();
   const out: TextRun[][] = [];
+  const rules = new Map<number, string | undefined>();
   for (const line of source) {
+    if (ruleLines.has(line)) rules.set(out.length, ruleLines.get(line));
     const words = wordsOf(line);
     if (!words.length) { out.push([]); continue; }
     const width = lineWidth(words, 0, words.length);
@@ -271,6 +318,7 @@ export function layoutSpans(spans: readonly LabelSpan[], base: BaseStyle, maxWid
     runs: out,
     width: maxOf(out.map(l => l.reduce((t, r) => t + textWidth(r.text, r.size, r.bold, r.italic), 0)), 0),
     height: heights.reduce((t, h) => t + h, 0),
+    ...(rules.size ? { rules } : {}),
   };
 }
 
@@ -346,7 +394,7 @@ function joinWords(words: readonly Word[]): TextRun[] {
   const out: TextRun[] = [];
   const push = (r: TextRun) => {
     const last = out[out.length - 1];
-    if (last && last.bold === r.bold && last.italic === r.italic && last.size === r.size) last.text += r.text;
+    if (last && last.bold === r.bold && last.italic === r.italic && last.size === r.size && last.color === r.color) last.text += r.text;
     else out.push({ ...r });
   };
   words.forEach((w, i) => {

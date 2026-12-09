@@ -153,6 +153,9 @@ function strokeRings(line: Pt[], width: number, closed: boolean): Pt[][] {
   return out;
 }
 
+/** The most dashes and gaps one line is drawn with */
+const MAX_DASHES = 100_000;
+
 /** `line`'s dashes, by `dash`'s on and off lengths */
 function dashes(line: Pt[], dash: readonly number[], closed: boolean): Pt[][] {
   const pts = closed ? [...line, line[0]] : line;
@@ -229,18 +232,21 @@ function paint(canvas: Canvas, outlines: Array<{ pts: Pt[]; closed: boolean }>, 
   const rings: Pt[][] = [];
   for (const o of outlines) {
     // No dash or gap under half a pixel, as each must move along the line
-    const parts = p.dash && p.dash.length ? dashes(o.pts, p.dash.map(n => n === 0 ? 0 : Math.max(0.5, n * scale)), o.closed) : [o.pts];
-    for (const part of parts) pushAll(rings, strokeRings(part, width, o.closed && !(p.dash && p.dash.length)));
+    const dash = p.dash && p.dash.length ? p.dash.map(n => n === 0 ? 0 : Math.max(0.5, n * scale)) : undefined;
+    // Solid where its dashes would be too many to draw (a long line of
+    // fine dashes), so no line takes more than a bounded number of pieces
+    const length = o.pts.reduce((t, q, i) => i ? t + Math.hypot(q[0] - o.pts[i - 1][0], q[1] - o.pts[i - 1][1]) : t, 0);
+    const parts = dash && length / dash.reduce((t, n) => t + n, 0) * dash.length <= MAX_DASHES ? dashes(o.pts, dash, o.closed) : [o.pts];
+    for (const part of parts) pushAll(rings, strokeRings(part, width, o.closed && part === o.pts));
   }
   canvas.fill(rings, stroke);
 }
 
 function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: number, typeface: Typeface): void {
-  const color = rgb(s.color);
-  if (!color) return;
   const lines = textLines(s);
   let top = s.y - lines.reduce((t, l) => t + l.height, 0) / 2;
-  const rings: Pt[][] = [];
+  // Each color's glyphs, a run's own color or the text's
+  const byColor = new Map<string, Pt[][]>();
   for (const line of lines) {
     const baseline = (top + line.height / 2 + line.size * typeface.metrics.capHeight / 2) * scale;
     top += line.height;
@@ -260,7 +266,10 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
     });
     const total = laid.reduce((t, l) => t + l.width, 0);
     let x = s.x * scale - (s.anchor === 'middle' ? total / 2 : s.anchor === 'end' ? total : 0);
-    for (const { run, k, kx } of laid) {
+    for (const [ri, { run, k, kx }] of laid.entries()) {
+      const color = line.runs[ri].color ?? s.color;
+      const rings = byColor.get(color) ?? [];
+      byColor.set(color, rings);
       run.glyphs.forEach((g, gi) => {
         const pos = run.positions[gi];
         const ox = x + pos.xOffset * kx, oy = baseline - pos.yOffset * k;
@@ -290,13 +299,16 @@ function drawText(canvas: Canvas, s: Extract<Shape, { kind: 'text' }>, scale: nu
     // Turned about (x, y), as the SVG's rotate(a x y) turns it
     const a = s.rotate * Math.PI / 180, c = Math.cos(a), n = Math.sin(a);
     const ox = s.x * scale, oy = s.y * scale;
-    for (const ring of rings) for (const p of ring) {
+    for (const rings of byColor.values()) for (const ring of rings) for (const p of ring) {
       const dx = p[0] - ox, dy = p[1] - oy;
       p[0] = ox + dx * c - dy * n;
       p[1] = oy + dx * n + dy * c;
     }
   }
-  canvas.fill(rings, color);
+  for (const [color, rings] of byColor) {
+    const fill = rgb(color);
+    if (fill) canvas.fill(rings, fill);
+  }
 }
 
 /** The PNG of `scene` at `scale` pixels to its px */

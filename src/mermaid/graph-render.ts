@@ -114,7 +114,7 @@ export interface Graph {
 }
 
 /** The size and face a style gives a whole label */
-export interface LabelStyle { size?: number; bold?: boolean; italic?: boolean }
+export interface LabelStyle { size?: number; bold?: boolean; italic?: boolean; lineHeight?: number }
 
 /** An edge label laid out: its lines, their runs where some are styled,
  *  the size and face of its text, and the size of its box */
@@ -132,7 +132,7 @@ export interface EdgeLabel {
 /** An edge label's lines and the size of its box: in its style's size and
  *  face where it has one, each styled piece in its own */
 export function edgeLabel(label: string, spans?: readonly LabelSpan[], style: LabelStyle = {}): EdgeLabel {
-  const size = style.size ?? T.labelFontSize, lineHeight = T.labelLineHeight * size / T.labelFontSize;
+  const size = style.size ?? T.labelFontSize, lineHeight = style.lineHeight ?? T.labelLineHeight * size / T.labelFontSize;
   const face = { ...(style.bold ? { bold: true } : {}), ...(style.italic ? { italic: true } : {}) };
   if (spans) {
     const l = layoutSpans(spans, { size, lineHeight, bold: !!style.bold, italic: !!style.italic }, T.wrapWidth);
