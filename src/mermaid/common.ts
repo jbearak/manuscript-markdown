@@ -239,8 +239,10 @@ export function parseStyle(spec: string): StyleProps {
       case 'rx': case 'ry': {
         // A length in px, as CSS has it (a bare number too, as SVG's attribute)
         const m = /^(\d+(?:\.\d+)?|\.\d+)(px)?$/i.exec(value);
-        if (m && Number(m[1]) <= 1000 && (key === 'rx' || !rx)) out.radius = Number(m[1]);
-        if (key === 'rx' && m) rx = true;
+        const ok = !!m && Number(m[1]) <= 1000;
+        if (ok && (key === 'rx' || !rx)) out.radius = Number(m[1]);
+        // An rx a browser drops leaves ry its say
+        if (key === 'rx' && ok) rx = true;
         break;
       }
       case 'line-height': {

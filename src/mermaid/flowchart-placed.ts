@@ -142,7 +142,10 @@ export function renderPlaced(layout: FlowLayout, nodes: readonly PlacedNode[], e
     }
     const first = place?.from ?? exit(e.from, via[0] ?? place?.to ?? center(e.to));
     const last = place?.to ?? exit(e.to, via[via.length - 1] ?? first);
-    const pts = [first, ...via, last];
+    // Its points without one repeated where the last is, so each run has a
+    // way it goes; a route of one point has none to draw
+    const pts = [first, ...via, last].filter((p, k, all) => !k || p.x !== all[k - 1].x || p.y !== all[k - 1].y);
+    if (pts.length < 2) return;
     const head = layout.head;
     const size = head?.length ?? T.arrowLength * Math.max(1, Math.sqrt(e.width / T.edgeWidth));
     const unit = (a: Point, b: Point): Point => { const d = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { x: (b.x - a.x) / d, y: (b.y - a.y) / d }; };

@@ -179,6 +179,11 @@ describe('a flowchart\'s layout block, at its edges', () => {
     expect(d.scene.warnings).toEqual(['Line 7: at takes x,y, so it\'s ignored', 'Line 8: expected a number, at "abc", so it\'s ignored']);
   });
 
+  it('points a head along the route\'s last run where its last point is repeated', () => {
+    const src = ['flowchart LR', '  a --> b', '  %% @layout v1', '  %% @canvas 200x100', '  %% @heads 10x10', '  %% a at 20,50 ; size 20x20', '  %% b at 180,50 ; size 20x20', '  %% a->b from 30,50 ; via 100,50 130,50 ; to 130,50', '  %% @end'].join('\n');
+    expect(draw(src).svg).toContain('<polygon points="130,50 120,55 120,45"');
+  });
+
   it('reads only a v1 block', () => {
     const d = draw(SMALL('').replace('@layout v1', '@layout v2'));
     expect(d.width).not.toBe(400);
@@ -213,6 +218,9 @@ describe('label rules, span colors and box styles', () => {
     const scene = renderFlowchart(parseFlowchart('flowchart TB\n  a[A]\n  b(B)\n  style a rx:9\n  style b ry:2px'));
     const rects = scene.shapes.filter((s): s is Extract<Shape, { kind: 'rect' }> => s.kind === 'rect');
     expect(rects.map(r => r.r)).toEqual([9, 2]);
+    // An rx out of range is dropped, as a browser drops it, leaving ry's
+    const c = renderFlowchart(parseFlowchart('flowchart TB\n  a[A]\n  style a rx:1001,ry:8'));
+    expect(c.shapes.find((x): x is Extract<Shape, { kind: 'rect' }> => x.kind === 'rect')!.r).toBe(8);
   });
 
   it('draws a line of too many dashes for a PNG solid, in bounded time', () => {
