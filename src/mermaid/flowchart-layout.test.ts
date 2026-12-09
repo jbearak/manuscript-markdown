@@ -182,6 +182,9 @@ describe('a flowchart\'s layout block, at its edges', () => {
   it('points a head along the route\'s last run where its last point is repeated', () => {
     const src = ['flowchart LR', '  a --> b', '  %% @layout v1', '  %% @canvas 200x100', '  %% @heads 10x10', '  %% a at 20,50 ; size 20x20', '  %% b at 180,50 ; size 20x20', '  %% a->b from 30,50 ; via 100,50 130,50 ; to 130,50', '  %% @end'].join('\n');
     expect(draw(src).svg).toContain('<polygon points="130,50 120,55 120,45"');
+    const one = draw(src.replace('from 30,50 ; via 100,50 130,50 ; to 130,50', 'from 30,50 ; to 30,50'));
+    expect(one.scene.warnings).toEqual(['the edge a->b\'s route is one point, so it isn\'t drawn']);
+    expect(one.scene.shapes.some(x => x.kind === 'path')).toBe(false);
   });
 
   it('reads only a v1 block', () => {
