@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { inflateSync } from 'zlib';
 import MarkdownIt from 'markdown-it';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import { convertDocx } from '../converter';
 import { findCrossRefProblems, scanCrossRefLabels } from '../lsp/crossref-language';
 import { convertMdToDocx } from '../md-to-docx';
@@ -541,6 +541,34 @@ describe('size', () => {
     expect((await extent(fence('', 'flowchart LR\n' + Array.from({ length: 5 }, (_, i) => '  N' + i + ' --> N' + (i + 1) + '\n').join('')))).warnings).toEqual([]);
   });
 
+  it('counts each styled run at its own size in the text-size warning', async () => {
+    const chain = (label: (i: number) => string, extra = '') => 'flowchart LR\n' + Array.from({ length: 14 }, (_, i) => '  N' + i + '["' + label(i) + '"] --> N' + (i + 1) + '\n').join('') + extra;
+    // Every node's words in <big> are drawn as a node whose classDef sets
+    // that size: the same size reported
+    const runs = await extent(fence('', chain(i => '<big>Step number ' + i + '</big>')));
+    const whole = await extent(fence('', chain(i => 'Step number ' + i, Array.from({ length: 15 }, (_, i) => '  style N' + i + ' font-size:' + 14 * 1.2 + 'px\n').join(''))));
+    expect(runs.warnings).toHaveLength(1);
+    expect(runs.warnings).toEqual(whole.warnings);
+    // A few small words don't make the text read as small
+    const plain = await extent(fence('', chain(i => 'Step number ' + i)));
+    const someSmall = await extent(fence('', chain(i => 'Step number <small>' + i + '</small>')));
+    const size = (w: string[]) => Number(/its text is (\d+\.\d) pt/.exec(w[0])![1]);
+    expect(size(someSmall.warnings)).toBeGreaterThanOrEqual(size(plain.warnings));
+    // Bold words don't change which size most of the text is in: the
+    // spaces around them count as the plain text's do
+    const mixed = (b: (w: string) => string) => fence('', chain(i => 'a ' + b('b') + ' c ' + b('d') + ' e' + i + ' <span style=\'font-size:28px\'>12345678</span>'));
+    const plainMix = size((await extent(mixed(w => w))).warnings), boldMix = size((await extent(mixed(w => '<b>' + w + '</b>'))).warnings);
+    expect(boldMix / plainMix).toBeGreaterThan(0.8);
+    expect(boldMix / plainMix).toBeLessThan(1.25);
+  });
+
+  it('keeps a styled diagram\'s source through Word and back', async () => {
+    const md = '```{mermaid}\nflowchart TB\n  A["`**Bold words** and *italic words* plain`"] --> B["<b>HTML bold</b> and <i>HTML italic</i>"]\n'
+      + '  B --> C[Class styled]\n  classDef big font-size:22px,font-weight:bold\n  class C big\n```\n';
+    const back = await convertDocx((await convertMdToDocx(md)).docx);
+    expect(back.markdown).toBe(md);
+  });
+
   it('lays a diagram out in PDF at its fig-height, so it fits the room left on a page', async () => {
     // Twelve paragraphs fill about half a page; a tall diagram shrunk only
     // to fit most of a page goes to the next one, one 3 inches tall doesn't
@@ -569,6 +597,22 @@ describe('size', () => {
 });
 
 describe('PDF export', () => {
+  it('draws a label\'s bold and italic words in the bold and italic faces', async () => {
+    const md = '```{mermaid}\nflowchart LR\n  A["`**Bold** and *italic* plain`"]\n```\n';
+    const doc = await PDFDocument.load((await convertDocxToPdf((await convertMdToDocx(md)).docx)).pdf);
+    const fonts: string[] = [];
+    for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+      if (obj instanceof PDFDict && obj.get(PDFName.of('Type')) === PDFName.of('Font')) fonts.push(String(obj.get(PDFName.of('BaseFont'))));
+    }
+    expect(fonts.some(f => f.startsWith('/Carlito-Bold-'))).toBe(true);
+    expect(fonts.some(f => f.startsWith('/Carlito-Italic-'))).toBe(true);
+    // Its runs' tspans, sizes and all, drawn whole
+    const pdf = await PDFDocument.create();
+    const source = 'flowchart LR\n  A["`**a** *b* <small>c</small> <span style=\'font-size:20px\'>d</span>\ne`"] -- "<b>x</b>" --> B\n  subgraph S ["<i>t</i>"]\n    B\n  end';
+    const compiled = await compileSvg(pdf, new TextEncoder().encode(draw(source).svg), new FontSet(pdf, () => []));
+    expect([...compiled!.unsupported]).toEqual([]);
+  });
+
   it('draws every part of each diagram\'s SVG', async () => {
     for (const source of Object.values(GALLERY)) {
       const pdf = await PDFDocument.create();

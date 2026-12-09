@@ -57,6 +57,42 @@ export interface StyleProps {
   color?: string;     // text color
   bold?: boolean;
   italic?: boolean;
+  /** Its text's size (font-size) */
+  fontSize?: FontSize;
+}
+
+/** A font-size: in px, or a share of the size it's inside (em, %,
+ *  smaller, larger) */
+export type FontSize = { px: number } | { scale: number };
+
+/** The least and most a font-size may be, in px, so a hostile size can't
+ *  make a picture too big to draw */
+const MIN_FONT_PX = 1, MAX_FONT_PX = 100;
+
+/** CSS's absolute font-size keywords, in px */
+const FONT_KEYWORDS: Record<string, number> = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32, 'xxx-large': 48 };
+
+/** A CSS font-size, as a browser reads one, or undefined where it isn't
+ *  one: px, pt, pc, in, cm, mm, em, rem (as em: a label's root is its own
+ *  text), %, the keywords, smaller and larger. A unitless number isn't one */
+export function parseFontSize(value: string): FontSize | undefined {
+  const v = value.trim().toLowerCase();
+  if (v === 'smaller') return { scale: 1 / 1.2 };
+  if (v === 'larger') return { scale: 1.2 };
+  if (Object.hasOwn(FONT_KEYWORDS, v)) return { px: FONT_KEYWORDS[v] };
+  const m = new RegExp('^(' + CSS_NUMBER + ')(px|pt|pc|in|cm|mm|em|rem|%)$').exec(v);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const PX: Record<string, number> = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 };
+  if (m[2] in PX) return { px: Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, n * PX[m[2]])) };
+  return { scale: m[2] === '%' ? n / 100 : n };
+}
+
+/** `size` in px, inside text `base` px, kept to the sizes a font may be */
+export function fontPx(size: FontSize | undefined, base: number): number {
+  if (!size) return base;
+  return 'px' in size ? size.px : Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, base * size.scale));
 }
 
 // CSS's named colors, all 148 of them
@@ -193,6 +229,7 @@ export function parseStyle(spec: string): StyleProps {
       }
       case 'font-weight': out.bold = /bold|[6-9]00/.test(value); break;
       case 'font-style': out.italic = /italic|oblique/.test(value); break;
+      case 'font-size': { const f = parseFontSize(value); if (f) out.fontSize = f; break; }
     }
   }
   return out;
