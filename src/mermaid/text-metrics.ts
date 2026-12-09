@@ -24,6 +24,11 @@ export function withTypeface<T>(typeface: Typeface, draw: () => T): T {
   }
 }
 
+/** The cap height of the typeface of the render under way, in ems */
+export function capHeight(): number {
+  return active.metrics.capHeight;
+}
+
 const INDEX = new Map<number, number>();
 {
   let i = 0;

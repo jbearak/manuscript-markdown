@@ -10,6 +10,7 @@
 // lines are read and dropped. Anything else is an error, with its line.
 
 import { MAX_EDGES, MermaidError, parseStyle, type StyleProps } from './common';
+import { readLayout, type FlowLayout } from './flowchart-layout';
 import { readMetadata, shapeDataEnd, shapeNamed, type Metadata, type MetaShape } from './flowchart-metadata';
 import { decodeStyledLabel, type LabelSpan, type StyledLabel } from './styled-label';
 
@@ -85,6 +86,11 @@ export interface Flowchart {
   /** Top-level subgraph ids, in order */
   rootSubgraphs: string[];
   classDefs: Map<string, StyleProps>;
+  /** Where its author placed its nodes and edges, where its %% layout
+   *  block does (see flowchart-layout.ts) */
+  layout?: FlowLayout;
+  /** What its layout block couldn't use, each with its line */
+  layoutWarnings?: string[];
 }
 
 /** The dashes of an animated edge (Mermaid's stroke-dasharray: 9,5) */
@@ -582,5 +588,9 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
     const animation = meta.get('animation') ? String(meta.get('animation')) : meta.get('animate') ? 'fast' : '';
     if (animation === 'fast' || animation === 'slow') edge.style.dash = [...ANIMATED_DASH];
   }
+  const layoutWarnings: string[] = [];
+  const layout = readLayout(lines, firstLine, chart, layoutWarnings);
+  if (layout) chart.layout = layout;
+  if (layoutWarnings.length) chart.layoutWarnings = layoutWarnings;
   return chart;
 }

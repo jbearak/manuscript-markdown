@@ -59,6 +59,10 @@ export interface StyleProps {
   italic?: boolean;
   /** Its text's size (font-size) */
   fontSize?: FontSize;
+  /** A box's corners' radius (rx, or ry where rx isn't given), in px */
+  radius?: number;
+  /** Its text's line height (line-height), in px */
+  lineHeight?: number;
 }
 
 /** A font-size: in px, or a share of the size it's inside (em, %,
@@ -211,6 +215,8 @@ export function styleParts(spec: string): string[] {
  *  read (an unknown color, a font) are left out */
 export function parseStyle(spec: string): StyleProps {
   const out: StyleProps = {};
+  /** Whether rx was given, which wins over ry */
+  let rx = false;
   for (const part of styleParts(spec.replace(/;\s*$/, ''))) {
     const i = part.indexOf(':');
     if (i < 0) continue;
@@ -230,6 +236,20 @@ export function parseStyle(spec: string): StyleProps {
       case 'font-weight': out.bold = /bold|[6-9]00/.test(value); break;
       case 'font-style': out.italic = /italic|oblique/.test(value); break;
       case 'font-size': { const f = parseFontSize(value); if (f) out.fontSize = f; break; }
+      case 'rx': case 'ry': {
+        // A length in px, as CSS has it (a bare number too, as SVG's attribute)
+        const m = /^(\d+(?:\.\d+)?|\.\d+)(px)?$/i.exec(value);
+        const ok = !!m && Number(m[1]) <= 1000;
+        if (ok && (key === 'rx' || !rx)) out.radius = Number(m[1]);
+        // An rx a browser drops leaves ry its say
+        if (key === 'rx' && ok) rx = true;
+        break;
+      }
+      case 'line-height': {
+        const m = /^(\d+(?:\.\d+)?|\.\d+)px$/i.exec(value);
+        if (m && Number(m[1]) >= 1 && Number(m[1]) <= 200) out.lineHeight = Number(m[1]);
+        break;
+      }
     }
   }
   return out;
