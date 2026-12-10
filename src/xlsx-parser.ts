@@ -48,7 +48,7 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
     } catch (e) {
       if (input && e instanceof Error && e.message.includes('too large once decompressed')) {
         input.left = 0;
-        if (limit < MAX_XLSX_INFLATED) throw new Error(TOO_MUCH_EMBED_INPUT);
+        if (limit < MAX_XLSX_INFLATED) throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
       }
       // What it inflated before it failed
       if (input) input.left = Math.max(0, input.left - Math.max(0, ((e as { counted?: number }).counted ?? 0) - raw));
