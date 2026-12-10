@@ -122,8 +122,8 @@ function csl(): CiteprocNamespace | undefined {
 export interface CreateEngineResult {
   engine?: CiteprocEngine;
   styleNotFound?: boolean;
-  /** The style was found but refused: one citeproc can't read as XML, or
-   *  whose macros expand past MAX_MACRO_EXPANSION */
+  /** The style was found but no engine was built: one that isn't XML,
+   *  whose macros expand past MAX_MACRO_EXPANSION, or that citeproc refused */
   styleRefused?: boolean;
 }
 
@@ -245,12 +245,14 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
   return read;
 }
 
-/** The most macro calls a style's macros may expand to: citeproc writes
- *  each call's macro out in place, so a macro that calls another twice,
- *  which calls another twice, and so on, took time doubling at each level,
- *  hours for a style of a few kilobytes. The largest bundled style, Chicago's
- *  notes and bibliography, expands to some 100,000 */
-const MAX_MACRO_EXPANSION = 250_000;
+/** The most elements a style may expand to with its macros (see
+ *  macroExpansion): citeproc writes each call's macro out in place, so a
+ *  macro that calls another twice, which calls another twice, and so on,
+ *  took time doubling at each level, hours for a style of a few kilobytes,
+ *  and a macro of a thousand elements called a thousand times took 10 s.
+ *  The largest bundled style, Chicago's notes and bibliography, expands to
+ *  some 5,000 */
+const MAX_MACRO_EXPANSION = 100_000;
 
 /** `styleXml` as citeproc reads a style it is given as XML text
  *  (CSL.setupXml), which the engine is then given, so what
@@ -263,22 +265,15 @@ function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
   return citeproc.parseXml(text);
 }
 
-/** The macro calls `style` expands to: each call in its layouts and sort
- *  keys, with the calls in the macro it names, and theirs, and so on, or in
- *  any macro, whichever is more. Infinity where macros call each other in a
- *  cycle, or nest deeper than the stack */
+/** The elements citeproc writes out for `style`: each in its layouts and
+ *  sort keys, and for each macro call the elements of the macro it names,
+ *  with theirs, and so on, or in any macro, whichever is more, as a macro
+ *  of a thousand elements called a thousand times is a million. Of a
+ *  choose, only its largest branch, which is the most it writes, as a
+ *  style's conditions write one branch of many. Infinity where macros call
+ *  each other in a cycle, or nest deeper than the stack */
 function macroExpansion(style: CslNode): number {
   const isNode = (n: unknown): n is CslNode => typeof n === 'object' && n !== null && typeof (n as CslNode).name === 'string';
-  // The names the elements in `node` call, but those in a macro in it
-  const callsIn = (node: CslNode, out: string[] = []): string[] => {
-    for (const child of node.children ?? []) {
-      if (!isNode(child) || child.name === 'macro') continue;
-      const macro = child.attrs?.macro;
-      if (typeof macro === 'string') out.push(macro);
-      callsIn(child, out);
-    }
-    return out;
-  };
   const bodies = new Map<string, CslNode>();
   const findMacros = (node: CslNode) => {
     for (const child of node.children ?? []) {
@@ -293,31 +288,39 @@ function macroExpansion(style: CslNode): number {
   };
   const memo = new Map<string, number>();
   const visiting = new Set<string>();
+  // The elements `node`'s children write, with the macros they call, but
+  // a macro's definition in it, which writes nothing where it is
+  const within = (node: CslNode): number => {
+    let elements = 0;
+    for (const child of node.children ?? []) {
+      if (!isNode(child) || child.name === 'macro') continue;
+      let own = 0;
+      if (child.name === 'choose') {
+        for (const branch of child.children ?? []) if (isNode(branch)) own = Math.max(own, 1 + within(branch));
+      } else own = within(child);
+      elements += 1 + own;
+      const macro = child.attrs?.macro;
+      if (typeof macro === 'string') elements += expansion(macro);
+      if (elements > MAX_MACRO_EXPANSION) return elements;
+    }
+    return elements;
+  };
   const expansion = (name: string): number => {
     const known = memo.get(name);
     if (known !== undefined) return known;
     if (visiting.has(name)) return Infinity;
     visiting.add(name);
-    let calls = 1;
     const body = bodies.get(name);
-    for (const callee of body ? callsIn(body) : []) {
-      calls += expansion(callee);
-      if (calls > MAX_MACRO_EXPANSION) break;
-    }
+    const elements = 1 + (body ? within(body) : 0);
     visiting.delete(name);
-    memo.set(name, calls);
-    return calls;
+    memo.set(name, elements);
+    return elements;
   };
   try {
     findMacros(style);
     let most = 0;
     for (const name of bodies.keys()) most = Math.max(most, expansion(name));
-    let total = 0;
-    for (const callee of callsIn(style)) {
-      total += expansion(callee);
-      if (total > MAX_MACRO_EXPANSION) break;
-    }
-    return Math.max(most, total);
+    return Math.max(most, within(style));
   } catch {
     return Infinity;
   }

@@ -1307,14 +1307,22 @@ describe('a style whose macros expand without end', () => {
   };
 
   test('counts a style\'s expanded macro calls as citeproc reads them, a cycle as without end', () => {
-    // m3 expands to 15 calls, once in the citation and once in the bibliography
-    expect(styleMacroExpansion(doubling(3))).toBe(30);
+    // m3 expands to 37 elements, once in the citation and once in the
+    // bibliography, with the 10 of the style's own
+    expect(styleMacroExpansion(doubling(3))).toBe(84);
     expect(styleMacroExpansion('<style><macro name="a"><text macro="b"/></macro><macro name="b"><text macro="a"/></macro></style>')).toBe(Infinity);
     // A name in character references, and a comment that holds </macro>
-    expect(styleMacroExpansion('<style><macro name="m&#49;"><!-- </macro> --><text macro="m0"/><text macro="m0"/></macro><macro name="m0"/></style>')).toBe(3);
+    expect(styleMacroExpansion('<style><macro name="m&#49;"><!-- </macro> --><text macro="m0"/><text macro="m0"/></macro><macro name="m0"/></style>')).toBe(5);
     // Each call in a layout writes its macro out again
     const calls = '<text macro="m3"/>'.repeat(10);
-    expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(15 * 12);
+    expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(84 + 10 * 38);
+    // Each element of a macro counts each time it's called: a thousand
+    // calls of a thousand-element macro took 10 s
+    const wide = '<style><macro name="b">' + '<text variable="title"/>'.repeat(1000) + '</macro><citation><layout>' + '<text macro="b"/>'.repeat(1000) + '</layout></citation></style>';
+    expect(styleMacroExpansion(wide)).toBeGreaterThan(100_000);
+    // Of a choose, only its largest branch, which is all it writes
+    const branches = '<choose>' + '<if variable="title"><text macro="b"/></if>'.repeat(1000) + '</choose>';
+    expect(styleMacroExpansion(wide.replace('<citation><layout>' + '<text macro="b"/>'.repeat(1000), '<citation><layout>' + branches))).toBe(3 + 1003); // citation, layout, choose, and one branch: if, text, b's 1,001
     // A name defined twice, whichever citeproc writes out
     expect(styleMacroExpansion('<style><macro name="a"/><macro name="a"><text macro="b"/></macro><macro name="b"/></style>')).toBe(Infinity);
     // Not a style as JSON, which citeproc reads too, with names of any type
@@ -1323,7 +1331,7 @@ describe('a style whose macros expand without end', () => {
       { name: 'citation', attrs: {}, children: [{ name: 'text', attrs: { macro: 1 }, children: [] }] },
     ] }))).toBe(Infinity);
     for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
-      expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(250_000);
+      expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(20_000);
     }
   });
 
@@ -1335,7 +1343,7 @@ describe('a style whose macros expand without end', () => {
       const { warnings } = await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
       expect(performance.now() - start).toBeLessThan(5000);
       // Said, not dropped without a word
-      expect(warnings.some(warning => warning.includes('was refused'))).toBe(true);
+      expect(warnings.some(warning => warning.includes('couldn\'t be read'))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

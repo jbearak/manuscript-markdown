@@ -5109,7 +5109,7 @@ export async function convertMdToDocx(
     }
 
     if (result.styleRefused) {
-      earlyWarnings.push(`CSL style "${styleName}" was refused, as it isn't XML or its macros expand too far. Export completed without CSL citation formatting.`);
+      earlyWarnings.push(`CSL style "${styleName}" couldn't be read: citeproc refused it, or it isn't XML, or its macros expand too far. Export completed without CSL citation formatting.`);
     }
     citeprocEngine = result.engine;
     // updateItems() is deferred until after the cited-keys pre-scan below
