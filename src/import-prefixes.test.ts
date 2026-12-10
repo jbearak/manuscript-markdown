@@ -45,8 +45,19 @@ describe('canonicalPrefixes', () => {
     // The default namespace's, whose attribute of no prefix is in none
     expect(body[1][':@']).toEqual({ '@_xmlns': WML, '@_val': 'v' });
     expect(Object.keys((body[1]['w:p'] as object[])[0])).toEqual(['w:r']);
-    // w: bound to another namespace is read as it was
-    expect(Object.keys(body[2])).toEqual(['w:p', ':@']);
+    // w: bound to another namespace where x: is WordprocessingML's is no
+    // WordprocessingML, but alone it's read as it was
+    expect(Object.keys(body[2])).toEqual(['~w:p', ':@']);
+    const [alone] = canonicalPrefixes(xmlParser(OPTIONS).parse('<w:p xmlns:w="urn:junk"/>'));
+    expect(Object.keys(alone)).toEqual(['w:p', ':@']);
+  });
+
+  test('keeps a name of another namespace under w: from taking the place of WordprocessingML\'s', () => {
+    const xml = '<x:pStyle xmlns:x="' + WML + '" xmlns:w="urn:extension" x:val="Heading1" w:val="Heading2"/>';
+    const [style] = canonicalPrefixes(xmlParser(OPTIONS).parse(xml));
+    expect(Object.keys(style)[0]).toBe('w:pStyle');
+    expect(style[':@']!['@_w:val']).toBe('Heading1');
+    expect(style[':@']!['@_~w:val']).toBe('Heading2');
   });
 });
 
@@ -61,5 +72,13 @@ describe('import of WordprocessingML under other prefixes', () => {
     const bare = await withDocument(md, xml => xml.replace(/<w:body>([\s\S]*)<\/w:body>/, (_all, body: string) =>
       '<body xmlns="' + WML + '">' + body.replace(/(<\/?)w:/g, '$1') + '</body>'));
     expect((await convertDocx(bare)).markdown).toBe(expected);
+  });
+
+  test('reads relationships under a prefix', async () => {
+    const md = '[a link](https://example.com)\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    zip.file('word/_rels/document.xml.rels', rels.replace(/<Relationships xmlns="/, '<pr:Relationships xmlns:pr="').replace(/<Relationship /g, '<pr:Relationship ').replace('</Relationships>', '</pr:Relationships>'));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(md);
   });
 });

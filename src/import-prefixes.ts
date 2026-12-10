@@ -10,8 +10,10 @@
 // scope where they are (Namespaces in XML 1.0 §6), so a prefix rebound
 // inside the part is read as bound there. A name in another namespace
 // stays as it is, so that w: bound to the wrong namespace is read as
-// WordprocessingML, as import read it before, not dropped. Declarations
-// stay as they were.
+// WordprocessingML, as import read it before, not dropped; but where
+// another prefix there has WordprocessingML's namespace, the name under w:
+// is given one no XML has, ~w:val, so it can't take a WordprocessingML
+// name's place. Declarations stay as they were.
 
 import type { XmlNode } from './scoped-xml';
 
@@ -41,12 +43,20 @@ const PREFIXES = new Map<string, string>([
   ['http://purl.org/dc/elements/1.1/', 'dc'],
   ['http://purl.org/dc/terms/', 'dcterms'],
   ['http://schemas.openxmlformats.org/officeDocument/2006/custom-properties', ''],
+  ['http://schemas.openxmlformats.org/package/2006/relationships', ''],
   ['http://purl.oclc.org/ooxml/officeDocument/customProperties', ''],
 ]);
 
 // A namespace declaration, its prefix (none for the default namespace) and
 // its value in either quotes
 const DECLARATION = /\sxmlns(?::([^\s=/>]+))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+// The namespaces each prefix of import's stands for
+const NAMESPACES_OF = new Map<string, Set<string>>();
+for (const [namespace, prefix] of PREFIXES) {
+  if (!NAMESPACES_OF.has(prefix)) NAMESPACES_OF.set(prefix, new Set());
+  NAMESPACES_OF.get(prefix)!.add(namespace);
+}
 
 /** Whether a prefix bound to a namespace is read under it as import reads it */
 const readsAsBound = (prefix: string, namespace: string): boolean => {
@@ -92,8 +102,14 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
       if (namespace === undefined) return qname;
       const local = qname.slice(colon + 1);
       const own = PREFIXES.get(namespace);
-      if (own === undefined) return qname;
-      return own ? own + ':' + local : local;
+      if (own !== undefined) return own ? own + ':' + local : local;
+      // Another namespace's name under one of import's prefixes whose own
+      // namespace another prefix has here, as an extension's w:val beside
+      // x:val, where x: is WordprocessingML's, would be read as that one's,
+      // or take its place, so it's given a name no XML has
+      const owned = NAMESPACES_OF.get(prefix);
+      if (owned && [...scope].some(([other, bound]) => other !== prefix && owned.has(bound))) return '~' + qname;
+      return qname;
     };
     let renamedAttributes: Record<string, string> | undefined;
     if (attributes) {

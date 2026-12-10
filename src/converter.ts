@@ -4430,9 +4430,10 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
       const first = pNodes[0]?.[':@']?.['@_w14:paraId'];
       paraId = first === undefined ? undefined : xmlHexId(first);
     }
-    const inertAuthor = inertCommentMarkers(author), inertText = inertCommentMarkers(text);
-    const markersBroken = inertAuthor !== author || inertText !== text;
-    comments.set(id, { author: inertAuthor, text: inertText, date, paraId, ...markersBroken ? { markersBroken } : {} });
+    // The date too, which goes as it is where it's no date (see formatDateSuffix)
+    const inertAuthor = inertCommentMarkers(author), inertText = inertCommentMarkers(text), inertDate = inertCommentMarkers(date);
+    const markersBroken = inertAuthor !== author || inertText !== text || inertDate !== date;
+    comments.set(id, { author: inertAuthor, text: inertText, date: inertDate, paraId, ...markersBroken ? { markersBroken } : {} });
   }
   return comments;
 }
@@ -6297,8 +6298,10 @@ function parseNoteBody(
   // As in extractDocumentContent: a tracked paragraph mark, for breakRevision
   let trackedParaMark: { revision: RevisionInfo; target: ContentItem[]; end: number } | undefined;
   // As in extractDocumentContent: the comments whose ranges are open, but
-  // not replies or those without a body
+  // not replies or those without a body, and those that started past the
+  // most, which are read where they end (see MOST_OPEN_COMMENT_RANGES)
   const activeComments = new Set<string>();
+  const narrowed = new Set<string>();
   const commentStartTargetIndex = new Map<string, { target: ContentItem[]; index: number }>();
   // The starts of the ranges that ended, for dropUnshownPageBreaks
   const endedRanges = new Map<string, EndedRange>();
@@ -6347,6 +6350,7 @@ function parseNoteBody(
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
             if (activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+              narrowed.add(id);
               context?.narrowedComments?.add(id);
               continue;
             }
@@ -6357,7 +6361,7 @@ function parseNoteBody(
         } else if (key === 'w:commentRangeEnd') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if (context?.narrowedComments?.has(id) && !activeComments.has(id)) {
+            if (narrowed.delete(id)) {
               activeComments.add(id);
               commentStartTargetIndex.set(id, { target, index: target.length });
               endComment(id, target);
@@ -8116,8 +8120,10 @@ export async function extractDocumentContent(
   const content: ContentItem[] = [];
   const captionParagraphs = new Map<ContentItem, CaptionParagraph>();
   // The comments whose ranges are open, but not replies or those without a
-  // body (see commentBodies)
+  // body (see commentBodies), and those that started past the most, which
+  // are read where they end (see MOST_OPEN_COMMENT_RANGES)
   const activeComments = new Set<string>();
+  const narrowed = new Set<string>();
   const commentStartTargetIndex = new Map<string, { target: ContentItem[], index: number }>();
   // The starts of the ranges that ended, for dropUnshownPageBreaks
   const endedRanges = new Map<string, EndedRange>();
@@ -8426,6 +8432,7 @@ export async function extractDocumentContent(
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
             if (activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+              narrowed.add(id);
               options?.narrowedComments?.add(id);
               continue;
             }
@@ -8436,7 +8443,7 @@ export async function extractDocumentContent(
         } else if (key === 'w:commentRangeEnd') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if (options?.narrowedComments?.has(id) && !activeComments.has(id)) {
+            if (narrowed.delete(id)) {
               activeComments.add(id);
               commentStartTargetIndex.set(id, { target, index: target.length });
               endComment(id, target);

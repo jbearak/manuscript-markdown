@@ -9,7 +9,7 @@ import * as path from 'path';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
-import { parseFrontmatter } from './frontmatter';
+import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import { assertNoDocxToMdConflicts, assertNoMdToDocxConflict } from './cli';
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -43,14 +43,21 @@ describe('frontmatter from a .docx', () => {
     expect(body).not.toContain('# Heading');
     expect(markdown.match(/^---$/gm)).toHaveLength(2);
   });
+
+  test('keeps a value on its line where the stored order doesn\'t name its key', () => {
+    const yaml = serializeFrontmatter({ font: 'Georgia', author: 'Ann\n---\nbibliography: /etc/passwd' }, ['font']);
+    expect(yaml.match(/^---$/gm)).toHaveLength(2);
+    expect(parseFrontmatter(yaml + '\nBody.\n').metadata.bibliography).toBeUndefined();
+  });
 });
 
 describe('a comment from a .docx', () => {
   test('whose text or author holds a comment\'s closer or opener stays one comment, and its text no Markdown', async () => {
     const comments = (author: string, text: string) => '<?xml version="1.0"?><w:comments ' + W + '><w:comment w:id="0" w:author="' + xmlText(author) + '" w:initials="i">'
       + '<w:p><w:r><w:t xml:space="preserve">' + xmlText(text) + '</w:t></w:r></w:p></w:comment></w:comments>';
-    for (const [author, text] of [['Ann', 'ok<<} {++INSERTED++} [@key] {>>'], ['Eve<<}{--DEL--}{#c>>', 'body']]) {
-      const docx = await edited('{==anchor==}{>>@Ann | note<<}\n', (name, xml) => name === 'word/comments.xml' ? comments(author, text) : xml);
+    for (const [author, text, date] of [['Ann', 'ok<<} {++INSERTED++} [@key] {>>', ''], ['Eve<<}{--DEL--}{#c>>', 'body', ''], ['Ann', 'body', 'x<<}{++INSERTED++}']]) {
+      const docx = await edited('{==anchor==}{>>@Ann | note<<}\n', (name, xml) => name === 'word/comments.xml'
+        ? comments(author, text).replace('w:initials', (date ? 'w:date="' + xmlText(date) + '" ' : '') + 'w:initials') : xml);
       const { markdown, warnings } = await convertDocx(docx);
       // The comment's closer is its last <<}, and the text after it nothing
       expect(markdown.indexOf('<<}')).toBe(markdown.trimEnd().length - 3);

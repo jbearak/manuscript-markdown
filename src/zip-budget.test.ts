@@ -34,6 +34,11 @@ describe('loadZipWithinBudget', () => {
     await expect(loadZipWithinBudget(data, budget({ total: 1_000_000 }))).rejects.toThrow(/too large/);
   });
 
+  test('binary parts outside word/media/ count only toward the total', async () => {
+    const data = await zipOf({ 'word/embeddings/sheet.xlsx': new Uint8Array(3_000_000), 'docProps/thumbnail.jpeg': new Uint8Array(1_000) });
+    await loadZipWithinBudget(data, budget({ total: 5_000_000, text: 1_000_000 }));
+  });
+
   test('media parts count only toward the total, but for an SVG, which import reads as text', async () => {
     const data = await zipOf({ 'word/media/big.bin': new Uint8Array(3_000_000) });
     await loadZipWithinBudget(data, budget({ total: 5_000_000, text: 1_000_000 }));

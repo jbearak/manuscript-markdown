@@ -1304,18 +1304,21 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   const order = fieldOrder && fieldOrder.length > 0 ? fieldOrder : defaultOrder;
   const emitted = new Set<string>();
 
-  const emit = (key: string) => {
-    if (emitted.has(key)) return;
-    markEmitted(key);
+  // Each line an emitter writes is one line, though a value read from a
+  // .docx, as its author or a style's font, has a line end, which would
+  // start a key of its own, as bibliography, or end the front matter and
+  // put the rest in the body
+  const runEmitter = (key: string) => {
     const emitter = emitters[key];
     if (!emitter) return;
     const from = lines.length;
     emitter();
-    // Each line an emitter writes is one line, though a value read from a
-    // .docx, as its author or a style's font, has a line end, which would
-    // start a key of its own, as bibliography, or end the front matter and
-    // put the rest in the body
     for (let i = from; i < lines.length; i++) lines[i] = lines[i].replace(/[\r\n]+/g, ' ');
+  };
+  const emit = (key: string) => {
+    if (emitted.has(key)) return;
+    markEmitted(key);
+    runEmitter(key);
   };
   // A key, with its aliases, as written, which goes no more
   function markEmitted(key: string): void {
@@ -1351,8 +1354,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   for (const key of defaultOrder) {
     if (emitted.has(key)) continue;
     emitted.add(key);
-    const emitter = emitters[key];
-    if (emitter) emitter();
+    runEmitter(key);
   }
 
   if (lines.length === 0) return '';
