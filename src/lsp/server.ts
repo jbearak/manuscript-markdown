@@ -3,6 +3,7 @@ import * as path from 'path';
 import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { parseEmbedDirective } from '../embed-preprocess';
+import { isMarkdownLanguageId } from '../markdown-language';
 import {
 	CompletionItem,
 	CompletionItemKind,
@@ -1037,7 +1038,7 @@ function extractWorkspaceRoots(params: InitializeParams): string[] {
 }
 
 function isMarkdownUri(uri: string, languageId?: string): boolean {
-	if (languageId === 'markdown') {
+	if (isMarkdownLanguageId(languageId)) {
 		return true;
 	}
 	return uri.toLowerCase().endsWith('.md');

@@ -2,7 +2,7 @@
   "name": "manuscript-markdown",
   "displayName": "Manuscript Markdown",
   "description": "Specification, converter, and VS Code extension for roundtrip manuscript and documentation editing between Markdown and Word",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "engines": {
     "vscode": "^1.103.2"
   },
@@ -30,6 +30,7 @@
   },
   "activationEvents": [
     "onLanguage:markdown",
+    "onLanguage:python-markdown",
     "onLanguage:bibtex"
   ],
   "main": "./out/extension.js",
@@ -639,22 +640,22 @@
         },
         {
           "submenu": "markdown.formatting",
-          "when": "editorLangId == markdown && !isInDiffEditor",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/ && !isInDiffEditor",
           "group": "navigation@100"
         },
         {
           "submenu": "markdown.annotations",
-          "when": "editorLangId == markdown && !isInDiffEditor",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/ && !isInDiffEditor",
           "group": "navigation@101"
         },
         {
           "submenu": "markdown.bibliography",
-          "when": "editorLangId == markdown && ((resourceScheme == file && !remoteName) || resourceScheme == vscode-remote) && !isInDiffEditor",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/ && ((resourceScheme == file && !remoteName) || resourceScheme == vscode-remote) && !isInDiffEditor",
           "group": "navigation@102"
         },
         {
           "submenu": "markdown.exportDocx",
-          "when": "editorLangId == markdown && !isInDiffEditor",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/ && !isInDiffEditor",
           "group": "navigation@103"
         },
         {
@@ -671,306 +672,306 @@
       "editor/context": [
         {
           "submenu": "markdown.annotations",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "9_markdown@1"
         },
         {
           "submenu": "markdown.formatting",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "9_markdown@2"
         }
       ],
       "markdown.annotations": [
         {
           "command": "manuscript-markdown.comment",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_manuscript-markdown@1"
         },
         {
           "command": "manuscript-markdown.additionAndComment",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_manuscript-markdown@2"
         },
         {
           "command": "manuscript-markdown.deletionAndComment",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_manuscript-markdown@3"
         },
         {
           "command": "manuscript-markdown.substituteAndComment",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_manuscript-markdown@4"
         },
         {
           "command": "manuscript-markdown.markAddition",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_manuscript-markdown@2"
         },
         {
           "command": "manuscript-markdown.markDeletion",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_manuscript-markdown@3"
         },
         {
           "command": "manuscript-markdown.markSubstitution",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_manuscript-markdown@4"
         },
         {
           "command": "manuscript-markdown.prevChange",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_navigation@1"
         },
         {
           "command": "manuscript-markdown.nextChange",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_navigation@2"
         }
       ],
       "markdown.formatting": [
         {
           "command": "manuscript-markdown.formatBold",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_format@1"
         },
         {
           "command": "manuscript-markdown.formatItalic",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_format@2"
         },
         {
           "command": "manuscript-markdown.formatBoldItalic",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_format@3"
         },
         {
           "command": "manuscript-markdown.formatStrikethrough",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_format@4"
         },
         {
           "command": "manuscript-markdown.formatUnderline",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_format@5"
         },
         {
           "submenu": "markdown.highlight",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1a_highlight@1"
         },
         {
           "command": "manuscript-markdown.formatInlineCode",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1b_code@1"
         },
         {
           "command": "manuscript-markdown.formatCodeBlock",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1b_code@2"
         },
         {
           "command": "manuscript-markdown.formatLink",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1c_link@1"
         },
         {
           "submenu": "markdown.list",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_lists@1"
         },
         {
           "command": "manuscript-markdown.formatQuoteBlock",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_quote@1"
         },
         {
           "submenu": "markdown.reflowTable",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_tables@1"
         },
         {
           "submenu": "markdown.heading",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_heading@1"
         }
       ],
       "markdown.list": [
         {
           "command": "manuscript-markdown.formatBulletedList",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_lists@1"
         },
         {
           "command": "manuscript-markdown.formatNumberedList",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_lists@2"
         },
         {
           "command": "manuscript-markdown.formatTaskList",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_lists@3"
         }
       ],
       "markdown.reflowTable": [
         {
           "command": "manuscript-markdown.reflowTable",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_tables@1"
         },
         {
           "command": "manuscript-markdown.compactTable",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_tables@2"
         }
       ],
       "markdown.heading": [
         {
           "command": "manuscript-markdown.formatHeading1",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_heading@1"
         },
         {
           "command": "manuscript-markdown.formatHeading2",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_heading@2"
         },
         {
           "command": "manuscript-markdown.formatHeading3",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_heading@3"
         },
         {
           "command": "manuscript-markdown.formatHeading4",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_heading@4"
         },
         {
           "command": "manuscript-markdown.formatHeading5",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_heading@5"
         },
         {
           "command": "manuscript-markdown.formatHeading6",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_heading@6"
         }
       ],
       "markdown.highlight": [
         {
           "command": "manuscript-markdown.formatHighlight",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "0_default@1"
         },
         {
           "command": "manuscript-markdown.formatHighlight_yellow",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_color@1"
         },
         {
           "command": "manuscript-markdown.formatHighlight_green",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_color@2"
         },
         {
           "command": "manuscript-markdown.formatHighlight_turquoise",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_color@3"
         },
         {
           "command": "manuscript-markdown.formatHighlight_pink",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_color@4"
         },
         {
           "command": "manuscript-markdown.formatHighlight_blue",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_color@5"
         },
         {
           "command": "manuscript-markdown.formatHighlight_red",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_color@6"
         },
         {
           "command": "manuscript-markdown.formatHighlight_dark-blue",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_color@1"
         },
         {
           "command": "manuscript-markdown.formatHighlight_teal",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_color@2"
         },
         {
           "command": "manuscript-markdown.formatHighlight_violet",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_color@3"
         },
         {
           "command": "manuscript-markdown.formatHighlight_dark-red",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_color@4"
         },
         {
           "command": "manuscript-markdown.formatHighlight_dark-yellow",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_color@5"
         },
         {
           "command": "manuscript-markdown.formatHighlight_gray-50",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_color@1"
         },
         {
           "command": "manuscript-markdown.formatHighlight_gray-25",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_color@2"
         },
         {
           "command": "manuscript-markdown.formatHighlight_black",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_color@3"
         }
       ],
       "markdown.exportDocx": [
         {
           "command": "manuscript-markdown.exportToWord",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@1"
         },
         {
           "command": "manuscript-markdown.exportToWordWithTemplate",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@2"
         },
         {
           "command": "manuscript-markdown.exportToPdf",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@3"
         },
         {
           "submenu": "markdown.frontmatter.document",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_settings@1"
         },
         {
           "submenu": "markdown.frontmatter.typography",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_settings@2"
         },
         {
           "submenu": "markdown.frontmatter.tables",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_settings@3"
         },
         {
           "submenu": "markdown.frontmatter.citations",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_settings@4"
         },
         {
           "submenu": "markdown.frontmatter.code",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_settings@5"
         }
       ],
@@ -1063,230 +1064,230 @@
       "markdown.frontmatter.document": [
         {
           "command": "manuscript-markdown.setFrontmatter.title",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.author",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.timezone",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.breaks",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@4"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.crossref",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_captions@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.fig-cap-location",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_captions@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.tbl-cap-location",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_captions@3"
         }
       ],
       "markdown.frontmatter.typography": [
         {
           "command": "manuscript-markdown.setFrontmatter.font",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_body@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.font-size",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_body@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.line-spacing",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_body@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.paragraph-indent",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_body@4"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.header-font",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_headings@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.header-font-size",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_headings@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.header-font-style",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_headings@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.title-font",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_title@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.title-font-size",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_title@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.title-font-style",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_title@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.blockquote-style",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "4_other@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.callout-labels",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "4_other@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.colors",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "4_other@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.styles",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "4_other@4"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.diagram-font",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "4_other@5"
         }
       ],
       "markdown.frontmatter.tables": [
         {
           "command": "manuscript-markdown.setFrontmatter.table-font",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_appearance@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.table-font-size",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_appearance@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.table-col-widths",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_appearance@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.table-borders",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_appearance@4"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.table-digits",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_numbers@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.table-decimal-mark",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_numbers@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.table-digit-grouping",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_numbers@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.pipe-table-max-line-width",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_source@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.grid-table-max-line-width",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_source@2"
         }
       ],
       "markdown.frontmatter.citations": [
         {
           "command": "manuscript-markdown.setFrontmatter.bibliography",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_citations@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.csl",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_citations@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.locale",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_citations@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.zotero-notes",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_notes@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.notes",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_notes@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.bibliography-hanging-indent",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_notes@3"
         },
         {
           "command": "manuscript-markdown.syncBibliographyFromZotero",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_zotero@1"
         },
         {
           "command": "manuscript-markdown.pushBibliographyToZotero",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_zotero@2"
         }
       ],
       "markdown.frontmatter.code": [
         {
           "command": "manuscript-markdown.setFrontmatter.code-font",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@1"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.code-font-size",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@2"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.code-background-color",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@3"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.code-font-color",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@4"
         },
         {
           "command": "manuscript-markdown.setFrontmatter.code-block-inset",
-          "when": "editorLangId == markdown",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_settings@5"
         }
       ],
@@ -1383,17 +1384,21 @@
       {
         "command": "manuscript-markdown.nextChange",
         "key": "alt+shift+j",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "editorTextFocus && editorLangId =~ /^(markdown|python-markdown)$/"
       },
       {
         "command": "manuscript-markdown.prevChange",
         "key": "alt+shift+k",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "editorTextFocus && editorLangId =~ /^(markdown|python-markdown)$/"
       }
     ],
     "snippets": [
       {
         "language": "markdown",
+        "path": "./snippets.json"
+      },
+      {
+        "language": "python-markdown",
         "path": "./snippets.json"
       }
     ],
@@ -1401,8 +1406,13 @@
       {
         "id": "markdown",
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "python-markdown",
+        "configuration": "./language-configuration.json"
       }
     ],
+
     "grammars": [
       {
         "path": "./syntaxes/manuscript-markdown.json",
@@ -1428,6 +1438,9 @@
     "markdown.markdownItPlugins": true,
     "configurationDefaults": {
       "[markdown]": {
+        "editor.wordWrap": "on"
+      },
+      "[python-markdown]": {
         "editor.wordWrap": "on"
       },
       "[bibtex]": {
