@@ -2,14 +2,30 @@ import JSZip from 'jszip';
 import * as zlib from 'zlib';
 
 /** How many bytes an archive's parts may inflate to: `total` for all of
- *  them, `part` for each one outside word/media/ (XML, which is decoded and
- *  parsed whole after) */
+ *  them, and `text` for all of those read as text (see readAsText), which
+ *  are decoded and parsed whole after, at about a hundred times their size
+ *  in memory; and `ratio`, how many times their compressed size those may
+ *  inflate to in all once they pass `ratioFrom` bytes */
 export interface ZipBudget {
   total: number;
-  part: number;
+  text: number;
+  ratio: number;
+  ratioFrom: number;
 }
 
-export const DEFAULT_ZIP_BUDGET: ZipBudget = { total: 1024 * 1024 * 1024, part: 256 * 1024 * 1024 };
+/** A Word document's XML compresses about 10 to 1, and export's own of a
+ *  table of 20,000 rows of one digit 80 to 1; a part of repeated empty
+ *  elements a thousand to one. Export of a 4.9 MB manuscript writes 18 MB
+ *  of document.xml */
+export const DEFAULT_ZIP_BUDGET: ZipBudget = { total: 1024 * 1024 * 1024, text: 64 * 1024 * 1024, ratio: 200, ratioFrom: 8 * 1024 * 1024 };
+
+/** Whether a part may be read as text: all but a picture, an embedded
+ *  file, a font or other binary part, by its extension, wherever it is, as
+ *  an SVG under word/media/ is read as text (see readDiagrams in
+ *  converter.ts). A reader of XML reads no other part, though a
+ *  relationship names it, as XML after any bytes parses, so that each part
+ *  it reads counts toward `text` */
+export const readsAsText = (name: string) => !/\.(?:png|jpe?g|gif|bmp|tiff?|webp|ico|emf|wmf|emz|wmz|wdp|jxr|heic|pdf|xlsx|xlsm|xlsb|xls|docx|docm|doc|dotx|pptx|pptm|ppt|bin|odttf|ttf|otf|fntdata|mp3|mp4|m4a|wav|avi|mov|wmv)$/i.test(name);
 
 interface InternalStream {
   on(event: 'data', listener: (chunk: Uint8Array) => void): InternalStream;
@@ -51,12 +67,22 @@ function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
  */
 export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = DEFAULT_ZIP_BUDGET): Promise<JSZip> {
   const zip = await JSZip.loadAsync(data);
-  let left = budget.total;
+  let left = budget.total, textLeft = budget.text, text = 0, compressed = 0;
   for (const file of Object.values(zip.files)) {
     if (file.dir) continue;
-    const limit = file.name.startsWith('word/media/') ? left : Math.min(left, budget.part);
-    const size = await inflatedSize(file, limit);
+    if (!readsAsText(file.name)) {
+      left -= await inflatedSize(file, left);
+      continue;
+    }
+    const size = await inflatedSize(file, Math.min(left, textLeft));
     left -= size;
+    textLeft -= size;
+    text += size;
+    // The size JSZip read the part's data at, which is within the file's
+    compressed += (file as unknown as { _data?: { compressedSize?: number } })._data?.compressedSize ?? 0;
+  }
+  if (text > budget.ratioFrom && text > compressed * budget.ratio) {
+    throw new Error('The document\'s XML is too large once decompressed, ' + Math.round(text / Math.max(compressed, 1)) + ' times its compressed size');
   }
   return zip;
 }

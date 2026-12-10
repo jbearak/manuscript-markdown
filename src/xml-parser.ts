@@ -161,10 +161,26 @@ function hasDoctype(xml: string): boolean {
 /** XML with each & in a character data section written as &amp;, which the
  *  parser gives its text processor as it gives it text, so that it reads
  *  the section as it is. Not in a comment or an instruction, which can
- *  hold what looks like one */
-const withSectionsEscaped = (xml: string) => !xml.includes('<![CDATA[') ? xml
-  : xml.replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>/g, (markup, section?: string) =>
-    section === undefined ? markup : '<![CDATA[' + section.replace(/&/g, '&amp;') + ']]>');
+ *  hold what looks like one. In one pass, linear in the XML, as is
+ *  hasDoctype: from what holds no markup that has no end, the rest is left
+ *  as it is, as a lazy regular expression rescanned the rest for each one,
+ *  in time quadratic in the XML */
+function withSectionsEscaped(xml: string): string {
+  if (!xml.includes('<![CDATA[')) return xml;
+  let out = '', from = 0;
+  for (let i = xml.indexOf('<'); i >= 0; i = xml.indexOf('<', i + 1)) {
+    const passed = NO_MARKUP.find(([start]) => xml.startsWith(start, i));
+    if (!passed) continue;
+    const end = xml.indexOf(passed[1], i + passed[0].length);
+    if (end < 0) break;
+    if (passed[0] === '<![CDATA[') {
+      out += xml.slice(from, i + passed[0].length) + xml.slice(i + passed[0].length, end).replace(/&/g, '&amp;');
+      from = end;
+    }
+    i = end + passed[1].length - 1;
+  }
+  return out + xml.slice(from);
+}
 
 /** fast-xml-parser's parser, reading text and values as XML does (see the
  *  file's header) */

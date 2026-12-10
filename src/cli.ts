@@ -207,6 +207,18 @@ export function deriveDocxToMdPaths(inputPath: string, outputPath?: string): { m
     : path.join(inputDir, inputBase);
   return { mdPath: basePath + '.md', bibPath: basePath + '.bib' };
 }
+/** Whether a path names a file or a symlink, a dangling one too, which
+ *  fs.existsSync reads as nothing, as it follows it, so that writing there
+ *  would make the file it points to, wherever that is */
+export function outputExists(target: string): boolean {
+  try {
+    fs.lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function findDocxToMdConflicts(
   mdPath: string,
   bibPath: string,
@@ -214,8 +226,8 @@ export function findDocxToMdConflicts(
 ): string[] {
   const { checkMd = true, checkBib = true } = checks;
   const conflicts: string[] = [];
-  if (checkMd && fs.existsSync(mdPath)) conflicts.push(mdPath);
-  if (checkBib && fs.existsSync(bibPath)) conflicts.push(bibPath);
+  if (checkMd && outputExists(mdPath)) conflicts.push(mdPath);
+  if (checkBib && outputExists(bibPath)) conflicts.push(bibPath);
   return conflicts;
 }
 
@@ -281,7 +293,7 @@ export function resolveAuthor(authorFlag?: string): string {
 }
 
 export function assertNoMdToDocxConflict(docxPath: string, force: boolean) {
-  if (!force && fs.existsSync(docxPath)) {
+  if (!force && outputExists(docxPath)) {
     throw new Error(`Output file already exists: ${docxPath}\nUse --force to overwrite`);
   }
 }

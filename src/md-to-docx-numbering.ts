@@ -1,8 +1,8 @@
 // numbering.xml as export writes it: the lists' numbering definitions, its
 // own or a template's, with the instances each list starts. Split out of
 // md-to-docx.ts, whose header's invariants hold here too.
-import { type XmlNode, buildOrdered, isElement, parseOrdered } from './scoped-xml';
 import { maxOf } from './arrays';
+import { type XmlNode, buildOrdered, isElement, parseOrdered } from './scoped-xml';
 import { xmlAttribute, xmlElement, xmlInteger, xmlLastMatch, xmlSearch, xmlStartTag, xmlStartTags } from './xml-elements';
 
 function randomHex8(): string {
@@ -345,10 +345,17 @@ export function withOwnNums(xml: string, own: Map<number, ListKind>): string {
   const numbering = parseTemplateNumbering(xml);
   if (!numbering) return xml;
   const abstractNumIds = childNodes(numbering.root, 'w:numbering').filter(n => 'w:abstractNum' in n).map(n => intAttr(n, 'w:abstractNumId'));
-  let next = maxOf(abstractNumIds.filter(Number.isInteger), -1) + 1;
+  // Those after the highest, or from 0 the free ones where that leaves
+  // fewer than a million before 2,147,483,647, the most Word reads
+  // (ST_DecimalNumber), which a template's can be
+  const taken = new Set(abstractNumIds);
+  const highest = maxOf(abstractNumIds.filter(Number.isInteger), -1);
+  let next = highest + 1 > 2147483647 - 1_000_000 ? 0 : highest + 1;
+  const free = () => { while (taken.has(next)) next++; return next; };
   const declares = (prefix: string) => numbering.root[':@']?.['@_xmlns:' + prefix] !== undefined;
   let abstractNums = '', nums = '';
   for (const [numId, kind] of own) {
+    free();
     abstractNums += defaultAbstractNumXml(kind, next, declares('w15'));
     nums += '<w:num w:numId="' + numId + '"' + (declares('w16cid') ? ' w16cid:durableId="' + Math.floor(Math.random() * 2000000000) + '"' : '') +
       '><w:abstractNumId w:val="' + next + '"/></w:num>\n';

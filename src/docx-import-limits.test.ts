@@ -120,6 +120,17 @@ describe('table spans and merges', () => {
     expect(out.every((row, r) => row.cells.length === rawRows[r].cells.length)).toBe(true);
   });
 
+  // A pipe or grid table pads each row to the widest: a row of 2,000 cells
+  // over 2,000 rows of one, an 18 KB file, took 940 MB, and wrote a table
+  // of 4,000,000 cells where any line width let it
+  test('writes a table whose padding would far outnumber its cells as HTML', async () => {
+    const k = 2000;
+    const body = '<w:tbl><w:tr>' + cell('h').repeat(k) + '</w:tr>' + ('<w:tr>' + cell('r') + '</w:tr>').repeat(k) + '</w:tbl>';
+    const { markdown } = await convertDocx(await docx(body), undefined, { pipeTableMaxLineWidth: 1e9, gridTableMaxLineWidth: 1e9 });
+    expect(markdown).toContain('\n<table>');
+    expect(markdown.length).toBeLessThan(1_000_000);
+  });
+
   // Each cell read the table's style from the table's children, all its
   // rows among them, and its column from the cells before it in its row
   test.each([
@@ -135,7 +146,55 @@ describe('table spans and merges', () => {
   }, 120000);
 });
 
+describe('comments', () => {
+  // Each item held a copy of the comments open over it: 4,000 nested
+  // ranges in one paragraph took 1.9 GB, and 8,000 took 9.6 GB
+  test('reads thousands of nested ranges, each past the most that may be open as a point where it ends', async () => {
+    const n = 3000;
+    let comments = '', body = '';
+    for (let i = 0; i < n; i++) {
+      comments += '<w:comment w:id="' + i + '" w:author="A"><w:p><w:r><w:t>c' + i + '</w:t></w:r></w:p></w:comment>';
+      body += '<w:commentRangeStart w:id="' + i + '"/><w:r><w:t>a' + i + ' </w:t></w:r>';
+    }
+    for (let i = n - 1; i >= 0; i--) body += '<w:commentRangeEnd w:id="' + i + '"/><w:r><w:commentReference w:id="' + i + '"/></w:r>';
+    const input = await docx('<w:p>' + body + '</w:p>', { 'word/comments.xml': '<?xml version="1.0"?><w:comments ' + W + '>' + comments + '</w:comments>' },
+      '<Relationship Id="rC" Type="' + RELS + 'comments" Target="comments.xml"/>');
+    const { result, ms } = await timed(() => convertDocx(input));
+    for (const i of [0, 63, 64, n - 1]) expect(result.markdown).toContain('@A | c' + i + '<<}');
+    expect(result.warnings.some(warning => warning.startsWith((n - 64) + ' comments started while 64 others were open'))).toBe(true);
+    expect(ms).toBeLessThan(10000);
+  }, 60000);
+
+  test('reads a range past the most that ends in a citation\'s result as a point after the citation', async () => {
+    const n = 65;
+    let comments = '', body = '';
+    for (let i = 0; i < n; i++) comments += '<w:comment w:id="' + i + '" w:author="A"><w:p><w:r><w:t>c' + i + '</w:t></w:r></w:p></w:comment>';
+    for (let i = 0; i < n - 1; i++) body += '<w:commentRangeStart w:id="' + i + '"/><w:r><w:t>a' + i + ' </w:t></w:r>';
+    body += '<w:commentRangeStart w:id="64"/><w:r><w:t>before </w:t></w:r>'
+      + '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN ZOTERO_ITEM CSL_CITATION '
+      + '{"citationItems":[{"id":1,"itemData":{"id":1,"type":"book","title":"T","author":[{"family":"Doe","given":"J"}],"issued":{"date-parts":[["2020"]]}}}]} '
+      + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Doe 2020)</w:t></w:r><w:commentRangeEnd w:id="64"/>'
+      + '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t> after</w:t></w:r>';
+    for (let i = n - 2; i >= 0; i--) body += '<w:commentRangeEnd w:id="' + i + '"/>';
+    const input = await docx('<w:p>' + body + '</w:p>', { 'word/comments.xml': '<?xml version="1.0"?><w:comments ' + W + '>' + comments + '</w:comments>' },
+      '<Relationship Id="rC" Type="' + RELS + 'comments" Target="comments.xml"/>');
+    expect((await convertDocx(input)).markdown).toContain('before [@doe2020t]{#65}{/65} after');
+  });
+});
+
 describe('pictures', () => {
+  // A target from the package's root was read under word/, as
+  // word//word/media/x.png, so the picture's file was missing
+  test('reads a picture whose relationship targets its media from the package\'s root', async () => {
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+    const picture = '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="a.png"/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + '<pic:nvPicPr><pic:cNvPr id="1" name="a.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const input = await docx(picture, { 'word/media/x.png': png }, '<Relationship Id="rI" Type="' + RELS + 'image" Target="/word/media/x.png"/>');
+    const { images } = await convertDocx(input);
+    expect([...images.entries()]).toEqual([['a.png', png]]);
+  });
+
   // A picture whose name another's took looked for a free one from -2 on
   // each time: 16,000 named x.png took 12 s
   test('names 24,000 pictures of one name in linear time', async () => {

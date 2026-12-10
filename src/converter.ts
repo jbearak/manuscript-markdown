@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
-import { loadZipWithinBudget } from './zip-budget';
+import { loadZipWithinBudget, readsAsText } from './zip-budget';
+import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, symbolFontCharacter, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
@@ -90,6 +91,9 @@ export interface Comment {
   text: string;
   date: string;
   paraId?: string;         // w14:paraId from <w:p> in comments.xml
+  /** Whether its author or text held a comment's opener or closer, which
+   *  inertCommentMarkers broke */
+  markersBroken?: boolean;
   replies?: CommentReply[];
   consecutiveReplies?: boolean; // true when original MD used consecutive {>>...<<} format for replies
 }
@@ -1739,6 +1743,8 @@ interface NoteBodyContext {
   replyIds?: Set<string>;
   /** See extractDocumentContent's */
   commentBodies?: ReadonlySet<string>;
+  /** See extractDocumentContent's */
+  narrowedComments?: Set<string>;
   styleLayouts?: StyleLayouts;
   /** Bookmark name → "noteKind:noteId", for a NOTEREF field in a note */
   footnoteCrossRefMap?: Map<string, string>;
@@ -2872,7 +2878,8 @@ async function loadZip(data: Uint8Array): Promise<JSZip> {
 /** A part's text, in the encoding its BOM or declaration names, as UTF-16,
  *  which some tools write, or else UTF-8; or undefined for no such part */
 async function readZipText(zip: JSZip, path: string): Promise<string | undefined> {
-  const file = zip.file(path);
+  // None the budget counted as binary (see readsAsText)
+  const file = readsAsText(path) ? zip.file(path) : null;
   return file ? decodeXml(await file.async('uint8array')) : undefined;
 }
 
@@ -2884,9 +2891,13 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   // space as XML reads it (see xmlParser), and each equation's tracked
   // changes as Word writes them read as one change around what each holds
   // (see normalizeTrackedMath)
-  const nodes = asXmlNodes(xmlParser(parserOptions).parse(text));
-  if (text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
-  return text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
+  // Each name under the prefix import reads it by, where the part binds
+  // its namespace to another (see canonicalPrefixes)
+  const renamed = needsCanonicalPrefixes(text);
+  const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
+  const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
+  return renamed || text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
 }
 
 /**
@@ -4420,9 +4431,28 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
       const first = pNodes[0]?.[':@']?.['@_w14:paraId'];
       paraId = first === undefined ? undefined : xmlHexId(first);
     }
-    comments.set(id, { author, text, date, paraId });
+    // The date too, which goes as it is where it's no date (see formatDateSuffix)
+    const inertAuthor = inertCommentMarkers(author), inertText = inertCommentMarkers(text), inertDate = inertCommentMarkers(date);
+    const markersBroken = inertAuthor !== author || inertText !== text || inertDate !== date;
+    comments.set(id, { author: inertAuthor, text: inertText, date: inertDate, paraId, ...markersBroken ? { markersBroken } : {} });
   }
   return comments;
+}
+
+/** How many comments' ranges may be open at once. Each item import reads
+ *  holds the comments open over it, so a paragraph of thousands of nested
+ *  ranges took memory in the square of their number: 8,000 took 9.6 GB.
+ *  One past this is read as a point where its range ends */
+const MOST_OPEN_COMMENT_RANGES = 64;
+
+/** A comment's author or text with a zero-width space after the { of each
+ *  comment's opener, {>> or {#id>>, and before the } of each <<}. Import
+ *  writes a comment's body as its text, with no escapes, which export reads
+ *  back as it is, so a <<} in Word's text closed the comment early and the
+ *  rest became the body's Markdown: tracked changes, citations and HTML
+ *  the document never had, and an opener took a closer from the next */
+export function inertCommentMarkers(text: string): string {
+  return text.replace(/\{(?=(?:#[\w-]+)?>>)/g, '{\u200B').replace(/<<\}/g, '<<\u200B}');
 }
 
 /** Parse word/commentsExtended.xml and return paraId→parentParaId map for reply comments. */
@@ -4604,7 +4634,7 @@ async function seqFieldCountsOf(zip: JSZip): Promise<Map<string, number>> {
   const paths = new Set(Object.keys(zip.files).filter(path => /^word\/(?:document|footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(path)));
   for (const path of await relatedPartPaths(zip, 'word/document.xml', ['header', 'footer', 'footnotes', 'endnotes'])) paths.add(path);
   for (const path of paths) {
-    const part = zip.file(path);
+    const part = readsAsText(path) ? zip.file(path) : null;
     if (part) countSeqFields(asUtf8(decodeXml(await part.async('uint8array'))), counts);
   }
   return counts;
@@ -6269,8 +6299,10 @@ function parseNoteBody(
   // As in extractDocumentContent: a tracked paragraph mark, for breakRevision
   let trackedParaMark: { revision: RevisionInfo; target: ContentItem[]; end: number } | undefined;
   // As in extractDocumentContent: the comments whose ranges are open, but
-  // not replies or those without a body
+  // not replies or those without a body, and those that started past the
+  // most, which are read where they end (see MOST_OPEN_COMMENT_RANGES)
   const activeComments = new Set<string>();
+  const narrowed = new Set<string>();
   const commentStartTargetIndex = new Map<string, { target: ContentItem[]; index: number }>();
   // The starts of the ranges that ended, for dropUnshownPageBreaks
   const endedRanges = new Map<string, EndedRange>();
@@ -6318,6 +6350,11 @@ function parseNoteBody(
         } else if (key === 'w:commentRangeStart') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
+            if (!activeComments.has(id) && activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+              narrowed.add(id);
+              context?.narrowedComments?.add(id);
+              continue;
+            }
             activeComments.add(id);
             commentStartTargetIndex.set(id, { target, index: target.length });
             if ((inCitationField && currentCitation) || noterefInfo) resultComments.start(id);
@@ -6325,7 +6362,17 @@ function parseNoteBody(
         } else if (key === 'w:commentRangeEnd') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if ((inCitationField && currentCitation) || noterefInfo) {
+            if (narrowed.delete(id)) {
+              // A point, after the field where it ends in one's result
+              if ((inCitationField && currentCitation) || noterefInfo) {
+                resultComments.start(id);
+                resultComments.end(id);
+              } else {
+                activeComments.add(id);
+                commentStartTargetIndex.set(id, { target, index: target.length });
+                endComment(id, target);
+              }
+            } else if ((inCitationField && currentCitation) || noterefInfo) {
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);
           }
@@ -7160,7 +7207,10 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
 /** A relationship's media target as its path in the package */
 function mediaZipPath(target: string): string {
   const resolved: string[] = [];
-  for (const part of (target.startsWith('word/') ? target : 'word/' + target).split('/')) {
+  // A target from the package's root, as /word/media/image1.png, which some
+  // tools write, is no part's under word/
+  const path = target.startsWith('/') ? target.slice(1) : target.startsWith('word/') ? target : 'word/' + target;
+  for (const part of path.split('/')) {
     if (part === '..') resolved.pop();
     else if (part !== '.') resolved.push(part);
   }
@@ -8009,6 +8059,10 @@ export async function extractDocumentContent(
      *  {==a==}, which export writes as one, and which whitespace decisions
      *  such as dropBlankParagraphText's would count as commented text. */
     commentBodies?: ReadonlySet<string>;
+    /** The comments whose ranges started while MOST_OPEN_COMMENT_RANGES
+     *  were open, each read as a point where its range ends, which import
+     *  warns of */
+    narrowedComments?: Set<string>;
     imageRelationships?: Map<string, string>;
     imageFolder?: string;
     /** The image files the conversion writes, which the notes' images share */
@@ -8073,8 +8127,10 @@ export async function extractDocumentContent(
   const content: ContentItem[] = [];
   const captionParagraphs = new Map<ContentItem, CaptionParagraph>();
   // The comments whose ranges are open, but not replies or those without a
-  // body (see commentBodies)
+  // body (see commentBodies), and those that started past the most, which
+  // are read where they end (see MOST_OPEN_COMMENT_RANGES)
   const activeComments = new Set<string>();
+  const narrowed = new Set<string>();
   const commentStartTargetIndex = new Map<string, { target: ContentItem[], index: number }>();
   // The starts of the ranges that ended, for dropUnshownPageBreaks
   const endedRanges = new Map<string, EndedRange>();
@@ -8382,6 +8438,11 @@ export async function extractDocumentContent(
         } else if (key === 'w:commentRangeStart') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
+            if (!activeComments.has(id) && activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+              narrowed.add(id);
+              options?.narrowedComments?.add(id);
+              continue;
+            }
             activeComments.add(id);
             commentStartTargetIndex.set(id, { target, index: target.length });
             if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) resultComments.start(id);
@@ -8389,7 +8450,17 @@ export async function extractDocumentContent(
         } else if (key === 'w:commentRangeEnd') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
+            if (narrowed.delete(id)) {
+              // A point, after the field where it ends in one's result
+              if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
+                resultComments.start(id);
+                resultComments.end(id);
+              } else {
+                activeComments.add(id);
+                commentStartTargetIndex.set(id, { target, index: target.length });
+                endComment(id, target);
+              }
+            } else if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);
           }
@@ -13504,6 +13575,20 @@ function commentsOpenAfterTable(rows: TableRow[], open: Set<string>, renderOpts?
  * one pass so that renderInlineSegment side-effects (e.g. emittedIdCommentBodies)
  * are not duplicated.
  */
+/** Whether padding each row to the table's widest, as a pipe or grid table
+ *  does, would write far more cells than the table has, as a row of
+ *  thousands of cells over thousands of rows of one does: an 18 KB .docx
+ *  took 1.9 GB so. Such a table goes as HTML, which writes the cells it
+ *  has */
+function paddingOutgrowsCells(rows: TableRow[], numCols: number): boolean {
+  let cells = 0;
+  for (const row of rows) cells += row.cells.length;
+  // A million padded cells take about 250 MB; a table of tens of columns
+  // over thousands of rows of fewer cells, which the grid's padding holds,
+  // keeps its form, and its notes, which an HTML cell holds as text
+  return rows.length * numCols > 1_000_000 + 4 * cells;
+}
+
 function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {
   if (maxLineWidth <= 0) return null;
   const rows = table.rows;
@@ -13519,6 +13604,9 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
   }
 
   const numCols = maxOf(rows.map(r => r.cells.length));
+  // A row of n cells is at least 3n + 1 characters wide, | and a space on
+  // each side of each, whose width it checks after it renders every cell
+  if (3 * numCols + 1 > maxLineWidth || paddingOutgrowsCells(rows, numCols)) return null;
 
   // GFM pipe tables have exactly one header row (the first), which export
   // makes the Word table's header, in bold. Bail out if the DOCX marks no
@@ -13783,6 +13871,7 @@ function tryRenderGridTable(
   if (!gridHoldsTableShape(rows)) return null;
 
   const numCols = maxOf(rows.map(r => r.cells.length));
+  if (paddingOutgrowsCells(rows, numCols)) return null;
 
   // Snapshot emittedIdCommentBodies for rollback
   const emittedSnapshot = renderOpts?.emittedIdCommentBodies
@@ -20053,6 +20142,7 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
     unwritableCustomStyles: stylesXml === undefined ? undefined
       : new Map(customStyleEntries(styleElementsOf(stylesXml)).filter(([, name]) => name.includes('-->')).map(([id, name]) => [id.toLowerCase(), name] as const)),
     lostCustomStyles: new Set<string>(),
+    narrowedComments: new Set<string>(),
     footnoteCrossRefMap: footnoteCrossRefMapping ?? undefined,
     styleLayouts,
   };
@@ -21336,8 +21426,8 @@ export async function convertDocx(
   const fnRelsMerged = new Map([...docRels, ...fnRelsParsed.hyperlinks]);
   const enRelsMerged = new Map([...docRels, ...enRelsParsed.hyperlinks]);
   const imageFolder = options?.imageFolder ?? '';
-  const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
-  const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
+  const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
+  const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
 
   const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, contentOptions);
   // The figures' and tables' captions, which go with their pictures and
@@ -21886,6 +21976,10 @@ export async function convertDocx(
   markdown = markdown.slice(0, end) + '\n';
 
   return { markdown, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+    ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
+      + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
+    ...[...inputs.comments.values()].some(comment => comment.markersBroken)
+      ? ['A comment\'s author or text held {>> or <<}, which would end its comment in Markdown; import put a zero-width space in each.'] : [],
     ...[...await commentCustomStyles(zip, styleLayouts, contentOptions)].map(name => 'Custom style "' + name + '" is on a comment\'s paragraph, '
       + 'which a comment can\'t keep, as it holds no style directive; import drops it there.')] };
 }
