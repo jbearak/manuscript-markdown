@@ -1306,11 +1306,34 @@ describe('a style whose macros expand without end', () => {
       + macros + '<citation><layout><text macro="m' + depth + '"/></layout></citation><bibliography><layout><text macro="m' + depth + '"/></layout></bibliography></style>';
   };
 
-  test('counts a style\'s expanded macro calls, a cycle as without end', () => {
-    expect(styleMacroExpansion(doubling(3))).toBe(15);
-    expect(styleMacroExpansion('<macro name="a"><text macro="b"/></macro><macro name="b"><text macro="a"/></macro>')).toBe(Infinity);
+  test('counts a style\'s expanded macro calls as citeproc reads them, a cycle as without end', () => {
+    // m3 expands to 15 calls, once in the citation and once in the bibliography
+    expect(styleMacroExpansion(doubling(3))).toBe(30);
+    expect(styleMacroExpansion('<style><macro name="a"><text macro="b"/></macro><macro name="b"><text macro="a"/></macro></style>')).toBe(Infinity);
+    // A name in character references, and a comment that holds </macro>
+    expect(styleMacroExpansion('<style><macro name="m&#49;"><!-- </macro> --><text macro="m0"/><text macro="m0"/></macro><macro name="m0"/></style>')).toBe(3);
+    // Each call in a layout writes its macro out again
+    const calls = '<text macro="m3"/>'.repeat(10);
+    expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(15 * 12);
+    // A style as JSON, which citeproc reads too
+    expect(styleMacroExpansion(JSON.stringify({ name: 'style', attrs: {}, children: [
+      { name: 'macro', attrs: { name: 'a' }, children: [] },
+      { name: 'citation', attrs: {}, children: [{ name: 'text', attrs: { macro: 'a' }, children: [] }] },
+    ] }))).toBe(1);
     for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
       expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(250_000);
+    }
+  });
+
+  test('export refuses at once a style whose layout calls a large macro many times', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-macros-'));
+    try {
+      writeFileSync(join(dir, 'evil.csl'), doubling(14).replace('<citation><layout>', '<citation><layout>' + '<text macro="m14"/>'.repeat(200)));
+      const start = performance.now();
+      await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      expect(performance.now() - start).toBeLessThan(5000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

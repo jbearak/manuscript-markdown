@@ -404,6 +404,8 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     const absPath = resolveFileEntryPath(file.filePath, dirname(citations.bibPath!));
     const reveal = citations.actions?.revealLabel;
     const name = '<span class="manuscript-markdown-citation-file">' + escapeHtmlText(fileEntryDisplayName(file)) + ' — ';
+    // Not looked for on another machine, which looking would connect to
+    if (isForeignNetworkPath(absPath, citations.bibPath)) return name + 'on another machine</span>';
     // Neither link would work for a file that isn't there
     if (!existsSync(absPath)) return name + 'not found</span>';
     return name

@@ -592,6 +592,15 @@ describe('the cells a document embeds', () => {
     expect([tables(out), refused(out)]).toEqual([6, 14]);
   });
 
+  it('counts an embedded .md\'s HTML cells in any case', () => {
+    const md: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('<table>\n<TR><TD>a</TD><Th>b</Th></TR>\n</table>\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds('<!-- embed: t.md -->\n\n<!-- embed: t.md -->\n', md, '/docs/paper.md', { cellBudget: { left: 3 } });
+    expect(refused(out)).toBe(1);
+  });
+
   it('counts the body\'s and the notes\' embeds alike in export', async () => {
     const { convertMdToDocx } = await import('./md-to-docx');
     const markdown = copies(4) + '\nNote[^1].\n\n[^1]: Text.\n\n    ' + copies(4).trim().split('\n\n').join('\n\n    ') + '\n';

@@ -325,7 +325,7 @@ export function loadStyle(name: string): string {
   if (embedded) {
     xml = embedded;
   } else if (existsSync(bundledPath)) {
-    xml = readFileSync(bundledPath, 'utf-8');
+    xml = readRegularFileSync(bundledPath).toString('utf-8');
   } else if (isAbsolute(name) || name.endsWith('.csl')) {
     return readStyleFile(name);
   } else {
@@ -356,7 +356,7 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
     return embedded;
   }
   if (existsSync(bundledPath)) {
-    const xml = readFileSync(bundledPath, 'utf-8');
+    const xml = readRegularFileSync(bundledPath).toString('utf-8');
     styleCache.set(styleCacheKey(name), xml);
     return xml;
   }

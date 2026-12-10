@@ -92,8 +92,16 @@ interface CiteprocSystem {
   retrieveItem(id: string): CiteprocItemData | undefined;
 }
 
+/** A style's element as citeproc reads it (CSL.parseXml) */
+interface CslNode {
+  name: string;
+  attrs?: Record<string, unknown>;
+  children?: unknown[];
+}
+
 interface CiteprocNamespace {
-  Engine: new (system: CiteprocSystem, styleXml: string, locale: string) => CiteprocEngine;
+  Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
+  parseXml(xml: string): CslNode;
 }
 
 // citeproc, a CommonJS module exporting the CSL namespace, loaded the first
@@ -241,21 +249,38 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
  *  notes and bibliography, expands to some 100,000 */
 const MAX_MACRO_EXPANSION = 250_000;
 
-/** The most calls any of `styleXml`'s macros expands to, itself one, and
- *  Infinity where macros call each other in a cycle. Read in time linear
- *  in the style: a macro holds no macro, so each ends at the first
- *  </macro after it */
-export function styleMacroExpansion(styleXml: string): number {
-  const bodies = new Map<string, string>();
-  const attribute = (name: string) => new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', 'g');
-  for (let at = styleXml.indexOf('<macro'); at !== -1; at = styleXml.indexOf('<macro', at)) {
-    const tagEnd = styleXml.indexOf('>', at);
-    const close = tagEnd === -1 ? -1 : styleXml.indexOf('</macro', tagEnd);
-    if (close === -1) break;
-    const name = attribute('name').exec(styleXml.slice(at, tagEnd));
-    if (name) bodies.set(name[1] ?? name[2], styleXml.slice(tagEnd + 1, close));
-    at = close + 1;
-  }
+/** `styleXml` as citeproc reads a style it is given as text (CSL.setupXml):
+ *  XML, or else JSON, which the engine is then given, so what
+ *  styleMacroExpansion counts is what the engine runs */
+function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
+  const text = styleXml.replace(/^\s+/, '');
+  return text.startsWith('<') ? citeproc.parseXml(text) : JSON.parse(text) as CslNode;
+}
+
+/** The macro calls `style` expands to: each call in its layouts and sort
+ *  keys, with the calls in the macro it names, and theirs, and so on, or in
+ *  any macro, whichever is more. Infinity where macros call each other in a
+ *  cycle, or nest deeper than the stack */
+function macroExpansion(style: CslNode): number {
+  const isNode = (n: unknown): n is CslNode => typeof n === 'object' && n !== null && typeof (n as CslNode).name === 'string';
+  // The names the elements in `node` call, but those in a macro in it
+  const callsIn = (node: CslNode, out: string[] = []): string[] => {
+    for (const child of node.children ?? []) {
+      if (!isNode(child) || child.name === 'macro') continue;
+      const macro = child.attrs?.macro;
+      if (typeof macro === 'string') out.push(macro);
+      callsIn(child, out);
+    }
+    return out;
+  };
+  const bodies = new Map<string, CslNode>();
+  const findMacros = (node: CslNode) => {
+    for (const child of node.children ?? []) {
+      if (!isNode(child)) continue;
+      if (child.name === 'macro' && typeof child.attrs?.name === 'string') bodies.set(child.attrs.name, child);
+      findMacros(child);
+    }
+  };
   const memo = new Map<string, number>();
   const visiting = new Set<string>();
   const expansion = (name: string): number => {
@@ -264,8 +289,9 @@ export function styleMacroExpansion(styleXml: string): number {
     if (visiting.has(name)) return Infinity;
     visiting.add(name);
     let calls = 1;
-    for (const call of (bodies.get(name) ?? '').matchAll(attribute('macro'))) {
-      calls += expansion(call[1] ?? call[2]);
+    const body = bodies.get(name);
+    for (const callee of body ? callsIn(body) : []) {
+      calls += expansion(callee);
       if (calls > MAX_MACRO_EXPANSION) break;
     }
     visiting.delete(name);
@@ -273,11 +299,28 @@ export function styleMacroExpansion(styleXml: string): number {
     return calls;
   };
   try {
+    findMacros(style);
     let most = 0;
     for (const name of bodies.keys()) most = Math.max(most, expansion(name));
-    return most;
+    let total = 0;
+    for (const callee of callsIn(style)) {
+      total += expansion(callee);
+      if (total > MAX_MACRO_EXPANSION) break;
+    }
+    return Math.max(most, total);
   } catch {
-    // A chain of calls deeper than the stack
+    return Infinity;
+  }
+}
+
+/** The macro calls the style `styleXml` expands to (see macroExpansion),
+ *  Infinity where citeproc can't read it */
+export function styleMacroExpansion(styleXml: string): number {
+  const citeproc = csl();
+  if (!citeproc) return 0;
+  try {
+    return macroExpansion(parsedStyle(citeproc, styleXml));
+  } catch {
     return Infinity;
   }
 }
@@ -289,8 +332,14 @@ function buildEngine(
 ): CiteprocEngine | undefined {
   const citeproc = csl();
   if (!citeproc) return undefined;
+  let style: CslNode;
+  try {
+    style = parsedStyle(citeproc, styleXml);
+  } catch {
+    return undefined;
+  }
   // A style citeproc would take hours to write, as one that can't be read
-  if (styleMacroExpansion(styleXml) > MAX_MACRO_EXPANSION) return undefined;
+  if (macroExpansion(style) > MAX_MACRO_EXPANSION) return undefined;
 
   // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
   // its ellipsis before the last name given, which reads as the list's last
@@ -315,7 +364,7 @@ function buildEngine(
   };
 
   try {
-    const engine = new citeproc.Engine(sys, styleXml, locale || 'en-US');
+    const engine = new citeproc.Engine(sys, style, locale || 'en-US');
     return engine;
   } catch {
     return undefined;
@@ -576,7 +625,8 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
  *  with one is current while it is unchanged. '' for a bundled style. */
 export function citationStyleRevision(styleName: string, lookup: CitationStyleLookup): string {
   const resolved = resolvedStyleName(styleName, lookup, []);
-  const isFileLike = resolved.endsWith('.csl') || isAbsolute(resolved);
+  // A file on another machine is none, as createCitationEngineLocal reads it
+  const isFileLike = (resolved.endsWith('.csl') || isAbsolute(resolved)) && !isForeignNetworkPath(resolved, lookup.sourceDir);
   const cached = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, resolved) : undefined;
   return [isFileLike ? styleFileRevision(resolved) : '', cached ? styleFileRevision(cached) : ''].join('|');
 }

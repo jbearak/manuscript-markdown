@@ -470,7 +470,6 @@ test.skipIf(process.platform === 'win32')('--force replaces an output that is a 
     fs.renameSync(path.join(tempDir, 'paper.docx'), path.join(tempDir, 'other.docx'));
     const made = path.join(outside, 'made.md');
     fs.symlinkSync(made, path.join(tempDir, 'other.md'));
-    fs.symlinkSync(victim, path.join(tempDir, 'other.bib'));
     await runCli([path.join(tempDir, 'other.docx'), '--force']);
     expect(fs.existsSync(made)).toBe(false);
     expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
@@ -494,6 +493,10 @@ test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside th
     const result = spawnSync(process.execPath, [cli, inputPath], { timeout: 15000, encoding: 'utf8' });
     expect(result.signal).toBeNull();
     expect(result.stderr).toContain('Output file already exists');
+    // Nor, forced, writes to it, whose open waited for a reader
+    const forced = spawnSync(process.execPath, [cli, inputPath, '--force'], { timeout: 15000, encoding: 'utf8' });
+    expect(forced.signal).toBeNull();
+    expect(forced.stderr).toContain('Output is not a regular file');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

@@ -23,13 +23,17 @@ function readBibIfRegular(p: string): string | undefined {
 /** Write an output file. --force replaces a symlink at `target` with the
  *  file, as one a folder holds can point anywhere, and writing through it
  *  would write over that file instead; O_NOFOLLOW refuses a link that
- *  appears in between, where the platform has it */
+ *  appears in between, where the platform has it. Not over a FIFO or a
+ *  device, whose open waits for a reader, or writes to the device */
 export function writeOutputFile(target: string, data: string | Uint8Array): void {
+  let stat: fs.Stats | undefined;
   try {
-    if (fs.lstatSync(target).isSymbolicLink()) fs.unlinkSync(target);
+    stat = fs.lstatSync(target);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
+  if (stat?.isSymbolicLink()) fs.unlinkSync(target);
+  else if (stat && !stat.isFile()) throw new Error('Output is not a regular file: ' + target);
   const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
   const fd = fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0), 0o666);
   try {

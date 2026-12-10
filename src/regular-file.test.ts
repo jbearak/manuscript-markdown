@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, relative } from 'path';
 import JSZip from 'jszip';
 import { readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
@@ -42,6 +42,11 @@ describe.skipIf(process.platform === 'win32')('reads of paths a document names',
     try {
       symlinkSync('/dev/zero', join(dir, 'style.csl'));
       expect(() => loadStyle(join(dir, 'style.csl'))).toThrow(/Not a regular file/);
+      // Nor where it's looked for as a bundled style, its name and .csl
+      // in the bundled styles' folder, which a relative name leaves
+      symlinkSync('/dev/zero', join(dir, 'other.csl.csl'));
+      const name = relative(join(__dirname, 'csl-styles'), join(dir, 'other.csl'));
+      expect(() => loadStyle(name)).toThrow(/Not a regular file/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

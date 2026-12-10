@@ -11,6 +11,9 @@ describe('isForeignNetworkPath', () => {
     expect(win('\\\\.\\pipe\\x', 'C:\\docs\\paper.md')).toBe(true);
     expect(win('\\\\attacker\\share\\refs.bib', '\\\\server\\team\\paper.md')).toBe(true);
     expect(win('\\\\attacker\\share\\refs.bib', undefined)).toBe(true);
+    // A document opened through the extended form is on its share only
+    expect(win('\\\\?\\UNC\\attacker\\share\\x.csv', '\\\\?\\UNC\\server\\team\\paper.md')).toBe(true);
+    expect(win('\\\\?\\GLOBALROOT\\Device\\x', '\\\\?\\UNC\\server\\team\\paper.md')).toBe(true);
   });
 
   test('the document\'s own share, a drive and a long drive path are not', () => {
@@ -18,6 +21,8 @@ describe('isForeignNetworkPath', () => {
     expect(win('\\\\server\\team\\x.csv', '\\\\server\\team')).toBe(false);
     expect(win('C:\\docs\\data.csv', '\\\\server\\team\\paper.md')).toBe(false);
     expect(win('\\\\?\\C:\\docs\\data.csv', 'C:\\docs\\paper.md')).toBe(false);
+    expect(win('\\\\?\\UNC\\Server\\Team\\x.csv', '\\\\server\\team\\paper.md')).toBe(false);
+    expect(win('//server/team/x.csv', '\\\\?\\UNC\\server\\team\\paper.md')).toBe(false);
   });
 
   test('no path is foreign off Windows', () => {

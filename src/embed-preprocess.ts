@@ -291,7 +291,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
       let expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options));
-      const cells = expanded.match(/<t[dh][\s>]/g)?.length ?? 0;
+      const cells = expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0;
       if (cells > budget.left) {
         expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells</strong></p>';
       } else {

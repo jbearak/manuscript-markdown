@@ -1,12 +1,16 @@
-import * as path from 'path';
-
-/** The \\host\share\ a Windows path is on, lowercased, or undefined for a
- *  drive path; a device path, \\.\ or \\?\ but a drive's, is its own share */
+/** The host and share a Windows path is on, lowercased, as host\share, or
+ *  undefined for a path on a drive: \\host\share\..., \\?\UNC\host\share\...
+ *  or \\.\UNC\host\share\.... Any other device path, as \\.\pipe\x or
+ *  \\?\GLOBALROOT\..., but a drive's, \\?\C:\..., is its own share */
 function shareOf(p: string): string | undefined {
-  const parsed = path.win32.parse(path.win32.normalize(p));
-  if (!/^[\\/]{2}/.test(parsed.root)) return undefined;
-  if (/^[\\/]{2}\?[\\/][A-Za-z]:/.test(parsed.root + parsed.dir)) return undefined;
-  return parsed.root.toLowerCase();
+  const parts = p.replace(/\//g, '\\').split('\\');
+  if (parts[0] !== '' || parts[1] !== '') return undefined;
+  if (parts[2] === '?' || parts[2] === '.') {
+    if (/^[A-Za-z]:$/.test(parts[3] ?? '')) return undefined;
+    if ((parts[3] ?? '').toLowerCase() === 'unc') return (parts[4] + '\\' + parts[5]).toLowerCase();
+    return parts.slice(2, 4).join('\\').toLowerCase();
+  }
+  return (parts[2] + '\\' + parts[3]).toLowerCase();
 }
 
 /**
