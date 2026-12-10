@@ -97,6 +97,10 @@ describe('image-roundtrip properties', () => {
     expect(resolveImageFilename('output/figure_1.png', 'image1.png')).toBe('output/figure_1.png');
     expect(resolveImageFilename('/etc/x.png', 'image1.png')).toBe('x.png');
     expect(resolveImageFilename('a/../../x.png', 'image1.png')).toBe('x.png');
+    // Which export would decode to ../x.png
+    expect(resolveImageFilename('%2E%2E/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('&#46;&#46;/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('a/..%2Fx.png', 'image1.png')).toBe('image1.png');
   });
 
   // Feature: image-roundtrip, Property 11: Image format metadata serialization roundtrip
