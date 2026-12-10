@@ -709,7 +709,10 @@ class Reader {
     const read = (el: XmlNode | undefined) => {
       const target = this.rels.get(attr(el, 'embed') ?? '');
       const data = target ? this.media.get(target) : undefined;
-      const format = data ? imageFormat(data, target?.split('.').pop()) : undefined;
+      const detected = data ? imageFormat(data, target?.split('.').pop()) : undefined;
+      // No SVG, read as text, in a part a template's budget counted as
+      // binary (see readsAsText)
+      const format = detected === 'svg' && target !== undefined && !readsAsText(target) ? undefined : detected;
       return { target, data: format ? data : undefined, format };
     };
     const main = read(blip);
