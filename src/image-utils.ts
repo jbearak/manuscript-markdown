@@ -183,6 +183,9 @@ export function computeMissingDimension(
  *  else its media file's name: a name of the extension alone, as png, has
  *  none */
 export function resolveImageFilename(docPrName: string | undefined, mediaFilename: string): string {
+  // The media's name, from the document's relationship, by the same rule as
+  // its docPr name's last segment below, or else image and its extension
+  if (/[:\\%&]/.test(mediaFilename)) mediaFilename = 'image' + mediaFilename.slice(mediaFilename.lastIndexOf('.'));
   if (!docPrName) return mediaFilename;
   // A path in the document's folder, as export writes one, or else its last
   // segment, and none with a colon, as a scheme's or a drive's: a document's

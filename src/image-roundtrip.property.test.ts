@@ -101,6 +101,9 @@ describe('image-roundtrip properties', () => {
     expect(resolveImageFilename('%2E%2E/x.png', 'image1.png')).toBe('x.png');
     expect(resolveImageFilename('&#46;&#46;/x.png', 'image1.png')).toBe('x.png');
     expect(resolveImageFilename('a/..%2Fx.png', 'image1.png')).toBe('image1.png');
+    // Nor a media name, from the document's relationship, that would
+    expect(resolveImageFilename(undefined, '..%2F..%2Fx.png')).toBe('image.png');
+    expect(resolveImageFilename('a/..%2Fx.png', '%2E%2E%2Fx.jpeg')).toBe('image.jpeg');
   });
 
   // Feature: image-roundtrip, Property 11: Image format metadata serialization roundtrip
