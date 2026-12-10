@@ -41,8 +41,12 @@ export function assertWritableOutput(target: string): fs.Stats | undefined {
 export function writeOutputFile(target: string, data: string | Uint8Array): void {
   const stat = assertWritableOutput(target);
   if (stat?.isSymbolicLink()) fs.unlinkSync(target);
+  // O_NOFOLLOW where the system has it: Windows has none, and Bun's build
+  // for it gives a value its open refuses (EINVAL), so there the lstat
+  // above is what keeps a symlink from being written through
   const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
-  const fd = fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0), 0o666);
+  const noFollow = process.platform === 'win32' ? 0 : O_NOFOLLOW ?? 0;
+  const fd = fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | noFollow, 0o666);
   try {
     fs.writeFileSync(fd, data);
   } finally {
