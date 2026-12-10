@@ -66,7 +66,7 @@ export function hasImageSignature(data: Uint8Array): boolean {
 // Each ends at its first terminator, which none can match past, so no
 // markup between can be skipped; and no two parts match the same text, so
 // a long prefix takes linear time
-const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?(?:[^?]|\?(?!>))*\?>\s*|<!--(?:[^-]|-(?!->))*-->\s*|<!DOCTYPE[^[>]*(?:\[(?:<!--(?:[^-]|-(?!->))*-->|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?)|"[^"]*"|'[^']*'|[^\]"'<])*\][^>]*)?>\s*)*<svg[\s>/]/i;
+const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?(?:[^?]|\?(?!>))*\?>\s*|<!--(?:[^-]|-(?!->))*-->\s*|<!DOCTYPE[^[>]*(?:\[(?:<!--(?:[^-]|-(?!->))*-->|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?)|"[^"]*"|'[^']*'|[^\]"'<])*\][ \t\r\n]*)?>\s*)*<svg[\s>/]/i;
 
 export function readImageDimensions(data: Uint8Array, format: string): { width: number; height: number } | null {
   const fmt = format.toLowerCase();
