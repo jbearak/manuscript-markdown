@@ -797,18 +797,33 @@ describe('GFM behavior in preview plugin', () => {
     expect(output).toContain('<div>&lt;textarea>x&lt;/textarea>&lt;script>alert(1)&lt;/script></div>');
   });
 
-  it('reads a long run of unclosed URLs in linear time', () => {
+  it('gives linkify\'s own scans at most 2048 characters of a long run of unclosed URLs', () => {
     // linkify-it's search, from each scheme to the run's end, made a run of
-    // http://a.b/( over and over take 8 s for 24 KB
-    const md = new MarkdownIt({ html: true, linkify: true }).use(manuscriptMarkdownPlugin);
-    md.linkify.set({ fuzzyLink: false });
-    const time = (n: number) => {
-      const start = performance.now();
-      md.render('http://a.b/('.repeat(n));
-      return performance.now() - start;
-    };
-    time(200);
-    expect(time(8000)).toBeLessThan(2000);
+    // http://a.b/( over and over take 8 s for 24 KB. Its length is checked,
+    // not its time, which Bun's regular expressions, not VS Code's, make long.
+    // linkify-it's own, which the plugin's wrappers take when installed
+    const own = Object.getPrototypeOf(new MarkdownIt().linkify) as Record<'test' | 'match' | 'matchAtStart', (text: string) => unknown>;
+    const longest = { test: 0, match: 0, matchAtStart: 0 };
+    const saved = { ...longest, test: own.test, match: own.match, matchAtStart: own.matchAtStart };
+    let md: MarkdownIt;
+    try {
+      for (const name of ['test', 'match', 'matchAtStart'] as const) {
+        own[name] = function (this: unknown, text: string) {
+          longest[name] = Math.max(longest[name], text.length);
+          return saved[name].call(this, text);
+        };
+      }
+      md = new MarkdownIt({ html: true, linkify: true }).use(manuscriptMarkdownPlugin);
+      md.linkify.set({ fuzzyLink: false });
+      md.render('http://a.b/('.repeat(400));
+    } finally {
+      own.test = saved.test;
+      own.match = saved.match;
+      own.matchAtStart = saved.matchAtStart;
+    }
+    expect(longest.test).toBeGreaterThan(0);
+    expect(longest.matchAtStart).toBeGreaterThan(0);
+    expect(Math.max(longest.test, longest.match, longest.matchAtStart)).toBeLessThanOrEqual(2048);
     // Nor does a link a piece's cut parts throw, which linkify's test found
     // where its match, in pieces, found none
     for (let k = 2040; k < 2050; k++) expect(() => md.render('('.repeat(k) + 'a@b.com)')).not.toThrow();

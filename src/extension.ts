@@ -153,11 +153,12 @@ const embedResolver: EmbedResolver = {
 			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
 			return content;
 		} catch (err) {
+			// Missed too, so the preview shows it once it's small enough
+			embedMisses.add(absolutePath);
 			if ((err as NodeJS.ErrnoException).code === 'EFBIG') {
 				embedCache.delete(absolutePath);
 				throw err;
 			}
-			embedMisses.add(absolutePath);
 			return null;
 		}
 	},

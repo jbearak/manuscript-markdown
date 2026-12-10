@@ -104,7 +104,8 @@ const RAW_TEXT_START = '<(' + RAW_TEXT_NAME + ')(?=[\\s/>])' + HTML_ATTRS + '>';
 const COMMENT_AT = new RegExp(HTML_COMMENT, 'y');
 
 // A tag's attributes, each its name and its value, quoted or not
-const HTML_ATTR_RE = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+// (an unquoted value to the next space or >, an = in it too, as a browser reads it)
+const HTML_ATTR_RE = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
 // The schemes markdown-it's validateLink refuses a link, but an image's data
 const BAD_LINK_RE = /^(?:vbscript|javascript|file|data):/;
 const GOOD_DATA_RE = /^data:image\/(?:gif|png|jpeg|webp);/;

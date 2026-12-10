@@ -8,6 +8,8 @@ describe('HTML table metadata', () => {
     expect(hrefs('<a data-href="https://e.com/">')).toEqual([undefined]);
     expect(hrefs('<a title="x" href=\'https://e.com/\'>')).toEqual(['https://e.com/']);
     expect(hrefs('<a href=https://e.com/>')).toEqual(['https://e.com/']);
+    expect(hrefs('<a href=https://e.com/?a=1&amp;b=2>')).toEqual(['https://e.com/?a=1&b=2']);
+    expect(hrefs('<a title=a=href=https://other.test/ href="https://good.test/">')).toEqual(['https://good.test/']);
     expect(hrefs('<a href="java&#x09;script:alert(1)">')).toEqual([undefined]);
     expect(hrefs('<a href=" FILE:///etc/passwd">')).toEqual([undefined]);
   });
