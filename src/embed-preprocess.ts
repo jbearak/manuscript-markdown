@@ -1,5 +1,6 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import type { HtmlTableMeta, HtmlTableRun } from './html-table-parser';
+import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { isForeignNetworkPath } from './network-path';
 import { LineMap, type LineMapSegment } from './preview/line-map';
 import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
@@ -42,7 +43,16 @@ export interface EmbedResolver {
 
 export interface EmbedOptions {
   maxDtaFileSize?: number;
+  /** The cells the document's embeds may still write, shared by each call
+   *  for one document, as export makes one for its body and one for each
+   *  note; MAX_DOCUMENT_EMBED_CELLS for each call where not given */
+  cellBudget?: { left: number };
 }
+
+/** The most cells all of a document's embeds write: each embed may hold
+ *  MAX_EMBED_CELLS, but a directive is a line, so a document could repeat
+ *  one a file at that limit thousands of times */
+export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
 
 // ---------------------------------------------------------------------------
 // Directive parsing
@@ -262,6 +272,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   const embedDirectives: string[] = [];
   let i = 0;
   let embedIdx = startIdx;
+  const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
   // The code blocks markdown-it reads and the HTML blocks export writes as
   // text, whose lines hold no directive, found once, at the first line that
   // reads as one (see literalLines)
@@ -280,6 +291,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
       let expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options));
+      const cells = expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0;
+      if (cells > budget.left) {
+        expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells</strong></p>';
+      } else {
+        budget.left -= cells;
+      }
 
       // Tag all <table> elements in the expanded content with data-embed-idx for round-trip tracking.
       // .md embeds may produce multiple tables; all must map back to the same directive.
@@ -315,6 +332,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 
 function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options?: EmbedOptions): string {
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
+  // Not a file on another machine, whose read would connect to it (see
+  // isForeignNetworkPath)
+  if (isForeignNetworkPath(absolutePath, documentPath)) {
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it is on another machine</strong></p>';
+  }
   const data = resolver.readFile(absolutePath);
 
   if (!data) {

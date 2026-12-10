@@ -95,6 +95,7 @@ import {
 } from './frontmatter-language';
 import { toLspFrontmatterCompletionItem } from './frontmatter-completion-adapter';
 import { findBibliographyLink } from './bibliography-link';
+import { isForeignNetworkPath } from '../network-path';
 import {
 	findBibKeyMatches,
 	WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION,
@@ -753,7 +754,11 @@ async function validateFrontmatterDiags(doc: TextDocument): Promise<void> {
 
 		const maxCslSuggestions = 3;
 		const rawDiags = await validateFrontmatterFields(text, {
-			fileExists: async (p) => { try { await fsp.access(p); return true; } catch { return false; } },
+			// Not a path on another machine, which this checks on open
+			fileExists: async (p) => {
+				if (isForeignNetworkPath(p, fsPath)) return false;
+				try { await fsp.access(p); return true; } catch { return false; }
+			},
 			isCslAvailable: (name, opts) => isCslAvailableAsync(name, opts),
 			cslSuggestions: (prefix) => {
 				const lower = prefix.toLowerCase();
@@ -908,6 +913,14 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						severity: DiagnosticSeverity.Error,
 						range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
 						message: 'Unsupported embed format: ' + ext,
+						source: 'manuscript-markdown',
+					});
+				} else if (isForeignNetworkPath(absPath, docPath)) {
+					// Not read on open, as reading it would connect to that machine
+					diagnostics.push({
+						severity: DiagnosticSeverity.Warning,
+						range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
+						message: 'Not checked: ' + directive.path + ' is on another machine',
 						source: 'manuscript-markdown',
 					});
 				} else {

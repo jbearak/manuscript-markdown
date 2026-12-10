@@ -21,7 +21,8 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { preprocessEmbedsTracked } from './embed-preprocess';
+import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked } from './embed-preprocess';
+import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -541,6 +542,9 @@ export interface FootnoteEntry {
 }
 
 export interface DocxGenState {
+  /** The cells past their own the document's tables may still have export
+   *  write, empty or a rowspan's continuation (see tableGridColumns) */
+  tablePaddingLeft?: { left: number };
   commentId: number;
   comments: CommentEntry[];
   commentIdMap: Map<string, number>; // markdown ID -> OOXML numeric ID
@@ -1937,6 +1941,11 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   }
   // Resolve file path
   const absPath = options?.sourceDir ? resolve(options.sourceDir, src) : resolve(src);
+  // Not a picture on another machine, whose read would connect to it
+  if (isForeignNetworkPath(absPath, options?.sourceDir)) {
+    state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
+    return generateUnembeddedImageRun(run, deleted);
+  }
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
   const imgRelMap = state.inNoteBody ? state.noteImageRelationships : state.imageRelationships;
@@ -2785,13 +2794,18 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
  *  table's cells, which spans and short rows in a real table come nowhere
  *  near; as soon as the rows walked show it, as the walk past continuations
  *  takes time of its own. */
-function tableGridColumns(rows: MdTableRow[]): number {
+function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): number {
   let sourceCells = 0;
   for (const row of rows) sourceCells += row.cells.length;
   const limit = Math.max(MAX_EMBED_CELLS, 4 * sourceCells);
   const tooLarge = () => new Error('A table is too large to write to Word: ' + rows.length + ' rows, from ' + sourceCells + ' cells');
   let walked = 0;
   let totalCols = 0;
+  // The cells export adds: a rowspan's continuation in each row it covers,
+  // and the empty ones after each row's last, to the widest; not the
+  // columns a colspan covers, which its one cell does
+  let continuations = 0;
+  const rowEnds: number[] = [];
   const simMerge = new Map<number, { remaining: number; colspan: number }>();
   for (const row of rows) {
     let gridCol = 0;
@@ -2801,6 +2815,7 @@ function tableGridColumns(rows: MdTableRow[]): number {
       // Skip columns occupied by pending vertical merges
       let pending = simMerge.get(gridCol);
       while (pending && pending.remaining > 0) {
+        continuations++;
         pending.remaining--;
         if (pending.remaining === 0) simMerge.delete(gridCol);
         gridCol += pending.colspan;
@@ -2817,16 +2832,27 @@ function tableGridColumns(rows: MdTableRow[]): number {
     // Skip any trailing columns still occupied by merges
     let pending = simMerge.get(gridCol);
     while (pending && pending.remaining > 0) {
+      continuations++;
       pending.remaining--;
       if (pending.remaining === 0) simMerge.delete(gridCol);
       gridCol += pending.colspan;
       pending = simMerge.get(gridCol);
     }
+    rowEnds.push(gridCol);
     if (gridCol > totalCols) totalCols = gridCol;
     walked += gridCol;
     if (walked > limit) throw tooLarge();
   }
   if (rows.length * totalCols > limit) throw tooLarge();
+  // And the cells past their own all the document's tables have written
+  // no more than one table may: each table under its limit, many of them
+  // were as large as one past it
+  let extra = continuations;
+  for (const end of rowEnds) extra += Math.max(totalCols, 1) - end;
+  if (padding && extra > 0) {
+    if (extra > padding.left) throw new Error('The document\u2019s tables are too large to write to Word: their rows would need more than ' + MAX_EMBED_CELLS + ' cells they don\u2019t have');
+    padding.left -= extra;
+  }
   return totalCols || 1;
 }
 
@@ -2878,7 +2904,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
 
   // Compute total grid columns by simulating grid occupancy (accounts for
   // columns implicitly occupied by rowspan cells from previous rows).
-  const totalCols = tableGridColumns(token.rows);
+  const totalCols = tableGridColumns(token.rows, state.tablePaddingLeft);
 
   // Compute the table's width in dxa for gridCol w:w attributes (required for Word Online):
   // the page's text width, or the narrowest of the template's columns, which each section
@@ -4946,7 +4972,8 @@ export async function convertMdToDocx(
   let embedDirectives: string[] = [];
   let bodyForParsing = bodyWithoutFootnotes;
   if (options?.embedResolver && options?.documentPath) {
-    const embedOpts = options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : undefined;
+    // One budget of cells for the body's embeds and the notes'
+    const embedOpts = { ...(options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : {}), cellBudget: { left: MAX_DOCUMENT_EMBED_CELLS } };
     const embedResult = preprocessEmbedsTracked(bodyWithoutFootnotes, options.embedResolver, options.documentPath, 0, embedOpts);
     bodyForParsing = embedResult.output;
     embedDirectives = embedResult.embedDirectives;
@@ -5081,6 +5108,9 @@ export async function convertMdToDocx(
       }
     }
 
+    if (result.styleRefused) {
+      earlyWarnings.push(`CSL style "${styleName}" couldn't be read: citeproc refused it, or it isn't XML, or its macros expand too far. Export completed without CSL citation formatting.`);
+    }
     citeprocEngine = result.engine;
     // updateItems() is deferred until after the cited-keys pre-scan below
     // so that citation numbers reflect document order, not bib-file order.
@@ -5131,6 +5161,7 @@ export async function convertMdToDocx(
   // own (see withOwnNums)
   const listTemplateNumbering = listNumbering.own.has(listNumbering.decimal) ? undefined : templateNumbering;
   const state: DocxGenState = {
+    tablePaddingLeft: { left: MAX_EMBED_CELLS },
     commentId: 0,
     comments: [],
     commentIdMap: new Map(),

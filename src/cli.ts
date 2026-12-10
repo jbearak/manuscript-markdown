@@ -20,6 +20,40 @@ function readBibIfRegular(p: string): string | undefined {
   return stat.isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
 }
 
+/** Write an output file. --force replaces a symlink at `target` with the
+ *  file, as one a folder holds can point anywhere, and writing through it
+ *  would write over that file instead; O_NOFOLLOW refuses a link that
+ *  appears in between, where the platform has it. Not over a FIFO or a
+ *  device, whose open waits for a reader, or writes to the device */
+/** Throws where writeOutputFile would refuse `target`: something there
+ *  that is neither a regular file nor a symlink. Returns what's there */
+export function assertWritableOutput(target: string): fs.Stats | undefined {
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (stat && !stat.isSymbolicLink() && !stat.isFile()) throw new Error('Output is not a regular file: ' + target);
+  return stat;
+}
+
+export function writeOutputFile(target: string, data: string | Uint8Array): void {
+  const stat = assertWritableOutput(target);
+  if (stat?.isSymbolicLink()) fs.unlinkSync(target);
+  // With O_NOFOLLOW, but on Windows, where Bun's open refuses numeric
+  // flags (EINVAL) and the lstat above is what keeps a symlink from being
+  // written through
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
+  const fd = process.platform === 'win32' ? fs.openSync(target, 'w', 0o666)
+    : fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0), 0o666);
+  try {
+    fs.writeFileSync(fd, data);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
 // - Output path: strip path.extname(inputPath) (actual-case) rather than hard-coded lowercase suffix
@@ -283,11 +317,15 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
-  fs.writeFileSync(mdPath, result.markdown);
+  // Both checked before either is written, so a .bib refused after the
+  // .md is written leaves no .md without it
+  assertWritableOutput(mdPath);
+  if (result.bibtex) assertWritableOutput(bibPath);
+  writeOutputFile(mdPath, result.markdown);
   console.log(mdPath);
 
   if (result.bibtex) {
-    fs.writeFileSync(bibPath, result.bibtex);
+    writeOutputFile(bibPath, result.bibtex);
     console.log(bibPath);
   }
 
@@ -383,7 +421,10 @@ async function runMdToDocx(options: CliOptions) {
     }
     templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
   } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
-    templateDocx = new Uint8Array(fs.readFileSync(templateCandidate));
+    // Only a regular file: the .docx beside the source can be a FIFO,
+    // whose read never ends, and its conflict check comes after
+    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate)); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict
   assertNoMdToDocxConflict(outPath, options.force);
@@ -417,10 +458,10 @@ async function runMdToDocx(options: CliOptions) {
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
-    fs.writeFileSync(outPath, pdf.pdf);
+    writeOutputFile(outPath, pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else {
-    fs.writeFileSync(outPath, result.docx);
+    writeOutputFile(outPath, result.docx);
   }
   console.log(outPath);
 

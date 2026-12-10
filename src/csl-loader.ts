@@ -3,6 +3,8 @@
 // (with sourceDir fallback for relative .csl paths). loadStyle/loadStyleAsync
 // follow the same cascade but do not accept a sourceDir option.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'fs';
+import { readRegularFileSync } from './regular-file';
+import { isForeignNetworkPath } from './network-path';
 import { access } from 'fs/promises';
 import { join, isAbsolute, dirname } from 'path';
 
@@ -175,10 +177,12 @@ function cachedStyle(name: string): string | undefined {
   return cached;
 }
 
-/** The style at the file path `name`, read and cached with its revision */
+/** The style at the file path `name`, read and cached with its revision.
+ *  Only a regular file: the path is the document's to say, and /dev/zero
+ *  or a FIFO there would never finish reading */
 function readStyleFile(name: string): string {
   const revision = styleFileRevision(name);
-  const xml = readFileSync(name, 'utf-8');
+  const xml = readRegularFileSync(name).toString('utf-8');
   styleCache.set(styleCacheKey(name), xml);
   styleRevisions.set(styleCacheKey(name), revision);
   return xml;
@@ -289,8 +293,10 @@ export async function isCslAvailableAsync(
     }
   }
 
-  // Check as file path (absolute or relative to sourceDir)
+  // Check as file path (absolute or relative to sourceDir), but not one
+  // on another machine, which the language server checks on open
   if (isAbsolute(name) || name.endsWith('.csl')) {
+    if (isForeignNetworkPath(name, options?.sourceDir)) return false;
     if (await fileExists(name)) return true;
     if (options?.sourceDir && !isAbsolute(name)) {
       if (await fileExists(join(options.sourceDir, name))) return true;
@@ -319,7 +325,7 @@ export function loadStyle(name: string): string {
   if (embedded) {
     xml = embedded;
   } else if (existsSync(bundledPath)) {
-    xml = readFileSync(bundledPath, 'utf-8');
+    xml = readRegularFileSync(bundledPath).toString('utf-8');
   } else if (isAbsolute(name) || name.endsWith('.csl')) {
     return readStyleFile(name);
   } else {
@@ -350,7 +356,7 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
     return embedded;
   }
   if (existsSync(bundledPath)) {
-    const xml = readFileSync(bundledPath, 'utf-8');
+    const xml = readRegularFileSync(bundledPath).toString('utf-8');
     styleCache.set(styleCacheKey(name), xml);
     return xml;
   }

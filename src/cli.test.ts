@@ -450,3 +450,71 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('DOCX→MD
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+// A .bib refused after the .md was written left a .md without it
+test.skipIf(process.platform === 'win32')('DOCX→MD --force writes no .md where the .bib it writes is no regular file', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const { spawnSync } = await import('child_process');
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { docx } = await convertMdToDocx('See [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n' });
+    fs.writeFileSync(path.join(tempDir, 'paper.docx'), docx);
+    if (spawnSync('mkfifo', [path.join(tempDir, 'paper.bib')]).status !== 0) return;
+    fs.writeFileSync(path.join(tempDir, 'paper.md'), 'old\n');
+    await expect(runCli([path.join(tempDir, 'paper.docx'), '--force'])).rejects.toThrow(/not a regular file/);
+    expect(fs.readFileSync(path.join(tempDir, 'paper.md'), 'utf8')).toBe('old\n');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// A folder can hold its output's name as a symlink to a file elsewhere,
+// which --force wrote through, over that file
+test.skipIf(process.platform === 'win32')('--force replaces an output that is a symlink, leaving the file it points to', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-outside-'));
+  try {
+    const victim = path.join(outside, 'victim.txt');
+    fs.writeFileSync(victim, 'keep me');
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, 'Hello.\n');
+    fs.symlinkSync(victim, path.join(tempDir, 'paper.docx'));
+    await runCli([inputPath, '--force', '--no-template']);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
+    expect(fs.lstatSync(path.join(tempDir, 'paper.docx')).isFile()).toBe(true);
+
+    // And DOCX→MD's .md, and a dangling link's target is not made
+    fs.renameSync(path.join(tempDir, 'paper.docx'), path.join(tempDir, 'other.docx'));
+    const made = path.join(outside, 'made.md');
+    fs.symlinkSync(made, path.join(tempDir, 'other.md'));
+    await runCli([path.join(tempDir, 'other.docx'), '--force']);
+    expect(fs.existsSync(made)).toBe(false);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
+    expect(fs.readFileSync(path.join(tempDir, 'other.md'), 'utf8')).toContain('Hello.');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+// The .docx beside the source is read as a template before the output's
+// conflict check, and a FIFO there waited for a writer forever
+test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside the source that is a FIFO', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const { spawnSync } = await import('child_process');
+    if (spawnSync('mkfifo', [path.join(tempDir, 'paper.docx')]).status !== 0) return;
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, 'Hello.\n');
+    const cli = path.join(import.meta.dir, 'cli.ts');
+    const result = spawnSync(process.execPath, [cli, inputPath], { timeout: 15000, encoding: 'utf8' });
+    expect(result.signal).toBeNull();
+    expect(result.stderr).toContain('Output file already exists');
+    // Nor, forced, writes to it, whose open waited for a reader
+    const forced = spawnSync(process.execPath, [cli, inputPath, '--force'], { timeout: 15000, encoding: 'utf8' });
+    expect(forced.signal).toBeNull();
+    expect(forced.stderr).toContain('Output is not a regular file');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}, 60000);

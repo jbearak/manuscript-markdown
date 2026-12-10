@@ -11,6 +11,7 @@ import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRe
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { readCitationLocator } from './citation-locator';
+import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
 export function escapeHtmlText(text: string): string {
@@ -91,8 +92,16 @@ interface CiteprocSystem {
   retrieveItem(id: string): CiteprocItemData | undefined;
 }
 
+/** A style's element as citeproc reads it (CSL.parseXml) */
+interface CslNode {
+  name: string;
+  attrs?: Record<string, unknown>;
+  children?: unknown[];
+}
+
 interface CiteprocNamespace {
-  Engine: new (system: CiteprocSystem, styleXml: string, locale: string) => CiteprocEngine;
+  Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
+  parseXml(xml: string): CslNode;
 }
 
 // citeproc, a CommonJS module exporting the CSL namespace, loaded the first
@@ -113,6 +122,9 @@ function csl(): CiteprocNamespace | undefined {
 export interface CreateEngineResult {
   engine?: CiteprocEngine;
   styleNotFound?: boolean;
+  /** The style was found but no engine was built: one that isn't XML,
+   *  whose macros expand past MAX_MACRO_EXPANSION, or that citeproc refused */
+  styleRefused?: boolean;
 }
 
 /**
@@ -157,7 +169,7 @@ export function createCiteprocEngineLocal(
   }
 
   const engine = buildEngine(entries, styleXml, locale);
-  return engine ? { engine } : {};
+  return engine ? { engine } : { styleRefused: true };
 }
 
 /**
@@ -180,7 +192,7 @@ export async function createCiteprocEngineAsync(
   }
 
   const engine = buildEngine(entries, styleXml, locale);
-  return engine ? { engine } : {};
+  return engine ? { engine } : { styleRefused: true };
 }
 
 /** An item's data as citeproc gets it, with each name the reader read a
@@ -233,6 +245,99 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
   return read;
 }
 
+/** The most elements a style may expand to with its macros (see
+ *  macroExpansion): citeproc writes each call's macro out in place, so a
+ *  macro that calls another twice, which calls another twice, and so on,
+ *  took time doubling at each level, hours for a style of a few kilobytes,
+ *  and a macro of a thousand elements called a thousand times took 10 s.
+ *  The largest bundled style, Chicago's notes and bibliography, expands to
+ *  some 5,000 */
+const MAX_MACRO_EXPANSION = 100_000;
+
+/** `styleXml` as citeproc reads a style it is given as XML text
+ *  (CSL.setupXml), which the engine is then given, so what
+ *  styleMacroExpansion counts is what the engine runs */
+function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
+  const text = styleXml.replace(/^\s+/, '');
+  // Only XML, which a .csl file is: citeproc takes JSON too, whose names
+  // needn't be text
+  if (!text.startsWith('<')) throw new Error('Not a CSL style');
+  return citeproc.parseXml(text);
+}
+
+/** The elements citeproc writes out for `style`: each in its layouts and
+ *  sort keys, and for each macro call the elements of the macro it names,
+ *  with theirs, and so on, or in any macro, whichever is more, as a macro
+ *  of a thousand elements called a thousand times is a million. Of a
+ *  choose, only its largest branch, which is the most it writes, as a
+ *  style's conditions write one branch of many. Infinity where macros call
+ *  each other in a cycle, or nest deeper than the stack */
+function macroExpansion(style: CslNode): number {
+  const isNode = (n: unknown): n is CslNode => typeof n === 'object' && n !== null && typeof (n as CslNode).name === 'string';
+  const bodies = new Map<string, CslNode>();
+  const findMacros = (node: CslNode) => {
+    for (const child of node.children ?? []) {
+      if (!isNode(child)) continue;
+      if (child.name === 'macro' && typeof child.attrs?.name === 'string') {
+        // Two of a name: which one citeproc writes out isn't this to say
+        if (bodies.has(child.attrs.name)) throw new Error('Macro ' + child.attrs.name + ' defined twice');
+        bodies.set(child.attrs.name, child);
+      }
+      findMacros(child);
+    }
+  };
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  // The elements `node`'s children write, with the macros they call, but
+  // a macro's definition in it, which writes nothing where it is
+  const within = (node: CslNode): number => {
+    let elements = 0;
+    for (const child of node.children ?? []) {
+      if (!isNode(child) || child.name === 'macro') continue;
+      let own = 0;
+      if (child.name === 'choose') {
+        for (const branch of child.children ?? []) if (isNode(branch)) own = Math.max(own, 1 + within(branch));
+      } else own = within(child);
+      elements += 1 + own;
+      const macro = child.attrs?.macro;
+      if (typeof macro === 'string') elements += expansion(macro);
+      if (elements > MAX_MACRO_EXPANSION) return elements;
+    }
+    return elements;
+  };
+  const expansion = (name: string): number => {
+    const known = memo.get(name);
+    if (known !== undefined) return known;
+    if (visiting.has(name)) return Infinity;
+    visiting.add(name);
+    const body = bodies.get(name);
+    const elements = 1 + (body ? within(body) : 0);
+    visiting.delete(name);
+    memo.set(name, elements);
+    return elements;
+  };
+  try {
+    findMacros(style);
+    let most = 0;
+    for (const name of bodies.keys()) most = Math.max(most, expansion(name));
+    return Math.max(most, within(style));
+  } catch {
+    return Infinity;
+  }
+}
+
+/** The macro calls the style `styleXml` expands to (see macroExpansion),
+ *  Infinity where citeproc can't read it */
+export function styleMacroExpansion(styleXml: string): number {
+  const citeproc = csl();
+  if (!citeproc) return 0;
+  try {
+    return macroExpansion(parsedStyle(citeproc, styleXml));
+  } catch {
+    return Infinity;
+  }
+}
+
 function buildEngine(
   entries: Map<string, BibtexEntry>,
   styleXml: string,
@@ -240,6 +345,14 @@ function buildEngine(
 ): CiteprocEngine | undefined {
   const citeproc = csl();
   if (!citeproc) return undefined;
+  let style: CslNode;
+  try {
+    style = parsedStyle(citeproc, styleXml);
+  } catch {
+    return undefined;
+  }
+  // A style citeproc would take hours to write, as one that can't be read
+  if (macroExpansion(style) > MAX_MACRO_EXPANSION) return undefined;
 
   // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
   // its ellipsis before the last name given, which reads as the list's last
@@ -264,7 +377,7 @@ function buildEngine(
   };
 
   try {
-    const engine = new citeproc.Engine(sys, styleXml, locale || 'en-US');
+    const engine = new citeproc.Engine(sys, style, locale || 'en-US');
     return engine;
   } catch {
     return undefined;
@@ -515,6 +628,9 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
     return styleName;
   }
   const resolved = join(lookup.sourceDir, styleName);
+  // Not looked for on another machine, which looking would connect to; the
+  // engine and its revision read it as no file
+  if (isForeignNetworkPath(resolved, lookup.sourceDir)) return resolved;
   if (existsSync(resolved)) return resolved;
   warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
   return styleName;
@@ -525,7 +641,8 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
  *  with one is current while it is unchanged. '' for a bundled style. */
 export function citationStyleRevision(styleName: string, lookup: CitationStyleLookup): string {
   const resolved = resolvedStyleName(styleName, lookup, []);
-  const isFileLike = resolved.endsWith('.csl') || isAbsolute(resolved);
+  // A file on another machine is none, as createCitationEngineLocal reads it
+  const isFileLike = (resolved.endsWith('.csl') || isAbsolute(resolved)) && !isForeignNetworkPath(resolved, lookup.sourceDir);
   const cached = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, resolved) : undefined;
   return [isFileLike ? styleFileRevision(resolved) : '', cached ? styleFileRevision(cached) : ''].join('|');
 }
@@ -542,6 +659,12 @@ export function createCitationEngineLocal(
   warnings: string[],
 ): CreateEngineResult & { styleName: string; cachedStylePath?: string } {
   styleName = resolvedStyleName(styleName, lookup, warnings);
+  // Not a style on another machine, whose read would connect to it: none,
+  // and not one not found, which export would then look for again
+  if (isForeignNetworkPath(styleName, lookup.sourceDir)) {
+    warnings.push(`CSL file "${styleName}" is on another machine, so it isn't read.`);
+    return { styleName };
+  }
   let result = createCiteprocEngineLocal(entries, styleName, locale);
   const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
   if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {

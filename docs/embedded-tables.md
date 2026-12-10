@@ -279,3 +279,4 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Embedded .md has non-table content | Info | `non-table content in <path> was ignored` |
 | .dta file exceeds size limit | Error | `.dta file exceeds maximum size (<limit>)` |
 | Unsupported .dta format version | Error | `unsupported .dta format` |
+| The document's embeds hold more than 200,000 cells in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells` |

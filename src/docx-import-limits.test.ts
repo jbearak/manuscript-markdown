@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
-import { computeRowspans, convertDocx, type TableRow } from './converter';
+import { buildCitationKeyMap, computeRowspans, convertDocx, type TableRow, type ZoteroCitation } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 
 type RawRows = Parameters<typeof computeRowspans>[0];
@@ -291,4 +291,55 @@ describe('frontmatter', () => {
     expect(markdown).toContain('---\n' + '\n'.repeat(100) + 'Body.');
     expect(markdown.length).toBeLessThan(1000);
   });
+
+  test('repeats no other stored blank-line count past 100', async () => {
+    const { docx: exported } = await convertMdToDocx('Para.\n\n\n<!-- c -->\n\n\nAfter.\n\n> q\n\n\n\n> r\n');
+    const zip = await JSZip.loadAsync(exported);
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    let patched = custom;
+    for (const name of ['MANUSCRIPT_BLOCKQUOTE_GAPS_1', 'MANUSCRIPT_HTML_COMMENT_GAPS_1', 'MANUSCRIPT_HTML_COMMENT_AFTER_GAPS_1']) {
+      const before = patched;
+      patched = patched.replace(new RegExp('(name="' + name + '"[^>]*>\\s*<vt:lpwstr>)\\{"0":\\d+\\}'), '$1{"0":1000000000}');
+      expect(patched).not.toBe(before);
+    }
+    zip.file('docProps/custom.xml', patched);
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('<!-- c -->');
+    expect(markdown).toContain('> r');
+    expect(markdown.length).toBeLessThan(1000);
+  });
+});
+
+describe('citation keys', () => {
+  // Items whose keys share a base each probed suffixes from 2, which took
+  // time in the square of their number (42 s for 32,000 before)
+  test('gives many items of one base key suffixes in linear time', () => {
+    const n = 32000;
+    const citations: ZoteroCitation[] = Array.from({ length: n }, (_, i) => ({
+      plainCitation: '',
+      items: [{ authors: [{ family: 'Smith' }], title: 'Same ' + i, year: '2020', journal: '', volume: '', pages: '', doi: '', type: 'article', fullItemData: {}, zoteroUri: 'http://zotero.org/users/1/items/I' + i }],
+    }));
+    const start = performance.now();
+    const keys = new Set(buildCitationKeyMap(citations).values());
+    expect(keys.size).toBe(n);
+    expect(keys.has('smith2020same')).toBe(true);
+    expect(keys.has('smith2020same2')).toBe(true);
+    expect(performance.now() - start).toBeLessThan(10000);
+  });
+});
+
+describe('padded tables in export', () => {
+  // A table's cells past its own are bounded, but each of many tables at
+  // that bound wrote as many again
+  const padded = '<table>\n<tr><td colspan="300">a</td></tr>\n' + '<tr><td>b</td></tr>\n'.repeat(299) + '</table>\n';
+  test('writes one table padded to 90,000 cells, but not two', async () => {
+    await convertMdToDocx(padded);
+    await expect(convertMdToDocx(padded + '\n' + padded)).rejects.toThrow('The document\u2019s tables are too large to write to Word');
+  }, 60000);
+
+  // A colspan's one cell adds none, which tables of wide cells were charged
+  test('counts no cells for the columns a colspan covers', async () => {
+    const wide = '<table>\n' + '<tr><td colspan="60">x</td></tr>\n'.repeat(1000) + '</table>\n';
+    await convertMdToDocx(wide + '\n' + wide);
+  }, 60000);
 });

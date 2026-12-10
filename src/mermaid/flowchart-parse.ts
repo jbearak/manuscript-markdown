@@ -98,6 +98,10 @@ const ANIMATED_DASH = [9, 5];
 /** The largest an icon's or image's box may be, so a hostile w or h can't
  *  make a picture too big to draw */
 const MAX_ASSET_SIZE = 600;
+/** Subgraphs nested deepest, as composite states are (see state-parse.ts):
+ *  layout walks each subgraph's ancestors for each pair, so a deeper
+ *  nesting took time as a power of its depth */
+export const MAX_SUBGRAPH_DEPTH = 20;
 
 const DIRECTIONS: Record<string, Direction> = { TB: 'TB', TD: 'TB', BT: 'BT', LR: 'LR', RL: 'RL' };
 
@@ -463,6 +467,7 @@ export function parseFlowchart(source: string, firstLine = 1): Flowchart {
       else { id = /\s/.test(spec) ? 'subgraph' + (++subgraphCount) : spec; styled = decodeStyledLabel(spec); }
       const title = styled.text;
       if (chart.subgraphs.has(id)) throw new MermaidError('Subgraph ' + id + ' is defined twice', st.line);
+      if (stack.length >= MAX_SUBGRAPH_DEPTH) throw new MermaidError('Subgraphs nested too deep to draw (at most ' + MAX_SUBGRAPH_DEPTH + ')', st.line);
       const parent = stack[stack.length - 1];
       const sg: FlowSubgraph = { id, title, ...(styled.spans ? { titleSpans: styled.spans } : {}), nodes: [], children: [], parent: parent?.id, classes: [], style: {} };
       chart.subgraphs.set(id, sg);

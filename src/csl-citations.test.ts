@@ -22,7 +22,8 @@ import {
 import { parseBibtex } from './bibtex-parser';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'fs';
+import { styleMacroExpansion } from './citation-engine';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -1291,6 +1292,93 @@ describe('forgetStyleFiles', () => {
     } finally {
       globalThis.fetch = realFetch;
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a style whose macros expand without end', () => {
+  // citeproc writes each macro call out in place, so macros that each call
+  // the one before twice took time doubling at each level
+  const doubling = (depth: number) => {
+    let macros = '<macro name="m0"><text variable="title"/></macro>';
+    for (let i = 1; i <= depth; i++) macros += '<macro name="m' + i + '"><text macro="m' + (i - 1) + '"/><text macro=\'m' + (i - 1) + '\'/></macro>';
+    return '<?xml version="1.0" encoding="utf-8"?><style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>E</title><id>e</id><updated>2020-01-01T00:00:00+00:00</updated></info>'
+      + macros + '<citation><layout><text macro="m' + depth + '"/></layout></citation><bibliography><layout><text macro="m' + depth + '"/></layout></bibliography></style>';
+  };
+
+  test('counts a style\'s expanded macro calls as citeproc reads them, a cycle as without end', () => {
+    // m3 expands to 37 elements, once in the citation and once in the
+    // bibliography, with the 10 of the style's own
+    expect(styleMacroExpansion(doubling(3))).toBe(84);
+    expect(styleMacroExpansion('<style><macro name="a"><text macro="b"/></macro><macro name="b"><text macro="a"/></macro></style>')).toBe(Infinity);
+    // A name in character references, and a comment that holds </macro>
+    expect(styleMacroExpansion('<style><macro name="m&#49;"><!-- </macro> --><text macro="m0"/><text macro="m0"/></macro><macro name="m0"/></style>')).toBe(5);
+    // Each call in a layout writes its macro out again
+    const calls = '<text macro="m3"/>'.repeat(10);
+    expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(84 + 10 * 38);
+    // Each element of a macro counts each time it's called: a thousand
+    // calls of a thousand-element macro took 10 s
+    const wide = '<style><macro name="b">' + '<text variable="title"/>'.repeat(1000) + '</macro><citation><layout>' + '<text macro="b"/>'.repeat(1000) + '</layout></citation></style>';
+    expect(styleMacroExpansion(wide)).toBeGreaterThan(100_000);
+    // Of a choose, only its largest branch, which is all it writes
+    const branches = '<choose>' + '<if variable="title"><text macro="b"/></if>'.repeat(1000) + '</choose>';
+    expect(styleMacroExpansion(wide.replace('<citation><layout>' + '<text macro="b"/>'.repeat(1000), '<citation><layout>' + branches))).toBe(3 + 1003); // citation, layout, choose, and one branch: if, text, b's 1,001
+    // A name defined twice, whichever citeproc writes out
+    expect(styleMacroExpansion('<style><macro name="a"/><macro name="a"><text macro="b"/></macro><macro name="b"/></style>')).toBe(Infinity);
+    // Not a style as JSON, which citeproc reads too, with names of any type
+    expect(styleMacroExpansion(JSON.stringify({ name: 'style', attrs: {}, children: [
+      { name: 'macro', attrs: { name: 1 }, children: [] },
+      { name: 'citation', attrs: {}, children: [{ name: 'text', attrs: { macro: 1 }, children: [] }] },
+    ] }))).toBe(Infinity);
+    for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
+      expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(20_000);
+    }
+  });
+
+  test('export refuses at once a style whose layout calls a large macro many times', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-macros-'));
+    try {
+      writeFileSync(join(dir, 'evil.csl'), doubling(14).replace('<citation><layout>', '<citation><layout>' + '<text macro="m14"/>'.repeat(200)));
+      const start = performance.now();
+      const { warnings } = await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      expect(performance.now() - start).toBeLessThan(5000);
+      // Said, not dropped without a word
+      expect(warnings.some(warning => warning.includes('couldn\'t be read'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('export refuses such a style at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-macros-'));
+    try {
+      writeFileSync(join(dir, 'evil.csl'), doubling(30));
+      const start = performance.now();
+      await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      expect(performance.now() - start).toBeLessThan(5000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a style on another machine', () => {
+  // On Windows a read of \\host\share\... connects to that host. Export
+  // looked again, by the download path, for one it hadn't found
+  test('export neither reads it nor asks to download it', async () => {
+    const asked: string[] = [];
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const { warnings } = await convertMdToDocx('---\ncsl: //evil/share/x.csl\n---\n\nSee [@a].\n', {
+        bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n',
+        sourceDir: tmpdir(),
+        onStyleNotFound: async (name) => { asked.push(name); return true; },
+      });
+      expect(asked).toEqual([]);
+      expect(warnings.join('\n')).toContain('is on another machine');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
     }
   });
 });

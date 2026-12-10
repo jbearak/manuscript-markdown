@@ -6,6 +6,8 @@ import * as zlib from 'zlib';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
+import { readColumns } from './pdf/docx-model';
+import { parseOrdered } from './scoped-xml';
 import JSZip from 'jszip';
 import { GifWriter } from 'omggif';
 import { formatNumber, readDocx } from './pdf/docx-model';
@@ -379,6 +381,21 @@ describe('PDF export edge cases', () => {
     expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
     // The page number is set as the field's result run is: bold
     expect(even.kind === 'p' && even.inlines[1].kind === 'field' && even.inlines[1].props.bold).toBe(true);
+  });
+});
+
+describe('a template\'s columns', () => {
+  // A template says its page's width too, so a huge page let a huge w:num
+  // through the half-inch check, and each column was laid out
+  it('reads at most 44 columns and footnote columns, however wide the page', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.\n', {})).docx);
+    const document = (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:pgSz[^>]*\/>/, '<w:pgSz w:w="2000000000000" w:h="15840"/>')
+      .replace(/<w:cols[^>]*\/>/, '<w:cols w:num="30000000" w:space="0"/><w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:val="30000000"/>');
+    zip.file('word/document.xml', document);
+    const section = (await readDocx(await zip.generateAsync({ type: 'uint8array' }))).sections[0];
+    expect(section.columns.length).toBe(44);
+    expect(section.footnoteColumns?.length).toBe(44);
   });
 });
 
@@ -1441,5 +1458,18 @@ describe('hostile document parts', () => {
     expect(await numbered(8)).toBe('1.');
     expect(await numbered(9)).toBeUndefined();
     expect(await numbered(1000000000)).toBeUndefined();
+  });
+});
+
+describe('section columns past the most laid out', () => {
+  // The cap of 44 was taken before the half-inch check, which then passed
+  // on the first 44 where the section's own columns were narrower
+  const cols = (xml: string) => parseOrdered('<w:cols xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' + xml)![0];
+  it('reads a section as one column where a declared column past the 44th is narrower than half an inch', () => {
+    const own = '<w:col w:w="800" w:space="0"/>'.repeat(44) + '<w:col w:w="500" w:space="0"/>';
+    expect(readColumns(cols('w:equalWidth="0">' + own + '</w:cols>'), 2000)).toHaveLength(1);
+    // 45 equal columns of 35.2pt in 22 inches, with no space between
+    expect(readColumns(cols('w:num="45" w:space="0"/>'), 1584)).toHaveLength(1);
+    expect(readColumns(cols('w:num="45" w:space="0"/>'), 1700)).toHaveLength(44);
   });
 });

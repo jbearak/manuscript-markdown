@@ -96,6 +96,8 @@ interface PreviewEnvironment {
   currentDocument?: string | { fsPath?: unknown };
   lineMap?: LineMap;
   manuscriptInlineSourceBase?: number;
+  /** How many CriticMarkup bodies around the one being read (see addInlineContent) */
+  manuscriptInlineDepth?: number;
   /** The document's citations, as export shows them (see preview-citations.ts) */
   citations?: PreviewCitations;
   /** The frontmatter's diagram-font, which diagrams' text is in */
@@ -1169,6 +1171,9 @@ function setCriticBreakSourceOffset(token: Token, sourceOffset: number | undefin
   token.meta = { ...(token.meta || {}), manuscriptCriticBreakSourceOffset: sourceOffset };
 }
 
+/** The most CriticMarkup bodies nested, each read as Markdown (see addInlineContent) */
+const MAX_INLINE_DEPTH = 32;
+
 function addInlineContent(state: StateInline, content: string, sourceStart?: number, inLink = false): void {
   // Handle empty content - no tokens to add
   if (content.length === 0) {
@@ -1180,9 +1185,17 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
   // nested CriticMarkup or emphasis) from matching.
   const childTokens: Token[] = [];
   const env = state.env as PreviewEnvironment;
+  // A body nested deeper than any author writes is its text: each level
+  // parses its body again, so {>> nested thousands deep took gigabytes
+  const depth = env.manuscriptInlineDepth ?? 0;
+  if (depth >= MAX_INLINE_DEPTH) {
+    state.push('text', '', 0).content = content;
+    return;
+  }
   const previousSourceBase = env.manuscriptInlineSourceBase;
   const nestedSourceBase = sourceStart ?? inlineSourceOffset(state, 0);
   if (sourceStart !== undefined) env.manuscriptInlineSourceBase = sourceStart;
+  env.manuscriptInlineDepth = depth + 1;
   try {
     if (inLink) {
       // In a link around it, as a format highlight's text, where export reads
@@ -1201,6 +1214,8 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
   } finally {
     if (previousSourceBase === undefined) delete env.manuscriptInlineSourceBase;
     else env.manuscriptInlineSourceBase = previousSourceBase;
+    if (depth === 0) delete env.manuscriptInlineDepth;
+    else env.manuscriptInlineDepth = depth;
   }
 
   const protectedBreaks = collectProtectedBreaks(content, nestedSourceBase);
@@ -1769,6 +1784,9 @@ function associateCommentsRule(state: StateCore): void {
   }
 }
 
+/** The most ranges whose spans are open at once (see commentRangeSpansRule) */
+const MOST_OPEN_RANGE_SPANS = 64;
+
 /**
  * Core rule that writes each range Pass 2 of associateCommentsRule paired as
  * a span in each paragraph or table cell it covers: a range that goes on
@@ -1817,6 +1835,18 @@ function commentRangeSpansRule(state: StateCore): void {
       if (!inRange(child)) {
         children.push(child);
       } else if (child.meta.type === 'start') {
+        // At most 64 open at once, as import reads them (see
+        // MOST_OPEN_COMMENT_RANGES in converter.ts): each span another's
+        // end crosses closes and opens again, so ranges that all cross
+        // wrote HTML in the square of their number. The rest show as
+        // their comments' indicators only, where they start, as a comment
+        // with no range does
+        if (open.length >= MOST_OPEN_RANGE_SPANS) {
+          const indicator = new state.Token('manuscript_markdown_comment_indicator', 'span', 0);
+          indicator.attrSet('data-comment', child.meta.commentText);
+          children.push(indicator);
+          continue;
+        }
         open.push(child);
         if (ends.has(child.meta.end)) active.push(child);
         children.push(spanOpen(child));

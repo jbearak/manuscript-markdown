@@ -863,6 +863,11 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
   };
 }
 
+/** The most columns a section has: Word's widest page, 22 inches, holds 44
+ *  half an inch wide, and a template's page width is its own to say, so a
+ *  huge w:num on a huge page would be as many columns to lay out */
+const MAX_COLUMNS = 44;
+
 /**
  * A section's columns in a text `width`, as Word reads w:cols (see
  * fitColumns in md-to-docx-sections.ts): each w:col's width and the space
@@ -875,17 +880,23 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
   const own = childrenNamed(cols, 'col');
   const out: Column[] = [];
   if (own.length && /^(0|false|off)$/i.test(attr(cols, 'equalWidth') ?? '')) {
+    // Each declared column checked for its width, though only the first
+    // MAX_COLUMNS are laid out, so one past them narrower than half an inch
+    // still makes the section one column
     let x = 0;
     for (const col of own) {
       const w = Math.max(0, xmlTwips(attr(col, 'w')) ?? 0) / 20;
-      out.push({ x, width: w });
+      if (w < 36) return one;
+      if (out.length < MAX_COLUMNS) out.push({ x, width: w });
       x += w + Math.max(0, xmlTwips(attr(col, 'space')) ?? 0) / 20;
     }
   } else {
-    const n = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
+    // As many as declared for the width, then no more than MAX_COLUMNS
+    const declared = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
     const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
-    const w = (width - (n - 1) * space) / n;
-    if (n === 1 || w < 36) return one;
+    const w = (width - (declared - 1) * space) / declared;
+    if (declared === 1 || w < 36) return one;
+    const n = Math.min(MAX_COLUMNS, declared);
     for (let i = 0; i < n; i++) out.push({ x: i * (w + space), width: w });
   }
   return out.length > 1 && out.every(c => c.width >= 36) ? out : one;
@@ -897,11 +908,13 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
  *  half an inch by default), or one, the text's width, where they'd be
  *  narrower than Word's narrowest, half an inch */
 function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode | undefined, width: number): Column[] | undefined {
-  const n = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
-  if (!(n >= 1)) return undefined;
+  // The width as many as declared would have, then no more than MAX_COLUMNS
+  const declared = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
+  if (!(declared >= 1)) return undefined;
   const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
-  const w = (width - (n - 1) * space) / n;
-  if (n === 1 || w < 36) return [{ x: 0, width }];
+  const w = (width - (declared - 1) * space) / declared;
+  if (declared === 1 || w < 36) return [{ x: 0, width }];
+  const n = Math.min(MAX_COLUMNS, declared);
   return Array.from({ length: n }, (_, i) => ({ x: i * (w + space), width: w }));
 }
 
