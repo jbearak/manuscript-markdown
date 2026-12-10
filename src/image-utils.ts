@@ -184,11 +184,13 @@ export function computeMissingDimension(
  *  none */
 export function resolveImageFilename(docPrName: string | undefined, mediaFilename: string): string {
   if (!docPrName) return mediaFilename;
-  // Its last segment alone, and none with a colon, as a scheme's or a
-  // drive's: a document's name for an image, as https://e.com/x.png or
-  // ../../x.png, is written in the Markdown as the image's path, which the
-  // preview would fetch or export read
-  const name = docPrName.slice(Math.max(docPrName.lastIndexOf('/'), docPrName.lastIndexOf('\\')) + 1);
+  // A path in the document's folder, as export writes one, or else its last
+  // segment, and none with a colon, as a scheme's or a drive's: a document's
+  // name for an image, as https://e.com/x.png, ../../x.png or /etc/x.png, is
+  // written in the Markdown as the image's path, which the preview would
+  // fetch or export read
+  const inFolder = !/[:\\]/.test(docPrName) && !docPrName.startsWith('/') && !docPrName.split('/').includes('..');
+  const name = inFolder ? docPrName : docPrName.slice(Math.max(docPrName.lastIndexOf('/'), docPrName.lastIndexOf('\\')) + 1);
   if (name.includes(':')) return mediaFilename;
 
   const dot = name.lastIndexOf('.');
