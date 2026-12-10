@@ -51,13 +51,6 @@ const PREFIXES = new Map<string, string>([
 // its value in either quotes
 const DECLARATION = /\sxmlns(?::([^\s=/>]+))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
-// The namespaces each prefix of import's stands for
-const NAMESPACES_OF = new Map<string, Set<string>>();
-for (const [namespace, prefix] of PREFIXES) {
-  if (!NAMESPACES_OF.has(prefix)) NAMESPACES_OF.set(prefix, new Set());
-  NAMESPACES_OF.get(prefix)!.add(namespace);
-}
-
 /** Whether a prefix bound to a namespace is read under it as import reads it */
 const readsAsBound = (prefix: string, namespace: string): boolean => {
   const own = PREFIXES.get(namespace);
@@ -79,7 +72,17 @@ export function needsCanonicalPrefixes(xml: string): boolean {
  *  prefixed @_, under the prefixes import reads them by (see the file's
  *  header), as new nodes where a name changes */
 export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
-  const walk = (node: XmlNode, outer: ReadonlyMap<string, string>): XmlNode => {
+  // The prefixes of import's whose own namespace another prefix has in a
+  // scope, under which another namespace's name mustn't be read
+  const contestedIn = (scope: ReadonlyMap<string, string>): Set<string> => {
+    const contested = new Set<string>();
+    for (const [prefix, namespace] of scope) {
+      const own = PREFIXES.get(namespace);
+      if (own !== undefined && own !== prefix) contested.add(own);
+    }
+    return contested;
+  };
+  const walk = (node: XmlNode, outer: ReadonlyMap<string, string>, outerContested: ReadonlySet<string>): XmlNode => {
     const name = Object.keys(node).find(key => key !== ':@');
     if (name === undefined || name.startsWith('#') || name.startsWith('?')) return node;
     const attributes = node[':@'];
@@ -91,6 +94,7 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
         (scope as Map<string, string>).set(key === '@_xmlns' ? '' : key.slice('@_xmlns:'.length), value);
       }
     }
+    const contested = scope === outer ? outerContested : contestedIn(scope);
     const rename = (qname: string, attribute: boolean): string => {
       const colon = qname.indexOf(':');
       // An attribute of no prefix is in no namespace, and xml: is xml's
@@ -107,9 +111,7 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
       // namespace another prefix has here, as an extension's w:val beside
       // x:val, where x: is WordprocessingML's, would be read as that one's,
       // or take its place, so it's given a name no XML has
-      const owned = NAMESPACES_OF.get(prefix);
-      if (owned && [...scope].some(([other, bound]) => other !== prefix && owned.has(bound))) return '~' + qname;
-      return qname;
+      return contested.has(prefix) ? '~' + qname : qname;
     };
     let renamedAttributes: Record<string, string> | undefined;
     if (attributes) {
@@ -118,9 +120,9 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
     }
     const children = node[name];
     return {
-      [rename(name, false)]: Array.isArray(children) ? (children as XmlNode[]).map(child => walk(child, scope)) : children,
+      [rename(name, false)]: Array.isArray(children) ? (children as XmlNode[]).map(child => walk(child, scope, contested)) : children,
       ...(renamedAttributes ? { ':@': renamedAttributes } : {}),
     };
   };
-  return nodes.map(node => walk(node, new Map()));
+  return nodes.map(node => walk(node, new Map(), new Set()));
 }

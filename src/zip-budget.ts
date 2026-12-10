@@ -19,10 +19,12 @@ export interface ZipBudget {
  *  of document.xml */
 export const DEFAULT_ZIP_BUDGET: ZipBudget = { total: 1024 * 1024 * 1024, text: 64 * 1024 * 1024, ratio: 200, ratioFrom: 8 * 1024 * 1024 };
 
-/** Whether a part is read as text: XML, relationships and SVG, which
- *  import reads as text (see readDiagrams in converter.ts), but not a
- *  picture, an embedded workbook or other binary part, wherever it is */
-const readAsText = (name: string) => /\.(?:xml|rels|svg)$/i.test(name);
+/** Whether a part may be read as text: all but a picture, an embedded
+ *  file, a font or other binary part, by its extension, wherever it is, as
+ *  a header, a note or a theme a relationship names is read as XML
+ *  whatever its name, and an SVG under word/media/ as text (see
+ *  readDiagrams in converter.ts) */
+const readAsText = (name: string) => !/\.(?:png|jpe?g|gif|bmp|tiff?|webp|ico|emf|wmf|emz|wmz|wdp|jxr|heic|pdf|xlsx|xlsm|xlsb|xls|docx|docm|doc|dotx|pptx|pptm|ppt|bin|odttf|ttf|otf|fntdata|mp3|mp4|m4a|wav|avi|mov|wmv)$/i.test(name);
 
 interface InternalStream {
   on(event: 'data', listener: (chunk: Uint8Array) => void): InternalStream;

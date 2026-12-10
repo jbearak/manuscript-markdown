@@ -6349,7 +6349,7 @@ function parseNoteBody(
         } else if (key === 'w:commentRangeStart') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if (activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+            if (!activeComments.has(id) && activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
               narrowed.add(id);
               context?.narrowedComments?.add(id);
               continue;
@@ -6362,9 +6362,15 @@ function parseNoteBody(
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
             if (narrowed.delete(id)) {
-              activeComments.add(id);
-              commentStartTargetIndex.set(id, { target, index: target.length });
-              endComment(id, target);
+              // A point, after the field where it ends in one's result
+              if ((inCitationField && currentCitation) || noterefInfo) {
+                resultComments.start(id);
+                resultComments.end(id);
+              } else {
+                activeComments.add(id);
+                commentStartTargetIndex.set(id, { target, index: target.length });
+                endComment(id, target);
+              }
             } else if ((inCitationField && currentCitation) || noterefInfo) {
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);
@@ -8431,7 +8437,7 @@ export async function extractDocumentContent(
         } else if (key === 'w:commentRangeStart') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if (activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+            if (!activeComments.has(id) && activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
               narrowed.add(id);
               options?.narrowedComments?.add(id);
               continue;
@@ -8444,9 +8450,15 @@ export async function extractDocumentContent(
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
             if (narrowed.delete(id)) {
-              activeComments.add(id);
-              commentStartTargetIndex.set(id, { target, index: target.length });
-              endComment(id, target);
+              // A point, after the field where it ends in one's result
+              if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
+                resultComments.start(id);
+                resultComments.end(id);
+              } else {
+                activeComments.add(id);
+                commentStartTargetIndex.set(id, { target, index: target.length });
+                endComment(id, target);
+              }
             } else if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);

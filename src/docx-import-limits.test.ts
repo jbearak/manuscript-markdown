@@ -164,6 +164,22 @@ describe('comments', () => {
     expect(result.warnings.some(warning => warning.startsWith((n - 64) + ' comments started while 64 others were open'))).toBe(true);
     expect(ms).toBeLessThan(10000);
   }, 60000);
+
+  test('reads a range past the most that ends in a citation\'s result as a point after the citation', async () => {
+    const n = 65;
+    let comments = '', body = '';
+    for (let i = 0; i < n; i++) comments += '<w:comment w:id="' + i + '" w:author="A"><w:p><w:r><w:t>c' + i + '</w:t></w:r></w:p></w:comment>';
+    for (let i = 0; i < n - 1; i++) body += '<w:commentRangeStart w:id="' + i + '"/><w:r><w:t>a' + i + ' </w:t></w:r>';
+    body += '<w:commentRangeStart w:id="64"/><w:r><w:t>before </w:t></w:r>'
+      + '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN ZOTERO_ITEM CSL_CITATION '
+      + '{"citationItems":[{"id":1,"itemData":{"id":1,"type":"book","title":"T","author":[{"family":"Doe","given":"J"}],"issued":{"date-parts":[["2020"]]}}}]} '
+      + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Doe 2020)</w:t></w:r><w:commentRangeEnd w:id="64"/>'
+      + '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t> after</w:t></w:r>';
+    for (let i = n - 2; i >= 0; i--) body += '<w:commentRangeEnd w:id="' + i + '"/>';
+    const input = await docx('<w:p>' + body + '</w:p>', { 'word/comments.xml': '<?xml version="1.0"?><w:comments ' + W + '>' + comments + '</w:comments>' },
+      '<Relationship Id="rC" Type="' + RELS + 'comments" Target="comments.xml"/>');
+    expect((await convertDocx(input)).markdown).toContain('before [@doe2020t]{#65}{/65} after');
+  });
 });
 
 describe('pictures', () => {
