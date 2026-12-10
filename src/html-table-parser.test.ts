@@ -3,6 +3,17 @@ import { extractHtmlTables } from './html-table-parser';
 import { fastestRun } from './test-timing';
 
 describe('HTML table metadata', () => {
+  test('links a cell\'s text by an <a>\'s own href, of a scheme a Markdown link may have', () => {
+    const hrefs = (a: string) => extractHtmlTables('<table><tr><td>' + a + 'x</a></td></tr></table>')[0].rows[0].cells[0].runs.map(run => run.href);
+    expect(hrefs('<a data-href="https://e.com/">')).toEqual([undefined]);
+    expect(hrefs('<a title="x" href=\'https://e.com/\'>')).toEqual(['https://e.com/']);
+    expect(hrefs('<a href=https://e.com/>')).toEqual(['https://e.com/']);
+    expect(hrefs('<a href=https://e.com/?a=1&amp;b=2>')).toEqual(['https://e.com/?a=1&b=2']);
+    expect(hrefs('<a title=a=href=https://other.test/ href="https://good.test/">')).toEqual(['https://good.test/']);
+    expect(hrefs('<a href="java&#x09;script:alert(1)">')).toEqual([undefined]);
+    expect(hrefs('<a href=" FILE:///etc/passwd">')).toEqual([undefined]);
+  });
+
   test('parses shared numeric attributes', () => {
     const [table] = extractHtmlTables('<table data-digits="2" data-decimal-mark="midpoint" data-digit-grouping="thin-space"><tr><td>1</td></tr></table>');
     expect(table).toMatchObject({

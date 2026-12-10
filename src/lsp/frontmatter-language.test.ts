@@ -98,6 +98,18 @@ describe('damerauLevenshtein', () => {
 	test('completely different strings', () => {
 		expect(damerauLevenshtein('abc', 'xyz')).toBe(3);
 	});
+
+	test('more than a maximum, as one past it, from the lengths alone', () => {
+		expect(damerauLevenshtein('abcdef', 'ab', 2)).toBe(3);
+		expect(damerauLevenshtein('fnot', 'font', 2)).toBe(1);
+	});
+
+	test('a key of megabytes suggests nothing, quickly', () => {
+		// Its matrix, for each of the schema's keys, took 2 GB for a key of 2 MB
+		const start = performance.now();
+		expect(findTypoSuggestions('a'.repeat(2_000_000))).toEqual([]);
+		expect(performance.now() - start).toBeLessThan(1000);
+	});
 });
 
 // ---------------------------------------------------------------------------

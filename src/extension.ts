@@ -21,6 +21,7 @@ import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx, hasCitations } from './md-to-docx';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
 import type { EmbedResolver } from './embed-preprocess';
@@ -137,22 +138,27 @@ const embedCache = new Map<string, { content: Uint8Array; mtime: number; checked
 // The embeds a preview asked for and couldn't read, which it shows once they can be
 const embedMisses = new Set<string>();
 const embedResolver: EmbedResolver = {
-	readFile(absolutePath: string): Uint8Array | null {
+	readFile(absolutePath: string, maxBytes = Infinity): Uint8Array | null {
 		try {
 			const now = Date.now();
 			const cached = embedCache.get(absolutePath);
 			// Within the TTL window, return cached content without hitting the filesystem.
-			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS) return cached.content;
+			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS && cached.content.byteLength <= maxBytes) return cached.content;
 			const stat = fs.statSync(absolutePath);
-			if (cached && cached.mtime === stat.mtimeMs) {
+			if (cached && cached.mtime === stat.mtimeMs && cached.content.byteLength <= maxBytes) {
 				cached.checkedAt = now;
 				return cached.content;
 			}
-			const content = new Uint8Array(readRegularFileSync(absolutePath));
+			const content = new Uint8Array(readRegularFileSync(absolutePath, maxBytes));
 			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
 			return content;
-		} catch {
+		} catch (err) {
+			// Missed too, so the preview shows it once it's small enough
 			embedMisses.add(absolutePath);
+			if ((err as NodeJS.ErrnoException).code === 'EFBIG') {
+				embedCache.delete(absolutePath);
+				throw err;
+			}
 			return null;
 		}
 	},
@@ -405,6 +411,10 @@ export function activate(context: vscode.ExtensionContext) {
 				vscode.window.showErrorMessage('No file path provided');
 				return;
 			}
+			if (onAnotherMachine(filePath)) {
+				vscode.window.showErrorMessage('Not opened, as it is on another machine: ' + filePath);
+				return;
+			}
 			const uri = vscode.Uri.file(filePath);
 			try {
 				await vscode.workspace.fs.stat(uri);
@@ -416,6 +426,10 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('manuscript-markdown.revealBibFile', async (filePath: string) => {
 			if (typeof filePath !== 'string' || !filePath.trim()) {
 				vscode.window.showErrorMessage('No file path provided');
+				return;
+			}
+			if (onAnotherMachine(filePath)) {
+				vscode.window.showErrorMessage('Not opened, as it is on another machine: ' + filePath);
 				return;
 			}
 			const uri = vscode.Uri.file(filePath);
@@ -2124,6 +2138,18 @@ function previewBibliographyActions(extensionId: string): PreviewBibliographyAct
 	};
 }
 
+/** Whether `filePath` is on another machine than every open folder and
+ *  document, which a link to open or reveal it, as a vscode: link from a
+ *  web page or a .bib file's hover, would connect to (see network-path.ts).
+ *  A file on a document's own share is opened, as the preview links it. */
+function onAnotherMachine(filePath: string): boolean {
+	const local = [
+		...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri),
+		...vscode.workspace.textDocuments.map(doc => doc.uri),
+	].filter(uri => uri.scheme === 'file').map(uri => uri.fsPath);
+	return local.length === 0 ? isForeignNetworkPath(filePath, undefined) : local.every(at => isForeignNetworkPath(filePath, at));
+}
+
 /** Runs the command a popup links to (see bibliographyActionUri): open or
  *  reveal an existing file an entry attaches. The link may come from
  *  outside the preview, as any vscode: link, which VS Code confirms first;
@@ -2136,6 +2162,10 @@ async function handleBibliographyActionUri(uri: vscode.Uri): Promise<void> {
 	const action = match?.[1] as BibliographyAction | undefined;
 	if (!action || !path.isAbsolute(filePath)) {
 		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
+		return;
+	}
+	if (onAnotherMachine(filePath)) {
+		vscode.window.showErrorMessage('Not opened, as it is on another machine: ' + filePath);
 		return;
 	}
 	const fileUri = vscode.Uri.file(filePath);

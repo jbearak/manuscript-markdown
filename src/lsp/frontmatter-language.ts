@@ -355,40 +355,40 @@ function findStylesCaseMatch(lowerKey: string): string | undefined {
 // Damerau-Levenshtein distance
 // ---------------------------------------------------------------------------
 
-export function damerauLevenshtein(a: string, b: string): number {
+/** The optimal-string-alignment distance from `a` to `b`, or `max` + 1
+ *  once it's known to be more than `max`. Each length differs from the
+ *  other's by no more than the distance, so a key the length of a document
+ *  costs nothing, where its matrix, made for each of the schema's keys, took
+ *  2 GB for a frontmatter key of 2 MB. Three rows at a time, not the matrix. */
+export function damerauLevenshtein(a: string, b: string, max = Infinity): number {
 	const la = a.length;
 	const lb = b.length;
+	if (Math.abs(la - lb) > max) return max + 1;
 	if (la === 0) return lb;
 	if (lb === 0) return la;
 	if (a === b) return 0;
 
-	// Optimal string alignment distance (restricted edit distance)
 	// Handles: insertion, deletion, substitution, adjacent transposition
-	const d: number[][] = [];
-	for (let i = 0; i <= la; i++) {
-		d[i] = [];
-		for (let j = 0; j <= lb; j++) {
-			d[i][j] = 0;
-		}
-	}
-	for (let i = 0; i <= la; i++) d[i][0] = i;
-	for (let j = 0; j <= lb; j++) d[0][j] = j;
-
+	let beforePrev: number[] = [];
+	let prev: number[] = Array.from({ length: lb + 1 }, (_, j) => j);
 	for (let i = 1; i <= la; i++) {
+		const row: number[] = [i];
 		for (let j = 1; j <= lb; j++) {
 			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-			d[i][j] = Math.min(
-				d[i - 1][j] + 1,      // deletion
-				d[i][j - 1] + 1,      // insertion
-				d[i - 1][j - 1] + cost // substitution
+			row[j] = Math.min(
+				prev[j] + 1,          // deletion
+				row[j - 1] + 1,       // insertion
+				prev[j - 1] + cost    // substitution
 			);
 			// Transposition
 			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-				d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+				row[j] = Math.min(row[j], beforePrev[j - 2] + 1);
 			}
 		}
+		beforePrev = prev;
+		prev = row;
 	}
-	return d[la][lb];
+	return prev[lb];
 }
 
 /**
@@ -405,7 +405,7 @@ export function findTypoSuggestions(unknownKey: string): string[] {
 
 	// Check all canonical keys
 	for (const def of FRONTMATTER_SCHEMA) {
-		const dist = damerauLevenshtein(lower, def.key.toLowerCase());
+		const dist = damerauLevenshtein(lower, def.key.toLowerCase(), maxDist);
 		if (dist > 0 && dist <= maxDist && dist < bestDist) {
 			bestDist = dist;
 			candidates.length = 0;
@@ -417,7 +417,7 @@ export function findTypoSuggestions(unknownKey: string): string[] {
 
 	// Check aliases — but resolve to canonical for suggestion
 	for (const [alias, canonical] of ALIAS_TO_CANONICAL) {
-		const dist = damerauLevenshtein(lower, alias.toLowerCase());
+		const dist = damerauLevenshtein(lower, alias.toLowerCase(), maxDist);
 		if (dist > 0 && dist <= maxDist && dist < bestDist) {
 			bestDist = dist;
 			candidates.length = 0;
@@ -444,7 +444,7 @@ function findStylesTypoSuggestions(unknownKey: string): string[] {
 	const candidates: Array<{ key: string; dist: number }> = [];
 
 	for (const def of STYLES_SUB_PROPS) {
-		const dist = damerauLevenshtein(lower, def.key.toLowerCase());
+		const dist = damerauLevenshtein(lower, def.key.toLowerCase(), maxDist);
 		if (dist > 0 && dist <= maxDist && dist < bestDist) {
 			bestDist = dist;
 			candidates.length = 0;
@@ -1633,7 +1633,8 @@ function validateCrossrefKey(line: FmLine, seen: Set<string>, diagnostics: Front
 	}
 	const lower = line.key.toLowerCase();
 	const caseMatch = CROSSREF_SUB_PROPS.find(def => def.key === lower);
-	const near = CROSSREF_SUB_PROPS.filter(def => damerauLevenshtein(lower, def.key) <= (lower.length <= 5 ? 1 : 2));
+	const maxDist = lower.length <= 5 ? 1 : 2;
+	const near = CROSSREF_SUB_PROPS.filter(def => damerauLevenshtein(lower, def.key, maxDist) <= maxDist);
 	diagnostics.push({
 		message: caseMatch ? 'Frontmatter keys are case-sensitive. Did you mean `' + caseMatch.key + '`?'
 			: near.length > 0 ? 'Did you mean ' + near.map(def => '`' + def.key + '`').join(', ') + '?'

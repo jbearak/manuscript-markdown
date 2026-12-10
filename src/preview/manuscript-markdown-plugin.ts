@@ -28,7 +28,7 @@ import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
 import { preprocessEmbedsWithMap, type EmbedResolver, type EmbedOptions } from '../embed-preprocess';
-import { isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
+import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
 import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatter';
 import { styleFence } from '../style-fence';
 import { htmlBlockKind } from '../html-blocks';
@@ -40,7 +40,7 @@ import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
 import { bibliographyHtml, citationHtml, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
-import { REFERENCES_RE } from '../md-to-docx-parse';
+import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
@@ -2953,11 +2953,14 @@ export function frontmatterYamlForPreview(content: string): string {
 }
 
 export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
+  // Before criticBreaksEndLinks, which wraps it, as in export
+  md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
+  md.use(linkifyAtStartBounded);
   md.use(criticBreaksInRawHtml);
   // Standalone markdown-it consumers (including unit tests) do not load VS
   // Code's math extension. Keep CriticMarkup-in-math output readable there;
@@ -3483,9 +3486,9 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       return '<p>' + escapeHtmlText(content) + '</p>\n';
     }
     if (token.map) {
-      return '<div data-line="' + token.map[0] + '">' + content + '</div>\n';
+      return '<div data-line="' + token.map[0] + '">' + filterGfmDisallowedTags(content) + '</div>\n';
     }
-    return content;
+    return filterGfmDisallowedTags(content);
   };
 
   // Trusted internal style blocks injected by manuscript rules — bypass GFM filtering.

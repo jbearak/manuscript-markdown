@@ -821,9 +821,12 @@ function commandArgs(path: string): string {
  * `absolutePath` must already be resolved. `reveal` is false where the
  * window can't reveal a file in the OS, as one over SSH: the link is left out.
  */
-export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true): string {
+export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true, bibPath?: string): string {
 	const args = commandArgs(absolutePath);
 	const escapedName = displayName.replace(/[[\]\\*_`<>]/g, '\\$&');
+	// No link to a file on another machine than the .bib's, which opening
+	// or revealing would connect to, as the preview's popup gives none
+	if (isForeignNetworkPath(absolutePath, bibPath)) return `**${escapedName}** \u2014 on another machine`;
 	const openLink = `[Open file](command:manuscript-markdown.openBibFile?${args})`;
 	if (!reveal) return `**${escapedName}** \u2014 ${openLink}`;
 	const revealLink = `[${getRevealLabel()}](command:manuscript-markdown.revealBibFile?${args})`;

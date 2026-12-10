@@ -183,11 +183,23 @@ export function computeMissingDimension(
  *  else its media file's name: a name of the extension alone, as png, has
  *  none */
 export function resolveImageFilename(docPrName: string | undefined, mediaFilename: string): string {
+  // The media's name, from the document's relationship, by the same rule as
+  // its docPr name's last segment below, or else image and its extension
+  if (/[:\\%&]/.test(mediaFilename)) mediaFilename = 'image' + mediaFilename.slice(mediaFilename.lastIndexOf('.'));
   if (!docPrName) return mediaFilename;
-  
-  const dot = docPrName.lastIndexOf('.');
-  if (dot > 0 && isSupportedImageFormat(docPrName.slice(dot + 1).toLowerCase())) {
-    return docPrName;
+  // A path in the document's folder, as export writes one, or else its last
+  // segment, and none with a colon, as a scheme's or a drive's: a document's
+  // name for an image, as https://e.com/x.png, ../../x.png or /etc/x.png, is
+  // written in the Markdown as the image's path, which the preview would
+  // fetch or export read. Nor any with a % or an &, which export reads as
+  // an escape or a character reference, as %2E%2E/x.png for ../x.png.
+  const inFolder = !/[:\\%&]/.test(docPrName) && !docPrName.startsWith('/') && !docPrName.split('/').includes('..');
+  const name = inFolder ? docPrName : docPrName.slice(Math.max(docPrName.lastIndexOf('/'), docPrName.lastIndexOf('\\')) + 1);
+  if (/[:%&]/.test(name)) return mediaFilename;
+
+  const dot = name.lastIndexOf('.');
+  if (dot > 0 && isSupportedImageFormat(name.slice(dot + 1).toLowerCase())) {
+    return name;
   }
   
   return mediaFilename;

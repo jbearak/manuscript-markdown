@@ -36,8 +36,16 @@ export interface EmbedDirective {
   headers?: number;
 }
 
+/** The most bytes an embedded file may have, which is read whole: more than
+ *  a table of MAX_DOCUMENT_EMBED_CELLS needs, but not a file of any size a
+ *  document names */
+export const MAX_EMBED_FILE_BYTES = 64 * 1_048_576;
+
 export interface EmbedResolver {
-  readFile(absolutePath: string): Uint8Array | null;
+  /** The file's bytes, or null where it can't be read, but throws an error
+   *  whose code is EFBIG, as readRegularFileSync's, for a file larger than
+   *  `maxBytes`, which it doesn't read */
+  readFile(absolutePath: string, maxBytes?: number): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
 }
 
@@ -330,6 +338,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   return { output: result.join('\n'), embedDirectives, lines: [...sourceLines, lines.length] };
 }
 
+const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
+
 function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options?: EmbedOptions): string {
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
@@ -337,13 +347,24 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   if (isForeignNetworkPath(absolutePath, documentPath)) {
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it is on another machine</strong></p>';
   }
-  const data = resolver.readFile(absolutePath);
+  const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
+  // Not read in a format none reads
+  if (!EMBED_FORMATS.has(ext)) {
+    return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
+  }
+  const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, options?.maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
+  let data: Uint8Array | null;
+  try {
+    data = resolver.readFile(absolutePath, maxBytes);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file exceeds maximum size ('
+      + (maxBytes / 1_048_576).toFixed(1) + ' MB)</strong></p>';
+  }
 
   if (!data) {
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file not found</strong></p>';
   }
-
-  const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
 
   try {
     switch (ext) {

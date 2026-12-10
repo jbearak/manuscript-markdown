@@ -86,6 +86,26 @@ describe('image-roundtrip properties', () => {
     );
   });
 
+  it('takes a docPr name\'s path in the document\'s folder, or else its last segment, and no name with a scheme or a drive', () => {
+    // Import writes the name as the image's path in the Markdown, which the
+    // preview would fetch and export read
+    expect(resolveImageFilename('https://evil.example/beacon.png', 'image1.png')).toBe('beacon.png');
+    expect(resolveImageFilename('../../../../Users/victim/leak.png', 'image1.png')).toBe('leak.png');
+    expect(resolveImageFilename('\\\\host\\share\\x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('C:x.png', 'image1.png')).toBe('image1.png');
+    expect(resolveImageFilename('dir/', 'image1.png')).toBe('image1.png');
+    expect(resolveImageFilename('output/figure_1.png', 'image1.png')).toBe('output/figure_1.png');
+    expect(resolveImageFilename('/etc/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('a/../../x.png', 'image1.png')).toBe('x.png');
+    // Which export would decode to ../x.png
+    expect(resolveImageFilename('%2E%2E/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('&#46;&#46;/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('a/..%2Fx.png', 'image1.png')).toBe('image1.png');
+    // Nor a media name, from the document's relationship, that would
+    expect(resolveImageFilename(undefined, '..%2F..%2Fx.png')).toBe('image.png');
+    expect(resolveImageFilename('a/..%2Fx.png', '%2E%2E%2Fx.jpeg')).toBe('image.jpeg');
+  });
+
   // Feature: image-roundtrip, Property 11: Image format metadata serialization roundtrip
   it('P11: chunked-JSON image format mapping roundtrip', async () => {
     // We test the serialization/deserialization by going through the actual
