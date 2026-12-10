@@ -101,7 +101,10 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
  * Returns the bytes it counted, and its stored parts'.
  */
 export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): number {
-  const fail = (why: string): never => { throw new Error('The workbook is ' + why); };
+  let left = limit;
+  let stored = 0;
+  // A failure carries the bytes counted up to it, as they were inflated
+  const fail = (why: string): never => { throw Object.assign(new Error('The workbook is ' + why), { counted: limit - left + stored }); };
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const u16 = (at: number) => { if (at < 0 || at + 2 > data.length) fail('not a readable archive'); return view.getUint16(at, true); };
   const u32 = (at: number) => { if (at < 0 || at + 4 > data.length) fail('not a readable archive'); return view.getUint32(at, true); };
@@ -126,8 +129,6 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
   if (eocd < 0) fail('not a readable archive');
   const count = u16(eocd + 8);
   let entry = u32(eocd + 16);
-  let left = limit;
-  let stored = 0;
   for (let k = 0; k < count; k++) {
     const nameLength = u16(entry + 28), extraLength = u16(entry + 30), commentLength = u16(entry + 32);
     const local = u32(entry + 42);
@@ -143,14 +144,16 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
       if (localZip64?.usz) usz = localZip64.usz;
       if (centralZip64?.usz) usz = centralZip64.usz;
     }
-    // Stored data is no larger than the file, so not checked, but counted;
-    // SheetJS rejects other methods
-    if (method !== 8) { stored += Math.min(usz, data.length); continue; }
+    // Stored data is no larger than the file, so not checked, but counted,
+    // at the larger of its sizes; SheetJS rejects other methods
+    if (method !== 8) { stored += Math.min(Math.max(usz, u32(local + 18)), data.length); continue; }
     if (usz > left) fail('too large once decompressed');
     let inflated = 0;
     try {
       inflated = zlib.inflateRawSync(data.subarray(Math.min(dataStart, data.length)), { maxOutputLength: left + 1 }).length;
     } catch (e) {
+      // As much as was left, as how much it inflated before failing is unknown
+      left = 0;
       fail(e instanceof RangeError ? 'too large once decompressed' : 'not a readable archive');
     }
     if (inflated > left) fail('too large once decompressed');

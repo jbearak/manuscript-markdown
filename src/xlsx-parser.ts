@@ -50,6 +50,8 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
         input.left = 0;
         if (limit < MAX_XLSX_INFLATED) throw new Error(TOO_MUCH_EMBED_INPUT);
       }
+      // What it inflated before it failed
+      if (input) input.left = Math.max(0, input.left - Math.max(0, ((e as { counted?: number }).counted ?? 0) - raw));
       throw e;
     }
     if (input) {

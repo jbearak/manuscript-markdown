@@ -15,18 +15,14 @@ export function bibliographyCandidatePaths(
   workspaceRoot?: string,
 ): string[] {
   const bibFile = normalizeBibPath(bibliography);
-  if (isAbsolute(bibFile)) {
-    // Not one on another machine, which even a check that it exists would
-    // connect to (see isForeignNetworkPath)
-    return isForeignNetworkPath(bibFile, mdDir) ? [] : [bibFile];
-  }
-
-  const candidates = [join(mdDir, bibFile)];
-  if (workspaceRoot) {
+  const candidates = isAbsolute(bibFile) ? [bibFile] : [join(mdDir, bibFile)];
+  if (!isAbsolute(bibFile) && workspaceRoot) {
     const workspacePath = join(workspaceRoot, bibFile);
     if (!candidates.includes(workspacePath)) candidates.push(workspacePath);
   }
-  return candidates;
+  // None on another machine, which even a check that it exists would
+  // connect to (see isForeignNetworkPath), as the preview reads none
+  return candidates.filter(c => !isForeignNetworkPath(c, mdDir));
 }
 
 export async function resolveExistingBibliographyPath(

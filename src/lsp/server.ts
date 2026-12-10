@@ -3,8 +3,9 @@ import * as path from 'path';
 import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { MAX_EMBED_FILE_BYTES, parseEmbedDirective } from '../embed-preprocess';
-import { MAX_DOCUMENT_EMBED_INPUT } from '../html-table-parser';
+import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
+import { readRegularFileSync } from '../regular-file';
 import {
 	CompletionItem,
 	CompletionItemKind,
@@ -948,8 +949,9 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								let book = workbooks.get(absPath);
 								if (!book) {
 									try {
-										if (stat.size > input.left) throw new Error('not read: the document\u2019s embeds would read too much');
-										const read = readWorkbook(new Uint8Array(await fsp.readFile(absPath)), {}, input);
+										// Read no more than is left, as the file can grow after its stat
+										const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+										const read = readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), {}, input);
 										book = { SheetNames: read.SheetNames, Names: read.Workbook?.Names };
 									} catch (e) {
 										book = e instanceof Error ? e : new Error(String(e));
@@ -996,7 +998,14 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 									}
 								}
 							} catch (e) {
-								if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
+								if ((e as NodeJS.ErrnoException).code === 'EFBIG' || (e instanceof Error && e.message === TOO_MUCH_EMBED_INPUT)) {
+									diagnostics.push({
+										severity: DiagnosticSeverity.Information,
+										range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
+										message: 'Not checked: ' + TOO_MUCH_EMBED_INPUT,
+										source: 'manuscript-markdown',
+									});
+								} else if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
 									diagnostics.push({
 										severity: DiagnosticSeverity.Error,
 										range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),

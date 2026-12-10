@@ -496,6 +496,22 @@ describe('readWorkbook\'s charge to a document\'s input', () => {
     expect(10_000_000 - input.left).toBeGreaterThanOrEqual(2_000_000);
   });
 
+  it('charges what an archive inflated before a part of it failed', async () => {
+    // Its first part inflated, then its second failed: only its own bytes
+    // were charged, so each copy inflated the first again
+    const zip = new JSZip();
+    zip.file('a.xml', new Uint8Array(2_000_000).fill(32));
+    zip.file('b.xml', 'x'.repeat(1000));
+    const data = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    // b.xml's data, past its local header, made an invalid deflate block
+    const second = Buffer.from(data).indexOf(Buffer.from('PK\x03\x04', 'latin1'), 4);
+    const start = second + 30 + data[second + 26] + data[second + 28];
+    data.fill(0xff, start, start + 4);
+    const input = { left: 10_000_000 };
+    tryRead(data, input);
+    expect(10_000_000 - input.left).toBeGreaterThanOrEqual(2_000_000);
+  });
+
   it('charges an archive it can\'t read its own bytes', () => {
     // An unreadable archive cost nothing, so each copy was checked again
     const data = new Uint8Array(5000).fill(1);
