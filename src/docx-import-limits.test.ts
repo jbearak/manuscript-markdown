@@ -327,3 +327,13 @@ describe('citation keys', () => {
     expect(performance.now() - start).toBeLessThan(10000);
   });
 });
+
+describe('padded tables in export', () => {
+  // A table's cells past its own are bounded, but each of many tables at
+  // that bound wrote as many again
+  const padded = '<table>\n<tr><td colspan="300">a</td></tr>\n' + '<tr><td>b</td></tr>\n'.repeat(299) + '</table>\n';
+  test('writes one table padded to 90,000 cells, but not two', async () => {
+    await convertMdToDocx(padded);
+    await expect(convertMdToDocx(padded + '\n' + padded)).rejects.toThrow('The document\u2019s tables are too large to write to Word');
+  }, 60000);
+});

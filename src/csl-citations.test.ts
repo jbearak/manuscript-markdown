@@ -1315,6 +1315,8 @@ describe('a style whose macros expand without end', () => {
     // Each call in a layout writes its macro out again
     const calls = '<text macro="m3"/>'.repeat(10);
     expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(15 * 12);
+    // A name defined twice, whichever citeproc writes out
+    expect(styleMacroExpansion('<style><macro name="a"/><macro name="a"><text macro="b"/></macro><macro name="b"/></style>')).toBe(Infinity);
     // A style as JSON, which citeproc reads too
     expect(styleMacroExpansion(JSON.stringify({ name: 'style', attrs: {}, children: [
       { name: 'macro', attrs: { name: 'a' }, children: [] },

@@ -277,7 +277,11 @@ function macroExpansion(style: CslNode): number {
   const findMacros = (node: CslNode) => {
     for (const child of node.children ?? []) {
       if (!isNode(child)) continue;
-      if (child.name === 'macro' && typeof child.attrs?.name === 'string') bodies.set(child.attrs.name, child);
+      if (child.name === 'macro' && typeof child.attrs?.name === 'string') {
+        // Two of a name: which one citeproc writes out isn't this to say
+        if (bodies.has(child.attrs.name)) throw new Error('Macro ' + child.attrs.name + ' defined twice');
+        bodies.set(child.attrs.name, child);
+      }
       findMacros(child);
     }
   };
@@ -615,6 +619,9 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
     return styleName;
   }
   const resolved = join(lookup.sourceDir, styleName);
+  // Not looked for on another machine, which looking would connect to; the
+  // engine and its revision read it as no file
+  if (isForeignNetworkPath(resolved, lookup.sourceDir)) return resolved;
   if (existsSync(resolved)) return resolved;
   warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
   return styleName;
