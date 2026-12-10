@@ -55,10 +55,14 @@ test('export embeds no file named as an image that is not one', async () => {
   try {
     writeFileSync(join(dir, 'key.png'), '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n');
     writeFileSync(join(dir, 'key.svg'), 'password=hunter2\n');
-    const { docx, warnings } = await convertMdToDocx('![](key.png) ![](key.svg)\n', { sourceDir: dir });
+    writeFileSync(join(dir, 'page.svg'), '<html><body>secret <svg></svg></body></html>');
+    // A PNG of another name, and an SVG with a prolog, are pictures
+    writeFileSync(join(dir, 'photo.jpg'), Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0)));
+    writeFileSync(join(dir, 'ok.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- c -->\n<!DOCTYPE svg [<!ENTITY a "b">]>\n<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    const { docx, warnings } = await convertMdToDocx('![](key.png) ![](key.svg) ![](page.svg) ![](photo.jpg) ![](ok.svg)\n', { sourceDir: dir });
     const zip = await JSZip.loadAsync(docx);
-    expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/'))).toEqual([]);
-    expect(warnings).toEqual(['Not embedded, as its content is not PNG: key.png', 'Not embedded, as its content is not SVG: key.svg']);
+    expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(2);
+    expect(warnings.filter(w => w.startsWith('Not embedded'))).toEqual(['key.png', 'key.svg', 'page.svg'].map(f => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + f));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

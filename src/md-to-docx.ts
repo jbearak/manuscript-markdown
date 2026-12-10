@@ -1960,8 +1960,8 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
         }
         return generateUnembeddedImageRun(run, deleted);
       }
-      if (!hasImageSignature(fileData, ext)) {
-        state.warnings.push(IMAGE_WARNINGS.notAnImage(ext, src));
+      if (!hasImageSignature(fileData)) {
+        state.warnings.push(IMAGE_WARNINGS.notAnImage(src));
         return generateUnembeddedImageRun(run, deleted);
       }
       const mediaFilename = 'image' + state.imageMediaPaths.size + '.' + ext;

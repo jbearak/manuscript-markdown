@@ -5,6 +5,16 @@ import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 
+/** The text of the .bib at `p`, if it's a regular file: a path the
+ *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO */
+function readBibIfRegular(p: string): string | undefined {
+  try {
+    return fs.statSync(p).isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
 // - Output path: strip path.extname(inputPath) (actual-case) rather than hard-coded lowercase suffix
@@ -256,7 +266,7 @@ async function runDocxToMd(options: CliOptions) {
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
   // (Without --force, assertNoDocxToMdConflicts above would have thrown.)
-  const existingBibtex = fs.existsSync(bibPath) ? fs.readFileSync(bibPath, 'utf-8') : undefined;
+  const existingBibtex = readBibIfRegular(bibPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
@@ -330,17 +340,16 @@ async function runMdToDocx(options: CliOptions) {
       }
       let found = false;
       for (const c of candidates) {
-        // Only a regular file: the frontmatter can name /dev/zero or a FIFO
-        if (fs.existsSync(c) && fs.statSync(c).isFile()) {
-          bibtex = readRegularFileSync(c).toString('utf8');
+        bibtex = readBibIfRegular(c);
+        if (bibtex !== undefined) {
           found = true;
           break;
         }
       }
       if (!found) {
         // Fallback to default
-        if (fs.existsSync(defaultBibPath)) {
-          bibtex = fs.readFileSync(defaultBibPath, 'utf8');
+        bibtex = readBibIfRegular(defaultBibPath);
+        if (bibtex !== undefined) {
           if (hasCitations(markdown)) {
             console.error(`Warning: Bibliography "${metadata.bibliography}" not found; using ${inputBase}.bib`);
           }
@@ -348,8 +357,8 @@ async function runMdToDocx(options: CliOptions) {
           console.error(`Warning: Bibliography "${metadata.bibliography}" not found and no default .bib file exists`);
         }
       }
-    } else if (fs.existsSync(defaultBibPath)) {
-      bibtex = fs.readFileSync(defaultBibPath, 'utf8');
+    } else {
+      bibtex = readBibIfRegular(defaultBibPath);
     }
   }
 

@@ -21,7 +21,7 @@
     ".vscode-test",
     "src/test",
     "**/*.test.ts",
-    "**/*.isolated.ts",
+    "src/export-output-symlink.isolated.ts",
     "test",
     "scripts"
   ]

@@ -47,21 +47,23 @@ export function getImageContentType(ext: string): string | undefined {
   return IMAGE_CONTENT_TYPES[ext.toLowerCase()];
 }
 
-/** Whether `data` starts as an image of `format` does, as a file must
+/** Whether `data` is a PNG, JPEG, GIF or SVG image, as a file must be
  *  before export copies it into the .docx: an image path, or a symlink a
- *  repository holds, can name any file, as a key or a password store */
-export function hasImageSignature(data: Uint8Array, format: string): boolean {
+ *  repository holds, can name any file, as a key or a password store. Of
+ *  any of these formats, whatever its name says, as a picture Word named
+ *  .jpg can hold a PNG */
+export function hasImageSignature(data: Uint8Array): boolean {
   const starts = (...bytes: number[]) => data.length >= bytes.length && bytes.every((b, i) => data[i] === b);
-  switch (format.toLowerCase()) {
-    case 'png': return starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
-    case 'jpg': case 'jpeg': return starts(0xff, 0xd8, 0xff);
-    case 'gif': return starts(0x47, 0x49, 0x46, 0x38);
-    // An <svg element in the first 64 KiB, after the XML declaration,
-    // comments and doctype that can come before it
-    case 'svg': return /<svg[\s>/]/.test(new TextDecoder().decode(data.subarray(0, 65536)));
-    default: return false;
-  }
+  return starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    || starts(0xff, 0xd8, 0xff)
+    || starts(0x47, 0x49, 0x46, 0x38)
+    || SVG_ROOT_RE.test(new TextDecoder().decode(data.subarray(0, 65536)));
 }
+
+// An <svg root element, after what can come before it: a byte order mark,
+// the XML declaration, comments, processing instructions and a doctype,
+// whose internal subset can hold a >
+const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*|<!DOCTYPE[^[>]*(?:\[[\s\S]*?\])?\s*>\s*)*<svg[\s>/]/i;
 
 export function readImageDimensions(data: Uint8Array, format: string): { width: number; height: number } | null {
   const fmt = format.toLowerCase();
@@ -189,7 +191,7 @@ export function resolveImageFilename(docPrName: string | undefined, mediaFilenam
 
 export const IMAGE_WARNINGS = {
   notFound: (path: string): string => 'Image not found: ' + path,
-  notAnImage: (ext: string, path: string): string => 'Not embedded, as its content is not ' + ext.toUpperCase() + ': ' + path,
+  notAnImage: (path: string): string => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + path,
   unsupportedFormat: (ext: string, path: string): string => 'Unsupported image format (' + ext + ') for: ' + path,
   readError: (path: string, error: string): string => 'Error reading dimensions for ' + path + ': ' + error,
   missingMedia: (rId: string, target: string): string => 'Relationship ' + rId + ' points to missing media: ' + target,

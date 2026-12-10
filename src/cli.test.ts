@@ -410,3 +410,26 @@ test.skipIf(process.platform === 'win32')('MD→DOCX reads no bibliography or em
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+// A sidecar .bib can be a FIFO, whose read waits for a writer forever; run
+// in a process of its own, so a hang is a failure, not a stuck suite
+test.skipIf(process.platform === 'win32')('MD→DOCX and DOCX→MD read no sidecar .bib that is a FIFO', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const { spawnSync } = await import('child_process');
+    if (spawnSync('mkfifo', [path.join(tempDir, 'paper.bib')]).status !== 0) return;
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, 'See [@a].\n');
+    const cli = path.join(import.meta.dir, 'cli.ts');
+    const run = (args: string[]) => spawnSync(process.execPath, [cli, ...args], { timeout: 15000, encoding: 'utf8' });
+    const toDocx = run([inputPath]);
+    expect(toDocx.signal).toBeNull();
+    expect(toDocx.status).toBe(0);
+    fs.renameSync(path.join(tempDir, 'paper.docx'), path.join(tempDir, 'other.docx'));
+    fs.renameSync(path.join(tempDir, 'paper.bib'), path.join(tempDir, 'other.bib'));
+    const toMd = run([path.join(tempDir, 'other.docx'), '--force']);
+    expect(toMd.signal).toBeNull();
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}, 60000);

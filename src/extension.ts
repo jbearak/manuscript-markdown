@@ -739,7 +739,7 @@ export function activate(context: vscode.ExtensionContext) {
 					// conflict dialog, but the cost is a single file read and the
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
-					existingBibtex = await fileExists(existingBibUri)
+					existingBibtex = await regularFileExists(existingBibUri.fsPath)
 						? new TextDecoder().decode(await vscode.workspace.fs.readFile(existingBibUri))
 						: undefined;
 				}
