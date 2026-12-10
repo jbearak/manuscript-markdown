@@ -73,7 +73,9 @@ describe('the embed file cache', () => {
   it('remembers at most its misses', () => {
     const files = createEmbedFileCache(1000, 2);
     for (const name of ['x', 'y', 'z']) files.resolver.readFile('/nonexistent/' + name + '.csv');
-    expect(files.invalidate('/nonexistent/x.csv')).toBe(false);
-    expect(files.invalidate('/nonexistent/z.csv')).toBe(true);
+    // Past its misses, any path may be an embed it read, so each is one
+    expect(files.invalidate('/nonexistent/x.csv')).toBe(true);
+    expect(files.invalidate('/nonexistent/never.csv')).toBe(true);
+    expect(createEmbedFileCache(1000, 2).invalidate('/nonexistent/never.csv')).toBe(false);
   });
 });

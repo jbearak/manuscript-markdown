@@ -10,8 +10,9 @@ const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 export interface EmbedFileCache {
 	resolver: EmbedResolver;
 	/** Forget `absolutePath`, as it changed: whether a preview read it, or
-	 *  tried to, as an embed, of the last `maxMisses` it read, cached or not,
-	 *  as one the cache dropped for room is an embed all the same */
+	 *  tried to, as an embed, cached or not, as one the cache dropped for room
+	 *  is an embed all the same; and any path once it has read more than
+	 *  `maxMisses`, which it can't tell from one it never read */
 	invalidate(absolutePath: string): boolean;
 }
 
@@ -25,8 +26,10 @@ export interface EmbedFileCache {
 export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_000): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
-	// The paths read, in the order last read, at most maxMisses of them
+	// The paths read, in the order last read, at most maxMisses of them, and
+	// whether one was ever dropped, after which any path may be an embed
 	const read = new Set<string>();
+	let forgot = false;
 	let bytes = 0;
 	const uncache = (absolutePath: string): boolean => {
 		const e = cache.get(absolutePath);
@@ -49,7 +52,10 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 		readFile(absolutePath: string, maxFileBytes = Infinity): Uint8Array | null {
 			read.delete(absolutePath);
 			read.add(absolutePath);
-			if (read.size > maxMisses) read.delete(read.values().next().value!);
+			if (read.size > maxMisses) {
+				read.delete(read.values().next().value!);
+				forgot = true;
+			}
 			try {
 				const now = Date.now();
 				const cached = cache.get(absolutePath);
@@ -91,7 +97,7 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 		invalidate(absolutePath: string): boolean {
 			const missed = misses.delete(absolutePath);
 			const cached = uncache(absolutePath);
-			return read.delete(absolutePath) || cached || missed;
+			return read.delete(absolutePath) || forgot || cached || missed;
 		},
 	};
 }
