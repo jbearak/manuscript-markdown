@@ -61,9 +61,10 @@ test('export embeds no file named as an image that is not one', async () => {
     // A PNG of another name, and an SVG with a prolog, are pictures
     writeFileSync(join(dir, 'photo.jpg'), Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0)));
     writeFileSync(join(dir, 'ok.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- c -->\n<!DOCTYPE svg [<!-- Author\'s note --><!ENTITY a "Pressure [kPa]">]>\n<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
-    const { docx, warnings } = await convertMdToDocx('![](key.png) ![](key.svg) ![](page.svg) ![](skip.svg) ![](tail.svg) ![](photo.jpg) ![](ok.svg)\n', { sourceDir: dir });
+    writeFileSync(join(dir, 'prefixed.svg'), '<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    const { docx, warnings } = await convertMdToDocx('![](key.png) ![](key.svg) ![](page.svg) ![](skip.svg) ![](tail.svg) ![](photo.jpg) ![](ok.svg) ![](prefixed.svg)\n', { sourceDir: dir });
     const zip = await JSZip.loadAsync(docx);
-    expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(2);
+    expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(3);
     expect(warnings.filter(w => w.startsWith('Not embedded'))).toEqual(['key.png', 'key.svg', 'page.svg', 'skip.svg', 'tail.svg'].map(f => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + f));
   } finally {
     rmSync(dir, { recursive: true, force: true });

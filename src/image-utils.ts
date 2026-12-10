@@ -60,13 +60,14 @@ export function hasImageSignature(data: Uint8Array): boolean {
     || SVG_ROOT_RE.test(new TextDecoder().decode(data.subarray(0, 65536)));
 }
 
-// An <svg root element, after what can come before it: a byte order mark,
-// the XML declaration, comments, processing instructions and a doctype,
+// An <svg root element, or one with a prefix, as <svg:svg, after what can
+// come before it: a byte order mark, the XML declaration, comments,
+// processing instructions and a doctype,
 // whose internal subset can hold a >, and a ] or a quote in a comment.
 // Each ends at its first terminator, which none can match past, so no
 // markup between can be skipped; and no two parts match the same text, so
 // a long prefix takes linear time
-const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?(?:[^?]|\?(?!>))*\?>\s*|<!--(?:[^-]|-(?!->))*-->\s*|<!DOCTYPE[^[>]*(?:\[(?:<!--(?:[^-]|-(?!->))*-->|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?)|"[^"]*"|'[^']*'|[^\]"'<])*\][ \t\r\n]*)?>\s*)*<svg[\s>/]/i;
+const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?(?:[^?]|\?(?!>))*\?>\s*|<!--(?:[^-]|-(?!->))*-->\s*|<!DOCTYPE[^[>]*(?:\[(?:<!--(?:[^-]|-(?!->))*-->|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?)|"[^"]*"|'[^']*'|[^\]"'<])*\][ \t\r\n]*)?>\s*)*<(?:[A-Za-z_][\w.-]*:)?svg[\s>/]/i;
 
 export function readImageDimensions(data: Uint8Array, format: string): { width: number; height: number } | null {
   const fmt = format.toLowerCase();
