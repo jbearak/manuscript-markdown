@@ -3037,7 +3037,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       for (const [name, def] of Object.entries(metadata.styles)) {
         const safeName = name.replace(/[^a-zA-Z0-9-]/g, '-');
         const csRules: string[] = [];
-        if (def.font) csRules.push('font-family: "' + def.font + '"');
+        if (def.font) csRules.push('font-family: ' + cssString(def.font));
         if (def.fontSize !== undefined) csRules.push('font-size: ' + def.fontSize + 'pt');
         const fs = def.fontStyle ?? '';
         if (fs.includes('bold')) csRules.push('font-weight: bold');
@@ -3492,4 +3492,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     return blockquote + '<p class="markdown-alert-title">' + alertOcticonSvg(alertType) + ' ' + escapeHtmlText(title) + '</p>\n';
   };
 
+}
+
+/** `text` as a CSS string, in quotes: a frontmatter value, which could
+ *  otherwise end the declaration, or the <style> element, it's written in */
+function cssString(text: string): string {
+  return '"' + text.replace(/[^\p{L}\p{N} _.,'-]/gu, ch => '\\' + ch.codePointAt(0)!.toString(16) + ' ') + '"';
 }

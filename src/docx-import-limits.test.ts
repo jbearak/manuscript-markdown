@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
 import { computeRowspans, convertDocx, type TableRow } from './converter';
+import { convertMdToDocx } from './md-to-docx';
 
 type RawRows = Parameters<typeof computeRowspans>[0];
 
@@ -215,6 +216,20 @@ describe('pictures', () => {
     expect(ms).toBeLessThan(20000);
   }, 120000);
 
+  test('inflates a media part once for the many names its pictures have', async () => {
+    const pic = (id: number, name: string) => '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
+      + '<wp:docPr id="' + id + '" name="' + name + '"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>'
+      + '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill></pic:pic>'
+      + '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+    const input = await docx(pic(1, 'a.png') + pic(2, 'b.png') + pic(3, 'c.png'), { 'word/media/x.png': png }, '<Relationship Id="rI" Type="' + RELS + 'image" Target="media/x.png"/>');
+    const { images } = await convertDocx(input);
+    expect([...images.keys()]).toEqual(['a.png', 'b.png', 'c.png']);
+    expect(images.get('b.png')).toBe(images.get('a.png')!);
+    expect(images.get('c.png')).toBe(images.get('a.png')!);
+    expect(images.get('a.png')).toEqual(png);
+  });
+
   test('gives a picture the name its media had before', async () => {
     const pic = (id: number, name: string, rel: string) => '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
       + '<wp:docPr id="' + id + '" name="' + name + '"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>'
@@ -260,4 +275,20 @@ describe('styles', () => {
     // (1 s here, 19 s before)
     expect(ms).toBeLessThan(14000);
   }, 120000);
+});
+
+describe('frontmatter', () => {
+  // The blank lines after frontmatter are a count the file stores, which
+  // import repeated as given: a billion was a gigabyte of line ends
+  test('writes at most 100 of the blank lines a file says follow its frontmatter', async () => {
+    const { docx: exported } = await convertMdToDocx('---\ntitle: T\n---\n\n\n\nBody.\n');
+    const zip = await JSZip.loadAsync(exported);
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    const patched = custom.replace(/(name="MANUSCRIPT_FRONTMATTER_BLANK_LINES"[^>]*>\s*<vt:lpwstr>)\d+/, '$1' + '1000000000');
+    expect(patched).not.toBe(custom);
+    zip.file('docProps/custom.xml', patched);
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('---\n' + '\n'.repeat(100) + 'Body.');
+    expect(markdown.length).toBeLessThan(1000);
+  });
 });

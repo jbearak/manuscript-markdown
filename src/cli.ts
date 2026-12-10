@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 
@@ -329,8 +330,9 @@ async function runMdToDocx(options: CliOptions) {
       }
       let found = false;
       for (const c of candidates) {
-        if (fs.existsSync(c)) {
-          bibtex = fs.readFileSync(c, 'utf8');
+        // Only a regular file: the frontmatter can name /dev/zero or a FIFO
+        if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+          bibtex = readRegularFileSync(c).toString('utf8');
           found = true;
           break;
         }
@@ -376,7 +378,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const embedResolver: import('./embed-preprocess').EmbedResolver = {
     readFile(absolutePath: string): Uint8Array | null {
-      try { return new Uint8Array(fs.readFileSync(absolutePath)); }
+      try { return new Uint8Array(readRegularFileSync(absolutePath)); }
       catch { return null; }
     },
     resolveRelative(basePath: string, relativePath: string): string {

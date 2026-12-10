@@ -390,3 +390,23 @@ test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === 'win32')('MD→DOCX reads no bibliography or embed that links to a device', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  const { error } = console;
+  const errors: string[] = [];
+  try {
+    fs.symlinkSync('/dev/null', path.join(tempDir, 'refs.bib'));
+    fs.symlinkSync('/dev/null', path.join(tempDir, 'data.csv'));
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, '---\nbibliography: refs.bib\n---\n\nSee [@a].\n\n<!-- embed: data.csv -->\n');
+    console.error = (line: unknown) => { errors.push(String(line)); };
+    await runCli([inputPath]);
+    expect(errors.join('\n')).toContain('Bibliography "refs.bib" not found');
+    const zip = await JSZip.loadAsync(fs.readFileSync(path.join(tempDir, 'paper.docx')));
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('could not embed data.csv');
+  } finally {
+    console.error = error;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
