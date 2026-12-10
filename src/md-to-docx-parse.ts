@@ -628,7 +628,14 @@ function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): L
 /** Search for links as linkifyInPieces does, in place of linkify's own
  *  match, which createMarkdownIt and the preview both install */
 export function linkifyInPiecesRule(md: MarkdownIt): void {
-  md.linkify.match = text => linkifyInPieces(md.linkify, text, LINKIFY_PIECE);
+  const linkify = md.linkify;
+  linkify.match = text => linkifyInPieces(linkify, text, LINKIFY_PIECE);
+  // Its test too, which markdown-it's core rule asks before match, of a text
+  // longer than a piece can be, so it finds a link where match finds one,
+  // not one a cut parts, and in the time match takes. Its own for a shorter
+  // text, as match's own search asks of what's left of a piece.
+  const testWhole: Linkify['test'] = Object.getPrototypeOf(linkify).test;
+  linkify.test = text => text.length <= LINKIFY_PIECE_MAX ? testWhole.call(linkify, text) : linkifyInPieces(linkify, text, LINKIFY_PIECE) !== null;
 }
 
 /** Give linkify's matchAtStart at most LINKIFY_PIECE_MAX characters.

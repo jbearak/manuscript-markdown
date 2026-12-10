@@ -800,13 +800,18 @@ describe('GFM behavior in preview plugin', () => {
   it('reads a long run of unclosed URLs in linear time', () => {
     // linkify-it's search, from each scheme to the run's end, made a run of
     // http://a.b/( over and over take 8 s for 24 KB
+    const md = new MarkdownIt({ html: true, linkify: true }).use(manuscriptMarkdownPlugin);
+    md.linkify.set({ fuzzyLink: false });
     const time = (n: number) => {
       const start = performance.now();
-      renderWithPlugin('http://a.b/('.repeat(n));
+      md.render('http://a.b/('.repeat(n));
       return performance.now() - start;
     };
     time(200);
     expect(time(8000)).toBeLessThan(2000);
+    // Nor does a link a piece's cut parts throw, which linkify's test found
+    // where its match, in pieces, found none
+    for (let k = 2040; k < 2050; k++) expect(() => md.render('('.repeat(k) + 'a@b.com)')).not.toThrow();
   }, 30000);
 });
 
