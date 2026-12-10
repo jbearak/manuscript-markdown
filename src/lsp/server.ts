@@ -1017,9 +1017,18 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						}
 
 						// For .md files, check for non-table content
+						let content: string | undefined;
 						if (readable && ext === '.md' && stat.size <= input.left) {
-							input.left -= stat.size;
-							const content = await fsp.readFile(absPath, 'utf-8');
+							// Read no further than is left, as the file can grow after its stat
+							try {
+								const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+								input.left -= data.byteLength;
+								content = data.toString('utf8');
+							} catch (e) {
+								if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
+							}
+						}
+						if (content !== undefined) {
 							const mdLines = content.split('\n');
 							let hasNonTableContent = false;
 							let inTable = false;
@@ -1247,7 +1256,8 @@ async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undef
 		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
 			return cached;
 		}
-		const text = await fsp.readFile(bibPath, 'utf8');
+		// Read no further than the cap, as the file can grow after its stat
+		const text = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES).toString('utf8');
 		const parsed = parseBibDataFromText(bibPath, text);
 		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size });
 		return parsed;
