@@ -2290,11 +2290,38 @@ function escapeHtmlAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** Longest hyperlink target import reads from a part's relationships, far
+ *  more than Word's own limit (2,083 characters): a longer one is dropped and
+ *  its text kept as text */
+export const MAX_LINK_TARGET_LENGTH = 8192;
+
+/** Most characters of hyperlink targets one import writes. A target is
+ *  stored once, in the relationships, but written at each link to it, so a
+ *  few KB of .docx could otherwise make hundreds of MB of Markdown */
+export const MAX_LINK_TARGET_TEXT = 16 * 1024 * 1024;
+
+/** A part's external hyperlink targets by relationship ID, each read charged
+ *  to one budget the maps built from it share (see MAX_LINK_TARGET_TEXT) */
+export class LinkTargets extends Map<string, string> {
+  readonly budget: { left: number };
+  constructor(entries?: Iterable<readonly [string, string]>, budget = { left: MAX_LINK_TARGET_TEXT }) {
+    super(entries);
+    this.budget = budget;
+  }
+  override get(id: string): string | undefined {
+    const target = super.get(id);
+    if (target !== undefined && (this.budget.left -= target.length) < 0) {
+      throw new Error('The document\u2019s links are too large to import: their targets would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
+    }
+    return target;
+  }
+}
+
 export async function parseRelationships(
   zip: JSZip,
   relsPath = 'word/_rels/document.xml.rels'
-): Promise<Map<string, string>> {
-  const relationships = new Map<string, string>();
+): Promise<LinkTargets> {
+  const relationships = new LinkTargets();
   const parsed = await readZipXml(zip, relsPath);
   if (!parsed) { return relationships; }
 
@@ -2304,7 +2331,7 @@ export async function parseRelationships(
     const target = getAttr(node, 'Target');
     const targetMode = getAttr(node, 'TargetMode');
 
-    if (type.endsWith('/hyperlink') && targetMode === 'External') {
+    if (type.endsWith('/hyperlink') && targetMode === 'External' && target.length <= MAX_LINK_TARGET_LENGTH) {
       relationships.set(id, target);
     }
   }
@@ -2315,8 +2342,8 @@ export async function parseRelationships(
 export async function parseDocumentRelationships(
   zip: JSZip,
   relsPath = 'word/_rels/document.xml.rels',
-): Promise<{ hyperlinks: Map<string, string>; images: Map<string, string> }> {
-  const hyperlinks = new Map<string, string>();
+): Promise<{ hyperlinks: LinkTargets; images: Map<string, string> }> {
+  const hyperlinks = new LinkTargets();
   const images = new Map<string, string>();
   const parsed = await readZipXml(zip, relsPath);
   if (!parsed) return { hyperlinks, images };
@@ -2326,7 +2353,7 @@ export async function parseDocumentRelationships(
     const target = getAttr(node, 'Target');
     const targetMode = getAttr(node, 'TargetMode');
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
-      hyperlinks.set(id, target);
+      if (target.length <= MAX_LINK_TARGET_LENGTH) hyperlinks.set(id, target);
     } else if (type.endsWith('/image')) {
       images.set(id, target);
     }
@@ -21432,8 +21459,10 @@ export async function convertDocx(
   ]);
 
   // Build note contexts with merged rels (note rels + document rels as fallback)
-  const fnRelsMerged = new Map([...docRels, ...fnRelsParsed.hyperlinks]);
-  const enRelsMerged = new Map([...docRels, ...enRelsParsed.hyperlinks]);
+  // Charged to the body's budget, as one import writes them all
+  const budget = docRels instanceof LinkTargets ? docRels.budget : undefined;
+  const fnRelsMerged = new LinkTargets([...docRels, ...fnRelsParsed.hyperlinks], budget);
+  const enRelsMerged = new LinkTargets([...docRels, ...enRelsParsed.hyperlinks], budget);
   const imageFolder = options?.imageFolder ?? '';
   const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
   const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };

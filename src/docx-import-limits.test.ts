@@ -343,3 +343,39 @@ describe('padded tables in export', () => {
     await convertMdToDocx(wide + '\n' + wide);
   }, 60000);
 });
+
+describe('hyperlink targets', () => {
+  // A target is stored once, in the relationships, but written at each link
+  // to it: 2 KB of .docx made 200 MB of Markdown
+  const relsXml = (target: string) => '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rH" Type="' + RELS + 'hyperlink" Target="' + target + '" TargetMode="External"/></Relationships>';
+  const rel = (target: string) => '<Relationship Id="rH" Type="' + RELS + 'hyperlink" Target="' + target + '" TargetMode="External"/>';
+  const links = (n: number) => '<w:hyperlink r:id="rH"><w:r><w:t>x</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> </w:t></w:r>'.repeat(n);
+  const url = (length: number) => 'http://a.com/' + 'x'.repeat(length - 13);
+
+  test('drops a target longer than 8192 characters, and keeps its text', async () => {
+    const { markdown } = await convertDocx(await docx('<w:p>' + links(2000) + '</w:p>', {}, rel(url(100_000))));
+    expect(markdown.length).toBeLessThan(10_000);
+    expect(markdown).toContain('x x x');
+    expect(markdown).not.toContain('http://a.com/');
+  });
+
+  test('keeps a target of 8192 characters', async () => {
+    const { markdown } = await convertDocx(await docx('<w:p>' + links(2) + '</w:p>', {}, rel(url(8192))));
+    expect(markdown).toContain('[x](' + url(8192) + ')');
+  });
+
+  test('refuses links whose targets would make more than 16 MB of Markdown', async () => {
+    await expect(convertDocx(await docx('<w:p>' + links(2100) + '</w:p>', {}, rel(url(8000)))))
+      .rejects.toThrow('links are too large to import');
+    const { markdown } = await convertDocx(await docx('<w:p>' + links(1900) + '</w:p>', {}, rel(url(8000))));
+    expect(markdown.length).toBeGreaterThan(15_000_000);
+  }, 60000);
+
+  test('counts a note\'s links and the body\'s together', async () => {
+    const notes = '<?xml version="1.0"?><w:footnotes ' + W + ' ' + R + '><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>' + links(1100) + '</w:p></w:footnote></w:footnotes>';
+    const body = '<w:p>' + links(1100) + '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>';
+    await expect(convertDocx(await docx(body, { 'word/footnotes.xml': notes, 'word/_rels/footnotes.xml.rels': relsXml(url(8000)) }, rel(url(8000)))))
+      .rejects.toThrow('links are too large to import');
+  }, 60000);
+});
