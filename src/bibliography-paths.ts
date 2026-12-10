@@ -1,6 +1,13 @@
 import { join, isAbsolute, dirname, relative, resolve, basename, sep } from 'path';
 import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
+import { isForeignNetworkPath } from './network-path';
+
+/** The most bytes of a .bib file the preview and the language server read,
+ *  which they do as a document is opened: parsed, a .bib takes some 40
+ *  times its size in memory, and a document names its own. Far more than
+ *  a library of tens of thousands of entries has */
+export const MAX_BIBLIOGRAPHY_BYTES = 64 * 1_048_576;
 
 export function bibliographyCandidatePaths(
   bibliography: string,
@@ -8,16 +15,14 @@ export function bibliographyCandidatePaths(
   workspaceRoot?: string,
 ): string[] {
   const bibFile = normalizeBibPath(bibliography);
-  if (isAbsolute(bibFile)) {
-    return [bibFile];
-  }
-
-  const candidates = [join(mdDir, bibFile)];
-  if (workspaceRoot) {
+  const candidates = isAbsolute(bibFile) ? [bibFile] : [join(mdDir, bibFile)];
+  if (!isAbsolute(bibFile) && workspaceRoot) {
     const workspacePath = join(workspaceRoot, bibFile);
     if (!candidates.includes(workspacePath)) candidates.push(workspacePath);
   }
-  return candidates;
+  // None on another machine, which even a check that it exists would
+  // connect to (see isForeignNetworkPath), as the preview reads none
+  return candidates.filter(c => !isForeignNetworkPath(c, mdDir));
 }
 
 export async function resolveExistingBibliographyPath(

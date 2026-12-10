@@ -727,13 +727,39 @@ export function lineInRegions(lineStart: number, nextLineStart: number, regions:
 	return region.start === lineStart && region.end <= nextLineStart ? 'alone' : 'within';
 }
 
-/**
- * Check if a range [start, end) overlaps any code region.
- */
-export function overlapsCodeRegion(start: number, end: number, regions: readonly CodeRegion[]): boolean {
-	for (const r of regions) {
-		if (r.start >= end) break; // regions are sorted, no more overlaps possible
-		if (start < r.end && end > r.start) return true;
+// Each regions array's regions merged where they overlap or nest, sorted by
+// start, once for the array (see overlapsCodeRegion)
+const mergedRegions = new WeakMap<readonly CodeRegion[], CodeRegion[]>();
+
+/** `regions` sorted by start, with those that overlap or nest, as an inline
+ *  span that holds a fenced block computeCodeRegions also gives, as one */
+function merged(regions: readonly CodeRegion[]): CodeRegion[] {
+	let out = mergedRegions.get(regions);
+	if (out) return out;
+	out = [];
+	for (const region of [...regions].sort((a, b) => a.start - b.start)) {
+		const last = out[out.length - 1];
+		if (last && region.start < last.end) last.end = Math.max(last.end, region.end);
+		else out.push({ ...region });
 	}
-	return false;
+	mergedRegions.set(regions, out);
+	return out;
+}
+
+/**
+ * Check if a range [start, end) overlaps any of `regions`: by binary search
+ * over them merged (see merged), once for the array, as a caller checks
+ * each line of a document that can have a region on each.
+ */
+export function overlapsCodeRegion(start: number, end: number, given: readonly CodeRegion[]): boolean {
+	const regions = merged(given);
+	// The first region that ends after `start`
+	let lo = 0;
+	let hi = regions.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (regions[mid].end <= start) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo < regions.length && regions[lo].start < end;
 }

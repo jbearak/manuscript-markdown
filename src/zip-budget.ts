@@ -98,9 +98,13 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
  * or ZIP64 size, SheetJS allocates before it inflates. Each part counts the
  * larger of that size and the bytes inflation gives. An archive this can't
  * walk is rejected, so a part this skips is never one SheetJS reads.
+ * Returns the bytes it counted, and its stored parts'.
  */
-export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): void {
-  const fail = (why: string): never => { throw new Error('The workbook is ' + why); };
+export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): number {
+  let left = limit;
+  let stored = 0;
+  // A failure carries the bytes counted up to it, as they were inflated
+  const fail = (why: string): never => { throw Object.assign(new Error('The workbook is ' + why), { counted: limit - left + stored }); };
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const u16 = (at: number) => { if (at < 0 || at + 2 > data.length) fail('not a readable archive'); return view.getUint16(at, true); };
   const u32 = (at: number) => { if (at < 0 || at + 4 > data.length) fail('not a readable archive'); return view.getUint32(at, true); };
@@ -125,7 +129,6 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): void 
   if (eocd < 0) fail('not a readable archive');
   const count = u16(eocd + 8);
   let entry = u32(eocd + 16);
-  let left = limit;
   for (let k = 0; k < count; k++) {
     const nameLength = u16(entry + 28), extraLength = u16(entry + 30), commentLength = u16(entry + 32);
     const local = u32(entry + 42);
@@ -134,22 +137,30 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): void 
 
     const method = u16(local + 8);
     let usz = u32(local + 22);
+    let csz = u32(local + 18);
     const localNameLength = u16(local + 26), localExtraLength = u16(local + 28);
     const dataStart = local + 30 + localNameLength + localExtraLength;
     if (localExtraLength) {
       const localZip64 = zip64(local + 30 + localNameLength, dataStart);
       if (localZip64?.usz) usz = localZip64.usz;
       if (centralZip64?.usz) usz = centralZip64.usz;
+      if (localZip64?.csz) csz = localZip64.csz;
+      if (centralZip64?.csz) csz = centralZip64.csz;
     }
-    if (method !== 8) continue; // stored data is no larger than the file; SheetJS rejects other methods
+    // Stored data is no larger than the file, so not checked, but counted,
+    // at the larger of its sizes; SheetJS rejects other methods
+    if (method !== 8) { stored += Math.min(Math.max(usz, csz || 0), data.length); continue; }
     if (usz > left) fail('too large once decompressed');
     let inflated = 0;
     try {
       inflated = zlib.inflateRawSync(data.subarray(Math.min(dataStart, data.length)), { maxOutputLength: left + 1 }).length;
     } catch (e) {
+      // As much as was left, as how much it inflated before failing is unknown
+      left = 0;
       fail(e instanceof RangeError ? 'too large once decompressed' : 'not a readable archive');
     }
     if (inflated > left) fail('too large once decompressed');
     left -= Math.max(usz, inflated);
   }
+  return limit - left + stored;
 }

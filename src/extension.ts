@@ -22,9 +22,9 @@ import { convertMdToDocx, hasCitations } from './md-to-docx';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
-import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
 import type { EmbedResolver } from './embed-preprocess';
+import { createEmbedFileCache } from './embed-file-cache';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
 import { shouldAutoTriggerLspSuggest } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
@@ -133,39 +133,8 @@ let previewMd: ManuscriptMarkdownIt | undefined;
 
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by both the preview plugin and md-to-docx conversion.
-const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
-const embedCache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
-// The embeds a preview asked for and couldn't read, which it shows once they can be
-const embedMisses = new Set<string>();
-const embedResolver: EmbedResolver = {
-	readFile(absolutePath: string, maxBytes = Infinity): Uint8Array | null {
-		try {
-			const now = Date.now();
-			const cached = embedCache.get(absolutePath);
-			// Within the TTL window, return cached content without hitting the filesystem.
-			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS && cached.content.byteLength <= maxBytes) return cached.content;
-			const stat = fs.statSync(absolutePath);
-			if (cached && cached.mtime === stat.mtimeMs && cached.content.byteLength <= maxBytes) {
-				cached.checkedAt = now;
-				return cached.content;
-			}
-			const content = new Uint8Array(readRegularFileSync(absolutePath, maxBytes));
-			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
-			return content;
-		} catch (err) {
-			// Missed too, so the preview shows it once it's small enough
-			embedMisses.add(absolutePath);
-			if ((err as NodeJS.ErrnoException).code === 'EFBIG') {
-				embedCache.delete(absolutePath);
-				throw err;
-			}
-			return null;
-		}
-	},
-	resolveRelative(basePath: string, relativePath: string): string {
-		return path.resolve(path.dirname(basePath), relativePath);
-	},
-};
+const embedFiles = createEmbedFileCache();
+const embedResolver: EmbedResolver = embedFiles.resolver;
 function getConfiguredPreviewMarkup(): PreviewMarkup {
 	return parsePreviewMarkup(vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('previewMarkup'));
 }
@@ -1218,8 +1187,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
-		const missed = embedMisses.delete(uri.fsPath);
-		const embedded = embedCache.delete(uri.fsPath) || missed;
+		const embedded = embedFiles.invalidate(uri.fsPath);
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
@@ -1643,7 +1611,9 @@ async function insideDocumentFolders(target: string, dir: string): Promise<boole
  *  through the bibliography: it carries; before writing it outside the
  *  Markdown's folder and the workspace, ask, naming the full path. */
 async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
-	const target = await canonicalPath(bibUri.fsPath);
+	// Not looked up before asking on another machine, as the lookup would
+	// connect to it (see isForeignNetworkPath)
+	const target = isForeignNetworkPath(bibUri.fsPath, mdUri.fsPath) ? bibUri.fsPath : await canonicalPath(bibUri.fsPath);
 	if (target !== undefined && await insideDocumentFolders(target, path.dirname(mdUri.fsPath))) { return true; }
 	const choice = await vscode.window.showWarningMessage(
 		target === undefined

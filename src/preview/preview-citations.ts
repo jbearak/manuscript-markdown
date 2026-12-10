@@ -16,7 +16,7 @@ import { isForeignNetworkPath } from '../network-path';
 import { readRegularFileSync } from '../regular-file';
 import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
-import { bibliographyCandidatePaths } from '../bibliography-paths';
+import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
   bibliographyShown, citationShown, citationStyleName, citationStyleRevision, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
   type CitationCluster, type CitationShown, type CiteprocEngine,
@@ -141,7 +141,7 @@ function readCached(path: string): string | undefined {
       fileCache.set(path, cached);
       return cached.text;
     }
-    const text = readRegularFileSync(path).toString('utf8');
+    const text = readRegularFileSync(path, MAX_BIBLIOGRAPHY_BYTES).toString('utf8');
     fileCache.delete(path);
     fileCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, text });
     // As many as the other caches keep, so the text of every .bib file a

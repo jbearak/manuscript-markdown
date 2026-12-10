@@ -73,6 +73,9 @@ export function imagePathsWithSpaces(md: MarkdownIt): void {
             break;
           }
         }
+        // Past the rest of the run, whose spaces would each scan it again
+        pos = titleStart - 1;
+        continue;
       }
       if (ch === '(' && ++depth > 32) return false;
       if (ch === ')') {

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import * as XLSX from '@e965/xlsx';
+import { checkZipWithinBudgetSync } from './zip-budget';
 import { MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
@@ -617,6 +619,59 @@ describe('the cells a document embeds', () => {
     };
     const out = preprocessEmbeds('<!-- embed: t.md -->\n\n<!-- embed: t.md -->\n', md, '/docs/paper.md', { cellBudget: { left: 3 } });
     expect(refused(out)).toBe(1);
+  });
+
+  it('counts the bytes a document\'s embeds read, and parses none past them', () => {
+    // One cell each, but a long one: each copy would read all of it again
+    const long: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n' + 'x'.repeat(1000) + '\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(5), long, '/docs/paper.md', { cellBudget: { left: 1000, input: 2500 } });
+    expect([tables(out), out.match(/embeds would read more than 128 MB/g)?.length]).toEqual([2, 3]);
+  });
+
+  it('asks for no more bytes than the document has left', () => {
+    const asked: number[] = [];
+    const sized: EmbedResolver = {
+      readFile: (_p, maxBytes = Infinity) => {
+        asked.push(maxBytes);
+        const data = new TextEncoder().encode('h\n' + 'x'.repeat(1000) + '\n');
+        if (data.byteLength > maxBytes) throw Object.assign(new Error('too large'), { code: 'EFBIG' });
+        return data;
+      },
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(3), sized, '/docs/paper.md', { cellBudget: { left: 1000, input: 2500 } });
+    expect(asked).toEqual([2500, 1497, 494]);
+    expect([tables(out), out.match(/embeds would read more than 128 MB/g)?.length]).toEqual([2, 1]);
+  });
+
+  it('counts a file\'s bytes where it gives no table', () => {
+    // A refused cell charged nothing, so each copy split it again
+    const breaks: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n"' + 'a\n'.repeat(100_001) + '"\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(3), breaks, '/docs/paper.md', { cellBudget: { left: 1000, input: 300_000 } });
+    expect(out.match(/too many line breaks/g)?.length).toBe(1);
+    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(2);
+  });
+
+  it('counts a workbook\'s bytes as it inflates, at each range of one', () => {
+    // A range of one cell charged one cell, so a document could read a
+    // workbook that takes a second to inflate thousands of times
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: 2000 }, (_, r) => ['x'.repeat(50) + r])), 'S');
+    const book = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }));
+    const xlsx: EmbedResolver = { readFile: () => book, resolveRelative: (_base, rel) => '/docs/' + rel };
+    const ranges = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.xlsx range=A1:A1 headers=0 -->').join('\n\n') + '\n';
+    // Room for it inflated once and a half, and many times its own size
+    const inflated = checkZipWithinBudgetSync(book, 128 * 1_048_576);
+    expect(inflated).toBeGreaterThan(4 * book.byteLength);
+    const out = preprocessEmbeds(ranges(4), xlsx, '/docs/paper.md', { cellBudget: { left: 1000, input: 1.5 * inflated } });
+    expect(tables(out)).toBe(1);
+    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(3);
   });
 
   it('refuses a cell of more line breaks than the cell limit, before splitting it', () => {

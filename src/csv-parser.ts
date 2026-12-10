@@ -32,24 +32,28 @@ export function parseCsv(content: string, delimiter: string): string[][] {
     if (content[i] === '"') {
       // Quoted field
       i++; // skip opening quote
-      let field = '';
+      // Built of slices up to each quote, not a character at a time, whose
+      // string takes some 35 times the field's length
+      const parts: string[] = [];
       while (i < content.length) {
-        if (content[i] === '"') {
-          if (i + 1 < content.length && content[i + 1] === '"') {
-            // Escaped quote
-            field += '"';
-            i += 2;
-          } else {
-            // End of quoted field
-            i++; // skip closing quote
-            break;
-          }
+        const quote = content.indexOf('"', i);
+        if (quote === -1) {
+          parts.push(content.slice(i));
+          i = content.length;
+          break;
+        }
+        parts.push(content.slice(i, quote));
+        if (quote + 1 < content.length && content[quote + 1] === '"') {
+          // Escaped quote
+          parts.push('"');
+          i = quote + 2;
         } else {
-          field += content[i];
-          i++;
+          // End of quoted field
+          i = quote + 1; // skip closing quote
+          break;
         }
       }
-      pushField(field);
+      pushField(parts.join(''));
       // After a quoted field, expect delimiter or newline or end
       if (i < content.length && content[i] === '\r') i++;
       if (i < content.length && content[i] === delimiter) {
@@ -63,12 +67,9 @@ export function parseCsv(content: string, delimiter: string): string[][] {
       }
     } else {
       // Unquoted field — read until delimiter or newline
-      let field = '';
-      while (i < content.length && content[i] !== delimiter && content[i] !== '\n' && content[i] !== '\r') {
-        field += content[i];
-        i++;
-      }
-      pushField(field);
+      const start = i;
+      while (i < content.length && content[i] !== delimiter && content[i] !== '\n' && content[i] !== '\r') i++;
+      pushField(content.slice(start, i));
       if (i < content.length && content[i] === '\r') i++;
       if (i < content.length && content[i] === delimiter) {
         i++; // skip delimiter

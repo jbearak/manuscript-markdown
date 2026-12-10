@@ -177,12 +177,17 @@ function cachedStyle(name: string): string | undefined {
   return cached;
 }
 
+/** The most bytes of a style file read: the largest of the styles shipped
+ *  is under a megabyte */
+export const MAX_STYLE_FILE_BYTES = 8 * 1_048_576;
+
 /** The style at the file path `name`, read and cached with its revision.
  *  Only a regular file: the path is the document's to say, and /dev/zero
  *  or a FIFO there would never finish reading */
 function readStyleFile(name: string): string {
   const revision = styleFileRevision(name);
-  const xml = readRegularFileSync(name).toString('utf-8');
+  // Nor one larger than any style, as a file of any size could be named
+  const xml = readRegularFileSync(name, MAX_STYLE_FILE_BYTES).toString('utf-8');
   styleCache.set(styleCacheKey(name), xml);
   styleRevisions.set(styleCacheKey(name), revision);
   return xml;

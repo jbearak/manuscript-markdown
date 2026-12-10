@@ -1,7 +1,7 @@
 // .xlsx embeds read with SheetJS. A bundle of its own, out/xlsx.js, required
 // the first time a workbook is embedded or checked (see `lazy` in esbuild.mjs).
 import * as XLSX from '@e965/xlsx';
-import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
+import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 
@@ -9,6 +9,8 @@ export interface XlsxParseOptions {
   sheet?: string;   // sheet name or 1-based index
   range?: string;   // cell range (A1:F20) or named range
   headers?: number; // number of header rows (default 1)
+  /** The bytes a document's embeds may still read, charged as readWorkbook does */
+  input?: { left: number };
 }
 
 interface SpreadsheetFormatApi {
@@ -27,10 +29,36 @@ const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 export const MAX_XLSX_INFLATED = 128 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is
- *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED */
-export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions): XLSX.WorkBook {
+ *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,
+ *  and within `input`'s bytes, which it is charged: its own, before it's
+ *  checked, and as many more as it inflates to, which is what its read
+ *  costs. Past `input`, or MAX_XLSX_INFLATED, all of `input` is spent, as
+ *  checking it inflated that much */
+export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }): XLSX.WorkBook {
+  const raw = data.byteLength;
+  if (input) {
+    if (raw > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
+    input.left -= raw;
+  }
   if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
-    checkZipWithinBudgetSync(data, MAX_XLSX_INFLATED);
+    const limit = input ? Math.min(MAX_XLSX_INFLATED, input.left + raw) : MAX_XLSX_INFLATED;
+    let size: number;
+    try {
+      size = checkZipWithinBudgetSync(data, limit);
+    } catch (e) {
+      if (input && e instanceof Error && e.message.includes('too large once decompressed')) {
+        input.left = 0;
+        if (limit < MAX_XLSX_INFLATED) throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
+      }
+      // What it inflated before it failed
+      if (input) input.left = Math.max(0, input.left - Math.max(0, ((e as { counted?: number }).counted ?? 0) - raw));
+      throw e;
+    }
+    if (input) {
+      const more = Math.max(0, size - raw);
+      if (more > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
+      input.left -= more;
+    }
   }
   // A Buffer over the same bytes, whose slices SheetJS's unzip takes as
   // views: a Uint8Array's it copies, per directory entry, which entries
@@ -84,7 +112,7 @@ function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | unde
  * Merged cells produce colspan/rowspan on the top-left cell.
  */
 export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTableMeta {
-	const wb = readWorkbook(data, { cellNF: true, cellDates: false });
+	const wb = readWorkbook(data, { cellNF: true, cellDates: false }, options?.input);
   const headerCount = options?.headers ?? 1;
 
   // --- Sheet resolution ---

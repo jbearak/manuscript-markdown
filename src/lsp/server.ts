@@ -3,6 +3,9 @@ import * as path from 'path';
 import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { MAX_EMBED_FILE_BYTES, parseEmbedDirective } from '../embed-preprocess';
+import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
+import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
+import { readRegularFileSync } from '../regular-file';
 import {
 	CompletionItem,
 	CompletionItemKind,
@@ -893,6 +896,14 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const docPath = uriToFsPath(doc.uri);
 	if (!docPath) return;
 	const docDir = path.dirname(docPath);
+	// The bytes this check may read, as the preview's embeds may (see
+	// MAX_DOCUMENT_EMBED_INPUT), and each workbook read once: a directive is
+	// a line, and each would read its file again
+	const input = { left: MAX_DOCUMENT_EMBED_INPUT };
+	// What the check uses of each: its sheets' names and its named ranges,
+	// or why it couldn't be read
+	type WorkbookNames = { SheetNames: string[]; Names: unknown } | Error;
+	const workbooks = new Map<string, WorkbookNames>();
 
 	let offset = 0;
 	for (let i = 0; i < lines.length; i++) {
@@ -935,8 +946,20 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
 								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
-								const data = new Uint8Array(await fsp.readFile(absPath));
-								const wb = readWorkbook(data, {});
+								let book = workbooks.get(absPath);
+								if (!book) {
+									try {
+										// Read no more than is left, as the file can grow after its stat
+										const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+										const read = readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), {}, input);
+										book = { SheetNames: read.SheetNames, Names: read.Workbook?.Names };
+									} catch (e) {
+										book = e instanceof Error ? e : new Error(String(e));
+									}
+									workbooks.set(absPath, book);
+								}
+								if (book instanceof Error) throw book;
+								const wb = { SheetNames: book.SheetNames, Workbook: { Names: book.Names } };
 
 								if (directive.sheet) {
 									const idx = Number(directive.sheet);
@@ -975,7 +998,14 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 									}
 								}
 							} catch (e) {
-								if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
+								if ((e as NodeJS.ErrnoException).code === 'EFBIG' || (e instanceof Error && e.message === TOO_MUCH_EMBED_INPUT)) {
+									diagnostics.push({
+										severity: DiagnosticSeverity.Information,
+										range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
+										message: 'Not checked: ' + TOO_MUCH_EMBED_INPUT,
+										source: 'manuscript-markdown',
+									});
+								} else if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
 									diagnostics.push({
 										severity: DiagnosticSeverity.Error,
 										range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
@@ -987,8 +1017,18 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						}
 
 						// For .md files, check for non-table content
-						if (readable && ext === '.md') {
-							const content = await fsp.readFile(absPath, 'utf-8');
+						let content: string | undefined;
+						if (readable && ext === '.md' && stat.size <= input.left) {
+							// Read no further than is left, as the file can grow after its stat
+							try {
+								const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+								input.left -= data.byteLength;
+								content = data.toString('utf8');
+							} catch (e) {
+								if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
+							}
+						}
+						if (content !== undefined) {
 							const mdLines = content.split('\n');
 							let hasNonTableContent = false;
 							let inTable = false;
@@ -1211,12 +1251,13 @@ async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undef
 	try {
 		const stat = await fsp.stat(bibPath);
 		// A frontmatter path can name /dev/zero or a FIFO, whose read never ends
-		if (!stat.isFile()) return undefined;
+		if (!stat.isFile() || stat.size > MAX_BIBLIOGRAPHY_BYTES) return undefined;
 		const cached = bibCache.get(cacheKey);
 		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
 			return cached;
 		}
-		const text = await fsp.readFile(bibPath, 'utf8');
+		// Read no further than the cap, as the file can grow after its stat
+		const text = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES).toString('utf8');
 		const parsed = parseBibDataFromText(bibPath, text);
 		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size });
 		return parsed;

@@ -22,7 +22,7 @@ import { formatNumber, type TabStop, type Block, type DocModel, type Inline, typ
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
-import { checkPngSize, gifToPng, type ImageFormat } from './images';
+import { checkPngSize, gifPixels, gifToPng, MAX_DOCUMENT_IMAGE_PIXELS, type ImageFormat } from './images';
 import { compileSvg, type CompiledSvg } from './svg';
 
 // --- Drawing ---
@@ -102,7 +102,10 @@ export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
 export class Layout {
   private faces = new Map<string, Face>();
-  private images = new Map<Uint8Array, PDFImage>();
+  // Each image embedded, or undefined for one that couldn't be, which is
+  // charged and decoded once however often the document shows it
+  private images = new Map<Uint8Array, PDFImage | undefined>();
+  private imagePixelsLeft = MAX_DOCUMENT_IMAGE_PIXELS;
   private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
   /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
   private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
@@ -192,13 +195,17 @@ export class Layout {
   private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFImage | undefined> {
     if (!this.images.has(data)) {
       try {
-        if (format === 'png') checkPngSize(data);
+        // Within the pixels left of the document's (see MAX_DOCUMENT_IMAGE_PIXELS)
+        const pixels = format === 'png' ? checkPngSize(data) : format === 'gif' ? gifPixels(data) : 0;
+        if (pixels > this.imagePixelsLeft) throw new Error('Images too large');
+        this.imagePixelsLeft -= pixels;
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
-        if (image) this.images.set(data, image);
+        this.images.set(data, image);
       } catch {
-        // drawn as a placeholder box
+        // drawn as a placeholder box, each time it's shown
+        this.images.set(data, undefined);
       }
     }
     return this.images.get(data);
