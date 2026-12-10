@@ -2290,6 +2290,36 @@ function escapeHtmlAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** Longest hyperlink target or image path import reads from a part's
+ *  relationships, far more than Word's own limit for a link (2,083
+ *  characters): a longer link is dropped and its text kept as text, and a
+ *  longer image path dropped, as each picture of it would read it again */
+export const MAX_LINK_TARGET_LENGTH = 8192;
+
+/** Most characters of hyperlink targets and image paths the items one
+ *  import reads may carry. Each is stored once, in the relationships or a
+ *  field, but written at each run of a link to it, each piece of one a
+ *  comment range splits and each picture of it, so a few KB of .docx could
+ *  otherwise make hundreds of MB of Markdown */
+export const MAX_LINK_TARGET_TEXT = 16 * 1024 * 1024;
+
+/** Charge the targets of `items`' links and the paths of their images, at
+ *  each item that carries one, as each is written, to `budget`, and refuse
+ *  the import past it */
+function chargeLinkTargets(items: ContentItem[], budget: { left: number }): void {
+  for (const item of items) {
+    if (item.type === 'table') {
+      for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) chargeLinkTargets(para, budget);
+      continue;
+    }
+    if ('href' in item && typeof item.href === 'string') budget.left -= item.href.length;
+    if (item.type === 'image') budget.left -= item.src.length;
+    if (budget.left < 0) {
+      throw new Error('The document\u2019s links and pictures are too large to import: their targets and paths would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
+    }
+  }
+}
+
 export async function parseRelationships(
   zip: JSZip,
   relsPath = 'word/_rels/document.xml.rels'
@@ -2305,7 +2335,9 @@ export async function parseRelationships(
     const targetMode = getAttr(node, 'TargetMode');
 
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
-      relationships.set(id, target);
+      // An empty one for a longer one, which still takes the place of the
+      // document's of the ID, as a note's own does
+      relationships.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     }
   }
 
@@ -2326,9 +2358,9 @@ export async function parseDocumentRelationships(
     const target = getAttr(node, 'Target');
     const targetMode = getAttr(node, 'TargetMode');
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
-      hyperlinks.set(id, target);
+      hyperlinks.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     } else if (type.endsWith('/image')) {
-      images.set(id, target);
+      if (target.length <= MAX_LINK_TARGET_LENGTH) images.set(id, target);
     }
   }
   return { hyperlinks, images };
@@ -21439,6 +21471,9 @@ export async function convertDocx(
   const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
 
   const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, contentOptions);
+  // Before anything copies the items or writes text from them
+  const linkTargetBudget = { left: MAX_LINK_TARGET_TEXT };
+  chargeLinkTargets(docContent, linkTargetBudget);
   // The figures' and tables' captions, which go with their pictures and
   // tables, before anything counts the body's paragraphs (see readCaptions)
   const exportedFigureLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_FIG_CAP_LOCATION') : undefined;
@@ -21508,6 +21543,7 @@ export async function convertDocx(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
+  for (const note of [...footnotes.values(), ...endnotes.values()]) chargeLinkTargets(note.content, linkTargetBudget);
 
   for (const note of [...footnotes.values(), ...endnotes.values()]) dropTableSeparators(note.content, item => !item.isCodeBlock && !item.breakRevision);
   const {

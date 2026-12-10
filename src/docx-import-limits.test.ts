@@ -343,3 +343,82 @@ describe('padded tables in export', () => {
     await convertMdToDocx(wide + '\n' + wide);
   }, 60000);
 });
+
+describe('hyperlink targets', () => {
+  // A target is stored once, in the relationships, but written at each link
+  // to it: 2 KB of .docx made 200 MB of Markdown
+  const relsXml = (target: string) => '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rH" Type="' + RELS + 'hyperlink" Target="' + target + '" TargetMode="External"/></Relationships>';
+  const rel = (target: string) => '<Relationship Id="rH" Type="' + RELS + 'hyperlink" Target="' + target + '" TargetMode="External"/>';
+  const links = (n: number) => '<w:hyperlink r:id="rH"><w:r><w:t>x</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> </w:t></w:r>'.repeat(n);
+  const url = (length: number) => 'http://a.com/' + 'x'.repeat(length - 13);
+
+  test('drops a target longer than 8192 characters, and keeps its text', async () => {
+    const { markdown } = await convertDocx(await docx('<w:p>' + links(2000) + '</w:p>', {}, rel(url(100_000))));
+    expect(markdown.length).toBeLessThan(10_000);
+    expect(markdown).toContain('x x x');
+    expect(markdown).not.toContain('http://a.com/');
+  });
+
+  test('keeps a target of 8192 characters', async () => {
+    const { markdown } = await convertDocx(await docx('<w:p>' + links(2) + '</w:p>', {}, rel(url(8192))));
+    expect(markdown).toContain('[x](' + url(8192) + ')');
+  });
+
+  test('refuses links whose targets would make more than 16 MB of Markdown', async () => {
+    await expect(convertDocx(await docx('<w:p>' + links(2100) + '</w:p>', {}, rel(url(8000)))))
+      .rejects.toThrow('too large to import: their targets and paths');
+    const { markdown } = await convertDocx(await docx('<w:p>' + links(1900) + '</w:p>', {}, rel(url(8000))));
+    expect(markdown.length).toBeGreaterThan(15_000_000);
+  }, 60000);
+
+  test('counts a link at each of its runs, which comment ranges split it at', async () => {
+    // One relationship, but its target written once for each piece: 18 KB made 160 MB
+    const comments = '<?xml version="1.0"?><w:comments ' + W + '>' + Array.from({ length: 50 }, (_, i) => '<w:comment w:id="' + i + '" w:author="A"><w:p><w:r><w:t>c</w:t></w:r></w:p></w:comment>').join('') + '</w:comments>';
+    const pieces = Array.from({ length: 2100 }, (_, i) => '<w:commentRangeStart w:id="' + (i % 50) + '"/><w:r><w:t>a</w:t></w:r><w:commentRangeEnd w:id="' + (i % 50) + '"/>').join('');
+    await expect(convertDocx(await docx('<w:p><w:hyperlink r:id="rH">' + pieces + '</w:hyperlink></w:p>', { 'word/comments.xml': comments }, rel(url(8000)))))
+      .rejects.toThrow('too large to import: their targets and paths');
+  }, 60000);
+
+  test('counts a HYPERLINK field\'s target at each run of its result', async () => {
+    const runs = '<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>'.repeat(1100);
+    const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "' + url(8000) + '" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' + runs + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    await expect(convertDocx(await docx('<w:p>' + field + '</w:p>'))).rejects.toThrow('too large to import: their targets and paths');
+  }, 60000);
+
+  test('counts a picture\'s path at each use of it', async () => {
+    // A media name is stored once and written at each picture: 128 KB made
+    // 120 MB, of a name of 60 KB, which import now drops, as it would 8 KB
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+    const name = 'media/' + 'a'.repeat(8000) + '.png';
+    const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name=""/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + '<pic:nvPicPr><pic:cNvPr id="1" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    await expect(convertDocx(await docx('<w:p>' + picture.repeat(2200) + '</w:p>', { ['word/' + name]: png as unknown as string },
+      '<Relationship Id="rI" Type="' + RELS + 'image" Target="' + name + '"/>'))).rejects.toThrow('too large to import: their targets and paths');
+  }, 60000);
+
+  test('drops an image path longer than 8192 characters, which each picture read again', async () => {
+    // 2,000 pictures of a 1 MB path, in 8 KB of .docx, took 15 s
+    const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name=""/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + '<pic:nvPicPr><pic:cNvPr id="1" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const input = await docx('<w:p>' + picture.repeat(2000) + '</w:p>', {}, '<Relationship Id="rI" Type="' + RELS + 'image" Target="media/' + './'.repeat(500_000) + 'x.png"/>');
+    const { ms } = await timed(() => convertDocx(input));
+    expect(ms).toBeLessThan(3000);
+  }, 60000);
+
+  test('reads a note\'s dropped target as no link, not as the body\'s of its ID', async () => {
+    const notes = '<?xml version="1.0"?><w:footnotes ' + W + ' ' + R + '><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>' + links(1) + '</w:p></w:footnote></w:footnotes>';
+    const body = '<w:p>' + links(1) + '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>';
+    const { markdown } = await convertDocx(await docx(body, { 'word/footnotes.xml': notes, 'word/_rels/footnotes.xml.rels': relsXml(url(9000)) }, rel('https://e.com/')));
+    expect(markdown.match(/https:\/\/e\.com\//g)?.length).toBe(1);
+  });
+
+  test('counts a note\'s links and the body\'s together', async () => {
+    const notes = '<?xml version="1.0"?><w:footnotes ' + W + ' ' + R + '><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>' + links(1100) + '</w:p></w:footnote></w:footnotes>';
+    const body = '<w:p>' + links(1100) + '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>';
+    await expect(convertDocx(await docx(body, { 'word/footnotes.xml': notes, 'word/_rels/footnotes.xml.rels': relsXml(url(8000)) }, rel(url(8000)))))
+      .rejects.toThrow('too large to import: their targets and paths');
+  }, 60000);
+});

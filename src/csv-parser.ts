@@ -98,6 +98,19 @@ export function parseCsv(content: string, delimiter: string): string[][] {
  * Cell content is stored as raw text. Newlines within cells become hardbreak runs.
  */
 export function csvToHtmlTableMeta(rows: string[][], headerCount: number): HtmlTableMeta {
+  // A line break is two runs, and a quoted cell may hold any number of
+  // them, which the cell limit doesn't see: count them, before any split,
+  // against the same limit
+  let breaks = 0;
+  for (const row of rows) {
+    for (const cellText of row) {
+      for (let at = cellText.indexOf('\n'); at !== -1; at = cellText.indexOf('\n', at + 1)) {
+        if (++breaks > MAX_EMBED_CELLS) {
+          throw new Error('The table has too many line breaks to embed (limit ' + MAX_EMBED_CELLS + ')');
+        }
+      }
+    }
+  }
   const tableRows: HtmlTableRow[] = rows.map((row, rowIdx) => {
     const cells: HtmlTableCell[] = row.map(cellText => {
       const lines = cellText.split('\n');
