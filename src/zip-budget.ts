@@ -98,8 +98,9 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
  * or ZIP64 size, SheetJS allocates before it inflates. Each part counts the
  * larger of that size and the bytes inflation gives. An archive this can't
  * walk is rejected, so a part this skips is never one SheetJS reads.
+ * Returns the bytes it counted.
  */
-export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): void {
+export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): number {
   const fail = (why: string): never => { throw new Error('The workbook is ' + why); };
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const u16 = (at: number) => { if (at < 0 || at + 2 > data.length) fail('not a readable archive'); return view.getUint16(at, true); };
@@ -152,4 +153,5 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): void 
     if (inflated > left) fail('too large once decompressed');
     left -= Math.max(usz, inflated);
   }
+  return limit - left;
 }

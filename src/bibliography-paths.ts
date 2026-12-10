@@ -3,6 +3,12 @@ import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
 import { isForeignNetworkPath } from './network-path';
 
+/** The most bytes of a .bib file the preview and the language server read,
+ *  which they do as a document is opened: parsed, a .bib takes some 40
+ *  times its size in memory, and a document names its own. Far more than
+ *  a library of tens of thousands of entries has */
+export const MAX_BIBLIOGRAPHY_BYTES = 64 * 1_048_576;
+
 export function bibliographyCandidatePaths(
   bibliography: string,
   mdDir: string,

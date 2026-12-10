@@ -3,6 +3,8 @@ import * as path from 'path';
 import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { MAX_EMBED_FILE_BYTES, parseEmbedDirective } from '../embed-preprocess';
+import { MAX_DOCUMENT_EMBED_INPUT } from '../html-table-parser';
+import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
 	CompletionItem,
 	CompletionItemKind,
@@ -893,6 +895,11 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const docPath = uriToFsPath(doc.uri);
 	if (!docPath) return;
 	const docDir = path.dirname(docPath);
+	// The bytes this check may read, as the preview's embeds may (see
+	// MAX_DOCUMENT_EMBED_INPUT), and each workbook read once: a directive is
+	// a line, and each would read its file again
+	const input = { left: MAX_DOCUMENT_EMBED_INPUT };
+	const workbooks = new Map<string, import('@e965/xlsx').WorkBook>();
 
 	let offset = 0;
 	for (let i = 0; i < lines.length; i++) {
@@ -935,8 +942,12 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
 								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
-								const data = new Uint8Array(await fsp.readFile(absPath));
-								const wb = readWorkbook(data, {});
+								let wb = workbooks.get(absPath);
+								if (!wb) {
+									const data = new Uint8Array(await fsp.readFile(absPath));
+									wb = readWorkbook(data, {}, input);
+									workbooks.set(absPath, wb);
+								}
 
 								if (directive.sheet) {
 									const idx = Number(directive.sheet);
@@ -987,7 +998,8 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						}
 
 						// For .md files, check for non-table content
-						if (readable && ext === '.md') {
+						if (readable && ext === '.md' && stat.size <= input.left) {
+							input.left -= stat.size;
 							const content = await fsp.readFile(absPath, 'utf-8');
 							const mdLines = content.split('\n');
 							let hasNonTableContent = false;
@@ -1211,7 +1223,7 @@ async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undef
 	try {
 		const stat = await fsp.stat(bibPath);
 		// A frontmatter path can name /dev/zero or a FIFO, whose read never ends
-		if (!stat.isFile()) return undefined;
+		if (!stat.isFile() || stat.size > MAX_BIBLIOGRAPHY_BYTES) return undefined;
 		const cached = bibCache.get(cacheKey);
 		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
 			return cached;

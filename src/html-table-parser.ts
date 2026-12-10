@@ -16,6 +16,16 @@ import {
  *  and gigabytes to embed */
 export const MAX_EMBED_CELLS = 100_000;
 
+/** Most bytes all of a document's embeds may read, each time one is read
+ *  again: a workbook's as it inflates. A table's cells are bounded, but a
+ *  directive is a line, so one can repeat a file that costs seconds to read
+ *  and gives few cells (a range of one), or none (an error), thousands of
+ *  times. Twice the largest embed file (MAX_EMBED_FILE_BYTES) */
+export const MAX_DOCUMENT_EMBED_INPUT = 128 * 1_048_576;
+
+/** Why an embed past MAX_DOCUMENT_EMBED_INPUT isn't read */
+export const TOO_MUCH_EMBED_INPUT = 'the document\u2019s embeds would read more than ' + (MAX_DOCUMENT_EMBED_INPUT / 1_048_576) + ' MB';
+
 export interface HtmlTableRun {
   type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment'; // paragraph: the gap between two of a cell's <p>s
   text: string;

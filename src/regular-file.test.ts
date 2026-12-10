@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, relative } from 'path';
 import JSZip from 'jszip';
@@ -106,4 +106,24 @@ test('reads a long run of doctype in linear time', async () => {
   expect(hasImageSignature(new TextEncoder().encode('<!DOCTYPE svg [' + ' '.repeat(65536)))).toBe(false);
   // (under 1 ms here; 600 ms when quadratic)
   expect(performance.now() - start).toBeLessThan(150);
+});
+
+// Read whole, so a file of any size a document names would be held whole
+describe('reads of large files a document names', () => {
+  test('the preview reads no .bib file, and loadStyle no style, past its limit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'large-file-'));
+    try {
+      // Sparse: only their sizes are large
+      writeFileSync(join(dir, 'refs.bib'), '');
+      truncateSync(join(dir, 'refs.bib'), 64 * 1_048_576 + 1);
+      writeFileSync(join(dir, 'style.csl'), '');
+      truncateSync(join(dir, 'style.csl'), 8 * 1_048_576 + 1);
+      expect(readBibliographyFile(join(dir, 'paper.md'), 'refs.bib', undefined)).toBeUndefined();
+      expect(() => loadStyle(join(dir, 'style.csl'))).toThrow(/Larger than/);
+      truncateSync(join(dir, 'refs.bib'), 64 * 1_048_576);
+      expect(readBibliographyFile(join(dir, 'paper.md'), 'refs.bib', undefined)?.text.length).toBe(64 * 1_048_576);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

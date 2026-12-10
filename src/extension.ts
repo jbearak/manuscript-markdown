@@ -22,9 +22,9 @@ import { convertMdToDocx, hasCitations } from './md-to-docx';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
-import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
 import type { EmbedResolver } from './embed-preprocess';
+import { createEmbedFileCache } from './embed-file-cache';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
 import { shouldAutoTriggerLspSuggest } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
@@ -133,66 +133,8 @@ let previewMd: ManuscriptMarkdownIt | undefined;
 
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by both the preview plugin and md-to-docx conversion.
-const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
-const embedCache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
-// The embeds a preview asked for and couldn't read, which it shows once they can be
-const embedMisses = new Set<string>();
-// The most bytes the cache holds, and paths the misses do: the files of every
-// document previewed would otherwise stay in memory, as only a change to
-// one removes it
-const EMBED_CACHE_BYTES = 256 * 1_048_576;
-const EMBED_MISSES = 10_000;
-let embedCacheBytes = 0;
-function uncacheEmbed(absolutePath: string): boolean {
-	const e = embedCache.get(absolutePath);
-	if (e) embedCacheBytes -= e.content.byteLength;
-	return embedCache.delete(absolutePath);
-}
-function cacheEmbed(absolutePath: string, entry: { content: Uint8Array; mtime: number; checkedAt: number }): void {
-	uncacheEmbed(absolutePath);
-	embedCache.set(absolutePath, entry);
-	embedCacheBytes += entry.content.byteLength;
-	// The least recently read first, but never the one just read
-	for (const key of embedCache.keys()) {
-		if (embedCacheBytes <= EMBED_CACHE_BYTES || key === absolutePath) break;
-		uncacheEmbed(key);
-	}
-}
-const embedResolver: EmbedResolver = {
-	readFile(absolutePath: string, maxBytes = Infinity): Uint8Array | null {
-		try {
-			const now = Date.now();
-			const cached = embedCache.get(absolutePath);
-			// Within the TTL window, return cached content without hitting the filesystem.
-			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS && cached.content.byteLength <= maxBytes) {
-				cacheEmbed(absolutePath, cached);
-				return cached.content;
-			}
-			const stat = fs.statSync(absolutePath);
-			if (cached && cached.mtime === stat.mtimeMs && cached.content.byteLength <= maxBytes) {
-				cached.checkedAt = now;
-				cacheEmbed(absolutePath, cached);
-				return cached.content;
-			}
-			const content = new Uint8Array(readRegularFileSync(absolutePath, maxBytes));
-			cacheEmbed(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
-			return content;
-		} catch (err) {
-			// Missed too, so the preview shows it once it's small enough
-			embedMisses.delete(absolutePath);
-			embedMisses.add(absolutePath);
-			if (embedMisses.size > EMBED_MISSES) embedMisses.delete(embedMisses.values().next().value!);
-			if ((err as NodeJS.ErrnoException).code === 'EFBIG') {
-				uncacheEmbed(absolutePath);
-				throw err;
-			}
-			return null;
-		}
-	},
-	resolveRelative(basePath: string, relativePath: string): string {
-		return path.resolve(path.dirname(basePath), relativePath);
-	},
-};
+const embedFiles = createEmbedFileCache();
+const embedResolver: EmbedResolver = embedFiles.resolver;
 function getConfiguredPreviewMarkup(): PreviewMarkup {
 	return parsePreviewMarkup(vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('previewMarkup'));
 }
@@ -1245,8 +1187,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
-		const missed = embedMisses.delete(uri.fsPath);
-		const embedded = uncacheEmbed(uri.fsPath) || missed;
+		const embedded = embedFiles.invalidate(uri.fsPath);
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};

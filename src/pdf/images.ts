@@ -70,6 +70,11 @@ export function rgbaToPng(width: number, height: number, rgba: Uint8Array): Uint
  *  allocate them all, and a few bytes can declare billions */
 const MAX_IMAGE_PIXELS = 50_000_000;
 
+/** Most pixels all of a PDF's PNG and GIF images may have to be decoded:
+ *  each is held decoded, and a few hundred KB of files can each declare
+ *  MAX_IMAGE_PIXELS. JPEGs are embedded as they are */
+export const MAX_DOCUMENT_IMAGE_PIXELS = 10 * MAX_IMAGE_PIXELS;
+
 /** Throws where pdf-lib's PNG decoder (@pdf-lib/upng) would hang, or
  *  decode more than MAX_IMAGE_PIXELS, on `data`, before it runs. It walks
  *  the chunks, so this does, as it trusts them: each must lie inside the
@@ -79,8 +84,9 @@ const MAX_IMAGE_PIXELS = 50_000_000;
  *  each APNG frame must be within the budget, and there must
  *  be one frame at most, as each gets a canvas of its own, decoded before
  *  pdf-lib refuses an animated PNG; and the chunks it reads at fixed
- *  offsets, or does work over for each copy, must be whole and single. */
-export function checkPngSize(data: Uint8Array): void {
+ *  offsets, or does work over for each copy, must be whole and single.
+ *  Returns its pixels, as its header gives them. */
+export function checkPngSize(data: Uint8Array): number {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const zeroIn = (from: number, end: number) => { const at = data.indexOf(0, from); return at !== -1 && at < end ? at : -1; };
   // Chunks the decoder reads at fixed offsets or does work per copy of:
@@ -88,13 +94,14 @@ export function checkPngSize(data: Uint8Array): void {
   const fixed: Record<string, number> = { IHDR: 13, acTL: 8, fcTL: 26 };
   const once = new Set(['IHDR', 'acTL', 'fcTL', 'PLTE', 'hIST']);
   const seen = new Set<string>();
+  let pixels = 0;
   for (let at = 8; at < data.length;) {
     if (at + 12 > data.length) throw new Error('PNG truncated');
     const length = view.getUint32(at);
     const start = at + 8, end = start + length;
     if (end + 4 > data.length) throw new Error('PNG truncated');
     const type = String.fromCharCode(data[at + 4], data[at + 5], data[at + 6], data[at + 7]);
-    if (type === 'IEND') return;
+    if (type === 'IEND') return pixels;
     if (once.has(type)) {
       if (seen.has(type)) throw new Error('PNG has more than one ' + type);
       seen.add(type);
@@ -105,6 +112,7 @@ export function checkPngSize(data: Uint8Array): void {
       const offset = type === 'IHDR' ? 0 : 4;
       const width = view.getUint32(start + offset), height = view.getUint32(start + offset + 4);
       if (width === 0 || height === 0 || width * height > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
+      if (type === 'IHDR') pixels = width * height;
     }
     // Its inflate buffer takes the interlace byte as bytes per row
     if (type === 'IHDR' && (!(PNG_DEPTHS[data[start + 9]] ?? []).includes(data[start + 8]) || data[start + 12] > 1)) {
@@ -118,10 +126,17 @@ export function checkPngSize(data: Uint8Array): void {
     }
     at = end + 4;
   }
+  return pixels;
 }
 
 /** The bit depths each PNG color type allows */
 const PNG_DEPTHS: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+
+/** The pixels of a GIF's screen, which gifToPng decodes its first frame on */
+export function gifPixels(data: Uint8Array): number {
+  const reader = new GifReader(data);
+  return reader.width * reader.height;
+}
 
 /** A GIF's first frame, as a PNG, on the transparent canvas its screen size gives it */
 export function gifToPng(data: Uint8Array): Uint8Array {

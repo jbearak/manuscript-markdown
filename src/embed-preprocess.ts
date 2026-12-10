@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { MAX_DOCUMENT_EMBED_INPUT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap, type LineMapSegment } from './preview/line-map';
 import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -57,13 +57,11 @@ export interface EmbedOptions {
   cellBudget?: EmbedBudget;
 }
 
-/** What a document's embeds may still write: `left` cells and line breaks,
- *  `chars` of HTML (MAX_DOCUMENT_EMBED_CHARS where not given); `full` once
- *  one embed went past either, after which none is read */
+/** What a document's embeds may still do: write `left` cells and line
+ *  breaks, and read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given) */
 export interface EmbedBudget {
   left: number;
-  chars?: number;
-  full?: boolean;
+  input?: number;
 }
 
 /** The most cells, and line breaks in them, all of a document's embeds
@@ -71,11 +69,6 @@ export interface EmbedBudget {
  *  MAX_EMBED_CELLS, but a directive is a line, so a document could repeat
  *  one a file at that limit thousands of times */
 export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
-
-/** The most HTML all of a document's embeds write: a file of one cell
- *  counts as one, but it can be MAX_EMBED_FILE_BYTES long, and a document
- *  can repeat it */
-export const MAX_DOCUMENT_EMBED_CHARS = MAX_EMBED_FILE_BYTES;
 
 // ---------------------------------------------------------------------------
 // Directive parsing
@@ -313,23 +306,13 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       embedDirectives.push(trimmed);
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
-      const refusal = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks, or ' + MAX_DOCUMENT_EMBED_CHARS + ' characters</strong></p>';
-      let expanded: string;
-      if (budget.full) {
-        // Not read again: each copy of a file past the limit would be
-        expanded = refusal;
+      let expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget));
+      // Its line breaks too, each a run, as many as a cell may hold
+      const cells = (expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0) + (expanded.match(/<br[\s>/]/gi)?.length ?? 0);
+      if (cells > budget.left) {
+        expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks</strong></p>';
       } else {
-        expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options));
-        // Its line breaks too, each a run, as many as a cell may hold
-        const cells = (expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0) + (expanded.match(/<br[\s>/]/gi)?.length ?? 0);
-        const chars = budget.chars ?? MAX_DOCUMENT_EMBED_CHARS;
-        if (cells > budget.left || expanded.length > chars) {
-          expanded = refusal;
-          budget.full = true;
-        } else {
-          budget.left -= cells;
-          budget.chars = chars - expanded.length;
-        }
+        budget.left -= cells;
       }
 
       // Tag all <table> elements in the expanded content with data-embed-idx for round-trip tracking.
@@ -366,7 +349,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 
 const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
 
-function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options?: EmbedOptions): string {
+function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options: EmbedOptions | undefined, budget: EmbedBudget): string {
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
   // isForeignNetworkPath)
@@ -391,6 +374,16 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   if (!data) {
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file not found</strong></p>';
   }
+  // Each read charged before it's parsed, whatever it gives, a workbook as
+  // it inflates (see readWorkbook)
+  // Twice the largest .dta, where a setting allows a larger one
+  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (options?.maxDtaFileSize ?? 0)) };
+  if (ext !== '.xlsx') {
+    if (data.byteLength > input.left) {
+      return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 ' + TOO_MUCH_EMBED_INPUT + '</strong></p>';
+    }
+    input.left -= data.byteLength;
+  }
 
   try {
     switch (ext) {
@@ -399,7 +392,7 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
       case '.tsv':
         return resolveDelimited(data, '\t', directive);
       case '.xlsx':
-        return resolveXlsx(data, directive);
+        return resolveXlsx(data, directive, input);
       case '.md':
         return resolveMd(data);
       case '.dta':
@@ -410,6 +403,8 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 ' + escapeHtml(msg) + '</strong></p>';
+  } finally {
+    budget.input = input.left;
   }
 }
 
@@ -424,11 +419,12 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   return renderHtmlTable(meta);
 }
 
-function resolveXlsx(data: Uint8Array, directive: EmbedDirective): string {
+function resolveXlsx(data: Uint8Array, directive: EmbedDirective, input: { left: number }): string {
   const meta = xlsxParser().parseXlsx(data, {
     sheet: directive.sheet,
     range: directive.range,
     headers: directive.headers,
+    input,
   });
   return renderHtmlTable(meta);
 }
