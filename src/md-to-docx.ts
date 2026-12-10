@@ -22,6 +22,7 @@ import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked } from './embed-preprocess';
+import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -1937,6 +1938,11 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   }
   // Resolve file path
   const absPath = options?.sourceDir ? resolve(options.sourceDir, src) : resolve(src);
+  // Not a picture on another machine, whose read would connect to it
+  if (isForeignNetworkPath(absPath, options?.sourceDir)) {
+    state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
+    return generateUnembeddedImageRun(run, deleted);
+  }
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
   const imgRelMap = state.inNoteBody ? state.noteImageRelationships : state.imageRelationships;

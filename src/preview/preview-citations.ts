@@ -12,6 +12,7 @@
 // fragment, resolved against the document's folder).
 
 import { existsSync, statSync } from 'fs';
+import { isForeignNetworkPath } from '../network-path';
 import { readRegularFileSync } from '../regular-file';
 import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
@@ -116,7 +117,8 @@ export function readBibliographyFile(docPath: string, bibliography: string | und
   const candidates = bibliography ? bibliographyCandidatePaths(bibliography, dirname(docPath), workspaceRoot) : [];
   candidates.push(getOutputBasePath(docPath) + '.bib');
   for (const path of candidates) {
-    if (!existsSync(path)) continue;
+    // Not one on another machine, whose read would connect to it
+    if (isForeignNetworkPath(path, docPath) || !existsSync(path)) continue;
     const text = readCached(path);
     if (text !== undefined) return { path, text };
   }

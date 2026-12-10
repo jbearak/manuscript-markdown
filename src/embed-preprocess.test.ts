@@ -602,3 +602,24 @@ describe('the cells a document embeds', () => {
     expect(xml.match(/would hold more than 200000 cells/g)?.length).toBe(2);
   }, 60000);
 });
+
+describe('an embed on another machine', () => {
+  // On Windows a read of \\host\share\... connects to that host, which
+  // can ask for the user's credentials
+  it('is not read on Windows, but one on the document\'s own share is', () => {
+    const read: string[] = [];
+    const resolver: EmbedResolver = {
+      readFile: (p) => { read.push(p); return new TextEncoder().encode('a,b\n1,2\n'); },
+      resolveRelative: (_base, rel) => rel,
+    };
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const out = preprocessEmbeds('<!-- embed: \\\\evil\\s\\a.csv -->\n\n<!-- embed: \\\\team\\docs\\b.csv -->\n', resolver, '\\\\team\\docs\\paper.md');
+      expect(out).toContain('could not embed \\\\evil\\s\\a.csv \u2014 it is on another machine');
+      expect(read).toEqual(['\\\\team\\docs\\b.csv']);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});

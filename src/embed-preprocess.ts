@@ -1,5 +1,6 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { isForeignNetworkPath } from './network-path';
 import { LineMap, type LineMapSegment } from './preview/line-map';
 import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
@@ -331,6 +332,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 
 function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options?: EmbedOptions): string {
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
+  // Not a file on another machine, whose read would connect to it (see
+  // isForeignNetworkPath)
+  if (isForeignNetworkPath(absolutePath, documentPath)) {
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it is on another machine</strong></p>';
+  }
   const data = resolver.readFile(absolutePath);
 
   if (!data) {

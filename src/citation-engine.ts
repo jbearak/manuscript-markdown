@@ -11,6 +11,7 @@ import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRe
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { readCitationLocator } from './citation-locator';
+import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
 export function escapeHtmlText(text: string): string {
@@ -592,6 +593,8 @@ export function createCitationEngineLocal(
   warnings: string[],
 ): CreateEngineResult & { styleName: string; cachedStylePath?: string } {
   styleName = resolvedStyleName(styleName, lookup, warnings);
+  // Not a style on another machine, whose read would connect to it
+  if (isForeignNetworkPath(styleName, lookup.sourceDir)) return { styleNotFound: true, styleName };
   let result = createCiteprocEngineLocal(entries, styleName, locale);
   const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
   if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {
