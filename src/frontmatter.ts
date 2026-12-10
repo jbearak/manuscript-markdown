@@ -1308,7 +1308,14 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
     if (emitted.has(key)) return;
     markEmitted(key);
     const emitter = emitters[key];
-    if (emitter) emitter();
+    if (!emitter) return;
+    const from = lines.length;
+    emitter();
+    // Each line an emitter writes is one line, though a value read from a
+    // .docx, as its author or a style's font, has a line end, which would
+    // start a key of its own, as bibliography, or end the front matter and
+    // put the rest in the body
+    for (let i = from; i < lines.length; i++) lines[i] = lines[i].replace(/[\r\n]+/g, ' ');
   };
   // A key, with its aliases, as written, which goes no more
   function markEmitted(key: string): void {

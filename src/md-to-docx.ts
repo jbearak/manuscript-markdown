@@ -432,8 +432,18 @@ interface TemplateParts {
   sections: TemplateSections; // trailing <w:sectPr> from template document.xml, and its headers and footers
 }
 
-/** A run's text, deleted text or field code, or an equation's text */
-const TEXT_ELEMENT = /<((?:w|m):(?:t|delText|instrText|delInstrText))(\s[^>]*)?>([^<]*)<\/\1>/g;
+/** The most a numbering ID may be, ST_DecimalNumber's, an int */
+const MOST_NUMBERING_ID = 2147483647;
+
+/** Where a run of new numbering IDs starts: at `after`, or at 3 where fewer
+ *  than a million would fit after it */
+const overrideNumIdsFrom = (after: number): number => after > MOST_NUMBERING_ID - 1_000_000 ? 3 : after;
+
+/** A run's text, deleted text or field code, or an equation's text. Its
+ *  attributes hold no <, as XML allows none there, so a tag left open fails
+ *  at the next one, not past every tag after it, which took time quadratic
+ *  in a template's part */
+const TEXT_ELEMENT = /<((?:w|m):(?:t|delText|instrText|delInstrText))(\s[^<>]*)?>([^<]*)<\/\1>/g;
 
 /** Remove the characters XML can't hold from the package's XML, of the
  *  parts at `paths` or all of them, as the Markdown's text, URLs or
@@ -545,6 +555,7 @@ export interface DocxGenState {
   hasList: boolean;
   listStartOverrides: NumberingOverride[]; // ordered lists after the first
   firstOverrideNumId?: number; // numIds below it are bullets', numbers', and a template's styles' and headers' (default 3)
+  takenNumIds?: ReadonlySet<number>; // the numIds bullets, numbers, and a template's styles and headers keep, which an override skips
   bulletNumId?: number; // the numId bullets take (default 1; see listNumIds)
   decimalNumId?: number; // the numId numbers take (default 2)
   usedOrderedNumId?: boolean; // whether an ordered list, or a bullet in the same count, has used numbers' numId, so the next needs its own
@@ -2569,7 +2580,11 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
           } else if (!state.usedOrderedNumId && !levels?.numberedByStyles && start === (startOverride ?? levelStart)) {
             state.activeListStartOverrides.set(ilvl, state.decimalNumId ?? 2);
           } else {
-            const overrideNumId = (state.firstOverrideNumId ?? 3) + state.listStartOverrides.length;
+            // The next numId none has, which where the template's highest
+            // leaves no room starts again at 3 (see firstOverrideNumId)
+            const last = state.listStartOverrides[state.listStartOverrides.length - 1];
+            let overrideNumId = last ? last.numId + 1 : state.firstOverrideNumId ?? 3;
+            while (state.takenNumIds?.has(overrideNumId)) overrideNumId++;
             state.listStartOverrides.push({ numId: overrideNumId, ilvl, start });
             state.activeListStartOverrides.set(ilvl, overrideNumId);
           }
@@ -5120,7 +5135,11 @@ export async function convertMdToDocx(
     listStartOverrides: [],
     bulletNumId: listNumbering.bullet,
     decimalNumId: listNumbering.decimal,
-    firstOverrideNumId: Math.max(maxOf(numIdsInUse, 2), listNumbering.bullet, listNumbering.decimal) + 1,
+    // After the template's highest in use, as before, but at 3 where that
+    // would pass 2,147,483,647, the most Word reads (ST_DecimalNumber),
+    // which a template's IDs can be
+    firstOverrideNumId: overrideNumIdsFrom(Math.max(maxOf(numIdsInUse, 2), listNumbering.bullet, listNumbering.decimal) + 1),
+    takenNumIds: new Set([...numIdsInUse, listNumbering.bullet, listNumbering.decimal]),
     usedOrderedNumId: false,
     templateListLevels: templateListLevels(listTemplateNumbering, listNumbering.decimal, styleNumIds(templateStyles),
       listNumbering.own.has(listNumbering.bullet) ? undefined : listNumbering.bullet),

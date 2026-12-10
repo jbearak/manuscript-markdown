@@ -80,6 +80,21 @@ describe('a parser xmlParser builds', () => {
     expect(a.a.map((text: { '#text': string }) => text['#text']).join('')).toBe('&&amp;&#65;A');
   });
 
+  it('reads a section after a comment or instruction holding what looks like one as it is, and none in them', () => {
+    const [a] = xmlParser(OPTIONS).parse('<a><!-- <![CDATA[&amp; --><?p <![CDATA[ ?><![CDATA[&amp;]]>&amp;</a>');
+    expect(a.a.filter((node: object) => '#text' in node).map((text: { '#text': string }) => text['#text']).join('')).toBe('&amp;&');
+  });
+
+  it('reads many openers of what holds no markup, with no end, in time linear in their number', () => {
+    // A lazy regular expression rescanned the rest of the part for each,
+    // which took 10 s for 100,000 unclosed <!-- after a section
+    for (const opener of ['<![CDATA[', '<!--', '<?']) {
+      const xml = '<a><![CDATA[x]]>' + opener.repeat(100_000) + '</a>';
+      const ms = fastestRun(() => { try { xmlParser(OPTIONS).parse(xml); } catch { /* unclosed */ } });
+      expect(ms).toBeLessThan(500);
+    }
+  });
+
   it('refuses bytes, which it would read with no section kept as it is', () => {
     const bytes = Buffer.from('<a><![CDATA[&amp;&#65;]]></a>') as unknown as string;
     expect(() => xmlParser(OPTIONS).parse(bytes)).toThrow(TypeError);
