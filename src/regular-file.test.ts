@@ -59,7 +59,7 @@ test('export embeds no file named as an image that is not one', async () => {
     writeFileSync(join(dir, 'skip.svg'), '<!-- a --><html>secret<!-- b --><svg></svg></html>');
     // A PNG of another name, and an SVG with a prolog, are pictures
     writeFileSync(join(dir, 'photo.jpg'), Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0)));
-    writeFileSync(join(dir, 'ok.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- c -->\n<!DOCTYPE svg [<!ENTITY a "Pressure [kPa]">]>\n<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    writeFileSync(join(dir, 'ok.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- c -->\n<!DOCTYPE svg [<!-- Author\'s note --><!ENTITY a "Pressure [kPa]">]>\n<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
     const { docx, warnings } = await convertMdToDocx('![](key.png) ![](key.svg) ![](page.svg) ![](skip.svg) ![](photo.jpg) ![](ok.svg)\n', { sourceDir: dir });
     const zip = await JSZip.loadAsync(docx);
     expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(2);
@@ -79,4 +79,13 @@ test('export stores no bibliography text that holds no entries', async () => {
   const bib = '@article{a, title={T}}\n';
   const kept = await (await JSZip.loadAsync((await convertMdToDocx('Text.\n', { bibtex: bib })).docx)).file('docProps/custom.xml')!.async('string');
   expect(kept).toContain('MANUSCRIPT_BIB_DATA_');
+});
+
+test('reads a long run of doctype in linear time', async () => {
+  const { hasImageSignature } = await import('./image-utils');
+  const start = performance.now();
+  expect(hasImageSignature(new TextEncoder().encode('<!DOCTYPE' + ' '.repeat(65536)))).toBe(false);
+  expect(hasImageSignature(new TextEncoder().encode('<!DOCTYPE svg [' + ' '.repeat(65536)))).toBe(false);
+  // (under 1 ms here; 600 ms when quadratic)
+  expect(performance.now() - start).toBeLessThan(150);
 });
