@@ -102,7 +102,9 @@ export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
 export class Layout {
   private faces = new Map<string, Face>();
-  private images = new Map<Uint8Array, PDFImage>();
+  // Each image embedded, or undefined for one that couldn't be, which is
+  // charged and decoded once however often the document shows it
+  private images = new Map<Uint8Array, PDFImage | undefined>();
   private imagePixelsLeft = MAX_DOCUMENT_IMAGE_PIXELS;
   private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
   /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
@@ -200,9 +202,10 @@ export class Layout {
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
-        if (image) this.images.set(data, image);
+        this.images.set(data, image);
       } catch {
-        // drawn as a placeholder box
+        // drawn as a placeholder box, each time it's shown
+        this.images.set(data, undefined);
       }
     }
     return this.images.get(data);

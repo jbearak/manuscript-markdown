@@ -13,14 +13,14 @@ describe('the embed file cache', () => {
       const files = createEmbedFileCache(1000);
       const read = (name: string) => files.resolver.readFile(join(dir, name + '.csv'));
       const first = read('a');
-      read('b');
+      const b = read('b');
       // a read again, so b is the least recently read
       expect(read('a')).toBe(first);
-      read('c');
-      // b dropped, a and c still the same bytes
-      expect(files.invalidate(join(dir, 'b.csv'))).toBe(false);
+      const c = read('c');
+      // b dropped, so read again from disk, a and c still the same bytes
       expect(read('a')).toBe(first);
-      expect(files.invalidate(join(dir, 'c.csv'))).toBe(true);
+      expect(read('c')).toBe(c);
+      expect(read('b')).not.toBe(b);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -35,7 +35,35 @@ describe('the embed file cache', () => {
       const a = files.resolver.readFile(join(dir, 'a.csv'));
       const big = files.resolver.readFile(join(dir, 'big.csv'));
       expect(big?.length).toBe(2000);
-      expect(files.invalidate(join(dir, 'big.csv'))).toBe(false);
+      expect(files.resolver.readFile(join(dir, 'big.csv'))).not.toBe(big);
+      expect(files.resolver.readFile(join(dir, 'a.csv'))).toBe(a);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('says a file it read changed, though it dropped it for room', () => {
+    // A preview showed its embed's old text once another's reads dropped it
+    const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
+    try {
+      for (const name of ['a', 'b']) writeFileSync(join(dir, name + '.csv'), name.repeat(800));
+      const files = createEmbedFileCache(1000);
+      files.resolver.readFile(join(dir, 'a.csv'));
+      files.resolver.readFile(join(dir, 'b.csv'));
+      expect(files.invalidate(join(dir, 'a.csv'))).toBe(true);
+      expect(files.invalidate(join(dir, 'never.csv'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a current file a read with a smaller limit refuses', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
+    try {
+      writeFileSync(join(dir, 'a.csv'), 'a'.repeat(500));
+      const files = createEmbedFileCache(1000);
+      const a = files.resolver.readFile(join(dir, 'a.csv'));
+      expect(() => files.resolver.readFile(join(dir, 'a.csv'), 100)).toThrow();
       expect(files.resolver.readFile(join(dir, 'a.csv'))).toBe(a);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -85,7 +85,8 @@ export const MAX_DOCUMENT_IMAGE_PIXELS = 10 * MAX_IMAGE_PIXELS;
  *  be one frame at most, as each gets a canvas of its own, decoded before
  *  pdf-lib refuses an animated PNG; and the chunks it reads at fixed
  *  offsets, or does work over for each copy, must be whole and single.
- *  Returns its pixels, as its header gives them. */
+ *  Returns the pixels its decode allocates: its header's canvas, and an
+ *  APNG frame's, which the decoder allocates apart, past it. */
 export function checkPngSize(data: Uint8Array): number {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const zeroIn = (from: number, end: number) => { const at = data.indexOf(0, from); return at !== -1 && at < end ? at : -1; };
@@ -112,7 +113,7 @@ export function checkPngSize(data: Uint8Array): number {
       const offset = type === 'IHDR' ? 0 : 4;
       const width = view.getUint32(start + offset), height = view.getUint32(start + offset + 4);
       if (width === 0 || height === 0 || width * height > MAX_IMAGE_PIXELS) throw new Error('PNG too large');
-      if (type === 'IHDR') pixels = width * height;
+      pixels += width * height;
     }
     // Its inflate buffer takes the interlace byte as bytes per row
     if (type === 'IHDR' && (!(PNG_DEPTHS[data[start + 9]] ?? []).includes(data[start + 8]) || data[start + 12] > 1)) {
@@ -132,13 +133,14 @@ export function checkPngSize(data: Uint8Array): number {
 /** The bit depths each PNG color type allows */
 const PNG_DEPTHS: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
 
-/** The pixels of a GIF's screen, which gifToPng decodes its first frame
- *  on, where it would decode it */
+/** The pixels gifToPng's decode allocates: the GIF's screen, which it
+ *  draws its first frame on, and that frame's, which the decoder allocates
+ *  apart, of any size, as it checks no frame against the screen */
 export function gifPixels(data: Uint8Array): number {
   const reader = new GifReader(data);
   const frame = reader.frameInfo(0);
   if (reader.width * reader.height > MAX_IMAGE_PIXELS || frame.width * frame.height > MAX_IMAGE_PIXELS) throw new Error('GIF too large');
-  return reader.width * reader.height;
+  return reader.width * reader.height + frame.width * frame.height;
 }
 
 /** A GIF's first frame, as a PNG, on the transparent canvas its screen size gives it */

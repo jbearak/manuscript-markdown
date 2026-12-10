@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
-import { gifPixels, gifToPng, imageFormat } from './images';
+import { checkPngSize, gifPixels, gifToPng, imageFormat } from './images';
 import { fastestRun } from '../test-timing';
 import { compileSvg, fontFamilies, markerVertices, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
@@ -349,6 +349,30 @@ describe('GIF images', () => {
     expect(() => gifToPng(buf.subarray(0, writer.end()))).toThrow('GIF too large');
     // Before its pixels are charged to the document's
     expect(() => gifPixels(buf.subarray(0, writer.end()))).toThrow('GIF too large');
+  });
+
+  it('charges the first frame\'s pixels as well as the screen\'s, as the decoder allocates both', () => {
+    // A 1x1 screen with a frame of 100x100 was charged one pixel
+    const buf = new Uint8Array(4096);
+    const writer = new GifWriter(buf, 1, 1, { palette: [0, 0xffffff] });
+    writer.addFrame(0, 0, 100, 100, new Array(10000).fill(1));
+    expect(gifPixels(buf.subarray(0, writer.end()))).toBe(1 + 10000);
+  });
+
+  it('charges a PNG\'s APNG frame as well as its header\'s canvas', () => {
+    const chunk = (type: string, body: number[]) => {
+      const out = [0, 0, 0, 0, ...[...type].map(c => c.charCodeAt(0)), ...body, 0, 0, 0, 0];
+      const length = body.length;
+      out[0] = length >>> 24; out[1] = (length >>> 16) & 255; out[2] = (length >>> 8) & 255; out[3] = length & 255;
+      return out;
+    };
+    const u32 = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10,
+      ...chunk('IHDR', [...u32(1), ...u32(1), 8, 6, 0, 0, 0]),
+      ...chunk('acTL', [...u32(1), ...u32(0)]),
+      ...chunk('fcTL', [...u32(0), ...u32(100), ...u32(100), ...u32(0), ...u32(0), 0, 1, 0, 1, 0, 0]),
+      ...chunk('IEND', [])]);
+    expect(checkPngSize(png)).toBe(1 + 10000);
   });
 
   it('reads the first frame as a PNG, with its transparency', async () => {

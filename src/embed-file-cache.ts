@@ -9,7 +9,9 @@ const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
 export interface EmbedFileCache {
 	resolver: EmbedResolver;
-	/** Forget `absolutePath`, as it changed: whether it was cached or missed */
+	/** Forget `absolutePath`, as it changed: whether a preview read it, or
+	 *  tried to, as an embed, of the last `maxMisses` it read, cached or not,
+	 *  as one the cache dropped for room is an embed all the same */
 	invalidate(absolutePath: string): boolean;
 }
 
@@ -23,6 +25,8 @@ export interface EmbedFileCache {
 export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_000): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
+	// The paths read, in the order last read, at most maxMisses of them
+	const read = new Set<string>();
 	let bytes = 0;
 	const uncache = (absolutePath: string): boolean => {
 		const e = cache.get(absolutePath);
@@ -43,6 +47,9 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 	};
 	const resolver: EmbedResolver = {
 		readFile(absolutePath: string, maxFileBytes = Infinity): Uint8Array | null {
+			read.delete(absolutePath);
+			read.add(absolutePath);
+			if (read.size > maxMisses) read.delete(read.values().next().value!);
 			try {
 				const now = Date.now();
 				const cached = cache.get(absolutePath);
@@ -52,10 +59,13 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 					return cached.content;
 				}
 				const stat = fs.statSync(absolutePath);
-				if (cached && cached.mtime === stat.mtimeMs && cached.content.byteLength <= maxFileBytes) {
+				if (cached && cached.mtime === stat.mtimeMs) {
 					cached.checkedAt = now;
 					keep(absolutePath, cached);
-					return cached.content;
+					if (cached.content.byteLength <= maxFileBytes) return cached.content;
+					// Current, but past this read's limit, which a document's
+					// remaining budget can make smaller than another's: kept
+					throw Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG', kept: true });
 				}
 				const content = new Uint8Array(readRegularFileSync(absolutePath, maxFileBytes));
 				keep(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
@@ -66,7 +76,7 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 				misses.add(absolutePath);
 				if (misses.size > maxMisses) misses.delete(misses.values().next().value!);
 				if ((err as NodeJS.ErrnoException).code === 'EFBIG') {
-					uncache(absolutePath);
+					if (!(err as { kept?: boolean }).kept) uncache(absolutePath);
 					throw err;
 				}
 				return null;
@@ -80,7 +90,8 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 		resolver,
 		invalidate(absolutePath: string): boolean {
 			const missed = misses.delete(absolutePath);
-			return uncache(absolutePath) || missed;
+			const cached = uncache(absolutePath);
+			return read.delete(absolutePath) || cached || missed;
 		},
 	};
 }

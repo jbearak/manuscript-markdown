@@ -2318,7 +2318,7 @@ function chargeLinkTargets(items: ContentItem[], budget: { left: number }): void
     // A diagram's source, which each picture of one SVG writes again
     if (item.type === 'image' && item.diagramFence) budget.left -= item.diagramFence.info.length + item.diagramFence.code.length;
     if (budget.left < 0) {
-      throw new Error('The document\u2019s links and pictures are too large to import: their targets and paths would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
+      throw new Error('The document\u2019s links and pictures are too large to import: their targets, paths and diagram sources would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
     }
   }
 }

@@ -367,7 +367,7 @@ describe('hyperlink targets', () => {
 
   test('refuses links whose targets would make more than 16 MB of Markdown', async () => {
     await expect(convertDocx(await docx('<w:p>' + links(2100) + '</w:p>', {}, rel(url(8000)))))
-      .rejects.toThrow('too large to import: their targets and paths');
+      .rejects.toThrow('too large to import: their targets, paths and diagram sources');
     const { markdown } = await convertDocx(await docx('<w:p>' + links(1900) + '</w:p>', {}, rel(url(8000))));
     expect(markdown.length).toBeGreaterThan(15_000_000);
   }, 60000);
@@ -377,13 +377,13 @@ describe('hyperlink targets', () => {
     const comments = '<?xml version="1.0"?><w:comments ' + W + '>' + Array.from({ length: 50 }, (_, i) => '<w:comment w:id="' + i + '" w:author="A"><w:p><w:r><w:t>c</w:t></w:r></w:p></w:comment>').join('') + '</w:comments>';
     const pieces = Array.from({ length: 2100 }, (_, i) => '<w:commentRangeStart w:id="' + (i % 50) + '"/><w:r><w:t>a</w:t></w:r><w:commentRangeEnd w:id="' + (i % 50) + '"/>').join('');
     await expect(convertDocx(await docx('<w:p><w:hyperlink r:id="rH">' + pieces + '</w:hyperlink></w:p>', { 'word/comments.xml': comments }, rel(url(8000)))))
-      .rejects.toThrow('too large to import: their targets and paths');
+      .rejects.toThrow('too large to import: their targets, paths and diagram sources');
   }, 60000);
 
   test('counts a HYPERLINK field\'s target at each run of its result', async () => {
     const runs = '<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>'.repeat(1100);
     const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "' + url(8000) + '" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' + runs + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
-    await expect(convertDocx(await docx('<w:p>' + field + '</w:p>'))).rejects.toThrow('too large to import: their targets and paths');
+    await expect(convertDocx(await docx('<w:p>' + field + '</w:p>'))).rejects.toThrow('too large to import: their targets, paths and diagram sources');
   }, 60000);
 
   test('counts a picture\'s path at each use of it', async () => {
@@ -395,7 +395,7 @@ describe('hyperlink targets', () => {
       + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
       + '<pic:nvPicPr><pic:cNvPr id="1" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     await expect(convertDocx(await docx('<w:p>' + picture.repeat(2200) + '</w:p>', { ['word/' + name]: png as unknown as string },
-      '<Relationship Id="rI" Type="' + RELS + 'image" Target="' + name + '"/>'))).rejects.toThrow('too large to import: their targets and paths');
+      '<Relationship Id="rI" Type="' + RELS + 'image" Target="' + name + '"/>'))).rejects.toThrow('too large to import: their targets, paths and diagram sources');
   }, 60000);
 
   test('counts a diagram\'s source at each picture of it', async () => {
@@ -433,6 +433,6 @@ describe('hyperlink targets', () => {
     const notes = '<?xml version="1.0"?><w:footnotes ' + W + ' ' + R + '><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>' + links(1100) + '</w:p></w:footnote></w:footnotes>';
     const body = '<w:p>' + links(1100) + '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>';
     await expect(convertDocx(await docx(body, { 'word/footnotes.xml': notes, 'word/_rels/footnotes.xml.rels': relsXml(url(8000)) }, rel(url(8000)))))
-      .rejects.toThrow('too large to import: their targets and paths');
+      .rejects.toThrow('too large to import: their targets, paths and diagram sources');
   }, 60000);
 });

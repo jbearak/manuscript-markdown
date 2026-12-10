@@ -212,6 +212,11 @@ describe('overlapsCodeRegion', () => {
 	test('adjacent range (start == region.end) does not overlap', () => {
 		expect(overlapsCodeRegion(7, 9, regions)).toBe(false);
 	});
+	test('finds a range in a span that holds a fenced block, which nests in it', () => {
+		const nested = '`a\n\n~~~\ncode\n~~~\n\n{++added++}`';
+		const at = nested.indexOf('{++');
+		expect(overlapsCodeRegion(at, at + 11, computeCodeRegions(nested))).toBe(true);
+	});
 });
 
 // ---------------------------------------------------------------------------
