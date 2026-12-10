@@ -137,26 +137,53 @@ const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 const embedCache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 // The embeds a preview asked for and couldn't read, which it shows once they can be
 const embedMisses = new Set<string>();
+// The most bytes the cache holds, and paths the misses do: the files of every
+// document previewed would otherwise stay in memory, as only a change to
+// one removes it
+const EMBED_CACHE_BYTES = 256 * 1_048_576;
+const EMBED_MISSES = 10_000;
+let embedCacheBytes = 0;
+function uncacheEmbed(absolutePath: string): boolean {
+	const e = embedCache.get(absolutePath);
+	if (e) embedCacheBytes -= e.content.byteLength;
+	return embedCache.delete(absolutePath);
+}
+function cacheEmbed(absolutePath: string, entry: { content: Uint8Array; mtime: number; checkedAt: number }): void {
+	uncacheEmbed(absolutePath);
+	embedCache.set(absolutePath, entry);
+	embedCacheBytes += entry.content.byteLength;
+	// The least recently read first, but never the one just read
+	for (const key of embedCache.keys()) {
+		if (embedCacheBytes <= EMBED_CACHE_BYTES || key === absolutePath) break;
+		uncacheEmbed(key);
+	}
+}
 const embedResolver: EmbedResolver = {
 	readFile(absolutePath: string, maxBytes = Infinity): Uint8Array | null {
 		try {
 			const now = Date.now();
 			const cached = embedCache.get(absolutePath);
 			// Within the TTL window, return cached content without hitting the filesystem.
-			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS && cached.content.byteLength <= maxBytes) return cached.content;
+			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS && cached.content.byteLength <= maxBytes) {
+				cacheEmbed(absolutePath, cached);
+				return cached.content;
+			}
 			const stat = fs.statSync(absolutePath);
 			if (cached && cached.mtime === stat.mtimeMs && cached.content.byteLength <= maxBytes) {
 				cached.checkedAt = now;
+				cacheEmbed(absolutePath, cached);
 				return cached.content;
 			}
 			const content = new Uint8Array(readRegularFileSync(absolutePath, maxBytes));
-			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
+			cacheEmbed(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
 			return content;
 		} catch (err) {
 			// Missed too, so the preview shows it once it's small enough
+			embedMisses.delete(absolutePath);
 			embedMisses.add(absolutePath);
+			if (embedMisses.size > EMBED_MISSES) embedMisses.delete(embedMisses.values().next().value!);
 			if ((err as NodeJS.ErrnoException).code === 'EFBIG') {
-				embedCache.delete(absolutePath);
+				uncacheEmbed(absolutePath);
 				throw err;
 			}
 			return null;
@@ -1219,7 +1246,7 @@ export function activate(context: vscode.ExtensionContext) {
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
 		const missed = embedMisses.delete(uri.fsPath);
-		const embedded = embedCache.delete(uri.fsPath) || missed;
+		const embedded = uncacheEmbed(uri.fsPath) || missed;
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
@@ -1643,7 +1670,9 @@ async function insideDocumentFolders(target: string, dir: string): Promise<boole
  *  through the bibliography: it carries; before writing it outside the
  *  Markdown's folder and the workspace, ask, naming the full path. */
 async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
-	const target = await canonicalPath(bibUri.fsPath);
+	// Not looked up before asking on another machine, as the lookup would
+	// connect to it (see isForeignNetworkPath)
+	const target = isForeignNetworkPath(bibUri.fsPath, mdUri.fsPath) ? bibUri.fsPath : await canonicalPath(bibUri.fsPath);
 	if (target !== undefined && await insideDocumentFolders(target, path.dirname(mdUri.fsPath))) { return true; }
 	const choice = await vscode.window.showWarningMessage(
 		target === undefined

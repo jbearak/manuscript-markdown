@@ -2303,8 +2303,9 @@ export const MAX_LINK_TARGET_LENGTH = 8192;
  *  otherwise make hundreds of MB of Markdown */
 export const MAX_LINK_TARGET_TEXT = 16 * 1024 * 1024;
 
-/** Charge the targets of `items`' links and the paths of their images, at
- *  each item that carries one, as each is written, to `budget`, and refuse
+/** Charge the targets of `items`' links and the paths of their images, and
+ *  their diagrams' sources, at each item that carries one, as each is
+ *  written, to `budget`, and refuse
  *  the import past it */
 function chargeLinkTargets(items: ContentItem[], budget: { left: number }): void {
   for (const item of items) {
@@ -2314,6 +2315,8 @@ function chargeLinkTargets(items: ContentItem[], budget: { left: number }): void
     }
     if ('href' in item && typeof item.href === 'string') budget.left -= item.href.length;
     if (item.type === 'image') budget.left -= item.src.length;
+    // A diagram's source, which each picture of one SVG writes again
+    if (item.type === 'image' && item.diagramFence) budget.left -= item.diagramFence.info.length + item.diagramFence.code.length;
     if (budget.left < 0) {
       throw new Error('The document\u2019s links and pictures are too large to import: their targets and paths would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
     }

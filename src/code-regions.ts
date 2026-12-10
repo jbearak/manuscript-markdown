@@ -728,12 +728,18 @@ export function lineInRegions(lineStart: number, nextLineStart: number, regions:
 }
 
 /**
- * Check if a range [start, end) overlaps any code region.
+ * Check if a range [start, end) overlaps any of sorted, non-overlapping
+ * `regions`: by binary search, as a caller checks each line of a document
+ * that can have a region on each.
  */
 export function overlapsCodeRegion(start: number, end: number, regions: readonly CodeRegion[]): boolean {
-	for (const r of regions) {
-		if (r.start >= end) break; // regions are sorted, no more overlaps possible
-		if (start < r.end && end > r.start) return true;
+	// The first region that ends after `start`
+	let lo = 0;
+	let hi = regions.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (regions[mid].end <= start) lo = mid + 1;
+		else hi = mid;
 	}
-	return false;
+	return lo < regions.length && regions[lo].start < end;
 }

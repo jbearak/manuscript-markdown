@@ -2461,6 +2461,14 @@ describe('Embed preview document resolution', () => {
     expect(html).toContain('<img src="my%20figures/some%20image.png" alt="description of some image"');
   });
 
+  it('reads a long run of spaces in an image\'s bare path in linear time', () => {
+    // Each space of the run scanned the rest of it for a title
+    const t0 = performance.now();
+    const html = renderWithPlugin('![x](a' + ' '.repeat(100_000) + 'b.png "t")');
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(html).toContain('title="t"');
+  });
+
   it('uses state.env.currentDocument to resolve embed paths', () => {
     const resolver = makeEmbedResolver({
       '/doc/data.csv': 'Name,Age\nAlice,30',

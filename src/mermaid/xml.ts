@@ -7,8 +7,10 @@ export function escapeText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** `s` in an attribute, without what XML can't hold (NON_XML), as a font
+ *  name a document gives may have */
 export function escapeAttr(s: string): string {
-  return escapeText(s).replace(/"/g, '&quot;');
+  return escapeText(s.replace(NON_XML, '')).replace(/"/g, '&quot;');
 }
 
 // Characters XML 1.0 can't hold, which a diagram's text never needs

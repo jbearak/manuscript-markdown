@@ -1,6 +1,7 @@
 import { join, isAbsolute, dirname, relative, resolve, basename, sep } from 'path';
 import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
+import { isForeignNetworkPath } from './network-path';
 
 export function bibliographyCandidatePaths(
   bibliography: string,
@@ -9,7 +10,9 @@ export function bibliographyCandidatePaths(
 ): string[] {
   const bibFile = normalizeBibPath(bibliography);
   if (isAbsolute(bibFile)) {
-    return [bibFile];
+    // Not one on another machine, which even a check that it exists would
+    // connect to (see isForeignNetworkPath)
+    return isForeignNetworkPath(bibFile, mdDir) ? [] : [bibFile];
   }
 
   const candidates = [join(mdDir, bibFile)];

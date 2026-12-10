@@ -619,6 +619,17 @@ describe('the cells a document embeds', () => {
     expect(refused(out)).toBe(1);
   });
 
+  it('counts the characters of a document\'s embeds, and reads none once past a limit', () => {
+    // One cell each, but a long one: each copy would hold all of it again
+    let reads = 0;
+    const long: EmbedResolver = {
+      readFile: () => { reads++; return new TextEncoder().encode('h\n' + 'x'.repeat(1000) + '\n'); },
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(5), long, '/docs/paper.md', { cellBudget: { left: 1000, chars: 2500 } });
+    expect([tables(out), refused(out), reads]).toEqual([2, 3, 3]);
+  });
+
   it('refuses a cell of more line breaks than the cell limit, before splitting it', () => {
     // Each line break is two runs: one quoted cell of 32 MB of them took 4.5 GB
     const breaks: EmbedResolver = {

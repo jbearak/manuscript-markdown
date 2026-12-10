@@ -28,6 +28,21 @@ describe('bibliography path helpers', () => {
     expect(candidates).toEqual(['/shared/library.bib']);
   });
 
+  test('a bibliography on another machine is not looked up on Windows, but one on the document\'s share is', async () => {
+    // On Windows a check of \\host\share\... connects to that host
+    const checked: string[] = [];
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const exists = async (p: string) => { checked.push(p); return false; };
+      await resolveDocumentBibliography('//evil/s/refs', '//team/docs/paper', exists);
+      await resolveDocumentBibliography('//team/docs/refs', '//team/docs/paper', exists);
+      expect(checked).toEqual(['//team/docs/paper.bib', '//team/docs/refs.bib', '//team/docs/paper.bib']);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   test('resolveExistingBibliographyPath finds workspace-root fallback', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mm-bib-paths-'));
     try {

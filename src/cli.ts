@@ -4,6 +4,7 @@ import * as path from 'path';
 import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
+import { isForeignNetworkPath } from './network-path';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
@@ -377,7 +378,9 @@ async function runMdToDocx(options: CliOptions) {
       const bibFile = normalizeBibPath(metadata.bibliography);
       const candidates: string[] = [];
       if (path.isAbsolute(bibFile)) {
-        candidates.push(bibFile);
+        // Not one on another machine, which reading would connect to (see
+        // isForeignNetworkPath)
+        if (!isForeignNetworkPath(bibFile, mdDir)) candidates.push(bibFile);
       } else {
         candidates.push(path.join(mdDir, bibFile));
       }

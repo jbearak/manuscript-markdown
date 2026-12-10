@@ -54,7 +54,16 @@ export interface EmbedOptions {
   /** The cells the document's embeds may still write, shared by each call
    *  for one document, as export makes one for its body and one for each
    *  note; MAX_DOCUMENT_EMBED_CELLS for each call where not given */
-  cellBudget?: { left: number };
+  cellBudget?: EmbedBudget;
+}
+
+/** What a document's embeds may still write: `left` cells and line breaks,
+ *  `chars` of HTML (MAX_DOCUMENT_EMBED_CHARS where not given); `full` once
+ *  one embed went past either, after which none is read */
+export interface EmbedBudget {
+  left: number;
+  chars?: number;
+  full?: boolean;
 }
 
 /** The most cells, and line breaks in them, all of a document's embeds
@@ -62,6 +71,11 @@ export interface EmbedOptions {
  *  MAX_EMBED_CELLS, but a directive is a line, so a document could repeat
  *  one a file at that limit thousands of times */
 export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
+
+/** The most HTML all of a document's embeds write: a file of one cell
+ *  counts as one, but it can be MAX_EMBED_FILE_BYTES long, and a document
+ *  can repeat it */
+export const MAX_DOCUMENT_EMBED_CHARS = MAX_EMBED_FILE_BYTES;
 
 // ---------------------------------------------------------------------------
 // Directive parsing
@@ -299,13 +313,23 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       embedDirectives.push(trimmed);
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
-      let expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options));
-      // Its line breaks too, each a run, as many as a cell may hold
-      const cells = (expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0) + (expanded.match(/<br[\s>/]/gi)?.length ?? 0);
-      if (cells > budget.left) {
-        expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks</strong></p>';
+      const refusal = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks, or ' + MAX_DOCUMENT_EMBED_CHARS + ' characters</strong></p>';
+      let expanded: string;
+      if (budget.full) {
+        // Not read again: each copy of a file past the limit would be
+        expanded = refusal;
       } else {
-        budget.left -= cells;
+        expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options));
+        // Its line breaks too, each a run, as many as a cell may hold
+        const cells = (expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0) + (expanded.match(/<br[\s>/]/gi)?.length ?? 0);
+        const chars = budget.chars ?? MAX_DOCUMENT_EMBED_CHARS;
+        if (cells > budget.left || expanded.length > chars) {
+          expanded = refusal;
+          budget.full = true;
+        } else {
+          budget.left -= cells;
+          budget.chars = chars - expanded.length;
+        }
       }
 
       // Tag all <table> elements in the expanded content with data-embed-idx for round-trip tracking.

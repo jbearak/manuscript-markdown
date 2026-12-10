@@ -398,6 +398,20 @@ describe('hyperlink targets', () => {
       '<Relationship Id="rI" Type="' + RELS + 'image" Target="' + name + '"/>'))).rejects.toThrow('too large to import: their targets and paths');
   }, 60000);
 
+  test('counts a diagram\'s source at each picture of it', async () => {
+    // One SVG holds the source, but each paragraph of its picture writes
+    // the fence again
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><metadata><mm:diagram xmlns:mm="https://github.com/jbearak/manuscript-markdown/mermaid" info="mermaid">'
+      + 'flowchart LR\n' + '  A --> B\n'.repeat(10_000) + '</mm:diagram></metadata></svg>';
+    const picture = '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name=""/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + '<pic:nvPicPr><pic:cNvPr id="1" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const rel = '<Relationship Id="rI" Type="' + RELS + 'image" Target="media/d.svg"/>';
+    const { markdown } = await convertDocx(await docx(picture.repeat(2), { 'word/media/d.svg': svg }, rel));
+    expect(markdown.split('```mermaid').length - 1).toBe(2);
+    await expect(convertDocx(await docx(picture.repeat(200), { 'word/media/d.svg': svg }, rel))).rejects.toThrow('too large to import');
+  }, 60000);
+
   test('drops an image path longer than 8192 characters, which each picture read again', async () => {
     // 2,000 pictures of a 1 MB path, in 8 KB of .docx, took 15 s
     const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name=""/>'
