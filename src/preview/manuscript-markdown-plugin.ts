@@ -1839,8 +1839,14 @@ function commentRangeSpansRule(state: StateCore): void {
         // MOST_OPEN_COMMENT_RANGES in converter.ts): each span another's
         // end crosses closes and opens again, so ranges that all cross
         // wrote HTML in the square of their number. The rest show as
-        // their comments' indicators only
-        if (open.length >= MOST_OPEN_RANGE_SPANS) continue;
+        // their comments' indicators only, where they start, as a comment
+        // with no range does
+        if (open.length >= MOST_OPEN_RANGE_SPANS) {
+          const indicator = new state.Token('manuscript_markdown_comment_indicator', 'span', 0);
+          indicator.attrSet('data-comment', child.meta.commentText);
+          children.push(indicator);
+          continue;
+        }
         open.push(child);
         if (ends.has(child.meta.end)) active.push(child);
         children.push(spanOpen(child));

@@ -25,15 +25,22 @@ function readBibIfRegular(p: string): string | undefined {
  *  would write over that file instead; O_NOFOLLOW refuses a link that
  *  appears in between, where the platform has it. Not over a FIFO or a
  *  device, whose open waits for a reader, or writes to the device */
-export function writeOutputFile(target: string, data: string | Uint8Array): void {
+/** Throws where writeOutputFile would refuse `target`: something there
+ *  that is neither a regular file nor a symlink. Returns what's there */
+export function assertWritableOutput(target: string): fs.Stats | undefined {
   let stat: fs.Stats | undefined;
   try {
     stat = fs.lstatSync(target);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
+  if (stat && !stat.isSymbolicLink() && !stat.isFile()) throw new Error('Output is not a regular file: ' + target);
+  return stat;
+}
+
+export function writeOutputFile(target: string, data: string | Uint8Array): void {
+  const stat = assertWritableOutput(target);
   if (stat?.isSymbolicLink()) fs.unlinkSync(target);
-  else if (stat && !stat.isFile()) throw new Error('Output is not a regular file: ' + target);
   const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
   const fd = fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0), 0o666);
   try {
@@ -306,6 +313,10 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
+  // Both checked before either is written, so a .bib refused after the
+  // .md is written leaves no .md without it
+  assertWritableOutput(mdPath);
+  if (result.bibtex) assertWritableOutput(bibPath);
   writeOutputFile(mdPath, result.markdown);
   console.log(mdPath);
 

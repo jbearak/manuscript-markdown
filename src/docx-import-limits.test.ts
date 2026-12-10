@@ -336,4 +336,10 @@ describe('padded tables in export', () => {
     await convertMdToDocx(padded);
     await expect(convertMdToDocx(padded + '\n' + padded)).rejects.toThrow('The document\u2019s tables are too large to write to Word');
   }, 60000);
+
+  // A colspan's one cell adds none, which tables of wide cells were charged
+  test('counts no cells for the columns a colspan covers', async () => {
+    const wide = '<table>\n' + '<tr><td colspan="60">x</td></tr>\n'.repeat(1000) + '</table>\n';
+    await convertMdToDocx(wide + '\n' + wide);
+  }, 60000);
 });

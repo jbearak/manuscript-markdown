@@ -3045,6 +3045,8 @@ describe('Citations in the preview', () => {
     const many = renderWithPlugin(ranges(1000));
     expect(many.length).toBeLessThan(1_000_000);
     expect(spans(many)).toBe(64 * 65 / 2);
+    // Each range past them keeps its comment's indicator
+    expect(many.match(/class="manuscript-markdown-comment-indicator"/g)?.length).toBe(1000 - 64);
   });
 
   it('reads comments nested thousands deep in bounded memory', () => {

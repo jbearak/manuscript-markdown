@@ -1332,8 +1332,10 @@ describe('a style whose macros expand without end', () => {
     try {
       writeFileSync(join(dir, 'evil.csl'), doubling(14).replace('<citation><layout>', '<citation><layout>' + '<text macro="m14"/>'.repeat(200)));
       const start = performance.now();
-      await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      const { warnings } = await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
       expect(performance.now() - start).toBeLessThan(5000);
+      // Said, not dropped without a word
+      expect(warnings.some(warning => warning.includes('was refused'))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

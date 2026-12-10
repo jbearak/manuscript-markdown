@@ -451,6 +451,23 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('DOCX→MD
   }
 });
 
+// A .bib refused after the .md was written left a .md without it
+test.skipIf(process.platform === 'win32')('DOCX→MD --force writes no .md where the .bib it writes is no regular file', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const { spawnSync } = await import('child_process');
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { docx } = await convertMdToDocx('See [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n' });
+    fs.writeFileSync(path.join(tempDir, 'paper.docx'), docx);
+    if (spawnSync('mkfifo', [path.join(tempDir, 'paper.bib')]).status !== 0) return;
+    fs.writeFileSync(path.join(tempDir, 'paper.md'), 'old\n');
+    await expect(runCli([path.join(tempDir, 'paper.docx'), '--force'])).rejects.toThrow(/not a regular file/);
+    expect(fs.readFileSync(path.join(tempDir, 'paper.md'), 'utf8')).toBe('old\n');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 // A folder can hold its output's name as a symlink to a file elsewhere,
 // which --force wrote through, over that file
 test.skipIf(process.platform === 'win32')('--force replaces an output that is a symlink, leaving the file it points to', async () => {

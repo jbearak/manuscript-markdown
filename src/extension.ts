@@ -258,6 +258,12 @@ async function writeFileThroughSymlink(symlinkUri: vscode.Uri, data: Uint8Array)
 	} catch {
 		realPath = symlinkUri.fsPath;
 	}
+	// Not through to a device or FIFO, as /dev/null, which takes the bytes
+	// and keeps none, so export would say it saved what it didn't
+	const target = await fs.promises.stat(realPath).catch(() => undefined);
+	if (target && !target.isFile()) {
+		throw new Error('"' + path.basename(symlinkUri.fsPath) + '" points to something that is not a regular file: ' + realPath);
+	}
 
 	// Tier 1: VS Code virtual FS (works if target is inside the sandbox)
 	const realUri = vscode.Uri.file(realPath);

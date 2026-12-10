@@ -122,6 +122,9 @@ function csl(): CiteprocNamespace | undefined {
 export interface CreateEngineResult {
   engine?: CiteprocEngine;
   styleNotFound?: boolean;
+  /** The style was found but refused: one citeproc can't read as XML, or
+   *  whose macros expand past MAX_MACRO_EXPANSION */
+  styleRefused?: boolean;
 }
 
 /**
@@ -166,7 +169,7 @@ export function createCiteprocEngineLocal(
   }
 
   const engine = buildEngine(entries, styleXml, locale);
-  return engine ? { engine } : {};
+  return engine ? { engine } : { styleRefused: true };
 }
 
 /**
@@ -189,7 +192,7 @@ export async function createCiteprocEngineAsync(
   }
 
   const engine = buildEngine(entries, styleXml, locale);
-  return engine ? { engine } : {};
+  return engine ? { engine } : { styleRefused: true };
 }
 
 /** An item's data as citeproc gets it, with each name the reader read a

@@ -2801,6 +2801,11 @@ function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): numbe
   const tooLarge = () => new Error('A table is too large to write to Word: ' + rows.length + ' rows, from ' + sourceCells + ' cells');
   let walked = 0;
   let totalCols = 0;
+  // The cells export adds: a rowspan's continuation in each row it covers,
+  // and the empty ones after each row's last, to the widest; not the
+  // columns a colspan covers, which its one cell does
+  let continuations = 0;
+  const rowEnds: number[] = [];
   const simMerge = new Map<number, { remaining: number; colspan: number }>();
   for (const row of rows) {
     let gridCol = 0;
@@ -2810,6 +2815,7 @@ function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): numbe
       // Skip columns occupied by pending vertical merges
       let pending = simMerge.get(gridCol);
       while (pending && pending.remaining > 0) {
+        continuations++;
         pending.remaining--;
         if (pending.remaining === 0) simMerge.delete(gridCol);
         gridCol += pending.colspan;
@@ -2826,11 +2832,13 @@ function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): numbe
     // Skip any trailing columns still occupied by merges
     let pending = simMerge.get(gridCol);
     while (pending && pending.remaining > 0) {
+      continuations++;
       pending.remaining--;
       if (pending.remaining === 0) simMerge.delete(gridCol);
       gridCol += pending.colspan;
       pending = simMerge.get(gridCol);
     }
+    rowEnds.push(gridCol);
     if (gridCol > totalCols) totalCols = gridCol;
     walked += gridCol;
     if (walked > limit) throw tooLarge();
@@ -2839,7 +2847,8 @@ function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): numbe
   // And the cells past their own all the document's tables have written
   // no more than one table may: each table under its limit, many of them
   // were as large as one past it
-  const extra = rows.length * Math.max(totalCols, 1) - sourceCells;
+  let extra = continuations;
+  for (const end of rowEnds) extra += Math.max(totalCols, 1) - end;
   if (padding && extra > 0) {
     if (extra > padding.left) throw new Error('The document\u2019s tables are too large to write to Word: their rows would need more than ' + MAX_EMBED_CELLS + ' cells they don\u2019t have');
     padding.left -= extra;
@@ -5099,6 +5108,9 @@ export async function convertMdToDocx(
       }
     }
 
+    if (result.styleRefused) {
+      earlyWarnings.push(`CSL style "${styleName}" was refused, as it isn't XML or its macros expand too far. Export completed without CSL citation formatting.`);
+    }
     citeprocEngine = result.engine;
     // updateItems() is deferred until after the cited-keys pre-scan below
     // so that citation numbers reflect document order, not bib-file order.
