@@ -4,6 +4,7 @@
 // follow the same cascade but do not accept a sourceDir option.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'fs';
 import { readRegularFileSync } from './regular-file';
+import { isForeignNetworkPath } from './network-path';
 import { access } from 'fs/promises';
 import { join, isAbsolute, dirname } from 'path';
 
@@ -292,8 +293,10 @@ export async function isCslAvailableAsync(
     }
   }
 
-  // Check as file path (absolute or relative to sourceDir)
+  // Check as file path (absolute or relative to sourceDir), but not one
+  // on another machine, which the language server checks on open
   if (isAbsolute(name) || name.endsWith('.csl')) {
+    if (isForeignNetworkPath(name, options?.sourceDir)) return false;
     if (await fileExists(name)) return true;
     if (options?.sourceDir && !isAbsolute(name)) {
       if (await fileExists(join(options.sourceDir, name))) return true;

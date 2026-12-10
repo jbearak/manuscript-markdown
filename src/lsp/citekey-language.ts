@@ -8,6 +8,7 @@ import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } fro
 import { computeCodeRegions, isInsideCodeRegion, type CodeRegion } from '../code-regions';
 import { Frontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
 import { scanCrossRefs } from './crossref-language';
+import { isForeignNetworkPath } from '../network-path';
 
 // --- Implementation notes ---
 // - BibTeX key offsets: locate keys starting after opening `{`, not first substring match
@@ -449,7 +450,9 @@ function bibliographyCandidates(
 	const basePath = markdownPath.replace(/\.md$/i, '');
 	const candidates = bibliography ? writtenBibliographyCandidates(bibliography, path.dirname(basePath), workspaceRootPaths) : [];
 	if (fallback) candidates.push(basePath + '.bib');
-	return [...new Set(candidates)];
+	// None on another machine: the server reads these on open, before the
+	// user does anything (see isForeignNetworkPath)
+	return [...new Set(candidates)].filter(c => !isForeignNetworkPath(c, markdownPath));
 }
 
 async function firstExistingFileAsync(candidates: readonly string[]): Promise<string | undefined> {
