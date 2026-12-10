@@ -2189,6 +2189,21 @@ describe('Custom Styles — Preview Plugin', () => {
     expect(html).toContain('margin-top: 12pt');
   });
 
+  it('writes a font name as a CSS string that ends neither the declaration nor the <style>', () => {
+    const md = [
+      '---',
+      'styles:',
+      '  pullquote:',
+      '    font: Evil"; } body { display: none } </style><a href="https://example.com">x</a><style>',
+      '---',
+      '',
+      'Hello',
+    ].join('\n');
+    const html = renderWithPlugin(md, 'github');
+    const style = html.slice(html.indexOf('.ms-custom-style-pullquote'));
+    expect(style.slice(0, style.indexOf('</style>'))).toMatch(/^\.ms-custom-style-pullquote p \{ font-family: "Evil[^"<;{}]*"; \}\n$/);
+  });
+
   it('generates zero text-indent for paragraph-indent: none', () => {
     const md = [
       '---',

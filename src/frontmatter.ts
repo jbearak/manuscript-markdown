@@ -647,7 +647,9 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
 
     // Handle nested `styles:` block specially
     if (key === 'styles') {
-      const styles: Record<string, CustomStyleDef> = {};
+      // Null prototype and own-key lookups: a style named __proto__ in an
+      // untrusted file must not reach Object.prototype.
+      const styles: Record<string, CustomStyleDef> = Object.create(null);
       let currentName: string | undefined;
       let nameIndent = -1; // indent of the first style-name line (auto-detected)
       // Scan subsequent indented lines
@@ -668,7 +670,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (indent <= nameIndent) {
           // Style name level
           currentName = innerKey;
-          if (!styles[currentName]) styles[currentName] = {};
+          if (!Object.hasOwn(styles, currentName)) styles[currentName] = {};
         } else if (currentName) {
           // Property level (4-space indent)
           const def = styles[currentName];

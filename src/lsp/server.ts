@@ -1194,6 +1194,8 @@ async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undef
 
 	try {
 		const stat = await fsp.stat(bibPath);
+		// A frontmatter path can name /dev/zero or a FIFO, whose read never ends
+		if (!stat.isFile()) return undefined;
 		const cached = bibCache.get(cacheKey);
 		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
 			return cached;

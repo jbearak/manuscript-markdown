@@ -4,8 +4,8 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
 import { formatTableNumbers } from './table-number-format';
@@ -19,7 +19,7 @@ import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
-import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
+import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { preprocessEmbedsTracked } from './embed-preprocess';
 import { xmlInteger } from './xml-elements';
@@ -1948,7 +1948,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
       // Read file
       let fileData: Uint8Array;
       try {
-        fileData = new Uint8Array(readFileSync(absPath));
+        fileData = new Uint8Array(readRegularFileSync(absPath));
       } catch (err: unknown) {
         const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
         const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
@@ -1958,6 +1958,10 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
         } else {
           state.warnings.push(IMAGE_WARNINGS.readError(src, errorMessage));
         }
+        return generateUnembeddedImageRun(run, deleted);
+      }
+      if (!hasImageSignature(fileData)) {
+        state.warnings.push(IMAGE_WARNINGS.notAnImage(src));
         return generateUnembeddedImageRun(run, deleted);
       }
       const mediaFilename = 'image' + state.imageMediaPaths.size + '.' + ext;
@@ -5794,7 +5798,9 @@ export async function convertMdToDocx(
     pushAll(customProps, frontmatterFieldOrderProps(fieldOrder));
     pushAll(customProps, frontmatterLayoutProps(unusedFrontmatter));
     pushAll(customProps, bibKeyOrderProps(bibEntries));
-    pushAll(customProps, bibDataProps(options?.bibtex));
+    // The bibliography's text only where it's one: the frontmatter can name
+    // any file, whose text would go to whoever gets the .docx
+    pushAll(customProps, bibDataProps(bibEntries && bibEntries.size > 0 ? options?.bibtex : undefined));
     pushAll(customProps, bibliographyPathProps(frontmatter));
     // The template's properties its copied headers' and footers' fields show,
     // after export's own, which keep their pids

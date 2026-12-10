@@ -47,6 +47,28 @@ export function getImageContentType(ext: string): string | undefined {
   return IMAGE_CONTENT_TYPES[ext.toLowerCase()];
 }
 
+/** Whether `data` is a PNG, JPEG, GIF or SVG image, as a file must be
+ *  before export copies it into the .docx: an image path, or a symlink a
+ *  repository holds, can name any file, as a key or a password store. Of
+ *  any of these formats, whatever its name says, as a picture Word named
+ *  .jpg can hold a PNG */
+export function hasImageSignature(data: Uint8Array): boolean {
+  const starts = (...bytes: number[]) => data.length >= bytes.length && bytes.every((b, i) => data[i] === b);
+  return starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    || starts(0xff, 0xd8, 0xff)
+    || starts(0x47, 0x49, 0x46, 0x38)
+    || SVG_ROOT_RE.test(new TextDecoder().decode(data.subarray(0, 65536)));
+}
+
+// An <svg root element, or one with a prefix, as <svg:svg, after what can
+// come before it: a byte order mark, the XML declaration, comments,
+// processing instructions and a doctype,
+// whose internal subset can hold a >, and a ] or a quote in a comment.
+// Each ends at its first terminator, which none can match past, so no
+// markup between can be skipped; and no two parts match the same text, so
+// a long prefix takes linear time
+const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?(?:[^?]|\?(?!>))*\?>\s*|<!--(?:[^-]|-(?!->))*-->\s*|<!DOCTYPE[^[>]*(?:\[(?:<!--(?:[^-]|-(?!->))*-->|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?)|"[^"]*"|'[^']*'|[^\]"'<])*\][ \t\r\n]*)?>\s*)*<(?:[A-Za-z_][\w.-]*:)?svg[\s>/]/i;
+
 export function readImageDimensions(data: Uint8Array, format: string): { width: number; height: number } | null {
   const fmt = format.toLowerCase();
   
@@ -173,6 +195,7 @@ export function resolveImageFilename(docPrName: string | undefined, mediaFilenam
 
 export const IMAGE_WARNINGS = {
   notFound: (path: string): string => 'Image not found: ' + path,
+  notAnImage: (path: string): string => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + path,
   unsupportedFormat: (ext: string, path: string): string => 'Unsupported image format (' + ext + ') for: ' + path,
   readError: (path: string, error: string): string => 'Error reading dimensions for ' + path + ': ' + error,
   missingMedia: (rId: string, target: string): string => 'Relationship ' + rId + ' points to missing media: ' + target,

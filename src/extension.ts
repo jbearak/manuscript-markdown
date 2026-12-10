@@ -21,6 +21,7 @@ import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx, hasCitations } from './md-to-docx';
 import * as fs from 'fs';
 import * as path from 'path';
+import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
 import type { EmbedResolver } from './embed-preprocess';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
@@ -147,7 +148,7 @@ const embedResolver: EmbedResolver = {
 				cached.checkedAt = now;
 				return cached.content;
 			}
-			const content = new Uint8Array(fs.readFileSync(absolutePath));
+			const content = new Uint8Array(readRegularFileSync(absolutePath));
 			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
 			return content;
 		} catch {
@@ -738,7 +739,7 @@ export function activate(context: vscode.ExtensionContext) {
 					// conflict dialog, but the cost is a single file read and the
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
-					existingBibtex = await fileExists(existingBibUri)
+					existingBibtex = await regularFileExists(existingBibUri.fsPath)
 						? new TextDecoder().decode(await vscode.workspace.fs.readFile(existingBibUri))
 						: undefined;
 				}
@@ -1597,21 +1598,33 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 	const resolved = await resolveExistingBibliographyPath(
 		bibliography,
 		mdDir,
-		async (candidatePath) => fileExists(vscode.Uri.file(candidatePath)),
+		async (candidatePath) => regularFileExists(candidatePath),
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
 	return new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.file(resolved)));
 }
 
+/** Whether the symlink at `linkPath` leads to a file inside `dir` or a
+ *  workspace folder, false for one that leads nowhere */
+async function symlinkTargetInside(linkPath: string, dir: string): Promise<boolean> {
+	const target = await canonicalPath(linkPath);
+	return target !== undefined && await insideDocumentFolders(target, dir);
+}
+
+/** Whether the canonical path `target` is inside `dir` or a workspace folder */
+async function insideDocumentFolders(target: string, dir: string): Promise<boolean> {
+	const dirs = (await Promise.all([dir, ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(d => canonicalPath(d))))
+		.filter((d): d is string => d !== undefined);
+	return isPathInsideAny(target, dirs);
+}
+
 /** The .docx being converted chooses where its bibliography is written,
  *  through the bibliography: it carries; before writing it outside the
  *  Markdown's folder and the workspace, ask, naming the full path. */
 async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
-	const dirs = (await Promise.all([path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(dir => canonicalPath(dir))))
-		.filter((dir): dir is string => dir !== undefined);
 	const target = await canonicalPath(bibUri.fsPath);
-	if (target !== undefined && isPathInsideAny(target, dirs)) { return true; }
+	if (target !== undefined && await insideDocumentFolders(target, path.dirname(mdUri.fsPath))) { return true; }
 	const choice = await vscode.window.showWarningMessage(
 		target === undefined
 			? 'The converted document puts its bibliography at "' + bibUri.fsPath + '", through a symlink to a file that doesn\'t exist. Write it there?'
@@ -1780,7 +1793,7 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 	const resolved = await resolveDocumentBibliography(
 		metadata.bibliography,
 		basePath,
-		async candidatePath => fileExists(vscode.Uri.file(candidatePath)),
+		async candidatePath => regularFileExists(candidatePath),
 		workspaceRootPath()
 	);
 	if (resolved) {
@@ -1830,7 +1843,7 @@ function docxUriForSource(sourceUri: vscode.Uri, format: ExportFormat = 'docx'):
 	return vscode.Uri.file(getOutputBasePath(sourceUri.fsPath) + '.' + format);
 }
 
-async function resolveDocxOutputUri(
+export async function resolveDocxOutputUri(
 	candidate: DocxOutputCandidate,
 	format: ExportFormat = 'docx'
 ): Promise<DocxOutputResolution | undefined> {
@@ -1844,10 +1857,12 @@ async function resolveDocxOutputUri(
 
 	// exportToWordExistingFile skips the dialog below: 'replace' writes a
 	// symlink's target (Replace Target), 'replaceSymlink' unlinks it first;
-	// either overwrites a regular file.
+	// either overwrites a regular file. A workspace's settings can choose
+	// 'replace', so a symlink to a file outside the Markdown's folder and
+	// the workspace still asks, as the repository may have put it there.
 	const existingFile = vscode.workspace.getConfiguration('manuscriptMarkdown')
 		.get<'ask' | 'replace' | 'replaceSymlink'>('exportToWordExistingFile', 'ask');
-	if (existingFile === 'replace') {
+	if (existingFile === 'replace' && !(docxIsSymlink && !await symlinkTargetInside(docxUri.fsPath, path.dirname(basePath)))) {
 		return { uri: docxUri, unlinkSymlink: false, writeThrough: docxIsSymlink };
 	}
 	if (existingFile === 'replaceSymlink') {
@@ -2038,6 +2053,16 @@ export function deactivate(): Thenable<void> | undefined {
 	return stopLanguageClient();
 }
 
+/** Whether `fsPath` is a regular file, as a bibliography the frontmatter
+ *  names must be before it's read: /dev/zero or a FIFO would never finish. */
+async function regularFileExists(fsPath: string): Promise<boolean> {
+	try {
+		return (await fs.promises.stat(fsPath)).isFile();
+	} catch {
+		return false;
+	}
+}
+
 async function fileExists(uri: vscode.Uri): Promise<boolean> {
 	try {
 		await vscode.workspace.fs.stat(uri);
@@ -2215,7 +2240,7 @@ async function resolveCommandBibliography(uri?: vscode.Uri): Promise<vscode.Uri 
 	const resolved = await resolveDocumentBibliographyPath(
 		metadata.bibliography,
 		basePath,
-		async candidatePath => fileExists(vscode.Uri.file(candidatePath)),
+		async candidatePath => regularFileExists(candidatePath),
 		workspaceRootPath()
 	);
 	if (resolved !== undefined) {

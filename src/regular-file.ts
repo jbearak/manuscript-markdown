@@ -1,0 +1,17 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'fs';
+
+/** The bytes of the file at `path`, which must be a regular file, as a path
+ *  an untrusted document names can be /dev/zero or a FIFO, whose read never
+ *  ends. Opened without blocking, as opening a FIFO waits for a writer, and
+ *  checked once open, so nothing can be swapped in between. */
+export function readRegularFileSync(path: string): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw Object.assign(new Error('Not a regular file: ' + path), { code: 'ENOTFILE' });
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}

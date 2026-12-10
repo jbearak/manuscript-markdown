@@ -5032,7 +5032,9 @@ export async function extractFrontmatterBlankLines(data: Uint8Array | JSZip): Pr
       if (child['vt:lpwstr'] !== undefined) {
         const raw = nodeText(asXmlNodes(child['vt:lpwstr'])).trim();
         const n = parseInt(raw, 10);
-        if (!isNaN(n) && n >= 0) return n;
+        // At most 100: the count is the file's to say, and a billion
+        // would be a gigabyte of line ends
+        if (!isNaN(n) && n >= 0) return Math.min(n, 100);
       }
     }
   }
@@ -21959,12 +21961,19 @@ export async function convertDocx(
   let images: Map<string, Uint8Array> | undefined;
   if (imageFiles.entries.length > 0) {
     images = new Map();
+    // Each media part inflated once, however many names its pictures have:
+    // a file can give thousands of pictures of one large part each a name
+    const inflated = new Map<string, Uint8Array>();
     for (const entry of imageFiles.entries) {
       const mediaPath = mediaZipPath(entry.mediaPath);
-      const file = zip.file(mediaPath);
-      if (file) {
-        images.set(entry.outputFilename, await file.async('uint8array'));
+      let data = inflated.get(mediaPath);
+      if (!data) {
+        const file = zip.file(mediaPath);
+        if (!file) continue;
+        data = await file.async('uint8array');
+        inflated.set(mediaPath, data);
       }
+      images.set(entry.outputFilename, data);
     }
     if (images.size === 0) images = undefined;
   }

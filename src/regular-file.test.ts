@@ -1,0 +1,93 @@
+import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'child_process';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import JSZip from 'jszip';
+import { readRegularFileSync } from './regular-file';
+import { readBibliographyFile } from './preview/preview-citations';
+import { convertMdToDocx } from './md-to-docx';
+
+// A path an untrusted document names can be a device or a FIFO, whose read
+// never ends; each reader of such a path reads only a regular file.
+describe.skipIf(process.platform === 'win32')('reads of paths a document names', () => {
+  test('readRegularFileSync reads a file and refuses a device or a FIFO without blocking', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      writeFileSync(join(dir, 'a.txt'), 'abc');
+      expect(readRegularFileSync(join(dir, 'a.txt')).toString()).toBe('abc');
+      expect(() => readRegularFileSync('/dev/null')).toThrow(/Not a regular file/);
+      const fifo = join(dir, 'pipe');
+      if (spawnSync('mkfifo', [fifo]).status === 0) {
+        expect(() => readRegularFileSync(fifo)).toThrow(/Not a regular file/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the preview reads no bibliography that is not a regular file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      symlinkSync('/dev/null', join(dir, 'refs.bib'));
+      expect(readBibliographyFile(join(dir, 'paper.md'), 'refs.bib', undefined)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('export embeds no image that links to a device', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      symlinkSync('/dev/null', join(dir, 'x.png'));
+      const { docx, warnings } = await convertMdToDocx('![](x.png)\n', { sourceDir: dir });
+      const zip = await JSZip.loadAsync(docx);
+      expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/'))).toEqual([]);
+      expect(warnings.join('\n')).toMatch(/x\.png/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('export embeds no file named as an image that is not one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    writeFileSync(join(dir, 'key.png'), '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n');
+    writeFileSync(join(dir, 'key.svg'), 'password=hunter2\n');
+    writeFileSync(join(dir, 'page.svg'), '<html><body>secret <svg></svg></body></html>');
+    writeFileSync(join(dir, 'skip.svg'), '<!-- a --><html>secret<!-- b --><svg></svg></html>');
+    writeFileSync(join(dir, 'tail.svg'), '<!DOCTYPE x [] secret text ><svg></svg>');
+    // A PNG of another name, and an SVG with a prolog, are pictures
+    writeFileSync(join(dir, 'photo.jpg'), Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0)));
+    writeFileSync(join(dir, 'ok.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- c -->\n<!DOCTYPE svg [<!-- Author\'s note --><!ENTITY a "Pressure [kPa]">]>\n<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    writeFileSync(join(dir, 'prefixed.svg'), '<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    const { docx, warnings } = await convertMdToDocx('![](key.png) ![](key.svg) ![](page.svg) ![](skip.svg) ![](tail.svg) ![](photo.jpg) ![](ok.svg) ![](prefixed.svg)\n', { sourceDir: dir });
+    const zip = await JSZip.loadAsync(docx);
+    expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(3);
+    expect(warnings.filter(w => w.startsWith('Not embedded'))).toEqual(['key.png', 'key.svg', 'page.svg', 'skip.svg', 'tail.svg'].map(f => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + f));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('export stores no bibliography text that holds no entries', async () => {
+  const secret = 'aws_secret_access_key = abc123\n';
+  const { docx } = await convertMdToDocx('Text.\n', { bibtex: secret });
+  const custom = await (await JSZip.loadAsync(docx)).file('docProps/custom.xml')?.async('string') ?? '';
+  expect(custom).not.toContain('MANUSCRIPT_BIB_DATA_');
+  expect(custom).not.toContain('abc123');
+  // and a .bib's, as before
+  const bib = '@article{a, title={T}}\n';
+  const kept = await (await JSZip.loadAsync((await convertMdToDocx('Text.\n', { bibtex: bib })).docx)).file('docProps/custom.xml')!.async('string');
+  expect(kept).toContain('MANUSCRIPT_BIB_DATA_');
+});
+
+test('reads a long run of doctype in linear time', async () => {
+  const { hasImageSignature } = await import('./image-utils');
+  const start = performance.now();
+  expect(hasImageSignature(new TextEncoder().encode('<!DOCTYPE' + ' '.repeat(65536)))).toBe(false);
+  expect(hasImageSignature(new TextEncoder().encode('<!DOCTYPE svg [' + ' '.repeat(65536)))).toBe(false);
+  // (under 1 ms here; 600 ms when quadratic)
+  expect(performance.now() - start).toBeLessThan(150);
+});

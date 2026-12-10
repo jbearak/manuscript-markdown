@@ -67,3 +67,14 @@ describe('maskFrontmatter', () => {
     expect(maskFrontmatter(markdown)).toBe(markdown);
   });
 });
+
+describe('styles: from an untrusted file', () => {
+  it('reads a style named __proto__ without writing to Object.prototype', () => {
+    const md = '---\nstyles:\n  __proto__:\n    font: Evil\n    font-size: 99\n---\n\nBody\n';
+    const { metadata } = parseFrontmatter(md);
+    expect(({} as Record<string, unknown>).font).toBeUndefined();
+    expect(({} as Record<string, unknown>).fontSize).toBeUndefined();
+    expect(Object.hasOwn(metadata.styles!, '__proto__')).toBe(true);
+    expect(metadata.styles!['__proto__'].font).toBe('Evil');
+  });
+});

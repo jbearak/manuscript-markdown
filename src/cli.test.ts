@@ -390,3 +390,63 @@ test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === 'win32')('MD→DOCX reads no bibliography or embed that links to a device', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  const { error } = console;
+  const errors: string[] = [];
+  try {
+    fs.symlinkSync('/dev/null', path.join(tempDir, 'refs.bib'));
+    fs.symlinkSync('/dev/null', path.join(tempDir, 'data.csv'));
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, '---\nbibliography: refs.bib\n---\n\nSee [@a].\n\n<!-- embed: data.csv -->\n');
+    console.error = (line: unknown) => { errors.push(String(line)); };
+    await runCli([inputPath]);
+    expect(errors.join('\n')).toContain('Bibliography "refs.bib" not found');
+    const zip = await JSZip.loadAsync(fs.readFileSync(path.join(tempDir, 'paper.docx')));
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('could not embed data.csv');
+  } finally {
+    console.error = error;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// A sidecar .bib can be a FIFO, whose read waits for a writer forever; run
+// in a process of its own, so a hang is a failure, not a stuck suite
+test.skipIf(process.platform === 'win32')('MD→DOCX and DOCX→MD read no sidecar .bib that is a FIFO', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const { spawnSync } = await import('child_process');
+    if (spawnSync('mkfifo', [path.join(tempDir, 'paper.bib')]).status !== 0) return;
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, 'See [@a].\n');
+    const cli = path.join(import.meta.dir, 'cli.ts');
+    const run = (args: string[]) => spawnSync(process.execPath, [cli, ...args], { timeout: 15000, encoding: 'utf8' });
+    const toDocx = run([inputPath]);
+    expect(toDocx.signal).toBeNull();
+    expect(toDocx.status).toBe(0);
+    fs.renameSync(path.join(tempDir, 'paper.docx'), path.join(tempDir, 'other.docx'));
+    fs.renameSync(path.join(tempDir, 'paper.bib'), path.join(tempDir, 'other.bib'));
+    const toMd = run([path.join(tempDir, 'other.docx'), '--force']);
+    expect(toMd.signal).toBeNull();
+    expect({ status: toMd.status, stderr: toMd.stderr }).toEqual({ status: 0, stderr: expect.any(String) });
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}, 60000);
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('DOCX→MD --force stops at a sidecar .bib it can\'t read, rather than write over it', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    fs.writeFileSync(path.join(tempDir, 'paper.docx'), (await convertMdToDocx('Text.\n')).docx);
+    const bib = path.join(tempDir, 'paper.bib');
+    fs.writeFileSync(bib, '@article{kept, title={K}}\n');
+    fs.chmodSync(bib, 0o000);
+    await expect(runCli([path.join(tempDir, 'paper.docx'), '--force'])).rejects.toThrow(/EACCES/);
+    fs.chmodSync(bib, 0o600);
+    expect(fs.readFileSync(bib, 'utf8')).toContain('kept');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

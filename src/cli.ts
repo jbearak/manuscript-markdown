@@ -1,8 +1,24 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { readRegularFileSync } from './regular-file';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
+
+/** The text of the .bib at `p`, if it's a regular file: a path the
+ *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
+ *  Missing is none; a file there that can't be read is an error, as
+ *  before, so a forced import doesn't write over entries it never read */
+function readBibIfRegular(p: string): string | undefined {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
+    throw err;
+  }
+  return stat.isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
+}
 
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
@@ -255,7 +271,7 @@ async function runDocxToMd(options: CliOptions) {
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
   // (Without --force, assertNoDocxToMdConflicts above would have thrown.)
-  const existingBibtex = fs.existsSync(bibPath) ? fs.readFileSync(bibPath, 'utf-8') : undefined;
+  const existingBibtex = readBibIfRegular(bibPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
@@ -329,16 +345,16 @@ async function runMdToDocx(options: CliOptions) {
       }
       let found = false;
       for (const c of candidates) {
-        if (fs.existsSync(c)) {
-          bibtex = fs.readFileSync(c, 'utf8');
+        bibtex = readBibIfRegular(c);
+        if (bibtex !== undefined) {
           found = true;
           break;
         }
       }
       if (!found) {
         // Fallback to default
-        if (fs.existsSync(defaultBibPath)) {
-          bibtex = fs.readFileSync(defaultBibPath, 'utf8');
+        bibtex = readBibIfRegular(defaultBibPath);
+        if (bibtex !== undefined) {
           if (hasCitations(markdown)) {
             console.error(`Warning: Bibliography "${metadata.bibliography}" not found; using ${inputBase}.bib`);
           }
@@ -346,8 +362,8 @@ async function runMdToDocx(options: CliOptions) {
           console.error(`Warning: Bibliography "${metadata.bibliography}" not found and no default .bib file exists`);
         }
       }
-    } else if (fs.existsSync(defaultBibPath)) {
-      bibtex = fs.readFileSync(defaultBibPath, 'utf8');
+    } else {
+      bibtex = readBibIfRegular(defaultBibPath);
     }
   }
 
@@ -376,7 +392,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const embedResolver: import('./embed-preprocess').EmbedResolver = {
     readFile(absolutePath: string): Uint8Array | null {
-      try { return new Uint8Array(fs.readFileSync(absolutePath)); }
+      try { return new Uint8Array(readRegularFileSync(absolutePath)); }
       catch { return null; }
     },
     resolveRelative(basePath: string, relativePath: string): string {
