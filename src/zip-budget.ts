@@ -98,7 +98,7 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
  * or ZIP64 size, SheetJS allocates before it inflates. Each part counts the
  * larger of that size and the bytes inflation gives. An archive this can't
  * walk is rejected, so a part this skips is never one SheetJS reads.
- * Returns the bytes it counted.
+ * Returns the bytes it counted, and its stored parts'.
  */
 export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): number {
   const fail = (why: string): never => { throw new Error('The workbook is ' + why); };
@@ -127,6 +127,7 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
   const count = u16(eocd + 8);
   let entry = u32(eocd + 16);
   let left = limit;
+  let stored = 0;
   for (let k = 0; k < count; k++) {
     const nameLength = u16(entry + 28), extraLength = u16(entry + 30), commentLength = u16(entry + 32);
     const local = u32(entry + 42);
@@ -142,7 +143,9 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
       if (localZip64?.usz) usz = localZip64.usz;
       if (centralZip64?.usz) usz = centralZip64.usz;
     }
-    if (method !== 8) continue; // stored data is no larger than the file; SheetJS rejects other methods
+    // Stored data is no larger than the file, so not checked, but counted;
+    // SheetJS rejects other methods
+    if (method !== 8) { stored += Math.min(usz, data.length); continue; }
     if (usz > left) fail('too large once decompressed');
     let inflated = 0;
     try {
@@ -153,5 +156,5 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
     if (inflated > left) fail('too large once decompressed');
     left -= Math.max(usz, inflated);
   }
-  return limit - left;
+  return limit - left + stored;
 }

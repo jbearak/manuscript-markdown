@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
-import { gifToPng, imageFormat } from './images';
+import { gifPixels, gifToPng, imageFormat } from './images';
 import { fastestRun } from '../test-timing';
 import { compileSvg, fontFamilies, markerVertices, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
@@ -347,6 +347,8 @@ describe('GIF images', () => {
     const writer = new GifWriter(buf, 16384, 16384, { palette: [0, 0xffffff] });
     writer.addFrame(0, 0, 1, 1, [1]);
     expect(() => gifToPng(buf.subarray(0, writer.end()))).toThrow('GIF too large');
+    // Before its pixels are charged to the document's
+    expect(() => gifPixels(buf.subarray(0, writer.end()))).toThrow('GIF too large');
   });
 
   it('reads the first frame as a PNG, with its transparency', async () => {

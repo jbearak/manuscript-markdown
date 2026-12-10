@@ -631,6 +631,22 @@ describe('the cells a document embeds', () => {
     expect([tables(out), out.match(/embeds would read more than 128 MB/g)?.length]).toEqual([2, 3]);
   });
 
+  it('asks for no more bytes than the document has left', () => {
+    const asked: number[] = [];
+    const sized: EmbedResolver = {
+      readFile: (_p, maxBytes = Infinity) => {
+        asked.push(maxBytes);
+        const data = new TextEncoder().encode('h\n' + 'x'.repeat(1000) + '\n');
+        if (data.byteLength > maxBytes) throw Object.assign(new Error('too large'), { code: 'EFBIG' });
+        return data;
+      },
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(3), sized, '/docs/paper.md', { cellBudget: { left: 1000, input: 2500 } });
+    expect(asked).toEqual([2500, 1497, 494]);
+    expect([tables(out), out.match(/embeds would read more than 128 MB/g)?.length]).toEqual([2, 1]);
+  });
+
   it('counts a file\'s bytes where it gives no table', () => {
     // A refused cell charged nothing, so each copy split it again
     const breaks: EmbedResolver = {

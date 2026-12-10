@@ -30,27 +30,33 @@ export const MAX_XLSX_INFLATED = 128 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is
  *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,
- *  and within `input`'s bytes, which it is charged: as many as it inflates
- *  to, which is what its read costs, or else its own. Past `input`, all of
- *  it is spent, as checking a workbook inflates it */
+ *  and within `input`'s bytes, which it is charged: its own, before it's
+ *  checked, and as many more as it inflates to, which is what its read
+ *  costs. Past `input`, or MAX_XLSX_INFLATED, all of `input` is spent, as
+ *  checking it inflated that much */
 export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }): XLSX.WorkBook {
-  let size = data.byteLength;
+  const raw = data.byteLength;
+  if (input) {
+    if (raw > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
+    input.left -= raw;
+  }
   if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
-    const limit = input ? Math.min(MAX_XLSX_INFLATED, Math.max(0, input.left)) : MAX_XLSX_INFLATED;
+    const limit = input ? Math.min(MAX_XLSX_INFLATED, input.left + raw) : MAX_XLSX_INFLATED;
+    let size: number;
     try {
-      // Its stored parts aren't counted, but are no larger than the file
-      size = Math.max(size, checkZipWithinBudgetSync(data, limit));
+      size = checkZipWithinBudgetSync(data, limit);
     } catch (e) {
-      if (input && limit < MAX_XLSX_INFLATED && e instanceof Error && e.message.includes('too large once decompressed')) {
+      if (input && e instanceof Error && e.message.includes('too large once decompressed')) {
         input.left = 0;
-        throw new Error(TOO_MUCH_EMBED_INPUT);
+        if (limit < MAX_XLSX_INFLATED) throw new Error(TOO_MUCH_EMBED_INPUT);
       }
       throw e;
     }
-  }
-  if (input) {
-    if (size > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
-    input.left -= size;
+    if (input) {
+      const more = Math.max(0, size - raw);
+      if (more > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
+      input.left -= more;
+    }
   }
   // A Buffer over the same bytes, whose slices SheetJS's unzip takes as
   // views: a Uint8Array's it copies, per directory entry, which entries

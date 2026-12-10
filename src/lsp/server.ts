@@ -899,7 +899,10 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	// MAX_DOCUMENT_EMBED_INPUT), and each workbook read once: a directive is
 	// a line, and each would read its file again
 	const input = { left: MAX_DOCUMENT_EMBED_INPUT };
-	const workbooks = new Map<string, import('@e965/xlsx').WorkBook>();
+	// What the check uses of each: its sheets' names and its named ranges,
+	// or why it couldn't be read
+	type WorkbookNames = { SheetNames: string[]; Names: unknown } | Error;
+	const workbooks = new Map<string, WorkbookNames>();
 
 	let offset = 0;
 	for (let i = 0; i < lines.length; i++) {
@@ -942,12 +945,19 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
 								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
-								let wb = workbooks.get(absPath);
-								if (!wb) {
-									const data = new Uint8Array(await fsp.readFile(absPath));
-									wb = readWorkbook(data, {}, input);
-									workbooks.set(absPath, wb);
+								let book = workbooks.get(absPath);
+								if (!book) {
+									try {
+										if (stat.size > input.left) throw new Error('not read: the document\u2019s embeds would read too much');
+										const read = readWorkbook(new Uint8Array(await fsp.readFile(absPath)), {}, input);
+										book = { SheetNames: read.SheetNames, Names: read.Workbook?.Names };
+									} catch (e) {
+										book = e instanceof Error ? e : new Error(String(e));
+									}
+									workbooks.set(absPath, book);
 								}
+								if (book instanceof Error) throw book;
+								const wb = { SheetNames: book.SheetNames, Workbook: { Names: book.Names } };
 
 								if (directive.sheet) {
 									const idx = Number(directive.sheet);

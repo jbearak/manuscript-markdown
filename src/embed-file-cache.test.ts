@@ -26,13 +26,17 @@ describe('the embed file cache', () => {
     }
   });
 
-  it('keeps a file larger than its bytes until the next read', () => {
+  it('keeps no file larger than its bytes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
     try {
       writeFileSync(join(dir, 'big.csv'), 'x'.repeat(2000));
       const files = createEmbedFileCache(1000);
+      writeFileSync(join(dir, 'a.csv'), 'a');
+      const a = files.resolver.readFile(join(dir, 'a.csv'));
       const big = files.resolver.readFile(join(dir, 'big.csv'));
-      expect(files.resolver.readFile(join(dir, 'big.csv'))).toBe(big);
+      expect(big?.length).toBe(2000);
+      expect(files.invalidate(join(dir, 'big.csv'))).toBe(false);
+      expect(files.resolver.readFile(join(dir, 'a.csv'))).toBe(a);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

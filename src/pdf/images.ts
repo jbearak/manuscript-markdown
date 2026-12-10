@@ -132,9 +132,12 @@ export function checkPngSize(data: Uint8Array): number {
 /** The bit depths each PNG color type allows */
 const PNG_DEPTHS: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
 
-/** The pixels of a GIF's screen, which gifToPng decodes its first frame on */
+/** The pixels of a GIF's screen, which gifToPng decodes its first frame
+ *  on, where it would decode it */
 export function gifPixels(data: Uint8Array): number {
   const reader = new GifReader(data);
+  const frame = reader.frameInfo(0);
+  if (reader.width * reader.height > MAX_IMAGE_PIXELS || frame.width * frame.height > MAX_IMAGE_PIXELS) throw new Error('GIF too large');
   return reader.width * reader.height;
 }
 

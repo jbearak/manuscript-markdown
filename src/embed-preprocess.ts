@@ -362,22 +362,23 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
     return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
   }
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, options?.maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
+  // Each read charged, before it's parsed, whatever it gives, a workbook as
+  // it inflates (see readWorkbook), and none read past what's left: twice
+  // the largest .dta, where a setting allows a larger one
+  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (options?.maxDtaFileSize ?? 0)) };
   let data: Uint8Array | null;
   try {
-    data = resolver.readFile(absolutePath, maxBytes);
+    data = resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
-    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file exceeds maximum size ('
-      + (maxBytes / 1_048_576).toFixed(1) + ' MB)</strong></p>';
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 '
+      + (input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)') + '</strong></p>';
   }
 
   if (!data) {
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file not found</strong></p>';
   }
-  // Each read charged before it's parsed, whatever it gives, a workbook as
-  // it inflates (see readWorkbook)
-  // Twice the largest .dta, where a setting allows a larger one
-  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (options?.maxDtaFileSize ?? 0)) };
+  // As a resolver that reads more than it's asked would
   if (ext !== '.xlsx') {
     if (data.byteLength > input.left) {
       return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 ' + TOO_MUCH_EMBED_INPUT + '</strong></p>';

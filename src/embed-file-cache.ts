@@ -31,11 +31,13 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 	};
 	const keep = (absolutePath: string, entry: { content: Uint8Array; mtime: number; checkedAt: number }): void => {
 		uncache(absolutePath);
+		// Not one larger than all of it, as a .dta setting allows
+		if (entry.content.byteLength > maxBytes) return;
 		cache.set(absolutePath, entry);
 		bytes += entry.content.byteLength;
-		// The least recently read first, but never the one just read
+		// The least recently read first
 		for (const key of cache.keys()) {
-			if (bytes <= maxBytes || key === absolutePath) break;
+			if (bytes <= maxBytes) break;
 			uncache(key);
 		}
 	};
