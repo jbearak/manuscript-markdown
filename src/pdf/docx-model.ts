@@ -11,6 +11,7 @@
 // Units: everything here is in points (twips / 20, half-points / 2,
 // eighths of a point / 8, EMUs / 12700).
 
+import { readsAsText } from '../zip-budget';
 import JSZip from 'jszip';
 import { posix } from 'path';
 import { pushAll } from '../arrays';
@@ -951,7 +952,9 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const reader = new Reader(styles, numbering, theme, media, rels);
   const partXml = new Map<string, Part>();
   for (const [id, target] of rels) {
-    if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '')) continue;
+    // Not a part a template copied that its budget counted as binary (see
+    // readsAsText), which XML reads whatever bytes come first
+    if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '') || !readsAsText(target)) continue;
     const node = parse(await text(target));
     if (node) partXml.set(id, { node, rels: await readRels(target) });
   }

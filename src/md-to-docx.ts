@@ -1,7 +1,7 @@
 import { citationStyleName, createCitationEngineLocal } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
-import { loadZipWithinBudget } from './zip-budget';
+import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { readFileSync } from 'fs';
@@ -489,7 +489,10 @@ async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateP
   }
   // The theme the document's relationship names, whatever its part's name,
   // as import reads it, which export writes as theme1.xml
-  const theme = zip.file(await relatedPartPath(zip, 'word/document.xml', 'theme') ?? 'word/theme/theme1.xml');
+  // None the budget counted as binary (see readsAsText), which export
+  // would read as XML once it's theme1.xml
+  const themePath = await relatedPartPath(zip, 'word/document.xml', 'theme') ?? 'word/theme/theme1.xml';
+  const theme = readsAsText(themePath) ? zip.file(themePath) : null;
   if (theme) parts.set('word/theme/theme1.xml', await theme.async('uint8array'));
 
   // The document-level <w:sectPr> (direct child of <w:body>), to preserve
