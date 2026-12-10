@@ -20,6 +20,20 @@ function readBibIfRegular(p: string): string | undefined {
   return stat.isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
 }
 
+/** Write an output file. --force replaces a symlink at `target` with the
+ *  file, as one a folder holds can point anywhere, and writing through it
+ *  would write over that file instead; O_NOFOLLOW refuses a link that
+ *  appears in between, where the platform has it */
+export function writeOutputFile(target: string, data: string | Uint8Array): void {
+  try {
+    if (fs.lstatSync(target).isSymbolicLink()) fs.unlinkSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
+  fs.writeFileSync(target, data, { flag: O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0) });
+}
+
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
 // - Output path: strip path.extname(inputPath) (actual-case) rather than hard-coded lowercase suffix
@@ -283,11 +297,11 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
-  fs.writeFileSync(mdPath, result.markdown);
+  writeOutputFile(mdPath, result.markdown);
   console.log(mdPath);
 
   if (result.bibtex) {
-    fs.writeFileSync(bibPath, result.bibtex);
+    writeOutputFile(bibPath, result.bibtex);
     console.log(bibPath);
   }
 
@@ -383,7 +397,10 @@ async function runMdToDocx(options: CliOptions) {
     }
     templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
   } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
-    templateDocx = new Uint8Array(fs.readFileSync(templateCandidate));
+    // Only a regular file: the .docx beside the source can be a FIFO,
+    // whose read never ends, and its conflict check comes after
+    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate)); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict
   assertNoMdToDocxConflict(outPath, options.force);
@@ -417,10 +434,10 @@ async function runMdToDocx(options: CliOptions) {
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
-    fs.writeFileSync(outPath, pdf.pdf);
+    writeOutputFile(outPath, pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else {
-    fs.writeFileSync(outPath, result.docx);
+    writeOutputFile(outPath, result.docx);
   }
   console.log(outPath);
 

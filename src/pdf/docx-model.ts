@@ -863,6 +863,11 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
   };
 }
 
+/** The most columns a section has: Word's widest page, 22 inches, holds 44
+ *  half an inch wide, and a template's page width is its own to say, so a
+ *  huge w:num on a huge page would be as many columns to lay out */
+const MAX_COLUMNS = 44;
+
 /**
  * A section's columns in a text `width`, as Word reads w:cols (see
  * fitColumns in md-to-docx-sections.ts): each w:col's width and the space
@@ -876,13 +881,13 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
   const out: Column[] = [];
   if (own.length && /^(0|false|off)$/i.test(attr(cols, 'equalWidth') ?? '')) {
     let x = 0;
-    for (const col of own) {
+    for (const col of own.slice(0, MAX_COLUMNS)) {
       const w = Math.max(0, xmlTwips(attr(col, 'w')) ?? 0) / 20;
       out.push({ x, width: w });
       x += w + Math.max(0, xmlTwips(attr(col, 'space')) ?? 0) / 20;
     }
   } else {
-    const n = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
+    const n = Math.min(MAX_COLUMNS, Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1)));
     const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
     const w = (width - (n - 1) * space) / n;
     if (n === 1 || w < 36) return one;
@@ -897,7 +902,7 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
  *  half an inch by default), or one, the text's width, where they'd be
  *  narrower than Word's narrowest, half an inch */
 function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode | undefined, width: number): Column[] | undefined {
-  const n = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
+  const n = Math.min(MAX_COLUMNS, Math.floor(num(attr(footnoteColumns, 'val')) ?? 0));
   if (!(n >= 1)) return undefined;
   const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
   const w = (width - (n - 1) * space) / n;

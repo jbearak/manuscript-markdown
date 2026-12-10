@@ -1924,11 +1924,12 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	}
 
 	const siblingDocxUri = docxUriForSource(input.sourceUri);
-	const siblingDocxExists = await fileExists(siblingDocxUri);
+	const siblingDocxIsFile = await isRegularFile(siblingDocxUri);
 
 	// Auto-use existing .docx as style template when no explicit template
-	// is provided; a PDF reuses it too, so it matches the Word export
-	if (!templateDocx && siblingDocxExists) {
+	// is provided; a PDF reuses it too, so it matches the Word export. Only
+	// a regular file: a FIFO there would hold the export forever
+	if (!templateDocx && siblingDocxIsFile) {
 		try {
 			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
 		} catch {
@@ -2058,6 +2059,15 @@ export function deactivate(): Thenable<void> | undefined {
 async function regularFileExists(fsPath: string): Promise<boolean> {
 	try {
 		return (await fs.promises.stat(fsPath)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/** Whether `uri` is a file, or a symlink to one, not a FIFO or device */
+async function isRegularFile(uri: vscode.Uri): Promise<boolean> {
+	try {
+		return ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.File) !== 0;
 	} catch {
 		return false;
 	}

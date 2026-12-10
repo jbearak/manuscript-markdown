@@ -291,4 +291,21 @@ describe('frontmatter', () => {
     expect(markdown).toContain('---\n' + '\n'.repeat(100) + 'Body.');
     expect(markdown.length).toBeLessThan(1000);
   });
+
+  test('repeats no other stored blank-line count past 100', async () => {
+    const { docx: exported } = await convertMdToDocx('Para.\n\n\n<!-- c -->\n\n\nAfter.\n\n> q\n\n\n\n> r\n');
+    const zip = await JSZip.loadAsync(exported);
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    let patched = custom;
+    for (const name of ['MANUSCRIPT_BLOCKQUOTE_GAPS_1', 'MANUSCRIPT_HTML_COMMENT_GAPS_1', 'MANUSCRIPT_HTML_COMMENT_AFTER_GAPS_1']) {
+      const before = patched;
+      patched = patched.replace(new RegExp('(name="' + name + '"[^>]*>\\s*<vt:lpwstr>)\\{"0":\\d+\\}'), '$1{"0":1000000000}');
+      expect(patched).not.toBe(before);
+    }
+    zip.file('docProps/custom.xml', patched);
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('<!-- c -->');
+    expect(markdown).toContain('> r');
+    expect(markdown.length).toBeLessThan(1000);
+  });
 });

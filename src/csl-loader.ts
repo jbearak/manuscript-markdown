@@ -3,6 +3,7 @@
 // (with sourceDir fallback for relative .csl paths). loadStyle/loadStyleAsync
 // follow the same cascade but do not accept a sourceDir option.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'fs';
+import { readRegularFileSync } from './regular-file';
 import { access } from 'fs/promises';
 import { join, isAbsolute, dirname } from 'path';
 
@@ -175,10 +176,12 @@ function cachedStyle(name: string): string | undefined {
   return cached;
 }
 
-/** The style at the file path `name`, read and cached with its revision */
+/** The style at the file path `name`, read and cached with its revision.
+ *  Only a regular file: the path is the document's to say, and /dev/zero
+ *  or a FIFO there would never finish reading */
 function readStyleFile(name: string): string {
   const revision = styleFileRevision(name);
-  const xml = readFileSync(name, 'utf-8');
+  const xml = readRegularFileSync(name).toString('utf-8');
   styleCache.set(styleCacheKey(name), xml);
   styleRevisions.set(styleCacheKey(name), revision);
   return xml;

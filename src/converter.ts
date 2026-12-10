@@ -109,7 +109,7 @@ export async function extractBlockquotePreContentBlankLineMapping(data: Uint8Arr
       // Preserve sentinel -1 (used when non-blockquote content exists between
       // groups in source) in addition to non-negative blank-line counts.
       if (isNaN(groupIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < -1) continue;
-      mapping.set(groupIdx, count);
+      mapping.set(groupIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -150,7 +150,7 @@ export async function extractBlockquotePostContentBlankLineMapping(data: Uint8Ar
     for (const [key, count] of Object.entries(parsedJson)) {
       const groupIdx = parseInt(key, 10);
       if (isNaN(groupIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < -1) continue;
-      mapping.set(groupIdx, count);
+      mapping.set(groupIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -4640,6 +4640,10 @@ async function seqFieldCountsOf(zip: JSZip): Promise<Map<string, number>> {
   return counts;
 }
 
+/** At most 100 blank lines for any count export stored: the count is the
+ *  file's to say, and a billion would be a gigabyte of line ends */
+const MAX_STORED_BLANK_LINES = 100;
+
 async function extractChunkedCustomProp(data: Uint8Array | JSZip, propPrefix: string): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
   const parsed = await readZipXml(zip, 'docProps/custom.xml');
@@ -5032,9 +5036,7 @@ export async function extractFrontmatterBlankLines(data: Uint8Array | JSZip): Pr
       if (child['vt:lpwstr'] !== undefined) {
         const raw = nodeText(asXmlNodes(child['vt:lpwstr'])).trim();
         const n = parseInt(raw, 10);
-        // At most 100: the count is the file's to say, and a billion
-        // would be a gigabyte of line ends
-        if (!isNaN(n) && n >= 0) return Math.min(n, 100);
+        if (!isNaN(n) && n >= 0) return Math.min(n, MAX_STORED_BLANK_LINES);
       }
     }
   }
@@ -5051,7 +5053,7 @@ export async function extractHtmlCommentAfterGapMapping(data: Uint8Array | JSZip
     for (const [key, count] of Object.entries(parsedJson)) {
       const commentIdx = parseInt(key, 10);
       if (isNaN(commentIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
-      mapping.set(commentIdx, count);
+      mapping.set(commentIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -5086,7 +5088,7 @@ export async function extractSentinelGapMapping(data: Uint8Array | JSZip): Promi
     if (!parsed || typeof parsed !== 'object') return null;
     const result: Record<string, number> = {};
     for (const [key, val] of Object.entries(parsed)) {
-      if (typeof val === 'number' && Number.isInteger(val) && val >= 0) result[key] = val;
+      if (typeof val === 'number' && Number.isInteger(val) && val >= 0) result[key] = Math.min(val, MAX_STORED_BLANK_LINES);
     }
     return Object.keys(result).length > 0 ? result : null;
   } catch {
@@ -5394,7 +5396,7 @@ export async function extractBlockquoteGapMapping(data: Uint8Array | JSZip): Pro
     for (const [key, count] of Object.entries(parsedJson)) {
       const groupIdx = parseInt(key, 10);
       if (isNaN(groupIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < -1) continue;
-      mapping.set(groupIdx, count);
+      mapping.set(groupIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -5414,7 +5416,7 @@ export async function extractHtmlCommentGapMapping(data: Uint8Array | JSZip): Pr
     for (const [key, count] of Object.entries(parsedJson)) {
       const commentIdx = parseInt(key, 10);
       if (isNaN(commentIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
-      mapping.set(commentIdx, count);
+      mapping.set(commentIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {

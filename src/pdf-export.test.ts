@@ -382,6 +382,21 @@ describe('PDF export edge cases', () => {
   });
 });
 
+describe('a template\'s columns', () => {
+  // A template says its page's width too, so a huge page let a huge w:num
+  // through the half-inch check, and each column was laid out
+  it('reads at most 44 columns and footnote columns, however wide the page', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.\n', {})).docx);
+    const document = (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:pgSz[^>]*\/>/, '<w:pgSz w:w="2000000000000" w:h="15840"/>')
+      .replace(/<w:cols[^>]*\/>/, '<w:cols w:num="30000000" w:space="0"/><w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:val="30000000"/>');
+    zip.file('word/document.xml', document);
+    const section = (await readDocx(await zip.generateAsync({ type: 'uint8array' }))).sections[0];
+    expect(section.columns.length).toBe(44);
+    expect(section.footnoteColumns?.length).toBe(44);
+  });
+});
+
 // Letter, one-inch margins: 468pt of text; two columns 36pt apart are 216pt wide, the second at x = 324
 describe('columns', () => {
   it('flows text down the first column, then the second, then the next page', async () => {

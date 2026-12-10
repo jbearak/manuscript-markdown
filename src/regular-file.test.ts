@@ -6,6 +6,7 @@ import { join } from 'path';
 import JSZip from 'jszip';
 import { readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
+import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
 
 // A path an untrusted document names can be a device or a FIFO, whose read
@@ -31,6 +32,16 @@ describe.skipIf(process.platform === 'win32')('reads of paths a document names',
     try {
       symlinkSync('/dev/null', join(dir, 'refs.bib'));
       expect(readBibliographyFile(join(dir, 'paper.md'), 'refs.bib', undefined)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('reads no CSL style file that links to a device', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      symlinkSync('/dev/zero', join(dir, 'style.csl'));
+      expect(() => loadStyle(join(dir, 'style.csl'))).toThrow(/Not a regular file/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
