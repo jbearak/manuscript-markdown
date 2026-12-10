@@ -22,7 +22,8 @@ import {
 import { parseBibtex } from './bibtex-parser';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'fs';
+import { styleMacroExpansion } from './citation-engine';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -1290,6 +1291,37 @@ describe('forgetStyleFiles', () => {
       expect(loadStyle('apa')).toContain('<style');
     } finally {
       globalThis.fetch = realFetch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a style whose macros expand without end', () => {
+  // citeproc writes each macro call out in place, so macros that each call
+  // the one before twice took time doubling at each level
+  const doubling = (depth: number) => {
+    let macros = '<macro name="m0"><text variable="title"/></macro>';
+    for (let i = 1; i <= depth; i++) macros += '<macro name="m' + i + '"><text macro="m' + (i - 1) + '"/><text macro=\'m' + (i - 1) + '\'/></macro>';
+    return '<?xml version="1.0" encoding="utf-8"?><style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>E</title><id>e</id><updated>2020-01-01T00:00:00+00:00</updated></info>'
+      + macros + '<citation><layout><text macro="m' + depth + '"/></layout></citation><bibliography><layout><text macro="m' + depth + '"/></layout></bibliography></style>';
+  };
+
+  test('counts a style\'s expanded macro calls, a cycle as without end', () => {
+    expect(styleMacroExpansion(doubling(3))).toBe(15);
+    expect(styleMacroExpansion('<macro name="a"><text macro="b"/></macro><macro name="b"><text macro="a"/></macro>')).toBe(Infinity);
+    for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
+      expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(250_000);
+    }
+  });
+
+  test('export refuses such a style at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-macros-'));
+    try {
+      writeFileSync(join(dir, 'evil.csl'), doubling(30));
+      const start = performance.now();
+      await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      expect(performance.now() - start).toBeLessThan(5000);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

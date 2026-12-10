@@ -233,6 +233,54 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
   return read;
 }
 
+/** The most macro calls a style's macros may expand to: citeproc writes
+ *  each call's macro out in place, so a macro that calls another twice,
+ *  which calls another twice, and so on, took time doubling at each level,
+ *  hours for a style of a few kilobytes. The largest bundled style, Chicago's
+ *  notes and bibliography, expands to some 100,000 */
+const MAX_MACRO_EXPANSION = 250_000;
+
+/** The most calls any of `styleXml`'s macros expands to, itself one, and
+ *  Infinity where macros call each other in a cycle. Read in time linear
+ *  in the style: a macro holds no macro, so each ends at the first
+ *  </macro after it */
+export function styleMacroExpansion(styleXml: string): number {
+  const bodies = new Map<string, string>();
+  const attribute = (name: string) => new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', 'g');
+  for (let at = styleXml.indexOf('<macro'); at !== -1; at = styleXml.indexOf('<macro', at)) {
+    const tagEnd = styleXml.indexOf('>', at);
+    const close = tagEnd === -1 ? -1 : styleXml.indexOf('</macro', tagEnd);
+    if (close === -1) break;
+    const name = attribute('name').exec(styleXml.slice(at, tagEnd));
+    if (name) bodies.set(name[1] ?? name[2], styleXml.slice(tagEnd + 1, close));
+    at = close + 1;
+  }
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  const expansion = (name: string): number => {
+    const known = memo.get(name);
+    if (known !== undefined) return known;
+    if (visiting.has(name)) return Infinity;
+    visiting.add(name);
+    let calls = 1;
+    for (const call of (bodies.get(name) ?? '').matchAll(attribute('macro'))) {
+      calls += expansion(call[1] ?? call[2]);
+      if (calls > MAX_MACRO_EXPANSION) break;
+    }
+    visiting.delete(name);
+    memo.set(name, calls);
+    return calls;
+  };
+  try {
+    let most = 0;
+    for (const name of bodies.keys()) most = Math.max(most, expansion(name));
+    return most;
+  } catch {
+    // A chain of calls deeper than the stack
+    return Infinity;
+  }
+}
+
 function buildEngine(
   entries: Map<string, BibtexEntry>,
   styleXml: string,
@@ -240,6 +288,8 @@ function buildEngine(
 ): CiteprocEngine | undefined {
   const citeproc = csl();
   if (!citeproc) return undefined;
+  // A style citeproc would take hours to write, as one that can't be read
+  if (styleMacroExpansion(styleXml) > MAX_MACRO_EXPANSION) return undefined;
 
   // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
   // its ellipsis before the last name given, which reads as the list's last
