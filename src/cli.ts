@@ -6,13 +6,18 @@ import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalize
 import { normalizeNewlines } from './newlines';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
- *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO */
+ *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
+ *  Missing is none; a file there that can't be read is an error, as
+ *  before, so a forced import doesn't write over entries it never read */
 function readBibIfRegular(p: string): string | undefined {
+  let stat: fs.Stats;
   try {
-    return fs.statSync(p).isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
-  } catch {
-    return undefined;
+    stat = fs.statSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
+    throw err;
   }
+  return stat.isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
 }
 
 // --- Implementation notes ---

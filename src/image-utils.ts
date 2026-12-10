@@ -62,8 +62,9 @@ export function hasImageSignature(data: Uint8Array): boolean {
 
 // An <svg root element, after what can come before it: a byte order mark,
 // the XML declaration, comments, processing instructions and a doctype,
-// whose internal subset can hold a >
-const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*|<!DOCTYPE[^[>]*(?:\[[\s\S]*?\])?\s*>\s*)*<svg[\s>/]/i;
+// whose internal subset can hold a >. Each ends at its first terminator,
+// which none can match past, so no markup between can be skipped
+const SVG_ROOT_RE = /^\uFEFF?\s*(?:<\?(?:[^?]|\?(?!>))*\?>\s*|<!--(?:[^-]|-(?!->))*-->\s*|<!DOCTYPE[^[>]*(?:\[[^\]]*\])?\s*>\s*)*<svg[\s>/]/i;
 
 export function readImageDimensions(data: Uint8Array, format: string): { width: number; height: number } | null {
   const fmt = format.toLowerCase();
