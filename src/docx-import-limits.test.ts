@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
-import { computeRowspans, convertDocx, type TableRow } from './converter';
+import { buildCitationKeyMap, computeRowspans, convertDocx, type TableRow, type ZoteroCitation } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 
 type RawRows = Parameters<typeof computeRowspans>[0];
@@ -307,5 +307,23 @@ describe('frontmatter', () => {
     expect(markdown).toContain('<!-- c -->');
     expect(markdown).toContain('> r');
     expect(markdown.length).toBeLessThan(1000);
+  });
+});
+
+describe('citation keys', () => {
+  // Items whose keys share a base each probed suffixes from 2, which took
+  // time in the square of their number (42 s for 32,000 before)
+  test('gives many items of one base key suffixes in linear time', () => {
+    const n = 32000;
+    const citations: ZoteroCitation[] = Array.from({ length: n }, (_, i) => ({
+      plainCitation: '',
+      items: [{ authors: [{ family: 'Smith' }], title: 'Same ' + i, year: '2020', journal: '', volume: '', pages: '', doi: '', type: 'article', fullItemData: {}, zoteroUri: 'http://zotero.org/users/1/items/I' + i }],
+    }));
+    const start = performance.now();
+    const keys = new Set(buildCitationKeyMap(citations).values());
+    expect(keys.size).toBe(n);
+    expect(keys.has('smith2020same')).toBe(true);
+    expect(keys.has('smith2020same2')).toBe(true);
+    expect(performance.now() - start).toBeLessThan(10000);
   });
 });

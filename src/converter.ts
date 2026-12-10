@@ -7004,6 +7004,10 @@ export function buildCitationKeyMap(
 ): Map<string, string> {
   const keyMap = new Map<string, string>(); // itemId -> citationKey
   const seen = new Set<string>();
+  // The suffix each base key's next probe starts at: those below it are
+  // taken, as keys are never given back, and probing from 2 for each item
+  // of a base key took time in the square of their number
+  const nextSuffix = new Map<string, number>();
   let numericCounter = 1;
 
   for (const { meta, ids, citationKey } of citedItems(allCitations)) {
@@ -7017,8 +7021,9 @@ export function buildCitationKeyMap(
       const surname = getSurname(meta);
       const baseKey = generateCitationKey(surname, meta.year, meta.title, format);
       key = baseKey;
-      let counter = 2;
-      while (seen.has(key)) { key = `${baseKey}${counter++}`; }
+      let counter = nextSuffix.get(baseKey) ?? 2;
+      while (seen.has(key)) { key = baseKey + counter++; }
+      nextSuffix.set(baseKey, counter);
     }
     seen.add(key);
     for (const id of ids) keyMap.set(id, key);
