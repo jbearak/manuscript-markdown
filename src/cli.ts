@@ -432,9 +432,9 @@ async function runMdToDocx(options: CliOptions) {
   const authorName = resolveAuthor(options.authorName);
 
   const embedResolver: import('./embed-preprocess').EmbedResolver = {
-    readFile(absolutePath: string): Uint8Array | null {
-      try { return new Uint8Array(readRegularFileSync(absolutePath)); }
-      catch { return null; }
+    readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
+      try { return new Uint8Array(readRegularFileSync(absolutePath, maxBytes)); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
     },
     resolveRelative(basePath: string, relativePath: string): string {
       return path.resolve(path.dirname(basePath), relativePath);

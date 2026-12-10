@@ -791,6 +791,23 @@ describe('GFM behavior in preview plugin', () => {
     expect(output).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(output).not.toContain('<script>alert(1)</script>');
   });
+
+  it('escapes a GFM-disallowed tag inside an HTML block, not only its first tag', () => {
+    const output = renderWithPlugin('<div><textarea>x</textarea><script>alert(1)</script></div>');
+    expect(output).toContain('<div>&lt;textarea>x&lt;/textarea>&lt;script>alert(1)&lt;/script></div>');
+  });
+
+  it('reads a long run of unclosed URLs in linear time', () => {
+    // linkify-it's search, from each scheme to the run's end, made a run of
+    // http://a.b/( over and over take 8 s for 24 KB
+    const time = (n: number) => {
+      const start = performance.now();
+      renderWithPlugin('http://a.b/('.repeat(n));
+      return performance.now() - start;
+    };
+    time(200);
+    expect(time(8000)).toBeLessThan(2000);
+  }, 30000);
 });
 
 describe('Preview color suffix parsing edge cases', () => {

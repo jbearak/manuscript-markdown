@@ -2,7 +2,7 @@ import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
 import { scanOrientationDirectives } from '../orientation-scan';
-import { parseEmbedDirective } from '../embed-preprocess';
+import { MAX_EMBED_FILE_BYTES, parseEmbedDirective } from '../embed-preprocess';
 import {
 	CompletionItem,
 	CompletionItemKind,
@@ -633,7 +633,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 				const bibDir = bibFsPath ? path.dirname(bibFsPath) : '';
 				const lines = fileEntries.map(f => {
 					const absPath = resolveFileEntryPath(f.filePath, bibDir);
-					return formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false);
+					return formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false, bibFsPath ?? undefined);
 				});
 				return {
 					contents: {
@@ -927,9 +927,12 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 					try {
 						const stat = await fsp.stat(absPath);
 						if (!stat.isFile()) throw new Error('not a file');
+						// Not read whole at any size, as the preview reads none
+						// larger (see MAX_EMBED_FILE_BYTES)
+						const readable = stat.size <= MAX_EMBED_FILE_BYTES;
 
 						// For XLSX, validate sheet and range params
-						if (ext === '.xlsx' && (directive.sheet || directive.range)) {
+						if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
 								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
 								const data = new Uint8Array(await fsp.readFile(absPath));
@@ -984,7 +987,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						}
 
 						// For .md files, check for non-table content
-						if (ext === '.md') {
+						if (readable && ext === '.md') {
 							const content = await fsp.readFile(absPath, 'utf-8');
 							const mdLines = content.split('\n');
 							let hasNonTableContent = false;
@@ -1531,7 +1534,7 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 		const fileEntries = getFileEntriesForEntry(entry);
 		for (const f of fileEntries) {
 			const absPath = resolveFileEntryPath(f.filePath, bibDir);
-			allLinks.push(formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false));
+			allLinks.push(formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false, bibPath));
 		}
 	}
 

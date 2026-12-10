@@ -86,6 +86,16 @@ describe('image-roundtrip properties', () => {
     );
   });
 
+  it('takes a docPr name\'s last segment, and no name with a scheme or a drive', () => {
+    // Import writes the name as the image's path in the Markdown, which the
+    // preview would fetch and export read
+    expect(resolveImageFilename('https://evil.example/beacon.png', 'image1.png')).toBe('beacon.png');
+    expect(resolveImageFilename('../../../../Users/victim/leak.png', 'image1.png')).toBe('leak.png');
+    expect(resolveImageFilename('\\\\host\\share\\x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('C:x.png', 'image1.png')).toBe('image1.png');
+    expect(resolveImageFilename('dir/', 'image1.png')).toBe('image1.png');
+  });
+
   // Feature: image-roundtrip, Property 11: Image format metadata serialization roundtrip
   it('P11: chunked-JSON image format mapping roundtrip', async () => {
     // We test the serialization/deserialization by going through the actual

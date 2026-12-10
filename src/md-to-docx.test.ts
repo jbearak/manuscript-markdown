@@ -3638,6 +3638,13 @@ describe('Citations inside CriticMarkup', () => {
 });
 
 describe('Footnote parsing', () => {
+  it('reads a line of unclosed [^ in linear time', () => {
+    // Each [^ scanned to the line's end for its ], so 60 KB took 4 s
+    const start = performance.now();
+    expect(parseMd('[^a'.repeat(100_000) + ' [^b]\n')[0].runs.filter(run => run.type === 'footnote_ref')).toHaveLength(1);
+    expect(performance.now() - start).toBeLessThan(3000);
+  }, 30000);
+
   it('parseMd produces footnote_ref runs for [^1]', () => {
     const tokens = parseMd('Hello[^1] world');
     const runs = tokens.flatMap(t => t.runs);

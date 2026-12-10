@@ -102,6 +102,28 @@ const RAW_TEXT_NAME = '(?:script|style|textarea|title|xmp|iframe|noembed|noframe
 const RAW_TEXT_START = '<(' + RAW_TEXT_NAME + ')(?=[\\s/>])' + HTML_ATTRS + '>';
 
 const COMMENT_AT = new RegExp(HTML_COMMENT, 'y');
+
+// A tag's attributes, each its name and its value, quoted or not
+const HTML_ATTR_RE = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+// The schemes markdown-it's validateLink refuses a link, but an image's data
+const BAD_LINK_RE = /^(?:vbscript|javascript|file|data):/;
+const GOOD_DATA_RE = /^data:image\/(?:gif|png|jpeg|webp);/;
+
+/** The href of an <a> whose attributes are `attrs`, as an attribute of that
+ *  name, not one whose name ends with it, as data-href, where its scheme is
+ *  one a Markdown link may have, as markdown-it's validateLink reads it */
+function linkHref(attrs: string): string | undefined {
+  for (const attr of attrs.matchAll(HTML_ATTR_RE)) {
+    if (attr[1].toLowerCase() !== 'href') continue;
+    const value = attr[2] ?? attr[3] ?? attr[4];
+    if (value === undefined) return undefined;
+    const href = decodeHtmlAttribute(value);
+    // Without the tabs and line ends a browser drops from a URL
+    const scheme = href.replace(/[\t\n\r]/g, '').trim().toLowerCase();
+    return BAD_LINK_RE.test(scheme) && !GOOD_DATA_RE.test(scheme) ? undefined : href;
+  }
+  return undefined;
+}
 const RAW_TEXT_AT = new RegExp(RAW_TEXT_START + '[\\s\\S]*?<\\/\\1\\s*>', 'iy');
 const RAW_TEXT_START_AT = new RegExp(RAW_TEXT_START, 'iy');
 const TAG_AT = new RegExp(HTML_TAG, 'y');
@@ -501,8 +523,7 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
       subscript = !isClose;
     } else if (tag === 'a') {
       if (!isClose) {
-        const hrefMatch = attrs.match(/href\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-        href = hrefMatch ? decodeHtmlAttribute(hrefMatch[1] ?? hrefMatch[2]) : undefined;
+        href = linkHref(attrs);
         linkStart = true;
       } else {
         href = undefined;

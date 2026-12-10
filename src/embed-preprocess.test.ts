@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -124,6 +124,24 @@ function makeTestResolver(files: Record<string, string | Uint8Array>): EmbedReso
 }
 
 describe('preprocessEmbeds', () => {
+  it('reads no file of a format none reads, nor one larger than its limit', () => {
+    const asked: Array<[string, number | undefined]> = [];
+    const resolver: EmbedResolver = {
+      readFile(absolutePath, maxBytes) {
+        asked.push([absolutePath, maxBytes]);
+        if (absolutePath.endsWith('big.csv')) throw Object.assign(new Error('too large'), { code: 'EFBIG' });
+        return new TextEncoder().encode('a,b\n1,2');
+      },
+      resolveRelative: (base, rel) => base.replace(/\/[^/]*$/, '') + '/' + rel,
+    };
+    const unsupported = preprocessEmbeds('<!-- embed: archive.bin -->', resolver, '/doc/file.md');
+    expect(unsupported).toContain('unsupported embed format: .bin');
+    expect(asked).toEqual([]);
+    const big = preprocessEmbeds('<!-- embed: big.csv -->', resolver, '/doc/file.md');
+    expect(big).toContain('file exceeds maximum size (64.0 MB)');
+    expect(asked).toEqual([['/doc/big.csv', MAX_EMBED_FILE_BYTES]]);
+  });
+
   it('replaces a CSV embed with an HTML table', () => {
     const resolver = makeTestResolver({
       '/doc/data.csv': 'Name,Age\nAlice,30\nBob,25',

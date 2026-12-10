@@ -504,6 +504,8 @@ function coloredHighlightRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
+const NOTE_LABEL_CHAR_RE = /^[a-zA-Z0-9_-]$/;
+
 /** A note's reference, [^label], as export reads it, which the preview's
  *  own rule is too (see preview-footnotes.ts) */
 export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
@@ -513,16 +515,13 @@ export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
 
   if (start + 2 >= max || src.charAt(start) !== '[' || src.charAt(start + 1) !== '^') return false;
 
-  // Find closing ]
+  // Find the closing ], reading no further than a label's characters go,
+  // as a scan to the line's end for each [^ was quadratic in [^[^[^...
   let end = start + 2;
-  while (end < max && src.charAt(end) !== ']') {
-    if (src.charAt(end) === '\n') return false; // no newlines in label
-    end++;
-  }
-  if (end >= max) return false;
+  while (end < max && NOTE_LABEL_CHAR_RE.test(src.charAt(end))) end++;
+  if (end >= max || end === start + 2 || src.charAt(end) !== ']') return false;
 
   const label = src.slice(start + 2, end);
-  if (!/^[a-zA-Z0-9_-]+$/.test(label)) return false;
 
   // No colon check needed here — start-of-line definitions are already
   // stripped by extractFootnoteDefinitions() before parseMd() is called.
@@ -590,7 +589,12 @@ export function imageLabelEnd(markdown: string): number {
 // about LINKIFY_PIECE characters, each cut before one of those, which find
 // the same links. That holds while fuzzyLink is off, as createMarkdownIt
 // sets it: its check for a host reads on past the link it finds.
+// linkify-it's match is also cubic in a run with no separator in it, as
+// http://a.b/( over and over, which took 8 s for 24 KB, so a piece ends at
+// LINKIFY_PIECE_MAX characters even with no separator. Only a link that
+// crosses such a cut, in a run longer than that with no space, is cut short.
 const LINKIFY_PIECE = 256;
+const LINKIFY_PIECE_MAX = 2048;
 let linkifySeparatorRe: RegExp | undefined;
 type Linkify = MarkdownIt['linkify'];
 type LinkifyMatch = NonNullable<ReturnType<Linkify['match']>>[number];
@@ -605,8 +609,12 @@ function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): L
   linkifySeparatorRe ??= new RegExp('(?:' + (linkify.re as unknown as Record<string, string>).src_ZCc + ')', 'g');
   const links: LinkifyMatch[] = [];
   for (let start = 0; start < text.length;) {
-    linkifySeparatorRe.lastIndex = start + pieceLength;
-    const end = linkifySeparatorRe.exec(text)?.index ?? text.length;
+    // Searched for in the piece at most, so a long run with no separator
+    // is read once
+    const limit = Math.min(text.length, start + Math.max(pieceLength, LINKIFY_PIECE_MAX));
+    linkifySeparatorRe.lastIndex = Math.min(pieceLength, limit - start);
+    const found = linkifySeparatorRe.exec(text.slice(start, limit));
+    const end = found ? start + found.index : limit;
     for (const link of matchWhole.call(linkify, text.slice(start, end)) ?? []) {
       link.index += start;
       link.lastIndex += start;
@@ -615,6 +623,25 @@ function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): L
     start = end;
   }
   return links.length > 0 ? links : null;
+}
+
+/** Search for links as linkifyInPieces does, in place of linkify's own
+ *  match, which createMarkdownIt and the preview both install */
+export function linkifyInPiecesRule(md: MarkdownIt): void {
+  md.linkify.match = text => linkifyInPieces(md.linkify, text, LINKIFY_PIECE);
+}
+
+/** Give linkify's matchAtStart at most LINKIFY_PIECE_MAX characters.
+ *  markdown-it's inline linkify rule calls it at each scheme's colon with
+ *  the rest of the inline text, which it reads to the end, so a paragraph
+ *  of http://a.b/( over and over took time quadratic in its length, 9 s for
+ *  24 KB. Only a link longer than that is cut short. Installed after
+ *  criticBreaksEndLinks and hardBreaksEndLinks, whose wrappers read the text
+ *  they're given too, in export and the preview alike. */
+export function linkifyAtStartBounded(md: MarkdownIt): void {
+  const linkify = md.linkify;
+  const { matchAtStart } = linkify;
+  linkify.matchAtStart = text => matchAtStart.call(linkify, text.length > LINKIFY_PIECE_MAX ? text.slice(0, LINKIFY_PIECE_MAX) : text);
 }
 
 /** The URLs and email addresses linkify finds in text, as export reads it,
@@ -1063,12 +1090,13 @@ export function createMarkdownIt(): MarkdownIt {
   md.linkify.set({ fuzzyLink: false });
   md.linkify.add('//', null);
   // Its linkify rule's search, in pieces (see LINKIFY_PIECE)
-  md.linkify.match = text => linkifyInPieces(md.linkify, text, LINKIFY_PIECE);
+  md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
+  md.use(linkifyAtStartBounded);
   md.use(criticBreaksInRawHtml);
 
   md.inline.ruler.before('emphasis', 'para_placeholder', paraPlaceholderRule);
