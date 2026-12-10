@@ -31,7 +31,12 @@ export function writeOutputFile(target: string, data: string | Uint8Array): void
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
   const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
-  fs.writeFileSync(target, data, { flag: O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0) });
+  const fd = fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0), 0o666);
+  try {
+    fs.writeFileSync(fd, data);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 // --- Implementation notes ---
