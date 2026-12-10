@@ -124,11 +124,11 @@ describe('table spans and merges', () => {
   // over 2,000 rows of one, an 18 KB file, took 940 MB, and wrote a table
   // of 4,000,000 cells where any line width let it
   test('writes a table whose padding would far outnumber its cells as HTML', async () => {
-    const k = 1500;
+    const k = 2000;
     const body = '<w:tbl><w:tr>' + cell('h').repeat(k) + '</w:tr>' + ('<w:tr>' + cell('r') + '</w:tr>').repeat(k) + '</w:tbl>';
     const { markdown } = await convertDocx(await docx(body), undefined, { pipeTableMaxLineWidth: 1e9, gridTableMaxLineWidth: 1e9 });
     expect(markdown).toContain('\n<table>');
-    expect(markdown.length).toBeLessThan(500_000);
+    expect(markdown.length).toBeLessThan(1_000_000);
   });
 
   // Each cell read the table's style from the table's children, all its

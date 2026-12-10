@@ -13583,7 +13583,10 @@ function commentsOpenAfterTable(rows: TableRow[], open: Set<string>, renderOpts?
 function paddingOutgrowsCells(rows: TableRow[], numCols: number): boolean {
   let cells = 0;
   for (const row of rows) cells += row.cells.length;
-  return rows.length * numCols > 100_000 + 4 * cells;
+  // A million padded cells take about 250 MB; a table of tens of columns
+  // over thousands of rows of fewer cells, which the grid's padding holds,
+  // keeps its form, and its notes, which an HTML cell holds as text
+  return rows.length * numCols > 1_000_000 + 4 * cells;
 }
 
 function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {

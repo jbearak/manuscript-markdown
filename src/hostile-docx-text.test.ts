@@ -73,14 +73,17 @@ describe('a comment from a .docx', () => {
 
 describe('export with a template', () => {
   test('reads a part with many tags left open and a character XML can\'t hold in time linear in their number', async () => {
-    // Removing the character read each <w:t past every tag after it
+    // Removing the character read each <w:t past every tag after it. In
+    // the theme, a part export copies from the template
     const template = await JSZip.loadAsync((await convertMdToDocx('x')).docx);
-    const xml = await template.file('word/document.xml')!.async('string');
-    template.file('word/document.xml', xml.replace('<w:body>', () => '<w:body><!--' + '<w:t '.repeat(100_000) + '--><w:p><w:r><w:t>h\u0001</w:t></w:r></w:p>'));
+    const theme = await template.file('word/theme/theme1.xml')!.async('string');
+    template.file('word/theme/theme1.xml', theme.replace(/(<a:theme\b[^>]*>)/, (open: string) => open + '<!--' + '<w:t '.repeat(100_000) + '--><w:t>h\u0001</w:t>'));
     const templateDocx = await template.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
     const start = performance.now();
-    await convertMdToDocx('# Hi\n', { templateDocx });
+    const { docx } = await convertMdToDocx('# Hi\n', { templateDocx });
     expect(performance.now() - start).toBeLessThan(3000);
+    const exported = await (await JSZip.loadAsync(docx)).file('word/theme/theme1.xml')!.async('string');
+    expect(exported).toContain('<w:t>h</w:t>');
   });
 });
 
