@@ -137,16 +137,19 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
 
     const method = u16(local + 8);
     let usz = u32(local + 22);
+    let csz = u32(local + 18);
     const localNameLength = u16(local + 26), localExtraLength = u16(local + 28);
     const dataStart = local + 30 + localNameLength + localExtraLength;
     if (localExtraLength) {
       const localZip64 = zip64(local + 30 + localNameLength, dataStart);
       if (localZip64?.usz) usz = localZip64.usz;
       if (centralZip64?.usz) usz = centralZip64.usz;
+      if (localZip64?.csz) csz = localZip64.csz;
+      if (centralZip64?.csz) csz = centralZip64.csz;
     }
     // Stored data is no larger than the file, so not checked, but counted,
     // at the larger of its sizes; SheetJS rejects other methods
-    if (method !== 8) { stored += Math.min(Math.max(usz, u32(local + 18)), data.length); continue; }
+    if (method !== 8) { stored += Math.min(Math.max(usz, csz || 0), data.length); continue; }
     if (usz > left) fail('too large once decompressed');
     let inflated = 0;
     try {
