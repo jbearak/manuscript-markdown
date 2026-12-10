@@ -3032,6 +3032,31 @@ describe('Citations in the preview', () => {
     expect(performance.now() - start).toBeLessThan(3000);
   });
 
+  it('writes ranges that all cross in HTML linear in their number', () => {
+    // Each span another's end crossed closed and opened again: 1,000
+    // ranges wrote 36 MB. At most 64 are open at once, as import reads them
+    const ranges = (n: number) => {
+      const ids = Array.from({ length: n }, (_, i) => 'a' + i);
+      return ids.map(id => '{#' + id + '}').join('') + 'x' + ids.map(id => '{/' + id + '}').join('') + ids.map(id => '{#' + id + '>>c<<}').join('');
+    };
+    const spans = (html: string) => html.match(/class="manuscript-markdown-comment-range"/g)?.length;
+    // 64 crossing ranges: each end reopens the spans opened after it
+    expect(spans(renderWithPlugin(ranges(64)))).toBe(64 * 65 / 2);
+    const many = renderWithPlugin(ranges(1000));
+    expect(many.length).toBeLessThan(1_000_000);
+    expect(spans(many)).toBe(64 * 65 / 2);
+  });
+
+  it('reads comments nested thousands deep in bounded memory', () => {
+    // Each level parsed its body again, which took gigabytes at 3,000
+    const start = performance.now();
+    const html = renderWithPlugin('{>>'.repeat(5000) + 'x' + '<<}'.repeat(5000));
+    expect(html).toContain('x');
+    expect(performance.now() - start).toBeLessThan(3000);
+    // Shallow nesting is read as before
+    expect(renderWithPlugin('{>>a {>>b {>>c<<}<<}<<}')).toContain('data-comment="a\nb {&gt;&gt;c&lt;&lt;}"');
+  });
+
   describe('with an equation or code from a prefix past its ]', () => {
     // As VS Code's math extension reads $...$, before the rules that read
     // a citation
