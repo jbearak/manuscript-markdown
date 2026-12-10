@@ -2295,33 +2295,35 @@ function escapeHtmlAttr(s: string): string {
  *  its text kept as text */
 export const MAX_LINK_TARGET_LENGTH = 8192;
 
-/** Most characters of hyperlink targets one import writes. A target is
- *  stored once, in the relationships, but written at each link to it, so a
- *  few KB of .docx could otherwise make hundreds of MB of Markdown */
+/** Most characters of hyperlink targets and image paths the items one
+ *  import reads may carry. Each is stored once, in the relationships or a
+ *  field, but written at each run of a link to it, each piece of one a
+ *  comment range splits and each picture of it, so a few KB of .docx could
+ *  otherwise make hundreds of MB of Markdown */
 export const MAX_LINK_TARGET_TEXT = 16 * 1024 * 1024;
 
-/** A part's external hyperlink targets by relationship ID, each read charged
- *  to one budget the maps built from it share (see MAX_LINK_TARGET_TEXT) */
-export class LinkTargets extends Map<string, string> {
-  readonly budget: { left: number };
-  constructor(entries?: Iterable<readonly [string, string]>, budget = { left: MAX_LINK_TARGET_TEXT }) {
-    super(entries);
-    this.budget = budget;
-  }
-  override get(id: string): string | undefined {
-    const target = super.get(id);
-    if (target !== undefined && (this.budget.left -= target.length) < 0) {
-      throw new Error('The document\u2019s links are too large to import: their targets would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
+/** Charge the targets of `items`' links and the paths of their images, at
+ *  each item that carries one, as each is written, to `budget`, and refuse
+ *  the import past it */
+function chargeLinkTargets(items: ContentItem[], budget: { left: number }): void {
+  for (const item of items) {
+    if (item.type === 'table') {
+      for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) chargeLinkTargets(para, budget);
+      continue;
     }
-    return target;
+    if ('href' in item && typeof item.href === 'string') budget.left -= item.href.length;
+    if (item.type === 'image') budget.left -= item.src.length;
+    if (budget.left < 0) {
+      throw new Error('The document\u2019s links and pictures are too large to import: their targets and paths would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
+    }
   }
 }
 
 export async function parseRelationships(
   zip: JSZip,
   relsPath = 'word/_rels/document.xml.rels'
-): Promise<LinkTargets> {
-  const relationships = new LinkTargets();
+): Promise<Map<string, string>> {
+  const relationships = new Map<string, string>();
   const parsed = await readZipXml(zip, relsPath);
   if (!parsed) { return relationships; }
 
@@ -2331,8 +2333,10 @@ export async function parseRelationships(
     const target = getAttr(node, 'Target');
     const targetMode = getAttr(node, 'TargetMode');
 
-    if (type.endsWith('/hyperlink') && targetMode === 'External' && target.length <= MAX_LINK_TARGET_LENGTH) {
-      relationships.set(id, target);
+    if (type.endsWith('/hyperlink') && targetMode === 'External') {
+      // An empty one for a longer one, which still takes the place of the
+      // document's of the ID, as a note's own does
+      relationships.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     }
   }
 
@@ -2342,8 +2346,8 @@ export async function parseRelationships(
 export async function parseDocumentRelationships(
   zip: JSZip,
   relsPath = 'word/_rels/document.xml.rels',
-): Promise<{ hyperlinks: LinkTargets; images: Map<string, string> }> {
-  const hyperlinks = new LinkTargets();
+): Promise<{ hyperlinks: Map<string, string>; images: Map<string, string> }> {
+  const hyperlinks = new Map<string, string>();
   const images = new Map<string, string>();
   const parsed = await readZipXml(zip, relsPath);
   if (!parsed) return { hyperlinks, images };
@@ -2353,7 +2357,7 @@ export async function parseDocumentRelationships(
     const target = getAttr(node, 'Target');
     const targetMode = getAttr(node, 'TargetMode');
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
-      if (target.length <= MAX_LINK_TARGET_LENGTH) hyperlinks.set(id, target);
+      hyperlinks.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     } else if (type.endsWith('/image')) {
       images.set(id, target);
     }
@@ -21459,15 +21463,16 @@ export async function convertDocx(
   ]);
 
   // Build note contexts with merged rels (note rels + document rels as fallback)
-  // Charged to the body's budget, as one import writes them all
-  const budget = docRels instanceof LinkTargets ? docRels.budget : undefined;
-  const fnRelsMerged = new LinkTargets([...docRels, ...fnRelsParsed.hyperlinks], budget);
-  const enRelsMerged = new LinkTargets([...docRels, ...enRelsParsed.hyperlinks], budget);
+  const fnRelsMerged = new Map([...docRels, ...fnRelsParsed.hyperlinks]);
+  const enRelsMerged = new Map([...docRels, ...enRelsParsed.hyperlinks]);
   const imageFolder = options?.imageFolder ?? '';
   const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
   const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
 
   const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, contentOptions);
+  // Before anything copies the items or writes text from them
+  const linkTargetBudget = { left: MAX_LINK_TARGET_TEXT };
+  chargeLinkTargets(docContent, linkTargetBudget);
   // The figures' and tables' captions, which go with their pictures and
   // tables, before anything counts the body's paragraphs (see readCaptions)
   const exportedFigureLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_FIG_CAP_LOCATION') : undefined;
@@ -21537,6 +21542,7 @@ export async function convertDocx(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
+  for (const note of [...footnotes.values(), ...endnotes.values()]) chargeLinkTargets(note.content, linkTargetBudget);
 
   for (const note of [...footnotes.values(), ...endnotes.values()]) dropTableSeparators(note.content, item => !item.isCodeBlock && !item.breakRevision);
   const {
