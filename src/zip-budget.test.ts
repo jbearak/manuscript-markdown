@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { deflateRawSync } from 'zlib';
-import { checkZipWithinBudgetSync, loadZipWithinBudget, type ZipBudget } from './zip-budget';
+import { checkZipWithinBudgetSync, loadZipWithinBudget, readsAsText, type ZipBudget } from './zip-budget';
 import { convertMdToDocx } from './md-to-docx';
 
 async function zipOf(parts: Record<string, Uint8Array | string>): Promise<Uint8Array> {
@@ -32,6 +32,11 @@ describe('loadZipWithinBudget', () => {
   test('rejects parts that together inflate past the total limit', async () => {
     const data = await zipOf({ 'word/media/a.bin': new Uint8Array(600_000), 'word/media/b.bin': new Uint8Array(600_000) });
     await expect(loadZipWithinBudget(data, budget({ total: 1_000_000 }))).rejects.toThrow(/too large/);
+  });
+
+  test('reads as text every part but a binary one, by its extension, which readers of XML follow no relationship to', () => {
+    for (const name of ['word/document.xml', 'word/_rels/document.xml.rels', 'word/media/d.svg', 'word/header-cover.dat', 'customXml/item1']) expect(readsAsText(name)).toBe(true);
+    for (const name of ['word/media/a.PNG', 'word/embeddings/s.xlsx', 'word/fonts/f.odttf', 'docProps/thumbnail.jpeg', 'word/header1.bin']) expect(readsAsText(name)).toBe(false);
   });
 
   test('binary parts outside word/media/ count only toward the total', async () => {

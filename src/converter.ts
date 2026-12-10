@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { loadZipWithinBudget } from './zip-budget';
+import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, symbolFontCharacter, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
@@ -2878,7 +2878,8 @@ async function loadZip(data: Uint8Array): Promise<JSZip> {
 /** A part's text, in the encoding its BOM or declaration names, as UTF-16,
  *  which some tools write, or else UTF-8; or undefined for no such part */
 async function readZipText(zip: JSZip, path: string): Promise<string | undefined> {
-  const file = zip.file(path);
+  // None the budget counted as binary (see readsAsText)
+  const file = readsAsText(path) ? zip.file(path) : null;
   return file ? decodeXml(await file.async('uint8array')) : undefined;
 }
 
@@ -4633,7 +4634,7 @@ async function seqFieldCountsOf(zip: JSZip): Promise<Map<string, number>> {
   const paths = new Set(Object.keys(zip.files).filter(path => /^word\/(?:document|footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(path)));
   for (const path of await relatedPartPaths(zip, 'word/document.xml', ['header', 'footer', 'footnotes', 'endnotes'])) paths.add(path);
   for (const path of paths) {
-    const part = zip.file(path);
+    const part = readsAsText(path) ? zip.file(path) : null;
     if (part) countSeqFields(asUtf8(decodeXml(await part.async('uint8array'))), counts);
   }
   return counts;

@@ -61,6 +61,23 @@ describe('canonicalPrefixes', () => {
   });
 });
 
+describe('canonicalPrefixes on many declarations', () => {
+  test('takes time linear in a part whose many elements each declare a prefix under one of many', () => {
+    // Each element's declaration copied the scope around it, of the root's
+    // thousands of declarations
+    const n = 20_000;
+    let decls = '';
+    for (let i = 0; i < n; i++) decls += ' xmlns:p' + i + '="urn:' + i + '"';
+    const xml = '<x:body xmlns:x="' + WML + '"' + decls + '>' + '<x:p xmlns:q="urn:q"><w:r xmlns:w="urn:other"/></x:p>'.repeat(n) + '</x:body>';
+    const nodes = xmlParser(OPTIONS).parse(xml);
+    const start = performance.now();
+    const [body] = canonicalPrefixes(nodes);
+    expect(performance.now() - start).toBeLessThan(2000);
+    const first = (body['w:body'] as Record<string, unknown>[])[0];
+    expect(Object.keys((first['w:p'] as object[])[0])[0]).toBe('~w:r');
+  });
+});
+
 describe('import of WordprocessingML under other prefixes', () => {
   test('reads a document whose WordprocessingML has another prefix, or is the default namespace', async () => {
     const md = 'Some **bold** text.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n';

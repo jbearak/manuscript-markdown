@@ -71,6 +71,7 @@
 //   DOCPROPERTY field's property goes with them (see customProperties).
 //   The core and app properties, as Title or Company, stay export's.
 
+import { readsAsText } from './zip-budget';
 import type JSZip from 'jszip';
 import { escapeXmlAttribute, xmlAttributeValue, xmlBuilder, xmlParser, xmlTextValue } from './xml-parser';
 import { withXmlAttribute, xmlAttribute, xmlInteger, xmlLastMatch, xmlOn, xmlStartTags, xmlTwips } from './xml-elements';
@@ -617,7 +618,8 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
       numberingOnly,
     };
     result.parts.set(path, part);
-    if (/\.xml$/i.test(path) || /xml$/.test(part.contentType ?? '')) {
+    // None the budget counted as binary (see readsAsText), whatever its type
+    if (readsAsText(path) && (/\.xml$/i.test(path) || /xml$/.test(part.contentType ?? ''))) {
       part.xml = decodeXml(part.data);
       if (!numberingOnly) {
         // Each numId by its value, as import reads it (see xmlInteger), so

@@ -21,10 +21,11 @@ export const DEFAULT_ZIP_BUDGET: ZipBudget = { total: 1024 * 1024 * 1024, text: 
 
 /** Whether a part may be read as text: all but a picture, an embedded
  *  file, a font or other binary part, by its extension, wherever it is, as
- *  a header, a note or a theme a relationship names is read as XML
- *  whatever its name, and an SVG under word/media/ as text (see
- *  readDiagrams in converter.ts) */
-const readAsText = (name: string) => !/\.(?:png|jpe?g|gif|bmp|tiff?|webp|ico|emf|wmf|emz|wmz|wdp|jxr|heic|pdf|xlsx|xlsm|xlsb|xls|docx|docm|doc|dotx|pptx|pptm|ppt|bin|odttf|ttf|otf|fntdata|mp3|mp4|m4a|wav|avi|mov|wmv)$/i.test(name);
+ *  an SVG under word/media/ is read as text (see readDiagrams in
+ *  converter.ts). A reader of XML reads no other part, though a
+ *  relationship names it, as XML after any bytes parses, so that each part
+ *  it reads counts toward `text` */
+export const readsAsText = (name: string) => !/\.(?:png|jpe?g|gif|bmp|tiff?|webp|ico|emf|wmf|emz|wmz|wdp|jxr|heic|pdf|xlsx|xlsm|xlsb|xls|docx|docm|doc|dotx|pptx|pptm|ppt|bin|odttf|ttf|otf|fntdata|mp3|mp4|m4a|wav|avi|mov|wmv)$/i.test(name);
 
 interface InternalStream {
   on(event: 'data', listener: (chunk: Uint8Array) => void): InternalStream;
@@ -69,7 +70,7 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
   let left = budget.total, textLeft = budget.text, text = 0, compressed = 0;
   for (const file of Object.values(zip.files)) {
     if (file.dir) continue;
-    if (!readAsText(file.name)) {
+    if (!readsAsText(file.name)) {
       left -= await inflatedSize(file, left);
       continue;
     }

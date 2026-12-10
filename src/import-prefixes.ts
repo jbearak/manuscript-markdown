@@ -72,29 +72,39 @@ export function needsCanonicalPrefixes(xml: string): boolean {
  *  prefixed @_, under the prefixes import reads them by (see the file's
  *  header), as new nodes where a name changes */
 export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
-  // The prefixes of import's whose own namespace another prefix has in a
-  // scope, under which another namespace's name mustn't be read
-  const contestedIn = (scope: ReadonlyMap<string, string>): Set<string> => {
-    const contested = new Set<string>();
-    for (const [prefix, namespace] of scope) {
-      const own = PREFIXES.get(namespace);
-      if (own !== undefined && own !== prefix) contested.add(own);
-    }
-    return contested;
+  // The namespace each prefix is bound to where the walk is, and how many
+  // prefixes there bind the namespace each of import's prefixes stands
+  // for, other than that prefix itself, under which another namespace's
+  // name mustn't be read. Each element's declarations are made on the way
+  // in and undone on the way out, so none copies the scope around it
+  const bindings = new Map<string, string | undefined>();
+  const contested = new Map<string, number>();
+  const count = (prefix: string, namespace: string | undefined, by: number) => {
+    const own = namespace === undefined ? undefined : PREFIXES.get(namespace);
+    if (own !== undefined && own !== prefix) contested.set(own, (contested.get(own) ?? 0) + by);
   };
-  const walk = (node: XmlNode, outer: ReadonlyMap<string, string>, outerContested: ReadonlySet<string>): XmlNode => {
+  const bind = (prefix: string, namespace: string | undefined) => {
+    count(prefix, bindings.get(prefix), -1);
+    // Unbound as undefined, not deleted, as deleting from a large map and
+    // adding back took time past linear in Bun's
+    bindings.set(prefix, namespace);
+    count(prefix, namespace, 1);
+  };
+  const walk = (node: XmlNode): XmlNode => {
     const name = Object.keys(node).find(key => key !== ':@');
     if (name === undefined || name.startsWith('#') || name.startsWith('?')) return node;
     const attributes = node[':@'];
-    let scope = outer;
+    // The bindings this element's declarations replace, to give back
+    const replaced: Array<[string, string | undefined]> = [];
     if (attributes) {
       for (const [key, value] of Object.entries(attributes)) {
         if (key !== '@_xmlns' && !key.startsWith('@_xmlns:')) continue;
-        if (scope === outer) scope = new Map(outer);
-        (scope as Map<string, string>).set(key === '@_xmlns' ? '' : key.slice('@_xmlns:'.length), value);
+        const prefix = key === '@_xmlns' ? '' : key.slice('@_xmlns:'.length);
+        replaced.push([prefix, bindings.get(prefix)]);
+        bind(prefix, value);
       }
     }
-    const contested = scope === outer ? outerContested : contestedIn(scope);
+    const scope = bindings;
     const rename = (qname: string, attribute: boolean): string => {
       const colon = qname.indexOf(':');
       // An attribute of no prefix is in no namespace, and xml: is xml's
@@ -111,7 +121,7 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
       // namespace another prefix has here, as an extension's w:val beside
       // x:val, where x: is WordprocessingML's, would be read as that one's,
       // or take its place, so it's given a name no XML has
-      return contested.has(prefix) ? '~' + qname : qname;
+      return (contested.get(prefix) ?? 0) > 0 ? '~' + qname : qname;
     };
     let renamedAttributes: Record<string, string> | undefined;
     if (attributes) {
@@ -119,10 +129,13 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
       for (const [key, value] of Object.entries(attributes)) renamedAttributes['@_' + rename(key.slice(2), true)] = value;
     }
     const children = node[name];
-    return {
-      [rename(name, false)]: Array.isArray(children) ? (children as XmlNode[]).map(child => walk(child, scope, contested)) : children,
+    const renamed = rename(name, false);
+    const out = {
+      [renamed]: Array.isArray(children) ? (children as XmlNode[]).map(walk) : children,
       ...(renamedAttributes ? { ':@': renamedAttributes } : {}),
     };
+    for (let k = replaced.length - 1; k >= 0; k--) bind(...replaced[k]);
+    return out;
   };
-  return nodes.map(node => walk(node, new Map(), new Set()));
+  return nodes.map(walk);
 }
