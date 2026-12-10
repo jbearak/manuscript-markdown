@@ -2290,9 +2290,10 @@ function escapeHtmlAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Longest hyperlink target import reads from a part's relationships, far
- *  more than Word's own limit (2,083 characters): a longer one is dropped and
- *  its text kept as text */
+/** Longest hyperlink target or image path import reads from a part's
+ *  relationships, far more than Word's own limit for a link (2,083
+ *  characters): a longer link is dropped and its text kept as text, and a
+ *  longer image path dropped, as each picture of it would read it again */
 export const MAX_LINK_TARGET_LENGTH = 8192;
 
 /** Most characters of hyperlink targets and image paths the items one
@@ -2359,7 +2360,7 @@ export async function parseDocumentRelationships(
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
       hyperlinks.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     } else if (type.endsWith('/image')) {
-      images.set(id, target);
+      if (target.length <= MAX_LINK_TARGET_LENGTH) images.set(id, target);
     }
   }
   return { hyperlinks, images };

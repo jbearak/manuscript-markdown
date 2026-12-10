@@ -387,14 +387,25 @@ describe('hyperlink targets', () => {
   }, 60000);
 
   test('counts a picture\'s path at each use of it', async () => {
-    // A media name is stored once and written at each picture: 128 KB made 120 MB
+    // A media name is stored once and written at each picture: 128 KB made
+    // 120 MB, of a name of 60 KB, which import now drops, as it would 8 KB
     const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
-    const name = 'media/' + 'a'.repeat(60_000) + '.png';
+    const name = 'media/' + 'a'.repeat(8000) + '.png';
     const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name=""/>'
       + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
       + '<pic:nvPicPr><pic:cNvPr id="1" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
-    await expect(convertDocx(await docx('<w:p>' + picture.repeat(300) + '</w:p>', { ['word/' + name]: png as unknown as string },
+    await expect(convertDocx(await docx('<w:p>' + picture.repeat(2200) + '</w:p>', { ['word/' + name]: png as unknown as string },
       '<Relationship Id="rI" Type="' + RELS + 'image" Target="' + name + '"/>'))).rejects.toThrow('too large to import: their targets and paths');
+  }, 60000);
+
+  test('drops an image path longer than 8192 characters, which each picture read again', async () => {
+    // 2,000 pictures of a 1 MB path, in 8 KB of .docx, took 15 s
+    const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name=""/>'
+      + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+      + '<pic:nvPicPr><pic:cNvPr id="1" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rI"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const input = await docx('<w:p>' + picture.repeat(2000) + '</w:p>', {}, '<Relationship Id="rI" Type="' + RELS + 'image" Target="media/' + './'.repeat(500_000) + 'x.png"/>');
+    const { ms } = await timed(() => convertDocx(input));
+    expect(ms).toBeLessThan(3000);
   }, 60000);
 
   test('reads a note\'s dropped target as no link, not as the body\'s of its ID', async () => {
