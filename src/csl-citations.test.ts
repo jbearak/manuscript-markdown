@@ -1317,11 +1317,11 @@ describe('a style whose macros expand without end', () => {
     expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(15 * 12);
     // A name defined twice, whichever citeproc writes out
     expect(styleMacroExpansion('<style><macro name="a"/><macro name="a"><text macro="b"/></macro><macro name="b"/></style>')).toBe(Infinity);
-    // A style as JSON, which citeproc reads too
+    // Not a style as JSON, which citeproc reads too, with names of any type
     expect(styleMacroExpansion(JSON.stringify({ name: 'style', attrs: {}, children: [
-      { name: 'macro', attrs: { name: 'a' }, children: [] },
-      { name: 'citation', attrs: {}, children: [{ name: 'text', attrs: { macro: 'a' }, children: [] }] },
-    ] }))).toBe(1);
+      { name: 'macro', attrs: { name: 1 }, children: [] },
+      { name: 'citation', attrs: {}, children: [{ name: 'text', attrs: { macro: 1 }, children: [] }] },
+    ] }))).toBe(Infinity);
     for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
       expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(250_000);
     }
@@ -1348,6 +1348,27 @@ describe('a style whose macros expand without end', () => {
       expect(performance.now() - start).toBeLessThan(5000);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a style on another machine', () => {
+  // On Windows a read of \\host\share\... connects to that host. Export
+  // looked again, by the download path, for one it hadn't found
+  test('export neither reads it nor asks to download it', async () => {
+    const asked: string[] = [];
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const { warnings } = await convertMdToDocx('---\ncsl: //evil/share/x.csl\n---\n\nSee [@a].\n', {
+        bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n',
+        sourceDir: tmpdir(),
+        onStyleNotFound: async (name) => { asked.push(name); return true; },
+      });
+      expect(asked).toEqual([]);
+      expect(warnings.join('\n')).toContain('is on another machine');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
     }
   });
 });

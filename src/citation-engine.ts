@@ -249,12 +249,15 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
  *  notes and bibliography, expands to some 100,000 */
 const MAX_MACRO_EXPANSION = 250_000;
 
-/** `styleXml` as citeproc reads a style it is given as text (CSL.setupXml):
- *  XML, or else JSON, which the engine is then given, so what
+/** `styleXml` as citeproc reads a style it is given as XML text
+ *  (CSL.setupXml), which the engine is then given, so what
  *  styleMacroExpansion counts is what the engine runs */
 function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
   const text = styleXml.replace(/^\s+/, '');
-  return text.startsWith('<') ? citeproc.parseXml(text) : JSON.parse(text) as CslNode;
+  // Only XML, which a .csl file is: citeproc takes JSON too, whose names
+  // needn't be text
+  if (!text.startsWith('<')) throw new Error('Not a CSL style');
+  return citeproc.parseXml(text);
 }
 
 /** The macro calls `style` expands to: each call in its layouts and sort
@@ -650,8 +653,12 @@ export function createCitationEngineLocal(
   warnings: string[],
 ): CreateEngineResult & { styleName: string; cachedStylePath?: string } {
   styleName = resolvedStyleName(styleName, lookup, warnings);
-  // Not a style on another machine, whose read would connect to it
-  if (isForeignNetworkPath(styleName, lookup.sourceDir)) return { styleNotFound: true, styleName };
+  // Not a style on another machine, whose read would connect to it: none,
+  // and not one not found, which export would then look for again
+  if (isForeignNetworkPath(styleName, lookup.sourceDir)) {
+    warnings.push(`CSL file "${styleName}" is on another machine, so it isn't read.`);
+    return { styleName };
+  }
   let result = createCiteprocEngineLocal(entries, styleName, locale);
   const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
   if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {
