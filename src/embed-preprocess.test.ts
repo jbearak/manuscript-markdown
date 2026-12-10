@@ -602,7 +602,7 @@ describe('the cells a document embeds', () => {
   };
   const copies = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.csv -->').join('\n\n') + '\n';
   const tables = (html: string) => html.match(/<table/g)?.length ?? 0;
-  const refused = (html: string) => html.match(/would hold more than 200000 cells/g)?.length ?? 0;
+  const refused = (html: string) => html.match(/would hold more than 200000 cells and line breaks/g)?.length ?? 0;
 
   it('embeds up to 200,000 cells, and none past them', () => {
     // 30,000 cells each: six fit
@@ -619,6 +619,26 @@ describe('the cells a document embeds', () => {
     expect(refused(out)).toBe(1);
   });
 
+  it('refuses a cell of more line breaks than the cell limit, before splitting it', () => {
+    // Each line break is two runs: one quoted cell of 32 MB of them took 4.5 GB
+    const breaks: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n"' + 'a\n'.repeat(100_001) + '"\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds('<!-- embed: a.csv -->\n', breaks, '/docs/paper.md');
+    expect(out).toContain('too many line breaks to embed');
+    expect(tables(out)).toBe(0);
+  });
+
+  it('counts the line breaks in a document\'s embeds with its cells', () => {
+    const breaks: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n"' + 'a\n'.repeat(60_000) + '"\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(5).replace(/a\.csv/g, 'b.csv'), breaks, '/docs/paper.md');
+    expect([tables(out), refused(out)]).toEqual([3, 2]);
+  });
+
   it('counts the body\'s and the notes\' embeds alike in export', async () => {
     const { convertMdToDocx } = await import('./md-to-docx');
     const markdown = copies(4) + '\nNote[^1].\n\n[^1]: Text.\n\n    ' + copies(4).trim().split('\n\n').join('\n\n    ') + '\n';
@@ -626,7 +646,7 @@ describe('the cells a document embeds', () => {
     const JSZip = (await import('jszip')).default;
     const zip = await JSZip.loadAsync(docx);
     const xml = (await zip.file('word/document.xml')!.async('string')) + (await zip.file('word/footnotes.xml')?.async('string') ?? '');
-    expect(xml.match(/would hold more than 200000 cells/g)?.length).toBe(2);
+    expect(xml.match(/would hold more than 200000 cells and line breaks/g)?.length).toBe(2);
   }, 60000);
 });
 
