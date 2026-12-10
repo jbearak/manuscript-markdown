@@ -21,7 +21,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { preprocessEmbedsTracked } from './embed-preprocess';
+import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked } from './embed-preprocess';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -4946,7 +4946,8 @@ export async function convertMdToDocx(
   let embedDirectives: string[] = [];
   let bodyForParsing = bodyWithoutFootnotes;
   if (options?.embedResolver && options?.documentPath) {
-    const embedOpts = options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : undefined;
+    // One budget of cells for the body's embeds and the notes'
+    const embedOpts = { ...(options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : {}), cellBudget: { left: MAX_DOCUMENT_EMBED_CELLS } };
     const embedResult = preprocessEmbedsTracked(bodyWithoutFootnotes, options.embedResolver, options.documentPath, 0, embedOpts);
     bodyForParsing = embedResult.output;
     embedDirectives = embedResult.embedDirectives;

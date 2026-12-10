@@ -573,3 +573,32 @@ describe('preprocessEmbeds — .dta embeds', () => {
     expect(result).not.toContain('<th>Fruit</th>');
   });
 });
+
+describe('the cells a document embeds', () => {
+  // A directive is a line, so a document could repeat an embed of a file
+  // at the cell limit thousands of times: 20 copies took gigabytes
+  const csv = Array.from({ length: 300 }, (_, r) => Array.from({ length: 100 }, (_, c) => r + '.' + c).join(',')).join('\n') + '\n';
+  const resolver: EmbedResolver = {
+    readFile: () => new TextEncoder().encode(csv),
+    resolveRelative: (_base, rel) => '/docs/' + rel,
+  };
+  const copies = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.csv -->').join('\n\n') + '\n';
+  const tables = (html: string) => html.match(/<table/g)?.length ?? 0;
+  const refused = (html: string) => html.match(/would hold more than 200000 cells/g)?.length ?? 0;
+
+  it('embeds up to 200,000 cells, and none past them', () => {
+    // 30,000 cells each: six fit
+    const out = preprocessEmbeds(copies(20), resolver, '/docs/paper.md');
+    expect([tables(out), refused(out)]).toEqual([6, 14]);
+  });
+
+  it('counts the body\'s and the notes\' embeds alike in export', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const markdown = copies(4) + '\nNote[^1].\n\n[^1]: Text.\n\n    ' + copies(4).trim().split('\n\n').join('\n\n    ') + '\n';
+    const { docx } = await convertMdToDocx(markdown, { embedResolver: resolver, documentPath: '/docs/paper.md' });
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = (await zip.file('word/document.xml')!.async('string')) + (await zip.file('word/footnotes.xml')?.async('string') ?? '');
+    expect(xml.match(/would hold more than 200000 cells/g)?.length).toBe(2);
+  }, 60000);
+});
