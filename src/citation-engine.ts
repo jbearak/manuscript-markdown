@@ -255,9 +255,9 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
 const MAX_MACRO_EXPANSION = 100_000;
 
 /** The most work citeproc's XML reader (CSL.parseXml) may do on a style's
- *  tags, each tag's length squared, or a tag with text's, in all (see
- *  readableStyleXml). The largest bundled style, Chicago's notes and
- *  bibliography, has some 6 million; this many takes some 30 ms */
+ *  pieces, each one's length squared, in all (see readableStyleXml). The
+ *  largest bundled style, Chicago's notes and bibliography, has some 7
+ *  million; this many takes some 30 ms */
 const MAX_STYLE_TAG_WORK = 64 * 1_048_576;
 
 /** `text` as citeproc's reader reads it, its line ends spaces and its
@@ -300,15 +300,19 @@ function readableStyleXml(text: string): string {
     // The tag whose attributes it reads: up to its first >, where text
     // follows it, else all of the piece but a closing tag
     const tag = withText ? p.slice(0, p.indexOf('>') + 1) : p.startsWith('</') ? '' : p;
-    // And, of one with text, all of it, which it reads the text from with
-    // another (/^.*>([^<]*)<.*$/), quadratic in it where > repeats
-    const read = withText ? p.length : tag.length;
-    work += read * read;
     if (tag) tags.push(tag);
+    // Charged all of it, as of one with text it reads the text with
+    // another (/^.*>([^<]*)<.*$/), quadratic in it where > repeats; and,
+    // where it joins the piece after it, the two, which then have text
+    let read = p.length;
     if (!withText && !p.endsWith('/>') && i + 1 < pieces.length) {
       const stub = p.slice(0, 5);
-      if (stub === '<term' ? pieces[i + 1].startsWith('/term') : stub === '<sing' || stub === '<mult') joins++;
+      if (stub === '<term' ? pieces[i + 1].startsWith('/term') : stub === '<sing' || stub === '<mult') {
+        joins++;
+        read += pieces[i + 1].length + 2;
+      }
     }
+    work += read * read;
   }
   if (work > MAX_STYLE_TAG_WORK || joins * pieces.length > MAX_STYLE_TAG_WORK) throw new Error('CSL style too large to read');
   // Each attribute's name, as citeproc finds them (_getAttributes), only
@@ -316,7 +320,7 @@ function readableStyleXml(text: string): string {
   // once each tag is known to be short enough to look in
   for (const tag of tags) {
     for (const attribute of tag.match(/([^'"=\t ]+)=(?:"[^"]*"|'[^']*')/g) ?? []) {
-      if (!/^[\p{L}_][\p{L}\p{M}\p{N}._:-]*=/u.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
+      if (!/^[\p{L}_:][\p{L}\p{M}\p{N}._:\u00B7\u203F\u2040-]*=/u.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
     }
   }
   return uncommented;
