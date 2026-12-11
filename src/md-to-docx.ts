@@ -4984,6 +4984,9 @@ export function missingKeyNoteLines(body: string): Set<number> | undefined {
   return notes;
 }
 
+/** The longest template sectPr export copies into its sections (see convertMdToDocx) */
+export const MAX_TEMPLATE_SECTPR = 8192;
+
 export async function convertMdToDocx(
   source: string,
   options?: MdToDocxOptions
@@ -5203,6 +5206,13 @@ export async function convertMdToDocx(
     const extracted = await extractTemplateParts(options.templateDocx);
     templateParts = extracted.parts;
     templateSections = extracted.sections;
+    // Nor a trailing sectPr far longer than Word writes (a few hundred
+    // characters), which each section export writes copies: a 128 KB one
+    // and 200 sections wrote 128 MB
+    if ((templateSections.sectPr?.length ?? 0) > MAX_TEMPLATE_SECTPR) {
+      templateSections.sectPr = undefined;
+      earlyWarnings.push('The template\'s page setup is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page setup');
+    }
   }
   // The template's headers and footers take document.xml's first relationships
   const templateRelCount = templateSections?.relationships.length ?? 0;
