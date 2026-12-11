@@ -6989,7 +6989,7 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
           // what follows it in a field from a document would be read as
           // more fields and entries of the .bib import writes. Another gets
           // a key of its own.
-          if (keptCitationKey(ck)) {
+          if (ck && keptCitationKey(ck)) {
             result.citationKey = ck;
           }
         }
