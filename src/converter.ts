@@ -2784,7 +2784,8 @@ function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUn
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return {};
   const val = getAttr(pStyleElement, 'val').toLowerCase();
-  const isAlertStyle = ALERT_STYLE_TO_TYPE[val] !== undefined;
+  // Its own, not one Object.prototype has, as constructor
+  const isAlertStyle = Object.hasOwn(ALERT_STYLE_TO_TYPE, val);
   const isGithubBlockquoteStyle = val === 'github' || val === 'githubblockquote';
   if (val !== 'quote' && val !== 'intensequote' && !isGithubBlockquoteStyle && !isAlertStyle) return {};
   // The blockquote-style export writes the quote in; an alert has its own

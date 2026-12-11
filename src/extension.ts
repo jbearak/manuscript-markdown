@@ -1990,7 +1990,11 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	if (!templateDocx && siblingDocxIsFile) {
 		try {
 			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
-		} catch {
+		} catch (err) {
+			// Too large to read: said, as the export stops for it (see assertDocxSize)
+			if (err instanceof Error && err.message.includes('more than a .docx can hold')) {
+				void vscode.window.showErrorMessage('Export failed: ' + err.message);
+			}
 			// readDocxFile failed (user cancelled the sandbox dialog, or IO error) — abort export
 			return;
 		}

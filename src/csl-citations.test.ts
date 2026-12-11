@@ -1319,6 +1319,9 @@ describe('a style citeproc would read in quadratic time', () => {
       terms('<term name="a"></term>a' + '>'.repeat(80_000) + '<term name="b"/>'),
       // Single forms, each of which joins the next and all it joined
       terms('<term name="a">' + '<single>'.repeat(2_000) + '<term name="b"/></term>'),
+      // A tag of many attributes padded with spaces before its />, which
+      // each attribute's read scans from the end
+      terms('<term name="a" ' + 'a="b" '.repeat(100) + ' '.repeat(6_500) + '/>'),
       // An attribute name it makes a regular expression of
       head.replace('<text variable="title"/>', '<text variable="title" (x+x+)+y="1" ' + 'x'.repeat(40) + '/>') + '</style>',
     ];

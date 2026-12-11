@@ -15780,6 +15780,18 @@ describe('parseAlertType', () => {
       expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': name } }])).toBeUndefined();
     }
   });
+
+  test('reads no quote from a paragraph whose style is named as an object property', async () => {
+    // Its inherited Object.prototype property read as an alert's style
+    const { docx } = await convertMdToDocx('Plain text.\n');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace(/(<w:p\b[^>]*>)(<w:r>)/, '$1<w:pPr><w:pStyle w:val="constructor"/></w:pPr>$2'));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).not.toContain('>');
+    expect(markdown).toContain('Plain text.');
+  });
 });
 
 describe('Blockquote round-trip', () => {

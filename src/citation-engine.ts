@@ -325,6 +325,14 @@ function readableStyleXml(text: string): string {
       }
     }
     work += length * length;
+    // And for each attribute of its tag another scan of the tag, as
+    // citeproc reads each with a regular expression of its own, from the
+    // tag's end, quadratic where spaces pad it there
+    if (tag) {
+      let attributes = 0;
+      for (let at = tag.indexOf('='); at !== -1; at = tag.indexOf('=', at + 1)) attributes++;
+      work += attributes * tag.length * tag.length;
+    }
     after = length;
   }
   if (work > MAX_STYLE_TAG_WORK || joins * pieces.length > MAX_STYLE_TAG_WORK) throw new Error('CSL style too large to read');
