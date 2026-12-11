@@ -56,9 +56,12 @@ describe('Zotero item data in the imported .bib', () => {
   });
 
   test('a citation-key BibTeX reads whole is kept', async () => {
-    const parsed = parseBibtex(await bibFor({ 'citation-key': 'smith:2020-a.b' }));
-    expect([...parsed.keys()]).toEqual(['smith:2020-a.b']);
+    for (const key of ['smith:2020-a.b', "o'neil2020"]) {
+      const parsed = parseBibtex(await bibFor({ 'citation-key': key }));
+      expect([...parsed.keys()]).toEqual([key]);
+    }
   });
+
 
   test('a DOI and URL are written verbatim', async () => {
     const bib = await bibFor({ DOI: '10.1000/a_b%c#d~e', URL: 'https://example.org/p?q=a_b&r=%20' });

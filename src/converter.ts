@@ -6984,12 +6984,12 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
         // Extract citation-key (CSL standard field) for round-trip preservation
         if (d['citation-key'] != null) {
           const ck = String(d['citation-key']).trim();
-          // Only a key BibTeX reads whole in an entry's header and Markdown
-          // in a citation: one with a space, a comma, a brace or the like
-          // would end the header early, and what follows it in a field
-          // from a document would be read as more fields and entries of
-          // the .bib import writes. Another gets a key of its own.
-          if (CITATION_KEY_AS_STORED.test(ck)) {
+          // Only a key BibTeX reads whole in an entry's header: one with a
+          // space, a comma, a brace or an @ would end the header early, and
+          // what follows it in a field from a document would be read as
+          // more fields and entries of the .bib import writes. Another gets
+          // a key of its own.
+          if (keptCitationKey(ck)) {
             result.citationKey = ck;
           }
         }
@@ -19913,11 +19913,12 @@ function bibtexVerbatim(value: string): string {
   return value.replace(/[{}\\]/g, encodeURIComponent);
 }
 
-/** A CSL citation-key kept as the item's key: one BibTeX reads whole after
- *  an entry's {, with none of the characters that end a key there or a
- *  field (see BIBTEX_IDENTIFIER_CHAR in bibtex-parser.ts), nor a backslash, an @,
- *  a bracket or a ; that ends one in a Markdown citation */
-const CITATION_KEY_AS_STORED = /^[^\s\x00-\x1f\x7f"#%'(),={}\\@[\];]+$/;
+/** Whether a CSL citation-key is kept as the item's key: one with no
+ *  space, comma or @, which end a key in an entry's header (see
+ *  readEntryKey), and no brace, which would end the entry or leave it open.
+ *  One no citation can cite is kept (see the tests of keys no citation can
+ *  cite): a key made in its place could be another entry's, or empty. */
+const keptCitationKey = (key: string) => !/[\s,@{}]/.test(key);
 
 /** CSL-JSON field → BibTeX field mapping (for fields stored in fullItemData). */
 const CSL_TO_BIBTEX: Record<string, string> = {

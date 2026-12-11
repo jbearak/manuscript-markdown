@@ -1931,9 +1931,8 @@ describe('Comment association in preview', () => {
 
     it('ends a range at the start of its ID that came last', () => {
       const output = renderLikePreview('{#a}one {#b}two {#a}three{/a} four{/b} five{/a}\n\n{#a>>A<<}{#b>>B<<}');
-      expect(output.match(/manuscript-markdown-comment-range/g)?.length).toBeGreaterThanOrEqual(3);
-      expect(output).toContain('data-comment="A"');
-      expect(output).toContain('data-comment="B"');
+      const span = (comment: string) => '<span class="manuscript-markdown-comment-range" data-comment="' + comment + '">';
+      expect(output).toContain(span('A') + 'one ' + span('B') + 'two ' + span('A') + 'three</span> four</span> five</span>');
     });
 
     it('should create comment range span with data-comment for ID-based comments', () => {
