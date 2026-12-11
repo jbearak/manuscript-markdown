@@ -716,7 +716,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// A regular file, as the .md beside a .docx can be a FIFO or
 				// /dev/zero, whose read never ends
 				if (await regularFileExists(existingMdUri.fsPath)) {
-					const existingMarkdown = readDocumentFile(existingMdUri.fsPath);
+					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity);
 					const { metadata } = parseFrontmatter(existingMarkdown);
 					if (metadata.bibliography) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
@@ -818,6 +818,16 @@ export function activate(context: vscode.ExtensionContext) {
 					// left in place and overwritten normally.
 					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
 					if (bibIsSymlink) { await fs.promises.unlink(bibUri.fsPath); }
+				}
+
+				// Nor over a FIFO or a device, whose write waits for a reader, or
+				// writes to the device: something there, or a link's target,
+				// that isn't a regular file
+				for (const target of hasBibtex ? [mdUri, bibUri] : [mdUri]) {
+					if (await fileExists(target) && !await regularFileExists(target.fsPath)) {
+						vscode.window.showErrorMessage('Cannot write ' + target.fsPath + ': it is not a regular file. Convert again and choose New Name.');
+						return;
+					}
 				}
 
 				const mdData = new TextEncoder().encode(result.markdown);
@@ -2050,11 +2060,11 @@ export function deactivate(): Thenable<void> | undefined {
 /** Whether `fsPath` is a regular file, as a bibliography the frontmatter
  *  names must be before it's read: /dev/zero or a FIFO would never finish. */
 /** The text of a .bib or .md a document names, or that sits beside it: a
- *  regular file of at most MAX_BIBLIOGRAPHY_BYTES, else it throws, as a
- *  .bib parsed takes some 40 times its size, and import must not write over
- *  entries it never read */
-function readDocumentFile(fsPath: string): string {
-	return new TextDecoder().decode(readRegularFileSync(fsPath, MAX_BIBLIOGRAPHY_BYTES));
+ *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
+ *  takes some 40 times its size, and import must not write over entries it
+ *  never read */
+function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
+	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
 }
 
 async function regularFileExists(fsPath: string): Promise<boolean> {

@@ -775,5 +775,9 @@ describe('equations nested past the limit', () => {
     const deep = '{'.repeat(250) + 'x' + '}'.repeat(250);
     expect(latexToOmml(deep)).toBe(latexToOmml('x'));
     expect(latexToOmml('[0,1)'.repeat(400))).not.toContain('m:sty m:val="p"/></m:rPr><m:t>[0,1)[0,1)');
+    // \left( is one level, not two
+    const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
+    expect(latexToOmml(pairs(256))).toContain('<m:d>');
+    expect(latexToOmml(pairs(257))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
   });
 });

@@ -117,7 +117,7 @@ test('export writes a picture of a size DrawingML holds, or the default', async 
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     const sizes = [...xml.matchAll(/<(?:wp:extent|a:ext) cx="([^"]*)" cy="([^"]*)"/g)].flatMap(m => [m[1], m[2]]);
     expect(sizes.length).toBe(8);
-    for (const size of sizes) expect(size).toMatch(/^\d{1,14}$/);
+    expect(sizes).toEqual(Array(8).fill('952500'));
     expect(warnings).toContain('Could not read dimensions for tall.svg; using default (100x100)');
   } finally {
     rmSync(dir, { recursive: true, force: true });

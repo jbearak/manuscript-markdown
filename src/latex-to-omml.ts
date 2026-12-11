@@ -1957,7 +1957,8 @@ class Parser {
 export const MAX_LATEX_NESTING = 256;
 
 /** Whether `tokens` nest deeper than MAX_LATEX_NESTING: braces, \left and
- *  \begin, and brackets, as \sqrt[ and \sin( read theirs. The parser
+ *  \begin, and brackets, as \sqrt[ and \sin( read theirs, but those a
+ *  \left or \right takes as its delimiter. The parser
  *  recurses at each level, so 10,000 of them overflow the stack and fail the
  *  whole export, and each unclosed bracket is looked for to the end, so a
  *  run of them is quadratic. Any bracket counts, closed by any other, so
@@ -1965,11 +1966,16 @@ export const MAX_LATEX_NESTING = 256;
 function nestsTooDeep(tokens: readonly Token[]): boolean {
   let structures = 0;
   let brackets = 0;
+  // The character after \left, \middle or \right is its delimiter
+  let delimiter = false;
   for (const token of tokens) {
+    if (delimiter && token.type === 'text' && token.value.trim() === '') continue;
+    const skip = delimiter && token.type === 'text' ? token.value.length - token.value.trimStart().length + 1 : 0;
+    delimiter = token.type === 'command' && (token.value === '\\left' || token.value === '\\middle' || token.value === '\\right');
     if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\left' || token.value === '\\begin'))) structures++;
     else if (token.type === 'rbrace' || (token.type === 'command' && (token.value === '\\right' || token.value === '\\end'))) structures = Math.max(0, structures - 1);
     else if (token.type === 'text') {
-      for (const ch of token.value) {
+      for (const ch of token.value.slice(skip)) {
         if (ch === '(' || ch === '[') brackets++;
         else if ((ch === ')' || ch === ']') && brackets > 0) brackets--;
         else continue;
