@@ -14,6 +14,34 @@ export interface GridTableData {
   aligns?: Array<TableAlign | null>; // each column's alignment, from the colons of the header's separator, or the top one
 }
 
+/** The table a placeholder's base64 JSON holds, or null when it isn't one
+ * this file would write. A document may spell a placeholder itself, so its
+ * shape is checked here, once, for every reader: a row without cells, or a
+ * cell that isn't a string, threw out of the preview's render */
+export function decodeGridPlaceholder(b64: string): GridTableData | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const { rows, colWidths, aligns } = data as Record<string, unknown>;
+  // Rows of as many cells as it has columns, and a width for each, as
+  // preprocessGridTables writes them: export indexed widths it wasn't given
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const columns = Array.isArray(rows[0]?.cells) ? rows[0].cells.length : 0;
+  if (columns === 0) return null;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || !Array.isArray(row.cells) || row.cells.length !== columns || typeof row.header !== 'boolean') return null;
+    for (const cell of row.cells) if (typeof cell !== 'string') return null;
+  }
+  if (colWidths !== undefined
+    && !(Array.isArray(colWidths) && colWidths.length === columns && colWidths.every(w => Number.isSafeInteger(w) && w >= 0))) return null;
+  if (aligns !== undefined && !Array.isArray(aligns)) return null;
+  return data as GridTableData;
+}
+
 // East Asian Wide / Fullwidth code-point ranges (UAX #11).  Characters in
 // these ranges occupy two terminal columns, as do emoji (see getDisplayWidth).
 function isFullWidth(cp: number): boolean {

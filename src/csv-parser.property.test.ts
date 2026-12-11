@@ -67,6 +67,17 @@ describe('Feature: embedded-tables, Property 1: CSV round-trip fidelity', () => 
  * same number of fields as the first row (or at most as many fields).
  */
 
+describe('parseCsv at a delimiter that ends the input', () => {
+  it('reads the empty field after it', () => {
+    // The parse ran out of input and dropped it, so the table lost a column
+    expect(parseCsv('label,', ',')).toEqual([['label', '']]);
+    expect(parseCsv('a,b\nc,', ',')).toEqual([['a', 'b'], ['c', '']]);
+    expect(parseCsv('a\t"b"\t', '\t')).toEqual([['a', 'b', '']]);
+    // Not one inside a quoted field the input leaves open
+    expect(parseCsv('a,"b,', ',')).toEqual([['a', 'b,']]);
+  });
+});
+
 describe('Feature: embedded-tables, Property 2: parseCsv output row consistency', () => {
   it('all rows from parseCsv have a consistent number of columns', () => {
     fc.assert(

@@ -33,6 +33,21 @@ describe('notes in the preview', () => {
     expect(html).toContain('href="#mm-fnref-n-1" data-references="mm-fnref-n-1 mm-fnref-n-2 mm-fnref-n-3" title="Back to one of its 3 references"');
   });
 
+  test('a line the document starts with the note line mark is no note', () => {
+    // As one, it took what followed it out of the preview, with or without notes
+    for (const notes of ['', '\n\n[^a]: Note.']) {
+      const html = render('First' + (notes ? '[^a]' : '') + '.\n\n\uE0F1sample\n\nClosing.' + notes + '\n');
+      expect(html).toContain('<p>\uFFFDsample</p>');
+      expect(html).toContain('<p>Closing.</p>');
+    }
+    // A mark that can't start a note's line stays as written
+    expect(render('```\n\uE0F1!\n```\n\nA\u2028\uE0F1b\n')).toContain('\uE0F1!');
+    expect(render('A\u2028\uE0F1b\n')).toContain('A\u2028\uE0F1b');
+    // Nor one a note's definition starts, or a line it indents
+    const html = render('First[^a].\n\n[^a]: \uE0F1x\n\n    \uE0F1y\n\n    Rest of note.\n');
+    expect(html).toContain('<p>Rest of note.</p>');
+  });
+
   test('a definition is not a link definition', () => {
     // markdown-it read [^b]: Bee. as a link definition, and [^b] as its link
     const html = render('A[^b].\n\n[^b]: Bee.\n');

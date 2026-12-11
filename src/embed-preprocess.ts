@@ -2,7 +2,7 @@ import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap, type LineMapSegment } from './preview/line-map';
-import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
+import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
 import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
@@ -686,12 +686,9 @@ function tableContentToHtml(tableContent: string): string | null {
 
   // Check if a grid table placeholder was generated
   const placeholderMatch = processed.match(new RegExp(GRID_TABLE_PLACEHOLDER_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([A-Za-z0-9+/=]+)\\s*-->'));
-  if (placeholderMatch) {
-    // Decode the grid table data and render to HTML
-    const json = Buffer.from(placeholderMatch[1], 'base64').toString('utf-8');
-    const data: GridTableData = JSON.parse(json);
-    return gridTableDataToHtml(data);
-  }
+  // Decode the grid table data and render to HTML
+  const data = placeholderMatch ? decodeGridPlaceholder(placeholderMatch[1]) : null;
+  if (data) return gridTableDataToHtml(data);
 
   // Must be a pipe table — render via markdown-it
   const html = sharedMarkdownIt.render(processed);

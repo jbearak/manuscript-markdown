@@ -134,7 +134,11 @@ interface ResolvedSymbol {
  *  as parsing one takes anyway */
 const MAX_BIB_CACHE_BYTES = MAX_BIBLIOGRAPHY_BYTES;
 
-const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.read, MAX_BIB_CACHE_BYTES);
+// And at most this many, as an empty .bib weighs nothing: a workspace of
+// them, each read by a symbol search, was held whole
+const MAX_BIB_CACHE_ENTRIES = 256;
+
+const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data => data.read, MAX_BIB_CACHE_BYTES);
 
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
@@ -151,6 +155,13 @@ const severityMap: Record<string, DiagnosticSeverity> = {
 	'warning': DiagnosticSeverity.Warning,
 	'information': DiagnosticSeverity.Information,
 };
+
+/** Whether `doc` was closed since a validation of it began: one that
+ *  awaits a read and finishes after the close stored and published its
+ *  diagnostics again, for a document no longer open, which kept them */
+function closedSince(doc: TextDocument): boolean {
+	return documents.get(doc.uri) !== doc;
+}
 
 function publishDiagnostics(uri: string): void {
 	const citekey = citekeyDiagnostics.get(uri) ?? [];
@@ -199,9 +210,10 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 	try {
 		const text = doc.getText();
 		const { metadata } = parseFrontmatter(text);
-		await updateBibReverseMap(doc.uri, text, metadata);
+		await updateBibReverseMap(doc, text, metadata);
 		await validateCitekeys(doc, metadata);
 		await validateFrontmatterDiags(doc);
+		if (closedSince(doc)) return;
 		validateOrientationDirectives(doc);
 		validateTableNumbers(doc);
 		validateCrossRefs(doc);
@@ -213,12 +225,15 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 	}
 }
 
-async function updateBibReverseMap(docUri: string, docText: string, metadata?: Frontmatter): Promise<void> {
+async function updateBibReverseMap(doc: TextDocument, docText: string, metadata?: Frontmatter): Promise<void> {
+	const docUri = doc.uri;
 	try {
 		const bibPath = await resolveBibliographyPathAsync(docUri, docText, workspaceRootPaths, metadata);
+		const canonical = bibPath ? await canonicalizeFsPathAsync(bibPath) : undefined;
+		// Not for a document closed, or closed and opened again, meanwhile
+		if (closedSince(doc)) return;
 		removeBibReverseMapEntry(docUri);
-		if (bibPath) {
-			const canonical = await canonicalizeFsPathAsync(bibPath);
+		if (canonical) {
 			if (!bibReverseMap.has(canonical)) {
 				bibReverseMap.set(canonical, new Set());
 			}
@@ -793,6 +808,7 @@ async function validateFrontmatterDiags(doc: TextDocument): Promise<void> {
 			resolveBibliographyPath: () => resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths),
 		});
 
+		if (closedSince(doc)) return;
 		frontmatterDiagnostics.set(doc.uri, rawDiags.map(d => ({
 			severity: severityMap[d.severity] ?? DiagnosticSeverity.Warning,
 			range: Range.create(doc.positionAt(d.start), doc.positionAt(d.end)),
@@ -1082,6 +1098,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 		offset += lines[i].length + 1; // +1 for newline
 	}
 
+	if (closedSince(doc)) return;
 	embedDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
@@ -1191,6 +1208,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 	const text = doc.getText();
 	const bibPath = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths, metadata);
 	if (!bibPath) {
+		if (closedSince(doc)) return;
 		citekeyDiagnostics.set(doc.uri, []);
 		publishDiagnostics(doc.uri);
 		return;
@@ -1198,6 +1216,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 
 	const bibData = await getBibDataForPath(bibPath);
 	if (!bibData) {
+		if (closedSince(doc)) return;
 		citekeyDiagnostics.set(doc.uri, []);
 		publishDiagnostics(doc.uri);
 		return;
@@ -1215,6 +1234,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 		}
 	}
 
+	if (closedSince(doc)) return;
 	citekeyDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
@@ -1246,7 +1266,7 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 			if (!bibPath || await canonicalizeFsPathAsync(bibPath) !== changedCanonical) {
 				continue;
 			}
-			await updateBibReverseMap(doc.uri, docText, metadata);
+			await updateBibReverseMap(doc, docText, metadata);
 			await validateCitekeys(doc, metadata);
 		} catch (error) {
 			connection.console.error(

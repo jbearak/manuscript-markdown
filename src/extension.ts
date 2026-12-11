@@ -2574,14 +2574,22 @@ async function writeUnmatchedBibliography(
 		d => d.uri.toString() === unmatchedUri.toString()
 	);
 	let existing: 'absent' | 'ours' | 'foreign';
-	try {
-		const bytes = await vscode.workspace.fs.readFile(unmatchedUri);
-		const isOurs = isUnmatchedExportOurs(bytes);
-		existing = isOurs && openDoc?.isDirty !== true ? 'ours' : 'foreign';
-	} catch {
-		// Unreadable is not the same as absent: a file that exists but cannot
-		// be read cannot be proven ours, so it must not be overwritten.
-		existing = (await fileExists(unmatchedUri)) ? 'foreign' : 'absent';
+	// A link there is never ours, though what it points to may be another
+	// bibliography's export, which a write through it would replace; nor is
+	// a file larger than any bibliography read whole to find out
+	const entry = await fs.promises.lstat(unmatchedUri.fsPath).catch(() => undefined);
+	if (entry && (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_BIBLIOGRAPHY_BYTES)) {
+		existing = 'foreign';
+	} else {
+		try {
+			const bytes = await vscode.workspace.fs.readFile(unmatchedUri);
+			const isOurs = isUnmatchedExportOurs(bytes);
+			existing = isOurs && openDoc?.isDirty !== true ? 'ours' : 'foreign';
+		} catch {
+			// Unreadable is not the same as absent: a file that exists but cannot
+			// be read cannot be proven ours, so it must not be overwritten.
+			existing = (await fileExists(unmatchedUri)) ? 'foreign' : 'absent';
+		}
 	}
 
 	if (content === undefined) {
