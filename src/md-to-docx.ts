@@ -604,6 +604,7 @@ export interface DocxGenState {
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
   imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
+  imageBytesLeft: number; // of MAX_DOCUMENT_IMAGE_BYTES, which the image files read take
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
   imageExtensions: Set<string>; // collected extensions for content types
@@ -2026,14 +2027,20 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
       };
       // Read file
       let fileData: Uint8Array;
+      // Each within MAX_IMAGE_FILE_BYTES, and all within the document's
+      // MAX_DOCUMENT_IMAGE_BYTES: a document can name one large file by
+      // many paths, as symlinks, each read and held
+      const maxBytes = Math.min(MAX_IMAGE_FILE_BYTES, state.imageBytesLeft);
       try {
-        fileData = new Uint8Array(readRegularFileSync(absPath));
+        fileData = new Uint8Array(readRegularFileSync(absPath, maxBytes));
       } catch (err: unknown) {
         const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+        if (errorCode === 'EFBIG') return fail(IMAGE_WARNINGS.tooLarge(src, maxBytes));
         const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
         const errorMessage = typeof candidateMessage === 'string' && candidateMessage ? candidateMessage : String(err);
         return fail(errorCode === 'ENOENT' ? IMAGE_WARNINGS.notFound(src) : IMAGE_WARNINGS.readError(src, errorMessage));
       }
+      state.imageBytesLeft -= fileData.length;
       if (!hasImageSignature(fileData)) return fail(IMAGE_WARNINGS.notAnImage(src));
       const mediaFilename = 'image' + state.imageMediaPaths.size + '.' + ext;
       mediaPath = 'media/' + mediaFilename;
@@ -4984,6 +4991,13 @@ export function missingKeyNoteLines(body: string): Set<number> | undefined {
   return notes;
 }
 
+/** The bytes of one image file export embeds, and of all a document's */
+const MAX_IMAGE_FILE_BYTES = 64 * 1_048_576;
+const MAX_DOCUMENT_IMAGE_BYTES = 512 * 1_048_576;
+
+/** The longest template sectPr export copies into its sections (see convertMdToDocx) */
+export const MAX_TEMPLATE_SECTPR = 8192;
+
 export async function convertMdToDocx(
   source: string,
   options?: MdToDocxOptions
@@ -5203,6 +5217,19 @@ export async function convertMdToDocx(
     const extracted = await extractTemplateParts(options.templateDocx);
     templateParts = extracted.parts;
     templateSections = extracted.sections;
+    // Nor a trailing sectPr far longer than Word writes (a few hundred
+    // characters), which each section export writes copies: a 128 KB one
+    // and 200 sections wrote 128 MB
+    if ((templateSections.sectPr?.length ?? 0) > MAX_TEMPLATE_SECTPR) {
+      templateSections.sectPr = undefined;
+      earlyWarnings.push('The template\'s page setup is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page setup');
+    }
+    // And its page numbering, which each section takes apart from the sectPr
+    const { first, others } = templateSections.pgNumType;
+    if (first.length > MAX_TEMPLATE_SECTPR || others.length > MAX_TEMPLATE_SECTPR) {
+      templateSections.pgNumType = { first: '', others: '' };
+      earlyWarnings.push('The template\'s page numbering is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page numbering');
+    }
   }
   // The template's headers and footers take document.xml's first relationships
   const templateRelCount = templateSections?.relationships.length ?? 0;
@@ -5299,6 +5326,7 @@ export async function convertMdToDocx(
     imageFailures: new Map(),
     imageDimensions: new Map(),
     imageBinaries: new Map(),
+    imageBytesLeft: MAX_DOCUMENT_IMAGE_BYTES,
     imageFormats: new Map(),
     noteImageFormats: new Map(),
     imageExtensions: new Set(),

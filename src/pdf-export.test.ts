@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFImage, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
 import { readColumns } from './pdf/docx-model';
@@ -206,6 +206,33 @@ describe('PDF export edge cases', () => {
     expect(performance.now() - start).toBeLessThan(10000);
   }, 120000);
 
+  // pdf-lib holds a PNG's decoded pixels until it saves, unless the image
+  // is embedded: ten 7000 × 7000 PNGs, within the pixels allowed, held 2.6 GB
+  it('embeds each PNG once decoded, so its pixels are not held until the PDF is saved', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
+    try {
+      const gif = new Uint8Array(64);
+      const writer = new GifWriter(gif, 1, 1, { palette: [0x000000, 0xffffff] });
+      writer.addFrame(0, 0, 1, 1, [1]);
+      writeFileSync(path.join(dir, 'a.gif'), gif.subarray(0, writer.end()));
+      const { docx } = await convertMdToDocx('![a](a.gif){width=10px height=10px}\n', { sourceDir: dir });
+      const events: string[] = [];
+      const embed = PDFImage.prototype.embed, save = PDFDocument.prototype.save;
+      PDFImage.prototype.embed = function (this: PDFImage) { events.push('embed'); return embed.call(this); };
+      PDFDocument.prototype.save = function (this: PDFDocument, ...args: Parameters<PDFDocument['save']>) { events.push('save'); return save.apply(this, args); };
+      try {
+        await convertDocxToPdf(docx);
+      } finally {
+        PDFImage.prototype.embed = embed;
+        PDFDocument.prototype.save = save;
+      }
+      expect(events.indexOf('embed')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('embed')).toBeLessThan(events.indexOf('save'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   describe("PNGs it doesn't decode", () => {
     const chunk = (type: string, body: Uint8Array) => {
       const out = Buffer.alloc(12 + body.length);
@@ -314,8 +341,9 @@ describe('PDF export edge cases', () => {
       const { doc, warnings } = await exported({ 'chart.svg': CHART, 'dot.gif': gif() }, '![chart](chart.svg)\n\n![dot](dot.gif){width=40px}\n');
       expect(warnings).toEqual([]);
       const found = xobjects(doc);
-      // The SVG is a form; the GIF a 4×2 image with a soft mask (itself an image) for its transparency
-      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      // The SVG is two forms, its drawing and the one placing it; the GIF a
+      // 4×2 image with a soft mask (itself an image) for its transparency
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(2);
       expect(found.filter(x => x.subtype === '/Image').map(x => [x.width, x.height, x.smask])).toEqual(expect.arrayContaining([[4, 2, true], [4, 2, false]]));
       expect(found.filter(x => x.subtype === '/Image').length).toBe(2);
     });
@@ -341,13 +369,13 @@ describe('PDF export edge cases', () => {
       const { doc, warnings } = await exported({ 'c.svg': CHART }, '![c](c.svg)\n', addPngFallback);
       expect(warnings).toEqual([]);
       const found = xobjects(doc);
-      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(2);
       expect(found.filter(x => x.subtype === '/Image')).toEqual([]);
     });
 
     it("draws what it can of an SVG with no fallback, and warns about the rest", async () => {
       const { doc, warnings } = await exported({ 'f.svg': FILTERED }, '![f](f.svg)\n');
-      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(2);
       expect(warnings.some(w => w.includes('SVG image') && w.includes('filter'))).toBe(true);
     });
   });
@@ -381,6 +409,51 @@ describe('PDF export edge cases', () => {
     expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
     // The page number is set as the field's result run is: bold
     expect(even.kind === 'p' && even.inlines[1].kind === 'field' && even.inlines[1].props.bold).toBe(true);
+  });
+});
+
+describe('a header or footer too large to draw on every page', () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+  /** A document of a few pages, its header's and footer's bodies `header` and `footer` */
+  async function withHeaderAndFooter(header: string, footer: string, md = paragraphs(40)) {
+    const { docx } = await convertMdToDocx(md, {});
+    const zip = await JSZip.loadAsync(docx);
+    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + header + '</w:hdr>');
+    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + footer + '</w:ftr>');
+    const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string')).replace('</Relationships>',
+      '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/>'
+      + '<Relationship Id="rIdF9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/></Relationships>');
+    zip.file('word/_rels/document.xml.rels', rels);
+    const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:sectPr([^>]*)>(?![\s\S]*<w:sectPr\b)/, '<w:sectPr$1><w:headerReference w:type="default" r:id="rIdH9" ' + R + '/><w:footerReference w:type="default" r:id="rIdF9" ' + R + '/>'));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+  const WARNING = 'A header or footer is too large to draw on every page; the PDF leaves it out';
+
+  // A template's header of 2,000 words, laid out and drawn on each of 200 pages, took 14 s and 2.3 GB
+  it('is left out, with a warning, and a smaller one drawn', async () => {
+    const edited = await withHeaderAndFooter(para('Large ' + 'header '.repeat(300)), para('Small ' + 'footer '.repeat(200)));
+    const pages = await drawnText(edited);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) {
+      expect(page.some(t => t.text.includes('Large'))).toBe(false);
+      expect(page.some(t => t.text.includes('Small'))).toBe(true);
+    }
+    expect((await convertDocxToPdf(edited)).warnings).toContain(WARNING);
+  });
+
+  it('counts a table\'s rows, though they have no cells', async () => {
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' + '<w:tr></w:tr>'.repeat(2500) + '</w:tbl>' + para('');
+    expect((await convertDocxToPdf(await withHeaderAndFooter(table, para('Small')))).warnings).toContain(WARNING);
+  });
+
+  it('counts a paragraph\'s list marker, which lvlText gives', async () => {
+    const edited = await JSZip.loadAsync(await withHeaderAndFooter('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>', para('Small'), '1. a\n\n' + paragraphs(40)));
+    const numbering = await edited.file('word/numbering.xml')!.async('string');
+    edited.file('word/numbering.xml', numbering.replace(/(<w:abstractNum w:abstractNumId="1"[\s\S]*?<w:lvlText w:val=")[^"]*/, (_all, head: string) => head + 'M'.repeat(3000)));
+    expect((await convertDocxToPdf(await edited.generateAsync({ type: 'uint8array' }))).warnings).toContain(WARNING);
   });
 });
 

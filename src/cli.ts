@@ -299,7 +299,8 @@ export function assertNoDocxToMdConflicts(
 
 async function runDocxToMd(options: CliOptions) {
   const { convertDocx } = await import('./converter');
-  const data = new Uint8Array(fs.readFileSync(options.inputPath));
+  // Not a FIFO or device, whose read never ends (see regular-file.ts)
+  const data = new Uint8Array(readRegularFileSync(options.inputPath));
 
   const { mdPath, bibPath } = deriveDocxToMdPaths(options.inputPath, options.outputPath);
   // Check output conflicts up-front so dual conflicts are reported together.

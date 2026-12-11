@@ -302,6 +302,8 @@ const minuteNow = () => Math.floor(wallClockNow() / 60_000);
 /** The diagram `source` draws, its text in the font `font` names (the
  *  frontmatter's diagram-font, see typeface.ts), or why it draws none */
 export function renderMermaid(source: string, font?: string): MermaidResult {
+  // Not cached, nor drawn: a key of the whole source would hold it
+  if (source.length > MAX_SOURCE_LENGTH) return tooLong(source);
   const key = (font ?? '') + '\0' + source;
   const hit = cache.get(key);
   if (hit && (hit.minute === undefined || hit.minute === minuteNow())) {
@@ -320,8 +322,10 @@ export function renderMermaid(source: string, font?: string): MermaidResult {
   return result;
 }
 
+const tooLong = (source: string): MermaidResult => ({ ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' });
+
 function renderUncached(source: string, typeface: Typeface, found: (kind: DiagramKind) => void): MermaidResult {
-  if (source.length > MAX_SOURCE_LENGTH) return { ok: false, error: 'Diagram is too long to draw (' + source.length + ' characters; at most ' + MAX_SOURCE_LENGTH + ')' };
+  if (source.length > MAX_SOURCE_LENGTH) return tooLong(source);
   const { body, firstLine, frontMatter, afterFrontMatter } = header(source);
   const first = body.split('\n')[0].trim();
   const diagramKind = KINDS.find(k => k.header.test(first));

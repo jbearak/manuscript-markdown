@@ -1900,3 +1900,27 @@ describe('a template header\'s DOCPROPERTY fields', () => {
     expect((await textOf(await JSZip.loadAsync(docx), 'docProps/custom.xml')) ?? '').not.toContain('name="A &amp; B"');
   });
 });
+
+describe('a template\'s section properties longer than Word writes', () => {
+  it('are left out, with a warning, as each section export writes would copy them', async () => {
+    const grid = '<w:docGrid w:linePitch="360" ' + Array.from({ length: 1000 }, (_, i) => 'w:x' + i + '="1"').join(' ') + '/>';
+    const templateDocx = await editTemplate(await headerTemplate(), 'word/document.xml', xml => xml.replace(/(<w:sectPr\b[^>]*>)(?![\s\S]*<w:sectPr\b)/, '$1' + grid));
+    const md = Array.from({ length: 50 }, (_, i) => '<!-- landscape -->\n\nT' + i + '\n\n<!-- /landscape -->').join('\n\n') + '\n';
+    const { docx, warnings } = await convertMdToDocx(md, { templateDocx });
+    const documentXml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(documentXml).not.toContain('w:x999');
+    expect(warnings.some(w => w.includes('page setup is over'))).toBe(true);
+    // The template's headers and footers still go in
+    expect(await packageProblems(docx)).toEqual([]);
+    expect(documentXml).toContain('w:headerReference');
+  });
+
+  it('leave out page numbering longer than Word writes, which each section takes too', async () => {
+    const numbering = '<w:pgNumType w:start="1" ' + Array.from({ length: 1000 }, (_, i) => 'w:y' + i + '="1"').join(' ') + '/>';
+    const templateDocx = await editTemplate(await headerTemplate(), 'word/document.xml', xml => xml.replace(/(<w:sectPr\b[^>]*>)(?![\s\S]*<w:sectPr\b)/, '$1' + numbering));
+    const md = Array.from({ length: 20 }, (_, i) => '<!-- landscape -->\n\nT' + i + '\n\n<!-- /landscape -->').join('\n\n') + '\n';
+    const { docx, warnings } = await convertMdToDocx(md, { templateDocx });
+    expect((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))).not.toContain('w:y999');
+    expect(warnings.some(w => w.includes('page numbering is over'))).toBe(true);
+  });
+});

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'f
 import { tmpdir } from 'os';
 import { join, relative } from 'path';
 import JSZip from 'jszip';
-import { readRegularFileSync } from './regular-file';
+import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
 import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
@@ -28,6 +28,38 @@ describe.skipIf(process.platform === 'win32')('reads of paths a document names',
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('assertNotSpecialFile refuses a FIFO or device, which the extension checks before VS Code reads a .docx', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      writeFileSync(join(dir, 'a.docx'), 'abc');
+      await assertNotSpecialFile(join(dir, 'a.docx'));
+      await assertNotSpecialFile(join(dir, 'gone.docx'));
+      await expect(assertNotSpecialFile('/dev/zero')).rejects.toThrow(/Not a regular file/);
+      symlinkSync('/dev/zero', join(dir, 'zero.docx'));
+      await expect(assertNotSpecialFile(join(dir, 'zero.docx'))).rejects.toThrow(/Not a regular file/);
+      const fifo = join(dir, 'pipe.docx');
+      if (spawnSync('mkfifo', [fifo]).status === 0) {
+        await expect(assertNotSpecialFile(fifo)).rejects.toThrow(/Not a regular file/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the CLI imports no .docx that is a FIFO, whose read never ends', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      const fifo = join(dir, 'pipe.docx');
+      if (spawnSync('mkfifo', [fifo]).status !== 0) return;
+      const run = spawnSync(process.execPath, [join(__dirname, 'cli.ts'), fifo], { timeout: 20000, encoding: 'utf8' });
+      expect(run.signal).toBeNull();
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('Not a regular file');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 
   test('the preview reads no bibliography that is not a regular file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
@@ -104,6 +136,27 @@ test('export reads a file that is not an image once, however many times it is na
       open.mockRestore();
     }
     expect(warnings).toEqual(['Not embedded, as it is not a PNG, JPEG, GIF or SVG image: big.png', 'Image not found: gone.png']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('export embeds no image file larger than it holds, without reading it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    // A PNG's signature, then 65 MB of nothing: sparse, so cheap to make
+    const big = join(dir, 'big.png');
+    writeFileSync(big, Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+    truncateSync(big, 65 * 1_048_576);
+    const read = spyOn(fs, 'readSync');
+    let warnings: string[];
+    try {
+      ({ warnings } = await convertMdToDocx('![](big.png)\n', { sourceDir: dir }));
+      expect(read.mock.calls.length).toBe(0);
+    } finally {
+      read.mockRestore();
+    }
+    expect(warnings).toEqual(['Not embedded, as it is larger than the 64 MB left for images: big.png']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

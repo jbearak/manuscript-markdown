@@ -23,7 +23,7 @@ import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
 import { checkPngSize, gifPixels, gifToPng, MAX_DOCUMENT_IMAGE_PIXELS, type ImageFormat } from './images';
-import { compileSvg, type CompiledSvg } from './svg';
+import { compileSvg, documentSvgAllowance, type CompiledSvg } from './svg';
 
 // --- Drawing ---
 
@@ -97,6 +97,44 @@ type ImageInline = Extract<Inline, { kind: 'image' }>;
 /** A header's or footer's page number, as its section formats it, and the page count */
 /** Most characters a split of a word wider than its line puts on a line */
 const MAX_SPLIT = 2000;
+/** The largest header or footer the PDF draws, in characters, with one
+ *  more for each paragraph, table cell, other inline and equation element:
+ *  each is laid out and drawn on every page. A template's header of 2,000
+ *  words on 200 pages took 14 s and 2.3 GB; a running title, a page number
+ *  or a letterhead is far below it. */
+const MAX_HEADER_FOOTER_SIZE = 2000;
+
+/** Whether `blocks` are larger than MAX_HEADER_FOOTER_SIZE */
+function tooLargeForEachPage(blocks: Block[]): boolean {
+  let size = 0;
+  const pending: Block[] = [...blocks];
+  // An equation's elements, attributes and text
+  const nodes: unknown[] = [];
+  while ((pending.length || nodes.length) && size <= MAX_HEADER_FOOTER_SIZE) {
+    const node = nodes.pop();
+    if (node !== undefined) {
+      if (typeof node === 'string') size += node.length;
+      else if (node && typeof node === 'object') { size++; pushAll(nodes, Object.values(node)); }
+      continue;
+    }
+    const b = pending.pop()!;
+    size++;
+    if (b.kind === 'p') {
+      // Its list marker, as lvlText gives it, which each page shapes too
+      size += b.props.numbering?.text.length ?? 0;
+      for (const i of b.inlines) {
+        if (i.kind === 'text') size += i.text.length;
+        else if (i.kind === 'math') nodes.push(i.node);
+        else size++;
+      }
+    } else {
+      // Its columns and rows, each laid out though it has no cells
+      size += b.grid.length + b.rows.length;
+      for (const r of b.rows) for (const c of r.cells) { size++; pushAll(pending, c.blocks); }
+    }
+  }
+  return size > MAX_HEADER_FOOTER_SIZE;
+}
 /** The combining marks in a row a PDF draws (see textBoxes) */
 const MAX_MARKS_IN_A_ROW = 30;
 const TOO_MANY_MARKS = new RegExp('\\p{M}{' + (MAX_MARKS_IN_A_ROW + 1) + ',}', 'gu');
@@ -110,6 +148,8 @@ export class Layout {
   private images = new Map<Uint8Array, PDFImage | undefined>();
   private imagePixelsLeft = MAX_DOCUMENT_IMAGE_PIXELS;
   private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
+  /** What the document's SVGs may draw in all (see SvgAllowance) */
+  private svgAllowance = documentSvgAllowance();
   /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
   private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
   private math!: MathSetter;
@@ -205,6 +245,10 @@ export class Layout {
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
+        // Written into the PDF now, which frees its decoded pixels, as
+        // pdf-lib holds them until it saves: ten 7000 × 7000 PNGs, within
+        // the pixels allowed, held 3.7 GB
+        await image?.embed();
         this.images.set(data, image);
       } catch {
         // drawn as a placeholder box, each time it's shown
@@ -225,7 +269,7 @@ export class Layout {
     if (data && format === 'svg') {
       if (!this.svgs.has(data)) {
         try {
-          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts));
+          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts, this.svgAllowance));
         } catch {
           this.svgs.set(data, undefined);
         }
@@ -1583,6 +1627,18 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   // Draw: body, footnotes, headers and footers
   const total = pages.length;
   let number = 0;
+  // Each header and footer, but one too large to lay out and draw on every
+  // page (see MAX_HEADER_FOOTER_SIZE)
+  const tooLarge = new Map<Block[], boolean>();
+  const drawable = (blocks: Block[] | undefined) => {
+    if (!blocks) return undefined;
+    let large = tooLarge.get(blocks);
+    if (large === undefined) {
+      tooLarge.set(blocks, large = tooLargeForEachPage(blocks));
+      if (large) layout.warnings.add('A header or footer is too large to draw on every page; the PDF leaves it out');
+    }
+    return large ? undefined : blocks;
+  };
   pages.forEach(p => {
     const s = p.section;
     const pdfPage = doc.addPage([s.width, s.height]);
@@ -1610,8 +1666,8 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     number = p.sectionPage === 1 && s.pageNumberStart !== undefined ? s.pageNumberStart : number + 1;
     const first = p.sectionPage === 1 && s.titlePage;
     const even = model.evenAndOddHeaders && number % 2 === 0;
-    const header = first ? s.headers.first : even ? s.headers.even : s.headers.default;
-    const footer = first ? s.footers.first : even ? s.footers.even : s.footers.default;
+    const header = drawable(first ? s.headers.first : even ? s.headers.even : s.headers.default);
+    const footer = drawable(first ? s.footers.first : even ? s.footers.even : s.footers.default);
     const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), totalPages: total };
     if (header) {
       let y = s.margins.header;

@@ -52,4 +52,9 @@ describe('findBibKeyMatches', () => {
 	test('a query no key matches gives none', () => {
 		expect(findBibKeyMatches(bib, 'zzz')).toEqual([]);
 	});
+
+	test('gives at most `limit` matches, the first in source order', () => {
+		expect(findBibKeyMatches(bib, '', 2).map(m => m.key)).toEqual(['smith2020', 'jones2019']);
+		expect(findBibKeyMatches(bib, '', 0)).toEqual([]);
+	});
 });

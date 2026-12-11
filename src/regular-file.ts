@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'fs';
+import { closeSync, constants, fstatSync, openSync, promises, readFileSync, readSync } from 'fs';
 
 /** The bytes of the file at `path`, which must be a regular file, as a path
  *  an untrusted document names can be /dev/zero or a FIFO, whose read never
@@ -36,5 +36,16 @@ export function readRegularFileSync(path: string, maxBytes = Infinity): Buffer {
     return buf.subarray(0, total);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Throws if `path` is a FIFO, device or other file that isn't regular or
+ *  a folder, for a reader that can't open it itself, as VS Code's file
+ *  system: a read of one never ends. A path that doesn't exist passes, for
+ *  the reader to report. */
+export async function assertNotSpecialFile(path: string): Promise<void> {
+  const stat = await promises.stat(path).catch(() => undefined);
+  if (stat && !stat.isFile() && !stat.isDirectory()) {
+    throw Object.assign(new Error('Not a regular file: ' + path), { code: 'ENOTFILE' });
   }
 }

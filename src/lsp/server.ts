@@ -102,6 +102,7 @@ import { findBibliographyLink } from './bibliography-link';
 import { isForeignNetworkPath } from '../network-path';
 import {
 	findBibKeyMatches,
+	MAX_WORKSPACE_SYMBOLS,
 	WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION,
 	WORKSPACE_BIB_FILES_REQUEST,
 } from './bib-workspace-symbols';
@@ -345,6 +346,7 @@ documents.onDidClose((event) => {
 		orientationDiagnostics.delete(event.document.uri);
 		embedDiagnostics.delete(event.document.uri);
 		crossRefDiagnostics.delete(event.document.uri);
+		tableNumberDiagnostics.delete(event.document.uri);
 		connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
 	}
 });
@@ -733,7 +735,7 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
 connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promise<SymbolInformation[]> => {
 	const symbols: SymbolInformation[] = [];
 	for (const bibPath of await getWorkspaceSymbolBibPaths()) {
-		if (token.isCancellationRequested) {
+		if (token.isCancellationRequested || symbols.length >= MAX_WORKSPACE_SYMBOLS) {
 			break;
 		}
 		const bibData = await getBibDataForPath(bibPath);
@@ -744,7 +746,7 @@ connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promi
 		// Positions from bibData.text, the snapshot its offsets are into, as
 		// in onDocumentSymbol
 		const doc = TextDocument.create(uri, 'bibtex', 0, bibData.text);
-		for (const match of findBibKeyMatches(bibData, params.query)) {
+		for (const match of findBibKeyMatches(bibData, params.query, MAX_WORKSPACE_SYMBOLS - symbols.length)) {
 			symbols.push(SymbolInformation.create(
 				match.key,
 				SymbolKind.Key,
