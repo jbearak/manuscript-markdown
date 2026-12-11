@@ -14,7 +14,7 @@ import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
 import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
-import { isMermaidInfo } from './mermaid/info';
+import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from './mermaid/info';
 import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
@@ -1788,8 +1788,9 @@ function withoutCommentMarkers(xml: string, ids: ReadonlySet<number>): string {
  * code block it is, with a warning saying why. A fence in a list or a
  * quote, which export doesn't write as code, or in a note, stays as it is.
  * Its text is in `font`, the frontmatter's diagram-font, or else Calibri.
+ * One past what's left of `svgLeft`, characters of SVG, stays code too.
  */
-export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string): void {
+export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string, svgLeft = MAX_DOCUMENT_DIAGRAM_SVG): void {
   let styleDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -1804,9 +1805,14 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
       continue;
     }
     const { scene, kind } = result.diagram;
-    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     const info = token.language ?? 'mermaid';
     const svg = sceneToSvg(scene, diagramMetadata(info, code));
+    if (svg.length > svgLeft) {
+      warnings.push('A Mermaid diagram is written as code: ' + TOO_MUCH_DIAGRAM_SVG + '.');
+      continue;
+    }
+    svgLeft -= svg.length;
+    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     // A figure, where its options give it a figure's label, its caption
     // read as an image's alt text, as import reads Word's back
     const figure = diagramFigure(code);

@@ -46,7 +46,7 @@ import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
 import { diagramFigure, diagramSize, sizedScale, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
-import { isMermaidInfo } from '../mermaid/info';
+import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptColors?: ColorScheme;
@@ -3322,8 +3322,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       }
     }
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
+    let result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
+    // The SVG this render's diagrams may still draw, as export's (see
+    // MAX_DOCUMENT_DIAGRAM_SVG): a cached diagram is drawn again in each place
+    if (result.ok) {
+      const left: number = env.manuscriptDiagramSvgLeft ?? MAX_DOCUMENT_DIAGRAM_SVG;
+      if (result.svg.length > left) result = { ok: false as const, error: TOO_MUCH_DIAGRAM_SVG };
+      else env.manuscriptDiagramSvgLeft = left - result.svg.length;
+    }
     if (result.ok) {
       const kind = result.kind[0].toUpperCase() + result.kind.slice(1);
       // Open Diagram, on its right-click menu and as a button, where the
