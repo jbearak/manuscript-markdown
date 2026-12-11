@@ -15747,14 +15747,17 @@ describe('parseBlockquoteLevel', () => {
   });
 });
 
-test('a quote paragraph indented by a huge amount writes at most 100 levels of >', async () => {
+test('a quote paragraph indented by a huge amount writes at most 64 levels of >, which export reads back', async () => {
   // The indent sets the level, and each level is a "> " at each line
   const para = (style: string) => '<w:p><w:pPr><w:pStyle w:val="' + style + '"/><w:ind w:left="99999999"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
   const docx = await buildSyntheticDocx(wrapDocumentXml(para('Quote') + para('GitHub')));
   const { markdown } = await convertDocx(docx);
   const deepest = Math.max(...markdown.split('\n').map(line => (line.match(/^(?:> ?)+/)?.[0].replace(/ /g, '').length ?? 0)));
-  expect(deepest).toBe(100);
+  expect(deepest).toBe(64);
   expect(markdown.length).toBeLessThan(2000);
+  // Export keeps the text at that depth, as past markdown-it's nesting it drops it
+  const { docx: again } = await convertMdToDocx(markdown);
+  expect((await convertDocx(again)).markdown.match(/x/g)).toHaveLength(2);
 });
 
 describe('parseAlertType', () => {
@@ -22199,6 +22202,16 @@ describe('round-trip regression: images export cannot embed', () => {
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     expect(xml.length).toBeLessThan(17_000_000);
     expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
+  test('makes a reference image\'s Markdown only when export writes it, as each use holds its definition\'s title, escaped', () => {
+    const tokens = parseMd('![a] ![a]\n\n[a]: x.png "t\\\\"\n');
+    const images = tokens.flatMap(token => token.runs ?? []).filter(run => run.type === 'image');
+    expect(images).toHaveLength(2);
+    for (const image of images) {
+      expect(typeof image.imageSource).toBe('function');
+      expect((image.imageSource as () => string)()).toBe('![a](x.png "t\\\\")');
+    }
   });
 
   test('keeps an image whose file cannot be read', async () => {

@@ -145,6 +145,19 @@ describe('caption bookmarks', () => {
     expect(new Set(names).size).toBe(2000);
     expect(taken.reads).toBeLessThan(3 * 2000);
   });
+
+  it('tries each name once for labels alike up to where a suffix cuts them', () => {
+    class Counted extends Set<string> {
+      reads = 0;
+      has(name: string) { this.reads++; return super.has(name); }
+    }
+    const taken = new Counted();
+    // 40 characters, which differ only past the 38 a suffix of _2 leaves
+    const labels = Array.from({ length: 1000 }, (_, i) => 'fig_' + 'x'.repeat(32) + String(i).padStart(4, '0'));
+    const names = [...labels, ...labels].map(label => captionBookmarkName(label, taken));
+    expect(new Set(names.map(name => name.toLowerCase())).size).toBe(2000);
+    expect(taken.reads).toBeLessThan(5 * 2000);
+  });
 });
 
 describe('captionSlug', () => {

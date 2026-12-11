@@ -714,19 +714,22 @@ describe('citation text budget', () => {
   // A style that prints the title in each citation, with a long title
   const title = 't'.repeat(100_000);
   const bib = '@article{a,\n author={A B},\n title={' + title + '},\n journal={J},\n year={2020}\n}\n';
-  const markdown = '---\ncsl: chicago-notes-bibliography\n---\n' + '[@a] '.repeat(200) + '\n';
+  // With a key the .bib hasn't, which shows as written after the field
+  const markdown = '---\ncsl: chicago-notes-bibliography\n---\n' + '[@a; @nope] '.repeat(200) + '\n';
 
   test('the preview and export show at most MAX_DOCUMENT_CITATION_TEXT of citations, then each as written', async () => {
     const html = render(markdown, citationOptions(bib));
     // The citations' text and their popups' (see MAX_DOCUMENT_POPUP_CHARS)
     expect(html.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + MAX_DOCUMENT_POPUP_CHARS + 4_000_000);
     expect(html).toContain(title.slice(1));
-    expect(html).toContain('>[@a]<');
+    expect(html).toContain('>[@a] [@nope]<');
+    expect(html).not.toContain('[@a; @nope]');
 
     const { docx, warnings } = await convertMdToDocx(markdown, { bibtex: bib });
     expect(warnings).toContain(CITATION_TEXT_WARNING);
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     expect(xml).toContain('[@a]');
+    expect(xml).not.toContain('[@a; @nope]');
     // The citations' text, again in each field's code as Zotero's
     // formattedCitation, their item data (see MAX_CITATION_ITEM_DATA) and
     // the bibliography

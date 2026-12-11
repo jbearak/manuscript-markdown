@@ -483,7 +483,7 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
 export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups()): string {
-  const shown = citationShownWithin(citations.shown(cluster), cluster, popups.text);
+  const shown = citationShownWithin(citations.shown(cluster), popups.text);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);

@@ -138,8 +138,8 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHU
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
-import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
-export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
+import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
+export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
 export { CODE_BLOCK_MARGIN_INDENT, TABLE_FONT_SLOTS, THEME_MINOR_FONT, applyAlertColorsToTemplate, applyFontOverridesToTemplate, codeFontName, customStyleId, resolveAtIndex, resolveFontOverrides, stylesXml, tableFontOnRuns, tableRFonts, tableStyleFont, tableTextDefaultFont, templateStyleIds, type CodeBlockConfig, type FontOverrides } from './md-to-docx-styles';
 export { annotateHtmlCommentIndices, countsForIndent, recordListBlankLine } from './md-to-docx-custom-props';
@@ -882,17 +882,19 @@ export function generateRun(text: string, rPr: string): string {
 function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
-  const source = run.imageSource?.replace(/\u200B/g, '&#8203;');
+  // None made once none fits (see MAX_UNEMBEDDED_IMAGE_SOURCE)
+  if (run.imageSource === undefined || state.unembeddedImageSourceLeft === 0) {
+    if (run.imageSource !== undefined) warnUnembeddedImageSource(state);
+    return '';
+  }
+  const source = imageSourceText(run)?.replace(/\u200B/g, '&#8203;');
   if (!source) return '';
   // Charged against the export's budget, as a reference image's Markdown
   // holds its definition's URL and title and is written at each use (see
   // MAX_UNEMBEDDED_IMAGE_SOURCE)
   if (source.length > state.unembeddedImageSourceLeft) {
     state.unembeddedImageSourceLeft = 0;
-    if (!state.unembeddedImageSourceWarned) {
-      state.unembeddedImageSourceWarned = true;
-      state.warnings.push(UNEMBEDDED_IMAGE_SOURCE_WARNING);
-    }
+    warnUnembeddedImageSource(state);
     return '';
   }
   state.unembeddedImageSourceLeft -= source.length;
@@ -905,6 +907,12 @@ function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = f
  *  Markdown wrote 1 GB of XML. Past this, an image that isn't embedded
  *  leaves nothing in Word. */
 const MAX_UNEMBEDDED_IMAGE_SOURCE = 16_000_000;
+
+function warnUnembeddedImageSource(state: DocxGenState): void {
+  if (state.unembeddedImageSourceWarned) return;
+  state.unembeddedImageSourceWarned = true;
+  state.warnings.push(UNEMBEDDED_IMAGE_SOURCE_WARNING);
+}
 const UNEMBEDDED_IMAGE_SOURCE_WARNING = 'Later images that can\'t be embedded leave no Markdown in Word for import to restore, as their Markdown would take more than ' + (MAX_UNEMBEDDED_IMAGE_SOURCE / 1_000_000) + ' million characters';
 
 function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = 'w:t'): string {
@@ -2519,7 +2527,7 @@ function captionFallbackText(run: MdRun): string {
     // A caption's label's ID is # and the label (see commentRangeRule)
     case 'comment_range_start': return '{' + (run.commentId?.startsWith('#') ? '' : '#') + (run.commentId ?? '') + '}';
     case 'comment_range_end': return '{/' + (run.commentId ?? '') + '}';
-    case 'image': return run.imageSource ?? run.imageAlt ?? '';
+    case 'image': return imageSourceText(run) ?? run.imageAlt ?? '';
     default: return run.text;
   }
 }

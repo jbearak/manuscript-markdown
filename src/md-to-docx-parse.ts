@@ -194,13 +194,20 @@ export interface MdRun {
   imageWidth?: number;
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
-  imageSource?: string;     // the image as written, which export hides in the text when it can't embed the image
+  imageSource?: string | (() => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
   diagram?: { svg: string; scene: Scene; size?: DiagramSize }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
     attributes: FigureAttributes;
     captionRuns: MdRun[];   // its text, which is the caption of a figure the image is alone in its paragraph
   };
+}
+
+/** An image run's Markdown (see imageMarkdownSource), made when asked for:
+ *  each use of a reference image holds its definition's URL and title, so
+ *  making it at each, before export knows it needs it, took gigabytes */
+export function imageSourceText(run: MdRun): string | undefined {
+  return typeof run.imageSource === 'function' ? run.imageSource() : run.imageSource;
 }
 
 /** An image's Markdown: as written, or for a reference, inline, with its
@@ -4160,7 +4167,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           imageWidth: width,
           imageHeight: height,
           imageSyntax: 'md',
-          imageSource: imageMarkdownSource(token, alt, writtenAttrs),
+          // A reference's made when asked for, as each use of it holds its
+          // definition's URL and title, escaped (see imageSourceText)
+          imageSource: token.meta?.source !== undefined ? imageMarkdownSource(token, alt, writtenAttrs) : () => imageMarkdownSource(token, alt, writtenAttrs),
           href: currentHref,
           ...(figure ? { figure: { attributes: figure, captionRuns: processInlineChildren(textJoined(token.children ?? [])) } } : {}),
         });

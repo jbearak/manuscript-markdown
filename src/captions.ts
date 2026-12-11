@@ -304,30 +304,35 @@ const BOOKMARK_MAX = 40;
  */
 export function captionBookmarkName(label: string, taken: Set<string>): string {
   const base = label.replace(/[^A-Za-z0-9_]/g, '_').slice(0, BOOKMARK_MAX);
-  // The suffix to try first for each base, past those taken already, as
-  // names are only added: trying each from _2 for each of n captions of
-  // one label took n² / 2 tries
-  let next = nextSuffixes.get(taken);
-  if (!next) nextSuffixes.set(taken, next = new Map());
-  const key = base.toLowerCase();
   let name = base;
-  let n = 2;
-  if (taken.has(key)) {
-    n = next.get(key) ?? 2;
-    for (;; n++) {
-      const suffix = '_' + n;
-      name = base.slice(0, BOOKMARK_MAX - suffix.length) + suffix;
+  if (taken.has(base.toLowerCase())) {
+    // The suffix to try first, past those taken already, for each prefix a
+    // suffix of each width is put after, as names are only added: trying
+    // each from _2 for each of n captions of one label, or of labels alike
+    // but past where a suffix cuts them, took n² / 2 tries
+    let next = nextSuffixes.get(taken);
+    if (!next) nextSuffixes.set(taken, next = new Map());
+    for (let n = 2; ; n++) {
+      const width = String(n).length + 1;
+      const prefix = base.slice(0, BOOKMARK_MAX - width);
+      const key = width + ':' + prefix.toLowerCase();
+      const known = next.get(key);
+      // Past those, at this width, unless they are wider
+      if (known !== undefined && known > n) {
+        if (String(known).length + 1 !== width) { n = 10 ** (width - 1) - 1; continue; }
+        n = known;
+      }
+      name = prefix + '_' + n;
+      next.set(key, n + 1);
       if (!taken.has(name.toLowerCase())) break;
     }
-    n++;
   }
-  next.set(key, n);
   taken.add(name.toLowerCase());
   return name;
 }
 
 /** For each set of taken names, the suffix captionBookmarkName tries
- *  first for each base, in lower case */
+ *  first for each width of suffix and prefix before it, in lower case */
 const nextSuffixes = new WeakMap<Set<string>, Map<string, number>>();
 
 /** The label a bookmark export named (see captionBookmarkName) stands for,

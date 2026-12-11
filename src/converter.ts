@@ -24,7 +24,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { parseEmbedDirective } from './embed-preprocess';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -2765,11 +2765,12 @@ function parseParagraphLeftIndentTwips(pPrChildren: XmlNode[]): number | undefin
   return !isNaN(left) && left > 0 ? left : undefined;
 }
 
-/** The deepest blockquote import writes. markdown-it, which export reads
- *  with, nests at most 100 deep, so no exported quote goes deeper; past that a
- *  paragraph's left indent, which sets the level, would write a `> ` per step
- *  at each of its lines: 2 KB of .docx wrote 277 MB. */
-const MAX_BLOCKQUOTE_LEVEL = 100;
+/** The deepest blockquote import writes. A paragraph's left indent sets
+ *  the level, and each level is a `> ` at each of its lines: 2 KB of .docx
+ *  wrote 277 MB. markdown-it, which export reads with, nests at most 100
+ *  deep, quotes, lists and the paragraph together, so this leaves room for
+ *  the paragraph in a quote in lists, which export would drop past it. */
+const MAX_BLOCKQUOTE_LEVEL = 64;
 
 function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUnitTwips?: 240 | 720; style?: BlockquoteStyle } {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
@@ -14434,7 +14435,7 @@ function asImportedParagraph(markdown: string): string {
     // As import reads one export hid between zero-width spaces, which it
     // couldn't embed
     else if (run.type === 'image' && run.imageSource !== undefined) {
-      items.push({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown: run.imageSource + '\u200B' });
+      items.push({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown: imageSourceText(run) + '\u200B' });
     } else return markdown;
   }
   if (items.length === 0) return markdown;

@@ -538,6 +538,9 @@ export interface CitationShown {
   fieldPrefixes?: string[];
   /** The field's text, as HTML, where it cites any key */
   fieldHtml?: string;
+  /** Its items as written, in brackets, which it shows past the document's
+   *  budget (see citationShownWithin) */
+  fieldAsWritten?: string;
   /** The text of the items the bibliography hasn't, or of a citation with
    *  no keys, in brackets */
   missingText?: string;
@@ -558,17 +561,21 @@ export function citationShown(cluster: CitationCluster, entries: Map<string, Bib
   const fieldKeys = resolved.map(i => keys[i]);
   const fieldPrefixes = cluster.prefixes && resolved.map(i => cluster.prefixes![i]);
   const shown: CitationShown = { fieldKeys, fieldPrefixes, missingKeys: missing.map(i => keys[i]) };
-  if (fieldKeys.length > 0) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
+  // A key's and locator's line ends as spaces, as Word shows them and the
+  // key's note writes it, where import, which reads a line end in Word's
+  // text as one, wouldn't read [@a<line end>b] as a citation
+  const asWritten = (items: number[]) => '[' + items.map(i => {
+    const key = keys[i];
+    const prefix = cluster.prefixes?.[i];
+    const locator = cluster.locators?.get(key);
+    return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
+  }).join('; ') + ']';
+  if (fieldKeys.length > 0) {
+    shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
+    shown.fieldAsWritten = asWritten(resolved);
+  }
   if (missing.length > 0) {
-    // A key's and locator's line ends as spaces, as Word shows them and the
-    // key's note writes it, where import, which reads a line end in Word's
-    // text as one, wouldn't read [@a<line end>b] as a citation
-    shown.missingText = '[' + missing.map(i => {
-      const key = keys[i];
-      const prefix = cluster.prefixes?.[i];
-      const locator = cluster.locators?.get(key);
-      return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
-    }).join('; ') + ']';
+    shown.missingText = asWritten(missing);
     shown.warning = shown.missingKeys.map(key => 'Citation key not found: ' + key).join('; ');
   }
   return shown;
@@ -595,8 +602,8 @@ export function citationTextBudget(): CitationTextBudget {
 export const CITATION_TEXT_WARNING = 'The document\'s citations would show more than ' + (MAX_DOCUMENT_CITATION_TEXT / 1_000_000) + ' million characters, so later ones show their text as written';
 
 /** `shown`, its field's text charged against `budget`; past it, the field
- *  shows the citation as written, which is no longer than its source */
-export function citationShownWithin(shown: CitationShown, cluster: CitationCluster, budget: CitationTextBudget): CitationShown {
+ *  shows its items as written, which are no longer than their source */
+export function citationShownWithin(shown: CitationShown, budget: CitationTextBudget): CitationShown {
   if (shown.fieldHtml === undefined) return shown;
   if (shown.fieldHtml.length <= budget.left) {
     budget.left -= shown.fieldHtml.length;
@@ -604,7 +611,7 @@ export function citationShownWithin(shown: CitationShown, cluster: CitationClust
   }
   budget.left = 0;
   budget.trimmed = true;
-  return { ...shown, fieldHtml: escapeHtmlText('[' + oneLine(cluster.text) + ']') };
+  return { ...shown, fieldHtml: escapeHtmlText(shown.fieldAsWritten ?? '') };
 }
 
 /** The note, after the bibliography, of a key it hasn't. A key's line ends
