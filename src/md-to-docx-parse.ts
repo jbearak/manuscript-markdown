@@ -746,7 +746,7 @@ export function directiveRest(comment: string): string | undefined {
 // The start of each comment export or a preprocessor of its may read as a
 // directive, valid or not: a section's (see ORIENTATION_OPEN_RE and
 // orientation-scan.ts), a style block's fence (style-fence.ts), a table's,
-// an embed (EMBED_RE in embed-preprocess.ts), references or an indent
+// an embed (parseEmbedDirective in embed-preprocess.ts), references or an indent
 const DIRECTIVE_START_RE = /<!--\s*(?:\/?(?:landscape|portrait|style)|table-|embed:|references|bibliography|indent|no-indent)/i;
 
 /** Whether Markdown `text` holds, anywhere, a comment that starts as a

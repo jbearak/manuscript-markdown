@@ -1,4 +1,4 @@
-import { parseEmbedDirective } from './embed-preprocess';
+import { embedOptionStart, parseEmbedDirective } from './embed-preprocess';
 import { computeCodeRegions, overlapsCodeRegion } from './code-regions';
 
 // ---------------------------------------------------------------------------
@@ -31,14 +31,53 @@ export interface EmbedSheetRange {
   endCol: number;
 }
 
+const PATH_OPEN_RE = /<!--\s*embed:\s*/;
+
+/** Whether `\s+[\w-]+=` or `\s*-->` matches at `at` */
+function endsPathAt(text: string, at: number): boolean {
+  let i = at;
+  while (i < text.length && /\s/.test(text[i])) i++;
+  if (text.startsWith('-->', i)) return true;
+  if (i === at) return false;
+  let k = i;
+  while (k < text.length && /[\w-]/.test(text[k])) k++;
+  return k > i && text[k] === '=';
+}
+
+/** Where `-->` first ends a path in `text` at or after `from`: the start of
+ *  the whitespace before it, but not before `from`, or -1 */
+function closeStart(text: string, from: number): number {
+  const close = text.indexOf('-->', from);
+  if (close < 0) return -1;
+  let i = close;
+  while (i > from && /\s/.test(text[i - 1])) i--;
+  return i;
+}
+
 /**
- * Regex to locate the path before any key=value options after `embed:`.
- * inside a validated embed directive line.  Captures:
- *   [1] double-quoted path  OR
- *   [2] single-quoted path  OR
- *   [3] unquoted path
+ * The path text of an embed directive line, before any key=value options,
+ * and its column: a quoted path's text within its quotes, as
+ * `<!--\s*embed:\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)`
+ * reads it, but in one pass, where that regex retries the lookahead at each
+ * character of a long whitespace run or key
  */
-const PATH_RE = /<!--\s*embed:\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)/;
+function embedPathSpan(line: string): { text: string; start: number } | null {
+  const open = PATH_OPEN_RE.exec(line);
+  if (!open) return null;
+  const bodyStart = open.index + open[0].length;
+  const quote = line[bodyStart];
+  if (quote === '"' || quote === "'") {
+    const end = line.indexOf(quote, bodyStart + 1);
+    if (end > bodyStart + 1 && endsPathAt(line, end + 1)) {
+      return { text: line.slice(bodyStart + 1, end), start: bodyStart + 1 };
+    }
+  }
+  // The first end past one character of path
+  const candidates = [embedOptionStart(line, bodyStart + 1), closeStart(line, bodyStart + 1)].filter(i => i >= 0);
+  if (candidates.length === 0) return null;
+  const end = Math.min(...candidates);
+  return { text: line.slice(bodyStart, end), start: bodyStart };
+}
 
 /**
  * Scan document text and return the location of each embed-directive file path.
@@ -58,15 +97,11 @@ export function findEmbedPathRanges(text: string): EmbedPathRange[] {
       const trimmed = line.trim();
       const directive = parseEmbedDirective(trimmed);
       if (directive) {
-        const m = line.match(PATH_RE);
-        if (m) {
-          // Determine which capture group matched
-          const pathText = m[1] ?? m[2] ?? m[3];
+        const span = embedPathSpan(line);
+        if (span) {
+          const pathText = span.text;
           if (pathText) {
-            // The path is always a suffix of m[0] (possibly followed by a
-            // closing quote).  lastIndexOf reliably finds the rightmost
-            // occurrence, which is the actual path position.
-            const startCol = m.index! + m[0].lastIndexOf(pathText);
+            const startCol = span.start;
             const endCol = startCol + pathText.length;
             results.push({
               path: directive.path,
