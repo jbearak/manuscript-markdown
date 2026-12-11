@@ -23,17 +23,20 @@ export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
 const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 
 /** Most bytes an embedded workbook's archive may inflate to. SheetJS
- *  inflates all of it inside XLSX.read, before any cell limit applies, and
- *  then holds about twice that, so a 1 MB workbook of whitespace could take
- *  gigabytes of the extension host's or language server's memory. */
-export const MAX_XLSX_INFLATED = 128 * 1024 * 1024;
+ *  inflates all of it inside XLSX.read and reads every cell of a sheet,
+ *  before any cell limit applies, at about twenty times the sheet's XML in
+ *  memory: a 409 KB workbook of 120 MB of short cells took 2.6 GB, and one
+ *  of 30 MB takes 550 MB. 32 MiB holds a sheet of about a million cells,
+ *  ten times what one embed writes (MAX_EMBED_CELLS). */
+export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is
  *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,
  *  and within `input`'s bytes, which it is charged: its own, before it's
  *  checked, and as many more as it inflates to, which is what its read
- *  costs. Past `input`, or MAX_XLSX_INFLATED, all of `input` is spent, as
- *  checking it inflated that much */
+ *  costs. Past `input`, all of `input` is spent, as checking it inflated
+ *  that much; past MAX_XLSX_INFLATED, what checking it inflated, so a
+ *  workbook too large to read leaves later embeds what they had */
 export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }): XLSX.WorkBook {
   const raw = data.byteLength;
   if (input) {
@@ -46,9 +49,9 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
     try {
       size = checkZipWithinBudgetSync(data, limit);
     } catch (e) {
-      if (input && e instanceof Error && e.message.includes('too large once decompressed')) {
+      if (input && e instanceof Error && e.message.includes('too large once decompressed') && limit < MAX_XLSX_INFLATED) {
         input.left = 0;
-        if (limit < MAX_XLSX_INFLATED) throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
+        throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
       }
       // What it inflated before it failed
       if (input) input.left = Math.max(0, input.left - Math.max(0, ((e as { counted?: number }).counted ?? 0) - raw));

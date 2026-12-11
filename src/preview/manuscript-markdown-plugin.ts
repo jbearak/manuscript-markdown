@@ -1683,8 +1683,10 @@ function associateCommentsRule(state: StateCore): void {
     }
     return markers;
   };
-  // The starts of ranges with no end yet, in the order they started
-  const started: Token[] = [];
+  // The starts of ranges with no end yet, by ID, in the order they started:
+  // an end finds its start in one lookup, where a search back through all
+  // open starts, of every ID, took time in the square of their number
+  const started = new Map<string, Token[]>();
   for (const blockToken of state.tokens) {
     if (blockToken.type !== 'inline' || !blockToken.children) continue;
     const markers = rangeMarkers(blockToken.children);
@@ -1694,13 +1696,13 @@ function associateCommentsRule(state: StateCore): void {
       if (commentText === undefined) return true;
       if (child.meta.type === 'start') {
         child.meta = { ...child.meta, commentText };
-        started.push(child);
+        const open = started.get(child.meta.id);
+        if (open) open.push(child);
+        else started.set(child.meta.id, [child]);
         return true;
       }
-      let at = started.length - 1;
-      while (at >= 0 && started[at].meta.id !== child.meta.id) at--;
-      if (at === -1) return false;
-      const [start] = started.splice(at, 1);
+      const start = started.get(child.meta.id)?.pop();
+      if (!start) return false;
       start.meta.end = child;
       child.meta = { ...child.meta, start };
       return true;

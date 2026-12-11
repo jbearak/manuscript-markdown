@@ -2294,8 +2294,13 @@ const parserOptions = {
  *  titleXml), each value written as the parser read it (see xmlBuilder) */
 const titleBuilder = xmlBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', preserveOrder: true, suppressEmptyNode: true });
 
+/** An attribute's value written for HTML between double quotes: a line
+ *  break too as a reference, as a blank line in it, as in a link's target
+ *  or a picture's alt text from a .docx, ends Markdown's HTML block, after
+ *  which the rest, as # Injected, is read as Markdown of its own */
 function escapeHtmlAttr(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\r/g, '&#13;').replace(/\n/g, '&#10;');
 }
 
 /** Longest hyperlink target or image path import reads from a part's
@@ -4326,8 +4331,13 @@ function resolveEmphasis(markdown: string, track?: { positions: number[]; resolv
  *  character reference, as markdown-it's unescapeAll reads one, numbers of
  *  up to eight digits included, which Markdown decodes, are escaped. In <>, where
  *  spaces, parentheses or brackets, or a < at its start, put it, so are a <
- *  and a >, which would end it. */
-function formatHrefForMarkdown(href: string): string {
+ *  and a >, which would end it. A line break, \r or \n, which ends a
+ *  destination even in <> (a line separator doesn't), is percent-encoded,
+ *  so that what follows it in a link's target from a document can't be
+ *  read as Markdown of its own: a heading, an image or a fence that holds
+ *  the rest. */
+function formatHrefForMarkdown(target: string): string {
+  const href = target.replace(/[\r\n]/g, encodeURIComponent);
   const escaped = href.replace(/\\(?=[!-\/:-@[-`{-~]|$)/g, '\\\\')
     .replace(/&(?=[A-Za-z#][A-Za-z\d]{1,31};)/g, '\\&');
   return /[()[\]\s]|^</.test(href) ? '<' + escaped.replace(/[<>]/g, c => '\\' + c) + '>' : escaped;
@@ -6979,7 +6989,12 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
         // Extract citation-key (CSL standard field) for round-trip preservation
         if (d['citation-key'] != null) {
           const ck = String(d['citation-key']).trim();
-          if (ck) {
+          // Only a key BibTeX reads whole in an entry's header: one with a
+          // space, a comma, a brace or an @ would end the header early, and
+          // what follows it in a field from a document would be read as
+          // more fields and entries of the .bib import writes. Another gets
+          // a key of its own.
+          if (ck && keptCitationKey(ck)) {
             result.citationKey = ck;
           }
         }
@@ -19894,6 +19909,22 @@ const VERBATIM_CSL_FIELDS: ReadonlySet<string> = new Set([
   'DOI', 'URL', 'ISBN', 'ISSN',
 ]);
 
+/** A verbatim value (see VERBATIM_CSL_FIELDS) as it is written inside a
+ *  field's braces: a { or } in it, which would end the field early or
+ *  late, and a backslash, which would escape the }, percent-encoded, as a
+ *  URL writes them, so a value from a document can't end its entry and
+ *  write fields or entries of its own. */
+function bibtexVerbatim(value: string): string {
+  return value.replace(/[{}\\]/g, encodeURIComponent);
+}
+
+/** Whether a CSL citation-key is kept as the item's key: one with no
+ *  space, comma or @, which end a key in an entry's header (see
+ *  readEntryKey), and no brace, which would end the entry or leave it open.
+ *  One no citation can cite is kept (see the tests of keys no citation can
+ *  cite): a key made in its place could be another entry's, or empty. */
+const keptCitationKey = (key: string) => !/[\s,@{}]/.test(key);
+
 /** CSL-JSON field → BibTeX field mapping (for fields stored in fullItemData). */
 const CSL_TO_BIBTEX: Record<string, string> = {
   'editor': 'editor',
@@ -19949,7 +19980,7 @@ export function generateBibTeX(
     if (meta.volume) { fields.push(`  volume = {${escapeBibtexField(meta.volume, 'volume')}}`); alreadyEmitted.add('volume'); }
     if (meta.pages) { fields.push(`  pages = {${escapeBibtexField(meta.pages, 'pages')}}`); alreadyEmitted.add('page'); }
     if (meta.year) { fields.push(`  year = {${escapeBibtex(meta.year)}}`); alreadyEmitted.add('issued'); }
-    if (meta.doi) { fields.push(`  doi = {${meta.doi}}`); alreadyEmitted.add('DOI'); }
+    if (meta.doi) { fields.push(`  doi = {${bibtexVerbatim(meta.doi)}}`); alreadyEmitted.add('DOI'); }
 
     // Editor from fullItemData
     const editorData = meta.fullItemData?.editor;
@@ -19982,14 +20013,14 @@ export function generateBibTeX(
       const val = meta.fullItemData?.[cslField];
       if (val != null && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')) {
         const strVal = String(val);
-        const written = VERBATIM_CSL_FIELDS.has(cslField) ? strVal : escapeBibtexField(strVal, bibtexField);
+        const written = VERBATIM_CSL_FIELDS.has(cslField) ? bibtexVerbatim(strVal) : escapeBibtexField(strVal, bibtexField);
         fields.push(`  ${bibtexField} = {${cslField === 'status' ? pubstateAsWritten(written) : written}}`);
         alreadyEmitted.add(cslField);
       }
     }
 
-    if (meta.zoteroKey) { fields.push(`  zotero-key = {${meta.zoteroKey}}`); }
-    if (meta.zoteroUri) { fields.push(`  zotero-uri = {${meta.zoteroUri}}`); }
+    if (meta.zoteroKey) { fields.push(`  zotero-key = {${bibtexVerbatim(meta.zoteroKey)}}`); }
+    if (meta.zoteroUri) { fields.push(`  zotero-uri = {${bibtexVerbatim(meta.zoteroUri)}}`); }
 
     const entryStr = `@${entryType}{${key},\n${fields.join(',\n')},\n}`;
     entries.push(entryStr);
