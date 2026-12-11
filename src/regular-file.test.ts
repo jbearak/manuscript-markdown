@@ -9,6 +9,7 @@ import { readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
 import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
+import { readBibIfRegular } from './cli';
 
 // A path an untrusted document names can be a device or a FIFO, whose read
 // never ends; each reader of such a path reads only a regular file.
@@ -158,6 +159,19 @@ describe('reads of large files a document names', () => {
       expect(() => loadStyle(join(dir, 'style.csl'))).toThrow(/Larger than/);
       truncateSync(join(dir, 'refs.bib'), 64 * 1_048_576);
       expect(readBibliographyFile(join(dir, 'paper.md'), 'refs.bib', undefined)?.text.length).toBe(64 * 1_048_576);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the CLI refuses a .bib past the limit, which a forced import would write over', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'large-file-'));
+    try {
+      writeFileSync(join(dir, 'refs.bib'), '');
+      truncateSync(join(dir, 'refs.bib'), 64 * 1_048_576 + 1);
+      expect(() => readBibIfRegular(join(dir, 'refs.bib'))).toThrow(/Larger than/);
+      truncateSync(join(dir, 'refs.bib'), 16);
+      expect(readBibIfRegular(join(dir, 'refs.bib'))?.length).toBe(16);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
