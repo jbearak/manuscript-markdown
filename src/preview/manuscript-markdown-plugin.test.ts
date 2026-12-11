@@ -18,7 +18,7 @@ import {
 } from '../test-helpers';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, matchCriticHeadingPrefix } from '../critic-markup';
 import { parseMd } from '../md-to-docx';
-import { fastestRun } from '../test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from '../grid-table-preprocess';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1913,6 +1913,29 @@ describe('Comment association in preview', () => {
   });
 
   describe('ID-based comment ranges', () => {
+    it('pairs ranges that end in the order they started in linear time', () => {
+      const input = (n: number) => {
+        let ranges = '', comments = '';
+        for (let i = 0; i < n; i++) ranges = '{#c' + i + '}' + ranges + '{/c' + i + '}';
+        for (let i = 0; i < n; i++) comments += '{#c' + i + '>>a<<}';
+        // The starts in order, the ends in the same order: each end's start
+        // the earliest still open
+        let starts = '', ends = '';
+        for (let i = 0; i < n; i++) { starts += '{#c' + i + '}'; ends += '{/c' + i + '}'; }
+        return starts + 'x' + ends + '\n\n' + comments + '\n\n' + ranges;
+      };
+      // Searching back through every open start for each end, and taking
+      // its start out of the middle, took time in the square of their number
+      expect(growthOverSixteenfold(n => { const text = input(n); return fastestRun(() => renderLikePreview(text)); }, 2000)).toBeLessThan(GROWTH_LIMIT);
+    }, 60000);
+
+    it('ends a range at the start of its ID that came last', () => {
+      const output = renderLikePreview('{#a}one {#b}two {#a}three{/a} four{/b} five{/a}\n\n{#a>>A<<}{#b>>B<<}');
+      expect(output.match(/manuscript-markdown-comment-range/g)?.length).toBeGreaterThanOrEqual(3);
+      expect(output).toContain('data-comment="A"');
+      expect(output).toContain('data-comment="B"');
+    });
+
     it('should create comment range span with data-comment for ID-based comments', () => {
       const output = renderLikePreview('{#1}text{/1}{#1>>comment<<}');
       expect(output).toContain('manuscript-markdown-comment-range');

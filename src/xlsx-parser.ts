@@ -23,10 +23,12 @@ export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
 const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 
 /** Most bytes an embedded workbook's archive may inflate to. SheetJS
- *  inflates all of it inside XLSX.read, before any cell limit applies, and
- *  then holds about twice that, so a 1 MB workbook of whitespace could take
- *  gigabytes of the extension host's or language server's memory. */
-export const MAX_XLSX_INFLATED = 128 * 1024 * 1024;
+ *  inflates all of it inside XLSX.read and reads every cell of a sheet,
+ *  before any cell limit applies, at about twenty times the sheet's XML in
+ *  memory: a 409 KB workbook of 120 MB of short cells took 2.6 GB, and one
+ *  of 30 MB takes 550 MB. 32 MiB holds a sheet of about a million cells,
+ *  ten times what one embed writes (MAX_EMBED_CELLS). */
+export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is
  *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,

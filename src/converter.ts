@@ -4326,8 +4326,12 @@ function resolveEmphasis(markdown: string, track?: { positions: number[]; resolv
  *  character reference, as markdown-it's unescapeAll reads one, numbers of
  *  up to eight digits included, which Markdown decodes, are escaped. In <>, where
  *  spaces, parentheses or brackets, or a < at its start, put it, so are a <
- *  and a >, which would end it. */
-function formatHrefForMarkdown(href: string): string {
+ *  and a >, which would end it. A line break, which ends a destination even
+ *  in <>, is percent-encoded, so that what follows it in a link's target
+ *  from a document can't be read as Markdown of its own: a heading, an
+ *  image or a fence that holds the rest. */
+function formatHrefForMarkdown(target: string): string {
+  const href = target.replace(/[\r\n\u2028\u2029]/g, encodeURIComponent);
   const escaped = href.replace(/\\(?=[!-\/:-@[-`{-~]|$)/g, '\\\\')
     .replace(/&(?=[A-Za-z#][A-Za-z\d]{1,31};)/g, '\\&');
   return /[()[\]\s]|^</.test(href) ? '<' + escaped.replace(/[<>]/g, c => '\\' + c) + '>' : escaped;
@@ -6979,7 +6983,12 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
         // Extract citation-key (CSL standard field) for round-trip preservation
         if (d['citation-key'] != null) {
           const ck = String(d['citation-key']).trim();
-          if (ck) {
+          // Only a key BibTeX reads whole in an entry's header and Markdown
+          // in a citation: one with a space, a comma, a brace or the like
+          // would end the header early, and what follows it in a field
+          // from a document would be read as more fields and entries of
+          // the .bib import writes. Another gets a key of its own.
+          if (CITATION_KEY_AS_STORED.test(ck)) {
             result.citationKey = ck;
           }
         }
@@ -19894,6 +19903,22 @@ const VERBATIM_CSL_FIELDS: ReadonlySet<string> = new Set([
   'DOI', 'URL', 'ISBN', 'ISSN',
 ]);
 
+/** A verbatim value (see VERBATIM_CSL_FIELDS) as it is written inside a
+ *  field's braces: a {, } or backslash in it, which would end the field, or
+ *  escape its }, and a line break or other control character, which no
+ *  identifier holds, percent-encoded, as a URL writes them, so a value from
+ *  a document can't end its entry and write fields or entries of its own. */
+function bibtexVerbatim(value: string): string {
+  return value.replace(/[{}\\\x00-\x1f\x7f\u2028\u2029]/g,
+    encodeURIComponent);
+}
+
+/** A CSL citation-key kept as the item's key: one BibTeX reads whole after
+ *  an entry's {, with none of the characters that end a key there or a
+ *  field (see BIBTEX_IDENTIFIER_CHAR in bibtex-parser.ts), nor a backslash, an @,
+ *  a bracket or a ; that ends one in a Markdown citation */
+const CITATION_KEY_AS_STORED = /^[^\s\x00-\x1f\x7f"#%'(),={}\\@[\];]+$/;
+
 /** CSL-JSON field → BibTeX field mapping (for fields stored in fullItemData). */
 const CSL_TO_BIBTEX: Record<string, string> = {
   'editor': 'editor',
@@ -19949,7 +19974,7 @@ export function generateBibTeX(
     if (meta.volume) { fields.push(`  volume = {${escapeBibtexField(meta.volume, 'volume')}}`); alreadyEmitted.add('volume'); }
     if (meta.pages) { fields.push(`  pages = {${escapeBibtexField(meta.pages, 'pages')}}`); alreadyEmitted.add('page'); }
     if (meta.year) { fields.push(`  year = {${escapeBibtex(meta.year)}}`); alreadyEmitted.add('issued'); }
-    if (meta.doi) { fields.push(`  doi = {${meta.doi}}`); alreadyEmitted.add('DOI'); }
+    if (meta.doi) { fields.push(`  doi = {${bibtexVerbatim(meta.doi)}}`); alreadyEmitted.add('DOI'); }
 
     // Editor from fullItemData
     const editorData = meta.fullItemData?.editor;
@@ -19982,14 +20007,14 @@ export function generateBibTeX(
       const val = meta.fullItemData?.[cslField];
       if (val != null && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')) {
         const strVal = String(val);
-        const written = VERBATIM_CSL_FIELDS.has(cslField) ? strVal : escapeBibtexField(strVal, bibtexField);
+        const written = VERBATIM_CSL_FIELDS.has(cslField) ? bibtexVerbatim(strVal) : escapeBibtexField(strVal, bibtexField);
         fields.push(`  ${bibtexField} = {${cslField === 'status' ? pubstateAsWritten(written) : written}}`);
         alreadyEmitted.add(cslField);
       }
     }
 
-    if (meta.zoteroKey) { fields.push(`  zotero-key = {${meta.zoteroKey}}`); }
-    if (meta.zoteroUri) { fields.push(`  zotero-uri = {${meta.zoteroUri}}`); }
+    if (meta.zoteroKey) { fields.push(`  zotero-key = {${bibtexVerbatim(meta.zoteroKey)}}`); }
+    if (meta.zoteroUri) { fields.push(`  zotero-uri = {${bibtexVerbatim(meta.zoteroUri)}}`); }
 
     const entryStr = `@${entryType}{${key},\n${fields.join(',\n')},\n}`;
     entries.push(entryStr);

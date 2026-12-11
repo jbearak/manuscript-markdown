@@ -1,0 +1,84 @@
+import { describe, test, expect } from 'bun:test';
+import JSZip from 'jszip';
+import MarkdownIt from 'markdown-it';
+import { convertDocx } from './converter';
+import { parseBibtex } from './bibtex-parser';
+
+// What a .docx's own text can write into the .md and .bib import makes:
+// only values, never Markdown blocks or BibTeX entries and fields of its own
+
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const CONTENT_TYPES = '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+const ROOT_RELS = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+
+async function docx(body: string, rels?: string): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', CONTENT_TYPES);
+  zip.file('_rels/.rels', ROOT_RELS);
+  zip.file('word/document.xml', '<?xml version="1.0"?><w:document ' + NS + '><w:body>' + body + '</w:body></w:document>');
+  if (rels) zip.file('word/_rels/document.xml.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + rels + '</Relationships>');
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+const xmlText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;');
+
+/** The .bib import writes for one Zotero citation of an item with `fields` */
+async function bibFor(fields: Record<string, string>): Promise<string> {
+  const itemData = { id: 1, type: 'article-journal', title: 'T', author: [{ family: 'F', given: 'G' }], 'container-title': 'J', issued: { 'date-parts': [[2020]] }, ...fields };
+  const field = { citationItems: [{ id: 1, uris: ['http://zotero.org/users/1/items/AAAA'], itemData }], properties: {} };
+  const instr = ' ADDIN ZOTERO_ITEM CSL_CITATION ' + JSON.stringify(field) + ' ';
+  const body = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">' + xmlText(instr)
+    + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(F, 2020)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+  return (await convertDocx(await docx(body), 'authorYearTitle')).bibtex;
+}
+
+describe('Zotero item data in the imported .bib', () => {
+  const ENTRY = 'x},\n}\n@article{hijack,\n title={Hijacked}\n}\n@comment{';
+  const FIELD = 'x},\n zinjected = {pwned},\n zz = {';
+
+  for (const name of ['DOI', 'URL', 'ISBN', 'ISSN']) {
+    test(name + ' that closes its field writes no entry or field of its own', async () => {
+      for (const value of [ENTRY, FIELD, 'x\\']) {
+        const parsed = parseBibtex(await bibFor({ [name]: value }));
+        expect([...parsed.keys()]).toEqual(['f2020t']);
+        const fields = [...parsed.get('f2020t')!.fields.keys()];
+        expect(fields).not.toContain('zinjected');
+        expect(fields).not.toContain('zz');
+        expect(fields).not.toContain('title2');
+      }
+    });
+  }
+
+  test('a citation-key that would end the entry header is not kept', async () => {
+    const parsed = parseBibtex(await bibFor({ 'citation-key': 'k,\n zinjected={pwned}}\n@article{hijack2' }));
+    expect([...parsed.keys()]).toEqual(['f2020t']);
+    expect(parsed.get('f2020t')!.fields.has('zinjected')).toBe(false);
+  });
+
+  test('a citation-key BibTeX reads whole is kept', async () => {
+    const parsed = parseBibtex(await bibFor({ 'citation-key': 'smith:2020-a.b' }));
+    expect([...parsed.keys()]).toEqual(['smith:2020-a.b']);
+  });
+
+  test('a DOI and URL are written verbatim', async () => {
+    const bib = await bibFor({ DOI: '10.1000/a_b%c#d~e', URL: 'https://example.org/p?q=a_b&r=%20' });
+    expect(bib).toContain('doi = {10.1000/a_b%c#d~e}');
+    expect(bib).toContain('url = {https://example.org/p?q=a_b&r=%20}');
+  });
+});
+
+describe('A hyperlink target with line breaks', () => {
+  test('writes no Markdown block of its own', async () => {
+    const target = 'x)\n\n# Injected\n\n![t](https://example.invalid/p.png)\n\n```\n';
+    const body = '<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:hyperlink r:id="r1"><w:r><w:t>click</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> after</w:t></w:r></w:p><w:p><w:r><w:t>Next</w:t></w:r></w:p>';
+    const rels = '<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="' + xmlText(target) + '" TargetMode="External"/>';
+    const { markdown } = await convertDocx(await docx(body, rels), 'authorYearTitle');
+    const html = new MarkdownIt().render(markdown);
+    expect(html).not.toContain('<h1');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('<pre');
+    expect(html).toContain('<p>Next</p>');
+    // The line breaks percent-encoded, in the link's destination
+    expect(html).toMatch(/<a href="x\)%0A%0A#[^"]*">click<\/a>/);
+  });
+});
