@@ -26,7 +26,7 @@
 
 import { XMLParser } from 'fast-xml-parser';
 import {
-  appendBezierCurve, beginText, clip, clipEvenOdd, closePath, concatTransformationMatrix, endPath, endText, fill, fillAndStroke,
+  appendBezierCurve, beginText, clip, clipEvenOdd, closePath, concatTransformationMatrix, drawObject, endPath, endText, fill, fillAndStroke,
   lineTo, LineCapStyle, LineJoinStyle, moveTo, PDFOperator, PDFOperatorNames, popGraphicsState, pushGraphicsState, setDashPattern,
   setFillingRgbColor, setFontAndSize, setGraphicsState, setLineCap, setLineJoin, setLineWidth, setStrokingRgbColor, setTextMatrix,
   showText, stroke, type PDFDocument, type PDFRef,
@@ -496,11 +496,21 @@ export class CompiledSvg {
     readonly unsupported: Set<string>,
   ) {}
 
+  /** The SVG's drawing, in its own user space: one form however many
+   *  places show it, as a document can show one SVG thousands of times */
+  private drawing?: PDFRef;
+
   /** A form drawing the SVG in a `width` by `height` box, its origin the box's bottom left */
   form(width: number, height: number): PDFRef {
     const vb = this.viewBox ?? [0, 0, this.size.width ?? width * 4 / 3, this.size.height ?? height * 4 / 3];
-    const ops = [concatTransformationMatrix(1, 0, 0, -1, 0, height), concatTransformationMatrix(...viewBoxMatrix(vb, width, height, this.aspect)), ...this.operators];
-    const resources = this.doc.context.obj({ Font: this.resources.Font, ExtGState: this.resources.ExtGState } as never);
+    if (!this.drawing) {
+      const resources = this.doc.context.obj({ Font: this.resources.Font, ExtGState: this.resources.ExtGState } as never);
+      // Its box any the SVG's user space can hold: the form showing it clips it to the image's box
+      const stream = this.doc.context.formXObject(this.operators, { BBox: [-1e9, -1e9, 1e9, 1e9], Resources: resources } as never);
+      this.drawing = this.doc.context.register(stream);
+    }
+    const ops = [concatTransformationMatrix(1, 0, 0, -1, 0, height), concatTransformationMatrix(...viewBoxMatrix(vb, width, height, this.aspect)), drawObject('D')];
+    const resources = this.doc.context.obj({ XObject: { D: this.drawing } } as never);
     const stream = this.doc.context.formXObject(ops, { BBox: [0, 0, width, height], Resources: resources } as never);
     return this.doc.context.register(stream);
   }
@@ -612,13 +622,17 @@ class Compiler {
   private declared(n: SvgNode): Props {
     const out: Props = {};
     for (const [k, v] of Object.entries(n.attrs)) if (PROPERTIES.has(k)) out[k] = v.trim();
-    if (this.ruleCount) {
-      // Only the rules filed under the element's id, a class, its tag or '*' can match it
+    // Charged for its classes, each read again wherever a use draws it
+    if (this.ruleCount && (this.cssWork += (n.attrs.class?.length ?? 0)) > MAX_CSS_WORK) this.note('more style sheet rules than the PDF reads');
+    else if (this.ruleCount) {
+      // Only the rules filed under the element's id, a class, its tag or '*'
+      // can match it, each charged for the classes it tests
       const classes = new Set((n.attrs.class ?? '').split(/\s+/).filter(Boolean));
       const keys = ['*', local(n.tag), ...[...classes].map(c => '.' + c)];
       if (n.attrs.id) keys.push('#' + n.attrs.id);
       const buckets = keys.map(k => this.rules.get(k)).filter(x => x !== undefined);
-      this.cssWork += keys.length + buckets.reduce((sum, b) => sum + b.length, 0);
+      this.cssWork += keys.length;
+      for (const bucket of buckets) for (const r of bucket) this.cssWork += 1 + r.classes.length;
       if (this.cssWork > MAX_CSS_WORK) {
         this.note('more style sheet rules than the PDF reads');
       } else {
@@ -750,6 +764,8 @@ class Compiler {
       if (c.tag === '#text') continue;
       const tag = local(c.tag);
       if (!SHAPES.has(tag)) { if (!['title', 'desc'].includes(tag)) this.note('clip paths of ' + tag); continue; }
+      // Charged as drawn, each time an element is clipped by it
+      if (!this.charge()) break;
       const cp = this.computed(c, clipProps);
       if (cp.display === 'none' || cp.visibility === 'hidden' || cp.visibility === 'collapse') continue;
       if ((cp['clip-rule'] ?? '') === 'evenodd') evenOdd = true;
@@ -1021,6 +1037,16 @@ class Compiler {
     const collect = (el: SvgNode, props: Props, keep: boolean) => {
       for (const c of el.children) {
         if (c.tag === '#text') {
+          // Within the characters left of the SVG's and the document's, as
+          // written, before white space collapses
+          const length = c.text?.length ?? 0;
+          if (length > this.characters || length > this.allowance.characters) {
+            this.characters = 0;
+            this.note('more than the PDF draws of an SVG');
+            return;
+          }
+          this.characters -= length;
+          this.allowance.characters -= length;
           const raw = keep ? (c.text ?? '').replace(/[\n\r\t]/g, ' ') : (c.text ?? '').replace(/[\n\r]/g, '').replace(/\t/g, ' ');
           runs.push({ text: raw, props, size: Number(props['font-size']), pos: pending ?? { dx: 0, dy: 0 } });
           pending = undefined;
@@ -1064,14 +1090,6 @@ class Compiler {
       if (r.pos.y !== undefined) y = r.pos.y;
       x += r.pos.dx; y += r.pos.dy;
       if (!r.text) continue;
-      // Within the characters left of the SVG's and the document's
-      if (r.text.length > this.characters || r.text.length > this.allowance.characters) {
-        this.characters = 0;
-        this.note('more than the PDF draws of an SVG');
-        break;
-      }
-      this.characters -= r.text.length;
-      this.allowance.characters -= r.text.length;
       const face = await this.faceFor(r.props);
       const baseline = r.props['dominant-baseline'] ?? r.props['alignment-baseline'];
       const shift = baseline === 'middle' || baseline === 'central' ? (face.ascent - face.descent) / 2 * r.size

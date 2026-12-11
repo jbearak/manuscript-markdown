@@ -97,30 +97,39 @@ type ImageInline = Extract<Inline, { kind: 'image' }>;
 /** A header's or footer's page number, as its section formats it, and the page count */
 /** Most characters a split of a word wider than its line puts on a line */
 const MAX_SPLIT = 2000;
-/** The header and footer text a document's PDF lays out for each page
- *  again, as a page number field in it makes each page's its own: one
- *  without is laid out once. A template's header can be thousands of
- *  words, and a document hundreds of pages. */
-const MAX_PAGE_HEADER_CHARACTERS = 1_000_000;
+/** The largest header or footer the PDF draws, in characters, with one
+ *  more for each paragraph, table cell, other inline and equation element:
+ *  each is laid out and drawn on every page. A template's header of 2,000
+ *  words on 200 pages took 14 s and 2.3 GB; a running title, a page number
+ *  or a letterhead is far below it. */
+const MAX_HEADER_FOOTER_SIZE = 2000;
 
-/** The characters `blocks` show, and whether they show a page number */
-function headerText(blocks: Block[]): { characters: number; pageNumber: boolean } {
-  let characters = 0, pageNumber = false;
-  const visit = (bs: Block[]) => {
-    for (const b of bs) {
-      if (b.kind === 'p') {
-        for (const i of b.inlines) {
-          if (i.kind === 'text') characters += i.text.length;
-          else characters++;
-          if (i.kind === 'field' && i.field === 'PAGE') pageNumber = true;
-        }
-      } else {
-        for (const r of b.rows) for (const c of r.cells) visit(c.blocks);
-      }
+/** Whether `blocks` are larger than MAX_HEADER_FOOTER_SIZE */
+function tooLargeForEachPage(blocks: Block[]): boolean {
+  let size = 0;
+  const pending: Block[] = [...blocks];
+  // An equation's elements, attributes and text
+  const nodes: unknown[] = [];
+  while ((pending.length || nodes.length) && size <= MAX_HEADER_FOOTER_SIZE) {
+    const node = nodes.pop();
+    if (node !== undefined) {
+      if (typeof node === 'string') size += node.length;
+      else if (node && typeof node === 'object') { size++; nodes.push(...Object.values(node)); }
+      continue;
     }
-  };
-  visit(blocks);
-  return { characters, pageNumber };
+    const b = pending.pop()!;
+    size++;
+    if (b.kind === 'p') {
+      for (const i of b.inlines) {
+        if (i.kind === 'text') size += i.text.length;
+        else if (i.kind === 'math') nodes.push(i.node);
+        else size++;
+      }
+    } else {
+      for (const r of b.rows) for (const c of r.cells) { size++; pending.push(...c.blocks); }
+    }
+  }
+  return size > MAX_HEADER_FOOTER_SIZE;
 }
 /** The combining marks in a row a PDF draws (see textBoxes) */
 const MAX_MARKS_IN_A_ROW = 30;
@@ -1614,27 +1623,17 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   // Draw: body, footnotes, headers and footers
   const total = pages.length;
   let number = 0;
-  // Each header and footer laid out once at each width, or, where it shows
-  // the page number, for each page, within MAX_PAGE_HEADER_CHARACTERS
-  const partText = new Map<Block[], ReturnType<typeof headerText>>();
-  const partItems = new Map<Block[], Map<number, Item[]>>();
-  let pageHeaderCharactersLeft = MAX_PAGE_HEADER_CHARACTERS;
-  const partLayout = (blocks: Block[], width: number, opts: LayoutOptions): Item[] => {
-    let text = partText.get(blocks);
-    if (!text) partText.set(blocks, text = headerText(blocks));
-    if (text.pageNumber) {
-      if (text.characters > pageHeaderCharactersLeft) {
-        layout.warnings.add('The headers and footers that show page numbers have more text than the PDF lays out on every page; some pages go without them');
-        return [];
-      }
-      pageHeaderCharactersLeft -= text.characters;
-      return layout.items(blocks, width, opts);
+  // Each header and footer, but one too large to lay out and draw on every
+  // page (see MAX_HEADER_FOOTER_SIZE)
+  const tooLarge = new Map<Block[], boolean>();
+  const drawable = (blocks: Block[] | undefined) => {
+    if (!blocks) return undefined;
+    let large = tooLarge.get(blocks);
+    if (large === undefined) {
+      tooLarge.set(blocks, large = tooLargeForEachPage(blocks));
+      if (large) layout.warnings.add('A header or footer is too large to draw on every page; the PDF leaves it out');
     }
-    let byWidth = partItems.get(blocks);
-    if (!byWidth) partItems.set(blocks, byWidth = new Map());
-    let items = byWidth.get(width);
-    if (!items) byWidth.set(width, items = layout.items(blocks, width, opts));
-    return items;
+    return large ? undefined : blocks;
   };
   pages.forEach(p => {
     const s = p.section;
@@ -1663,26 +1662,22 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     number = p.sectionPage === 1 && s.pageNumberStart !== undefined ? s.pageNumberStart : number + 1;
     const first = p.sectionPage === 1 && s.titlePage;
     const even = model.evenAndOddHeaders && number % 2 === 0;
-    const header = first ? s.headers.first : even ? s.headers.even : s.headers.default;
-    const footer = first ? s.footers.first : even ? s.footers.even : s.footers.default;
+    const header = drawable(first ? s.headers.first : even ? s.headers.even : s.headers.default);
+    const footer = drawable(first ? s.footers.first : even ? s.footers.even : s.footers.default);
     const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), totalPages: total };
     if (header) {
       let y = s.margins.header;
-      // Not past the page's foot: a template's header can run pages long
-      for (const it of partLayout(header, contentWidth(s), opts)) {
-        if (y >= s.height) break;
+      for (const it of layout.items(header, contentWidth(s), opts)) {
         if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
         if ('height' in it) y += it.height;
       }
     }
     if (footer) {
-      const items = partLayout(footer, contentWidth(s), opts);
+      const items = layout.items(footer, contentWidth(s), opts);
       let y = s.height - s.margins.footer - items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0);
-      // Nor above the page's top
       for (const it of items) {
-        const height = 'height' in it ? it.height : 0;
-        if (y + height > 0 && (it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
-        y += height;
+        if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
+        if ('height' in it) y += it.height;
       }
     }
   });

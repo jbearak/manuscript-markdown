@@ -341,8 +341,9 @@ describe('PDF export edge cases', () => {
       const { doc, warnings } = await exported({ 'chart.svg': CHART, 'dot.gif': gif() }, '![chart](chart.svg)\n\n![dot](dot.gif){width=40px}\n');
       expect(warnings).toEqual([]);
       const found = xobjects(doc);
-      // The SVG is a form; the GIF a 4×2 image with a soft mask (itself an image) for its transparency
-      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      // The SVG is two forms, its drawing and the one placing it; the GIF a
+      // 4×2 image with a soft mask (itself an image) for its transparency
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(2);
       expect(found.filter(x => x.subtype === '/Image').map(x => [x.width, x.height, x.smask])).toEqual(expect.arrayContaining([[4, 2, true], [4, 2, false]]));
       expect(found.filter(x => x.subtype === '/Image').length).toBe(2);
     });
@@ -368,13 +369,13 @@ describe('PDF export edge cases', () => {
       const { doc, warnings } = await exported({ 'c.svg': CHART }, '![c](c.svg)\n', addPngFallback);
       expect(warnings).toEqual([]);
       const found = xobjects(doc);
-      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(2);
       expect(found.filter(x => x.subtype === '/Image')).toEqual([]);
     });
 
     it("draws what it can of an SVG with no fallback, and warns about the rest", async () => {
       const { doc, warnings } = await exported({ 'f.svg': FILTERED }, '![f](f.svg)\n');
-      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(2);
       expect(warnings.some(w => w.includes('SVG image') && w.includes('filter'))).toBe(true);
     });
   });
@@ -411,14 +412,15 @@ describe('PDF export edge cases', () => {
   });
 });
 
-describe('a header and footer longer than the page', () => {
-  it('draws only what falls on the page, on each page', async () => {
+describe('a header or footer too large to draw on every page', () => {
+  // A template's header of 2,000 words, laid out and drawn on each of 200 pages, took 14 s and 2.3 GB
+  it('is left out, with a warning, and a smaller one drawn', async () => {
     const { docx } = await convertMdToDocx(paragraphs(40), {});
     const zip = await JSZip.loadAsync(docx);
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-    const text = '<w:p><w:r><w:t>' + words(4000, 1) + '</w:t></w:r></w:p>';
-    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + text + '</w:hdr>');
-    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + text + '</w:ftr>');
+    const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + para('Large ' + 'header '.repeat(300)) + '</w:hdr>');
+    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + para('Small ' + 'footer '.repeat(200)) + '</w:ftr>');
     const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string')).replace('</Relationships>',
       '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/>'
       + '<Relationship Id="rIdF9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/></Relationships>');
@@ -426,12 +428,14 @@ describe('a header and footer longer than the page', () => {
     const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
       .replace(/<w:sectPr([^>]*)>(?![\s\S]*<w:sectPr\b)/, '<w:sectPr$1><w:headerReference w:type="default" r:id="rIdH9" ' + R + '/><w:footerReference w:type="default" r:id="rIdF9" ' + R + '/>'));
-    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    const edited = await zip.generateAsync({ type: 'uint8array' });
+    const pages = await drawnText(edited);
     expect(pages.length).toBeGreaterThan(1);
-    // The header and footer are each several pages tall: of each, a page's lines at most
     for (const page of pages) {
-      expect(page.every(t => t.y > -30 && t.y < 842)).toBe(true);
+      expect(page.some(t => t.text.includes('Large'))).toBe(false);
+      expect(page.some(t => t.text.includes('Small'))).toBe(true);
     }
+    expect((await convertDocxToPdf(edited)).warnings).toContain('A header or footer is too large to draw on every page; the PDF leaves it out');
   });
 });
 

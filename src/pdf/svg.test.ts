@@ -309,6 +309,20 @@ describe('SVG compilation', () => {
     expect([...indexed.result.unsupported]).toEqual([]);
   });
 
+  it('charges text as written, white space and all, and the classes a style sheet tests, each time use draws them', async () => {
+    // 60,000 spaces collapse to one, but are read at each use
+    const spaces = await compiled('<defs><text id="t">' + ' '.repeat(60000) + 'a</text></defs><use href="#t"/>');
+    expect([...spaces.result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
+    // A class attribute of one class written 100,000 times, read at each of 30 uses
+    const classes = await compiled('<style>.x{fill:red}</style><defs><rect id="r" class="' + 'x '.repeat(100000) + '" width="1" height="1"/></defs>' + '<use href="#r"/>'.repeat(30));
+    expect([...classes.result.unsupported]).toEqual(['more style sheet rules than the PDF reads']);
+  });
+
+  it("charges a clip path's shapes each time an element is clipped by it", async () => {
+    const { result } = await compiled('<clipPath id="c">' + '<rect width="1" height="1"/>'.repeat(1000) + '</clipPath>' + '<rect width="5" height="5" clip-path="url(#c)"/>'.repeat(200));
+    expect([...result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
+  });
+
   it('stops at an operator budget when use repeats a long path', async () => {
     const d = 'M0 0' + ' L1 1'.repeat(5000);
     const { result } = await compiled('<defs><path id="p" d="' + d + '"/><g id="g">' + '<use href="#p"/>'.repeat(30) + '</g></defs>' + '<use href="#g"/>'.repeat(30));
@@ -337,6 +351,17 @@ describe('SVG compilation', () => {
     // Flipped to y down, then scaled by 2 and centered: (200 - 100) / 2 from the top
     expect(text).toContain('1 0 0 -1 0 200 cm');
     expect(text).toContain('2 0 0 2 0 50 cm');
+  });
+
+  it('writes its drawing once, however many places and sizes show it', async () => {
+    // Each place copied all its operators: one large SVG shown thousands of times
+    const { doc, result } = await compiled('<rect width="100" height="50"/>');
+    const drawingOf = (ref: ReturnType<typeof result.form>) => ((doc.context.lookup(ref) as PDFRawStream).dict.lookup(PDFName.of('Resources'), PDFDict).lookup(PDFName.of('XObject'), PDFDict)).get(PDFName.of('D'));
+    const a = drawingOf(result.form(200, 200)), b = drawingOf(result.form(30, 90));
+    expect(a).toBeDefined();
+    expect(b).toBe(a);
+    const drawing = new TextDecoder().decode(inflateSync((doc.context.lookup(a as never) as PDFRawStream).getContents()));
+    expect(drawing).toContain('100 50 l');
   });
 });
 
