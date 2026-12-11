@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readRegularFileSync } from './regular-file';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
@@ -21,6 +22,14 @@ export function readBibIfRegular(p: string): string | undefined {
     throw err;
   }
   return stat.isFile() ? readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES).toString('utf8') : undefined;
+}
+
+function isSymlinkSync(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 /** Write an output file. --force replaces a symlink at `target` with the
@@ -300,7 +309,7 @@ export function assertNoDocxToMdConflicts(
 async function runDocxToMd(options: CliOptions) {
   const { convertDocx } = await import('./converter');
   // Not a FIFO or device, whose read never ends (see regular-file.ts)
-  const data = new Uint8Array(readRegularFileSync(options.inputPath));
+  const data = new Uint8Array(readRegularFileSync(options.inputPath, MAX_DOCX_BYTES));
 
   const { mdPath, bibPath } = deriveDocxToMdPaths(options.inputPath, options.outputPath);
   // Check output conflicts up-front so dual conflicts are reported together.
@@ -309,7 +318,10 @@ async function runDocxToMd(options: CliOptions) {
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
   // (Without --force, assertNoDocxToMdConflicts above would have thrown.)
-  const existingBibtex = readBibIfRegular(bibPath);
+  // Not through a symlink, which writeOutputFile replaces with a regular
+  // file: merged into it, the text of whatever the link leads to would be
+  // copied, verbatim, into the folder the .docx came in
+  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
@@ -425,11 +437,11 @@ async function runMdToDocx(options: CliOptions) {
     if (!fs.existsSync(options.templatePath)) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
-    templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
+    templateDocx = new Uint8Array(readRegularFileSync(options.templatePath, MAX_DOCX_BYTES));
   } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
     // Only a regular file: the .docx beside the source can be a FIFO,
     // whose read never ends, and its conflict check comes after
-    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate)); }
+    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate, MAX_DOCX_BYTES)); }
     catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict

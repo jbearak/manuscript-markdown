@@ -1297,6 +1297,52 @@ describe('forgetStyleFiles', () => {
   });
 });
 
+// citeproc's XML reader took time quadratic in a style's open comments, in
+// a tag's length and in its empty terms: seconds to minutes for tens of
+// kilobytes, and hours for the most a .csl file may be read
+describe('a style citeproc would read in quadratic time', () => {
+  const head = '<?xml version="1.0" encoding="utf-8"?><style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>E</title></info><citation><layout><text variable="title"/></layout></citation>';
+  const terms = (body: string) => head + '<locale><terms>' + body + '</terms></locale></style>';
+
+  test('is refused at once, as one that can\'t be read', () => {
+    const cases = [
+      head + '<!--'.repeat(20_000) + '</style>',
+      // A comment its removal makes
+      head + '<!<!---->--'.repeat(2) + '</style>',
+      terms('<term ' + 'x'.repeat(80_000) + '/>'),
+      terms('<term name="a" ' + 'a="b" '.repeat(40_000) + '/>'),
+      terms('<term name="a"></term>'.repeat(80_000)),
+      terms('<term name="a"><single></single><multiple></multiple></term>'.repeat(30_000)),
+      // Text it reads with a regular expression quadratic in its >s
+      terms('<term name="a">a<' + '>'.repeat(80_000) + '</term>'),
+      // Or that an empty term joins
+      terms('<term name="a"></term>a' + '>'.repeat(80_000) + '<term name="b"/>'),
+      // Single forms, each of which joins the next and all it joined
+      terms('<term name="a">' + '<single>'.repeat(2_000) + '<term name="b"/></term>'),
+      // A tag of many attributes padded with spaces before its />, which
+      // each attribute's read scans from the end
+      terms('<term name="a" ' + 'a="b" '.repeat(100) + ' '.repeat(6_500) + '/>'),
+      // An attribute name it makes a regular expression of
+      head.replace('<text variable="title"/>', '<text variable="title" (x+x+)+y="1" ' + 'x'.repeat(40) + '/>') + '</style>',
+    ];
+    for (const style of cases) {
+      const start = performance.now();
+      expect(styleMacroExpansion(style)).toBe(Infinity);
+      expect(performance.now() - start).toBeLessThan(500);
+    }
+  });
+
+  test('reads a style with comments, long tags and empty terms short of that', () => {
+    // The comments taken out, as citeproc takes them out
+    expect(styleMacroExpansion(head + '<!-- a --><!-- <text/> --></style>')).toBe(styleMacroExpansion(head + '</style>'));
+    expect(styleMacroExpansion(terms('<term ' + 'x'.repeat(7_900) + '/>'))).toBe(8);
+    expect(styleMacroExpansion(terms('<term name="a"></term>'.repeat(1_000)))).toBe(1_007);
+    // Names with -, : and letters past ASCII, and values with any characters
+    expect(styleMacroExpansion(head.replace('<text variable="title"/>', '<text variable="title" xmlns:é="urn:x" é:a·b="c" \u200Cx\u200D="d" \u{10000}="e"/>') + '</style>')).toBe(5);
+    expect(styleMacroExpansion(head.replace('<text variable="title"/>', '<text variable="title" et-al-min="3" xml:lang="en" prefix=" (x+x+)+y=" suffix=\'")\'/>') + '</style>')).toBe(5);
+  });
+});
+
 describe('a style whose macros expand without end', () => {
   // citeproc writes each macro call out in place, so macros that each call
   // the one before twice took time doubling at each level

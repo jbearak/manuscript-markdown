@@ -55,9 +55,11 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	mayMergeExistingBibliography,
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
 import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import {
 	buildEmbedPathTargetUri,
 	buildOpenWorksheetCommandUri,
@@ -190,6 +192,8 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 	// the extension host (see regular-file.ts). A virtual document has no
 	// local path to look at.
 	if (uri.scheme === 'file') await assertNotSpecialFile(realPath);
+	// Nor one larger than any .docx export can open, read whole first
+	await assertDocxSize(readUri);
 
 	// Tier 1: VS Code virtual FS (works for normal files and workspace-accessible paths)
 	try {
@@ -226,7 +230,26 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 	if (!picks || picks.length === 0) {
 		throw new Error('No file selected');
 	}
+	await assertDocxSize(picks[0]);
 	return await vscode.workspace.fs.readFile(picks[0]);
+}
+
+/** Throws for a .docx at `uri` larger than MAX_DOCX_BYTES, where its size
+ *  can be had, from VS Code or, for a local file, Node, which reads it
+ *  where VS Code can't */
+async function assertDocxSize(uri: vscode.Uri): Promise<void> {
+	let size: number;
+	try {
+		size = (await vscode.workspace.fs.stat(uri)).size;
+	} catch {
+		if (uri.scheme !== 'file') return;
+		try {
+			size = (await fs.promises.stat(uri.fsPath)).size;
+		} catch {
+			return;
+		}
+	}
+	if (size > MAX_DOCX_BYTES) throw new Error('"' + path.basename(uri.fsPath) + '" is larger than ' + MAX_DOCX_BYTES + ' bytes, more than a .docx can hold');
 }
 
 /**
@@ -718,6 +741,8 @@ export function activate(context: vscode.ExtensionContext) {
 				const existingMdUri = vscode.Uri.file(basePath + '.md');
 				let preferredBibliographyPath: string | undefined;
 				let existingBibtex: string | undefined;
+				// Where existingBibtex was read, for the check before writing
+				let existingBibPath: string | undefined;
 				// A regular file, as the .md beside a .docx can be a FIFO or
 				// /dev/zero, whose read never ends
 				if (await regularFileExists(existingMdUri.fsPath)) {
@@ -727,7 +752,8 @@ export function activate(context: vscode.ExtensionContext) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
 						if (resolved !== undefined) {
 							preferredBibliographyPath = metadata.bibliography;
-							existingBibtex = resolved;
+							existingBibtex = resolved.text;
+							existingBibPath = resolved.path;
 						}
 					}
 				}
@@ -737,18 +763,20 @@ export function activate(context: vscode.ExtensionContext) {
 					// conflict dialog, but the cost is a single file read and the
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
-					existingBibtex = await regularFileExists(existingBibUri.fsPath)
-						? readDocumentFile(existingBibUri.fsPath)
-						: undefined;
+					if (await regularFileExists(existingBibUri.fsPath)) {
+						existingBibtex = readDocumentFile(existingBibUri.fsPath);
+						existingBibPath = existingBibUri.fsPath;
+					}
 				}
-				const result = await convertDocx(data, format, {
+				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
-					existingBibtex,
+					existingBibtex: bibtex,
 					preferredBibliographyPath,
 					pipeTableMaxLineWidthDefault: pipeTableMaxLineWidth,
 					gridTableMaxLineWidthDefault: gridTableMaxLineWidth,
 				});
+				let result = await convert(existingBibtex);
 				let mdUri = vscode.Uri.file(basePath + '.md');
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
@@ -837,12 +865,24 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				}
 
+				// Converted again without the bibliography read, where it came from
+				// outside the folder and the workspace and isn't the file written
+				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
+					existingBibPath,
+					bibUri.fsPath,
+					unlinkBeforeWrite && bibIsSymlink,
+					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
+				)) {
+					result = await convert(undefined);
+				}
+
 				if (unlinkBeforeWrite) {
 					// Only unlink files that are actually symlinks; non-symlink files
 					// (e.g. when scenario === 'both' but only one is a symlink) are
 					// left in place and overwritten normally.
 					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
-					if (bibIsSymlink) { await fs.promises.unlink(bibUri.fsPath); }
+					// Not where converting again left no bibliography to write
+					if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
 				}
 
 				const mdData = new TextEncoder().encode(result.markdown);
@@ -903,8 +943,8 @@ export function activate(context: vscode.ExtensionContext) {
 				});
 				if (!templateFiles || templateFiles.length === 0) return;
 
-				const templateData = await vscode.workspace.fs.readFile(templateFiles[0]);
-				const templateDocx = new Uint8Array(templateData);
+				// Read as any .docx is: not a FIFO, nor one past MAX_DOCX_BYTES
+				const templateDocx = new Uint8Array(await readDocxFile(templateFiles[0]));
 				await exportMdToDocx(uri, templateDocx);
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);
@@ -1611,7 +1651,7 @@ function workspaceRootPath(): string | undefined {
 	return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<string | undefined> {
+async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<{ path: string; text: string } | undefined> {
 	const resolved = await resolveExistingBibliographyPath(
 		bibliography,
 		mdDir,
@@ -1619,7 +1659,7 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return readDocumentFile(resolved);
+	return { path: resolved, text: readDocumentFile(resolved) };
 }
 
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a
@@ -1950,7 +1990,11 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	if (!templateDocx && siblingDocxIsFile) {
 		try {
 			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
-		} catch {
+		} catch (err) {
+			// Too large to read: said, as the export stops for it (see assertDocxSize)
+			if (err instanceof Error && err.message.includes('more than a .docx can hold')) {
+				void vscode.window.showErrorMessage('Export failed: ' + err.message);
+			}
 			// readDocxFile failed (user cancelled the sandbox dialog, or IO error) — abort export
 			return;
 		}

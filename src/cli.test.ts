@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import {
   main,
   parseArgs,
@@ -465,6 +466,45 @@ test.skipIf(process.platform === 'win32')('DOCX→MD --force writes no .md where
     expect(fs.readFileSync(path.join(tempDir, 'paper.md'), 'utf8')).toBe('old\n');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// A file of any size can be named .docx, and was read whole before the
+// archive's budget refused it
+test('reads no .docx larger than an archive export can open', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const big = path.join(tempDir, 'big.docx');
+    // Sparse, so it takes no space
+    fs.writeFileSync(big, '');
+    fs.truncateSync(big, MAX_DOCX_BYTES + 1);
+    await expect(runCli([big])).rejects.toThrow(/Larger than/);
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, 'Hello.\n');
+    await expect(runCli([inputPath, '--template', big])).rejects.toThrow(/Larger than/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// A folder's .bib can link to any file, whose text the merge kept as
+// written in the regular file --force puts in the link's place
+test.skipIf(process.platform === 'win32')('DOCX→MD --force merges nothing from a sidecar .bib it replaces as a symlink', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-outside-'));
+  try {
+    const secret = path.join(outside, 'secret.txt');
+    fs.writeFileSync(secret, 'machine example.com password hunter2\n');
+    fs.copyFileSync(path.join(__dirname, '..', 'test', 'fixtures', 'sample.docx'), path.join(tempDir, 'paper.docx'));
+    fs.symlinkSync(secret, path.join(tempDir, 'paper.bib'));
+    await runCli([path.join(tempDir, 'paper.docx'), '--force']);
+    const bib = fs.readFileSync(path.join(tempDir, 'paper.bib'), 'utf8');
+    expect(bib).toContain('@article{');
+    expect(bib).not.toContain('hunter2');
+    expect(fs.readFileSync(secret, 'utf8')).toContain('hunter2');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });
 

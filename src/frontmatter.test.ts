@@ -20,6 +20,12 @@ describe('callout-labels frontmatter', () => {
     expect(serializeFrontmatter({ calloutLabels: true })).toContain('callout-labels: true');
     expect(serializeFrontmatter({ calloutLabels: false })).toContain('callout-labels: false');
   });
+
+  // A .docx stores its frontmatter's field order, which import gives here,
+  // and one naming __proto__ threw
+  it('serializes a field order that names object properties', () => {
+    expect(serializeFrontmatter({ title: 'T' }, ['__proto__', 'constructor', 'title'])).toContain('title: T');
+  });
 });
 
 describe('parseFrontmatter', () => {

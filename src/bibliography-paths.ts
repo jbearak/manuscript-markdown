@@ -148,3 +148,24 @@ export async function canonicalPath(target: string): Promise<string | undefined>
     return real === undefined ? undefined : join(real, basename(full));
   }
 }
+
+/** Whether import may merge the bibliography it read at `sourcePath` into
+ *  the one it writes at `destinationPath`. One read from inside `dirs` (the
+ *  document's folder and the workspace) may go anywhere; one read outside
+ *  them, through a symlink beside the .docx or a path the .md beside it
+ *  names, only into that same file, as written anywhere else (a regular
+ *  file in place of the link, which `replacesLink` says, a new name, or
+ *  where the .docx puts its bibliography) the merge would copy whatever
+ *  that file holds, verbatim, into the folder the documents came in */
+export async function mayMergeExistingBibliography(
+  sourcePath: string,
+  destinationPath: string,
+  replacesLink: boolean,
+  dirs: readonly string[],
+): Promise<boolean> {
+  const source = await canonicalPath(sourcePath);
+  if (source === undefined) return false;
+  const realDirs = (await Promise.all(dirs.map(d => canonicalPath(d)))).filter((d): d is string => d !== undefined);
+  if (isPathInsideAny(source, realDirs)) return true;
+  return !replacesLink && await canonicalPath(destinationPath) === source;
+}

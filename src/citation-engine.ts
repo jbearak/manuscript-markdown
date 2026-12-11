@@ -254,6 +254,99 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
  *  some 5,000 */
 const MAX_MACRO_EXPANSION = 100_000;
 
+/** The most work citeproc's XML reader (CSL.parseXml) may do on a style's
+ *  pieces, each one's length squared, in all (see readableStyleXml). The
+ *  largest bundled style, Chicago's notes and bibliography, has some 7
+ *  million; this many takes some 30 ms */
+const MAX_STYLE_TAG_WORK = 64 * 1_048_576;
+
+/** An attribute as citeproc finds it, whose name is an XML 1.0 name
+ *  (NameStartChar, then NameChar) */
+const XML_NAME_START = ':A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
+// eslint-disable-next-line no-misleading-character-class -- XML's ranges, whose marks and joiners are each a name character of its own
+const XML_NAME_ATTRIBUTE = new RegExp('^[' + XML_NAME_START + '][' + XML_NAME_START + '\\-.0-9\\u00B7\\u0300-\\u036F\\u203F\\u2040]*=', 'u');
+
+/** `text` as citeproc's reader reads it, its line ends spaces and its
+ *  comments taken out, where that reader can read it in time about linear
+ *  in its length, else it throws. That reader splits a style at each `><`
+ *  and reads each piece with regular expressions that take time quadratic
+ *  in it: its comments' (`<!--.*?-->`), on each `<!--` with no `-->` after
+ *  it; its attributes', on each tag; and, for each empty term, single or
+ *  multiple form it joins with the piece after it, a copy of all the
+ *  pieces. So a style of tens of kilobytes of `<!--`, one tag of 80,000
+ *  characters, or 80,000 empty terms took seconds to minutes, and the most
+ *  a .csl file may be read, hours. And it makes each attribute's name a
+ *  regular expression, as written, so `(x+x+)+y=""` took time doubling
+ *  with each x after it. */
+function readableStyleXml(text: string): string {
+  // As citeproc reads it (_listifyString): its line ends spaces, the
+  // space between tags taken out, then its comments, here as XML ends
+  // them, each at the first -->
+  const joined = text.split(/\r\n|\n|\r/).join(' ').replace(/>[\t ]+</g, '><');
+  let uncommented = '';
+  let from = 0;
+  for (let start = joined.indexOf('<!--'); start !== -1; start = joined.indexOf('<!--', from)) {
+    const end = joined.indexOf('-->', start + 4);
+    if (end === -1) throw new Error('Unterminated comment in CSL style');
+    uncommented += joined.slice(from, start);
+    from = end + 3;
+  }
+  uncommented += joined.slice(from);
+  // Nor one its removal makes, as <!<!---->-- leaves
+  if (uncommented.includes('<!--')) throw new Error('Unterminated comment in CSL style');
+  // Its pieces, as citeproc splits it, each with the < and > the split took
+  const pieces = uncommented.split('><');
+  const piece = (i: number) => (i > 0 ? '<' : '') + pieces[i] + (i < pieces.length - 1 ? '>' : '');
+  const tags: string[] = [];
+  let work = 0;
+  let joins = 0;
+  // From the last, as citeproc joins them, so a single or multiple form
+  // joins the piece after it with all that piece has joined: the length
+  // of what the piece after this one became
+  let after = 0;
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const p = piece(i);
+    const withText = p.indexOf('<', 1) !== -1;
+    // The tag whose attributes it reads: up to its first >, where text
+    // follows it, else all of the piece but a closing tag
+    const tag = withText ? p.slice(0, p.indexOf('>') + 1) : p.startsWith('</') ? '' : p;
+    if (tag) tags.push(tag);
+    // Charged all of what it becomes, as of one with text it reads the
+    // text with another (/^.*>([^<]*)<.*$/), quadratic in it where >
+    // repeats: where it joins the piece after it, the two, which then has
+    // text, in place of that piece alone
+    let length = p.length;
+    if (!withText && !p.endsWith('/>') && i + 1 < pieces.length) {
+      const stub = p.slice(0, 5);
+      if (stub === '<term' ? pieces[i + 1].startsWith('/term') : stub === '<sing' || stub === '<mult') {
+        joins++;
+        work -= after * after;
+        length += after;
+      }
+    }
+    work += length * length;
+    // And for each attribute of its tag another scan of the tag, as
+    // citeproc reads each with a regular expression of its own, from the
+    // tag's end, quadratic where spaces pad it there
+    if (tag) {
+      let attributes = 0;
+      for (let at = tag.indexOf('='); at !== -1; at = tag.indexOf('=', at + 1)) attributes++;
+      work += attributes * tag.length * tag.length;
+    }
+    after = length;
+  }
+  if (work > MAX_STYLE_TAG_WORK || joins * pieces.length > MAX_STYLE_TAG_WORK) throw new Error('CSL style too large to read');
+  // Each attribute's name, as citeproc finds them (_getAttributes), only
+  // an XML name, which it can make a regular expression of. Looked for
+  // once each tag is known to be short enough to look in
+  for (const tag of tags) {
+    for (const attribute of tag.match(/([^'"=\t ]+)=(?:"[^"]*"|'[^']*')/g) ?? []) {
+      if (!XML_NAME_ATTRIBUTE.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
+    }
+  }
+  return uncommented;
+}
+
 /** `styleXml` as citeproc reads a style it is given as XML text
  *  (CSL.setupXml), which the engine is then given, so what
  *  styleMacroExpansion counts is what the engine runs */
@@ -262,7 +355,7 @@ function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
   // Only XML, which a .csl file is: citeproc takes JSON too, whose names
   // needn't be text
   if (!text.startsWith('<')) throw new Error('Not a CSL style');
-  return citeproc.parseXml(text);
+  return citeproc.parseXml(readableStyleXml(text));
 }
 
 /** The elements citeproc writes out for `style`: each in its layouts and

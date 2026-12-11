@@ -10,7 +10,7 @@ import { readColumns } from './pdf/docx-model';
 import { parseOrdered } from './scoped-xml';
 import JSZip from 'jszip';
 import { GifWriter } from 'omggif';
-import { formatNumber, readDocx } from './pdf/docx-model';
+import { formatNumber, MAX_MARKER_LENGTH, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
 import { renderPdf } from './pdf/layout';
 import fontkit from '@pdf-lib/fontkit';
@@ -450,9 +450,9 @@ describe('a header or footer too large to draw on every page', () => {
   });
 
   it('counts a paragraph\'s list marker, which lvlText gives', async () => {
-    const edited = await JSZip.loadAsync(await withHeaderAndFooter('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>', para('Small'), '1. a\n\n' + paragraphs(40)));
+    const edited = await JSZip.loadAsync(await withHeaderAndFooter('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>'.repeat(2), para('Small'), '1. a\n\n' + paragraphs(40)));
     const numbering = await edited.file('word/numbering.xml')!.async('string');
-    edited.file('word/numbering.xml', numbering.replace(/(<w:abstractNum w:abstractNumId="1"[\s\S]*?<w:lvlText w:val=")[^"]*/, (_all, head: string) => head + 'M'.repeat(3000)));
+    edited.file('word/numbering.xml', numbering.replace(/(<w:abstractNum w:abstractNumId="1"[\s\S]*?<w:lvlText w:val=")[^"]*/, (_all, head: string) => head + 'M'.repeat(MAX_MARKER_LENGTH)));
     expect((await convertDocxToPdf(await edited.generateAsync({ type: 'uint8array' }))).warnings).toContain(WARNING);
   });
 });
@@ -1531,6 +1531,26 @@ describe('hostile document parts', () => {
     expect(await numbered(8)).toBe('1.');
     expect(await numbered(9)).toBeUndefined();
     expect(await numbered(1000000000)).toBeUndefined();
+  });
+
+  // Each paragraph of a list repeats its marker: a template's lvlText of
+  // 7 MB on 10 items took minutes
+  it('draws no list marker longer than MAX_MARKER_LENGTH', async () => {
+    const marker = async (start: number, format: string, text: string) => {
+      const numbering = '<?xml version="1.0"?><w:numbering ' + W + '><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="' + start + '"/>'
+        + '<w:numFmt w:val="' + format + '"/><w:lvlText w:val="' + text + '"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+      const docx = await docxOfParts('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>',
+        { 'word/numbering.xml': numbering });
+      const p = (await readDocx(docx)).sections[0].blocks[0];
+      return p.kind === 'p' ? p.props.numbering?.text : undefined;
+    };
+    expect(await marker(1, 'bullet', 'M'.repeat(MAX_MARKER_LENGTH))).toBe('M'.repeat(MAX_MARKER_LENGTH));
+    expect(await marker(1, 'bullet', 'M'.repeat(MAX_MARKER_LENGTH + 1))).toBe('');
+    // Nor one its numbers make longer: 15,575 is 600 letters
+    expect(await marker(15575, 'lowerLetter', '%1')).toBe('a'.repeat(600));
+    expect(await marker(15575, 'lowerLetter', '%1.%1')).toBe('');
+    // Each number counted as written, not its %n too
+    expect(await marker(1, 'decimal', 'M'.repeat(MAX_MARKER_LENGTH - 1) + '%1')).toBe('M'.repeat(MAX_MARKER_LENGTH - 1) + '1');
   });
 });
 
