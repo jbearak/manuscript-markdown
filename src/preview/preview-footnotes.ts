@@ -70,7 +70,8 @@ export function preprocessFootnotesWithMap(written: string): { output: string; m
     // line and its body, each of whose lines is one of the source's
     out.push('', NOTE_LINE_MARK + label);
     from.push(start, start);
-    noteBody.split('\n').forEach((line, j) => {
+    // A mark the definition's prefix or indent hid starts a line here
+    noteBody.replace(WRITTEN_MARK, '\uFFFD').split('\n').forEach((line, j) => {
       out.push(line);
       from.push(start + j);
     });

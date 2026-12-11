@@ -26086,9 +26086,12 @@ describe('docProps/custom.xml', () => {
     const proto = JSZip.prototype as unknown as { file: (...args: unknown[]) => unknown };
     const file = proto.file;
     let reads = 0;
+    // Each entry once: a package gives the same one at each lookup
+    const counted = new WeakSet<JSZip.JSZipObject>();
     proto.file = function (this: JSZip, ...args: unknown[]) {
       const entry = file.apply(this, args) as JSZip.JSZipObject | null;
-      if (args.length === 1 && args[0] === 'docProps/custom.xml' && entry) {
+      if (args.length === 1 && args[0] === 'docProps/custom.xml' && entry && !counted.has(entry)) {
+        counted.add(entry);
         const read = entry.async.bind(entry);
         entry.async = ((type: Parameters<typeof read>[0]) => { reads++; return read(type); }) as typeof entry.async;
       }

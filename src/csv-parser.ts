@@ -58,6 +58,9 @@ export function parseCsv(content: string, delimiter: string): string[][] {
       if (i < content.length && content[i] === '\r') i++;
       if (i < content.length && content[i] === delimiter) {
         i++; // skip delimiter
+        // One that ends the input opens an empty field, which the loop,
+        // out of input, never reads
+        if (i === content.length) pushField('');
       } else if (i < content.length && content[i] === '\n') {
         i++; // skip newline
         rows.push(row);
@@ -73,6 +76,9 @@ export function parseCsv(content: string, delimiter: string): string[][] {
       if (i < content.length && content[i] === '\r') i++;
       if (i < content.length && content[i] === delimiter) {
         i++; // skip delimiter
+        // One that ends the input opens an empty field, which the loop,
+        // out of input, never reads
+        if (i === content.length) pushField('');
       } else if (i < content.length && content[i] === '\n') {
         i++; // skip newline
         rows.push(row);
@@ -80,10 +86,6 @@ export function parseCsv(content: string, delimiter: string): string[][] {
       }
     }
   }
-
-  // A delimiter that ends the input ends a field and opens an empty one,
-  // which the loop above, out of input, never reads
-  if (row.length > 0 && content.endsWith(delimiter)) pushField('');
 
   // Push last row if it has content.
   // Suppress only if it's a single empty-string field caused by a trailing newline.

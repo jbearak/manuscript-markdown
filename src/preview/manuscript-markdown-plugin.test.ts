@@ -2384,7 +2384,9 @@ describe('Grid table preview', () => {
 
   it('a grid table placeholder the document writes that holds no table stays a comment', () => {
     // One with no rows, or a cell that isn't text, threw out of the render
-    for (const data of [{}, { rows: 5 }, { rows: [{ cells: [1], header: false }] }, { rows: [{ header: true }] }]) {
+    // nor one whose widths aren't one a column, which export wrote as NaN
+    for (const data of [{}, { rows: 5 }, { rows: [{ cells: [1], header: false }] }, { rows: [{ header: true }] },
+      { rows: [] }, { rows: [{ cells: [], header: false }] }, { rows: [{ cells: ['a'], header: false }], colWidths: [] }]) {
       const placeholder = GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
       const html = renderWithPlugin('Before\n\n' + placeholder + '\n\nAfter');
       expect(html).toContain('<p>After</p>');

@@ -210,9 +210,10 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 	try {
 		const text = doc.getText();
 		const { metadata } = parseFrontmatter(text);
-		await updateBibReverseMap(doc.uri, text, metadata);
+		await updateBibReverseMap(doc, text, metadata);
 		await validateCitekeys(doc, metadata);
 		await validateFrontmatterDiags(doc);
+		if (closedSince(doc)) return;
 		validateOrientationDirectives(doc);
 		validateTableNumbers(doc);
 		validateCrossRefs(doc);
@@ -224,12 +225,15 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 	}
 }
 
-async function updateBibReverseMap(docUri: string, docText: string, metadata?: Frontmatter): Promise<void> {
+async function updateBibReverseMap(doc: TextDocument, docText: string, metadata?: Frontmatter): Promise<void> {
+	const docUri = doc.uri;
 	try {
 		const bibPath = await resolveBibliographyPathAsync(docUri, docText, workspaceRootPaths, metadata);
+		const canonical = bibPath ? await canonicalizeFsPathAsync(bibPath) : undefined;
+		// Not for a document closed, or closed and opened again, meanwhile
+		if (closedSince(doc)) return;
 		removeBibReverseMapEntry(docUri);
-		if (bibPath) {
-			const canonical = await canonicalizeFsPathAsync(bibPath);
+		if (canonical) {
 			if (!bibReverseMap.has(canonical)) {
 				bibReverseMap.set(canonical, new Set());
 			}
@@ -1262,7 +1266,7 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 			if (!bibPath || await canonicalizeFsPathAsync(bibPath) !== changedCanonical) {
 				continue;
 			}
-			await updateBibReverseMap(doc.uri, docText, metadata);
+			await updateBibReverseMap(doc, docText, metadata);
 			await validateCitekeys(doc, metadata);
 		} catch (error) {
 			connection.console.error(

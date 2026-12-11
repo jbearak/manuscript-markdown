@@ -27,13 +27,17 @@ export function decodeGridPlaceholder(b64: string): GridTableData | null {
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const { rows, colWidths, aligns } = data as Record<string, unknown>;
-  if (!Array.isArray(rows)) return null;
+  // Rows of as many cells as it has columns, and a width for each, as
+  // preprocessGridTables writes them: export indexed widths it wasn't given
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const columns = Array.isArray(rows[0]?.cells) ? rows[0].cells.length : 0;
+  if (columns === 0) return null;
   for (const row of rows) {
-    if (!row || typeof row !== 'object' || !Array.isArray(row.cells) || typeof row.header !== 'boolean') return null;
+    if (!row || typeof row !== 'object' || !Array.isArray(row.cells) || row.cells.length !== columns || typeof row.header !== 'boolean') return null;
     for (const cell of row.cells) if (typeof cell !== 'string') return null;
   }
   if (colWidths !== undefined
-    && !(Array.isArray(colWidths) && colWidths.every(w => Number.isSafeInteger(w) && w >= 0))) return null;
+    && !(Array.isArray(colWidths) && colWidths.length === columns && colWidths.every(w => Number.isSafeInteger(w) && w >= 0))) return null;
   if (aligns !== undefined && !Array.isArray(aligns)) return null;
   return data as GridTableData;
 }

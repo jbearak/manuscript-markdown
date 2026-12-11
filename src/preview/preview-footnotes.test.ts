@@ -40,6 +40,9 @@ describe('notes in the preview', () => {
       expect(html).toContain('<p>\uFFFDsample</p>');
       expect(html).toContain('<p>Closing.</p>');
     }
+    // Nor one a note's definition starts, or a line it indents
+    const html = render('First[^a].\n\n[^a]: \uE0F1x\n\n    \uE0F1y\n\n    Rest of note.\n');
+    expect(html).toContain('<p>Rest of note.</p>');
   });
 
   test('a definition is not a link definition', () => {

@@ -73,6 +73,8 @@ describe('parseCsv at a delimiter that ends the input', () => {
     expect(parseCsv('label,', ',')).toEqual([['label', '']]);
     expect(parseCsv('a,b\nc,', ',')).toEqual([['a', 'b'], ['c', '']]);
     expect(parseCsv('a\t"b"\t', '\t')).toEqual([['a', 'b', '']]);
+    // Not one inside a quoted field the input leaves open
+    expect(parseCsv('a,"b,', ',')).toEqual([['a', 'b,']]);
   });
 });
 
