@@ -799,13 +799,27 @@ export function addTemplateSectionParts(
   templateNumbering: boolean,
 ): { relationships: TemplateRelationship[]; defaults: Map<string, string>; overrides: Map<string, string> } {
   const paths = new Map<string, string>();
-  const taken = (path: string) => zip.file(path) !== null || [...paths.values()].includes(path);
+  // The paths given, in a set, and the number each name's search goes on
+  // from, as a template can hold thousands of parts, each of which looked
+  // through all those given before it, and from its own number up
+  const given = new Set<string>();
+  const next = new Map<string, number>();
+  const taken = (path: string) => zip.file(path) !== null || given.has(path);
   const parts = [...sections.parts].filter(([, part]) => templateNumbering || !part.numberingOnly);
   for (const [path] of parts) {
     let free = path;
     const m = /^(.*?)(\d*)(\.[^./]*)?$/.exec(path)!;
-    for (let n = m[2] ? parseInt(m[2], 10) : 1; taken(free); n++) free = m[1] + n + (m[3] ?? '');
+    if (taken(free)) {
+      const name = m[1] + '\0' + (m[3] ?? '');
+      // Not from a number past those counting up by one reaches, where n++
+      // would leave n as it is
+      const own = m[2] ? parseInt(m[2], 10) : 1;
+      let n = Math.max(own < 2 ** 52 ? own : 1, next.get(name) ?? 0);
+      for (; taken(free = m[1] + n + (m[3] ?? '')); n++);
+      next.set(name, n + 1);
+    }
     paths.set(path, free);
+    given.add(free);
   }
   /** A part's relationships, at its path in the export, their targets the
    *  parts' there, and their IDs, if `ids` gives new ones, in its order */
