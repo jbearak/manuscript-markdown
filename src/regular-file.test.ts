@@ -109,6 +109,27 @@ test('export reads a file that is not an image once, however many times it is na
   }
 });
 
+test('export reads an image\'s size once, however many times it is named', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    // Each use with no size decoded the whole SVG again to find its own:
+    // 2,000 uses of an 8 MB one decoded it 2,001 times
+    writeFileSync(join(dir, 'big.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><!--' + 'x'.repeat(8 * 1_048_576) + '--></svg>');
+    const decode = spyOn(TextDecoder.prototype, 'decode');
+    let docx: Uint8Array;
+    try {
+      ({ docx } = await convertMdToDocx('![](big.svg) '.repeat(2000) + '\n', { sourceDir: dir }));
+      expect(decode.mock.calls.filter(c => (c[0] as Uint8Array | undefined)?.byteLength! > 1_048_576).length).toBeLessThanOrEqual(2);
+    } finally {
+      decode.mockRestore();
+    }
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<wp:extent cx="95250" cy="190500"/g)?.length).toBe(2000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60000);
+
 test('export writes a picture of a size DrawingML holds, or the default', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
   try {

@@ -598,6 +598,7 @@ export interface DocxGenState {
   imageRelationships: Map<string, { rId: string; mediaPath: string }>; // dedup key (absPath + '\0' + syntax) -> { rId, media path }
   imageMediaPaths: Map<string, string>; // absPath -> mediaPath (for binary dedup across syntaxes)
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
+  imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
@@ -2005,7 +2006,11 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   if (!width || !height) {
     const data = state.imageBinaries.get(imgEntry.mediaPath);
     if (data) {
-      const intrinsic = readImageDimensions(data, ext);
+      let intrinsic = state.imageDimensions?.get(imgEntry.mediaPath);
+      if (intrinsic === undefined) {
+        intrinsic = readImageDimensions(data, ext);
+        state.imageDimensions?.set(imgEntry.mediaPath, intrinsic);
+      }
       if (intrinsic) {
         const dims = computeMissingDimension({ width, height }, intrinsic);
         width = dims.width;
@@ -5233,6 +5238,7 @@ export async function convertMdToDocx(
     imageRelationships: new Map(),
     imageMediaPaths: new Map(),
     imageFailures: new Map(),
+    imageDimensions: new Map(),
     imageBinaries: new Map(),
     imageFormats: new Map(),
     noteImageFormats: new Map(),
