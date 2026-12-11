@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFImage, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
 import { readColumns } from './pdf/docx-model';
@@ -205,6 +205,33 @@ describe('PDF export edge cases', () => {
     await convertDocxToPdf(docx);
     expect(performance.now() - start).toBeLessThan(10000);
   }, 120000);
+
+  // pdf-lib holds a PNG's decoded pixels until it saves, unless the image
+  // is embedded: ten 7000 × 7000 PNGs, within the pixels allowed, held 2.6 GB
+  it('embeds each PNG once decoded, so its pixels are not held until the PDF is saved', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
+    try {
+      const gif = new Uint8Array(64);
+      const writer = new GifWriter(gif, 1, 1, { palette: [0x000000, 0xffffff] });
+      writer.addFrame(0, 0, 1, 1, [1]);
+      writeFileSync(path.join(dir, 'a.gif'), gif.subarray(0, writer.end()));
+      const { docx } = await convertMdToDocx('![a](a.gif){width=10px height=10px}\n', { sourceDir: dir });
+      const events: string[] = [];
+      const embed = PDFImage.prototype.embed, save = PDFDocument.prototype.save;
+      PDFImage.prototype.embed = function (this: PDFImage) { events.push('embed'); return embed.call(this); };
+      PDFDocument.prototype.save = function (this: PDFDocument, ...args: Parameters<PDFDocument['save']>) { events.push('save'); return save.apply(this, args); };
+      try {
+        await convertDocxToPdf(docx);
+      } finally {
+        PDFImage.prototype.embed = embed;
+        PDFDocument.prototype.save = save;
+      }
+      expect(events.indexOf('embed')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('embed')).toBeLessThan(events.indexOf('save'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   describe("PNGs it doesn't decode", () => {
     const chunk = (type: string, body: Uint8Array) => {

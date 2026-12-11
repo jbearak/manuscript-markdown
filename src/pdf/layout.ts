@@ -232,6 +232,10 @@ export class Layout {
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
+        // Written into the PDF now, which frees its decoded pixels, as
+        // pdf-lib holds them until it saves: ten 7000 × 7000 PNGs, within
+        // the pixels allowed, held 3.7 GB
+        await image?.embed();
         this.images.set(data, image);
       } catch {
         // drawn as a placeholder box, each time it's shown
