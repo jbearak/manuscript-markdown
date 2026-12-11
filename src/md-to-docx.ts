@@ -1,5 +1,5 @@
 import { citationStyleName, createCitationEngineLocal } from './citation-engine';
-import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
+import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
@@ -577,6 +577,7 @@ export interface DocxGenState {
   missingKeys: Set<string>;
   citationIds: Set<string>;
   citationItemIds: Map<string, string | number>;
+  citationItemData?: CitationItemDataBudget; // the item data citation fields have written (see MAX_CITATION_ITEM_DATA)
   timezone?: string; // UTC offset from frontmatter (e.g. "-05:00")
   replyRanges: Array<{replyId: number; parentId: number}>;
   nextParaId: number;
@@ -1654,8 +1655,12 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += noteReferenceXml(run.footnoteLabel || '', state, state.noteRevision, highlightRPr(run));
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
-        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)));
+        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData);
       xml += result.xml;
+      if (state.citationItemData?.trimmed && !state.citationItemData.warned) {
+        state.citationItemData.warned = true;
+        state.warnings.push(CITATION_ITEM_DATA_WARNING);
+      }
       if (result.warning) state.warnings.push(result.warning);
       if (result.missingKeys) {
         for (const k of result.missingKeys) state.missingKeys.add(k);
@@ -5215,6 +5220,7 @@ export async function convertMdToDocx(
     missingKeys: new Set(),
     citationIds: new Set(),
     citationItemIds: new Map(),
+    citationItemData: citationItemDataBudget(),
     timezone: frontmatter.timezone,
     replyRanges: [],
     // Start document paraIds at a high offset to avoid collisions with template-

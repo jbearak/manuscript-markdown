@@ -278,6 +278,31 @@ export function generateCitationId(usedIds?: Set<string>): string {
   }
 }
 
+/** The most characters of item data all of an export's citation fields
+ *  write past each entry's first. Each field holds its entries' whole item
+ *  data, for Zotero, so one long entry (a .bib may be 64 MB) cited thousands
+ *  of times would write gigabytes. Past it a field holds an entry it has
+ *  written before as its key and type alone, which import reads back from
+ *  the fields with all of it (see citedItems in converter.ts) */
+export const MAX_CITATION_ITEM_DATA = 32_000_000;
+
+/** What an export's citation fields have written of item data: each key's
+ *  size, which is written in full once, and the characters left for
+ *  repeats. `trimmed` once a field held an entry as its key alone */
+export interface CitationItemDataBudget {
+  sizes: Map<string, number>;
+  left: number;
+  trimmed?: boolean;
+  warned?: boolean;
+}
+
+/** The warning of an export whose citation fields hold some entries by key */
+export const CITATION_ITEM_DATA_WARNING = 'The document cites its entries so often that later citations hold only their keys for Zotero, as the full data would take more than ' + (MAX_CITATION_ITEM_DATA / 1_000_000) + ' million characters';
+
+export function citationItemDataBudget(): CitationItemDataBudget {
+  return { sizes: new Map(), left: MAX_CITATION_ITEM_DATA };
+}
+
 function buildCitationFieldCode(
   keys: string[],
   entries: Map<string, BibtexEntry>,
@@ -288,7 +313,8 @@ function buildCitationFieldCode(
   itemIdMap?: Map<string, string | number>,
   suppressAuthorKeys?: Set<string>,
   prefixes?: string[],
-  extraRPr?: string
+  extraRPr?: string,
+  itemDataBudget?: CitationItemDataBudget
 ): string {
   // Resolve visible text first so we can populate properties (Defect 2)
   // Note: visibleTextOverride bypasses suppressAuthorKeys processing — callers
@@ -323,7 +349,20 @@ function buildCitationFieldCode(
       itemData.id = itemId;
     }
 
-    const citationItem: CiteprocCitationItem = { id: itemData.id, itemData };
+    let written: typeof itemData = itemData;
+    if (itemDataBudget) {
+      const size = itemDataBudget.sizes.get(key);
+      if (size === undefined) {
+        itemDataBudget.sizes.set(key, JSON.stringify(itemData).length);
+      } else if (size > itemDataBudget.left) {
+        written = { id: itemData.id, type: itemData.type, 'citation-key': key };
+        itemDataBudget.trimmed = true;
+      } else {
+        itemDataBudget.left -= size;
+      }
+    }
+
+    const citationItem: CiteprocCitationItem = { id: written.id, itemData: written };
     if (suppressAuthorKeys?.has(key)) {
       citationItem['suppress-author'] = true;
     }
@@ -372,13 +411,14 @@ export function generateCitation(
   usedCitationIds?: Set<string>,
   itemIdMap?: Map<string, string | number>,
   extraRPr?: string,
-  textRPr?: string
+  textRPr?: string,
+  itemDataBudget?: CitationItemDataBudget
 ): CitationResult {
   const rPrOpen = textRPr ?? (extraRPr ? '<w:rPr>' + extraRPr + '</w:rPr>' : '');
   const shown = citationShown(run, entries, citeprocEngine);
   // A field for the keys the bibliography has (works for both Zotero and non-Zotero entries)
   let xml = shown.fieldHtml === undefined ? ''
-    : buildCitationFieldCode(shown.fieldKeys, entries, run.locators, citeprocEngine, shown.fieldHtml, usedCitationIds, itemIdMap, run.suppressAuthorKeys, shown.fieldPrefixes, extraRPr);
+    : buildCitationFieldCode(shown.fieldKeys, entries, run.locators, citeprocEngine, shown.fieldHtml, usedCitationIds, itemIdMap, run.suppressAuthorKeys, shown.fieldPrefixes, extraRPr, itemDataBudget);
   // The items it hasn't as text, as written, after a space where a field is before them
   if (shown.missingText !== undefined) {
     if (xml) xml += '<w:r>' + rPrOpen + '<w:t xml:space="preserve"> </w:t></w:r>';

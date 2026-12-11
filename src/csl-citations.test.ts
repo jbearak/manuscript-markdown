@@ -1,4 +1,5 @@
 import { describe, test, expect } from 'bun:test';
+import JSZip from 'jszip';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import {
   createCiteprocEngine,
@@ -1381,4 +1382,28 @@ describe('a style on another machine', () => {
       Object.defineProperty(process, 'platform', platform);
     }
   });
+});
+
+describe('the item data an export\'s citations hold', () => {
+  // Each field held its entry's whole item data: an entry of 5 MB cited a
+  // thousand times ran out of memory
+  test('holds an entry cited past 32 million characters by its key, and import reads all of it back', async () => {
+    const title = 'Word '.repeat(20_000).trim();
+    const bibtex = '@article{long2020,\n  author = {Smith, Alice},\n  title = {' + title + '},\n  journal = {J},\n  year = {2020}\n}\n'
+      + '@article{short2021,\n  author = {Lee, Kim},\n  title = {Short},\n  journal = {J},\n  year = {2021}\n}\n';
+    const md = '---\ncsl: apa\n---\n\n' + 'See [@long2020]. '.repeat(400) + 'And [@short2021].\n';
+    const { docx, warnings } = await convertMdToDocx(md, { bibtex });
+    expect(warnings.filter(w => w.includes('hold only their keys for Zotero'))).toHaveLength(1);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(40_000_000);
+    const fields = xml.match(/ADDIN ZOTERO_ITEM CSL_CITATION/g)?.length;
+    expect(fields).toBe(401);
+    const full = xml.split(title).length - 1;
+    expect(full).toBeGreaterThan(200);
+    expect(full).toBeLessThan(400);
+    const { markdown, bibtex: read } = await convertDocx(docx);
+    expect(markdown.match(/\[@long2020\]/g)?.length).toBe(400);
+    expect(read).toContain(title);
+    expect(read).toContain('Short');
+  }, 60000);
 });
