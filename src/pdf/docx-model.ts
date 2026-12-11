@@ -409,9 +409,11 @@ class Numbering {
     // None longer than MAX_MARKER_LENGTH, built no further than that: each
     // paragraph of the list repeats it, and a template's lvlText of 7 MB on
     // 10 items took minutes
-    if (level.text.length > MAX_MARKER_LENGTH) return '';
-    if (level.format === 'bullet') return [...level.text].map(c => SYMBOL_BULLETS[c] ?? c).join('');
-    let length = level.text.length;
+    if (level.format === 'bullet') return level.text.length > MAX_MARKER_LENGTH ? '' : [...level.text].map(c => SYMBOL_BULLETS[c] ?? c).join('');
+    // Its text but its %ns, then each number they give: a text of twice
+    // the most is past it even if half of it is %ns
+    if (level.text.length > 2 * MAX_MARKER_LENGTH) return '';
+    let length = level.text.replace(/%[1-9]/g, '').length;
     const text = level.text.replace(/%([1-9])/g, (_, d: string) => {
       if (length > MAX_MARKER_LENGTH) return '';
       const l = Number(d) - 1;

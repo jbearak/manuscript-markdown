@@ -1549,6 +1549,8 @@ describe('hostile document parts', () => {
     // Nor one its numbers make longer: 15,575 is 600 letters
     expect(await marker(15575, 'lowerLetter', '%1')).toBe('a'.repeat(600));
     expect(await marker(15575, 'lowerLetter', '%1.%1')).toBe('');
+    // Each number counted as written, not its %n too
+    expect(await marker(1, 'decimal', 'M'.repeat(MAX_MARKER_LENGTH - 1) + '%1')).toBe('M'.repeat(MAX_MARKER_LENGTH - 1) + '1');
   });
 });
 

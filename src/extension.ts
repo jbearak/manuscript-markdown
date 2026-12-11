@@ -235,13 +235,19 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 }
 
 /** Throws for a .docx at `uri` larger than MAX_DOCX_BYTES, where its size
- *  can be had */
+ *  can be had, from VS Code or, for a local file, Node, which reads it
+ *  where VS Code can't */
 async function assertDocxSize(uri: vscode.Uri): Promise<void> {
 	let size: number;
 	try {
 		size = (await vscode.workspace.fs.stat(uri)).size;
 	} catch {
-		return;
+		if (uri.scheme !== 'file') return;
+		try {
+			size = (await fs.promises.stat(uri.fsPath)).size;
+		} catch {
+			return;
+		}
 	}
 	if (size > MAX_DOCX_BYTES) throw new Error('"' + path.basename(uri.fsPath) + '" is larger than ' + MAX_DOCX_BYTES + ' bytes, more than a .docx can hold');
 }
@@ -937,8 +943,8 @@ export function activate(context: vscode.ExtensionContext) {
 				});
 				if (!templateFiles || templateFiles.length === 0) return;
 
-				const templateData = await vscode.workspace.fs.readFile(templateFiles[0]);
-				const templateDocx = new Uint8Array(templateData);
+				// Read as any .docx is: not a FIFO, nor one past MAX_DOCX_BYTES
+				const templateDocx = new Uint8Array(await readDocxFile(templateFiles[0]));
 				await exportMdToDocx(uri, templateDocx);
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);

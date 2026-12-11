@@ -1313,6 +1313,8 @@ describe('a style citeproc would read in quadratic time', () => {
       terms('<term name="a" ' + 'a="b" '.repeat(40_000) + '/>'),
       terms('<term name="a"></term>'.repeat(80_000)),
       terms('<term name="a"><single></single><multiple></multiple></term>'.repeat(30_000)),
+      // Text it reads with a regular expression quadratic in its >s
+      terms('<term name="a">a<' + '>'.repeat(80_000) + '</term>'),
       // An attribute name it makes a regular expression of
       head.replace('<text variable="title"/>', '<text variable="title" (x+x+)+y="1" ' + 'x'.repeat(40) + '/>') + '</style>',
     ];
@@ -1328,7 +1330,8 @@ describe('a style citeproc would read in quadratic time', () => {
     expect(styleMacroExpansion(head + '<!-- a --><!-- <text/> --></style>')).toBe(styleMacroExpansion(head + '</style>'));
     expect(styleMacroExpansion(terms('<term ' + 'x'.repeat(7_900) + '/>'))).toBe(8);
     expect(styleMacroExpansion(terms('<term name="a"></term>'.repeat(1_000)))).toBe(1_007);
-    // Names with - and :, and values with any characters
+    // Names with -, : and letters past ASCII, and values with any characters
+    expect(styleMacroExpansion(head.replace('<text variable="title"/>', '<text variable="title" xmlns:é="urn:x" é:a="b"/>') + '</style>')).toBe(5);
     expect(styleMacroExpansion(head.replace('<text variable="title"/>', '<text variable="title" et-al-min="3" xml:lang="en" prefix=" (x+x+)+y=" suffix=\'")\'/>') + '</style>')).toBe(5);
   });
 });
