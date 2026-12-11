@@ -4,6 +4,7 @@ import { isForeignNetworkPath } from './network-path';
 import { LineMap, type LineMapSegment } from './preview/line-map';
 import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
+import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
@@ -377,6 +378,12 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   if (!EMBED_FORMATS.has(ext)) {
     return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
   }
+  // Nor through a symlink to a file of another format: the folder a
+  // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
+  // text reads as a table of one column, shown and exported
+  if (linksToOtherFormat(absolutePath, ext)) {
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it links to a file that isn\u2019t ' + escapeHtml(ext) + '</strong></p>';
+  }
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, options?.maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
@@ -425,6 +432,20 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
     budget.input = input.left;
     budget.text = text.left;
   }
+}
+
+/** Whether `absolutePath` resolves, through symlinks, to a file whose
+ *  extension isn't `ext`. Not where it can't be resolved, as one that's
+ *  missing, which its read reports */
+function linksToOtherFormat(absolutePath: string, ext: string): boolean {
+  let target: string;
+  try {
+    target = realpathSync(absolutePath);
+  } catch {
+    return false;
+  }
+  const name = target.replace(/^.*[\\/]/, '').toLowerCase();
+  return !name.endsWith(ext);
 }
 
 function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedDirective, text: { left: number }): string {

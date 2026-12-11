@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
@@ -763,6 +764,34 @@ describe('an embed on another machine', () => {
       expect(read).toEqual(['\\\\team\\docs\\b.csv']);
     } finally {
       Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('an embed through a symlink', () => {
+  // A folder a document comes in can hold data.csv linking to a key or a
+  // credentials file, whose text reads as a table of one column
+  const resolver: EmbedResolver = {
+    readFile: (p) => { try { return new Uint8Array(readFileSync(p)); } catch { return null; } },
+    resolveRelative: (base, rel) => join(base, '..', rel),
+  };
+
+  it('embeds a link to a file of its format, and refuses one to a file of another', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'embed-link-'));
+    try {
+      writeFileSync(join(dir, 'secret'), 'TOKEN=abc123\n');
+      writeFileSync(join(dir, 'real.CSV'), 'h\nvalue\n');
+      symlinkSync(join(dir, 'secret'), join(dir, 'data.csv'));
+      symlinkSync(join(dir, 'real.CSV'), join(dir, 'ok.csv'));
+      symlinkSync(join(dir, 'gone.csv'), join(dir, 'dangling.csv'));
+      const doc = join(dir, 'paper.md');
+      const refused = preprocessEmbeds('<!-- embed: data.csv -->\n', resolver, doc);
+      expect(refused).toContain('could not embed data.csv \u2014 it links to a file that isn\u2019t .csv');
+      expect(refused).not.toContain('abc123');
+      expect(preprocessEmbeds('<!-- embed: ok.csv -->\n', resolver, doc)).toContain('<td>value</td>');
+      expect(preprocessEmbeds('<!-- embed: dangling.csv -->\n', resolver, doc)).toContain('file not found');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
