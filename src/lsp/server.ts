@@ -79,6 +79,7 @@ import {
 	scanCitationUsages,
 	uriToFsPath,
 	escapeMarkdownLinks,
+	LruCache,
 } from './citekey-language';
 import { maxOf } from '../arrays';
 import {
@@ -122,7 +123,12 @@ interface ResolvedSymbol {
 	bibPath?: string;
 }
 
-const bibCache = new Map<string, CachedBibData>();
+/** The most bytes of .bib files bibCache holds the parsed data of: each
+ *  is at most MAX_BIBLIOGRAPHY_BYTES, but a workspace symbol search reads
+ *  every .bib in the workspace, and a workspace can hold hundreds */
+const MAX_BIB_CACHE_BYTES = 128 * 1_048_576;
+
+const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.size, MAX_BIB_CACHE_BYTES);
 
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
