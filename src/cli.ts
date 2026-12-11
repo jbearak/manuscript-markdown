@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readRegularFileSync } from './regular-file';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
@@ -308,7 +309,7 @@ export function assertNoDocxToMdConflicts(
 async function runDocxToMd(options: CliOptions) {
   const { convertDocx } = await import('./converter');
   // Not a FIFO or device, whose read never ends (see regular-file.ts)
-  const data = new Uint8Array(readRegularFileSync(options.inputPath));
+  const data = new Uint8Array(readRegularFileSync(options.inputPath, MAX_DOCX_BYTES));
 
   const { mdPath, bibPath } = deriveDocxToMdPaths(options.inputPath, options.outputPath);
   // Check output conflicts up-front so dual conflicts are reported together.
@@ -436,11 +437,11 @@ async function runMdToDocx(options: CliOptions) {
     if (!fs.existsSync(options.templatePath)) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
-    templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
+    templateDocx = new Uint8Array(readRegularFileSync(options.templatePath, MAX_DOCX_BYTES));
   } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
     // Only a regular file: the .docx beside the source can be a FIFO,
     // whose read never ends, and its conflict check comes after
-    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate)); }
+    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate, MAX_DOCX_BYTES)); }
     catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict

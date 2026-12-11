@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import {
   main,
   parseArgs,
@@ -463,6 +464,24 @@ test.skipIf(process.platform === 'win32')('DOCX→MD --force writes no .md where
     fs.writeFileSync(path.join(tempDir, 'paper.md'), 'old\n');
     await expect(runCli([path.join(tempDir, 'paper.docx'), '--force'])).rejects.toThrow(/not a regular file/);
     expect(fs.readFileSync(path.join(tempDir, 'paper.md'), 'utf8')).toBe('old\n');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// A file of any size can be named .docx, and was read whole before the
+// archive's budget refused it
+test('reads no .docx larger than an archive export can open', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const big = path.join(tempDir, 'big.docx');
+    // Sparse, so it takes no space
+    fs.writeFileSync(big, '');
+    fs.truncateSync(big, MAX_DOCX_BYTES + 1);
+    await expect(runCli([big])).rejects.toThrow(/Larger than/);
+    const inputPath = path.join(tempDir, 'paper.md');
+    fs.writeFileSync(inputPath, 'Hello.\n');
+    await expect(runCli([inputPath, '--template', big])).rejects.toThrow(/Larger than/);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

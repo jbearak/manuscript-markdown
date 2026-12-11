@@ -19,6 +19,11 @@ export interface ZipBudget {
  *  of document.xml */
 export const DEFAULT_ZIP_BUDGET: ZipBudget = { total: 1024 * 1024 * 1024, text: 64 * 1024 * 1024, ratio: 200, ratioFrom: 8 * 1024 * 1024 };
 
+/** The most bytes of a .docx read: one larger holds parts past the
+ *  budget's total, which loadZipWithinBudget refuses, and is refused
+ *  before it is read whole */
+export const MAX_DOCX_BYTES = DEFAULT_ZIP_BUDGET.total;
+
 /** Whether a part may be read as text: all but a picture, an embedded
  *  file, a font or other binary part, by its extension, wherever it is, as
  *  an SVG under word/media/ is read as text (see readDiagrams in

@@ -59,6 +59,7 @@ import {
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
 import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import {
 	buildEmbedPathTargetUri,
 	buildOpenWorksheetCommandUri,
@@ -191,6 +192,8 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 	// the extension host (see regular-file.ts). A virtual document has no
 	// local path to look at.
 	if (uri.scheme === 'file') await assertNotSpecialFile(realPath);
+	// Nor one larger than any .docx export can open, read whole first
+	await assertDocxSize(readUri);
 
 	// Tier 1: VS Code virtual FS (works for normal files and workspace-accessible paths)
 	try {
@@ -227,7 +230,20 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 	if (!picks || picks.length === 0) {
 		throw new Error('No file selected');
 	}
+	await assertDocxSize(picks[0]);
 	return await vscode.workspace.fs.readFile(picks[0]);
+}
+
+/** Throws for a .docx at `uri` larger than MAX_DOCX_BYTES, where its size
+ *  can be had */
+async function assertDocxSize(uri: vscode.Uri): Promise<void> {
+	let size: number;
+	try {
+		size = (await vscode.workspace.fs.stat(uri)).size;
+	} catch {
+		return;
+	}
+	if (size > MAX_DOCX_BYTES) throw new Error('"' + path.basename(uri.fsPath) + '" is larger than ' + MAX_DOCX_BYTES + ' bytes, more than a .docx can hold');
 }
 
 /**
