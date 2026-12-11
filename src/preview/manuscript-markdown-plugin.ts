@@ -2955,6 +2955,13 @@ export function frontmatterYamlForPreview(content: string): string {
   return out.join('\n');
 }
 
+/** The comment text one render's data-comment attributes may hold. A comment
+ *  is written in full at each range that uses its ID, so 245 KB of Markdown,
+ *  one long comment and thousands of {#1}x{/1}, wrote 1 GB of HTML; past
+ *  this, a range's tooltip says its comment isn't shown. */
+export const MAX_DOCUMENT_COMMENT_CHARS = 16_000_000;
+export const COMMENT_NOT_SHOWN = '(Not shown: the document\'s comments are too long to show them all)';
+
 export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Before criticBreaksEndLinks, which wraps it, as in export
   md.use(linkifyInPiecesRule);
@@ -3295,10 +3302,21 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // The SVG this render's diagrams may still draw, fresh at each render,
   // as a host renders a parse's tokens again from its cache
   let diagramSvgLeft = MAX_DOCUMENT_DIAGRAM_SVG;
+  // The comment text this render's data-comment attributes may still hold
+  // (see MAX_DOCUMENT_COMMENT_CHARS), fresh at each render as the SVG's is
+  let commentCharsLeft = MAX_DOCUMENT_COMMENT_CHARS;
   const render = md.renderer.render;
   md.renderer.render = function (tokens, options, env) {
     diagramSvgLeft = MAX_DOCUMENT_DIAGRAM_SVG;
+    commentCharsLeft = MAX_DOCUMENT_COMMENT_CHARS;
     return render.call(this, tokens, options, env);
+  };
+  // A comment's data-comment attribute, charged against the render's
+  // budget; past it, the span keeps a short note in place of the text
+  const dataCommentAttr = (comment: string): string => {
+    const shown = comment.length <= commentCharsLeft ? comment : COMMENT_NOT_SHOWN;
+    commentCharsLeft -= Math.min(commentCharsLeft, comment.length);
+    return ` data-comment="${escapeHtmlAttr(shown)}"`;
   };
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
@@ -3412,7 +3430,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       const dataComment = token.attrGet('data-comment');
       let attrs = `class="${className}"`;
       if (dataComment) {
-        attrs += ` data-comment="${escapeHtmlAttr(dataComment)}"`;
+        attrs += dataCommentAttr(dataComment);
       }
       return `<${pattern.htmlTag} ${attrs}>`;
     };
@@ -3451,7 +3469,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const dataComment = token.attrGet('data-comment');
     let attrs = `class="${className}"`;
     if (dataComment) {
-      attrs += ` data-comment="${escapeHtmlAttr(dataComment)}"`;
+      attrs += dataCommentAttr(dataComment);
     }
     return `<mark ${attrs}>`;
   };
@@ -3476,7 +3494,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const dataComment = token.attrGet('data-comment');
     let attrs = `class="${className}"`;
     if (dataComment) {
-      attrs += ` data-comment="${escapeHtmlAttr(dataComment)}"`;
+      attrs += dataCommentAttr(dataComment);
     }
     return `<span ${attrs}>`;
   };
@@ -3489,7 +3507,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.renderer.rules['manuscript_markdown_comment_indicator'] = (tokens, idx) => {
     const token = tokens[idx];
     const dataComment = token.attrGet('data-comment') || '';
-    return `<span class="manuscript-markdown-comment-indicator" data-comment="${escapeHtmlAttr(dataComment)}"></span>`;
+    return '<span class="manuscript-markdown-comment-indicator"' + dataCommentAttr(dataComment) + '></span>';
   };
 
   // GFM disallowed raw HTML tags must be rendered as escaped text, not live HTML.

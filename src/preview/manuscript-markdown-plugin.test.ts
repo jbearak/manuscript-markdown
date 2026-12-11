@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import * as fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
-import { documentPathWithSource, frontmatterYamlForPreview, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
+import { COMMENT_NOT_SHOWN, documentPathWithSource, frontmatterYamlForPreview, MAX_DOCUMENT_COMMENT_CHARS, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
 import type { EmbedResolver } from '../embed-preprocess';
 import { VALID_COLOR_IDS, setDefaultHighlightColor, getDefaultHighlightColor } from '../highlight-colors';
 import {
@@ -3927,6 +3927,22 @@ describe('a cross-reference\'s source offset in a paragraph split at a change\'s
         }
       }
       expect(refs.map(([source]) => source)).toEqual(['@fig-map', '@fig-map']);
+    }
+  });
+});
+
+describe('comment text budget', () => {
+  it('writes a comment used by many ranges at most MAX_DOCUMENT_COMMENT_CHARS in all, at each render', () => {
+    // A comment is written in full at each range that uses its ID
+    const body = 'w'.repeat(200_000);
+    const src = '{#1}x{/1}'.repeat(100) + '\n\n{#1>>' + body + '<<}\n';
+    const md = new MarkdownIt();
+    md.use(manuscriptMarkdownPlugin);
+    for (const _ of [0, 1]) {
+      const html = md.render(src);
+      expect(html.length).toBeLessThan(MAX_DOCUMENT_COMMENT_CHARS + 1_000_000);
+      expect(html).toContain(body);
+      expect(html).toContain(COMMENT_NOT_SHOWN);
     }
   });
 });
