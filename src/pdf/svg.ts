@@ -525,6 +525,18 @@ const KNOWN = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 
   'clipPath', 'marker', 'style', 'title', 'desc', 'metadata', 'linearGradient', 'radialGradient', 'stop']);
 const MAX_ELEMENTS = 100000;
 const MAX_OPERATORS = 2000000;
+/** The text characters an SVG sets: each is shaped, which costs far more
+ *  than an element, and a group of uses repeats a text thousands of times */
+const MAX_TEXT_CHARACTERS = 50000;
+/** The style sheet rules weighed against elements, summed over elements: a
+ *  sheet of N rules and N elements is N² of them, without an index */
+const MAX_CSS_WORK = 2000000;
+
+/** What a document's SVGs may draw in all: each SVG's own limits alone let
+ *  a document of many small SVGs take minutes. Shared, and spent, by each
+ *  compileSvg given it. */
+export interface SvgAllowance { elements: number; characters: number }
+export const documentSvgAllowance = (): SvgAllowance => ({ elements: 5 * MAX_ELEMENTS, characters: 5 * MAX_TEXT_CHARACTERS });
 const GEOMETRY = new Set(['x', 'y', 'width', 'height', 'r', 'rx', 'ry', 'cx', 'cy', 'x1', 'y1', 'x2', 'y2', 'd']);
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 /** The shapes markers are drawn on */
@@ -542,12 +554,17 @@ class Compiler {
   private inheritedProps = new Map<SvgNode, Props>();
   /** Drawing a marker's content, whose shapes draw no markers */
   private inMarker = false;
-  private rules: Rule[] = [];
+  /** Style sheet rules, by the id, else the first class, else the tag, else '*' they need */
+  private rules = new Map<string, Rule[]>();
+  private ruleCount = 0;
+  private cssWork = 0;
+  /** Text characters still to set, in this SVG */
+  private characters = MAX_TEXT_CHARACTERS;
   private useDepth = 0;
   /** Elements drawn so far: use can repeat a group of uses, so depth alone doesn't bound the work */
   private visited = 0;
 
-  constructor(private doc: PDFDocument, private fontSet: SvgFonts, private root: SvgNode) {
+  constructor(private doc: PDFDocument, private fontSet: SvgFonts, private root: SvgNode, private allowance: SvgAllowance) {
     const index = (n: SvgNode) => {
       if (n.tag === '#text') return;
       if (n.attrs.id && !this.ids.has(n.attrs.id)) this.ids.set(n.attrs.id, n);
@@ -555,6 +572,15 @@ class Compiler {
       for (const c of n.children) { this.parents.set(c, n); index(c); }
     };
     index(root);
+  }
+
+  /** Charges one element drawn, false past this SVG's or the document's limit */
+  private charge(): boolean {
+    if (++this.visited > MAX_ELEMENTS || this.ops.length > MAX_OPERATORS || --this.allowance.elements < 0) {
+      this.note('more than the PDF draws of an SVG');
+      return false;
+    }
+    return true;
   }
 
   private note(what: string) { this.unsupported.add(what); }
@@ -574,22 +600,37 @@ class Compiler {
         const classes = [...parts[2].matchAll(/\.([\w-]+)/g)].map(x => x[1]);
         if (ids.length > 1) continue;
         const tags = parts[1] && parts[1] !== '*' ? parts[1] : undefined;
-        this.rules.push({ tags, id: ids[0], classes, specificity: ids.length * 10000 + classes.length * 100 + (tags ? 1 : 0), order: this.rules.length, decls });
+        const key = ids.length ? '#' + ids[0] : classes.length ? '.' + classes[0] : tags ?? '*';
+        let bucket = this.rules.get(key);
+        if (!bucket) this.rules.set(key, bucket = []);
+        bucket.push({ tags, id: ids[0], classes, specificity: ids.length * 10000 + classes.length * 100 + (tags ? 1 : 0), order: this.ruleCount++, decls });
       }
     }
-    this.rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
   }
 
   /** The properties an element declares: attributes, then style sheet rules, then its style attribute */
   private declared(n: SvgNode): Props {
     const out: Props = {};
     for (const [k, v] of Object.entries(n.attrs)) if (PROPERTIES.has(k)) out[k] = v.trim();
-    const classes = (n.attrs.class ?? '').split(/\s+/).filter(Boolean);
-    for (const r of this.rules) {
-      if (r.tags && r.tags !== local(n.tag)) continue;
-      if (r.id && r.id !== n.attrs.id) continue;
-      if (!r.classes.every(c => classes.includes(c))) continue;
-      Object.assign(out, r.decls);
+    if (this.ruleCount) {
+      // Only the rules filed under the element's id, a class, its tag or '*' can match it
+      const classes = new Set((n.attrs.class ?? '').split(/\s+/).filter(Boolean));
+      const keys = ['*', local(n.tag), ...[...classes].map(c => '.' + c)];
+      if (n.attrs.id) keys.push('#' + n.attrs.id);
+      const buckets = keys.map(k => this.rules.get(k)).filter(x => x !== undefined);
+      this.cssWork += keys.length + buckets.reduce((sum, b) => sum + b.length, 0);
+      if (this.cssWork > MAX_CSS_WORK) {
+        this.note('more style sheet rules than the PDF reads');
+      } else {
+        const candidates = buckets.flat();
+        candidates.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+        for (const r of candidates) {
+          if (r.tags && r.tags !== local(n.tag)) continue;
+          if (r.id && r.id !== n.attrs.id) continue;
+          if (!r.classes.every(c => classes.has(c))) continue;
+          Object.assign(out, r.decls);
+        }
+      }
     }
     if (n.attrs.style) {
       const inline = declarations(n.attrs.style);
@@ -803,7 +844,7 @@ class Compiler {
 
   async element(n: SvgNode, parent: Props, opacity: number): Promise<void> {
     if (n.tag === '#text') return;
-    if (++this.visited > MAX_ELEMENTS || this.ops.length > MAX_OPERATORS) { this.note('more than the PDF draws of an SVG'); return; }
+    if (!this.charge()) return;
     const tag = local(n.tag);
     if (!isSvg(n.tag)) return; // an editor's own elements (sodipodi:, inkscape:)
     if (!KNOWN.has(tag)) { this.note(tag + ' elements'); return; }
@@ -904,7 +945,7 @@ class Compiler {
     this.inMarker = true;
     try {
       for (let i = 0; i < vertices.length; i++) {
-        if (this.visited > MAX_ELEMENTS || this.ops.length > MAX_OPERATORS) { this.note('more than the PDF draws of an SVG'); break; }
+        if (this.visited > MAX_ELEMENTS || this.ops.length > MAX_OPERATORS || this.allowance.elements < 0) { this.note('more than the PDF draws of an SVG'); break; }
         if (i === 0 && start) await this.marker(start, vertices[i], true, strokeWidth, opacity);
         if (i > 0 && i < vertices.length - 1 && mid) await this.marker(mid, vertices[i], false, strokeWidth, opacity);
         if (i === vertices.length - 1 && end) await this.marker(end, vertices[i], false, strokeWidth, opacity);
@@ -963,6 +1004,7 @@ class Compiler {
   }
 
   private async text(n: SvgNode, p: Props, opacity: number) {
+    if (this.characters <= 0 || this.allowance.characters <= 0) { this.note('more than the PDF draws of an SVG'); return; }
     const runs: Run[] = [];
     const vb = this.viewport;
     const first = (v: string | undefined, ref: number, em: number) => {
@@ -983,6 +1025,7 @@ class Compiler {
           runs.push({ text: raw, props, size: Number(props['font-size']), pos: pending ?? { dx: 0, dy: 0 } });
           pending = undefined;
         } else if (local(c.tag) === 'tspan' && isSvg(c.tag)) {
+          if (!this.charge()) return;
           const cp = this.computed(c, props);
           if (cp.display === 'none') continue;
           const pos = posOf(c.attrs, Number(cp['font-size']));
@@ -1021,6 +1064,14 @@ class Compiler {
       if (r.pos.y !== undefined) y = r.pos.y;
       x += r.pos.dx; y += r.pos.dy;
       if (!r.text) continue;
+      // Within the characters left of the SVG's and the document's
+      if (r.text.length > this.characters || r.text.length > this.allowance.characters) {
+        this.characters = 0;
+        this.note('more than the PDF draws of an SVG');
+        break;
+      }
+      this.characters -= r.text.length;
+      this.allowance.characters -= r.text.length;
       const face = await this.faceFor(r.props);
       const baseline = r.props['dominant-baseline'] ?? r.props['alignment-baseline'];
       const shift = baseline === 'middle' || baseline === 'central' ? (face.ascent - face.descent) / 2 * r.size
@@ -1114,9 +1165,9 @@ function splitByFace(text: string, face: Face, symbols: Face): { text: string; f
 }
 
 /** An SVG compiled to PDF operators, or none where the bytes aren't an SVG */
-export async function compileSvg(doc: PDFDocument, data: Uint8Array, fonts: SvgFonts): Promise<CompiledSvg | undefined> {
+export async function compileSvg(doc: PDFDocument, data: Uint8Array, fonts: SvgFonts, allowance = documentSvgAllowance()): Promise<CompiledSvg | undefined> {
   const root = parseSvg(data);
   if (!root) return undefined;
-  return new Compiler(doc, fonts, root).compile();
+  return new Compiler(doc, fonts, root, allowance).compile();
 }
 

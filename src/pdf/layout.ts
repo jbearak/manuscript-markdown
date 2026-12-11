@@ -23,7 +23,7 @@ import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
 import { checkPngSize, gifPixels, gifToPng, MAX_DOCUMENT_IMAGE_PIXELS, type ImageFormat } from './images';
-import { compileSvg, type CompiledSvg } from './svg';
+import { compileSvg, documentSvgAllowance, type CompiledSvg } from './svg';
 
 // --- Drawing ---
 
@@ -110,6 +110,8 @@ export class Layout {
   private images = new Map<Uint8Array, PDFImage | undefined>();
   private imagePixelsLeft = MAX_DOCUMENT_IMAGE_PIXELS;
   private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
+  /** What the document's SVGs may draw in all (see SvgAllowance) */
+  private svgAllowance = documentSvgAllowance();
   /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
   private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
   private math!: MathSetter;
@@ -225,7 +227,7 @@ export class Layout {
     if (data && format === 'svg') {
       if (!this.svgs.has(data)) {
         try {
-          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts));
+          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts, this.svgAllowance));
         } catch {
           this.svgs.set(data, undefined);
         }

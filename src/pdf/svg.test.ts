@@ -8,7 +8,7 @@ import { inflateSync } from 'zlib';
 import { FontSet } from './fonts';
 import { checkPngSize, gifPixels, gifToPng, imageFormat } from './images';
 import { fastestRun } from '../test-timing';
-import { compileSvg, fontFamilies, markerVertices, parseColor, parsePath, parseSvg, parseTransform } from './svg';
+import { compileSvg, documentSvgAllowance, fontFamilies, markerVertices, parseColor, parsePath, parseSvg, parseTransform } from './svg';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 /** The installed fonts a finder gives: `file`, or none */
@@ -265,6 +265,48 @@ describe('SVG compilation', () => {
     expect((await compiled('<svg width="20" height="20" viewBox="0 0 -10 10"><rect width="5" height="5"/></svg>')).ops).toMatch(/^f$/m);
     expect((await compiled('<svg width="20" height="20" viewBox="0 0 0 10"><rect width="5" height="5"/></svg>')).ops).not.toMatch(/^f$/m);
     expect([...(await compiled('<line x2="5" stroke="black" vector-effect="non-scaling-stroke"/>')).result.unsupported]).toEqual(['vector-effect']);
+  });
+
+  it('stops at a text budget when use repeats a text, as each character is shaped', async () => {
+    // 9 × 10^4 copies of 24 characters: 2 million characters if set in full
+    let defs = '<g id="l0"><text x="0" y="1" font-size="1">hello world this is text</text></g>';
+    for (let i = 1; i <= 4; i++) defs += '<g id="l' + i + '">' + ('<use href="#l' + (i - 1) + '"/>').repeat(10) + '</g>';
+    const { result, ops } = await compiled('<defs>' + defs + '</defs>' + '<use href="#l4"/>'.repeat(9));
+    expect([...result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
+    const shown = ops.match(/ Tj$/gm)?.length ?? 0;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown * 24).toBeLessThanOrEqual(50000);
+  });
+
+  it("shares a document's text and element allowance across its SVGs", async () => {
+    const doc = await PDFDocument.create();
+    const fonts = new FontSet(doc, () => []);
+    const allowance = documentSvgAllowance();
+    const text = svg('<text x="0" y="10">' + 'word '.repeat(9000) + '</text>');
+    const results = [];
+    for (let i = 0; i < 8; i++) results.push((await compileSvg(doc, text, fonts, allowance))!);
+    // Each SVG alone is within its own limit; the document's runs out
+    expect([...results[0].unsupported]).toEqual([]);
+    expect([...results[7].unsupported]).toEqual(['more than the PDF draws of an SVG']);
+    expect(allowance.characters).toBeGreaterThanOrEqual(0);
+  });
+
+  it('applies style sheet rules by specificity, then order, whichever id, class or tag files them', async () => {
+    const fillOf = async (body: string) => /^([\d.]+ [\d.]+ [\d.]+) rg$/m.exec((await compiled(body)).ops)?.[1];
+    expect(await fillOf('<style>#i{fill:blue} .a.b{fill:lime} rect.a{fill:red} *{fill:yellow}</style><rect id="i" class="a b" width="1" height="1"/>')).toBe('0 0 1');
+    expect(await fillOf('<style>.a.b{fill:lime} rect.a{fill:red} *{fill:yellow}</style><rect class="b a" width="1" height="1"/>')).toBe('0 1 0');
+    expect(await fillOf('<style>.b{fill:lime} .a{fill:red}</style><rect class="b a" width="1" height="1"/>')).toBe('1 0 0');
+    expect(await fillOf('<style>rect{fill:lime} *{fill:red}</style><rect width="1" height="1"/>')).toBe('0 1 0');
+    expect(await fillOf('<style>.a{fill:lime}</style><style>rect.b{fill:red}</style><rect class="a" width="1" height="1"/>')).toBe('0 1 0');
+  });
+
+  it('stops reading a style sheet whose rules, summed over elements, are too many', async () => {
+    // 2,000 rules each matching 2,000 elements: 4 million weighed
+    const { result } = await compiled('<style>' + '.c{fill:red}'.repeat(2000) + '</style>' + '<rect class="c" width="1" height="1"/>'.repeat(2000));
+    expect([...result.unsupported]).toEqual(['more style sheet rules than the PDF reads']);
+    // As many rules each matching one element are found by class, not weighed against all
+    const indexed = await compiled('<style>' + Array.from({ length: 5000 }, (_, i) => '.c' + i + '{fill:red}').join('') + '</style>' + Array.from({ length: 5000 }, (_, i) => '<rect class="c' + i + '" width="1" height="1"/>').join(''));
+    expect([...indexed.result.unsupported]).toEqual([]);
   });
 
   it('stops at an operator budget when use repeats a long path', async () => {
