@@ -402,12 +402,13 @@ export function renderCitationText(
   const sort = prefixes?.some(Boolean) ? engine.citation_sort : undefined;
   const sortTokens = sort?.tokens;
   try {
+    const itemLocators = locatorsByItem(keys, locators);
     const rawList = keys.map((key, i) => {
       const item: CiteprocCitationItem = { id: key };
       if (suppressAuthorKeys?.has(key)) {
         item['suppress-author'] = true;
       }
-      return withAffixes(item, locators?.get(key), prefixes?.[i]);
+      return withAffixes(item, itemLocators[i], prefixes?.[i]);
     });
 
     if (sort) sort.tokens = [];
@@ -539,8 +540,8 @@ export interface CitationShown {
   /** The field's text, as HTML, where it cites any key */
   fieldHtml?: string;
   /** Its items as written, in brackets, which it shows past the document's
-   *  budget (see citationShownWithin) */
-  fieldAsWritten?: string;
+   *  budget (see citationShownWithin), made only then */
+  fieldAsWritten?: () => string;
   /** The text of the items the bibliography hasn't, or of a citation with
    *  no keys, in brackets */
   missingText?: string;
@@ -564,15 +565,16 @@ export function citationShown(cluster: CitationCluster, entries: Map<string, Bib
   // A key's and locator's line ends as spaces, as Word shows them and the
   // key's note writes it, where import, which reads a line end in Word's
   // text as one, wouldn't read [@a<line end>b] as a citation
+  const itemLocators = locatorsByItem(keys, cluster.locators);
   const asWritten = (items: number[]) => '[' + items.map(i => {
     const key = keys[i];
     const prefix = cluster.prefixes?.[i];
-    const locator = cluster.locators?.get(key);
+    const locator = itemLocators[i];
     return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
   }).join('; ') + ']';
   if (fieldKeys.length > 0) {
     shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
-    shown.fieldAsWritten = asWritten(resolved);
+    shown.fieldAsWritten = () => asWritten(resolved);
   }
   if (missing.length > 0) {
     shown.missingText = asWritten(missing);
@@ -611,7 +613,7 @@ export function citationShownWithin(shown: CitationShown, budget: CitationTextBu
   }
   budget.left = 0;
   budget.trimmed = true;
-  return { ...shown, fieldHtml: escapeHtmlText(shown.fieldAsWritten ?? '') };
+  return { ...shown, fieldHtml: escapeHtmlText(shown.fieldAsWritten?.() ?? '') };
 }
 
 /** The note, after the bibliography, of a key it hasn't. A key's line ends
@@ -1188,7 +1190,22 @@ export function withAffixes(item: CiteprocCitationItem, text: string | undefined
   return item;
 }
 
+/** Each item's locator, of `keys` in a citation: a key's, which a citation
+ *  keeps one of, at its first item only. At each, a key cited again and
+ *  again in one citation with one long locator wrote it again for each:
+ *  42 KB of Markdown took 2 s and 1.5 GB. */
+export function locatorsByItem(keys: string[], locators: Map<string, string> | undefined): Array<string | undefined> {
+  if (!locators || locators.size === 0) return [];
+  const seen = new Set<string>();
+  return keys.map(key => {
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    return locators.get(key);
+  });
+}
+
 export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, locators?: Map<string, string>, suppressAuthorKeys?: Set<string>, prefixes?: string[]): string {
+  const itemLocators = locatorsByItem(keys, locators);
   const parts = keys.map((key, i) => {
     const entry = entries.get(key);
     if (!entry) return key;
@@ -1219,7 +1236,7 @@ export function generateFallbackText(keys: string[], entries: Map<string, Bibtex
 
     if (year) text += (text ? ' ' : '') + year;
 
-    const locator = locators?.get(key);
+    const locator = itemLocators[i];
     if (locator) text += ', ' + locator;
 
     const prefix = prefixes?.[i];

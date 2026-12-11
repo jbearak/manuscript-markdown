@@ -1,5 +1,5 @@
 import { BibtexEntry } from './bibtex-parser';
-import { bibliographyShown, buildItemData, citationShown, citationShownWithin, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
+import { bibliographyShown, buildItemData, citationShown, citationShownWithin, locatorsByItem, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
 import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
@@ -323,6 +323,7 @@ function buildCitationFieldCode(
   const visibleText = visibleTextOverride ?? resolveVisibleText(keys, entries, locators, citeprocEngine, suppressAuthorKeys, prefixes);
 
   const citationItems: CiteprocCitationItem[] = [];
+  const itemLocators = locatorsByItem(keys, locators);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     const entry = entries.get(key);
@@ -371,7 +372,7 @@ function buildCitationFieldCode(
       // embedded/local URI shape to force graceful fallback to embedded itemData.
       citationItem.uris = ['http://zotero.org/users/local/embedded/items/' + key];
     }
-    citationItems.push(withAffixes(citationItem, locators?.get(key), prefixes?.[i]));
+    citationItems.push(withAffixes(citationItem, itemLocators[i], prefixes?.[i]));
   }
 
   // Defect 3: key ordering — citationID, properties, citationItems, schema

@@ -743,3 +743,15 @@ describe('citation text budget', () => {
     expect(shown.length).toBe(Math.floor(MAX_DOCUMENT_CITATION_TEXT / entry.length));
   });
 });
+
+describe('a key cited again in one citation', () => {
+  test('takes its locator at its first item only, in export and the preview, as it was written again at each', async () => {
+    const locator = 'p. ' + '1'.repeat(10_000);
+    const markdown = '[@smith2020, ' + locator + '; ' + Array(200).fill('@smith2020').join('; ') + ']\n';
+    const html = render(markdown);
+    expect(html.split(locator).length - 1).toBeLessThanOrEqual(2);
+    const { docx } = await convertMdToDocx(markdown, { bibtex: BIB });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(200_000);
+  });
+});

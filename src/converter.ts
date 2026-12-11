@@ -22,6 +22,7 @@ import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from '
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
+import { locatorsByItem } from './citation-engine';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
@@ -1220,8 +1221,10 @@ function citationKeyRanges(text: string, open: number, close: number): Array<[nu
     if (item.suppressed) suppressed.add(item.key);
     return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key };
   });
-  return '[' + items.map(({ prefix, key }) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
-    + (locators.get(key) ? ', ' + locators.get(key) : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
+  // Each key's locator at its first item, as export writes them (see locatorsByItem)
+  const itemLocators = locatorsByItem(items.map(({ key }) => key), locators);
+  return '[' + items.map(({ prefix, key }, i) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
+    + (itemLocators[i] ? ', ' + itemLocators[i] : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
 }
 
 /** Whether a key of the citation from the [ at `open` to the ] at `close`
