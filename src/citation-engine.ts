@@ -254,6 +254,71 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
  *  some 5,000 */
 const MAX_MACRO_EXPANSION = 100_000;
 
+/** The most work citeproc's XML reader (CSL.parseXml) may do on a style's
+ *  tags, each tag's length squared, in all (see readableStyleXml). The
+ *  largest bundled style, Chicago's notes and bibliography, has some 6
+ *  million; this many takes some 30 ms */
+const MAX_STYLE_TAG_WORK = 64 * 1_048_576;
+
+/** `text` as citeproc's reader reads it, its line ends spaces and its
+ *  comments taken out, where that reader can read it in time about linear
+ *  in its length, else it throws. That reader splits a style at each `><`
+ *  and reads each piece with regular expressions that take time quadratic
+ *  in it: its comments' (`<!--.*?-->`), on each `<!--` with no `-->` after
+ *  it; its attributes', on each tag; and, for each empty term, single or
+ *  multiple form it joins with the piece after it, a copy of all the
+ *  pieces. So a style of tens of kilobytes of `<!--`, one tag of 80,000
+ *  characters, or 80,000 empty terms took seconds to minutes, and the most
+ *  a .csl file may be read, hours. And it makes each attribute's name a
+ *  regular expression, as written, so `(x+x+)+y=""` took time doubling
+ *  with each x after it. */
+function readableStyleXml(text: string): string {
+  // As citeproc reads it (_listifyString): its line ends spaces, the
+  // space between tags taken out, then its comments, here as XML ends
+  // them, each at the first -->
+  const joined = text.split(/\r\n|\n|\r/).join(' ').replace(/>[\t ]+</g, '><');
+  let uncommented = '';
+  let from = 0;
+  for (let start = joined.indexOf('<!--'); start !== -1; start = joined.indexOf('<!--', from)) {
+    const end = joined.indexOf('-->', start + 4);
+    if (end === -1) throw new Error('Unterminated comment in CSL style');
+    uncommented += joined.slice(from, start);
+    from = end + 3;
+  }
+  uncommented += joined.slice(from);
+  // Nor one its removal makes, as <!<!---->-- leaves
+  if (uncommented.includes('<!--')) throw new Error('Unterminated comment in CSL style');
+  // Its pieces, as citeproc splits it, each with the < and > the split took
+  const pieces = uncommented.split('><');
+  const piece = (i: number) => (i > 0 ? '<' : '') + pieces[i] + (i < pieces.length - 1 ? '>' : '');
+  const tags: string[] = [];
+  let work = 0;
+  let joins = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const p = piece(i);
+    const withText = p.indexOf('<', 1) !== -1;
+    // The tag whose attributes it reads: up to its first >, where text
+    // follows it, else all of the piece but a closing tag
+    const tag = withText ? p.slice(0, p.indexOf('>') + 1) : p.startsWith('</') ? '' : p;
+    work += tag.length * tag.length;
+    if (tag) tags.push(tag);
+    if (!withText && !p.endsWith('/>') && i + 1 < pieces.length) {
+      const stub = p.slice(0, 5);
+      if (stub === '<term' ? pieces[i + 1].startsWith('/term') : stub === '<sing' || stub === '<mult') joins++;
+    }
+  }
+  if (work > MAX_STYLE_TAG_WORK || joins * pieces.length > MAX_STYLE_TAG_WORK) throw new Error('CSL style too large to read');
+  // Each attribute's name, as citeproc finds them (_getAttributes), only
+  // an XML name, which it can make a regular expression of. Looked for
+  // once each tag is known to be short enough to look in
+  for (const tag of tags) {
+    for (const attribute of tag.match(/([^'"=\t ]+)=(?:"[^"]*"|'[^']*')/g) ?? []) {
+      if (!/^[A-Za-z_][\w.:-]*=/.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
+    }
+  }
+  return uncommented;
+}
+
 /** `styleXml` as citeproc reads a style it is given as XML text
  *  (CSL.setupXml), which the engine is then given, so what
  *  styleMacroExpansion counts is what the engine runs */
@@ -262,7 +327,7 @@ function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
   // Only XML, which a .csl file is: citeproc takes JSON too, whose names
   // needn't be text
   if (!text.startsWith('<')) throw new Error('Not a CSL style');
-  return citeproc.parseXml(text);
+  return citeproc.parseXml(readableStyleXml(text));
 }
 
 /** The elements citeproc writes out for `style`: each in its layouts and
