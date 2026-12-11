@@ -124,13 +124,12 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
  * or ZIP64 size, SheetJS allocates before it inflates. Each part counts the
  * larger of that size and the bytes inflation gives. An archive this can't
  * walk is rejected, so a part this skips is never one SheetJS reads.
- * Returns the bytes it counted, and its stored parts'.
+ * Returns the bytes it counted, its stored parts' among them.
  */
 export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): number {
   let left = limit;
-  let stored = 0;
   // A failure carries the bytes counted up to it, as they were inflated
-  const fail = (why: string): never => { throw Object.assign(new Error('The workbook is ' + why), { counted: limit - left + stored }); };
+  const fail = (why: string): never => { throw Object.assign(new Error('The workbook is ' + why), { counted: limit - left }); };
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const u16 = (at: number) => { if (at < 0 || at + 2 > data.length) fail('not a readable archive'); return view.getUint16(at, true); };
   const u32 = (at: number) => { if (at < 0 || at + 4 > data.length) fail('not a readable archive'); return view.getUint32(at, true); };
@@ -173,9 +172,15 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
       if (localZip64?.csz) csz = localZip64.csz;
       if (centralZip64?.csz) csz = centralZip64.csz;
     }
-    // Stored data is no larger than the file, so not checked, but counted,
-    // at the larger of its sizes; SheetJS rejects other methods
-    if (method !== 8) { stored += Math.min(Math.max(usz, csz || 0), data.length); continue; }
+    // Stored data is no larger than the file, but SheetJS reads it as it
+    // reads the rest, so it counts toward the limit too, at the larger of
+    // its sizes; SheetJS rejects other methods
+    if (method !== 8) {
+      const size = Math.min(Math.max(usz, csz || 0), data.length);
+      if (size > left) fail('too large once decompressed');
+      left -= size;
+      continue;
+    }
     if (usz > left) fail('too large once decompressed');
     let inflated = 0;
     try {
@@ -188,5 +193,5 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
     if (inflated > left) fail('too large once decompressed');
     left -= Math.max(usz, inflated);
   }
-  return limit - left + stored;
+  return limit - left;
 }

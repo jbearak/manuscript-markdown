@@ -84,4 +84,18 @@ describe('A hyperlink target with line breaks', () => {
     // The line breaks percent-encoded, in the link's destination
     expect(html).toMatch(/<a href="x\)%0A%0A#[^"]*">click<\/a>/);
   });
+
+  test('in an HTML table\'s cell, ends no HTML block', async () => {
+    // Written into the <a>'s href, its blank line ended the table's block
+    const target = 'x\n\n# Injected\n\n';
+    const link = '<w:hyperlink r:id="r1"><w:r><w:t>click</w:t></w:r></w:hyperlink>';
+    // A cell of two paragraphs, which only an HTML table holds
+    const body = '<w:tbl><w:tr><w:tc><w:p>' + link + '</w:p><w:p><w:r><w:t>two</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>Next</w:t></w:r></w:p>';
+    const rels = '<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="' + xmlText(target) + '" TargetMode="External"/>';
+    const { markdown } = await convertDocx(await docx(body, rels), 'authorYearTitle');
+    expect(markdown).toContain('<table>');
+    const html = new MarkdownIt({ html: true }).render(markdown);
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('click');
+  });
 });

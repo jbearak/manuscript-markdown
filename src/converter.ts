@@ -2294,8 +2294,13 @@ const parserOptions = {
  *  titleXml), each value written as the parser read it (see xmlBuilder) */
 const titleBuilder = xmlBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', preserveOrder: true, suppressEmptyNode: true });
 
+/** An attribute's value written for HTML between double quotes: a line
+ *  break too as a reference, as a blank line in it, as in a link's target
+ *  or a picture's alt text from a .docx, ends Markdown's HTML block, after
+ *  which the rest, as # Injected, is read as Markdown of its own */
 function escapeHtmlAttr(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\r/g, '&#13;').replace(/\n/g, '&#10;');
 }
 
 /** Longest hyperlink target or image path import reads from a part's
