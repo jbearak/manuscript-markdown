@@ -22191,6 +22191,16 @@ describe('round-trip regression: images export cannot embed', () => {
     expect(warnings.some(w => w.includes(warning))).toBe(true);
   });
 
+  test('hides at most 16 million characters of such Markdown, as a reference image writes its definition at each use', async () => {
+    const long = 'w'.repeat(100_000);
+    const md = '![a]'.repeat(200) + '\n\n[a]: http://x/' + long + ' "' + long + '"\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(17_000_000);
+    expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
   test('keeps an image whose file cannot be read', async () => {
     const tmpDir = join(require('os').tmpdir(), 'mms-test-img3-' + Date.now());
     const { mkdirSync, rmSync } = require('fs');

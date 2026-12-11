@@ -578,6 +578,8 @@ export interface DocxGenState {
   citationIds: Set<string>;
   citationItemIds: Map<string, string | number>;
   citationItemData?: CitationItemDataBudget; // the item data citation fields have written (see MAX_CITATION_ITEM_DATA)
+  unembeddedImageSourceLeft: number; // see MAX_UNEMBEDDED_IMAGE_SOURCE
+  unembeddedImageSourceWarned?: boolean;
   timezone?: string; // UTC offset from frontmatter (e.g. "-05:00")
   replyRanges: Array<{replyId: number; parentId: number}>;
   nextParaId: number;
@@ -876,12 +878,33 @@ export function generateRun(text: string, rPr: string): string {
  * Hides an image export can't embed in the text, as its Markdown, so import
  * writes it back; a ZWSP closes it, since Word can split the run.
  */
-function generateUnembeddedImageRun(run: MdRun, deleted = false): string {
+function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
   const source = run.imageSource?.replace(/\u200B/g, '&#8203;');
-  return source ? generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t') : '';
+  if (!source) return '';
+  // Charged against the export's budget, as a reference image's Markdown
+  // holds its definition's URL and title and is written at each use (see
+  // MAX_UNEMBEDDED_IMAGE_SOURCE)
+  if (source.length > state.unembeddedImageSourceLeft) {
+    state.unembeddedImageSourceLeft = 0;
+    if (!state.unembeddedImageSourceWarned) {
+      state.unembeddedImageSourceWarned = true;
+      state.warnings.push(UNEMBEDDED_IMAGE_SOURCE_WARNING);
+    }
+    return '';
+  }
+  state.unembeddedImageSourceLeft -= source.length;
+  return generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t');
 }
+
+/** The Markdown of images export can't embed that one export hides in the
+ *  text, for import to write back. A reference image's Markdown holds its
+ *  definition's URL and title and is written at each use, so 20 KB of
+ *  Markdown wrote 1 GB of XML. Past this, an image that isn't embedded
+ *  leaves nothing in Word. */
+const MAX_UNEMBEDDED_IMAGE_SOURCE = 16_000_000;
+const UNEMBEDDED_IMAGE_SOURCE_WARNING = 'Later images that can\'t be embedded leave no Markdown in Word for import to restore, as their Markdown would take more than ' + (MAX_UNEMBEDDED_IMAGE_SOURCE / 1_000_000) + ' million characters';
 
 function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = 'w:t'): string {
   const textXml = tag === 'w:t' ? wt : delText;
@@ -1948,20 +1971,20 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   // Detect unsupported URL/data URI sources
   if (/^(https?:|data:)/i.test(src)) {
     state.warnings.push('Image "' + src.slice(0, 80) + '" is a URL or data URI; only local file paths are supported');
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   const srcBase = src.split('?')[0].split('#')[0];
   const ext = srcBase.split('.').pop()?.toLowerCase() || '';
   if (!isSupportedImageFormat(ext)) {
     state.warnings.push(IMAGE_WARNINGS.unsupportedFormat(ext, src));
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   // Resolve file path
   const absPath = options?.sourceDir ? resolve(options.sourceDir, src) : resolve(src);
   // Not a picture on another machine, whose read would connect to it
   if (isForeignNetworkPath(absPath, options?.sourceDir)) {
     state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
@@ -1975,13 +1998,13 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     const failed = state.imageFailures.get(absPath);
     if (!mediaPath && failed !== undefined) {
       state.warnings.push(failed);
-      return generateUnembeddedImageRun(run, deleted);
+      return generateUnembeddedImageRun(run, state, deleted);
     }
     if (!mediaPath) {
       const fail = (warning: string) => {
         state.imageFailures.set(absPath, warning);
         state.warnings.push(warning);
-        return generateUnembeddedImageRun(run, deleted);
+        return generateUnembeddedImageRun(run, state, deleted);
       };
       // Read file
       let fileData: Uint8Array;
@@ -5231,6 +5254,7 @@ export async function convertMdToDocx(
     citationIds: new Set(),
     citationItemIds: new Map(),
     citationItemData: citationItemDataBudget(),
+    unembeddedImageSourceLeft: MAX_UNEMBEDDED_IMAGE_SOURCE,
     timezone: frontmatter.timezone,
     replyRanges: [],
     // Start document paraIds at a high offset to avoid collisions with template-
