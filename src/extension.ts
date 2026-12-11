@@ -812,22 +812,25 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				}
 
+				// Nor over a FIFO or a device, whose write waits for a reader, or
+				// writes to the device: something there, or a link's target,
+				// that isn't a regular file, but a link Replace Symlink replaces.
+				// Checked before any link is replaced
+				const targets: [vscode.Uri, boolean][] = [[mdUri, mdIsSymlink], ...(hasBibtex ? [[bibUri, bibIsSymlink] as [vscode.Uri, boolean]] : [])];
+				for (const [target, isLink] of targets) {
+					if (unlinkBeforeWrite && isLink) continue;
+					if (await fileExists(target) && !await regularFileExists(target.fsPath)) {
+						vscode.window.showErrorMessage('Cannot write ' + target.fsPath + ': it is not a regular file. Convert again and choose New Name.');
+						return;
+					}
+				}
+
 				if (unlinkBeforeWrite) {
 					// Only unlink files that are actually symlinks; non-symlink files
 					// (e.g. when scenario === 'both' but only one is a symlink) are
 					// left in place and overwritten normally.
 					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
 					if (bibIsSymlink) { await fs.promises.unlink(bibUri.fsPath); }
-				}
-
-				// Nor over a FIFO or a device, whose write waits for a reader, or
-				// writes to the device: something there, or a link's target,
-				// that isn't a regular file
-				for (const target of hasBibtex ? [mdUri, bibUri] : [mdUri]) {
-					if (await fileExists(target) && !await regularFileExists(target.fsPath)) {
-						vscode.window.showErrorMessage('Cannot write ' + target.fsPath + ': it is not a regular file. Convert again and choose New Name.');
-						return;
-					}
 				}
 
 				const mdData = new TextEncoder().encode(result.markdown);
