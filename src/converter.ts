@@ -4844,7 +4844,9 @@ async function extractIdMappingFromCustomXml(
     if (!parsedJson || typeof parsedJson !== 'object') return null;
     const mapping = new Map<string, string>();
     for (const [numericId, originalId] of Object.entries(parsedJson)) {
-      if (typeof originalId !== 'string' || !originalId) continue;
+      // Each a value export wrote on one line, where import writes it: a
+      // line end of a .docx's own would start a Markdown block of its own
+      if (typeof originalId !== 'string' || !originalId || /[\r\n]/.test(originalId)) continue;
       mapping.set(String(numericId), originalId);
     }
     return mapping.size > 0 ? mapping : null;
@@ -4899,16 +4901,27 @@ export async function extractTableColWidthsMapping(data: Uint8Array | JSZip): Pr
   return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_COL_WIDTHS');
 }
 
+/** `mapping` with only the values `keep` takes, or null if none */
+function keptValues(mapping: Map<string, string> | null, keep: (value: string) => boolean): Map<string, string> | null {
+  if (!mapping) return null;
+  for (const [key, value] of mapping) if (!keep(value)) mapping.delete(key);
+  return mapping.size > 0 ? mapping : null;
+}
+
+/** Whether `value` can go in an HTML comment, which import writes a table's
+ *  number format in, and not end it there */
+const commentSafe = (value: string) => !value.includes('-->');
+
 export async function extractTableDigitsMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGITS');
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGITS'), commentSafe);
 }
 
 export async function extractTableDecimalMarkMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DECIMAL_MARKS');
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DECIMAL_MARKS'), commentSafe);
 }
 
 export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS');
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS'), commentSafe);
 }
 
 /** Each HTML table's HTML before and after it in its block, which Word
@@ -4949,7 +4962,13 @@ export async function extractTableIdentities(data: Uint8Array | JSZip): Promise<
 }
 
 export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES');
+  // Each one embed directive, as export wrote it (after its occurrence's
+  // number and a tab), which import writes as the table's Markdown: nothing
+  // after it, which would be Markdown of the .docx's own
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES'), raw => {
+    const directive = raw.slice(raw.indexOf('\t') + 1).trim();
+    return parseEmbedDirective(directive) !== null && directive.indexOf('-->') === directive.length - 3;
+  });
 }
 
 export async function extractDefaultTableColWidths(data: Uint8Array | JSZip): Promise<string | null> {

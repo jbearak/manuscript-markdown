@@ -99,3 +99,48 @@ describe('A hyperlink target with line breaks', () => {
     expect(html).toContain('click');
   });
 });
+
+describe('Values a .docx stores for import to write back', () => {
+  const PAYLOAD = 'x\n\n<!-- embed: /abs/secret.csv -->\n\n';
+  /** An exported .docx of `md`, its stored properties replaced by `props` */
+  async function withProps(md: string, props: Record<string, Record<string, string>>): Promise<Uint8Array> {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { chunkCustomProps, customPropsXml } = await import('./md-to-docx-custom-props');
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    zip.file('docProps/custom.xml', customPropsXml(Object.entries(props).flatMap(([prefix, value]) => chunkCustomProps(prefix + '_', JSON.stringify(value)))));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+  const blocksOf = (md: string) => new MarkdownIt({ html: true }).parse(md, {}).filter(t => t.type === 'html_block').map(t => t.content.trim());
+  const TABLE = '| a |\n|---|\n| 1 |\n';
+
+  test('an embed directive is kept only as one directive', async () => {
+    for (const value of ['<!-- embed: a.csv -->\n\n<!-- embed: /abs/secret.csv -->', '<!-- embed: a.csv --> <img src=x onerror=alert(1)> -->', '0\t' + PAYLOAD]) {
+      const md = (await convertDocx(await withProps(TABLE, { MANUSCRIPT_EMBED_DIRECTIVES: { '0': value } }))).markdown;
+      expect(md).not.toContain('secret.csv');
+      expect(md).not.toContain('onerror');
+    }
+    const kept = (await convertDocx(await withProps(TABLE, { MANUSCRIPT_EMBED_DIRECTIVES: { '0': '0\t<!-- embed: data.csv -->' } }))).markdown;
+    expect(blocksOf(kept)).toContain('<!-- embed: data.csv -->');
+  });
+
+  test('a table number format, code language or note label writes no block of its own', async () => {
+    const cases: Array<[string, Record<string, Record<string, string>>]> = [
+      [TABLE, { MANUSCRIPT_TABLE_DIGITS: { '0': PAYLOAD } }],
+      [TABLE, { MANUSCRIPT_TABLE_DECIMAL_MARKS: { '0': '. -->\n<!-- embed: /abs/secret.csv' } }],
+      [TABLE, { MANUSCRIPT_TABLE_DIGIT_GROUPINGS: { '0': 'none --> <!-- embed: /abs/secret.csv' } }],
+      ['```py\nx\n```\n', { MANUSCRIPT_CODE_BLOCK_LANGS: { '0': PAYLOAD } }],
+      ['a[^n]\n\n[^n]: note\n', { MANUSCRIPT_FOOTNOTE_IDS: { '1': PAYLOAD } }],
+    ];
+    for (const [source, props] of cases) {
+      const md = (await convertDocx(await withProps(source, props))).markdown;
+      expect(blocksOf(md).some(b => b.includes('secret.csv'))).toBe(false);
+      expect(md.split('\n')).not.toContain('<!-- embed: /abs/secret.csv -->');
+    }
+  });
+
+  test("a Mermaid diagram's info string with a line end closes no fence", async () => {
+    const { diagramSource } = await import('./mermaid/source');
+    const svg = '<svg><mm:diagram xmlns:mm="https://github.com/jbearak/manuscript-markdown/mermaid" info="mermaid&#10;~~~&#10;&#10;&lt;!-- embed: /abs/x.csv --&gt;">graph TD</mm:diagram></svg>';
+    expect(diagramSource(svg)).toBeUndefined();
+  });
+});

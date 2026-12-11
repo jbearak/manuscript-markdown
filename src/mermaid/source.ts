@@ -24,7 +24,11 @@ export function diagramSource(svg: string): { info: string; code: string } | und
   if (!m || m[2] !== NAMESPACE) return undefined;
   // XML's own references, as Word may write the text with others than ours
   const decode = (s: string) => decodeHtmlCharacterReferences(s.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/gi, '&amp;'));
-  return { info: decode(m[3]), code: decode(m[4]).replace(/\r\n?/g, '\n') };
+  const info = decode(m[3]);
+  // An info string is one line, as export writes it: one with a line end,
+  // as a reference writes, would end the fence import writes it in
+  if (/[\r\n]/.test(info)) return undefined;
+  return { info, code: decode(m[4]).replace(/\r\n?/g, '\n') };
 }
 
 /** The fenced block of `code`, its info string `info`: backticks, or

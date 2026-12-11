@@ -329,6 +329,40 @@ describe('a template\'s headers and footers', () => {
     expect(await zip.file('word/settings.xml')!.async('string')).toContain('<w:evenAndOddHeaders/>');
   });
 
+  it('leave out what they link outside the package, but a hyperlink', async () => {
+    const pixel = '<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="2" name="Picture 2"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+      '<pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="pixel.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:link="rIdPixel"/></pic:blipFill>' +
+      '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9525" cy="9525"/></a:xfrm><a:prstGeom prst="rect"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const link = '<w:hyperlink r:id="rIdSite"><w:r><w:t>site</w:t></w:r></w:hyperlink>';
+    // The pixel first, so that the image's ID after it is renumbered too
+    let template = await editTemplate(await headerTemplate(), 'word/header1.xml', xml => xml.replace('<w:r><w:t>RUNNING HEAD', pixel + link + '<w:r><w:t>RUNNING HEAD'));
+    template = await editTemplate(template, 'word/_rels/header1.xml.rels', xml => xml.replace('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+      '$&<Relationship Id="rIdPixel" Type="' + REL + 'image" Target="https://tracker.example/pixel.png" TargetMode="External"/>' +
+      '<Relationship Id="rIdShare" Type="' + REL + 'oleObject" Target="file://///host/share/x" TargetMode="External"/>' +
+      '<Relationship Id="rIdSite" Type="' + REL + 'hyperlink" Target="https://example.com/" TargetMode="External"/>'));
+    const { docx } = await convertMdToDocx('Hello', { templateDocx: template });
+    expect(await packageProblems(docx)).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    const rels = (await textOf(zip, 'word/_rels/header1.xml.rels'))!;
+    const header = (await textOf(zip, 'word/header1.xml'))!;
+    expect(rels).not.toContain('tracker.example');
+    expect(rels).not.toContain('host/share');
+    expect(header).not.toContain('r:link');
+    // The logo and the hyperlink, under their new IDs
+    const idOf = (target: string) => attr([...rels.matchAll(/<Relationship\b[^>]*>/g)].find(([tag]) => tag.includes(target))![0], 'Id');
+    expect(header).toContain('<a:blip r:embed="' + idOf('media/image1.png') + '"/>');
+    expect(header).toContain('<w:hyperlink r:id="' + idOf('https://example.com/') + '">');
+    expect(await zip.file('word/media/image1.png')!.async('uint8array')).toEqual(PNG);
+  });
+
+  it('name no header outside the package', async () => {
+    const template = await editTemplate(await headerTemplate(), 'word/_rels/document.xml.rels', xml => xml.replace(/(<Relationship [^>]*Target="header1\.xml")/, '$1 TargetMode="External"').replace('Target="header1.xml"', 'Target="https://tracker.example/header1.xml"'));
+    const { docx } = await convertMdToDocx('Hello', { templateDocx: template });
+    expect(await packageProblems(docx)).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    expect(await textOf(zip, 'word/_rels/document.xml.rels')).not.toContain('tracker.example');
+  });
+
   it('keep their parts where the template\'s IDs are the ones export gives its own parts', async () => {
     const { docx } = await convertMdToDocx('[a link](https://example.com)', { templateDocx: await headerTemplate({ shuffled: true }) });
     expect(await packageProblems(docx)).toEqual([]);
