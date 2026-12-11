@@ -2,15 +2,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readRegularFileSync } from './regular-file';
+import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
- *  Missing is none; a file there that can't be read is an error, as
+ *  Missing is none; a file there that can't be read, or is larger than
+ *  MAX_BIBLIOGRAPHY_BYTES, is an error, as
  *  before, so a forced import doesn't write over entries it never read */
-function readBibIfRegular(p: string): string | undefined {
+export function readBibIfRegular(p: string): string | undefined {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(p);
@@ -18,7 +20,7 @@ function readBibIfRegular(p: string): string | undefined {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
     throw err;
   }
-  return stat.isFile() ? readRegularFileSync(p).toString('utf8') : undefined;
+  return stat.isFile() ? readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES).toString('utf8') : undefined;
 }
 
 /** Write an output file. --force replaces a symlink at `target` with the

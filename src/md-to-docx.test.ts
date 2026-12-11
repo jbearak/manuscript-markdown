@@ -72,6 +72,7 @@ function makeState(): DocxGenState {
     blockquoteAlertMarkerInlineByGroup: new Map(),
     imageRelationships: new Map(),
     imageMediaPaths: new Map(),
+    imageFailures: new Map(),
     imageBinaries: new Map(),
     imageFormats: new Map(),
     noteImageFormats: new Map(),

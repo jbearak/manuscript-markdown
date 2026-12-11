@@ -1103,6 +1103,9 @@ function isBibUri(uri: string): boolean {
 	return uri.toLowerCase().endsWith('.bib');
 }
 
+/** The most of a closed document read, as of a .bib (see bibliography-paths) */
+const MAX_CLOSED_DOCUMENT_BYTES = MAX_BIBLIOGRAPHY_BYTES;
+
 async function getTextDocument(uri: string, languageId: string): Promise<TextDocument | undefined> {
 	const open = documents.get(uri);
 	if (open) {
@@ -1115,7 +1118,9 @@ async function getTextDocument(uri: string, languageId: string): Promise<TextDoc
 	}
 
 	try {
-		const text = await fsp.readFile(fsPath, 'utf8');
+		// A regular file, as a .bib's same-named .md can be a FIFO, whose
+		// read waits for a writer that never comes, and no larger than a .bib
+		const text = readRegularFileSync(fsPath, MAX_CLOSED_DOCUMENT_BYTES).toString('utf8');
 		return TextDocument.create(uri, languageId, 0, text);
 	} catch {
 		return undefined;

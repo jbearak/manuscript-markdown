@@ -13901,6 +13901,10 @@ function cellsTakeNoRanges(table: TableItem, renderOpts: RenderOpts, tableIndex:
     || !!renderOpts.embedDirectiveMapping?.get(String(tableIndex));
 }
 
+/** The most a grid table's stored source widths pad each of its lines by
+ *  past its cells' own widths (see tryRenderGridTable) */
+const MAX_GRID_SOURCE_PADDING = 1000;
+
 function tryRenderGridTable(
   table: { rows: TableRow[] },
   comments: Map<string, Comment>,
@@ -14005,22 +14009,21 @@ function tryRenderGridTable(
     // sourceColWidths are inner widths (between +...+), which include 2 padding spaces;
     // colWidths here are content widths (the renderer adds padding), so subtract 2.
     const colWidths: number[] = Array(numCols).fill(3);
-    let validSourceWidths = false;
-    if (sourceColWidths && sourceColWidths.length === numCols) {
-      validSourceWidths = sourceColWidths.every(w => Number.isFinite(w) && w >= 0);
-    }
-    if (validSourceWidths) {
-      for (let c = 0; c < numCols; c++) {
-        const contentWidth = sourceColWidths![c] - 2;
-        if (contentWidth > colWidths[c]) colWidths[c] = contentWidth;
-      }
-    }
     for (const rowCells of rendered) {
       for (let c = 0; c < numCols; c++) {
         for (const line of rowCells[c].lines) {
           const w = measure(line);
           if (w > colWidths[c]) colWidths[c] = w;
         }
+      }
+    }
+    // The source's widths where wider, unless they pad each line by more
+    // than MAX_GRID_SOURCE_PADDING: a .docx stores them, and one of a
+    // billion would pad every line of the table with it
+    if (sourceColWidths && sourceColWidths.length === numCols && sourceColWidths.every(w => Number.isFinite(w) && w >= 0)) {
+      const padding = colWidths.reduce((sum, w, c) => sum + Math.max(0, sourceColWidths[c] - 2 - w), 0);
+      if (padding <= MAX_GRID_SOURCE_PADDING) {
+        for (let c = 0; c < numCols; c++) colWidths[c] = Math.max(colWidths[c], sourceColWidths[c] - 2);
       }
     }
 

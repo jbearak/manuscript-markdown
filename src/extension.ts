@@ -54,7 +54,9 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
+import { readRegularFileSync } from './regular-file';
 import {
 	buildEmbedPathTargetUri,
 	buildOpenWorksheetCommandUri,
@@ -711,8 +713,10 @@ export function activate(context: vscode.ExtensionContext) {
 				const existingMdUri = vscode.Uri.file(basePath + '.md');
 				let preferredBibliographyPath: string | undefined;
 				let existingBibtex: string | undefined;
-				if (await fileExists(existingMdUri)) {
-					const existingMarkdown = new TextDecoder().decode(await vscode.workspace.fs.readFile(existingMdUri));
+				// A regular file, as the .md beside a .docx can be a FIFO or
+				// /dev/zero, whose read never ends
+				if (await regularFileExists(existingMdUri.fsPath)) {
+					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity);
 					const { metadata } = parseFrontmatter(existingMarkdown);
 					if (metadata.bibliography) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
@@ -729,7 +733,7 @@ export function activate(context: vscode.ExtensionContext) {
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
 					existingBibtex = await regularFileExists(existingBibUri.fsPath)
-						? new TextDecoder().decode(await vscode.workspace.fs.readFile(existingBibUri))
+						? readDocumentFile(existingBibUri.fsPath)
 						: undefined;
 				}
 				const result = await convertDocx(data, format, {
@@ -805,6 +809,19 @@ export function activate(context: vscode.ExtensionContext) {
 						unlinkBeforeWrite = true;
 					} else if (choice === 'Replace Target') {
 						writeThrough = true;
+					}
+				}
+
+				// Nor over a FIFO or a device, whose write waits for a reader, or
+				// writes to the device: something there, or a link's target,
+				// that isn't a regular file, but a link Replace Symlink replaces.
+				// Checked before any link is replaced
+				const targets: [vscode.Uri, boolean][] = [[mdUri, mdIsSymlink], ...(hasBibtex ? [[bibUri, bibIsSymlink] as [vscode.Uri, boolean]] : [])];
+				for (const [target, isLink] of targets) {
+					if (unlinkBeforeWrite && isLink) continue;
+					if (await fileExists(target) && !await regularFileExists(target.fsPath)) {
+						vscode.window.showErrorMessage('Cannot write ' + target.fsPath + ': it is not a regular file. Convert again and choose New Name.');
+						return;
 					}
 				}
 
@@ -1590,7 +1607,7 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.file(resolved)));
+	return readDocumentFile(resolved);
 }
 
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a
@@ -1787,8 +1804,7 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 		workspaceRootPath()
 	);
 	if (resolved) {
-		const data = await vscode.workspace.fs.readFile(vscode.Uri.file(resolved.path));
-		bibtex = new TextDecoder().decode(data);
+		bibtex = readDocumentFile(resolved.path);
 	}
 	// A missing *configured* bibliography is worth a warning, but only when
 	// the document actually cites anything; the frontmatter-less fallback
@@ -2046,6 +2062,14 @@ export function deactivate(): Thenable<void> | undefined {
 
 /** Whether `fsPath` is a regular file, as a bibliography the frontmatter
  *  names must be before it's read: /dev/zero or a FIFO would never finish. */
+/** The text of a .bib or .md a document names, or that sits beside it: a
+ *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
+ *  takes some 40 times its size, and import must not write over entries it
+ *  never read */
+function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
+	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+}
+
 async function regularFileExists(fsPath: string): Promise<boolean> {
 	try {
 		return (await fs.promises.stat(fsPath)).isFile();

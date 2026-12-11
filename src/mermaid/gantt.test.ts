@@ -65,6 +65,24 @@ describe('Gantt dates: dateFormat, as dayjs reads it strictly', () => {
     expect(parseDate('3d', 'YYYY-MM-DD', now)).toBeUndefined();
   });
 
+  it('backtracks between tokens of more than one width, as dayjs\'s regex does', () => {
+    // The first match is taken, as the regex takes it, and then checked
+    expect(parseDate('930', 'Hmm', now)).toBeUndefined();
+    expect(parseDate('9:30', 'H:mm', now)).toBe(t('2026-12-06T09:30'));
+    expect(parseDate('1230', 'Hmm', now)).toBe(t('2026-12-06T12:30'));
+    expect(parseDate('March 5th 2024', 'MMMM Do YYYY', now)).toBe(t('2024-03-05'));
+    expect(parseDate('2024-03-05T09:30+05:30', 'YYYY-MM-DDTHH:mmZ', now)).toBe(t('2024-03-05T04:00'));
+  });
+
+  it('reads a date in time linear in its splits, not one per way of splitting it', () => {
+    // Each way of splitting 54 digits into 36 fields of one or two digits
+    // was tried, which took 69 s, and words split by MMMM grew as fast
+    const start = performance.now();
+    expect(parseDate('1'.repeat(54) + 'x', 'hh'.repeat(36), now)).toBeUndefined();
+    expect(parseDate('a'.repeat(99) + '-', 'MMMM'.repeat(16), now)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
   it('writes a date in a dateFormat, as excludes compares them', () => {
     expect(formatDate(t('2025-02-10T09:05'), 'DD-MM-YYYY')).toBe('10-02-2025');
     expect(formatDate(t('2025-02-10T15:05'), 'dddd h:mm a [at] Do MMM')).toBe('Monday 3:05 pm at 10th Feb');

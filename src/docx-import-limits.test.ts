@@ -436,3 +436,25 @@ describe('hyperlink targets', () => {
       .rejects.toThrow('too large to import: their targets, paths and diagram sources');
   }, 60000);
 });
+
+describe('grid tables', () => {
+  // A grid table's column widths, as its source drew them, are stored in
+  // the .docx, and import padded every line of it to them
+  const withWidths = async (widths: string) => {
+    const md = '+-----+-----+\n| a   | b   |\n+=====+=====+\n| c   | d   |\n+-----+-----+\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    expect(custom).toContain('{"0":"5,5"}');
+    zip.file('docProps/custom.xml', custom.replace('{"0":"5,5"}', '{"0":"' + widths + '"}'));
+    return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+  };
+
+  test('pads to the stored widths of the source', async () => {
+    expect(await withWidths('9,5')).toBe('+---------+-----+\n| a       | b   |\n+=========+=====+\n| c       | d   |\n+---------+-----+\n');
+  });
+
+  test('pads no line by more than a thousand characters for stored widths', async () => {
+    const markdown = await withWidths('20000000,5');
+    expect(markdown).toBe('+-----+-----+\n| a   | b   |\n+=====+=====+\n| c   | d   |\n+-----+-----+\n');
+  });
+});

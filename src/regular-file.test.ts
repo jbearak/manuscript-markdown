@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'fs';
 import { spawnSync } from 'child_process';
 import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -8,6 +9,7 @@ import { readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
 import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
+import { readBibIfRegular } from './cli';
 
 // A path an untrusted document names can be a device or a FIFO, whose read
 // never ends; each reader of such a path reads only a regular file.
@@ -87,6 +89,41 @@ test('export embeds no file named as an image that is not one', async () => {
   }
 });
 
+test('export reads a file that is not an image once, however many times it is named', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    // Each use read it whole: a large file named thousands of times
+    const big = join(dir, 'big.png');
+    writeFileSync(big, Buffer.alloc(1024));
+    const open = spyOn(fs, 'openSync');
+    let warnings: string[];
+    try {
+      ({ warnings } = await convertMdToDocx('![](big.png) '.repeat(400) + '![](gone.png) '.repeat(400) + '\n', { sourceDir: dir }));
+      expect(open.mock.calls.filter(c => c[0] === big || c[0] === join(dir, 'gone.png')).length).toBe(2);
+    } finally {
+      open.mockRestore();
+    }
+    expect(warnings).toEqual(['Not embedded, as it is not a PNG, JPEG, GIF or SVG image: big.png', 'Image not found: gone.png']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('export writes a picture of a size DrawingML holds, or the default', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    writeFileSync(join(dir, 'tall.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1e18"/>');
+    const { docx, warnings } = await convertMdToDocx('![](tall.svg)\n\n![](tall.svg){height=99999999999999999}\n', { sourceDir: dir });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const sizes = [...xml.matchAll(/<(?:wp:extent|a:ext) cx="([^"]*)" cy="([^"]*)"/g)].flatMap(m => [m[1], m[2]]);
+    expect(sizes.length).toBe(8);
+    expect(sizes).toEqual(Array(8).fill('952500'));
+    expect(warnings).toContain('Could not read dimensions for tall.svg; using default (100x100)');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('export stores no bibliography text that holds no entries', async () => {
   const secret = 'aws_secret_access_key = abc123\n';
   const { docx } = await convertMdToDocx('Text.\n', { bibtex: secret });
@@ -122,6 +159,19 @@ describe('reads of large files a document names', () => {
       expect(() => loadStyle(join(dir, 'style.csl'))).toThrow(/Larger than/);
       truncateSync(join(dir, 'refs.bib'), 64 * 1_048_576);
       expect(readBibliographyFile(join(dir, 'paper.md'), 'refs.bib', undefined)?.text.length).toBe(64 * 1_048_576);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the CLI refuses a .bib past the limit, which a forced import would write over', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'large-file-'));
+    try {
+      writeFileSync(join(dir, 'refs.bib'), '');
+      truncateSync(join(dir, 'refs.bib'), 64 * 1_048_576 + 1);
+      expect(() => readBibIfRegular(join(dir, 'refs.bib'))).toThrow(/Larger than/);
+      truncateSync(join(dir, 'refs.bib'), 16);
+      expect(readBibIfRegular(join(dir, 'refs.bib'))?.length).toBe(16);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
