@@ -46,24 +46,23 @@ export function findRangeTextForId(text: string, id: string): string | undefined
  * Unmatched openers are preserved without preventing later complete blocks from being removed.
  */
 function stripCommentBlocks(text: string): string {
-	let result = text;
 	// The matching <<} of each comment, found for all at once in the text, as
-	// each unclosed one searched the rest of it. The search goes on where a
-	// comment was taken out, past which the result is the text after its <<},
-	// so each search is the text's, past the characters taken out before it
+	// each unclosed one searched the rest of it. The search goes on after a
+	// comment's <<}, and the text kept between comments is joined once at
+	// the end, as cutting each out of the whole made it again for each
 	const closers = criticCloserSearch(text);
-	let removed = 0;
+	const kept: string[] = [];
+	let from = 0;
 	const openRe = /\{(?:>>|#[a-zA-Z0-9_-]+>>)/g;
 	let match: RegExpExecArray | null;
-	while ((match = openRe.exec(result)) !== null) {
-		const textClose = closers.matching(removed + match.index + match[0].length);
-		if (textClose === -1) continue;
-		const closeIdx = textClose - removed;
-		result = result.slice(0, match.index) + result.slice(closeIdx + 3);
-		removed += closeIdx + 3 - match.index;
-		openRe.lastIndex = match.index;
+	while ((match = openRe.exec(text)) !== null) {
+		const close = closers.matching(match.index + match[0].length);
+		if (close === -1) continue;
+		kept.push(text.slice(from, match.index));
+		from = openRe.lastIndex = close + 3;
 	}
-	return result;
+	kept.push(text.slice(from));
+	return kept.join('');
 }
 
 /**
