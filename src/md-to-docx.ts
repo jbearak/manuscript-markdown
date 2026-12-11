@@ -882,23 +882,28 @@ export function generateRun(text: string, rPr: string): string {
 function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
-  // None made once none fits (see MAX_UNEMBEDDED_IMAGE_SOURCE)
-  if (run.imageSource === undefined || state.unembeddedImageSourceLeft === 0) {
-    if (run.imageSource !== undefined) warnUnembeddedImageSource(state);
+  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;'));
+  return source ? generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t') : '';
+}
+
+/** An image's Markdown, which export writes as text, charged against the
+ *  export's budget, as a reference image's holds its definition's URL and
+ *  title and is written at each use; '' past it, made only within it (see
+ *  MAX_UNEMBEDDED_IMAGE_SOURCE). Charged as `written` writes it. */
+function unembeddedImageSource(run: MdRun, state: DocxGenState, written = (text: string) => text): string {
+  if (run.imageSource === undefined) return '';
+  if (state.unembeddedImageSourceLeft === 0) {
+    warnUnembeddedImageSource(state);
     return '';
   }
-  const source = imageSourceText(run)?.replace(/\u200B/g, '&#8203;');
-  if (!source) return '';
-  // Charged against the export's budget, as a reference image's Markdown
-  // holds its definition's URL and title and is written at each use (see
-  // MAX_UNEMBEDDED_IMAGE_SOURCE)
+  const source = written(imageSourceText(run) ?? '');
   if (source.length > state.unembeddedImageSourceLeft) {
     state.unembeddedImageSourceLeft = 0;
     warnUnembeddedImageSource(state);
     return '';
   }
   state.unembeddedImageSourceLeft -= source.length;
-  return generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t');
+  return source;
 }
 
 /** The Markdown of images export can't embed that one export hides in the
@@ -2512,7 +2517,7 @@ function mathMarkdown(run: MdRun): string {
  *  it, as `{>>note<<}` for a comment, with its replies, `[^n]` for a note's
  *  reference, `{~~old~>new~~}` for a substitution and `$x{++y++}$` for an
  *  equation with CriticMarkup in it, and a space for a line break */
-function captionFallbackText(run: MdRun): string {
+function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
     case 'hardbreak': case 'softbreak': return ' ';
     case 'citation': return '[' + run.text + ']';
@@ -2527,7 +2532,7 @@ function captionFallbackText(run: MdRun): string {
     // A caption's label's ID is # and the label (see commentRangeRule)
     case 'comment_range_start': return '{' + (run.commentId?.startsWith('#') ? '' : '#') + (run.commentId ?? '') + '}';
     case 'comment_range_end': return '{/' + (run.commentId ?? '') + '}';
-    case 'image': return imageSourceText(run) ?? run.imageAlt ?? '';
+    case 'image': return run.imageSource !== undefined ? unembeddedImageSource(run, state) : run.imageAlt ?? '';
     default: return run.text;
   }
 }
@@ -2567,7 +2572,7 @@ function captionXml(kind: 'figure' | 'table', label: string, captionRuns: MdRun[
   else targets.set(label, { bookmark: name, text: captionLabelText(title, number) });
   let runs = captionRuns;
   if (!runs.every(captionKeeps)) {
-    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run) });
+    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
     state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
   const hasText = runs.some(run => run.type === 'math' || run.type === 'text' && isCaptionText(run.text));

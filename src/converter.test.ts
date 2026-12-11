@@ -22204,6 +22204,15 @@ describe('round-trip regression: images export cannot embed', () => {
     expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
   });
 
+  test('charges a reference image in a caption, whose Markdown the caption shows as text, against the same budget', async () => {
+    const md = '| V |\n|---|\n| 3 |\n\n: S ![a] {#tbl-x}\n\n'.repeat(600) + '[a]: http://x/' + 'w'.repeat(40_000) + '\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(18_000_000);
+    expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
   test('makes a reference image\'s Markdown only when export writes it, as each use holds its definition\'s title, escaped', () => {
     const tokens = parseMd('![a] ![a]\n\n[a]: x.png "t\\\\"\n');
     const images = tokens.flatMap(token => token.runs ?? []).filter(run => run.type === 'image');
