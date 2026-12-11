@@ -705,6 +705,47 @@ describe('the cells a document embeds', () => {
   }, 60000);
 });
 
+describe('the text a document embeds', () => {
+  // A workbook stores a string once and names it from each cell, so a small
+  // file within the cell limit could write gigabytes
+  const shared = (cells: number, length: number) => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: cells }, () => ['x'.repeat(length)])), 'S');
+    return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true, bookSST: true }));
+  };
+  const tables = (html: string) => html.match(/<table/g)?.length ?? 0;
+  const refused = (html: string) => html.match(/embeds would write more than 64 million characters/g)?.length ?? 0;
+
+  it('refuses a workbook whose shared string fills more than 64 million characters', () => {
+    // 2,100 cells of one 32,000-character string: 67 million
+    const book = shared(2100, 32_000);
+    expect(book.byteLength).toBeLessThan(1_048_576);
+    const xlsx: EmbedResolver = { readFile: () => book, resolveRelative: (_base, rel) => '/docs/' + rel };
+    const out = preprocessEmbeds('<!-- embed: a.xlsx headers=0 -->\n', xlsx, '/docs/paper.md');
+    expect([tables(out), refused(out)]).toEqual([0, 1]);
+    expect(out.length).toBeLessThan(1000);
+  });
+
+  it('counts the text of all of a document\'s embeds, and charges none refused', () => {
+    // 60,000 characters each: one fits, the next doesn't, a smaller one does
+    const book = shared(60, 1000);
+    const small = shared(2, 1000);
+    const xlsx: EmbedResolver = { readFile: (p) => (p.endsWith('small.xlsx') ? small : book), resolveRelative: (_base, rel) => '/docs/' + rel };
+    const doc = '<!-- embed: a.xlsx headers=0 -->\n\n<!-- embed: a.xlsx headers=0 -->\n\n<!-- embed: small.xlsx headers=0 -->\n';
+    const budget = { left: 1000, text: 100_000 };
+    const out = preprocessEmbeds(doc, xlsx, '/docs/paper.md', { cellBudget: budget });
+    expect([tables(out), refused(out)]).toEqual([2, 1]);
+    // Each cell's text and its format, General
+    expect(budget.text).toBe(100_000 - 62 * (1000 + 'General'.length));
+  });
+
+  it('counts a delimited file\'s text too', () => {
+    const csv: EmbedResolver = { readFile: () => new TextEncoder().encode('h\n' + 'y'.repeat(500) + '\n'), resolveRelative: (_base, rel) => '/docs/' + rel };
+    const out = preprocessEmbeds('<!-- embed: a.csv -->\n\n<!-- embed: a.csv -->\n', csv, '/docs/paper.md', { cellBudget: { left: 1000, text: 800 } });
+    expect([tables(out), refused(out)]).toEqual([1, 1]);
+  });
+});
+
 describe('an embed on another machine', () => {
   // On Windows a read of \\host\share\... connects to that host, which
   // can ask for the user's credentials

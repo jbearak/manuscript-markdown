@@ -26,6 +26,16 @@ export const MAX_DOCUMENT_EMBED_INPUT = 128 * 1_048_576;
 /** Why an embed past MAX_DOCUMENT_EMBED_INPUT isn't read */
 export const TOO_MUCH_EMBED_INPUT = 'the document\u2019s embeds would read more than ' + (MAX_DOCUMENT_EMBED_INPUT / 1_048_576) + ' MB';
 
+/** Most characters of cell text all of a document's embeds may write,
+ *  before escaping. A workbook's shared string, or a .dta value label, is
+ *  stored once but written in each cell that names it, so a small file
+ *  within MAX_EMBED_CELLS could otherwise write gigabytes. As much as the
+ *  largest embed file (MAX_EMBED_FILE_BYTES) holds, near enough */
+export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
+
+/** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
+export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
+
 export interface HtmlTableRun {
   type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment'; // paragraph: the gap between two of a cell's <p>s
   text: string;

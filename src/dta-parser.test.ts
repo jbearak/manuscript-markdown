@@ -11,6 +11,31 @@ import type { EmbedResolver } from './embed-preprocess';
 const FIXTURE_PATH = join(__dirname, '..', 'test', 'fixtures', 'tables', 'embed.dta');
 const FIXTURE_DATA = new Uint8Array(readFileSync(FIXTURE_PATH));
 
+describe('the text a .dta writes', () => {
+  // A value label is stored once but written in each cell holding its value
+  const labelled = (rows: number) => writeDta({
+    valueLabels: { long: new Map([[1, 'z'.repeat(1000)]]) },
+    variables: [{ name: 'v', type: 'byte', valueLabels: 'long', values: Array.from({ length: rows }, () => 1) }],
+  });
+
+  it('charges each cell\'s label, and refuses a table past what\'s left', () => {
+    const text = { left: 50_000 };
+    expect(() => parseDta(labelled(60), { path: 'l.dta' }, undefined, text)).toThrow(/would write more than 64 million characters/);
+    expect(text.left).toBe(50_000);
+    expect(parseDta(labelled(40), { path: 'l.dta' }, undefined, text)).toContain('<td data-mm-kind="label">zzz');
+    expect(text.left).toBe(50_000 - 40 * 1000);
+  });
+
+  it('refuses one past the document\'s limit through an embed', async () => {
+    const { preprocessEmbeds } = await import('./embed-preprocess');
+    const data = labelled(70_000);
+    const resolver: EmbedResolver = { readFile: () => data, resolveRelative: (_base, rel) => '/docs/' + rel };
+    const out = preprocessEmbeds('<!-- embed: l.dta -->\n', resolver, '/docs/paper.md');
+    expect(out).toContain('would write more than 64 million characters');
+    expect(out).not.toContain('<table');
+  });
+});
+
 describe('parseDta', () => {
   it('returns an HTML table with variable names as default headers', () => {
     const html = parseDta(FIXTURE_DATA, { path: 'embed.dta' });

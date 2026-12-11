@@ -11,7 +11,7 @@ import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
 import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
-import { MAX_EMBED_CELLS } from './html-table-parser';
+import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
@@ -32,11 +32,16 @@ function escapeHtml(text: string): string {
  *   headers param)
  * @param maxFileSize - Maximum allowed file size in bytes
  *   (default 10 MB)
+ * @param text - Characters of cell text the document's embeds may still
+ *   write, charged as each cell is formatted: a value label is stored once
+ *   but written in each cell that holds its value (see
+ *   MAX_DOCUMENT_EMBED_TEXT)
  */
 export function parseDta(
   data: Uint8Array,
   directive: EmbedDirective,
-  maxFileSize: number = DEFAULT_MAX_DTA_FILE_SIZE
+  maxFileSize: number = DEFAULT_MAX_DTA_FILE_SIZE,
+  text?: { left: number }
 ): string {
   if (data.byteLength > maxFileSize) {
     const limitMb = (maxFileSize / 1_048_576).toFixed(1);
@@ -49,6 +54,14 @@ export function parseDta(
 
   // --- Determine header and body rows ---
   const headerCount = directive.headers;
+  // Charged once the table is built, so one refused leaves the rest
+  let written = 0;
+  const format = (cell: Cell, c: number): FormattedCell => {
+    const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
+    written += formatted.html.length + (formatted.sourceFormat?.length ?? 0);
+    if (text && written > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+    return formatted;
+  };
 
   let headerRows: FormattedCell[][];
   let bodyStartIdx: number;
@@ -59,9 +72,7 @@ export function parseDta(
     const limit = Math.min(headerCount, rows.length);
     for (let r = 0; r < limit; r++) {
       headerRows.push(
-        rows[r].map((cell, c) =>
-          formatCell(cell, variables[c], valueLabelTables[c])
-        )
+        rows[r].map(format)
       );
     }
     bodyStartIdx = headerCount;
@@ -77,9 +88,7 @@ export function parseDta(
   const bodyRows: FormattedCell[][] = [];
   for (let r = bodyStartIdx; r < rows.length; r++) {
     bodyRows.push(
-      rows[r].map((cell, c) =>
-        formatCell(cell, variables[c], valueLabelTables[c])
-      )
+      rows[r].map(format)
     );
   }
 
@@ -112,6 +121,7 @@ export function parseDta(
   }
 
   parts.push('</table>');
+  if (text) text.left -= written;
   return parts.join('');
 }
 
