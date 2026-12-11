@@ -1,5 +1,5 @@
 import { BibtexEntry } from './bibtex-parser';
-import { bibliographyShown, buildItemData, citationShown, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
+import { bibliographyShown, buildItemData, citationShown, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
 import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
@@ -327,8 +327,12 @@ function buildCitationFieldCode(
     const key = keys[i];
     const entry = entries.get(key);
     if (!entry) continue;
+    // An entry written in full before, past what's left of the budget, as
+    // its key and type alone, not built again (see MAX_CITATION_ITEM_DATA)
+    const size = itemDataBudget?.sizes.get(key);
+    const trim = size !== undefined && size > itemDataBudget!.left;
     // As citeproc gets it here, for Zotero's, where it refreshes the field
-    const itemData = withNamesAsRead(buildItemData(entry));
+    const itemData = trim ? { type: mapBibtexTypeToCSL(entry.type) } : withNamesAsRead(buildItemData(entry));
     itemData['citation-key'] = key;        // preserve citekey for round-trip
 
     // Defect 4: assign stable id via itemIdMap
@@ -349,20 +353,13 @@ function buildCitationFieldCode(
       itemData.id = itemId;
     }
 
-    let written: typeof itemData = itemData;
     if (itemDataBudget) {
-      const size = itemDataBudget.sizes.get(key);
-      if (size === undefined) {
-        itemDataBudget.sizes.set(key, JSON.stringify(itemData).length);
-      } else if (size > itemDataBudget.left) {
-        written = { id: itemData.id, type: itemData.type, 'citation-key': key };
-        itemDataBudget.trimmed = true;
-      } else {
-        itemDataBudget.left -= size;
-      }
+      if (size === undefined) itemDataBudget.sizes.set(key, JSON.stringify(itemData).length);
+      else if (trim) itemDataBudget.trimmed = true;
+      else itemDataBudget.left -= size;
     }
 
-    const citationItem: CiteprocCitationItem = { id: written.id, itemData: written };
+    const citationItem: CiteprocCitationItem = { id: itemData.id, itemData };
     if (suppressAuthorKeys?.has(key)) {
       citationItem['suppress-author'] = true;
     }

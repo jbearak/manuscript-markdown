@@ -3292,6 +3292,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Mermaid extension draws in the color theme (manuscriptMarkdown.
   // previewDiagrams); a figure's caption is around it either way.
   const hostFence = md.renderer.rules.fence;
+  const diagramSvgLeft = new WeakMap<Token[], number>();
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
   // The SVG at the size its fence's fig-width and fig-height give it, as
@@ -3325,11 +3326,13 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     let result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     // The SVG this render's diagrams may still draw, as export's (see
-    // MAX_DOCUMENT_DIAGRAM_SVG): a cached diagram is drawn again in each place
+    // MAX_DOCUMENT_DIAGRAM_SVG): a cached diagram is drawn again in each
+    // place. Kept by the parse's tokens, which each parse makes anew, as a
+    // host can render again with the same env
     if (result.ok) {
-      const left: number = env.manuscriptDiagramSvgLeft ?? MAX_DOCUMENT_DIAGRAM_SVG;
+      const left = diagramSvgLeft.get(tokens) ?? MAX_DOCUMENT_DIAGRAM_SVG;
       if (result.svg.length > left) result = { ok: false as const, error: TOO_MUCH_DIAGRAM_SVG };
-      else env.manuscriptDiagramSvgLeft = left - result.svg.length;
+      else diagramSvgLeft.set(tokens, left - result.svg.length);
     }
     if (result.ok) {
       const kind = result.kind[0].toUpperCase() + result.kind.slice(1);

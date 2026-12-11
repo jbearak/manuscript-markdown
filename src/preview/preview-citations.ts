@@ -471,10 +471,11 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
     return '<span class="manuscript-markdown-citation-item">' + text + source + links + '</span>';
   };
   const items = [...new Set(keys)].map(item);
-  const length = items.reduce((n, html) => n + html.length, 0);
+  const open = '<span class="manuscript-markdown-citation-popup" aria-hidden="true">';
+  const length = items.reduce((n, html) => n + html.length, open.length + '</span>'.length);
   if (length > popups.left) return '';
   popups.left -= length;
-  return '<span class="manuscript-markdown-citation-popup" aria-hidden="true">' + items.join('') + '</span>';
+  return open + items.join('') + '</span>';
 }
 
 /** A citation's HTML: what the engine shows of it (see citationShown), as

@@ -806,8 +806,10 @@ describe('the SVG a document\'s diagrams draw', () => {
     const html = md.render(copies(fit + 20));
     expect(html.match(/<div class="manuscript-mermaid /g)?.length).toBe(fit);
     expect(html.match(/would draw more than 32 million characters of SVG/g)?.length).toBe(20);
-    // Each render its own
-    expect(md.render(copies(1)).match(/<div class="manuscript-mermaid /g)?.length).toBe(1);
+    // Each render its own, with the same env too
+    const env = {};
+    md.render(copies(fit), env);
+    expect(md.render(copies(1), env).match(/<div class="manuscript-mermaid /g)?.length).toBe(1);
   }, 60000);
 
   it('writes in export no more than its share, and the rest as code with a warning', () => {

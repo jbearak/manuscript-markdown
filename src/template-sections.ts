@@ -808,14 +808,21 @@ export function addTemplateSectionParts(
   const parts = [...sections.parts].filter(([, part]) => templateNumbering || !part.numberingOnly);
   for (const [path] of parts) {
     let free = path;
-    const m = /^(.*?)(\d*)(\.[^./]*)?$/.exec(path)!;
     if (taken(free)) {
-      const name = m[1] + '\0' + (m[3] ?? '');
+      // Its name as stem, number and extension, the extension its last
+      // segment's from its last dot, read from the end, as a regex tried
+      // from each digit of a long run of them took quadratic time
+      const dot = path.lastIndexOf('.');
+      const end = dot > path.lastIndexOf('/') ? dot : path.length;
+      let start = end;
+      while (start > 0 && path.charCodeAt(start - 1) >= 48 && path.charCodeAt(start - 1) <= 57) start--;
+      const stem = path.slice(0, start), digits = path.slice(start, end), ext = path.slice(end);
+      const name = stem + '\0' + ext;
       // Not from a number past those counting up by one reaches, where n++
       // would leave n as it is
-      const own = m[2] ? parseInt(m[2], 10) : 1;
+      const own = digits ? parseInt(digits, 10) : 1;
       let n = Math.max(own < 2 ** 52 ? own : 1, next.get(name) ?? 0);
-      for (; taken(free = m[1] + n + (m[3] ?? '')); n++);
+      for (; taken(free = stem + n + ext); n++);
       next.set(name, n + 1);
     }
     paths.set(path, free);

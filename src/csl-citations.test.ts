@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
 import JSZip from 'jszip';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import {
@@ -1401,6 +1401,15 @@ describe('the item data an export\'s citations hold', () => {
     const full = xml.split(title).length - 1;
     expect(full).toBeGreaterThan(200);
     expect(full).toBeLessThan(400);
+    // Not built again past the budget, only to be dropped
+    const engine = await import('./citation-engine');
+    const build = spyOn(engine, 'buildItemData');
+    try {
+      await convertMdToDocx(md, { bibtex });
+      expect(build.mock.calls.filter(([entry]) => entry.key === 'long2020').length).toBeLessThan(400);
+    } finally {
+      build.mockRestore();
+    }
     const { markdown, bibtex: read } = await convertDocx(docx);
     expect(markdown.match(/\[@long2020\]/g)?.length).toBe(400);
     expect(read).toContain(title);

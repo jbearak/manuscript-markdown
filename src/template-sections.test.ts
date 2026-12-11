@@ -292,6 +292,17 @@ describe('a template of many parts', () => {
     expect(zip.file('word/media/p49999.png')).not.toBeNull();
   });
 
+  it('reads a long run of digits in a part\'s name in linear time', () => {
+    // A regex tried from each digit took quadratic time
+    const digits = '1'.repeat(200_000);
+    const zip = new JSZip();
+    zip.file('word/media/x' + digits + '.png', 'export');
+    const start = performance.now();
+    addTemplateSectionParts(zip, sections(['word/media/x' + digits + '.png', 'word/' + digits + '/a.xml']), 1, new Map(), false);
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(zip.file('word/media/x1.png')).not.toBeNull();
+  });
+
   it('gives parts whose paths the export holds the next free ones, each once', () => {
     // As each searched from its own number up past those given before it
     const zip = new JSZip();
