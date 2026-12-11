@@ -23,6 +23,14 @@ export function readBibIfRegular(p: string): string | undefined {
   return stat.isFile() ? readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES).toString('utf8') : undefined;
 }
 
+function isSymlinkSync(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /** Write an output file. --force replaces a symlink at `target` with the
  *  file, as one a folder holds can point anywhere, and writing through it
  *  would write over that file instead; O_NOFOLLOW refuses a link that
@@ -309,7 +317,10 @@ async function runDocxToMd(options: CliOptions) {
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
   // (Without --force, assertNoDocxToMdConflicts above would have thrown.)
-  const existingBibtex = readBibIfRegular(bibPath);
+  // Not through a symlink, which writeOutputFile replaces with a regular
+  // file: merged into it, the text of whatever the link leads to would be
+  // copied, verbatim, into the folder the .docx came in
+  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,

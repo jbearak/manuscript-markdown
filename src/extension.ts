@@ -55,6 +55,7 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	mayMergeExistingBibliography,
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
 import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
@@ -718,6 +719,8 @@ export function activate(context: vscode.ExtensionContext) {
 				const existingMdUri = vscode.Uri.file(basePath + '.md');
 				let preferredBibliographyPath: string | undefined;
 				let existingBibtex: string | undefined;
+				// Where existingBibtex was read, for the check before writing
+				let existingBibPath: string | undefined;
 				// A regular file, as the .md beside a .docx can be a FIFO or
 				// /dev/zero, whose read never ends
 				if (await regularFileExists(existingMdUri.fsPath)) {
@@ -727,7 +730,8 @@ export function activate(context: vscode.ExtensionContext) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
 						if (resolved !== undefined) {
 							preferredBibliographyPath = metadata.bibliography;
-							existingBibtex = resolved;
+							existingBibtex = resolved.text;
+							existingBibPath = resolved.path;
 						}
 					}
 				}
@@ -737,18 +741,20 @@ export function activate(context: vscode.ExtensionContext) {
 					// conflict dialog, but the cost is a single file read and the
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
-					existingBibtex = await regularFileExists(existingBibUri.fsPath)
-						? readDocumentFile(existingBibUri.fsPath)
-						: undefined;
+					if (await regularFileExists(existingBibUri.fsPath)) {
+						existingBibtex = readDocumentFile(existingBibUri.fsPath);
+						existingBibPath = existingBibUri.fsPath;
+					}
 				}
-				const result = await convertDocx(data, format, {
+				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
-					existingBibtex,
+					existingBibtex: bibtex,
 					preferredBibliographyPath,
 					pipeTableMaxLineWidthDefault: pipeTableMaxLineWidth,
 					gridTableMaxLineWidthDefault: gridTableMaxLineWidth,
 				});
+				let result = await convert(existingBibtex);
 				let mdUri = vscode.Uri.file(basePath + '.md');
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
@@ -837,12 +843,24 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				}
 
+				// Converted again without the bibliography read, where it came from
+				// outside the folder and the workspace and isn't the file written
+				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
+					existingBibPath,
+					bibUri.fsPath,
+					unlinkBeforeWrite && bibIsSymlink,
+					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
+				)) {
+					result = await convert(undefined);
+				}
+
 				if (unlinkBeforeWrite) {
 					// Only unlink files that are actually symlinks; non-symlink files
 					// (e.g. when scenario === 'both' but only one is a symlink) are
 					// left in place and overwritten normally.
 					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
-					if (bibIsSymlink) { await fs.promises.unlink(bibUri.fsPath); }
+					// Not where converting again left no bibliography to write
+					if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
 				}
 
 				const mdData = new TextEncoder().encode(result.markdown);
@@ -1611,7 +1629,7 @@ function workspaceRootPath(): string | undefined {
 	return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<string | undefined> {
+async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<{ path: string; text: string } | undefined> {
 	const resolved = await resolveExistingBibliographyPath(
 		bibliography,
 		mdDir,
@@ -1619,7 +1637,7 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return readDocumentFile(resolved);
+	return { path: resolved, text: readDocumentFile(resolved) };
 }
 
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a

@@ -468,6 +468,27 @@ test.skipIf(process.platform === 'win32')('DOCX→MD --force writes no .md where
   }
 });
 
+// A folder's .bib can link to any file, whose text the merge kept as
+// written in the regular file --force puts in the link's place
+test.skipIf(process.platform === 'win32')('DOCX→MD --force merges nothing from a sidecar .bib it replaces as a symlink', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-outside-'));
+  try {
+    const secret = path.join(outside, 'secret.txt');
+    fs.writeFileSync(secret, 'machine example.com password hunter2\n');
+    fs.copyFileSync(path.join(__dirname, '..', 'test', 'fixtures', 'sample.docx'), path.join(tempDir, 'paper.docx'));
+    fs.symlinkSync(secret, path.join(tempDir, 'paper.bib'));
+    await runCli([path.join(tempDir, 'paper.docx'), '--force']);
+    const bib = fs.readFileSync(path.join(tempDir, 'paper.bib'), 'utf8');
+    expect(bib).toContain('@article{');
+    expect(bib).not.toContain('hunter2');
+    expect(fs.readFileSync(secret, 'utf8')).toContain('hunter2');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 // A folder can hold its output's name as a symlink to a file elsewhere,
 // which --force wrote through, over that file
 test.skipIf(process.platform === 'win32')('--force replaces an output that is a symlink, leaving the file it points to', async () => {
