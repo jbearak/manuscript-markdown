@@ -23,7 +23,8 @@ describe('the text a .dta writes', () => {
     expect(() => parseDta(labelled(60), { path: 'l.dta' }, undefined, text)).toThrow(/would write more than 64 million characters/);
     expect(text.left).toBe(50_000);
     expect(parseDta(labelled(40), { path: 'l.dta' }, undefined, text)).toContain('<td data-mm-kind="label">zzz');
-    expect(text.left).toBe(50_000 - 40 * 1000);
+    // Each label, and the header's name, v
+    expect(text.left).toBe(50_000 - 40 * 1000 - 1);
   });
 
   it('charges a label\'s text before escaping', () => {
@@ -31,9 +32,11 @@ describe('the text a .dta writes', () => {
       valueLabels: { amp: new Map([[1, '&'.repeat(1000)]]) },
       variables: [{ name: 'v', type: 'byte', valueLabels: 'amp', values: Array.from({ length: 10 }, () => 1) }],
     });
-    const text = { left: 10_000 };
+    // Its header, the variable's name, too
+    const text = { left: 10_001 };
     expect(parseDta(data, { path: 'a.dta' }, undefined, text)).toContain('&amp;&amp;');
     expect(text.left).toBe(0);
+    expect(() => parseDta(data, { path: 'a.dta' }, undefined, { left: 10_000 })).toThrow(/would write more than/);
   });
 
   it('refuses one past the document\'s limit through an embed', async () => {

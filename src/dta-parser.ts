@@ -77,10 +77,12 @@ export function parseDta(
     }
     bodyStartIdx = headerCount;
   } else {
-    // Default: variable names as header
+    // Default: variable names as header, charged as cells are
     headerRows = [
       variables.map(v => ({ html: escapeHtml(v.name), chars: v.name.length, kind: 'text' }))
     ];
+    for (const cell of headerRows[0]) written += cell.chars;
+    if (text && written > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
     bodyStartIdx = 0;
   }
 

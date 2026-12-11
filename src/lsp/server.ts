@@ -128,8 +128,10 @@ interface ResolvedSymbol {
 
 /** The most bytes of .bib files bibCache holds the parsed data of: each
  *  is at most MAX_BIBLIOGRAPHY_BYTES, but a workspace symbol search reads
- *  every .bib in the workspace, and a workspace can hold hundreds */
-const MAX_BIB_CACHE_BYTES = 128 * 1_048_576;
+ *  every .bib in the workspace, and a workspace can hold hundreds. Parsed,
+ *  a .bib takes some 40 times its size, so no more than one of the largest,
+ *  as parsing one takes anyway */
+const MAX_BIB_CACHE_BYTES = MAX_BIBLIOGRAPHY_BYTES;
 
 const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.read, MAX_BIB_CACHE_BYTES);
 
