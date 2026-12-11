@@ -1201,8 +1201,9 @@ function hostsIn(markdown: string, text: string, own: RunFormatting, limit: numb
  *  export writes a citation whose key is missing as its text, give that
  *  text back; undefined where they don't, as for [@a,p. 2]. Export runs a
  *  prefix's spaces together, and keeps one locator and one - for each key,
- *  the last, so [see  also @a] and [@a, p. 1; @a, p. 2] don't, nor does
- *  one with a line break in it. */
+ *  the last, which it writes at the key's first item (at each, before), so
+ *  [see  also @a] and [@a, p. 1; @a, p. 2] don't, nor does one with a line
+ *  break in it. */
 function citationKeyRanges(text: string, open: number, close: number): Array<[number, number]> | undefined {
   const inner = text.slice(open + 1, close);
   // A line break, which export would read as a backslash and a line's end,
@@ -1219,12 +1220,16 @@ function citationKeyRanges(text: string, open: number, close: number): Array<[nu
     if (item.markStart !== -1) raw.push([open + 1 + item.itemStart + item.markStart, open + 1 + item.itemEnd]);
     if (item.locator !== undefined) locators.set(item.key, item.locator);
     if (item.suppressed) suppressed.add(item.key);
-    return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key };
+    return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key, locator: item.locator || undefined };
   });
-  // Each key's locator at its first item, as export writes them (see locatorsByItem)
-  const itemLocators = locatorsByItem(items.map(({ key }) => key), locators);
-  return '[' + items.map(({ prefix, key }, i) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
-    + (itemLocators[i] ? ', ' + itemLocators[i] : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
+  // Each key's locator at its first item, as export writes them (see
+  // locatorsByItem), or at each, as export wrote them before
+  const first = locatorsByItem(items.map(({ key }) => key), locators);
+  const atFirst = items.every(({ locator }, i) => locator === (first[i] || undefined));
+  const atEach = items.every(({ key, locator }) => locator === (locators.get(key) || undefined));
+  if (!atFirst && !atEach) return undefined;
+  return '[' + items.map(({ prefix, key, locator }) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
+    + (locator ? ', ' + locator : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
 }
 
 /** Whether a key of the citation from the [ at `open` to the ] at `close`

@@ -19902,6 +19902,19 @@ describe('Missing citation keys', () => {
   });
 
   test.each([
+    // As export writes a key cited again: its locator at its first item
+    'P [@a, p. 2; @a] Q',
+    // And as it wrote one before, at each
+    'P [@a, p. 2; @a, p. 2] Q',
+  ])('reads Word\'s text %s, of a missing key cited again, as a citation', async (text) => {
+    // With the note export writes of the key
+    const note = 'Citation data for @a was not found in the bibliography file.';
+    const para = (t: string) => '<w:p><w:r><w:t xml:space="preserve">' + t + '</w:t></w:r></w:p>';
+    const docx = await buildSyntheticDocx(wrapDocumentXml(para(text) + para(note)));
+    expect((await convertDocx(docx)).markdown.trim()).toBe(text + '\n\n' + note);
+  });
+
+  test.each([
     // Which export writes as a space, as Word shows it, where import reads
     // the line end in Word's text as one, after which it read no citation
     ['with a line end in its key', 'P [@a\nb] Q', 'P [@a b] Q\n\nCitation data for @a b was not found in the bibliography file.\n'],
