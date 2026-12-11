@@ -13633,6 +13633,12 @@ function paddingOutgrowsCells(rows: TableRow[], numCols: number): boolean {
   return rows.length * numCols > 1_000_000 + 4 * cells;
 }
 
+/** The most characters a table's lines may take padded to its columns'
+ *  widths: each line is padded to the widest cell in each column, so one
+ *  long cell over thousands of short rows would pad every row to its width.
+ *  A table past it is written unaligned, or as HTML, neither of which pads */
+const MAX_PADDED_TABLE_CHARS = 64_000_000;
+
 function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {
   if (maxLineWidth <= 0) return null;
   const rows = table.rows;
@@ -13762,6 +13768,8 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
         if (w > colWidths[ci]) colWidths[ci] = w;
       }
     }
+    // Unaligned where padding would take more than MAX_PADDED_TABLE_CHARS
+    if (colWidths.reduce((sum, w) => sum + w + 3, 1) * (rendered.length + 1) > MAX_PADDED_TABLE_CHARS) colWidths = undefined;
   }
 
   const formatPipeRow = (cells: { text: string; deferred: string[] }[]): string => {
@@ -14032,6 +14040,10 @@ function tryRenderGridTable(
       const totalWidth = colWidths.reduce((s, w) => s + w + 3, 1);
       if (totalWidth > maxLineWidth) return null;
     }
+    // Every line is as wide as the separator: HTML, where they'd take more
+    // than MAX_PADDED_TABLE_CHARS
+    const lineCount = rendered.reduce((n, rowCells) => n + 1 + maxOf(rowCells.map(cell => cell.lines.length)), 1);
+    if (colWidths.reduce((s, w) => s + w + 3, 1) * lineCount > MAX_PADDED_TABLE_CHARS) return null;
 
     // Build separator line; each column's alignment goes as colons at the
     // ends of its line under the header, or the top line without one
