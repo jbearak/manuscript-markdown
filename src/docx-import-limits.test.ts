@@ -132,6 +132,40 @@ describe('table spans and merges', () => {
     expect(markdown.length).toBeLessThan(1_000_000);
   });
 
+  // One long cell set its column's width, and every other row was padded
+  // to it: 20,000 characters over 4,000 rows wrote 160 million
+  const longOverShort = (rows: number) => '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + 'x'.repeat(20_000) + '</w:t><w:br/><w:t>y</w:t></w:r></w:p></w:tc></w:tr>'
+    + ('<w:tr>' + cell('r') + '</w:tr>').repeat(rows) + '</w:tbl>';
+  const custom = (props: Record<string, string>) => ({
+    'docProps/custom.xml': '<?xml version="1.0"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+      + Object.entries(props).map(([name, value], i) => '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="' + (i + 2) + '" name="' + name + '"><vt:lpwstr>' + value.replace(/"/g, '&quot;') + '</vt:lpwstr></property>').join('')
+      + '</Properties>',
+  });
+
+  test.each([
+    ['of any width', {}, { gridTableMaxLineWidth: 1e9 }],
+    ['stored as a grid table', custom({ MANUSCRIPT_TABLE_FORMATS: '{"0":"grid"}' }), {}],
+  ])('writes a grid table %s whose padding would take more than 64 million characters as HTML', async (_name, parts, options) => {
+    const { markdown } = await convertDocx(await docx(longOverShort(4000), parts), undefined, options);
+    expect(markdown).toContain('<table>');
+    expect(markdown.length).toBeLessThan(1_000_000);
+  });
+
+  test('keeps a grid table whose padding fits', async () => {
+    const { markdown } = await convertDocx(await docx(longOverShort(100), custom({ MANUSCRIPT_TABLE_FORMATS: '{"0":"grid"}' })));
+    expect(markdown).toContain('+' + '-'.repeat(20_002) + '+');
+  });
+
+  test('writes an aligned pipe table unaligned where its padding would take more than 64 million characters', async () => {
+    const table = (rows: number) => '<w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr>' + cell('x'.repeat(20_000)) + '</w:tr>' + ('<w:tr>' + cell('r') + '</w:tr>').repeat(rows) + '</w:tbl>';
+    const parts = custom({ MANUSCRIPT_TABLE_FORMATS: '{"0":"pipe"}', MANUSCRIPT_PIPE_TABLE_ALIGNED: '{"0":"true"}' });
+    const wide = await convertDocx(await docx(table(4000), parts));
+    expect(wide.markdown).toContain('\n| r |\n');
+    expect(wide.markdown.length).toBeLessThan(1_000_000);
+    const fits = await convertDocx(await docx(table(100), parts));
+    expect(fits.markdown).toContain('\n| r' + ' '.repeat(19_999) + ' |\n');
+  });
+
   // Each cell read the table's style from the table's children, all its
   // rows among them, and its column from the cells before it in its row
   test.each([

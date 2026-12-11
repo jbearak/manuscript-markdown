@@ -9,7 +9,7 @@ import MarkdownIt from 'markdown-it';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import { convertDocx } from '../converter';
 import { findCrossRefProblems, scanCrossRefLabels } from '../lsp/crossref-language';
-import { convertMdToDocx } from '../md-to-docx';
+import { convertMdToDocx, parseMd, promoteMermaidDiagrams } from '../md-to-docx';
 import { convertDocxToPdf } from '../pdf-export';
 import { FontSet } from '../pdf/fonts';
 import { compileSvg } from '../pdf/svg';
@@ -18,6 +18,7 @@ import { diagramFigure, diagramSize, sizedScale, withFigureOptions } from './cel
 import { parseFlowchart } from './flowchart-parse';
 import { MAX_NODES } from './flowchart-render';
 import { isMermaidInfo, renderMermaid, type MermaidDiagram } from './index';
+import { MAX_DOCUMENT_DIAGRAM_SVG } from './info';
 import { sceneToPng } from './raster';
 import type { Scene, Shape } from './scene';
 import { diagramMetadata, diagramSource, fenceMarkdown } from './source';
@@ -787,5 +788,42 @@ describe('captions', () => {
     expect(await edited(d => d.replace('>Patient <', () => '>Costs $&amp; $' + '$ <'))).toBe(md.replace('"Patient *flow*"', () => "'Costs $& \\$\\$ *flow*'"));
     expect(await edited(d => d.replace(/<w:p [^>]*><w:pPr><w:pStyle w:val="Caption"\/>.*?<\/w:p>/s, ''))).toBe('Intro.\n\n' + flow('%%| fig-alt: Arms\n') + '\n\nSee Figure 1.\n');
     expect(await edited(d => d, s => s.replace(/%%\| (?:label|fig-cap)[^\n]*\n/g, ''))).toBe(md.replace('"Patient *flow*"', "'Patient *flow*'").replace('%%| label: fig-flow\n%%| fig-cap: \'Patient *flow*\'\n%%| fig-alt: Arms\n', '%%| label: fig-flow\n%%| fig-cap: \'Patient *flow*\'\n%%| fig-alt: Arms\n'));
+  });
+});
+
+describe('the SVG a document\'s diagrams draw', () => {
+  // Each fence is bounded, but a document can repeat one: 300 copies of a
+  // flowchart took 90 seconds to export, and 285 MB of the preview's HTML
+  const chart = 'flowchart TD\n' + Array.from({ length: 120 }, (_, i) => '  n' + i + '["' + 'label text '.repeat(20) + i + '"] --> n' + (i + 1)).join('\n') + '\n';
+  const copies = (n: number) => ('```mermaid\n' + chart + '```\n\n').repeat(n);
+
+  it('draws in the preview no more than 32 million characters, and shows the rest as code', () => {
+    const size = draw(chart).svg.length;
+    const fit = Math.floor(MAX_DOCUMENT_DIAGRAM_SVG / size);
+    const md = new MarkdownIt({ html: true }) as ManuscriptMarkdownIt;
+    md.manuscriptDiagrams = s => { const r = renderMermaid(s); return r.ok ? { ok: true, svg: r.diagram.svg, kind: r.diagram.kind } : r; };
+    md.use(manuscriptMarkdownPlugin);
+    const html = md.render(copies(fit + 20));
+    expect(html.match(/<div class="manuscript-mermaid /g)?.length).toBe(fit);
+    expect(html.match(/would draw more than 32 million characters of SVG/g)?.length).toBe(20);
+    // Each render its own, with the same env, or the same parse's tokens
+    // again, as a host renders them from its cache
+    const env = {};
+    md.render(copies(fit), env);
+    expect(md.render(copies(1), env).match(/<div class="manuscript-mermaid /g)?.length).toBe(1);
+    const tokens = md.parse(copies(fit), {});
+    expect(md.renderer.render(tokens, md.options, {}).match(/<div class="manuscript-mermaid /g)?.length).toBe(fit);
+    expect(md.renderer.render(tokens, md.options, {}).match(/<div class="manuscript-mermaid /g)?.length).toBe(fit);
+  }, 60000);
+
+  it('writes in export no more than its share, and the rest as code with a warning', () => {
+    // As drawn, without the source export's SVG carries, as the preview charges it
+    const size = draw(chart).svg.length;
+    const warnings: string[] = [];
+    const tokens = parseMd(copies(5));
+    promoteMermaidDiagrams(tokens, warnings, undefined, 3 * size + 10);
+    expect(tokens.filter(t => t.runs?.[0]?.diagram).length).toBe(3);
+    expect(tokens.filter(t => t.type === 'code_block').length).toBe(2);
+    expect(warnings.filter(w => w.includes('would draw more than 32 million characters of SVG'))).toHaveLength(2);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { deflateRawSync } from 'zlib';
-import { checkZipWithinBudgetSync, loadZipWithinBudget, readsAsText, type ZipBudget } from './zip-budget';
+import { checkZipWithinBudgetSync, loadZipWithinBudget, MAX_ZIP_ENTRIES, readsAsText, type ZipBudget } from './zip-budget';
 import { convertMdToDocx } from './md-to-docx';
 
 async function zipOf(parts: Record<string, Uint8Array | string>): Promise<Uint8Array> {
@@ -67,6 +67,30 @@ describe('loadZipWithinBudget', () => {
     expect(dense.length).toBeLessThan(100_000);
     await expect(loadZipWithinBudget(dense)).rejects.toThrow(/times its compressed size/);
   }, 30_000);
+});
+
+describe('the parts of an archive', () => {
+  // JSZip keeps an object for each, which no inflation counts: a 90 MB
+  // archive of a million empty parts took 3.4 GB to load
+  const archive = async (parts: number) => {
+    const zip = new JSZip();
+    for (let i = 0; i < parts; i++) zip.file('p' + i, '');
+    return zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+  };
+
+  test('loads one of 50,000 and refuses one of more before reading it', async () => {
+    expect(Object.keys((await loadZipWithinBudget(await archive(MAX_ZIP_ENTRIES))).files).length).toBe(MAX_ZIP_ENTRIES);
+    await expect(loadZipWithinBudget(await archive(MAX_ZIP_ENTRIES + 1))).rejects.toThrow('The document has more than 50000 parts');
+  }, 60000);
+
+  test('refuses one whose count says fewer than it holds, as JSZip reads them all', async () => {
+    const data = await archive(MAX_ZIP_ENTRIES + 1);
+    const eocd = data.length - 22;
+    expect([data[eocd], data[eocd + 1], data[eocd + 2], data[eocd + 3]]).toEqual([0x50, 0x4b, 0x05, 0x06]);
+    data[eocd + 8] = data[eocd + 10] = 1;
+    data[eocd + 9] = data[eocd + 11] = 0;
+    await expect(loadZipWithinBudget(data)).rejects.toThrow('more than 50000 parts');
+  }, 60000);
 });
 
 describe('checkZipWithinBudgetSync', () => {

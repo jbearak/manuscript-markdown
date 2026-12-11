@@ -1,9 +1,10 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { MAX_DOCUMENT_EMBED_INPUT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap, type LineMapSegment } from './preview/line-map';
 import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
+import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
@@ -58,10 +59,12 @@ export interface EmbedOptions {
 }
 
 /** What a document's embeds may still do: write `left` cells and line
- *  breaks, and read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given) */
+ *  breaks, read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given),
+ *  and write `text` characters of cell text (MAX_DOCUMENT_EMBED_TEXT) */
 export interface EmbedBudget {
   left: number;
   input?: number;
+  text?: number;
 }
 
 /** The most cells, and line breaks in them, all of a document's embeds
@@ -180,9 +183,23 @@ function unquote(s: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Render HtmlTableMeta as an HTML <table> string.
+ * Render HtmlTableMeta as an HTML <table> string. Its cells' text is
+ * charged to `text` first, and a table with more than is left throws
+ * (see MAX_DOCUMENT_EMBED_TEXT): a workbook's shared string is one string
+ * in each cell's run until it's written.
  */
-export function renderHtmlTable(meta: HtmlTableMeta): string {
+export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): string {
+  if (text) {
+    let chars = 0;
+    for (const row of meta.rows) {
+      for (const cell of row.cells) {
+        for (const run of cell.runs) chars += run.text.length;
+        chars += cell.source?.sourceFormat?.length ?? 0;
+      }
+    }
+    if (chars > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+    text.left -= chars;
+  }
   const headerRows = meta.rows.filter(r => r.header);
   const bodyRows = meta.rows.filter(r => !r.header);
 
@@ -361,11 +378,18 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   if (!EMBED_FORMATS.has(ext)) {
     return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
   }
+  // Nor through a symlink to a file of another format: the folder a
+  // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
+  // text reads as a table of one column, shown and exported
+  if (linksToOtherFormat(absolutePath, ext)) {
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it links to a file that isn\u2019t ' + escapeHtml(ext) + '</strong></p>';
+  }
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, options?.maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
   // the largest .dta, where a setting allows a larger one
   const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (options?.maxDtaFileSize ?? 0)) };
+  const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
   let data: Uint8Array | null;
   try {
     data = resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
@@ -389,15 +413,15 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   try {
     switch (ext) {
       case '.csv':
-        return resolveDelimited(data, ',', directive);
+        return resolveDelimited(data, ',', directive, text);
       case '.tsv':
-        return resolveDelimited(data, '\t', directive);
+        return resolveDelimited(data, '\t', directive, text);
       case '.xlsx':
-        return resolveXlsx(data, directive, input);
+        return resolveXlsx(data, directive, input, text);
       case '.md':
         return resolveMd(data);
       case '.dta':
-        return dtaParser().parseDta(data, directive, options?.maxDtaFileSize);
+        return dtaParser().parseDta(data, directive, options?.maxDtaFileSize, text);
       default:
         return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
     }
@@ -406,10 +430,25 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 ' + escapeHtml(msg) + '</strong></p>';
   } finally {
     budget.input = input.left;
+    budget.text = text.left;
   }
 }
 
-function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedDirective): string {
+/** Whether `absolutePath` resolves, through symlinks, to a file whose
+ *  extension isn't `ext`. Not where it can't be resolved, as one that's
+ *  missing, which its read reports */
+function linksToOtherFormat(absolutePath: string, ext: string): boolean {
+  let target: string;
+  try {
+    target = realpathSync(absolutePath);
+  } catch {
+    return false;
+  }
+  const name = target.replace(/^.*[\\/]/, '').toLowerCase();
+  return !name.endsWith(ext);
+}
+
+function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedDirective, text: { left: number }): string {
   const content = new TextDecoder().decode(data);
   const rows = parseCsv(content, delimiter);
   if (rows.length === 0) {
@@ -417,17 +456,17 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   }
   const headerCount = directive.headers ?? 1;
   const meta = csvToHtmlTableMeta(rows, headerCount);
-  return renderHtmlTable(meta);
+  return renderHtmlTable(meta, text);
 }
 
-function resolveXlsx(data: Uint8Array, directive: EmbedDirective, input: { left: number }): string {
+function resolveXlsx(data: Uint8Array, directive: EmbedDirective, input: { left: number }, text: { left: number }): string {
   const meta = xlsxParser().parseXlsx(data, {
     sheet: directive.sheet,
     range: directive.range,
     headers: directive.headers,
     input,
   });
-  return renderHtmlTable(meta);
+  return renderHtmlTable(meta, text);
 }
 
 /**

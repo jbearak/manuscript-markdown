@@ -38,7 +38,7 @@ import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
-import { bibliographyHtml, citationHtml, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
+import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
@@ -46,7 +46,7 @@ import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
 import { diagramFigure, diagramSize, sizedScale, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
-import { isMermaidInfo } from '../mermaid/info';
+import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptColors?: ColorScheme;
@@ -2575,7 +2575,10 @@ function citationsRule(state: StateCore): void {
     if (!htmls) {
       void citations.bibliography;
       // As written, where export's pre-scan can't read the document
-      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations)) : [];
+      // Their popups made with one budget, each key's item once (see
+      // MAX_DOCUMENT_POPUP_CHARS)
+      const popups = citationPopups();
+      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations, popups)) : [];
     }
     return htmls[at];
   };
@@ -3289,6 +3292,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Mermaid extension draws in the color theme (manuscriptMarkdown.
   // previewDiagrams); a figure's caption is around it either way.
   const hostFence = md.renderer.rules.fence;
+  // The SVG this render's diagrams may still draw, fresh at each render,
+  // as a host renders a parse's tokens again from its cache
+  let diagramSvgLeft = MAX_DOCUMENT_DIAGRAM_SVG;
+  const render = md.renderer.render;
+  md.renderer.render = function (tokens, options, env) {
+    diagramSvgLeft = MAX_DOCUMENT_DIAGRAM_SVG;
+    return render.call(this, tokens, options, env);
+  };
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
   // The SVG at the size its fence's fig-width and fig-height give it, as
@@ -3319,8 +3330,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       }
     }
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
+    let result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
+    // The SVG this render's diagrams may still draw, as export's (see
+    // MAX_DOCUMENT_DIAGRAM_SVG): a cached diagram is drawn again in each
+    // place
+    if (result.ok) {
+      if (result.svg.length > diagramSvgLeft) result = { ok: false as const, error: TOO_MUCH_DIAGRAM_SVG };
+      else diagramSvgLeft -= result.svg.length;
+    }
     if (result.ok) {
       const kind = result.kind[0].toUpperCase() + result.kind.slice(1);
       // Open Diagram, on its right-click menu and as a button, where the

@@ -885,7 +885,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   return itemData;
 }
 
-function mapBibtexTypeToCSL(bibtexType: string): string {
+export function mapBibtexTypeToCSL(bibtexType: string): string {
   switch (bibtexType.toLowerCase()) {
     case 'article': return 'article-journal';
     case 'book': return 'book';

@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { convertMdToDocx } from './md-to-docx';
+import { addTemplateSectionParts, type TemplateSections } from './template-sections';
 import { convertDocx } from './converter';
 import { fastestRunAsync } from './test-timing';
 import { documentCompatibilityProblems } from './markup-compatibility-check';
@@ -272,6 +273,48 @@ function namespaceProblems(xml: string): { problems: string[]; names: Array<[str
 }
 
 const ALL_HEADERS = 'header:even=EVEN HEADER header:default=RUNNING HEAD footer:even=EVEN FOOTER footer:default=Page { PAGE }1 header:first=FIRST HEADER footer:first=FIRST FOOTER';
+
+describe('a template of many parts', () => {
+  const sections = (paths: string[]): TemplateSections => ({
+    references: '', titlePg: false, pgNumType: { first: '', others: '' }, evenAndOddHeaders: false, relationships: [],
+    parts: new Map(paths.map(path => [path, { data: PNG, byExtension: true, numberingOnly: false }])),
+    numIds: new Set(), customProperties: [],
+  });
+
+  // Each part looked through every path given before it: 50,000 took
+  // seconds, a billion steps
+  it('gives each of 50,000 parts its path in linear time', () => {
+    const paths = Array.from({ length: 50_000 }, (_, i) => 'word/media/p' + i + '.png');
+    const zip = new JSZip();
+    const start = performance.now();
+    addTemplateSectionParts(zip, sections(paths), 1, new Map(), false);
+    expect(performance.now() - start).toBeLessThan(5000);
+    expect(zip.file('word/media/p49999.png')).not.toBeNull();
+  });
+
+  it('reads a long run of digits in a part\'s name in linear time', () => {
+    // A regex tried from each digit took quadratic time
+    const digits = '1'.repeat(200_000);
+    const zip = new JSZip();
+    zip.file('word/media/x' + digits + '.png', 'export');
+    const start = performance.now();
+    addTemplateSectionParts(zip, sections(['word/media/x' + digits + '.png', 'word/' + digits + '/a.xml']), 1, new Map(), false);
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(zip.file('word/media/x1.png')).not.toBeNull();
+  });
+
+  it('gives parts whose paths the export holds the next free ones, each once', () => {
+    // As each searched from its own number up past those given before it
+    const zip = new JSZip();
+    for (let i = 1; i <= 3; i++) zip.file('word/media/image' + i + '.png', 'export');
+    const paths = ['word/media/image1.png', 'word/media/image2.png', 'word/media/image.png', 'word/media/image5.png', 'word/media/image' + '9'.repeat(30) + '.png'];
+    addTemplateSectionParts(zip, sections(paths), 1, new Map(), false);
+    const media = Object.keys(zip.files).filter(name => name.startsWith('word/media/') && !zip.files[name].dir).sort();
+    expect(media).toEqual(['word/media/image' + '9'.repeat(30) + '.png', 'word/media/image.png', 'word/media/image1.png', 'word/media/image2.png', 'word/media/image3.png',
+      'word/media/image4.png', 'word/media/image5.png', 'word/media/image6.png'].sort());
+    for (let i = 1; i <= 3; i++) expect(zip.file('word/media/image' + i + '.png')).not.toBeNull();
+  });
+});
 
 describe('a template\'s headers and footers', () => {
   it('go into the export with their relationships, images and content types', async () => {

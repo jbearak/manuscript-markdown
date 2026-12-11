@@ -1,5 +1,5 @@
 import { citationStyleName, createCitationEngineLocal } from './citation-engine';
-import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
+import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
@@ -14,7 +14,7 @@ import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
 import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
-import { isMermaidInfo } from './mermaid/info';
+import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from './mermaid/info';
 import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
@@ -577,6 +577,7 @@ export interface DocxGenState {
   missingKeys: Set<string>;
   citationIds: Set<string>;
   citationItemIds: Map<string, string | number>;
+  citationItemData?: CitationItemDataBudget; // the item data citation fields have written (see MAX_CITATION_ITEM_DATA)
   timezone?: string; // UTC offset from frontmatter (e.g. "-05:00")
   replyRanges: Array<{replyId: number; parentId: number}>;
   nextParaId: number;
@@ -598,6 +599,7 @@ export interface DocxGenState {
   imageRelationships: Map<string, { rId: string; mediaPath: string }>; // dedup key (absPath + '\0' + syntax) -> { rId, media path }
   imageMediaPaths: Map<string, string>; // absPath -> mediaPath (for binary dedup across syntaxes)
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
+  imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
@@ -1653,8 +1655,12 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += noteReferenceXml(run.footnoteLabel || '', state, state.noteRevision, highlightRPr(run));
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
-        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)));
+        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData);
       xml += result.xml;
+      if (state.citationItemData?.trimmed && !state.citationItemData.warned) {
+        state.citationItemData.warned = true;
+        state.warnings.push(CITATION_ITEM_DATA_WARNING);
+      }
       if (result.warning) state.warnings.push(result.warning);
       if (result.missingKeys) {
         for (const k of result.missingKeys) state.missingKeys.add(k);
@@ -1782,8 +1788,9 @@ function withoutCommentMarkers(xml: string, ids: ReadonlySet<number>): string {
  * code block it is, with a warning saying why. A fence in a list or a
  * quote, which export doesn't write as code, or in a note, stays as it is.
  * Its text is in `font`, the frontmatter's diagram-font, or else Calibri.
+ * One past what's left of `svgLeft`, characters of SVG, stays code too.
  */
-export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string): void {
+export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string, svgLeft = MAX_DOCUMENT_DIAGRAM_SVG): void {
   let styleDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -1798,9 +1805,18 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
       continue;
     }
     const { scene, kind } = result.diagram;
-    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     const info = token.language ?? 'mermaid';
-    const svg = sceneToSvg(scene, diagramMetadata(info, code));
+    const metadata = diagramMetadata(info, code);
+    const svg = sceneToSvg(scene, metadata);
+    // Charged as drawn, without the source it carries, as the preview
+    // charges it (see MAX_DOCUMENT_DIAGRAM_SVG)
+    const drawn = svg.length - ('<metadata>' + metadata + '</metadata>').length;
+    if (drawn > svgLeft) {
+      warnings.push('A Mermaid diagram is written as code: ' + TOO_MUCH_DIAGRAM_SVG + '.');
+      continue;
+    }
+    svgLeft -= drawn;
+    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     // A figure, where its options give it a figure's label, its caption
     // read as an image's alt text, as import reads Word's back
     const figure = diagramFigure(code);
@@ -2005,7 +2021,11 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   if (!width || !height) {
     const data = state.imageBinaries.get(imgEntry.mediaPath);
     if (data) {
-      const intrinsic = readImageDimensions(data, ext);
+      let intrinsic = state.imageDimensions?.get(imgEntry.mediaPath);
+      if (intrinsic === undefined) {
+        intrinsic = readImageDimensions(data, ext);
+        state.imageDimensions?.set(imgEntry.mediaPath, intrinsic);
+      }
       if (intrinsic) {
         const dims = computeMissingDimension({ width, height }, intrinsic);
         width = dims.width;
@@ -5210,6 +5230,7 @@ export async function convertMdToDocx(
     missingKeys: new Set(),
     citationIds: new Set(),
     citationItemIds: new Map(),
+    citationItemData: citationItemDataBudget(),
     timezone: frontmatter.timezone,
     replyRanges: [],
     // Start document paraIds at a high offset to avoid collisions with template-
@@ -5233,6 +5254,7 @@ export async function convertMdToDocx(
     imageRelationships: new Map(),
     imageMediaPaths: new Map(),
     imageFailures: new Map(),
+    imageDimensions: new Map(),
     imageBinaries: new Map(),
     imageFormats: new Map(),
     noteImageFormats: new Map(),

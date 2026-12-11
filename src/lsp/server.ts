@@ -79,6 +79,7 @@ import {
 	scanCitationUsages,
 	uriToFsPath,
 	escapeMarkdownLinks,
+	LruCache,
 } from './citekey-language';
 import { maxOf } from '../arrays';
 import {
@@ -113,6 +114,9 @@ let workspaceRootPaths: string[] = [];
 interface CachedBibData extends ParsedBibData {
 	mtimeMs: number;
 	size: number;
+	/** The bytes read, which the cache weighs: more than `size` where the
+	 *  file grew after its stat */
+	read: number;
 }
 
 interface ResolvedSymbol {
@@ -122,7 +126,14 @@ interface ResolvedSymbol {
 	bibPath?: string;
 }
 
-const bibCache = new Map<string, CachedBibData>();
+/** The most bytes of .bib files bibCache holds the parsed data of: each
+ *  is at most MAX_BIBLIOGRAPHY_BYTES, but a workspace symbol search reads
+ *  every .bib in the workspace, and a workspace can hold hundreds. Parsed,
+ *  a .bib takes some 40 times its size, so no more than one of the largest,
+ *  as parsing one takes anyway */
+const MAX_BIB_CACHE_BYTES = MAX_BIBLIOGRAPHY_BYTES;
+
+const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.read, MAX_BIB_CACHE_BYTES);
 
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
@@ -1262,9 +1273,9 @@ async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undef
 			return cached;
 		}
 		// Read no further than the cap, as the file can grow after its stat
-		const text = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES).toString('utf8');
-		const parsed = parseBibDataFromText(bibPath, text);
-		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size });
+		const bytes = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES);
+		const parsed = parseBibDataFromText(bibPath, bytes.toString('utf8'));
+		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size, read: bytes.length });
 		return parsed;
 	} catch {
 		return undefined;

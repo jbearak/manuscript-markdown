@@ -35,6 +35,7 @@ import {
 	isSymlink,
 	getSymlinkConflictMessage,
 	getDocxSymlinkConflictMessage,
+	checkNewNameTargets,
 } from './output-conflicts';
 import {
 	VALID_COLOR_IDS,
@@ -805,6 +806,13 @@ export function activate(context: vscode.ExtensionContext) {
 							? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 							: vscode.Uri.file(selectedBasePath + '.bib');
 						if (hasBibtex && !await confirmBibliographyTarget(bibUri, mdUri)) { return; }
+						const checked = await checkNewNameTargets(mdUri.fsPath, hasBibtex ? bibUri.fsPath : undefined, async (message) =>
+							await vscode.window.showWarningMessage(message, { modal: true }, 'Replace') === 'Replace');
+						if (checked === 'cancel') { return; }
+						if (checked !== 'write') {
+							vscode.window.showErrorMessage(checked.error);
+							return;
+						}
 					} else if (choice === 'Replace Symlink') {
 						unlinkBeforeWrite = true;
 					} else if (choice === 'Replace Target') {

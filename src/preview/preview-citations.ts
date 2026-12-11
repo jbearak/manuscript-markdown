@@ -420,10 +420,37 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     + files.join('') + '</span>';
 }
 
-/** The popup of a citation of `keys` (see the module's comment) */
-function popupHtml(keys: string[], citations: PreviewCitations): string {
+/** The most characters all of a document's citation popups may take. Each
+ *  citation holds a copy of each of its entries, so one long entry (a .bib
+ *  may be 64 MB) cited thousands of times would write gigabytes; a citation
+ *  past it shows no popup */
+export const MAX_DOCUMENT_POPUP_CHARS = 16_000_000;
+
+/** What one render's popups share: each key's item, made once, as each
+ *  looks for its entry's attached files, and the characters popups may
+ *  still take (MAX_DOCUMENT_POPUP_CHARS) */
+export interface CitationPopups {
+  items: Map<string, string>;
+  left: number;
+}
+
+export function citationPopups(): CitationPopups {
+  return { items: new Map(), left: MAX_DOCUMENT_POPUP_CHARS };
+}
+
+/** The popup of a citation of `keys` (see the module's comment), or none
+ *  where it would take more than `popups` has left */
+function popupHtml(keys: string[], citations: PreviewCitations, popups: CitationPopups): string {
   const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
-  const items = [...new Set(keys)].map(key => {
+  const item = (key: string): string => {
+    let made = popups.items.get(key);
+    if (made === undefined) {
+      made = itemHtml(key);
+      popups.items.set(key, made);
+    }
+    return made;
+  };
+  const itemHtml = (key: string): string => {
     const entry = citations.entryHtml.get(key);
     const line = citations.keyLines.get(key);
     const found = citations.entries.has(key);
@@ -442,20 +469,25 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
       : '';
     const links = found ? entryLinksHtml(citations.entries.get(key)!, citations) : '';
     return '<span class="manuscript-markdown-citation-item">' + text + source + links + '</span>';
-  });
-  return '<span class="manuscript-markdown-citation-popup" aria-hidden="true">' + items.join('') + '</span>';
+  };
+  const items = [...new Set(keys)].map(item);
+  const open = '<span class="manuscript-markdown-citation-popup" aria-hidden="true">';
+  const length = items.reduce((n, html) => n + html.length, open.length + '</span>'.length);
+  if (length > popups.left) return '';
+  popups.left -= length;
+  return open + items.join('') + '</span>';
 }
 
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
-export function citationHtml(cluster: CitationCluster, citations: PreviewCitations): string {
+export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups()): string {
   const shown = citations.shown(cluster);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);
   const keys = cluster.keys ?? [];
   if (keys.length === 0) return html;
-  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + popupHtml(keys, citations) + '</span>';
+  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + popupHtml(keys, citations, popups) + '</span>';
 }
 
 /** The bibliography's HTML, as export writes it: its entries, where the
