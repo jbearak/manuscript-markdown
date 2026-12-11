@@ -114,7 +114,7 @@ function tooLargeForEachPage(blocks: Block[]): boolean {
     const node = nodes.pop();
     if (node !== undefined) {
       if (typeof node === 'string') size += node.length;
-      else if (node && typeof node === 'object') { size++; nodes.push(...Object.values(node)); }
+      else if (node && typeof node === 'object') { size++; pushAll(nodes, Object.values(node)); }
       continue;
     }
     const b = pending.pop()!;
@@ -128,7 +128,7 @@ function tooLargeForEachPage(blocks: Block[]): boolean {
     } else {
       // Its columns and rows, each laid out though it has no cells
       size += b.grid.length + b.rows.length;
-      for (const r of b.rows) for (const c of r.cells) { size++; pending.push(...c.blocks); }
+      for (const r of b.rows) for (const c of r.cells) { size++; pushAll(pending, c.blocks); }
     }
   }
   return size > MAX_HEADER_FOOTER_SIZE;
