@@ -97,6 +97,9 @@ type ImageInline = Extract<Inline, { kind: 'image' }>;
 /** A header's or footer's page number, as its section formats it, and the page count */
 /** Most characters a split of a word wider than its line puts on a line */
 const MAX_SPLIT = 2000;
+/** The combining marks in a row a PDF draws (see textBoxes) */
+const MAX_MARKS_IN_A_ROW = 30;
+const TOO_MANY_MARKS = new RegExp('\\p{M}{' + (MAX_MARKS_IN_A_ROW + 1) + ',}', 'gu');
 
 export interface LayoutOptions { pageNumber?: string; totalPages?: number }
 
@@ -294,7 +297,10 @@ export class Layout {
   // --- Text into boxes ---
 
   private textBoxes(text: string, props: RunProps, change: 'ins' | 'del' | undefined, out: Box[]) {
-    let shown = text.replace(/[\u00AD\u200B]/g, '');
+    // At most 30 combining marks in a row, as Unicode's stream-safe text
+    // format has (UAX #15), as fontkit places each mark in time that grows
+    // with the run: 40,000 after one letter took 1.7 s, and 300,000 minutes
+    let shown = text.replace(/[\u00AD\u200B]/g, '').replace(TOO_MANY_MARKS, marks => [...marks].slice(0, MAX_MARKS_IN_A_ROW).join(''));
     if (props.caps || props.smallCaps) shown = shown.toUpperCase();
     const base = this.face(props);
     let size = props.smallCaps && text !== text.toUpperCase() ? props.size * 0.8 : props.size;

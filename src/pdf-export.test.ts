@@ -1473,3 +1473,20 @@ describe('section columns past the most laid out', () => {
     expect(readColumns(cols('w:num="45" w:space="0"/>'), 1700)).toHaveLength(44);
   });
 });
+
+describe('combining marks in a PDF', () => {
+  it('lays out at most 30 marks in a row, as fontkit places marks in time that grows with the run', async () => {
+    const { docx } = await convertMdToDocx('a' + '́'.repeat(10_000) + ' b́̂ c\n', {});
+    const measured: string[] = [];
+    const { pdf } = await renderPdf(await readDocx(docx), doc => new class extends FontSet {
+      width(face: Parameters<FontSet['width']>[0], text: string, size: number) {
+        measured.push(text);
+        return super.width(face, text, size);
+      }
+    }(doc, undefined, []));
+    expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
+    expect(Math.max(...measured.map(text => [...text].length))).toBeLessThanOrEqual(31);
+    // A letter's few marks are kept
+    expect(measured).toContain('\u0301\u0302');
+  });
+});
