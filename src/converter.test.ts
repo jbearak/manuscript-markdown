@@ -15773,6 +15773,13 @@ describe('parseAlertType', () => {
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'GitHub' } }])).toBeUndefined();
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'Normal' } }])).toBeUndefined();
   });
+
+  // A .docx names its styles, and one named constructor threw on import
+  test('returns undefined for a style named as an object property', () => {
+    for (const name of ['constructor', '__proto__', 'toString']) {
+      expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': name } }])).toBeUndefined();
+    }
+  });
 });
 
 describe('Blockquote round-trip', () => {

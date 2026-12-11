@@ -1326,7 +1326,8 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   // start a key of its own, as bibliography, or end the front matter and
   // put the rest in the body
   const runEmitter = (key: string) => {
-    const emitter = emitters[key];
+    // Its own keys only, as a stored field order can name __proto__
+    const emitter = Object.hasOwn(emitters, key) ? emitters[key] : undefined;
     if (!emitter) return;
     const from = lines.length;
     emitter();

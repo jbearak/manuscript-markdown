@@ -2814,7 +2814,8 @@ export function parseAlertType(pPrChildren: XmlNode[]): GfmAlertType | undefined
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return undefined;
   const val = getAttr(pStyleElement, 'val').toLowerCase();
-  return ALERT_STYLE_TO_TYPE[val];
+  // Its own names only, as a style named constructor isn't one
+  return Object.hasOwn(ALERT_STYLE_TO_TYPE, val) ? ALERT_STYLE_TO_TYPE[val] : undefined;
 }
 
 export function parseCodeBlockStyle(pPrChildren: XmlNode[]): boolean {
@@ -3131,10 +3132,10 @@ export function runContentShows(tag: string): boolean {
  *  break it is. A w:tab outside a run, in w:tabs, is a tab stop, not text. */
 function withCharactersAsText(runChildren: XmlNode[]): XmlNode[] {
   const tag = (child: XmlNode) => Object.keys(child).find(key => key !== ':@') ?? '';
-  return runChildren.some(child => tag(child) in RUN_CHARACTERS || tag(child) === 'w:cr' || tag(child) === 'w:sym')
+  return runChildren.some(child => Object.hasOwn(RUN_CHARACTERS, tag(child)) || tag(child) === 'w:cr' || tag(child) === 'w:sym')
     ? runChildren.map(child => {
       if (tag(child) === 'w:cr') return { 'w:br': [] };
-      const character = tag(child) === 'w:sym' ? symbolCharacter(child) : RUN_CHARACTERS[tag(child)];
+      const character = tag(child) === 'w:sym' ? symbolCharacter(child) : Object.hasOwn(RUN_CHARACTERS, tag(child)) ? RUN_CHARACTERS[tag(child)] : undefined;
       return character !== undefined ? { 'w:t': [{ '#text': character }] } : child;
     })
     : runChildren;
@@ -4427,7 +4428,7 @@ function commentParagraphRuns(nodes: XmlNode[]): string {
     for (const key of Object.keys(node)) {
       if (key === 'w:t') {
         text += nodeText(asXmlNodes(node[key]));
-      } else if (key in RUN_CHARACTERS) {
+      } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
         text += RUN_CHARACTERS[key];
       } else if (key === 'w:sym') {
         text += symbolCharacter(node) ?? '';
@@ -9181,7 +9182,7 @@ function captionParagraphOf(paraChildren: XmlNode[]): CaptionParagraph | undefin
         style = getAttr(node, 'val') === 'Caption';
       } else if (key === 'w:t') {
         text(nodeText(children));
-      } else if (key in RUN_CHARACTERS) {
+      } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
         text(RUN_CHARACTERS[key]);
       } else if (key === 'w:fldChar') {
         const type = getAttr(node, 'fldCharType');
