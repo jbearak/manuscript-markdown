@@ -120,6 +120,8 @@ function tooLargeForEachPage(blocks: Block[]): boolean {
     const b = pending.pop()!;
     size++;
     if (b.kind === 'p') {
+      // Its list marker, as lvlText gives it, which each page shapes too
+      size += b.props.numbering?.text.length ?? 0;
       for (const i of b.inlines) {
         if (i.kind === 'text') size += i.text.length;
         else if (i.kind === 'math') nodes.push(i.node);

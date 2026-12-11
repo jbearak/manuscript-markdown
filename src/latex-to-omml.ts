@@ -2037,7 +2037,9 @@ function xmlDepth(xml: string): number {
   let depth = 0, most = 0;
   for (const m of xml.matchAll(/<(\/?)[A-Za-z][^>]*?(\/?)>/g)) {
     if (m[1]) depth--;
-    else if (!m[2] && ++depth > most) most = depth;
+    // A self-closing tag is one level below its parent too
+    else if (m[2]) most = Math.max(most, depth + 1);
+    else if (++depth > most) most = depth;
   }
   return most;
 }

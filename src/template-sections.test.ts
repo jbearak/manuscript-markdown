@@ -1914,4 +1914,13 @@ describe('a template\'s section properties longer than Word writes', () => {
     expect(await packageProblems(docx)).toEqual([]);
     expect(documentXml).toContain('w:headerReference');
   });
+
+  it('leave out page numbering longer than Word writes, which each section takes too', async () => {
+    const numbering = '<w:pgNumType w:start="1" ' + Array.from({ length: 1000 }, (_, i) => 'w:y' + i + '="1"').join(' ') + '/>';
+    const templateDocx = await editTemplate(await headerTemplate(), 'word/document.xml', xml => xml.replace(/(<w:sectPr\b[^>]*>)(?![\s\S]*<w:sectPr\b)/, '$1' + numbering));
+    const md = Array.from({ length: 20 }, (_, i) => '<!-- landscape -->\n\nT' + i + '\n\n<!-- /landscape -->').join('\n\n') + '\n';
+    const { docx, warnings } = await convertMdToDocx(md, { templateDocx });
+    expect((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))).not.toContain('w:y999');
+    expect(warnings.some(w => w.includes('page numbering is over'))).toBe(true);
+  });
 });

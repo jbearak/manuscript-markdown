@@ -5224,6 +5224,12 @@ export async function convertMdToDocx(
       templateSections.sectPr = undefined;
       earlyWarnings.push('The template\'s page setup is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page setup');
     }
+    // And its page numbering, which each section takes apart from the sectPr
+    const { first, others } = templateSections.pgNumType;
+    if (first.length > MAX_TEMPLATE_SECTPR || others.length > MAX_TEMPLATE_SECTPR) {
+      templateSections.pgNumType = { first: '', others: '' };
+      earlyWarnings.push('The template\'s page numbering is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page numbering');
+    }
   }
   // The template's headers and footers take document.xml's first relationships
   const templateRelCount = templateSections?.relationships.length ?? 0;

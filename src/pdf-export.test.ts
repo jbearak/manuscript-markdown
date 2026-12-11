@@ -416,8 +416,8 @@ describe('a header or footer too large to draw on every page', () => {
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
   /** A document of a few pages, its header's and footer's bodies `header` and `footer` */
-  async function withHeaderAndFooter(header: string, footer: string) {
-    const { docx } = await convertMdToDocx(paragraphs(40), {});
+  async function withHeaderAndFooter(header: string, footer: string, md = paragraphs(40)) {
+    const { docx } = await convertMdToDocx(md, {});
     const zip = await JSZip.loadAsync(docx);
     zip.file('word/header9.xml', '<w:hdr ' + W + '>' + header + '</w:hdr>');
     zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + footer + '</w:ftr>');
@@ -447,6 +447,13 @@ describe('a header or footer too large to draw on every page', () => {
   it('counts a table\'s rows, though they have no cells', async () => {
     const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' + '<w:tr></w:tr>'.repeat(2500) + '</w:tbl>' + para('');
     expect((await convertDocxToPdf(await withHeaderAndFooter(table, para('Small')))).warnings).toContain(WARNING);
+  });
+
+  it('counts a paragraph\'s list marker, which lvlText gives', async () => {
+    const edited = await JSZip.loadAsync(await withHeaderAndFooter('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>', para('Small'), '1. a\n\n' + paragraphs(40)));
+    const numbering = await edited.file('word/numbering.xml')!.async('string');
+    edited.file('word/numbering.xml', numbering.replace(/(<w:abstractNum w:abstractNumId="1"[\s\S]*?<w:lvlText w:val=")[^"]*/, (_all, head: string) => head + 'M'.repeat(3000)));
+    expect((await convertDocxToPdf(await edited.generateAsync({ type: 'uint8array' }))).warnings).toContain(WARNING);
   });
 });
 
