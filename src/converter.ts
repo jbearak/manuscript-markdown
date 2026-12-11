@@ -4326,12 +4326,13 @@ function resolveEmphasis(markdown: string, track?: { positions: number[]; resolv
  *  character reference, as markdown-it's unescapeAll reads one, numbers of
  *  up to eight digits included, which Markdown decodes, are escaped. In <>, where
  *  spaces, parentheses or brackets, or a < at its start, put it, so are a <
- *  and a >, which would end it. A line break, which ends a destination even
- *  in <>, is percent-encoded, so that what follows it in a link's target
- *  from a document can't be read as Markdown of its own: a heading, an
- *  image or a fence that holds the rest. */
+ *  and a >, which would end it. A line break, \r or \n, which ends a
+ *  destination even in <> (a line separator doesn't), is percent-encoded,
+ *  so that what follows it in a link's target from a document can't be
+ *  read as Markdown of its own: a heading, an image or a fence that holds
+ *  the rest. */
 function formatHrefForMarkdown(target: string): string {
-  const href = target.replace(/[\r\n\u2028\u2029]/g, encodeURIComponent);
+  const href = target.replace(/[\r\n]/g, encodeURIComponent);
   const escaped = href.replace(/\\(?=[!-\/:-@[-`{-~]|$)/g, '\\\\')
     .replace(/&(?=[A-Za-z#][A-Za-z\d]{1,31};)/g, '\\&');
   return /[()[\]\s]|^</.test(href) ? '<' + escaped.replace(/[<>]/g, c => '\\' + c) + '>' : escaped;
@@ -19904,13 +19905,12 @@ const VERBATIM_CSL_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /** A verbatim value (see VERBATIM_CSL_FIELDS) as it is written inside a
- *  field's braces: a {, } or backslash in it, which would end the field, or
- *  escape its }, and a line break or other control character, which no
- *  identifier holds, percent-encoded, as a URL writes them, so a value from
- *  a document can't end its entry and write fields or entries of its own. */
+ *  field's braces: a { or } in it, which would end the field early or
+ *  late, and a backslash, which would escape the }, percent-encoded, as a
+ *  URL writes them, so a value from a document can't end its entry and
+ *  write fields or entries of its own. */
 function bibtexVerbatim(value: string): string {
-  return value.replace(/[{}\\\x00-\x1f\x7f\u2028\u2029]/g,
-    encodeURIComponent);
+  return value.replace(/[{}\\]/g, encodeURIComponent);
 }
 
 /** A CSL citation-key kept as the item's key: one BibTeX reads whole after
