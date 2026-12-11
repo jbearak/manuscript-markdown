@@ -1,4 +1,4 @@
-import { citationStyleName, createCitationEngineLocal } from './citation-engine';
+import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -138,8 +138,8 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHU
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
-import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
-export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
+import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
+export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
 export { CODE_BLOCK_MARGIN_INDENT, TABLE_FONT_SLOTS, THEME_MINOR_FONT, applyAlertColorsToTemplate, applyFontOverridesToTemplate, codeFontName, customStyleId, resolveAtIndex, resolveFontOverrides, stylesXml, tableFontOnRuns, tableRFonts, tableStyleFont, tableTextDefaultFont, templateStyleIds, type CodeBlockConfig, type FontOverrides } from './md-to-docx-styles';
 export { annotateHtmlCommentIndices, countsForIndent, recordListBlankLine } from './md-to-docx-custom-props';
@@ -578,6 +578,9 @@ export interface DocxGenState {
   citationIds: Set<string>;
   citationItemIds: Map<string, string | number>;
   citationItemData?: CitationItemDataBudget; // the item data citation fields have written (see MAX_CITATION_ITEM_DATA)
+  unembeddedImageSourceLeft: number; // see MAX_UNEMBEDDED_IMAGE_SOURCE
+  citationText: CitationTextBudget & { warned?: boolean }; // see MAX_DOCUMENT_CITATION_TEXT
+  unembeddedImageSourceWarned?: boolean;
   timezone?: string; // UTC offset from frontmatter (e.g. "-05:00")
   replyRanges: Array<{replyId: number; parentId: number}>;
   nextParaId: number;
@@ -876,12 +879,46 @@ export function generateRun(text: string, rPr: string): string {
  * Hides an image export can't embed in the text, as its Markdown, so import
  * writes it back; a ZWSP closes it, since Word can split the run.
  */
-function generateUnembeddedImageRun(run: MdRun, deleted = false): string {
+function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
-  const source = run.imageSource?.replace(/\u200B/g, '&#8203;');
+  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;'));
   return source ? generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t') : '';
 }
+
+/** An image's Markdown, which export writes as text, charged against the
+ *  export's budget, as a reference image's holds its definition's URL and
+ *  title and is written at each use; '' past it, made only within it (see
+ *  MAX_UNEMBEDDED_IMAGE_SOURCE). Charged as `written` writes it. */
+function unembeddedImageSource(run: MdRun, state: DocxGenState, written = (text: string) => text): string {
+  if (run.imageSource === undefined) return '';
+  if (state.unembeddedImageSourceLeft === 0) {
+    warnUnembeddedImageSource(state);
+    return '';
+  }
+  const source = written(imageSourceText(run) ?? '');
+  if (source.length > state.unembeddedImageSourceLeft) {
+    state.unembeddedImageSourceLeft = 0;
+    warnUnembeddedImageSource(state);
+    return '';
+  }
+  state.unembeddedImageSourceLeft -= source.length;
+  return source;
+}
+
+/** The Markdown of images export can't embed that one export hides in the
+ *  text, for import to write back. A reference image's Markdown holds its
+ *  definition's URL and title and is written at each use, so 20 KB of
+ *  Markdown wrote 1 GB of XML. Past this, an image that isn't embedded
+ *  leaves nothing in Word. */
+const MAX_UNEMBEDDED_IMAGE_SOURCE = 16_000_000;
+
+function warnUnembeddedImageSource(state: DocxGenState): void {
+  if (state.unembeddedImageSourceWarned) return;
+  state.unembeddedImageSourceWarned = true;
+  state.warnings.push(UNEMBEDDED_IMAGE_SOURCE_WARNING);
+}
+const UNEMBEDDED_IMAGE_SOURCE_WARNING = 'Later images that can\'t be embedded leave no Markdown in Word for import to restore, as their Markdown would take more than ' + (MAX_UNEMBEDDED_IMAGE_SOURCE / 1_000_000) + ' million characters';
 
 function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = 'w:t'): string {
   const textXml = tag === 'w:t' ? wt : delText;
@@ -1655,8 +1692,12 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += noteReferenceXml(run.footnoteLabel || '', state, state.noteRevision, highlightRPr(run));
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
-        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData);
+        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData, state.citationText);
       xml += result.xml;
+      if (state.citationText.trimmed && !state.citationText.warned) {
+        state.citationText.warned = true;
+        state.warnings.push(CITATION_TEXT_WARNING);
+      }
       if (state.citationItemData?.trimmed && !state.citationItemData.warned) {
         state.citationItemData.warned = true;
         state.warnings.push(CITATION_ITEM_DATA_WARNING);
@@ -1948,20 +1989,20 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   // Detect unsupported URL/data URI sources
   if (/^(https?:|data:)/i.test(src)) {
     state.warnings.push('Image "' + src.slice(0, 80) + '" is a URL or data URI; only local file paths are supported');
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   const srcBase = src.split('?')[0].split('#')[0];
   const ext = srcBase.split('.').pop()?.toLowerCase() || '';
   if (!isSupportedImageFormat(ext)) {
     state.warnings.push(IMAGE_WARNINGS.unsupportedFormat(ext, src));
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   // Resolve file path
   const absPath = options?.sourceDir ? resolve(options.sourceDir, src) : resolve(src);
   // Not a picture on another machine, whose read would connect to it
   if (isForeignNetworkPath(absPath, options?.sourceDir)) {
     state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
@@ -1975,13 +2016,13 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     const failed = state.imageFailures.get(absPath);
     if (!mediaPath && failed !== undefined) {
       state.warnings.push(failed);
-      return generateUnembeddedImageRun(run, deleted);
+      return generateUnembeddedImageRun(run, state, deleted);
     }
     if (!mediaPath) {
       const fail = (warning: string) => {
         state.imageFailures.set(absPath, warning);
         state.warnings.push(warning);
-        return generateUnembeddedImageRun(run, deleted);
+        return generateUnembeddedImageRun(run, state, deleted);
       };
       // Read file
       let fileData: Uint8Array;
@@ -2476,7 +2517,7 @@ function mathMarkdown(run: MdRun): string {
  *  it, as `{>>note<<}` for a comment, with its replies, `[^n]` for a note's
  *  reference, `{~~old~>new~~}` for a substitution and `$x{++y++}$` for an
  *  equation with CriticMarkup in it, and a space for a line break */
-function captionFallbackText(run: MdRun): string {
+function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
     case 'hardbreak': case 'softbreak': return ' ';
     case 'citation': return '[' + run.text + ']';
@@ -2491,7 +2532,7 @@ function captionFallbackText(run: MdRun): string {
     // A caption's label's ID is # and the label (see commentRangeRule)
     case 'comment_range_start': return '{' + (run.commentId?.startsWith('#') ? '' : '#') + (run.commentId ?? '') + '}';
     case 'comment_range_end': return '{/' + (run.commentId ?? '') + '}';
-    case 'image': return run.imageSource ?? run.imageAlt ?? '';
+    case 'image': return run.imageSource !== undefined ? unembeddedImageSource(run, state) : run.imageAlt ?? '';
     default: return run.text;
   }
 }
@@ -2531,7 +2572,7 @@ function captionXml(kind: 'figure' | 'table', label: string, captionRuns: MdRun[
   else targets.set(label, { bookmark: name, text: captionLabelText(title, number) });
   let runs = captionRuns;
   if (!runs.every(captionKeeps)) {
-    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run) });
+    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
     state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
   const hasText = runs.some(run => run.type === 'math' || run.type === 'text' && isCaptionText(run.text));
@@ -4620,7 +4661,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
   // there it gets none.
   if (citeprocEngine && (state.citedKeys.size > 0 || options?.zoteroBiblData)
     || hasBiblMarker && !body.endsWith(BIBL_PLACEHOLDER)) {
-    biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles);
+    biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles, state.warnings);
   }
   // An empty field is one hidden paragraph, which Word shows nothing of
   const biblShows = biblXml !== '' && !biblXml.startsWith('<w:p>' + HIDDEN_PARAGRAPH_PPR) || state.missingKeys.size > 0;
@@ -5231,6 +5272,8 @@ export async function convertMdToDocx(
     citationIds: new Set(),
     citationItemIds: new Map(),
     citationItemData: citationItemDataBudget(),
+    unembeddedImageSourceLeft: MAX_UNEMBEDDED_IMAGE_SOURCE,
+    citationText: citationTextBudget(),
     timezone: frontmatter.timezone,
     replyRanges: [],
     // Start document paraIds at a high offset to avoid collisions with template-

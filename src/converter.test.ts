@@ -15747,6 +15747,19 @@ describe('parseBlockquoteLevel', () => {
   });
 });
 
+test('a quote paragraph indented by a huge amount writes at most 64 levels of >, which export reads back', async () => {
+  // The indent sets the level, and each level is a "> " at each line
+  const para = (style: string) => '<w:p><w:pPr><w:pStyle w:val="' + style + '"/><w:ind w:left="99999999"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
+  const docx = await buildSyntheticDocx(wrapDocumentXml(para('Quote') + para('GitHub')));
+  const { markdown } = await convertDocx(docx);
+  const deepest = Math.max(...markdown.split('\n').map(line => (line.match(/^(?:> ?)+/)?.[0].replace(/ /g, '').length ?? 0)));
+  expect(deepest).toBe(64);
+  expect(markdown.length).toBeLessThan(2000);
+  // Export keeps the text at that depth, as past markdown-it's nesting it drops it
+  const { docx: again } = await convertMdToDocx(markdown);
+  expect((await convertDocx(again)).markdown.match(/x/g)).toHaveLength(2);
+});
+
 describe('parseAlertType', () => {
   test('parses GitHub alert style names', () => {
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'GitHubNote' } }])).toBe('note');
@@ -19889,6 +19902,19 @@ describe('Missing citation keys', () => {
   });
 
   test.each([
+    // As export writes a key cited again: its locator at its first item
+    'P [@a, p. 2; @a] Q',
+    // And as it wrote one before, at each
+    'P [@a, p. 2; @a, p. 2] Q',
+  ])('reads Word\'s text %s, of a missing key cited again, as a citation', async (text) => {
+    // With the note export writes of the key
+    const note = 'Citation data for @a was not found in the bibliography file.';
+    const para = (t: string) => '<w:p><w:r><w:t xml:space="preserve">' + t + '</w:t></w:r></w:p>';
+    const docx = await buildSyntheticDocx(wrapDocumentXml(para(text) + para(note)));
+    expect((await convertDocx(docx)).markdown.trim()).toBe(text + '\n\n' + note);
+  });
+
+  test.each([
     // Which export writes as a space, as Word shows it, where import reads
     // the line end in Word's text as one, after which it read no citation
     ['with a line end in its key', 'P [@a\nb] Q', 'P [@a b] Q\n\nCitation data for @a b was not found in the bibliography file.\n'],
@@ -22179,6 +22205,35 @@ describe('round-trip regression: images export cannot embed', () => {
     const { markdown, warnings } = await roundTrip(md);
     expect(markdown).toBe(md + '\n');
     expect(warnings.some(w => w.includes(warning))).toBe(true);
+  });
+
+  test('hides at most 16 million characters of such Markdown, as a reference image writes its definition at each use', async () => {
+    const long = 'w'.repeat(100_000);
+    const md = '![a]'.repeat(200) + '\n\n[a]: http://x/' + long + ' "' + long + '"\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(17_000_000);
+    expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
+  test('charges a reference image in a caption, whose Markdown the caption shows as text, against the same budget', async () => {
+    const md = '| V |\n|---|\n| 3 |\n\n: S ![a] {#tbl-x}\n\n'.repeat(600) + '[a]: http://x/' + 'w'.repeat(40_000) + '\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(18_000_000);
+    expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
+  test('makes a reference image\'s Markdown only when export writes it, as each use holds its definition\'s title, escaped', () => {
+    const tokens = parseMd('![a] ![a]\n\n[a]: x.png "t\\\\"\n');
+    const images = tokens.flatMap(token => token.runs ?? []).filter(run => run.type === 'image');
+    expect(images).toHaveLength(2);
+    for (const image of images) {
+      expect(typeof image.imageSource).toBe('function');
+      expect((image.imageSource as () => string)()).toBe('![a](x.png "t\\\\")');
+    }
   });
 
   test('keeps an image whose file cannot be read', async () => {

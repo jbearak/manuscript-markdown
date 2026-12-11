@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { maskFrontmatter, parseFrontmatter, serializeFrontmatter } from './frontmatter';
+import { MAX_NAME_LENGTH, maskFrontmatter, parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import { scanOrientationDirectives } from './orientation-scan';
 
 describe('callout-labels frontmatter', () => {
@@ -76,5 +76,21 @@ describe('styles: from an untrusted file', () => {
     expect(({} as Record<string, unknown>).fontSize).toBeUndefined();
     expect(Object.hasOwn(metadata.styles!, '__proto__')).toBe(true);
     expect(metadata.styles!['__proto__'].font).toBe('Evil');
+  });
+});
+
+describe('names written at each use', () => {
+  it('ignores a font name, a caption word or delimiter longer than MAX_NAME_LENGTH, as each is written at each use', () => {
+    const ok = 'N'.repeat(MAX_NAME_LENGTH);
+    const long = ok + 'N';
+    const yaml = (v: string) => '---\nfont: ' + v + '\ncode-font: ' + v + '\ntable-font: ' + v + '\ndiagram-font: ' + v
+      + '\nheader-font: [A, ' + v + ']\ntitle-font: [' + v + ']\ncrossref:\n  fig-title: ' + v + '\n  tbl-title: ' + v + '\n  title-delim: ' + v
+      + '\nstyles:\n  Note:\n    font: ' + v + '\n---\n';
+    const kept = parseFrontmatter(yaml(ok)).metadata;
+    expect([kept.font, kept.codeFont, kept.tableFont, kept.diagramFont, kept.headerFont?.[1], kept.titleFont?.[0], kept.crossref?.figTitle, kept.crossref?.tblTitle, kept.crossref?.titleDelim, kept.styles?.Note?.font])
+      .toEqual(Array(10).fill(ok));
+    const dropped = parseFrontmatter(yaml(long)).metadata;
+    expect([dropped.font, dropped.codeFont, dropped.tableFont, dropped.diagramFont, dropped.headerFont, dropped.titleFont, dropped.crossref, dropped.styles?.Note?.font])
+      .toEqual(Array(8).fill(undefined));
   });
 });

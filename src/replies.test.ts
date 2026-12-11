@@ -105,6 +105,30 @@ describe('extractCommentThreads', () => {
 });
 
 describe('groupCommentThreads', () => {
+  test('walks a chain of replies once, not once per reply', () => {
+    // Each reply replies to the one before
+    class Counted extends Map<string, string> {
+      reads = 0;
+      get(key: string) { this.reads++; return super.get(key); }
+    }
+    const n = 2000;
+    const comments = new Map(Array.from({ length: n }, (_, i) => [String(i), { paraId: 'p' + i, author: 'A', text: 't' + i, date: '' }]));
+    const threads = new Counted();
+    for (let i = 1; i < n; i++) threads.set('p' + i, 'p' + (i - 1));
+    expect(groupCommentThreads(comments as any, threads).size).toBe(n - 1);
+    expect(comments.get('0')!.replies).toHaveLength(n - 1);
+    expect(threads.reads).toBeLessThan(4 * n);
+  });
+
+  test('a reply in a cycle of replies goes to the first of it its walk comes to again, as before', () => {
+    // p3 -> p1 -> p2 -> p1: p3's parent's walk comes to p1 again
+    const comments = new Map(['1', '2', '3'].map(id => [id, { paraId: 'p' + id, author: 'A', text: 't' + id, date: '' }]));
+    const threads = new Map([['p3', 'p1'], ['p1', 'p2'], ['p2', 'p1']]);
+    groupCommentThreads(comments as any, threads);
+    expect(comments.get('1')!.replies?.map(r => r.text)).toEqual(['t3', 't2']);
+    expect(comments.get('2')!.replies?.map(r => r.text)).toEqual(['t1']);
+  });
+
   test('attaches replies to parent and returns replyIds', () => {
     const comments = new Map<string, Comment>([
       ['0', { author: 'Alice', text: 'Parent', date: '2024-01-01T00:00:00Z', paraId: 'P001' }],

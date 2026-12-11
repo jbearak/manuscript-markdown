@@ -1,5 +1,5 @@
 import { BibtexEntry } from './bibtex-parser';
-import { bibliographyShown, buildItemData, citationShown, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
+import { bibliographyShown, buildItemData, citationShown, citationShownWithin, locatorsByItem, mapBibtexTypeToCSL, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
 import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
@@ -323,6 +323,7 @@ function buildCitationFieldCode(
   const visibleText = visibleTextOverride ?? resolveVisibleText(keys, entries, locators, citeprocEngine, suppressAuthorKeys, prefixes);
 
   const citationItems: CiteprocCitationItem[] = [];
+  const itemLocators = locatorsByItem(keys, locators);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     const entry = entries.get(key);
@@ -371,7 +372,7 @@ function buildCitationFieldCode(
       // embedded/local URI shape to force graceful fallback to embedded itemData.
       citationItem.uris = ['http://zotero.org/users/local/embedded/items/' + key];
     }
-    citationItems.push(withAffixes(citationItem, locators?.get(key), prefixes?.[i]));
+    citationItems.push(withAffixes(citationItem, itemLocators[i], prefixes?.[i]));
   }
 
   // Defect 3: key ordering — citationID, properties, citationItems, schema
@@ -409,10 +410,12 @@ export function generateCitation(
   itemIdMap?: Map<string, string | number>,
   extraRPr?: string,
   textRPr?: string,
-  itemDataBudget?: CitationItemDataBudget
+  itemDataBudget?: CitationItemDataBudget,
+  textBudget?: CitationTextBudget
 ): CitationResult {
   const rPrOpen = textRPr ?? (extraRPr ? '<w:rPr>' + extraRPr + '</w:rPr>' : '');
-  const shown = citationShown(run, entries, citeprocEngine);
+  const engineShown = citationShown(run, entries, citeprocEngine);
+  const shown = textBudget ? citationShownWithin(engineShown, textBudget) : engineShown;
   // A field for the keys the bibliography has (works for both Zotero and non-Zotero entries)
   let xml = shown.fieldHtml === undefined ? ''
     : buildCitationFieldCode(shown.fieldKeys, entries, run.locators, citeprocEngine, shown.fieldHtml, usedCitationIds, itemIdMap, run.suppressAuthorKeys, shown.fieldPrefixes, extraRPr, itemDataBudget);
@@ -440,7 +443,8 @@ export function generateBibliographyXml(
   citeprocEngine: CiteprocEngine | undefined,
   biblData?: { uncited?: unknown[]; omitted?: unknown[]; custom?: unknown[] },
   hangingIndent?: boolean,
-  styleSpaceBefore = true
+  styleSpaceBefore = true,
+  warnings?: string[],
 ): string {
   const biblPayload = JSON.stringify({
     uncited: biblData?.uncited || [],
@@ -451,7 +455,8 @@ export function generateBibliographyXml(
   // Its entries as the engine shows them, as the preview shows them
   let bibParagraphs = '';
   const bibPPr = hangingIndent !== false ? '<w:pPr><w:pStyle w:val="Bibliography"/></w:pPr>' : '';
-  for (const entry of bibliographyShown(citeprocEngine) ?? []) {
+  const omitted = (entries: number) => warnings?.push('The bibliography would show more than ' + (MAX_DOCUMENT_CITATION_TEXT / 1_000_000) + ' million characters, so its last ' + entries + ' entries are left out');
+  for (const entry of bibliographyShown(citeprocEngine, omitted) ?? []) {
     bibParagraphs += '<w:p>' + bibPPr + htmlToOoxmlRuns(entry.html) + '</w:p>';
   }
 

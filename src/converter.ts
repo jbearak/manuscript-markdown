@@ -22,9 +22,10 @@ import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from '
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
+import { locatorsByItem } from './citation-engine';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { parseEmbedDirective } from './embed-preprocess';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -1200,8 +1201,9 @@ function hostsIn(markdown: string, text: string, own: RunFormatting, limit: numb
  *  export writes a citation whose key is missing as its text, give that
  *  text back; undefined where they don't, as for [@a,p. 2]. Export runs a
  *  prefix's spaces together, and keeps one locator and one - for each key,
- *  the last, so [see  also @a] and [@a, p. 1; @a, p. 2] don't, nor does
- *  one with a line break in it. */
+ *  the last, which it writes at the key's first item (at each, before), so
+ *  [see  also @a] and [@a, p. 1; @a, p. 2] don't, nor does one with a line
+ *  break in it. */
 function citationKeyRanges(text: string, open: number, close: number): Array<[number, number]> | undefined {
   const inner = text.slice(open + 1, close);
   // A line break, which export would read as a backslash and a line's end,
@@ -1218,10 +1220,16 @@ function citationKeyRanges(text: string, open: number, close: number): Array<[nu
     if (item.markStart !== -1) raw.push([open + 1 + item.itemStart + item.markStart, open + 1 + item.itemEnd]);
     if (item.locator !== undefined) locators.set(item.key, item.locator);
     if (item.suppressed) suppressed.add(item.key);
-    return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key };
+    return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key, locator: item.locator || undefined };
   });
-  return '[' + items.map(({ prefix, key }) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
-    + (locators.get(key) ? ', ' + locators.get(key) : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
+  // Each key's locator at its first item, as export writes them (see
+  // locatorsByItem), or at each, as export wrote them before
+  const first = locatorsByItem(items.map(({ key }) => key), locators);
+  const atFirst = items.every(({ locator }, i) => locator === (first[i] || undefined));
+  const atEach = items.every(({ key, locator }) => locator === (locators.get(key) || undefined));
+  if (!atFirst && !atEach) return undefined;
+  return '[' + items.map(({ prefix, key, locator }) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
+    + (locator ? ', ' + locator : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
 }
 
 /** Whether a key of the citation from the [ at `open` to the ] at `close`
@@ -2765,6 +2773,13 @@ function parseParagraphLeftIndentTwips(pPrChildren: XmlNode[]): number | undefin
   return !isNaN(left) && left > 0 ? left : undefined;
 }
 
+/** The deepest blockquote import writes. A paragraph's left indent sets
+ *  the level, and each level is a `> ` at each of its lines: 2 KB of .docx
+ *  wrote 277 MB. markdown-it, which export reads with, nests at most 100
+ *  deep, quotes, lists and the paragraph together, so this leaves room for
+ *  the paragraph in a quote in lists, which export would drop past it. */
+const MAX_BLOCKQUOTE_LEVEL = 64;
+
 function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUnitTwips?: 240 | 720; style?: BlockquoteStyle } {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return {};
@@ -2781,7 +2796,7 @@ function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUn
   const left = parseParagraphLeftIndentTwips(pPrChildren);
   if (left !== undefined) {
     if (left > 0) {
-      return { level: Math.max(1, Math.round(left / indentUnitTwips)), indentUnitTwips, style };
+      return { level: Math.min(MAX_BLOCKQUOTE_LEVEL, Math.max(1, Math.round(left / indentUnitTwips))), indentUnitTwips, style };
     }
   }
   return { level: 1, indentUnitTwips, style };
@@ -4526,6 +4541,37 @@ export function groupCommentThreads(
     }
   }
 
+  // Each paraId's root: the first paraId up its thread that replies to
+  // none, or, in a malformed DOCX's cycle, the first paraId the walk comes
+  // to again, which is the paraId itself for one in the cycle. Kept for
+  // each paraId a walk passes, as walking each reply of a chain of n
+  // afresh took n² / 2 steps: 40,000 took 27 s.
+  const roots = new Map<string, string>();
+  const rootOf = (start: string): string => {
+    const path: string[] = [];
+    const onPath = new Map<string, number>();
+    let at = start;
+    let root: string;
+    for (;;) {
+      const known = roots.get(at);
+      if (known !== undefined) { root = known; break; }
+      if (!threads.has(at)) { root = at; break; }
+      const seen = onPath.get(at);
+      if (seen !== undefined) {
+        // A cycle from path[seen]: its paraIds are their own roots, and
+        // those before it come to it
+        for (let i = seen; i < path.length; i++) roots.set(path[i], path[i]);
+        for (let i = 0; i < seen; i++) roots.set(path[i], at);
+        return roots.get(start)!;
+      }
+      onPath.set(at, path.length);
+      path.push(at);
+      at = threads.get(at)!;
+    }
+    for (const paraId of path) roots.set(paraId, root);
+    return root;
+  };
+
   // Attach replies to parents, flattening deeper chains to the root parent.
   // Word UI only produces flat reply lists, but third-party generators could
   // create deeper chains (reply-to-reply). We resolve these by walking up
@@ -4534,14 +4580,7 @@ export function groupCommentThreads(
     const childId = paraIdToCommentId.get(childParaId);
     if (!childId) continue;
 
-    // Walk up to the root parent (with cycle detection for malformed DOCX)
-    let resolvedParaId = parentParaId;
-    const visited = new Set<string>();
-    while (threads.has(resolvedParaId)) {
-      if (visited.has(resolvedParaId)) break;
-      visited.add(resolvedParaId);
-      resolvedParaId = threads.get(resolvedParaId)!;
-    }
+    const resolvedParaId = rootOf(parentParaId);
     const parentId = paraIdToCommentId.get(resolvedParaId);
     if (!parentId) continue;
 
@@ -9551,13 +9590,21 @@ function readCaptions(
 
   // Their labels, and the captions' paragraphs out, from the last
   const used = new Set<string>();
+  // The suffix to try first for each label, past those used already, as
+  // trying each from -2 for each of n captions of one label took n² / 2
+  const nextSuffix = new Map<string, number>();
   const labelOf = (candidate: Candidate, n: number, prefix: 'fig' | 'tbl'): string => {
     const pattern = prefix === 'fig' ? FIGURE_LABEL_RE : TABLE_LABEL_RE;
     let label = candidate.paragraph.bookmarks.map(name => labelsByBookmark?.get(name) ?? labelOfBookmark(name))
       .find((found): found is string => found !== undefined && pattern.test(found));
     label ??= captionSlug(candidate.caption.map(item => item.type === 'text' ? item.text : ' ').join(''), n + 1, prefix);
     const base = label;
-    for (let k = 2; used.has(label); k++) label = base + '-' + k;
+    if (used.has(label)) {
+      let k = nextSuffix.get(base) ?? 2;
+      for (; used.has(base + '-' + k); k++);
+      label = base + '-' + k;
+      nextSuffix.set(base, k + 1);
+    }
     used.add(label);
     return label;
   };
@@ -14396,7 +14443,7 @@ function asImportedParagraph(markdown: string): string {
     // As import reads one export hid between zero-width spaces, which it
     // couldn't embed
     else if (run.type === 'image' && run.imageSource !== undefined) {
-      items.push({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown: run.imageSource + '\u200B' });
+      items.push({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown: imageSourceText(run) + '\u200B' });
     } else return markdown;
   }
   if (items.length === 0) return markdown;
@@ -15364,7 +15411,7 @@ function inferListContinuationForBlockquote(
     if (adjustedIndent < unit || adjustedIndent % unit !== 0) continue;
     const inferredLevel = adjustedIndent / unit;
     if (!Number.isInteger(inferredLevel) || inferredLevel < 1) continue;
-    return { blockquoteLevel: inferredLevel, listContinuation: continuationOf(context, listContexts) };
+    return { blockquoteLevel: Math.min(MAX_BLOCKQUOTE_LEVEL, inferredLevel), listContinuation: continuationOf(context, listContexts) };
   }
 
   return fallback;
@@ -15379,9 +15426,11 @@ function recordedBlockquotePlace(
 ): { blockquoteLevel: number; listContinuation?: ListContinuation } | undefined {
   const unit = item.blockquoteIndentUnitTwips;
   if (unit === undefined || item.paragraphLeftIndentTwips !== unit * level + 720 * listLevel) return undefined;
-  if (listLevel === 0) return { blockquoteLevel: level };
+  // As deep as an indent can make it (see MAX_BLOCKQUOTE_LEVEL)
+  const quoteLevel = Math.min(MAX_BLOCKQUOTE_LEVEL, level);
+  if (listLevel === 0) return { blockquoteLevel: quoteLevel };
   const context = listContexts.get(listLevel - 1);
-  return context && { blockquoteLevel: level, listContinuation: continuationOf(context, listContexts) };
+  return context && { blockquoteLevel: quoteLevel, listContinuation: continuationOf(context, listContexts) };
 }
 
 function alertGlyphForType(alertType: GfmAlertType): string | undefined {

@@ -2,14 +2,14 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
 import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
-import { citationShown } from '../citation-engine';
+import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, generateFallbackText, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
 
 const BIB = `@article{smith2020,
@@ -707,5 +707,63 @@ describe('a style read from a .csl file', () => {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();
     }
+  });
+});
+
+describe('citation text budget', () => {
+  // A style that prints the title in each citation, with a long title
+  const title = 't'.repeat(100_000);
+  const bib = '@article{a,\n author={A B},\n title={' + title + '},\n journal={J},\n year={2020}\n}\n';
+  // With a key the .bib hasn't, which shows as written after the field
+  const markdown = '---\ncsl: chicago-notes-bibliography\n---\n' + '[@a; @nope] '.repeat(200) + '\n';
+
+  test('the preview and export show at most MAX_DOCUMENT_CITATION_TEXT of citations, then each as written', async () => {
+    const html = render(markdown, citationOptions(bib));
+    // The citations' text and their popups' (see MAX_DOCUMENT_POPUP_CHARS)
+    expect(html.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + MAX_DOCUMENT_POPUP_CHARS + 4_000_000);
+    expect(html).toContain(title.slice(1));
+    expect(html).toContain('>[@a] [@nope]<');
+    expect(html).not.toContain('[@a; @nope]');
+
+    const { docx, warnings } = await convertMdToDocx(markdown, { bibtex: bib });
+    expect(warnings).toContain(CITATION_TEXT_WARNING);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('[@a]');
+    expect(xml).not.toContain('[@a; @nope]');
+    // The citations' text, again in each field's code as Zotero's
+    // formattedCitation, their item data (see MAX_CITATION_ITEM_DATA) and
+    // the bibliography
+    expect(xml.length).toBeLessThan(2 * MAX_DOCUMENT_CITATION_TEXT + 32_000_000 + 8_000_000);
+    // About 2 s here, and CI's runners take several times as long
+  }, 60_000);
+
+  test('the bibliography holds entries up to MAX_DOCUMENT_CITATION_TEXT', () => {
+    const entry = '<div class="csl-entry">' + 'x'.repeat(1_000_000) + '</div>';
+    const engine = { makeBibliography: () => [{ entry_ids: Array.from({ length: 40 }, (_, i) => ['k' + i]) }, Array(40).fill(entry)] } as unknown as CiteprocEngine;
+    let omitted = 0;
+    const shown = bibliographyShown(engine, entries => { omitted = entries; })!;
+    expect(shown.length).toBe(Math.floor(MAX_DOCUMENT_CITATION_TEXT / entry.length));
+    // Which export says
+    expect(omitted).toBe(40 - shown.length);
+  });
+
+  test('builds no fallback text past MAX_DOCUMENT_CITATION_TEXT, as a key cited again repeats its institution', () => {
+    // A 1 MB institution, cited 100 times in one citation, built 100 MB
+    const entries = parseBibtex('@misc{a, institution={' + 'I'.repeat(1_000_000) + '}}\n');
+    const text = generateFallbackText(Array(100).fill('a'), entries);
+    expect(text.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + 2_000_000);
+    expect(text.length).toBeGreaterThan(MAX_DOCUMENT_CITATION_TEXT);
+  });
+});
+
+describe('a key cited again in one citation', () => {
+  test('takes its locator at its first item only, in export and the preview, as it was written again at each', async () => {
+    const locator = 'p. ' + '1'.repeat(10_000);
+    const markdown = '[@smith2020, ' + locator + '; ' + Array(200).fill('@smith2020').join('; ') + ']\n';
+    const html = render(markdown);
+    expect(html.split(locator).length - 1).toBeLessThanOrEqual(2);
+    const { docx } = await convertMdToDocx(markdown, { bibtex: BIB });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(200_000);
   });
 });

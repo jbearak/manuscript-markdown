@@ -18,8 +18,8 @@ import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
-  bibliographyShown, citationShown, citationStyleName, citationStyleRevision, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
-  type CitationCluster, type CitationShown, type CiteprocEngine,
+  bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
+  type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
 import { parseFrontmatter } from '../frontmatter';
@@ -432,10 +432,12 @@ export const MAX_DOCUMENT_POPUP_CHARS = 16_000_000;
 export interface CitationPopups {
   items: Map<string, string>;
   left: number;
+  /** The citation text they may still show, as export's (see MAX_DOCUMENT_CITATION_TEXT) */
+  text: CitationTextBudget;
 }
 
 export function citationPopups(): CitationPopups {
-  return { items: new Map(), left: MAX_DOCUMENT_POPUP_CHARS };
+  return { items: new Map(), left: MAX_DOCUMENT_POPUP_CHARS, text: citationTextBudget() };
 }
 
 /** The popup of a citation of `keys` (see the module's comment), or none
@@ -481,7 +483,7 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
 export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups()): string {
-  const shown = citations.shown(cluster);
+  const shown = citationShownWithin(citations.shown(cluster), popups.text);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);

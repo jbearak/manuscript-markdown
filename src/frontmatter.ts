@@ -403,6 +403,17 @@ function unquote(value: string): string {
 }
 
 /** Parse a value that may be a YAML inline array `[v1, v2, ...]` or bare comma-separated values. */
+/** The most characters a font's name, or a caption's word or delimiter,
+ *  may have; a longer value is ignored, as an invalid one is. Each is
+ *  written at each use: a code font's name twice at each line of code, and
+ *  a caption's word at each cross-reference, so a 100 KB name wrote 200 MB.
+ *  Windows' longest font name is 31 characters (LF_FACESIZE). */
+export const MAX_NAME_LENGTH = 64;
+
+function isBoundedName(value: string): boolean {
+  return value.length <= MAX_NAME_LENGTH;
+}
+
 export function parseInlineArray(value: string): string[] {
   let inner = value;
   if (inner.startsWith('[') && inner.endsWith(']')) inner = inner.slice(1, -1);
@@ -676,7 +687,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
           const def = styles[currentName];
           switch (innerKey) {
             case 'font':
-              if (innerVal) def.font = innerVal;
+              if (innerVal && isBoundedName(innerVal)) def.font = innerVal;
               break;
             case 'font-size': {
               const n = parseFloat(innerVal);
@@ -737,13 +748,13 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (innerVal === undefined) continue;
         switch (inner.slice(0, innerColon).trim()) {
           case 'fig-title':
-            if (innerVal) crossref.figTitle = innerVal;
+            if (innerVal && isBoundedName(innerVal)) crossref.figTitle = innerVal;
             break;
           case 'tbl-title':
-            if (innerVal) crossref.tblTitle = innerVal;
+            if (innerVal && isBoundedName(innerVal)) crossref.tblTitle = innerVal;
             break;
           case 'title-delim':
-            crossref.titleDelim = innerVal;
+            if (isBoundedName(innerVal)) crossref.titleDelim = innerVal;
             break;
         }
       }
@@ -798,10 +809,10 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (value && !metadata.bibliography) metadata.bibliography = value;
         break;
       case 'font':
-        if (value) metadata.font = value;
+        if (value && isBoundedName(value)) metadata.font = value;
         break;
       case 'code-font':
-        if (value) metadata.codeFont = value;
+        if (value && isBoundedName(value)) metadata.codeFont = value;
         break;
       case 'font-size': {
         const n = parseFloat(value);
@@ -813,9 +824,11 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (isFinite(n) && n > 0) metadata.codeFontSize = n;
         break;
       }
-      case 'header-font':
-        if (value) metadata.headerFont = parseInlineArray(value);
+      case 'header-font': {
+        const fonts = value ? parseInlineArray(value) : [];
+        if (fonts.length > 0 && fonts.every(isBoundedName)) metadata.headerFont = fonts;
         break;
+      }
       case 'header-font-size': {
         const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.headerFontSize = arr;
@@ -826,9 +839,11 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (arr.length > 0) metadata.headerFontStyle = arr;
         break;
       }
-      case 'title-font':
-        if (value) metadata.titleFont = parseInlineArray(value);
+      case 'title-font': {
+        const fonts = value ? parseInlineArray(value) : [];
+        if (fonts.length > 0 && fonts.every(isBoundedName)) metadata.titleFont = fonts;
         break;
+      }
       case 'title-font-size': {
         const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.titleFontSize = arr;
@@ -861,10 +876,10 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
       }
       case 'table-font':
-        if (value) metadata.tableFont = value;
+        if (value && isBoundedName(value)) metadata.tableFont = value;
         break;
       case 'diagram-font':
-        if (value) metadata.diagramFont = value;
+        if (value && isBoundedName(value)) metadata.diagramFont = value;
         break;
       case 'table-font-size': {
         const n = parseFloat(value);

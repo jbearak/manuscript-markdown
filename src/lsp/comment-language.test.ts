@@ -236,3 +236,16 @@ describe('comments without their closers', () => {
 		expect(time(3000) / small).toBeLessThan(8);
 	}, 60000);
 });
+
+describe('stripCriticMarkup on many comments', () => {
+	// Each comment was cut out of the whole text, which made it again
+	test('takes out many comments in linear time', () => {
+		const time = (n: number) => {
+			const input = 'a{>>b<<}'.repeat(n);
+			return fastestRun(() => stripCriticMarkup(input), 5);
+		};
+		time(20000);
+		expect(stripCriticMarkup('a{>>b<<}'.repeat(3))).toBe('aaa');
+		expect(time(80000) / time(20000)).toBeLessThan(8);
+	}, 30000);
+});

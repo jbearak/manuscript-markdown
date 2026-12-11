@@ -2194,7 +2194,8 @@ describe('Custom Styles — Preview Plugin', () => {
       '---',
       'styles:',
       '  pullquote:',
-      '    font: Evil"; } body { display: none } </style><a href="https://example.com">x</a><style>',
+      // Within the 64 characters a font's name may have (see MAX_NAME_LENGTH)
+      '    font: Evil"; } body { display: none } </style><a>x</a><style>',
       '---',
       '',
       'Hello',
