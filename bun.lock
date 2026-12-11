@@ -6,7 +6,7 @@
       "name": "mdmarkup",
       "dependencies": {
         "@e965/xlsx": "^0.20.3",
-        "@jbearak/dta-parser": "^4.0.1",
+        "@jbearak/dta-parser": "^4.0.2",
         "@pdf-lib/fontkit": "1.1.1",
         "citeproc": "^2.4.63",
         "entities": "^4.5.0",
@@ -116,7 +116,7 @@
 
     "@humanwhocodes/retry": ["@humanwhocodes/retry@0.4.3", "", {}, "sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ=="],
 
-    "@jbearak/dta-parser": ["@jbearak/dta-parser@4.0.1", "", {}, "sha512-Lfjno1Cd9S7G2D4pGDvyGGEIpAYKtGOc9b7xErvxNBAxI6SKM4F9+aVn89lfjf6s+F1SBPhXDLsd1Z5Mm0U56A=="],
+    "@jbearak/dta-parser": ["@jbearak/dta-parser@4.0.2", "", {}, "sha512-QsYvjNitVjKMbipkiYvVyu4UkOm9UwcGGKOdCq/mKGC59qXHdYZleWInQHbRryvN0ylUAz/PJ1W9Uq3QbCn+Tw=="],
 
     "@pdf-lib/fontkit": ["@pdf-lib/fontkit@1.1.1", "", { "dependencies": { "pako": "^1.0.6" } }, "sha512-KjMd7grNapIWS/Dm0gvfHEilSyAmeLvrEGVcqLGi0VYebuqqzTbgF29efCx7tvx+IEbG3zQciRSWl3GkUSvjZg=="],
 
