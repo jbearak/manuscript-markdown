@@ -734,7 +734,8 @@ describe('citation text budget', () => {
     // formattedCitation, their item data (see MAX_CITATION_ITEM_DATA) and
     // the bibliography
     expect(xml.length).toBeLessThan(2 * MAX_DOCUMENT_CITATION_TEXT + 32_000_000 + 8_000_000);
-  });
+    // About 2 s here, and CI's runners take several times as long
+  }, 60_000);
 
   test('the bibliography holds entries up to MAX_DOCUMENT_CITATION_TEXT', () => {
     const entry = '<div class="csl-entry">' + 'x'.repeat(1_000_000) + '</div>';
