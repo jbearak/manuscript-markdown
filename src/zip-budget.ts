@@ -57,6 +57,24 @@ function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
   });
 }
 
+/** The most parts an archive loadZipWithinBudget loads may have. JSZip
+ *  keeps an object for each, empty or not, which no inflation budget
+ *  counts: a 90 MB archive of a million empty parts took 3.4 GB to load.
+ *  A Word document has tens of parts, or thousands with its pictures */
+export const MAX_ZIP_ENTRIES = 50_000;
+
+/** Whether `data` holds more than `max` central directory headers'
+ *  signatures, PK\x01\x02, anywhere: JSZip reads each entry from one,
+ *  for as long as they follow each other, whatever count the archive
+ *  declares, so their number bounds the entries it reads */
+function centralHeadersPast(data: Uint8Array, max: number): boolean {
+  let found = 0;
+  for (let at = data.indexOf(0x50); at !== -1 && at + 3 < data.length; at = data.indexOf(0x50, at + 1)) {
+    if (data[at + 1] === 0x4b && data[at + 2] === 0x01 && data[at + 3] === 0x02 && ++found > max) return true;
+  }
+  return false;
+}
+
 /**
  * Loads a .docx the user opens (to convert it, or as an export template),
  * first inflating each part and dropping the bytes, to reject one that a
@@ -66,6 +84,9 @@ function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
  * again, so they stay within the budget.
  */
 export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = DEFAULT_ZIP_BUDGET): Promise<JSZip> {
+  if (centralHeadersPast(data, MAX_ZIP_ENTRIES)) {
+    throw new Error('The document has more than ' + MAX_ZIP_ENTRIES + ' parts');
+  }
   const zip = await JSZip.loadAsync(data);
   let left = budget.total, textLeft = budget.text, text = 0, compressed = 0;
   for (const file of Object.values(zip.files)) {
