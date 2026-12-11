@@ -9,7 +9,7 @@ import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
 import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
-import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
+import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, generateFallbackText, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
 
 const BIB = `@article{smith2020,
@@ -739,8 +739,19 @@ describe('citation text budget', () => {
   test('the bibliography holds entries up to MAX_DOCUMENT_CITATION_TEXT', () => {
     const entry = '<div class="csl-entry">' + 'x'.repeat(1_000_000) + '</div>';
     const engine = { makeBibliography: () => [{ entry_ids: Array.from({ length: 40 }, (_, i) => ['k' + i]) }, Array(40).fill(entry)] } as unknown as CiteprocEngine;
-    const shown = bibliographyShown(engine)!;
+    let omitted = 0;
+    const shown = bibliographyShown(engine, entries => { omitted = entries; })!;
     expect(shown.length).toBe(Math.floor(MAX_DOCUMENT_CITATION_TEXT / entry.length));
+    // Which export says
+    expect(omitted).toBe(40 - shown.length);
+  });
+
+  test('builds no fallback text past MAX_DOCUMENT_CITATION_TEXT, as a key cited again repeats its institution', () => {
+    // A 1 MB institution, cited 100 times in one citation, built 100 MB
+    const entries = parseBibtex('@misc{a, institution={' + 'I'.repeat(1_000_000) + '}}\n');
+    const text = generateFallbackText(Array(100).fill('a'), entries);
+    expect(text.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + 2_000_000);
+    expect(text.length).toBeGreaterThan(MAX_DOCUMENT_CITATION_TEXT);
   });
 });
 

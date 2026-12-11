@@ -1,5 +1,5 @@
 import { BibtexEntry } from './bibtex-parser';
-import { bibliographyShown, buildItemData, citationShown, citationShownWithin, locatorsByItem, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
+import { bibliographyShown, buildItemData, citationShown, citationShownWithin, locatorsByItem, mapBibtexTypeToCSL, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
 import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
@@ -443,7 +443,8 @@ export function generateBibliographyXml(
   citeprocEngine: CiteprocEngine | undefined,
   biblData?: { uncited?: unknown[]; omitted?: unknown[]; custom?: unknown[] },
   hangingIndent?: boolean,
-  styleSpaceBefore = true
+  styleSpaceBefore = true,
+  warnings?: string[],
 ): string {
   const biblPayload = JSON.stringify({
     uncited: biblData?.uncited || [],
@@ -454,7 +455,8 @@ export function generateBibliographyXml(
   // Its entries as the engine shows them, as the preview shows them
   let bibParagraphs = '';
   const bibPPr = hangingIndent !== false ? '<w:pPr><w:pStyle w:val="Bibliography"/></w:pPr>' : '';
-  for (const entry of bibliographyShown(citeprocEngine) ?? []) {
+  const omitted = (entries: number) => warnings?.push('The bibliography would show more than ' + (MAX_DOCUMENT_CITATION_TEXT / 1_000_000) + ' million characters, so its last ' + entries + ' entries are left out');
+  for (const entry of bibliographyShown(citeprocEngine, omitted) ?? []) {
     bibParagraphs += '<w:p>' + bibPPr + htmlToOoxmlRuns(entry.html) + '</w:p>';
   }
 

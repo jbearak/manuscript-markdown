@@ -4661,7 +4661,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
   // there it gets none.
   if (citeprocEngine && (state.citedKeys.size > 0 || options?.zoteroBiblData)
     || hasBiblMarker && !body.endsWith(BIBL_PLACEHOLDER)) {
-    biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles);
+    biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles, state.warnings);
   }
   // An empty field is one hidden paragraph, which Word shows nothing of
   const biblShows = biblXml !== '' && !biblXml.startsWith('<w:p>' + HIDDEN_PARAGRAPH_PPR) || state.missingKeys.size > 0;

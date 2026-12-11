@@ -627,7 +627,7 @@ export function missingKeyNote(key: string): string {
  *  updateItems), each as HTML as a browser shows it (see
  *  bibliographyEntryAsShown), with the keys it lists. Undefined where the
  *  engine has no bibliography to show. */
-export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ keys: string[]; html: string }> | undefined {
+export function bibliographyShown(engine: CiteprocEngine | undefined, onOmitted?: (entries: number) => void): Array<{ keys: string[]; html: string }> | undefined {
   if (!engine || !csl()) return undefined;
   let result: ReturnType<CiteprocEngine['makeBibliography']>;
   try {
@@ -644,7 +644,11 @@ export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ k
   for (const [i, entry] of entries.entries()) {
     const trimmed = entry.trim();
     if (!trimmed) continue;
-    if (trimmed.length > left) break;
+    if (trimmed.length > left) {
+      // Those left out, which the caller can say
+      onOmitted?.(entries.slice(i).filter(rest => rest.trim()).length);
+      break;
+    }
     left -= trimmed.length;
     shown.push({ keys: (meta.entry_ids?.[i] ?? []).map(String), html: bibliographyEntryAsShown(trimmed) });
   }
@@ -1206,7 +1210,21 @@ export function locatorsByItem(keys: string[], locators: Map<string, string> | u
 
 export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, locators?: Map<string, string>, suppressAuthorKeys?: Set<string>, prefixes?: string[]): string {
   const itemLocators = locatorsByItem(keys, locators);
-  const parts = keys.map((key, i) => {
+  // Built no further than the citation text a document may show, past
+  // which a caller shows the citation as written (see citationShownWithin):
+  // a long institution of a key cited again in one citation repeated with
+  // each, past any budget, before one was checked
+  let length = 0;
+  const parts: string[] = [];
+  for (const [i, key] of keys.entries()) {
+    if (length > MAX_DOCUMENT_CITATION_TEXT) break;
+    const text = fallbackItemText(key, i);
+    length += text.length + 2;
+    parts.push(text);
+  }
+  return '(' + parts.join('; ') + ')';
+
+  function fallbackItemText(key: string, i: number): string {
     const entry = entries.get(key);
     if (!entry) return key;
 
@@ -1243,9 +1261,7 @@ export function generateFallbackText(keys: string[], entries: Map<string, Bibtex
     if (prefix) text = prefix + (text ? ' ' + text : '');
 
     return text;
-  });
-
-  return '(' + parts.join('; ') + ')';
+  }
 }
 
 // The whitespace HTML runs together into one space as it lays out text,
