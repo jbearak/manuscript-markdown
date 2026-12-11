@@ -1329,7 +1329,11 @@ class Parser {
     // Braces, environments, and \left…\right pairs are opaque: nothing inside
     // them can close the bracket, and an unmatched closer ends the enclosing group.
     let nesting = 0;
-    for (let i = start; i < this.tokens.length; i++) {
+    // At most MAX_BRACKETED_TOKENS on: a search that finds no closer read
+    // the rest of the equation, again for each later function, as in
+    // \sin[0,1) repeated, in time quadratic in its length
+    const last = Math.min(this.tokens.length, start + MAX_BRACKETED_TOKENS);
+    for (let i = start; i < last; i++) {
       const token = this.tokens[i];
       if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\begin' || token.value === '\\left'))) {
         nesting++;
@@ -1956,6 +1960,15 @@ class Parser {
 /** The deepest an equation nests, past which it's written as its LaTeX */
 export const MAX_LATEX_NESTING = 256;
 
+/** The most tokens a function's bracketed operand, as \sin(…)'s, may take;
+ *  past them its bracket is text (see parseBracketedOperand) */
+const MAX_BRACKETED_TOKENS = 1000;
+
+/** The groups trackedLatexToOmml may add past MAX_LATEX_NESTING, one for
+ *  each tracked change or highlight around another, so that an equation
+ *  of the most nesting keeps its changes */
+const TRACKING_GROUPS = 16;
+
 /** Whether `tokens` nest deeper than MAX_LATEX_NESTING: braces, \left and
  *  \begin, and brackets, as \sqrt[ and \sin( read theirs, but those a
  *  \left or \right takes as its delimiter. The parser
@@ -1963,8 +1976,12 @@ export const MAX_LATEX_NESTING = 256;
  *  whole export, and each unclosed bracket is looked for to the end, so a
  *  run of them is quadratic. Any bracket counts, closed by any other, so
  *  [0,1) nests nothing. */
-function nestsTooDeep(tokens: readonly Token[]): boolean {
+function nestsTooDeep(tokens: readonly Token[], most = MAX_LATEX_NESTING): boolean {
   let structures = 0;
+  // The brackets open in each enclosing level, outermost first, and in this
+  // one, so a group's are closed with it: \text{(} repeated nests nothing
+  const outer: number[] = [];
+  let enclosing = 0;
   let brackets = 0;
   // The character after \left, \middle or \right is its delimiter
   let delimiter = false;
@@ -1972,18 +1989,26 @@ function nestsTooDeep(tokens: readonly Token[]): boolean {
     if (delimiter && token.type === 'text' && token.value.trim() === '') continue;
     const skip = delimiter && token.type === 'text' ? token.value.length - token.value.trimStart().length + 1 : 0;
     delimiter = token.type === 'command' && (token.value === '\\left' || token.value === '\\middle' || token.value === '\\right');
-    if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\left' || token.value === '\\begin'))) structures++;
-    else if (token.type === 'rbrace' || (token.type === 'command' && (token.value === '\\right' || token.value === '\\end'))) structures = Math.max(0, structures - 1);
-    else if (token.type === 'text') {
+    if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\left' || token.value === '\\begin'))) {
+      structures++;
+      outer.push(brackets);
+      enclosing += brackets;
+      brackets = 0;
+    } else if (token.type === 'rbrace' || (token.type === 'command' && (token.value === '\\right' || token.value === '\\end'))) {
+      if (structures === 0) continue;
+      structures--;
+      brackets = outer.pop()!;
+      enclosing -= brackets;
+    } else if (token.type === 'text') {
       for (const ch of token.value.slice(skip)) {
         if (ch === '(' || ch === '[') brackets++;
         else if ((ch === ')' || ch === ']') && brackets > 0) brackets--;
         else continue;
-        if (structures + brackets > MAX_LATEX_NESTING) return true;
+        if (structures + enclosing + brackets > most) return true;
       }
       continue;
     } else continue;
-    if (structures + brackets > MAX_LATEX_NESTING) return true;
+    if (structures + enclosing + brackets > most) return true;
   }
   return false;
 }
@@ -2047,7 +2072,8 @@ export function trackedLatexToOmml(latex: string, track: TrackChange, onUnknownC
     return '';
   }
   const tokens = tokenize(latex);
-  if (nestsTooDeep(tokens)) return tooDeep(latex, onUnknownCommand);
+  // With room for the groups its changes and highlights add
+  if (nestsTooDeep(tokens, MAX_LATEX_NESTING + TRACKING_GROUPS)) return tooDeep(latex, onUnknownCommand);
   return orTooDeep(latex, onUnknownCommand, () => {
     const parser = new Parser(tokens, onUnknownCommand, 'math', track);
     parser.numbered = display;

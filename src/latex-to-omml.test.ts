@@ -771,6 +771,28 @@ describe('equations nested past the limit', () => {
     expect(warnings).toContain('Equation uses unsupported LaTeX "nesting deeper than 256 levels"; Word shows it as literal text.');
   });
 
+  test('count no bracket of a group that has closed', () => {
+    // Each \text{(}'s bracket counted toward the next's depth
+    const omml = latexToOmml('\\text{(}'.repeat(300) + '\\alpha');
+    expect(omml).toContain('α');
+    expect(omml).not.toContain('\\text{(}');
+  });
+
+  test('look for a function\'s bracket a bounded way on, not to the end each time', () => {
+    // [0,1) nests nothing, but each \sin[ read to the end for its ]
+    const start = performance.now();
+    latexToOmml('\\sin[0,1)'.repeat(50000) + 'x');
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
+  test('keep a highlight in an equation of the most nesting', async () => {
+    // Its tracking group made one more level, which wrote it untracked
+    const { docx, warnings } = await convertMdToDocx('A $' + '{'.repeat(256) + '{==x==}' + '}'.repeat(256) + '$ b.\n');
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('w:highlight');
+    expect(warnings.join('\n')).not.toContain('nesting deeper');
+  });
+
   test('nest as before up to it, brackets of either kind closing each other', () => {
     const deep = '{'.repeat(250) + 'x' + '}'.repeat(250);
     expect(latexToOmml(deep)).toBe(latexToOmml('x'));
