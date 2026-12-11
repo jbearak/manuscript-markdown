@@ -260,6 +260,12 @@ const MAX_MACRO_EXPANSION = 100_000;
  *  million; this many takes some 30 ms */
 const MAX_STYLE_TAG_WORK = 64 * 1_048_576;
 
+/** An attribute as citeproc finds it, whose name is an XML 1.0 name
+ *  (NameStartChar, then NameChar) */
+const XML_NAME_START = ':A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
+// eslint-disable-next-line no-misleading-character-class -- XML's ranges, whose marks and joiners are each a name character of its own
+const XML_NAME_ATTRIBUTE = new RegExp('^[' + XML_NAME_START + '][' + XML_NAME_START + '\\-.0-9\\u00B7\\u0300-\\u036F\\u203F\\u2040]*=', 'u');
+
 /** `text` as citeproc's reader reads it, its line ends spaces and its
  *  comments taken out, where that reader can read it in time about linear
  *  in its length, else it throws. That reader splits a style at each `><`
@@ -294,25 +300,32 @@ function readableStyleXml(text: string): string {
   const tags: string[] = [];
   let work = 0;
   let joins = 0;
-  for (let i = 0; i < pieces.length; i++) {
+  // From the last, as citeproc joins them, so a single or multiple form
+  // joins the piece after it with all that piece has joined: the length
+  // of what the piece after this one became
+  let after = 0;
+  for (let i = pieces.length - 1; i >= 0; i--) {
     const p = piece(i);
     const withText = p.indexOf('<', 1) !== -1;
     // The tag whose attributes it reads: up to its first >, where text
     // follows it, else all of the piece but a closing tag
     const tag = withText ? p.slice(0, p.indexOf('>') + 1) : p.startsWith('</') ? '' : p;
     if (tag) tags.push(tag);
-    // Charged all of it, as of one with text it reads the text with
-    // another (/^.*>([^<]*)<.*$/), quadratic in it where > repeats; and,
-    // where it joins the piece after it, the two, which then have text
-    let read = p.length;
+    // Charged all of what it becomes, as of one with text it reads the
+    // text with another (/^.*>([^<]*)<.*$/), quadratic in it where >
+    // repeats: where it joins the piece after it, the two, which then has
+    // text, in place of that piece alone
+    let length = p.length;
     if (!withText && !p.endsWith('/>') && i + 1 < pieces.length) {
       const stub = p.slice(0, 5);
       if (stub === '<term' ? pieces[i + 1].startsWith('/term') : stub === '<sing' || stub === '<mult') {
         joins++;
-        read += pieces[i + 1].length + 2;
+        work -= after * after;
+        length += after;
       }
     }
-    work += read * read;
+    work += length * length;
+    after = length;
   }
   if (work > MAX_STYLE_TAG_WORK || joins * pieces.length > MAX_STYLE_TAG_WORK) throw new Error('CSL style too large to read');
   // Each attribute's name, as citeproc finds them (_getAttributes), only
@@ -320,7 +333,7 @@ function readableStyleXml(text: string): string {
   // once each tag is known to be short enough to look in
   for (const tag of tags) {
     for (const attribute of tag.match(/([^'"=\t ]+)=(?:"[^"]*"|'[^']*')/g) ?? []) {
-      if (!/^[\p{L}_:][\p{L}\p{M}\p{N}._:\u00B7\u203F\u2040-]*=/u.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
+      if (!XML_NAME_ATTRIBUTE.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
     }
   }
   return uncommented;
