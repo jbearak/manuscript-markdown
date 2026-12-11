@@ -817,10 +817,8 @@ describe('the SVG a document\'s diagrams draw', () => {
   }, 60000);
 
   it('writes in export no more than its share, and the rest as code with a warning', () => {
-    // As export writes it, with its source
-    const one = parseMd(copies(1));
-    promoteMermaidDiagrams(one, []);
-    const size = one[0].runs[0].diagram!.svg.length;
+    // As drawn, without the source export's SVG carries, as the preview charges it
+    const size = draw(chart).svg.length;
     const warnings: string[] = [];
     const tokens = parseMd(copies(5));
     promoteMermaidDiagrams(tokens, warnings, undefined, 3 * size + 10);

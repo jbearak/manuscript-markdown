@@ -1806,12 +1806,16 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
     }
     const { scene, kind } = result.diagram;
     const info = token.language ?? 'mermaid';
-    const svg = sceneToSvg(scene, diagramMetadata(info, code));
-    if (svg.length > svgLeft) {
+    const metadata = diagramMetadata(info, code);
+    const svg = sceneToSvg(scene, metadata);
+    // Charged as drawn, without the source it carries, as the preview
+    // charges it (see MAX_DOCUMENT_DIAGRAM_SVG)
+    const drawn = svg.length - ('<metadata>' + metadata + '</metadata>').length;
+    if (drawn > svgLeft) {
       warnings.push('A Mermaid diagram is written as code: ' + TOO_MUCH_DIAGRAM_SVG + '.');
       continue;
     }
-    svgLeft -= svg.length;
+    svgLeft -= drawn;
     for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     // A figure, where its options give it a figure's label, its caption
     // read as an image's alt text, as import reads Word's back

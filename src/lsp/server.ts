@@ -114,6 +114,9 @@ let workspaceRootPaths: string[] = [];
 interface CachedBibData extends ParsedBibData {
 	mtimeMs: number;
 	size: number;
+	/** The bytes read, which the cache weighs: more than `size` where the
+	 *  file grew after its stat */
+	read: number;
 }
 
 interface ResolvedSymbol {
@@ -128,7 +131,7 @@ interface ResolvedSymbol {
  *  every .bib in the workspace, and a workspace can hold hundreds */
 const MAX_BIB_CACHE_BYTES = 128 * 1_048_576;
 
-const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.size, MAX_BIB_CACHE_BYTES);
+const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.read, MAX_BIB_CACHE_BYTES);
 
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
@@ -1268,9 +1271,9 @@ async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undef
 			return cached;
 		}
 		// Read no further than the cap, as the file can grow after its stat
-		const text = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES).toString('utf8');
-		const parsed = parseBibDataFromText(bibPath, text);
-		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size });
+		const bytes = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES);
+		const parsed = parseBibDataFromText(bibPath, bytes.toString('utf8'));
+		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size, read: bytes.length });
 		return parsed;
 	} catch {
 		return undefined;

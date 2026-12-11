@@ -26,6 +26,16 @@ describe('the text a .dta writes', () => {
     expect(text.left).toBe(50_000 - 40 * 1000);
   });
 
+  it('charges a label\'s text before escaping', () => {
+    const data = writeDta({
+      valueLabels: { amp: new Map([[1, '&'.repeat(1000)]]) },
+      variables: [{ name: 'v', type: 'byte', valueLabels: 'amp', values: Array.from({ length: 10 }, () => 1) }],
+    });
+    const text = { left: 10_000 };
+    expect(parseDta(data, { path: 'a.dta' }, undefined, text)).toContain('&amp;&amp;');
+    expect(text.left).toBe(0);
+  });
+
   it('refuses one past the document\'s limit through an embed', async () => {
     const { preprocessEmbeds } = await import('./embed-preprocess');
     const data = labelled(70_000);

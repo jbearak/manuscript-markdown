@@ -58,7 +58,7 @@ export function parseDta(
   let written = 0;
   const format = (cell: Cell, c: number): FormattedCell => {
     const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
-    written += formatted.html.length + (formatted.sourceFormat?.length ?? 0);
+    written += formatted.chars + (formatted.sourceFormat?.length ?? 0);
     if (text && written > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
     return formatted;
   };
@@ -79,7 +79,7 @@ export function parseDta(
   } else {
     // Default: variable names as header
     headerRows = [
-      variables.map(v => ({ html: escapeHtml(v.name), kind: 'text' }))
+      variables.map(v => ({ html: escapeHtml(v.name), chars: v.name.length, kind: 'text' }))
     ];
     bodyStartIdx = 0;
   }
@@ -277,6 +277,8 @@ function readTable(data: Uint8Array): DtaTable {
 
 interface FormattedCell {
   html: string;
+  /** Its text's length before escaping, which the document's limit counts */
+  chars: number;
   kind: 'text' | 'number' | 'scientific' | 'date' | 'time' | 'label' | 'missing';
   rawValue?: number;
   sourceFormat?: string;
@@ -298,14 +300,14 @@ function formatCell(
   // Missing values (formatValue shows the label of a labelled one)
   if (isMissing(cell)) {
     const display = formatValue(cell, variable.format, labelTable);
-    return { html: '<span class="mm-missing-value">' + escapeHtml(display) + '</span>', kind: 'missing' };
+    return { html: '<span class="mm-missing-value">' + escapeHtml(display) + '</span>', chars: display.length, kind: 'missing' };
   }
 
   // Value label lookup (numeric values only)
   if (typeof cell === 'number' && labelTable) {
     const label = labelTable.get(cell);
     if (label !== undefined) {
-      return { html: escapeHtml(label), kind: 'label' };
+      return { html: escapeHtml(label), chars: label.length, kind: 'label' };
     }
   }
 
@@ -316,6 +318,7 @@ function formatCell(
       : /e/i.test(variable.format) ? 'scientific' : 'number';
     return {
       html: escapeHtml(display),
+      chars: display.length,
       kind,
       ...(kind === 'number' || kind === 'scientific' ? { rawValue: cell } : {}),
       sourceFormat: variable.format,
@@ -324,7 +327,7 @@ function formatCell(
 
   // String values; formatValue describes a binary strL by its length
   const text = typeof cell === 'string' ? cell : formatValue(cell, variable.format);
-  return { html: escapeHtml(text), kind: 'text' };
+  return { html: escapeHtml(text), chars: text.length, kind: 'text' };
 }
 
 // -----------------------------------------------------------
