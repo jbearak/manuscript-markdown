@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import { latexToOmml } from './latex-to-omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
+import { convertDocxToPdf } from './pdf-export';
 import { GREEK_LETTERS, roundTrip } from './test-omml-helpers';
 
 describe('latexToOmml', () => {
@@ -797,9 +798,25 @@ describe('equations nested past the limit', () => {
     const deep = '{'.repeat(250) + 'x' + '}'.repeat(250);
     expect(latexToOmml(deep)).toBe(latexToOmml('x'));
     expect(latexToOmml('[0,1)'.repeat(400))).not.toContain('m:sty m:val="p"/></m:rPr><m:t>[0,1)[0,1)');
-    // \left( is one level, not two
+    // \left( is one level, not two; past 256 the parser doesn't read it
     const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
-    expect(latexToOmml(pairs(256))).toContain('<m:d>');
-    expect(latexToOmml(pairs(257))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    const commands: string[] = [];
+    expect(latexToOmml(pairs(257), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(commands).toEqual(['nesting deeper than 256 levels']);
   });
+
+  test('write as LaTeX one whose OMML nests deeper than a .docx reader takes', async () => {
+    // Two elements a level: 50 levels wrote a .docx that import and PDF export refused
+    const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
+    expect(latexToOmml(pairs(31))).toContain('<m:d>');
+    const commands: string[] = [];
+    expect(latexToOmml(pairs(32), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(commands).toEqual(['nesting deeper than 32 levels']);
+    const fraction = (n: number) => Array.from({ length: n }).reduce<string>(inner => '\\frac{1}{' + inner + '}', 'x');
+    for (const latex of [fraction(31), fraction(50), '\\sum_{i=0}^{n}'.repeat(50) + 'x']) {
+      const { docx } = await convertMdToDocx('| A |\n| - |\n| $' + latex + '$ |\n\nAfter.[^1]\n\n[^1]: $$' + latex + '$$\n');
+      expect((await convertDocx(docx)).markdown).toContain('After.');
+      expect((await convertDocxToPdf(docx)).pdf.length).toBeGreaterThan(0);
+    }
+  }, 60000);
 });

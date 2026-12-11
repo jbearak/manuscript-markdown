@@ -2025,9 +2025,31 @@ function orTooDeep<T = string>(latex: string, onUnknownCommand: ((command: strin
   }
 }
 
+/** The deepest OMML export writes of an equation, in elements, past which
+ *  it's written as its LaTeX: a reader of the .docx, as import's and PDF
+ *  export's XML parser, refuses a document nesting more than 100 elements
+ *  deep, and each level of a fraction, script or root is two. What's
+ *  around an equation, a table cell or a note, takes the rest. */
+export const MAX_OMML_DEPTH = 64;
+
+/** How deep `xml`'s elements nest */
+function xmlDepth(xml: string): number {
+  let depth = 0, most = 0;
+  for (const m of xml.matchAll(/<(\/?)[A-Za-z][^>]*?(\/?)>/g)) {
+    if (m[1]) depth--;
+    else if (!m[2] && ++depth > most) most = depth;
+  }
+  return most;
+}
+
+/** `omml`, or, where it nests deeper than MAX_OMML_DEPTH, `latex` as too deep */
+function withinDepth(omml: string, latex: string, onUnknownCommand?: (command: string) => void): string {
+  return xmlDepth(omml) > MAX_OMML_DEPTH ? tooDeep(latex, onUnknownCommand, MAX_OMML_DEPTH / 2) : omml;
+}
+
 /** An equation that nests too deeply, as its LaTeX in upright text */
-function tooDeep(latex: string, onUnknownCommand?: (command: string) => void): string {
-  onUnknownCommand?.('nesting deeper than ' + MAX_LATEX_NESTING + ' levels');
+function tooDeep(latex: string, onUnknownCommand?: (command: string) => void, levels = MAX_LATEX_NESTING): string {
+  onUnknownCommand?.('nesting deeper than ' + levels + ' levels');
   return makeStyledRun(latex, true);
 }
 
@@ -2056,7 +2078,7 @@ export function latexToOmml(latex: string, onUnknownCommand?: (command: string) 
     const parser = new Parser(tokens, onUnknownCommand, 'math');
     parser.numbered = display;
     parser.numbersBlank = numberBlank;
-    return literalBackslashes(parser.numberedEquation(parser.parseExpression(false)));
+    return withinDepth(literalBackslashes(parser.numberedEquation(parser.parseExpression(false))), latex, onUnknownCommand);
   });
 }
 
@@ -2077,7 +2099,7 @@ export function trackedLatexToOmml(latex: string, track: TrackChange, onUnknownC
   return orTooDeep(latex, onUnknownCommand, () => {
     const parser = new Parser(tokens, onUnknownCommand, 'math', track);
     parser.numbered = display;
-    return literalBackslashes(keepWhitespaceChanges(parser.numberedEquation(parser.parseExpression(false))), inline);
+    return withinDepth(literalBackslashes(keepWhitespaceChanges(parser.numberedEquation(parser.parseExpression(false))), inline), latex, onUnknownCommand);
   });
 }
 
