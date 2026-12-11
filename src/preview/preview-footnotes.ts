@@ -31,8 +31,10 @@ const NOTE_LINE_MARK = '';
 const NOTE_LINE = /^([a-zA-Z0-9_-]+)$/;
 // Only a source with a definition at a line's start has one
 const HAS_DEFINITION = /^\[\^[a-zA-Z0-9_-]+\]:/m;
-// One the document writes at a line's start
-const WRITTEN_MARK = /^\uE0F1/gm;
+// One the document writes before a label, alone on a line, as each NOTE_LINE
+// is: after a \n, which alone ends a line here, where ^ in a multiline
+// expression ends one at U+2028 too
+const WRITTEN_MARK = /(?<![^\n])\uE0F1(?=[a-zA-Z0-9_-]+(?![^\n]))/g;
 // The line end before the first note's line
 const FIRST_NOTE_LINE = /\n(?=\uE0F1[a-zA-Z0-9_-]+(?:\n|$))/;
 

@@ -2951,7 +2951,8 @@ async function readZipText(zip: JSZip, path: string): Promise<string | undefined
 /** A .docx's custom properties, read and parsed once per package however
  *  many readers ask: import asks some sixty, at once, and each read
  *  inflated the part, as large as the package's limit lets it be, anew.
- *  Readers only read the nodes */
+ *  Readers only read the nodes, and no caller writes the part of a package
+ *  it has read: one that did would read the part as it first was */
 const customPropsByZip = new WeakMap<JSZip, Promise<XmlNode[] | null>>();
 function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
   let parsed = customPropsByZip.get(zip);

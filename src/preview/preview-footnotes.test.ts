@@ -40,6 +40,9 @@ describe('notes in the preview', () => {
       expect(html).toContain('<p>\uFFFDsample</p>');
       expect(html).toContain('<p>Closing.</p>');
     }
+    // A mark that can't start a note's line stays as written
+    expect(render('```\n\uE0F1!\n```\n\nA\u2028\uE0F1b\n')).toContain('\uE0F1!');
+    expect(render('A\u2028\uE0F1b\n')).toContain('A\u2028\uE0F1b');
     // Nor one a note's definition starts, or a line it indents
     const html = render('First[^a].\n\n[^a]: \uE0F1x\n\n    \uE0F1y\n\n    Rest of note.\n');
     expect(html).toContain('<p>Rest of note.</p>');
