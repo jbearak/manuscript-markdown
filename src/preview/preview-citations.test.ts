@@ -445,6 +445,25 @@ describe('preview citations', () => {
   });
 });
 
+describe('the popups a document\'s citations hold', () => {
+  // Each citation held a copy of its entry: one of 100,000 characters
+  // cited 400 times wrote 40 million
+  test('show none past 16 million characters, and each citation\'s text still', () => {
+    const bib = '@book{long,\n  author = {Doe, Jane},\n  title = {' + 'word '.repeat(20_000) + '},\n  year = {2019}\n}\n';
+    const html = render('[@long] '.repeat(400) + '\n', citationOptions(bib));
+    const popups = html.match(/manuscript-markdown-citation-popup/g)?.length ?? 0;
+    expect(popups).toBeGreaterThan(100);
+    expect(popups).toBeLessThan(200);
+    expect(html.match(/<span class="manuscript-markdown-citation" /g)?.length).toBe(400);
+    expect(html.length).toBeLessThan(20_000_000);
+  });
+
+  test('show each of a short entry\'s citations', () => {
+    const html = render('[@doe2019] '.repeat(400) + '\n');
+    expect(html.match(/manuscript-markdown-citation-popup/g)?.length).toBe(400);
+  });
+});
+
 describe('preview citations read only what a document needs', () => {
   test('a document whose only @ is an email address reads no .bib file and makes no engine', () => {
     let reads = 0;

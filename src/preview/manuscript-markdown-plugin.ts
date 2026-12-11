@@ -38,7 +38,7 @@ import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
-import { bibliographyHtml, citationHtml, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
+import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
@@ -2575,7 +2575,10 @@ function citationsRule(state: StateCore): void {
     if (!htmls) {
       void citations.bibliography;
       // As written, where export's pre-scan can't read the document
-      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations)) : [];
+      // Their popups made with one budget, each key's item once (see
+      // MAX_DOCUMENT_POPUP_CHARS)
+      const popups = citationPopups();
+      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations, popups)) : [];
     }
     return htmls[at];
   };
