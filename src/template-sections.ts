@@ -105,8 +105,11 @@ interface TemplatePart {
 interface Rels {
   data: Uint8Array;
   relationships: Relationship[];
-  /** Their new IDs, where they aren't rId1 to rIdN already (see sequentialIds) */
+  /** Their new IDs, where they aren't rId1 to rIdN already (see sequentialIds),
+   *  and '' for each the part names that was left out (see relsOf) */
   ids?: Map<string, string>;
+  /** Whether some were left out */
+  dropped: boolean;
 }
 
 export interface TemplateRelationship {
@@ -242,8 +245,18 @@ function relationshipsOf(source: string, xml: string | undefined): Relationship[
 async function relsOf(zip: JSZip, path: string): Promise<Rels | undefined> {
   const data = await zip.file(relsPathOf(path))?.async('uint8array');
   if (!data) return undefined;
-  const relationships = relationshipsOf(path, decodeXml(data));
-  return { data, relationships, ids: sequentialIds(relationships) };
+  const all = relationshipsOf(path, decodeXml(data));
+  // None to a resource outside the package but a hyperlink, which is only
+  // followed when clicked: the template is the .docx beside the Markdown
+  // too, from whoever sent it, whose header's linked image, as a tracking
+  // pixel or a UNC path, Word would fetch on opening each export. What
+  // names one, as a blip's r:link, goes too (see withRelationshipIds)
+  const relationships = all.filter(r => !r.external || r.type.endsWith('/relationships/hyperlink'));
+  if (relationships.length === all.length) return { data, relationships, ids: sequentialIds(relationships), dropped: false };
+  const ids = sequentialIds(relationships) ?? new Map(relationships.map(r => [r.id, r.id]));
+  const kept = new Set(relationships);
+  for (const r of all) if (!kept.has(r)) ids.set(r.id, '');
+  return { data, relationships, ids, dropped: true };
 }
 
 /** The path of the part that a part's relationship of a type names, as
@@ -305,6 +318,8 @@ export function withRelationshipIds(xml: string, ids: Map<string, string> | unde
       const id = ids.get(xmlAttributeValue(double ?? single!));
       const namesOne = prefix !== undefined && (relationshipPrefixes.has(prefix) || officePrefixes.has(prefix) && name === 'relid');
       if (id === undefined || !namesOne) return attribute;
+      // One left out, whose reference goes with it
+      if (id === '') return '';
       const quote = double === undefined ? "'" : '"';
       return space + prefix + ':' + name + equals + quote + id + quote;
     }));
@@ -654,7 +669,9 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
     const ids = new Map<string, string>();
     const idFor = async (templateId: string | undefined, type?: string): Promise<string | undefined> => {
       const relationship = templateId === undefined ? undefined : documentRels.get(templateId);
-      if (!relationship || relationship.path !== undefined && !zip.file(relationship.path)) return undefined;
+      // Nor one outside the package, which no header, footer or printer
+      // settings the sections name is
+      if (!relationship || relationship.external || relationship.path !== undefined && !zip.file(relationship.path)) return undefined;
       if (type && !relationship.type.endsWith('/' + type)) return undefined;
       if (ids.has(relationship.id)) return ids.get(relationship.id);
       if (relationship.path) await take(relationship.path);
@@ -832,7 +849,7 @@ export function addTemplateSectionParts(
    *  parts' there, and their IDs, if `ids` gives new ones, in its order */
   const addRels = (target: string, rels: Rels, ids: Map<string, string> | undefined) => {
     const moved = (r: Relationship) => r.path === undefined || !paths.has(r.path) || paths.get(r.path) === r.path ? undefined : paths.get(r.path);
-    if (!ids && !rels.relationships.some(moved)) {
+    if (!ids && !rels.dropped && !rels.relationships.some(moved)) {
       zip.file(relsPathOf(target), rels.data);
       return;
     }

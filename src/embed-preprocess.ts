@@ -77,23 +77,47 @@ export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
 // Directive parsing
 // ---------------------------------------------------------------------------
 
-const EMBED_RE = /^<!--\s*embed:\s*([\s\S]+?)\s*-->$/;
+// The directive's opening, read from its start. Its body runs to the closing
+// `-->`, sliced rather than matched: a lazy body before `\s*-->$` retries the
+// whitespace run at each of its characters, quadratic in a long one
+const EMBED_OPEN_RE = /^<!--\s*embed:\s*/;
+
+const isOptionKeyChar = (c: string): boolean => /[\w-]/.test(c);
+
+/** Where an option begins in `text` at or after `from`: the start of a
+ *  whitespace run followed by `key=`, or -1. As `/\s+(?=[\w-]+=)/` reads it,
+ *  but in one pass, where that regex retries each run and key from each of
+ *  their characters */
+export function embedOptionStart(text: string, from = 0): number {
+  let i = from;
+  while (i < text.length) {
+    if (!/\s/.test(text[i])) { i++; continue; }
+    const runStart = i;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    let k = i;
+    while (k < text.length && isOptionKeyChar(text[k])) k++;
+    if (k > i && text[k] === '=') return runStart;
+    i = k > i ? k : i;
+  }
+  return -1;
+}
 
 /**
  * Parse an embed directive from an HTML comment string.
  * Returns null if the string is not an embed directive.
  */
 export function parseEmbedDirective(comment: string): EmbedDirective | null {
-  const m = comment.trim().match(EMBED_RE);
-  if (!m) return null;
+  const trimmed = comment.trim();
+  const open = EMBED_OPEN_RE.exec(trimmed);
+  if (!open || !trimmed.endsWith('-->') || trimmed.length - 3 < open[0].length) return null;
 
-  const body = m[1].trim();
+  const body = trimmed.slice(open[0].length, trimmed.length - 3).trim();
   if (!body) return null;
 
   // A bare path ends at the first key=value option, not at its first space.
   // Quote paths containing text that itself looks like an option.
   const quotedPath = body[0] === '"' || body[0] === "'";
-  const optionStart = body.search(/\s+(?=[\w-]+=)/);
+  const optionStart = embedOptionStart(body);
   const tokens = quotedPath ? tokenize(body) : [
     (optionStart < 0 ? body : body.slice(0, optionStart)).trim(),
     ...tokenize(optionStart < 0 ? '' : body.slice(optionStart).trim()),
