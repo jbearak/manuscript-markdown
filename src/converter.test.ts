@@ -13321,6 +13321,18 @@ describe('Tabs', () => {
     expect(strip((await convertDocx(docx)).markdown)).toBe(md);
   });
 
+  test.each([
+    ['a paragraph', 'Name\tAmount', 'word/document.xml'],
+    ['a note', 'T.[^1]\n\n[^1]: Name\tAmount', 'word/footnotes.xml'],
+    ['a comment', '{==x==}{>>@A (2024-01-15 10:30) | Name\tAmount<<}', 'word/comments.xml'],
+  ])('keeps a positional tab in %s as a tab', async (_name, md, part) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const xml = await zip.file(part)!.async('string');
+    expect(xml).toContain('<w:tab/>');
+    zip.file(part, xml.replace('<w:tab/>', '<w:ptab w:alignment="right" w:relativeTo="margin" w:leader="dot"/>'));
+    expect(strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown)).toBe(md);
+  });
+
   test('keeps a tab in a citation Markdown writes as text', async () => {
     const { docx } = await convertMdToDocx('T [@missing, p.\t2].');
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
@@ -13450,6 +13462,26 @@ describe('Table alignment', () => {
     const markdown = async (width: number) => (await convertDocx(docx, 'authorYearTitle', { pipeTableMaxLineWidth: width })).markdown;
     expect(await markdown(17)).toContain('| :---: | :---: |');
     expect(await markdown(16)).not.toContain('| :---: | :---: |');
+  });
+
+  test.each([
+    ['the body', 'word/document.xml'],
+    ['a note', 'word/footnotes.xml'],
+  ])('keeps wrapped rows and cells in their columns in %s', async (_name, part) => {
+    const table = '| Name | Count |\n| :--- | ---: |\n| Pine | 12 |\n| Oak | 34 |';
+    const md = part === 'word/document.xml' ? table : 'T.[^1]\n\n[^1]: Trees\n\n    ' + table.replaceAll('\n', '\n    ');
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const xml = await zip.file(part)!.async('string');
+    const control = (content: string) => '<w:sdt><w:sdtPr><w:alias w:val="Trees"/></w:sdtPr><w:sdtContent>' + content + '</w:sdtContent></w:sdt>';
+    const custom = (content: string) => '<w:customXml w:uri="urn:trees" w:element="tree">' + content + '</w:customXml>';
+    const wrapped = xml.replace(/<w:tr>[\s\S]*?<\/w:tr>/g, row => {
+      if (row.includes('Pine')) return control(custom(row));
+      if (row.includes('Oak')) return row.replace(/<w:tc>[\s\S]*?<\/w:tc>/, cell => custom(control(cell)));
+      return row;
+    });
+    expect(wrapped.match(/<w:sdtContent>/g)).toHaveLength(2);
+    zip.file(part, wrapped);
+    expect(strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown)).toBe(md + '\n');
   });
 
   test('reads the alignment of a cell\'s paragraphs in a content control', async () => {
