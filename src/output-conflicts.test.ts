@@ -10,6 +10,7 @@ import {
 	isSymlink,
 	getSymlinkConflictMessage,
 	getDocxSymlinkConflictMessage,
+	checkNewNameTargets,
 } from './output-conflicts';
 
 describe('output conflict helpers', () => {
@@ -163,5 +164,47 @@ describe('symlink conflict messages', () => {
 		const msg = getSymlinkConflictMessage('/tmp/article', 'both', ['bib'], '/home/u/thesis.bib');
 		expect(msg).toContain('/home/u/thesis.bib');
 		expect(msg).not.toContain('article.bib');
+	});
+});
+
+describe('checkNewNameTargets', () => {
+	// The save dialog behind New Name asks about the .md alone
+	const inTmp = async (run: (dir: string) => Promise<void>) => {
+		const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'new-name-test-'));
+		try { await run(dir); } finally { await fs.promises.rm(dir, { recursive: true }); }
+	};
+
+	it('asks before replacing a .bib already at the new name, and writes nothing if declined', async () => {
+		await inTmp(async (dir) => {
+			const bib = path.join(dir, 'new.bib');
+			await fs.promises.writeFile(bib, '@book{kept, title={Kept}}');
+			const asked: string[] = [];
+			const ask = (answer: boolean) => async (message: string) => { asked.push(message); return answer; };
+			expect(await checkNewNameTargets(path.join(dir, 'new.md'), bib, ask(false))).toBe('cancel');
+			expect(asked).toEqual(['"' + bib + '" already exists. Replace it?']);
+			expect(await checkNewNameTargets(path.join(dir, 'new.md'), bib, ask(true))).toBe('write');
+		});
+	});
+
+	it('writes without asking where nothing is there', async () => {
+		await inTmp(async (dir) => {
+			let asked = false;
+			const ask = async () => { asked = true; return false; };
+			expect(await checkNewNameTargets(path.join(dir, 'new.md'), path.join(dir, 'new.bib'), ask)).toBe('write');
+			expect(await checkNewNameTargets(path.join(dir, 'new.md'), undefined, ask)).toBe('write');
+			expect(asked).toBe(false);
+		});
+	});
+
+	it('writes through no symlink at either new path', async () => {
+		await inTmp(async (dir) => {
+			const elsewhere = path.join(dir, 'elsewhere.txt');
+			await fs.promises.writeFile(elsewhere, 'keep');
+			await fs.promises.symlink(elsewhere, path.join(dir, 'new.bib'));
+			await fs.promises.symlink(path.join(dir, 'missing'), path.join(dir, 'other.md'));
+			const yes = async () => true;
+			expect(await checkNewNameTargets(path.join(dir, 'new.md'), path.join(dir, 'new.bib'), yes)).toEqual({ error: expect.stringContaining('new.bib') });
+			expect(await checkNewNameTargets(path.join(dir, 'other.md'), undefined, yes)).toEqual({ error: expect.stringContaining('other.md') });
+		});
 	});
 });
