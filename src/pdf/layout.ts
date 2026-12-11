@@ -97,6 +97,31 @@ type ImageInline = Extract<Inline, { kind: 'image' }>;
 /** A header's or footer's page number, as its section formats it, and the page count */
 /** Most characters a split of a word wider than its line puts on a line */
 const MAX_SPLIT = 2000;
+/** The header and footer text a document's PDF lays out for each page
+ *  again, as a page number field in it makes each page's its own: one
+ *  without is laid out once. A template's header can be thousands of
+ *  words, and a document hundreds of pages. */
+const MAX_PAGE_HEADER_CHARACTERS = 1_000_000;
+
+/** The characters `blocks` show, and whether they show a page number */
+function headerText(blocks: Block[]): { characters: number; pageNumber: boolean } {
+  let characters = 0, pageNumber = false;
+  const visit = (bs: Block[]) => {
+    for (const b of bs) {
+      if (b.kind === 'p') {
+        for (const i of b.inlines) {
+          if (i.kind === 'text') characters += i.text.length;
+          else characters++;
+          if (i.kind === 'field' && i.field === 'PAGE') pageNumber = true;
+        }
+      } else {
+        for (const r of b.rows) for (const c of r.cells) visit(c.blocks);
+      }
+    }
+  };
+  visit(blocks);
+  return { characters, pageNumber };
+}
 /** The combining marks in a row a PDF draws (see textBoxes) */
 const MAX_MARKS_IN_A_ROW = 30;
 const TOO_MANY_MARKS = new RegExp('\\p{M}{' + (MAX_MARKS_IN_A_ROW + 1) + ',}', 'gu');
@@ -1585,6 +1610,28 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   // Draw: body, footnotes, headers and footers
   const total = pages.length;
   let number = 0;
+  // Each header and footer laid out once at each width, or, where it shows
+  // the page number, for each page, within MAX_PAGE_HEADER_CHARACTERS
+  const partText = new Map<Block[], ReturnType<typeof headerText>>();
+  const partItems = new Map<Block[], Map<number, Item[]>>();
+  let pageHeaderCharactersLeft = MAX_PAGE_HEADER_CHARACTERS;
+  const partLayout = (blocks: Block[], width: number, opts: LayoutOptions): Item[] => {
+    let text = partText.get(blocks);
+    if (!text) partText.set(blocks, text = headerText(blocks));
+    if (text.pageNumber) {
+      if (text.characters > pageHeaderCharactersLeft) {
+        layout.warnings.add('The headers and footers that show page numbers have more text than the PDF lays out on every page; some pages go without them');
+        return [];
+      }
+      pageHeaderCharactersLeft -= text.characters;
+      return layout.items(blocks, width, opts);
+    }
+    let byWidth = partItems.get(blocks);
+    if (!byWidth) partItems.set(blocks, byWidth = new Map());
+    let items = byWidth.get(width);
+    if (!items) byWidth.set(width, items = layout.items(blocks, width, opts));
+    return items;
+  };
   pages.forEach(p => {
     const s = p.section;
     const pdfPage = doc.addPage([s.width, s.height]);
@@ -1617,17 +1664,21 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), totalPages: total };
     if (header) {
       let y = s.margins.header;
-      for (const it of layout.items(header, contentWidth(s), opts)) {
+      // Not past the page's foot: a template's header can run pages long
+      for (const it of partLayout(header, contentWidth(s), opts)) {
+        if (y >= s.height) break;
         if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
         if ('height' in it) y += it.height;
       }
     }
     if (footer) {
-      const items = layout.items(footer, contentWidth(s), opts);
+      const items = partLayout(footer, contentWidth(s), opts);
       let y = s.height - s.margins.footer - items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0);
+      // Nor above the page's top
       for (const it of items) {
-        if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
-        if ('height' in it) y += it.height;
+        const height = 'height' in it ? it.height : 0;
+        if (y + height > 0 && (it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, s.margins.left, y);
+        y += height;
       }
     }
   });

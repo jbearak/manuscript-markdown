@@ -384,6 +384,30 @@ describe('PDF export edge cases', () => {
   });
 });
 
+describe('a header and footer longer than the page', () => {
+  it('draws only what falls on the page, on each page', async () => {
+    const { docx } = await convertMdToDocx(paragraphs(40), {});
+    const zip = await JSZip.loadAsync(docx);
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const text = '<w:p><w:r><w:t>' + words(4000, 1) + '</w:t></w:r></w:p>';
+    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + text + '</w:hdr>');
+    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + text + '</w:ftr>');
+    const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string')).replace('</Relationships>',
+      '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/>'
+      + '<Relationship Id="rIdF9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/></Relationships>');
+    zip.file('word/_rels/document.xml.rels', rels);
+    const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:sectPr([^>]*)>(?![\s\S]*<w:sectPr\b)/, '<w:sectPr$1><w:headerReference w:type="default" r:id="rIdH9" ' + R + '/><w:footerReference w:type="default" r:id="rIdF9" ' + R + '/>'));
+    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.length).toBeGreaterThan(1);
+    // The header and footer are each several pages tall: of each, a page's lines at most
+    for (const page of pages) {
+      expect(page.every(t => t.y > -30 && t.y < 842)).toBe(true);
+    }
+  });
+});
+
 describe('a template\'s columns', () => {
   // A template says its page's width too, so a huge page let a huge w:num
   // through the half-inch check, and each column was laid out
