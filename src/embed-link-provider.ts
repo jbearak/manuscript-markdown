@@ -76,6 +76,9 @@ function embedPathSpan(line: string): { text: string; start: number } | null {
   const candidates = [embedOptionStart(line, bodyStart + 1), closeStart(line, bodyStart + 1)].filter(i => i >= 0);
   if (candidates.length === 0) return null;
   const end = Math.min(...candidates);
+  // Nor past a line terminator, which the regex's . doesn't match
+  const terminator = line.slice(bodyStart, end).search(/[\r\u2028\u2029]/);
+  if (terminator >= 0) return null;
   return { text: line.slice(bodyStart, end), start: bodyStart };
 }
 

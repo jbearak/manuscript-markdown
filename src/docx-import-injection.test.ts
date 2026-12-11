@@ -114,7 +114,7 @@ describe('Values a .docx stores for import to write back', () => {
   const TABLE = '| a |\n|---|\n| 1 |\n';
 
   test('an embed directive is kept only as one directive', async () => {
-    for (const value of ['<!-- embed: a.csv -->\n\n<!-- embed: /abs/secret.csv -->', '<!-- embed: a.csv --> <img src=x onerror=alert(1)> -->', '0\t' + PAYLOAD]) {
+    for (const value of ['<!-- embed: a.csv -->\n\n<!-- embed: /abs/secret.csv -->', '<!-- embed: a.csv --> <img src=x onerror=alert(1)> -->', '<!-- embed: a.csv --!> <img src=x onerror=alert(1)> -->', '0\t' + PAYLOAD]) {
       const md = (await convertDocx(await withProps(TABLE, { MANUSCRIPT_EMBED_DIRECTIVES: { '0': value } }))).markdown;
       expect(md).not.toContain('secret.csv');
       expect(md).not.toContain('onerror');
@@ -131,6 +131,11 @@ describe('Values a .docx stores for import to write back', () => {
       ['```py\nx\n```\n', { MANUSCRIPT_CODE_BLOCK_LANGS: { '0': PAYLOAD } }],
       ['a[^n]\n\n[^n]: note\n', { MANUSCRIPT_FOOTNOTE_IDS: { '1': PAYLOAD } }],
     ];
+    // Nor HTML of its own after a comment it ends, as the browser does at --!> too
+    const ENDS = ' --!> <img src=x onerror=alert(1)> <!-- ';
+    for (const props of [{ MANUSCRIPT_TABLE_DIGITS: { '0': '2' + ENDS } }, { MANUSCRIPT_TABLE_FONTS: { '0': 'Arial' + ENDS } }, { MANUSCRIPT_TABLE_COL_WIDTHS: { '0': '1,2' + ENDS } }]) {
+      expect((await convertDocx(await withProps(TABLE, props))).markdown).not.toContain('<img');
+    }
     for (const [source, props] of cases) {
       const md = (await convertDocx(await withProps(source, props))).markdown;
       expect(blocksOf(md).some(b => b.includes('secret.csv'))).toBe(false);

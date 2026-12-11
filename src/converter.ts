@@ -2725,13 +2725,13 @@ interface CustomStyleReading {
 
 /** The name of the custom style of the paragraph whose properties are
  *  `pPrChildren`, which a directive can hold, or undefined (see
- *  parseCustomStyleName). No directive of a name with a -->, which would
+ *  parseCustomStyleName). No directive of a name with a --> or --!>, which would
  *  end its comment, whatever gives the name, and a warning where the
  *  paragraph loses its style (see lostCustomStyles) */
 function readCustomStyle(pPrChildren: XmlNode[], reading: CustomStyleReading): string | undefined {
   const customStyle = parseCustomStyleName(pPrChildren, reading.customStyles, reading.customStyleNames, reading.renamedCustomStyleNames);
   const unwritable = reading.unwritableCustomStyles?.get(getAttr(pPrChildren.find(child => child['w:pStyle'] !== undefined), 'val').toLowerCase());
-  if (customStyle?.includes('-->')) {
+  if (customStyle !== undefined && !commentSafe(customStyle)) {
     reading.lostCustomStyles?.add(customStyle);
     return undefined;
   }
@@ -4908,9 +4908,21 @@ function keptValues(mapping: Map<string, string> | null, keep: (value: string) =
   return mapping.size > 0 ? mapping : null;
 }
 
-/** Whether `value` can go in an HTML comment, which import writes a table's
- *  number format in, and not end it there */
-const commentSafe = (value: string) => !value.includes('-->');
+/** Whether `value` can go in an HTML comment import writes, as a table's
+ *  number format or font, or a style's name, and not end it there: at -->,
+ *  or at --!>, which the browser reads as an end too */
+function commentSafe(value: string): boolean {
+  return !/--!?>/.test(value);
+}
+
+/** Whether `comment` is one HTML comment, whole, as the browser reads it,
+ *  which ends one at --!> too */
+const isOneComment = (comment: string) => {
+  const piece = htmlPieceAt(comment, 0);
+  return piece.kind === 'comment' && !piece.rest && piece.end === comment.length;
+};
+
+
 
 export async function extractTableDigitsMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
   return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGITS'), commentSafe);
@@ -4967,7 +4979,7 @@ export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Pr
   // after it, which would be Markdown of the .docx's own
   return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES'), raw => {
     const directive = raw.slice(raw.indexOf('\t') + 1).trim();
-    return parseEmbedDirective(directive) !== null && directive.indexOf('-->') === directive.length - 3;
+    return parseEmbedDirective(directive) !== null && isOneComment(directive);
   });
 }
 
@@ -8203,7 +8215,7 @@ export async function extractDocumentContent(
      *  (see StyleLayouts.renamedCustomStyles), whether or not there are
      *  customStyles */
     renamedCustomStyleNames?: ReadonlyMap<string, string>;
-    /** The custom styles whose names in the styles part have a -->, by
+    /** The custom styles whose names in the styles part have a --> or --!>, by
      *  their IDs, which no directive can hold (see lostCustomStyles) */
     unwritableCustomStyles?: ReadonlyMap<string, string>;
     /** The names of the custom styles whose paragraphs lost them, as no
@@ -14279,7 +14291,7 @@ function buildTableDirectivePrefix(
     const font = tableFontName(renderOpts, tableIndex, shown.textFont);
     if (fontSize) fontPrefix += '<!-- table-font-size: ' + fontSize + ' -->\n';
     if (font) {
-      if (font.includes('-->')) {
+      if (!commentSafe(font)) {
         commentUnsafeFont = true;
       } else {
         fontPrefix += '<!-- table-font: ' + font + ' -->\n';
@@ -14287,7 +14299,7 @@ function buildTableDirectivePrefix(
     }
     const colWidths = renderOpts.tableColWidthsMapping?.get(String(tableIndex));
     if (colWidths) {
-      if (colWidths.includes('-->')) {
+      if (!commentSafe(colWidths)) {
         commentUnsafeFont = true;
       } else {
         fontPrefix += '<!-- table-col-widths: ' + colWidths + ' -->\n';
@@ -20300,7 +20312,7 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
     renamedCustomStyleNames: renamed && names
       ? new Map([...names].filter(([id]) => renamed.has(id)).map(([id, name]) => [id.toLowerCase(), name] as const)) : undefined,
     unwritableCustomStyles: stylesXml === undefined ? undefined
-      : new Map(customStyleEntries(styleElementsOf(stylesXml)).filter(([, name]) => name.includes('-->')).map(([id, name]) => [id.toLowerCase(), name] as const)),
+      : new Map(customStyleEntries(styleElementsOf(stylesXml)).filter(([, name]) => !commentSafe(name)).map(([id, name]) => [id.toLowerCase(), name] as const)),
     lostCustomStyles: new Set<string>(),
     narrowedComments: new Set<string>(),
     footnoteCrossRefMap: footnoteCrossRefMapping ?? undefined,

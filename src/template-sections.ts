@@ -254,7 +254,8 @@ async function relsOf(zip: JSZip, path: string): Promise<Rels | undefined> {
   const relationships = all.filter(r => !r.external || r.type.endsWith('/relationships/hyperlink'));
   if (relationships.length === all.length) return { data, relationships, ids: sequentialIds(relationships), dropped: false };
   const ids = sequentialIds(relationships) ?? new Map(relationships.map(r => [r.id, r.id]));
-  for (const r of all) if (!relationships.includes(r)) ids.set(r.id, '');
+  const kept = new Set(relationships);
+  for (const r of all) if (!kept.has(r)) ids.set(r.id, '');
   return { data, relationships, ids, dropped: true };
 }
 
