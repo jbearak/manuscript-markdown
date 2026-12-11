@@ -292,6 +292,13 @@ describe('drawing', () => {
     expect(captioned.diagram.svg).toBe(compact.diagram.svg);
   });
 
+  it('refuses a diagram source too long to draw, each time', () => {
+    const long = 'graph TD\n' + 'A --> B\n'.repeat(7000);
+    const error = 'Diagram is too long to draw (' + long.length + ' characters; at most 50000)';
+    expect(renderMermaid(long)).toEqual({ ok: false, error });
+    expect(renderMermaid(long, 'Arial')).toEqual({ ok: false, error });
+  });
+
   it('refuses a diagram too large to lay out on each keystroke', () => {
     const big = 'graph TD\n' + Array.from({ length: MAX_NODES + 1 }, (_, i) => 'n' + i + ' --> n' + (i + 1)).join('\n');
     expect(renderMermaid(big)).toMatchObject({ ok: false, error: expect.stringContaining('Too many nodes') });
