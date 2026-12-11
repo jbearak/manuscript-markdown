@@ -362,6 +362,10 @@ export function formatNumber(n: number, format: string): string {
 // Private-use bullets of the Symbol and Wingdings fonts, as Unicode
 const SYMBOL_BULLETS: Record<string, string> = { '': '•', '': '▪', '': 'o', '': '➢', '': '✓', '': '❖' };
 
+/** The longest list marker drawn, far past any Word writes; one longer is
+ *  left out */
+export const MAX_MARKER_LENGTH = 1000;
+
 class Numbering {
   private nums = new Map<string, { levels: Map<number, Level>; starts: Map<number, number> }>();
   private counters = new Map<string, number[]>();
@@ -402,11 +406,20 @@ class Numbering {
     }
     counts[ilvl]++;
     counts.length = ilvl + 1;
+    // None longer than MAX_MARKER_LENGTH, built no further than that: each
+    // paragraph of the list repeats it, and a template's lvlText of 7 MB on
+    // 10 items took minutes
+    if (level.text.length > MAX_MARKER_LENGTH) return '';
     if (level.format === 'bullet') return [...level.text].map(c => SYMBOL_BULLETS[c] ?? c).join('');
-    return level.text.replace(/%([1-9])/g, (_, d: string) => {
+    let length = level.text.length;
+    const text = level.text.replace(/%([1-9])/g, (_, d: string) => {
+      if (length > MAX_MARKER_LENGTH) return '';
       const l = Number(d) - 1;
-      return formatNumber(counts![l] ?? list.levels.get(l)?.start ?? 1, list.levels.get(l)?.format ?? 'decimal');
+      const n = formatNumber(counts![l] ?? list.levels.get(l)?.start ?? 1, list.levels.get(l)?.format ?? 'decimal');
+      length += n.length;
+      return n;
     });
+    return length > MAX_MARKER_LENGTH ? '' : text;
   }
 }
 
