@@ -208,6 +208,7 @@ export function resolveImageFilename(docPrName: string | undefined, mediaFilenam
 export const IMAGE_WARNINGS = {
   notFound: (path: string): string => 'Image not found: ' + path,
   notAnImage: (path: string): string => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + path,
+  tooLarge: (path: string, maxBytes: number): string => 'Not embedded, as it is larger than the ' + Math.floor(maxBytes / 1_048_576) + ' MB left for images: ' + path,
   unsupportedFormat: (ext: string, path: string): string => 'Unsupported image format (' + ext + ') for: ' + path,
   readError: (path: string, error: string): string => 'Error reading dimensions for ' + path + ': ' + error,
   missingMedia: (rId: string, target: string): string => 'Relationship ' + rId + ' points to missing media: ' + target,

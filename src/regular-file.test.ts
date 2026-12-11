@@ -109,6 +109,27 @@ test('export reads a file that is not an image once, however many times it is na
   }
 });
 
+test('export embeds no image file larger than it holds, without reading it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    // A PNG's signature, then 65 MB of nothing: sparse, so cheap to make
+    const big = join(dir, 'big.png');
+    writeFileSync(big, Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+    truncateSync(big, 65 * 1_048_576);
+    const read = spyOn(fs, 'readSync');
+    let warnings: string[];
+    try {
+      ({ warnings } = await convertMdToDocx('![](big.png)\n', { sourceDir: dir }));
+      expect(read.mock.calls.length).toBe(0);
+    } finally {
+      read.mockRestore();
+    }
+    expect(warnings).toEqual(['Not embedded, as it is larger than the 64 MB left for images: big.png']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('export reads an image\'s size once, however many times it is named', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
   try {
