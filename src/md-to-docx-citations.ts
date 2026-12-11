@@ -1,5 +1,5 @@
 import { BibtexEntry } from './bibtex-parser';
-import { bibliographyShown, buildItemData, citationShown, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
+import { bibliographyShown, buildItemData, citationShown, citationShownWithin, mapBibtexTypeToCSL, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
 import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
@@ -409,10 +409,12 @@ export function generateCitation(
   itemIdMap?: Map<string, string | number>,
   extraRPr?: string,
   textRPr?: string,
-  itemDataBudget?: CitationItemDataBudget
+  itemDataBudget?: CitationItemDataBudget,
+  textBudget?: CitationTextBudget
 ): CitationResult {
   const rPrOpen = textRPr ?? (extraRPr ? '<w:rPr>' + extraRPr + '</w:rPr>' : '');
-  const shown = citationShown(run, entries, citeprocEngine);
+  const engineShown = citationShown(run, entries, citeprocEngine);
+  const shown = textBudget ? citationShownWithin(engineShown, run, textBudget) : engineShown;
   // A field for the keys the bibliography has (works for both Zotero and non-Zotero entries)
   let xml = shown.fieldHtml === undefined ? ''
     : buildCitationFieldCode(shown.fieldKeys, entries, run.locators, citeprocEngine, shown.fieldHtml, usedCitationIds, itemIdMap, run.suppressAuthorKeys, shown.fieldPrefixes, extraRPr, itemDataBudget);

@@ -1,4 +1,4 @@
-import { citationStyleName, createCitationEngineLocal } from './citation-engine';
+import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -579,6 +579,7 @@ export interface DocxGenState {
   citationItemIds: Map<string, string | number>;
   citationItemData?: CitationItemDataBudget; // the item data citation fields have written (see MAX_CITATION_ITEM_DATA)
   unembeddedImageSourceLeft: number; // see MAX_UNEMBEDDED_IMAGE_SOURCE
+  citationText: CitationTextBudget & { warned?: boolean }; // see MAX_DOCUMENT_CITATION_TEXT
   unembeddedImageSourceWarned?: boolean;
   timezone?: string; // UTC offset from frontmatter (e.g. "-05:00")
   replyRanges: Array<{replyId: number; parentId: number}>;
@@ -1678,8 +1679,12 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += noteReferenceXml(run.footnoteLabel || '', state, state.noteRevision, highlightRPr(run));
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
-        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData);
+        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData, state.citationText);
       xml += result.xml;
+      if (state.citationText.trimmed && !state.citationText.warned) {
+        state.citationText.warned = true;
+        state.warnings.push(CITATION_TEXT_WARNING);
+      }
       if (state.citationItemData?.trimmed && !state.citationItemData.warned) {
         state.citationItemData.warned = true;
         state.warnings.push(CITATION_ITEM_DATA_WARNING);
@@ -5255,6 +5260,7 @@ export async function convertMdToDocx(
     citationItemIds: new Map(),
     citationItemData: citationItemDataBudget(),
     unembeddedImageSourceLeft: MAX_UNEMBEDDED_IMAGE_SOURCE,
+    citationText: citationTextBudget(),
     timezone: frontmatter.timezone,
     replyRanges: [],
     // Start document paraIds at a high offset to avoid collisions with template-

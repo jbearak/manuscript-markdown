@@ -2,14 +2,14 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
 import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
-import { citationShown } from '../citation-engine';
+import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
 
 const BIB = `@article{smith2020,
@@ -707,5 +707,36 @@ describe('a style read from a .csl file', () => {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();
     }
+  });
+});
+
+describe('citation text budget', () => {
+  // A style that prints the title in each citation, with a long title
+  const title = 't'.repeat(100_000);
+  const bib = '@article{a,\n author={A B},\n title={' + title + '},\n journal={J},\n year={2020}\n}\n';
+  const markdown = '---\ncsl: chicago-notes-bibliography\n---\n' + '[@a] '.repeat(200) + '\n';
+
+  test('the preview and export show at most MAX_DOCUMENT_CITATION_TEXT of citations, then each as written', async () => {
+    const html = render(markdown, citationOptions(bib));
+    // The citations' text and their popups' (see MAX_DOCUMENT_POPUP_CHARS)
+    expect(html.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + MAX_DOCUMENT_POPUP_CHARS + 4_000_000);
+    expect(html).toContain(title.slice(1));
+    expect(html).toContain('>[@a]<');
+
+    const { docx, warnings } = await convertMdToDocx(markdown, { bibtex: bib });
+    expect(warnings).toContain(CITATION_TEXT_WARNING);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('[@a]');
+    // The citations' text, again in each field's code as Zotero's
+    // formattedCitation, their item data (see MAX_CITATION_ITEM_DATA) and
+    // the bibliography
+    expect(xml.length).toBeLessThan(2 * MAX_DOCUMENT_CITATION_TEXT + 32_000_000 + 8_000_000);
+  });
+
+  test('the bibliography holds entries up to MAX_DOCUMENT_CITATION_TEXT', () => {
+    const entry = '<div class="csl-entry">' + 'x'.repeat(1_000_000) + '</div>';
+    const engine = { makeBibliography: () => [{ entry_ids: Array.from({ length: 40 }, (_, i) => ['k' + i]) }, Array(40).fill(entry)] } as unknown as CiteprocEngine;
+    const shown = bibliographyShown(engine)!;
+    expect(shown.length).toBe(Math.floor(MAX_DOCUMENT_CITATION_TEXT / entry.length));
   });
 });

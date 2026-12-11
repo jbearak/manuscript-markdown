@@ -574,6 +574,39 @@ export function citationShown(cluster: CitationCluster, entries: Map<string, Bib
   return shown;
 }
 
+/** The citation text one document may show, in Word and in the preview. A
+ *  style can print an entry's title in each citation, or put text of any
+ *  length around each, and a citation is shown at each use: a 30 KB title
+ *  cited 3,000 times wrote 305 MB, and a style's 100 KB prefix 600 MB.
+ *  Past this, a citation shows its text as written. */
+export const MAX_DOCUMENT_CITATION_TEXT = 16_000_000;
+
+/** What a document's citations may still show (see MAX_DOCUMENT_CITATION_TEXT) */
+export interface CitationTextBudget {
+  left: number;
+  /** Whether a citation has been shown as written for want of it */
+  trimmed?: boolean;
+}
+
+export function citationTextBudget(): CitationTextBudget {
+  return { left: MAX_DOCUMENT_CITATION_TEXT };
+}
+
+export const CITATION_TEXT_WARNING = 'The document\'s citations would show more than ' + (MAX_DOCUMENT_CITATION_TEXT / 1_000_000) + ' million characters, so later ones show their text as written';
+
+/** `shown`, its field's text charged against `budget`; past it, the field
+ *  shows the citation as written, which is no longer than its source */
+export function citationShownWithin(shown: CitationShown, cluster: CitationCluster, budget: CitationTextBudget): CitationShown {
+  if (shown.fieldHtml === undefined) return shown;
+  if (shown.fieldHtml.length <= budget.left) {
+    budget.left -= shown.fieldHtml.length;
+    return shown;
+  }
+  budget.left = 0;
+  budget.trimmed = true;
+  return { ...shown, fieldHtml: escapeHtmlText('[' + oneLine(cluster.text) + ']') };
+}
+
 /** The note, after the bibliography, of a key it hasn't. A key's line ends
  *  are spaces, as Word shows them, so each note is one line, which export
  *  finds to strip (see MISSING_KEY_TEXT in md-to-docx.ts). */
@@ -596,10 +629,16 @@ export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ k
   if (!result || !result[1]) return undefined;
   const [meta, entries] = result;
   const shown: Array<{ keys: string[]; html: string }> = [];
-  entries.forEach((entry, i) => {
+  // At most as much as the citations may show, as a style can put text of
+  // any length around each entry (see MAX_DOCUMENT_CITATION_TEXT)
+  let left = MAX_DOCUMENT_CITATION_TEXT;
+  for (const [i, entry] of entries.entries()) {
     const trimmed = entry.trim();
-    if (trimmed) shown.push({ keys: (meta.entry_ids?.[i] ?? []).map(String), html: bibliographyEntryAsShown(trimmed) });
-  });
+    if (!trimmed) continue;
+    if (trimmed.length > left) break;
+    left -= trimmed.length;
+    shown.push({ keys: (meta.entry_ids?.[i] ?? []).map(String), html: bibliographyEntryAsShown(trimmed) });
+  }
   return shown;
 }
 
