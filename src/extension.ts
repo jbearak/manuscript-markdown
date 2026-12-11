@@ -57,7 +57,7 @@ import {
 	canonicalPath,
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
-import { readRegularFileSync } from './regular-file';
+import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
 import {
 	buildEmbedPathTargetUri,
 	buildOpenWorksheetCommandUri,
@@ -186,6 +186,10 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 		realPath = uri.fsPath;
 	}
 	const readUri = realPath !== uri.fsPath ? vscode.Uri.file(realPath) : uri;
+	// Nor a FIFO or device named .docx, whose read never ends and freezes
+	// the extension host (see regular-file.ts). A virtual document has no
+	// local path to look at.
+	if (uri.scheme === 'file') await assertNotSpecialFile(realPath);
 
 	// Tier 1: VS Code virtual FS (works for normal files and workspace-accessible paths)
 	try {

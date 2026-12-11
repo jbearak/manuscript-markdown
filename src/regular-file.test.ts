@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'f
 import { tmpdir } from 'os';
 import { join, relative } from 'path';
 import JSZip from 'jszip';
-import { readRegularFileSync } from './regular-file';
+import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
 import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
@@ -28,6 +28,38 @@ describe.skipIf(process.platform === 'win32')('reads of paths a document names',
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('assertNotSpecialFile refuses a FIFO or device, which the extension checks before VS Code reads a .docx', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      writeFileSync(join(dir, 'a.docx'), 'abc');
+      await assertNotSpecialFile(join(dir, 'a.docx'));
+      await assertNotSpecialFile(join(dir, 'gone.docx'));
+      await expect(assertNotSpecialFile('/dev/zero')).rejects.toThrow(/Not a regular file/);
+      symlinkSync('/dev/zero', join(dir, 'zero.docx'));
+      await expect(assertNotSpecialFile(join(dir, 'zero.docx'))).rejects.toThrow(/Not a regular file/);
+      const fifo = join(dir, 'pipe.docx');
+      if (spawnSync('mkfifo', [fifo]).status === 0) {
+        await expect(assertNotSpecialFile(fifo)).rejects.toThrow(/Not a regular file/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the CLI imports no .docx that is a FIFO, whose read never ends', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      const fifo = join(dir, 'pipe.docx');
+      if (spawnSync('mkfifo', [fifo]).status !== 0) return;
+      const run = spawnSync(process.execPath, [join(__dirname, 'cli.ts'), fifo], { timeout: 20000, encoding: 'utf8' });
+      expect(run.signal).toBeNull();
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('Not a regular file');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 
   test('the preview reads no bibliography that is not a regular file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
