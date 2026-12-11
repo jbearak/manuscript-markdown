@@ -134,9 +134,11 @@ export function withEquationEscapes<T>(views: readonly string[], write: () => T,
   const outer = equationEscapesAsText;
   equationEscapesAsText = undefined;
   const asText = views.some(view => /\\[{}_#&]/.test(view)) ? views.some(view => {
-    const parser = new Parser(tokenize(view));
+    const tokens = tokenize(view);
+    if (nestsTooDeep(tokens)) return false;
+    const parser = new Parser(tokens);
     parser.numbered = numbered;
-    return parser.escapesAsText();
+    return orTooDeep(view, undefined, () => parser.escapesAsText(), false);
   }) : undefined;
   equationEscapesAsText = asText;
   try {
@@ -1951,6 +1953,53 @@ class Parser {
   }
 }
 
+/** The deepest an equation nests, past which it's written as its LaTeX */
+export const MAX_LATEX_NESTING = 256;
+
+/** Whether `tokens` nest deeper than MAX_LATEX_NESTING: braces, \left and
+ *  \begin, and brackets, as \sqrt[ and \sin( read theirs. The parser
+ *  recurses at each level, so 10,000 of them overflow the stack and fail the
+ *  whole export, and each unclosed bracket is looked for to the end, so a
+ *  run of them is quadratic. Any bracket counts, closed by any other, so
+ *  [0,1) nests nothing. */
+function nestsTooDeep(tokens: readonly Token[]): boolean {
+  let structures = 0;
+  let brackets = 0;
+  for (const token of tokens) {
+    if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\left' || token.value === '\\begin'))) structures++;
+    else if (token.type === 'rbrace' || (token.type === 'command' && (token.value === '\\right' || token.value === '\\end'))) structures = Math.max(0, structures - 1);
+    else if (token.type === 'text') {
+      for (const ch of token.value) {
+        if (ch === '(' || ch === '[') brackets++;
+        else if ((ch === ')' || ch === ']') && brackets > 0) brackets--;
+        else continue;
+        if (structures + brackets > MAX_LATEX_NESTING) return true;
+      }
+      continue;
+    } else continue;
+    if (structures + brackets > MAX_LATEX_NESTING) return true;
+  }
+  return false;
+}
+
+/** What `parse` gives, or where it overflows the stack, as a chain of
+ *  commands each taking the next as its argument (\\hat\\hat…x) can, which
+ *  nestsTooDeep doesn't count, `fallback`, or the equation as its LaTeX */
+function orTooDeep<T = string>(latex: string, onUnknownCommand: ((command: string) => void) | undefined, parse: () => T, fallback?: T): T {
+  try {
+    return parse();
+  } catch (err) {
+    if (!(err instanceof RangeError)) throw err;
+    return fallback !== undefined ? fallback : tooDeep(latex, onUnknownCommand) as T;
+  }
+}
+
+/** An equation that nests too deeply, as its LaTeX in upright text */
+function tooDeep(latex: string, onUnknownCommand?: (command: string) => void): string {
+  onUnknownCommand?.('nesting deeper than ' + MAX_LATEX_NESTING + ' levels');
+  return makeStyledRun(latex, true);
+}
+
 // ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
@@ -1971,10 +2020,13 @@ export function latexToOmml(latex: string, onUnknownCommand?: (command: string) 
   }
 
   const tokens = tokenize(latex);
-  const parser = new Parser(tokens, onUnknownCommand, 'math');
-  parser.numbered = display;
-  parser.numbersBlank = numberBlank;
-  return literalBackslashes(parser.numberedEquation(parser.parseExpression(false)));
+  if (nestsTooDeep(tokens)) return tooDeep(latex, onUnknownCommand);
+  return orTooDeep(latex, onUnknownCommand, () => {
+    const parser = new Parser(tokens, onUnknownCommand, 'math');
+    parser.numbered = display;
+    parser.numbersBlank = numberBlank;
+    return literalBackslashes(parser.numberedEquation(parser.parseExpression(false)));
+  });
 }
 
 /**
@@ -1988,9 +2040,13 @@ export function trackedLatexToOmml(latex: string, track: TrackChange, onUnknownC
   if (!latex.trim()) {
     return '';
   }
-  const parser = new Parser(tokenize(latex), onUnknownCommand, 'math', track);
-  parser.numbered = display;
-  return literalBackslashes(keepWhitespaceChanges(parser.numberedEquation(parser.parseExpression(false))), inline);
+  const tokens = tokenize(latex);
+  if (nestsTooDeep(tokens)) return tooDeep(latex, onUnknownCommand);
+  return orTooDeep(latex, onUnknownCommand, () => {
+    const parser = new Parser(tokens, onUnknownCommand, 'math', track);
+    parser.numbered = display;
+    return literalBackslashes(keepWhitespaceChanges(parser.numberedEquation(parser.parseExpression(false))), inline);
+  });
 }
 
 /**

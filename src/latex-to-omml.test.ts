@@ -752,3 +752,28 @@ describe('Greek letters', () => {
     expect(await markdownBack(md)).toBe(md);
   });
 });
+
+describe('equations nested past the limit', () => {
+  test('write their LaTeX as text, quickly, and the rest of the export as before', async () => {
+    // 10,000 unclosed braces overflowed the parser's stack, which failed
+    // the whole export, and unclosed brackets were each looked for to the end
+    const start = performance.now();
+    for (const latex of ['{a'.repeat(12000), '\\sqrt[a'.repeat(8000) + ']'.repeat(8000) + 'x', '\\sin('.repeat(8000) + 'x', '\\left('.repeat(20000) + 'x']) {
+      const commands: string[] = [];
+      const omml = latexToOmml(latex, command => commands.push(command));
+      expect(omml).toStartWith('<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>' + latex.slice(0, 20).replace(/</g, '&lt;'));
+      expect(commands).toEqual(['nesting deeper than 256 levels']);
+    }
+    const { docx, warnings } = await convertMdToDocx('Before.\n\n$$' + '{a'.repeat(12000) + '$$\n\nAfter.\n');
+    expect(performance.now() - start).toBeLessThan(2000);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('After.');
+    expect(warnings).toContain('Equation uses unsupported LaTeX "nesting deeper than 256 levels"; Word shows it as literal text.');
+  });
+
+  test('nest as before up to it, brackets of either kind closing each other', () => {
+    const deep = '{'.repeat(250) + 'x' + '}'.repeat(250);
+    expect(latexToOmml(deep)).toBe(latexToOmml('x'));
+    expect(latexToOmml('[0,1)'.repeat(400))).not.toContain('m:sty m:val="p"/></m:rPr><m:t>[0,1)[0,1)');
+  });
+});
