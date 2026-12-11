@@ -761,11 +761,12 @@ class Compiler {
     const clipProps = this.computed(target, {});
     let evenOdd = false, shapes = 0;
     for (const c of target.children) {
+      // Charged as drawn, each time an element is clipped by it, its
+      // operators with those drawn
+      if (!this.charge() || this.ops.length + ops.length > MAX_OPERATORS) { this.note('more than the PDF draws of an SVG'); break; }
       if (c.tag === '#text') continue;
       const tag = local(c.tag);
       if (!SHAPES.has(tag)) { if (!['title', 'desc'].includes(tag)) this.note('clip paths of ' + tag); continue; }
-      // Charged as drawn, each time an element is clipped by it
-      if (!this.charge()) break;
       const cp = this.computed(c, clipProps);
       if (cp.display === 'none' || cp.visibility === 'hidden' || cp.visibility === 'collapse') continue;
       if ((cp['clip-rule'] ?? '') === 'evenodd') evenOdd = true;

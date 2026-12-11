@@ -321,6 +321,9 @@ describe('SVG compilation', () => {
   it("charges a clip path's shapes each time an element is clipped by it", async () => {
     const { result } = await compiled('<clipPath id="c">' + '<rect width="1" height="1"/>'.repeat(1000) + '</clipPath>' + '<rect width="5" height="5" clip-path="url(#c)"/>'.repeat(200));
     expect([...result.unsupported]).toEqual(['more than the PDF draws of an SVG']);
+    // Those it doesn't draw too, which it reads
+    const unread = await compiled('<clipPath id="c">' + '<g/>'.repeat(1000) + '</clipPath>' + '<rect width="5" height="5" clip-path="url(#c)"/>'.repeat(200));
+    expect([...unread.result.unsupported]).toContain('more than the PDF draws of an SVG');
   });
 
   it('stops at an operator budget when use repeats a long path', async () => {

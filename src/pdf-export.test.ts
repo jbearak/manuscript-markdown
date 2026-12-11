@@ -413,14 +413,14 @@ describe('PDF export edge cases', () => {
 });
 
 describe('a header or footer too large to draw on every page', () => {
-  // A template's header of 2,000 words, laid out and drawn on each of 200 pages, took 14 s and 2.3 GB
-  it('is left out, with a warning, and a smaller one drawn', async () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+  /** A document of a few pages, its header's and footer's bodies `header` and `footer` */
+  async function withHeaderAndFooter(header: string, footer: string) {
     const { docx } = await convertMdToDocx(paragraphs(40), {});
     const zip = await JSZip.loadAsync(docx);
-    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-    const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
-    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + para('Large ' + 'header '.repeat(300)) + '</w:hdr>');
-    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + para('Small ' + 'footer '.repeat(200)) + '</w:ftr>');
+    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + header + '</w:hdr>');
+    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + footer + '</w:ftr>');
     const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string')).replace('</Relationships>',
       '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/>'
       + '<Relationship Id="rIdF9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/></Relationships>');
@@ -428,14 +428,25 @@ describe('a header or footer too large to draw on every page', () => {
     const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
       .replace(/<w:sectPr([^>]*)>(?![\s\S]*<w:sectPr\b)/, '<w:sectPr$1><w:headerReference w:type="default" r:id="rIdH9" ' + R + '/><w:footerReference w:type="default" r:id="rIdF9" ' + R + '/>'));
-    const edited = await zip.generateAsync({ type: 'uint8array' });
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+  const WARNING = 'A header or footer is too large to draw on every page; the PDF leaves it out';
+
+  // A template's header of 2,000 words, laid out and drawn on each of 200 pages, took 14 s and 2.3 GB
+  it('is left out, with a warning, and a smaller one drawn', async () => {
+    const edited = await withHeaderAndFooter(para('Large ' + 'header '.repeat(300)), para('Small ' + 'footer '.repeat(200)));
     const pages = await drawnText(edited);
     expect(pages.length).toBeGreaterThan(1);
     for (const page of pages) {
       expect(page.some(t => t.text.includes('Large'))).toBe(false);
       expect(page.some(t => t.text.includes('Small'))).toBe(true);
     }
-    expect((await convertDocxToPdf(edited)).warnings).toContain('A header or footer is too large to draw on every page; the PDF leaves it out');
+    expect((await convertDocxToPdf(edited)).warnings).toContain(WARNING);
+  });
+
+  it('counts a table\'s rows, though they have no cells', async () => {
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' + '<w:tr></w:tr>'.repeat(2500) + '</w:tbl>' + para('');
+    expect((await convertDocxToPdf(await withHeaderAndFooter(table, para('Small')))).warnings).toContain(WARNING);
   });
 });
 

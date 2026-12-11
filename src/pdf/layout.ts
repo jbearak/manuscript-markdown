@@ -126,6 +126,8 @@ function tooLargeForEachPage(blocks: Block[]): boolean {
         else size++;
       }
     } else {
+      // Its columns and rows, each laid out though it has no cells
+      size += b.grid.length + b.rows.length;
       for (const r of b.rows) for (const c of r.cells) { size++; pending.push(...c.blocks); }
     }
   }
