@@ -597,6 +597,7 @@ export interface DocxGenState {
   // Image tracking
   imageRelationships: Map<string, { rId: string; mediaPath: string }>; // dedup key (absPath + '\0' + syntax) -> { rId, media path }
   imageMediaPaths: Map<string, string>; // absPath -> mediaPath (for binary dedup across syntaxes)
+  imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
@@ -1953,7 +1954,19 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   if (!imgEntry) {
     // Check if media binary already loaded (different syntax, same file)
     let mediaPath = state.imageMediaPaths.get(absPath);
+    // Nor one that failed, read again at each use: a document can name one
+    // large file that isn't an image thousands of times
+    const failed = state.imageFailures.get(absPath);
+    if (!mediaPath && failed !== undefined) {
+      state.warnings.push(failed);
+      return generateUnembeddedImageRun(run, deleted);
+    }
     if (!mediaPath) {
+      const fail = (warning: string) => {
+        state.imageFailures.set(absPath, warning);
+        state.warnings.push(warning);
+        return generateUnembeddedImageRun(run, deleted);
+      };
       // Read file
       let fileData: Uint8Array;
       try {
@@ -1962,17 +1975,9 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
         const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
         const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
         const errorMessage = typeof candidateMessage === 'string' && candidateMessage ? candidateMessage : String(err);
-        if (errorCode === 'ENOENT') {
-          state.warnings.push(IMAGE_WARNINGS.notFound(src));
-        } else {
-          state.warnings.push(IMAGE_WARNINGS.readError(src, errorMessage));
-        }
-        return generateUnembeddedImageRun(run, deleted);
+        return fail(errorCode === 'ENOENT' ? IMAGE_WARNINGS.notFound(src) : IMAGE_WARNINGS.readError(src, errorMessage));
       }
-      if (!hasImageSignature(fileData)) {
-        state.warnings.push(IMAGE_WARNINGS.notAnImage(src));
-        return generateUnembeddedImageRun(run, deleted);
-      }
+      if (!hasImageSignature(fileData)) return fail(IMAGE_WARNINGS.notAnImage(src));
       const mediaFilename = 'image' + state.imageMediaPaths.size + '.' + ext;
       mediaPath = 'media/' + mediaFilename;
       state.imageMediaPaths.set(absPath, mediaPath);
@@ -2024,8 +2029,14 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     width = maxWidth;
     height *= scale;
   }
-  const cx = pixelsToEmu(width);
-  const cy = pixelsToEmu(height);
+  let cx = pixelsToEmu(width);
+  let cy = pixelsToEmu(height);
+  // Sizes DrawingML holds: an SVG's viewBox or a {height=} can be 1e18,
+  // which would write 9.525e+21, and Word would refuse the file
+  if (!validDrawingExtent(cx) || !validDrawingExtent(cy)) {
+    state.warnings.push(IMAGE_WARNINGS.defaultDimensions(src));
+    cx = cy = pixelsToEmu(100);
+  }
   const docPrId = state.nextImageDocPrId++;
   // A linked picture clicks to its link, which the hyperlink around its run
   // holds too, as Word writes one
@@ -2044,6 +2055,14 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     + '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
     + '</pic:pic></a:graphicData></a:graphic>'
     + '</wp:inline></w:drawing></w:r>';
+}
+
+/** The largest ST_PositiveCoordinate, which a drawing's extent is in */
+const MAX_DRAWING_COORDINATE = 27273042316900;
+
+/** Whether `emu` is a size DrawingML holds: a whole number of EMUs from 0 to MAX_DRAWING_COORDINATE */
+function validDrawingExtent(emu: number): boolean {
+  return Number.isSafeInteger(emu) && emu >= 0 && emu <= MAX_DRAWING_COORDINATE;
 }
 
 /** Wraps content in a w:ins or w:del attributed the way generateRuns attributes the run's revisions. */
@@ -5213,6 +5232,7 @@ export async function convertMdToDocx(
     blockquoteIdentities: new Map(),
     imageRelationships: new Map(),
     imageMediaPaths: new Map(),
+    imageFailures: new Map(),
     imageBinaries: new Map(),
     imageFormats: new Map(),
     noteImageFormats: new Map(),

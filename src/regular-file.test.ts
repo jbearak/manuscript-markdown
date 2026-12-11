@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'fs';
 import { spawnSync } from 'child_process';
 import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -82,6 +83,41 @@ test('export embeds no file named as an image that is not one', async () => {
     const zip = await JSZip.loadAsync(docx);
     expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(3);
     expect(warnings.filter(w => w.startsWith('Not embedded'))).toEqual(['key.png', 'key.svg', 'page.svg', 'skip.svg', 'tail.svg'].map(f => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + f));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('export reads a file that is not an image once, however many times it is named', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    // Each use read it whole: a large file named thousands of times
+    const big = join(dir, 'big.png');
+    writeFileSync(big, Buffer.alloc(1024));
+    const open = spyOn(fs, 'openSync');
+    let warnings: string[];
+    try {
+      ({ warnings } = await convertMdToDocx('![](big.png) '.repeat(400) + '![](gone.png) '.repeat(400) + '\n', { sourceDir: dir }));
+      expect(open.mock.calls.filter(c => c[0] === big || c[0] === join(dir, 'gone.png')).length).toBe(2);
+    } finally {
+      open.mockRestore();
+    }
+    expect(warnings).toEqual(['Not embedded, as it is not a PNG, JPEG, GIF or SVG image: big.png', 'Image not found: gone.png']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('export writes a picture of a size DrawingML holds, or the default', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    writeFileSync(join(dir, 'tall.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1e18"/>');
+    const { docx, warnings } = await convertMdToDocx('![](tall.svg)\n\n![](tall.svg){height=99999999999999999}\n', { sourceDir: dir });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const sizes = [...xml.matchAll(/<(?:wp:extent|a:ext) cx="([^"]*)" cy="([^"]*)"/g)].flatMap(m => [m[1], m[2]]);
+    expect(sizes.length).toBe(8);
+    for (const size of sizes) expect(size).toMatch(/^\d{1,14}$/);
+    expect(warnings).toContain('Could not read dimensions for tall.svg; using default (100x100)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
