@@ -304,14 +304,31 @@ const BOOKMARK_MAX = 40;
  */
 export function captionBookmarkName(label: string, taken: Set<string>): string {
   const base = label.replace(/[^A-Za-z0-9_]/g, '_').slice(0, BOOKMARK_MAX);
+  // The suffix to try first for each base, past those taken already, as
+  // names are only added: trying each from _2 for each of n captions of
+  // one label took n² / 2 tries
+  let next = nextSuffixes.get(taken);
+  if (!next) nextSuffixes.set(taken, next = new Map());
+  const key = base.toLowerCase();
   let name = base;
-  for (let n = 2; taken.has(name.toLowerCase()); n++) {
-    const suffix = '_' + n;
-    name = base.slice(0, BOOKMARK_MAX - suffix.length) + suffix;
+  let n = 2;
+  if (taken.has(key)) {
+    n = next.get(key) ?? 2;
+    for (;; n++) {
+      const suffix = '_' + n;
+      name = base.slice(0, BOOKMARK_MAX - suffix.length) + suffix;
+      if (!taken.has(name.toLowerCase())) break;
+    }
+    n++;
   }
+  next.set(key, n);
   taken.add(name.toLowerCase());
   return name;
 }
+
+/** For each set of taken names, the suffix captionBookmarkName tries
+ *  first for each base, in lower case */
+const nextSuffixes = new WeakMap<Set<string>, Map<string, number>>();
 
 /** The label a bookmark export named (see captionBookmarkName) stands for,
  *  of a figure's or a table's, where it's the label as written, but its

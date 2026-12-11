@@ -134,6 +134,17 @@ describe('caption bookmarks', () => {
       expect(new Set(names.map(name => name.toLowerCase())).size).toBe(names.length);
     }), { numRuns: 300 });
   });
+  it('tries each name once for many captions of one label, not from _2 for each', () => {
+    class Counted extends Set<string> {
+      reads = 0;
+      has(name: string) { this.reads++; return super.has(name); }
+    }
+    const taken = new Counted();
+    const names = Array.from({ length: 2000 }, () => captionBookmarkName('tbl-a', taken));
+    expect(names.slice(0, 3)).toEqual(['tbl_a', 'tbl_a_2', 'tbl_a_3']);
+    expect(new Set(names).size).toBe(2000);
+    expect(taken.reads).toBeLessThan(3 * 2000);
+  });
 });
 
 describe('captionSlug', () => {

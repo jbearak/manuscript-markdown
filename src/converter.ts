@@ -9581,13 +9581,21 @@ function readCaptions(
 
   // Their labels, and the captions' paragraphs out, from the last
   const used = new Set<string>();
+  // The suffix to try first for each label, past those used already, as
+  // trying each from -2 for each of n captions of one label took n² / 2
+  const nextSuffix = new Map<string, number>();
   const labelOf = (candidate: Candidate, n: number, prefix: 'fig' | 'tbl'): string => {
     const pattern = prefix === 'fig' ? FIGURE_LABEL_RE : TABLE_LABEL_RE;
     let label = candidate.paragraph.bookmarks.map(name => labelsByBookmark?.get(name) ?? labelOfBookmark(name))
       .find((found): found is string => found !== undefined && pattern.test(found));
     label ??= captionSlug(candidate.caption.map(item => item.type === 'text' ? item.text : ' ').join(''), n + 1, prefix);
     const base = label;
-    for (let k = 2; used.has(label); k++) label = base + '-' + k;
+    if (used.has(label)) {
+      let k = nextSuffix.get(base) ?? 2;
+      for (; used.has(base + '-' + k); k++);
+      label = base + '-' + k;
+      nextSuffix.set(base, k + 1);
+    }
     used.add(label);
     return label;
   };
