@@ -15747,6 +15747,16 @@ describe('parseBlockquoteLevel', () => {
   });
 });
 
+test('a quote paragraph indented by a huge amount writes at most 100 levels of >', async () => {
+  // The indent sets the level, and each level is a "> " at each line
+  const para = (style: string) => '<w:p><w:pPr><w:pStyle w:val="' + style + '"/><w:ind w:left="99999999"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
+  const docx = await buildSyntheticDocx(wrapDocumentXml(para('Quote') + para('GitHub')));
+  const { markdown } = await convertDocx(docx);
+  const deepest = Math.max(...markdown.split('\n').map(line => (line.match(/^(?:> ?)+/)?.[0].replace(/ /g, '').length ?? 0)));
+  expect(deepest).toBe(100);
+  expect(markdown.length).toBeLessThan(2000);
+});
+
 describe('parseAlertType', () => {
   test('parses GitHub alert style names', () => {
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'GitHubNote' } }])).toBe('note');

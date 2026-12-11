@@ -2765,6 +2765,12 @@ function parseParagraphLeftIndentTwips(pPrChildren: XmlNode[]): number | undefin
   return !isNaN(left) && left > 0 ? left : undefined;
 }
 
+/** The deepest blockquote import writes. markdown-it, which export reads
+ *  with, nests at most 100 deep, so no exported quote goes deeper; past that a
+ *  paragraph's left indent, which sets the level, would write a `> ` per step
+ *  at each of its lines: 2 KB of .docx wrote 277 MB. */
+const MAX_BLOCKQUOTE_LEVEL = 100;
+
 function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUnitTwips?: 240 | 720; style?: BlockquoteStyle } {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return {};
@@ -2781,7 +2787,7 @@ function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUn
   const left = parseParagraphLeftIndentTwips(pPrChildren);
   if (left !== undefined) {
     if (left > 0) {
-      return { level: Math.max(1, Math.round(left / indentUnitTwips)), indentUnitTwips, style };
+      return { level: Math.min(MAX_BLOCKQUOTE_LEVEL, Math.max(1, Math.round(left / indentUnitTwips))), indentUnitTwips, style };
     }
   }
   return { level: 1, indentUnitTwips, style };
@@ -15364,7 +15370,7 @@ function inferListContinuationForBlockquote(
     if (adjustedIndent < unit || adjustedIndent % unit !== 0) continue;
     const inferredLevel = adjustedIndent / unit;
     if (!Number.isInteger(inferredLevel) || inferredLevel < 1) continue;
-    return { blockquoteLevel: inferredLevel, listContinuation: continuationOf(context, listContexts) };
+    return { blockquoteLevel: Math.min(MAX_BLOCKQUOTE_LEVEL, inferredLevel), listContinuation: continuationOf(context, listContexts) };
   }
 
   return fallback;
@@ -15379,9 +15385,11 @@ function recordedBlockquotePlace(
 ): { blockquoteLevel: number; listContinuation?: ListContinuation } | undefined {
   const unit = item.blockquoteIndentUnitTwips;
   if (unit === undefined || item.paragraphLeftIndentTwips !== unit * level + 720 * listLevel) return undefined;
-  if (listLevel === 0) return { blockquoteLevel: level };
+  // As deep as an indent can make it (see MAX_BLOCKQUOTE_LEVEL)
+  const quoteLevel = Math.min(MAX_BLOCKQUOTE_LEVEL, level);
+  if (listLevel === 0) return { blockquoteLevel: quoteLevel };
   const context = listContexts.get(listLevel - 1);
-  return context && { blockquoteLevel: level, listContinuation: continuationOf(context, listContexts) };
+  return context && { blockquoteLevel: quoteLevel, listContinuation: continuationOf(context, listContexts) };
 }
 
 function alertGlyphForType(alertType: GfmAlertType): string | undefined {
