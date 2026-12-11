@@ -4532,6 +4532,37 @@ export function groupCommentThreads(
     }
   }
 
+  // Each paraId's root: the first paraId up its thread that replies to
+  // none, or, in a malformed DOCX's cycle, the first paraId the walk comes
+  // to again, which is the paraId itself for one in the cycle. Kept for
+  // each paraId a walk passes, as walking each reply of a chain of n
+  // afresh took n² / 2 steps: 40,000 took 27 s.
+  const roots = new Map<string, string>();
+  const rootOf = (start: string): string => {
+    const path: string[] = [];
+    const onPath = new Map<string, number>();
+    let at = start;
+    let root: string;
+    for (;;) {
+      const known = roots.get(at);
+      if (known !== undefined) { root = known; break; }
+      if (!threads.has(at)) { root = at; break; }
+      const seen = onPath.get(at);
+      if (seen !== undefined) {
+        // A cycle from path[seen]: its paraIds are their own roots, and
+        // those before it come to it
+        for (let i = seen; i < path.length; i++) roots.set(path[i], path[i]);
+        for (let i = 0; i < seen; i++) roots.set(path[i], at);
+        return roots.get(start)!;
+      }
+      onPath.set(at, path.length);
+      path.push(at);
+      at = threads.get(at)!;
+    }
+    for (const paraId of path) roots.set(paraId, root);
+    return root;
+  };
+
   // Attach replies to parents, flattening deeper chains to the root parent.
   // Word UI only produces flat reply lists, but third-party generators could
   // create deeper chains (reply-to-reply). We resolve these by walking up
@@ -4540,14 +4571,7 @@ export function groupCommentThreads(
     const childId = paraIdToCommentId.get(childParaId);
     if (!childId) continue;
 
-    // Walk up to the root parent (with cycle detection for malformed DOCX)
-    let resolvedParaId = parentParaId;
-    const visited = new Set<string>();
-    while (threads.has(resolvedParaId)) {
-      if (visited.has(resolvedParaId)) break;
-      visited.add(resolvedParaId);
-      resolvedParaId = threads.get(resolvedParaId)!;
-    }
+    const resolvedParaId = rootOf(parentParaId);
     const parentId = paraIdToCommentId.get(resolvedParaId);
     if (!parentId) continue;
 
