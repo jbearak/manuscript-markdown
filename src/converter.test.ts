@@ -26076,3 +26076,30 @@ describe('a citation right after a hidden HTML comment', () => {
     expect(time(32000) / time(8000)).toBeLessThan(8);
   }, 30000);
 });
+
+describe('docProps/custom.xml', () => {
+  test('import inflates it a bounded number of times, however many properties it reads', async () => {
+    // Each reader of a property read the part anew, some two thousand times
+    // for a short document, at once. Now the package's size check reads it,
+    // and one parse every reader shares
+    const { docx } = await convertMdToDocx('---\ntitle: T\n---\n\nHello {==x==}{>>c<<} world[^1].\n\n[^1]: Note.\n');
+    const proto = JSZip.prototype as unknown as { file: (...args: unknown[]) => unknown };
+    const file = proto.file;
+    let reads = 0;
+    proto.file = function (this: JSZip, ...args: unknown[]) {
+      const entry = file.apply(this, args) as JSZip.JSZipObject | null;
+      if (args.length === 1 && args[0] === 'docProps/custom.xml' && entry) {
+        const read = entry.async.bind(entry);
+        entry.async = ((type: Parameters<typeof read>[0]) => { reads++; return read(type); }) as typeof entry.async;
+      }
+      return entry;
+    };
+    try {
+      await convertDocx(docx);
+    } finally {
+      proto.file = file;
+    }
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(2);
+  });
+});

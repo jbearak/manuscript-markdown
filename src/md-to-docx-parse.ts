@@ -10,7 +10,7 @@ import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
 import { type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
-import { GRID_TABLE_PLACEHOLDER_PREFIX, type GridTableData, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractHtmlTables } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
@@ -1201,10 +1201,13 @@ export function createMarkdownIt(): MarkdownIt {
   md.core.ruler.after('block', 'document_link_definitions', state => {
     const definitions: Record<string, unknown> | undefined = state.env.documentLinkDefinitions;
     if (!definitions) return;
-    const references: Record<string, unknown> = state.env.references ??= {};
-    for (const [label, definition] of Object.entries(definitions)) {
-      if (!(label in references)) references[label] = definition;
-    }
+    // The document's definitions behind the note's own, which win, without
+    // copying them: each note copied all of them, so a thousand notes and a
+    // thousand definitions took a million. Every reader looks a label up by
+    // name (markdown-it normalizes labels to upper case, which no name of
+    // Object.prototype is)
+    const own: Record<string, unknown> | undefined = state.env.references;
+    state.env.references = own ? Object.setPrototypeOf(own, definitions) : Object.create(definitions);
   });
 
   md.use(criticBreaksLeftOver);
@@ -3520,8 +3523,8 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
           try {
-            const jsonStr = Buffer.from(b64, 'base64').toString();
-            const gridData: GridTableData = JSON.parse(jsonStr);
+            const gridData = decodeGridPlaceholder(b64);
+            if (!gridData) throw new Error('Not a grid table');
             const md = createMarkdownIt();
             const gridRows: MdTableRow[] = gridData.rows.map(row => ({
               cells: row.cells.map((cellText, ci) => ({

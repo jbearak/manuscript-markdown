@@ -33,6 +33,15 @@ describe('notes in the preview', () => {
     expect(html).toContain('href="#mm-fnref-n-1" data-references="mm-fnref-n-1 mm-fnref-n-2 mm-fnref-n-3" title="Back to one of its 3 references"');
   });
 
+  test('a line the document starts with the note line mark is no note', () => {
+    // As one, it took what followed it out of the preview, with or without notes
+    for (const notes of ['', '\n\n[^a]: Note.']) {
+      const html = render('First' + (notes ? '[^a]' : '') + '.\n\n\uE0F1sample\n\nClosing.' + notes + '\n');
+      expect(html).toContain('<p>\uFFFDsample</p>');
+      expect(html).toContain('<p>Closing.</p>');
+    }
+  });
+
   test('a definition is not a link definition', () => {
     // markdown-it read [^b]: Bee. as a link definition, and [^b] as its link
     const html = render('A[^b].\n\n[^b]: Bee.\n');

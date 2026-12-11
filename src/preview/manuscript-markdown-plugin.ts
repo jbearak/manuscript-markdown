@@ -22,7 +22,7 @@ import {
   restoreCriticLineBreaks,
   type CriticBreakKind,
 } from '../critic-markup';
-import { GRID_TABLE_PLACEHOLDER_PREFIX, gridColumnAlign } from '../grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign } from '../grid-table-preprocess';
 import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
@@ -2396,16 +2396,10 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
   if (!lineText.startsWith(GRID_TABLE_PLACEHOLDER_PREFIX)) return false;
   if (!lineText.endsWith(' -->')) return false;
 
+  // One the document spells itself, and that holds no table, stays a comment
+  const gridData = decodeGridPlaceholder(lineText.slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4));
+  if (!gridData) return false;
   if (silent) return true;
-
-  const b64 = lineText.slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4);
-  let gridData: { rows: Array<{ cells: string[]; header: boolean }>; aligns?: Array<string | null> };
-  try {
-    const jsonStr = Buffer.from(b64, 'base64').toString();
-    gridData = JSON.parse(jsonStr);
-  } catch {
-    return false;
-  }
 
   // Split into header and body rows
   const headerRows = gridData.rows.filter(r => r.header);

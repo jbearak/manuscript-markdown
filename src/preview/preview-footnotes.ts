@@ -31,6 +31,8 @@ const NOTE_LINE_MARK = '';
 const NOTE_LINE = /^([a-zA-Z0-9_-]+)$/;
 // Only a source with a definition at a line's start has one
 const HAS_DEFINITION = /^\[\^[a-zA-Z0-9_-]+\]:/m;
+// One the document writes at a line's start
+const WRITTEN_MARK = /^\uE0F1/gm;
 // The line end before the first note's line
 const FIRST_NOTE_LINE = /\n(?=\uE0F1[a-zA-Z0-9_-]+(?:\n|$))/;
 
@@ -41,7 +43,12 @@ export interface FootnoteEnvironment {
 
 /** The source with its notes' definitions after its body, each after its
  *  NOTE_LINE, and a map from its lines to the source's */
-export function preprocessFootnotesWithMap(src: string): { output: string; map: LineMap } {
+export function preprocessFootnotesWithMap(written: string): { output: string; map: LineMap } {
+  // A line the document starts with NOTE_LINE_MARK itself is no note's: as
+  // one, it took the lines after it, to the next note, out of the preview.
+  // The mark is a private use character, which shows as nothing a reader
+  // knows, so it shows as the replacement character instead, one for one
+  const src = written.replace(WRITTEN_MARK, '\uFFFD');
   if (!HAS_DEFINITION.test(src)) return { output: src, map: LineMap.identity() };
   // After the frontmatter, as export takes them from the body
   const body = parseFrontmatter(src).body;

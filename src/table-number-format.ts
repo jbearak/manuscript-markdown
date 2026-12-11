@@ -1,4 +1,4 @@
-import { GRID_TABLE_PLACEHOLDER_PREFIX, type GridTableData } from './grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import type { HtmlTableCellSource } from './html-table-parser';
 import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
@@ -1281,7 +1281,8 @@ function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings
   const end = rest.trimEnd();
   const encoded = (end.endsWith('-->') ? end.slice(0, -3) : rest).trim();
   try {
-    const data = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as GridTableData;
+    const data = decodeGridPlaceholder(encoded);
+    if (!data) return line;
     for (const row of data.rows) row.cells = row.cells.map(cell => formatTextCell(cell, format, warnings));
     return line.slice(0, start) + GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
   } catch {

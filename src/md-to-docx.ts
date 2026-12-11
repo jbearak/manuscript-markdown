@@ -4856,17 +4856,28 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
     }
   };
   const scannedNotes = new Set<string>();
-  const scanNote = (label: string) => {
-    if (!bibEntries || scannedNotes.has(label)) return;
-    scannedNotes.add(label);
-    const bodyText = footnoteDefs.get(label);
-    if (!bodyText) return;
-    // Parse the note as a note (inNote), as the real note parse does: a
-    // note leaves a quote's or a list item's bare environment as written,
-    // so a citation in it is a field, and the scan must register it too.
-    for (const item of reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))) {
-      if ('keys' in item) registerKeys(item.keys);
-      else scanNote(item.label);
+  // Depth first, each note's citations before those after its reference to
+  // another note, on a stack of its own: a document's notes may each refer
+  // to the next, as deep as it has notes, past the call stack
+  const scanNote = (first: string) => {
+    if (!bibEntries) return;
+    const open: Iterator<Reached>[] = [];
+    const enter = (label: string) => {
+      if (scannedNotes.has(label)) return;
+      scannedNotes.add(label);
+      const bodyText = footnoteDefs.get(label);
+      if (!bodyText) return;
+      // Parse the note as a note (inNote), as the real note parse does: a
+      // note leaves a quote's or a list item's bare environment as written,
+      // so a citation in it is a field, and the scan must register it too.
+      open.push(reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))[Symbol.iterator]());
+    };
+    enter(first);
+    while (open.length > 0) {
+      const next = open[open.length - 1].next();
+      if (next.done) open.pop();
+      else if ('keys' in next.value) registerKeys(next.value.keys);
+      else enter(next.value.label);
     }
   };
   // A reference outside any tracked change owns its note when there is one

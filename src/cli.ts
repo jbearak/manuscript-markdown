@@ -383,10 +383,13 @@ async function runMdToDocx(options: CliOptions) {
 
   if (options.bibPath) {
     // Explicit --bib flag: hard error if missing
-    if (!fs.existsSync(options.bibPath)) {
+    // Read as any other bibliography, so a device or a file past the limit
+    // is an error and not a read that never ends
+    const explicit = readBibIfRegular(options.bibPath);
+    if (explicit === undefined) {
       throw new Error(`BibTeX file not found: ${options.bibPath}`);
     }
-    bibtex = fs.readFileSync(options.bibPath, 'utf8');
+    bibtex = explicit;
   } else {
     const { metadata } = parseFrontmatter(markdown);
     if (metadata.bibliography) {

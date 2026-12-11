@@ -2382,6 +2382,16 @@ describe('Grid table preview', () => {
     expect(html.split('<td>').length - 1).toBe(199999);
   }, 120000);
 
+  it('a grid table placeholder the document writes that holds no table stays a comment', () => {
+    // One with no rows, or a cell that isn't text, threw out of the render
+    for (const data of [{}, { rows: 5 }, { rows: [{ cells: [1], header: false }] }, { rows: [{ header: true }] }]) {
+      const placeholder = GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
+      const html = renderWithPlugin('Before\n\n' + placeholder + '\n\nAfter');
+      expect(html).toContain('<p>After</p>');
+      expect(html).not.toContain('<table');
+    }
+  });
+
   it('renders runs of three dollars, among others, in time linear in their number', () => {
     // Each run's last two looked for a display equation's close, a run of
     // two exactly, to the text's end: 160 KB took 8 s

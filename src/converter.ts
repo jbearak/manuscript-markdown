@@ -2578,6 +2578,7 @@ export async function parseNumberingDefinitions(zip: JSZip): Promise<{ defs: Num
       if (lvl.length === 0) continue;
 
       const ilvl = xmlNumberId(getAttr(lvlNode, 'ilvl'));
+      if (!LIST_LEVELS.has(ilvl)) continue;
       // A level with no w:numFmt is decimal (ECMA-376 17.9.17), as Word
       // numbers it
       const numFmtNodes = findAllDeep(lvl, 'w:numFmt');
@@ -2640,6 +2641,7 @@ export async function parseNumberingDefinitions(zip: JSZip): Promise<{ defs: Num
     // a template's (see templateListLevels in md-to-docx.ts)
     for (const lvlOverrideNode of findAllDeep(num, 'w:lvlOverride')) {
       const ilvl = xmlNumberId(getAttr(lvlOverrideNode, 'ilvl'));
+      if (!LIST_LEVELS.has(ilvl)) continue;
       const lvlOverride = asXmlNodes(lvlOverrideNode['w:lvlOverride']);
       const starts = lvlOverride.every(node => '#text' in node) ? [0]
         : findAllDeep(lvlOverride, 'w:startOverride').map(startNode => xmlInteger(getAttr(startNode, 'val')) ?? NaN);
@@ -2671,6 +2673,12 @@ export async function parseNumberingDefinitions(zip: JSZip): Promise<{ defs: Num
 
   return { defs: numberingDefs, startOverrides, instances, styles };
 }
+
+/** The levels a paragraph's w:ilvl may name, 0 to 8, as Word's lists have
+ *  nine (see parseListMeta): a definition or an override of another is never
+ *  shown, and each override copied every level its abstract numbering
+ *  declared, as many as the part held, for each instance */
+const LIST_LEVELS: ReadonlySet<string> = new Set(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
 
 export function parseHeadingLevel(pPrChildren: XmlNode[]): number | undefined {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
@@ -2938,6 +2946,20 @@ async function readZipText(zip: JSZip, path: string): Promise<string | undefined
   // None the budget counted as binary (see readsAsText)
   const file = readsAsText(path) ? zip.file(path) : null;
   return file ? decodeXml(await file.async('uint8array')) : undefined;
+}
+
+/** A .docx's custom properties, read and parsed once per package however
+ *  many readers ask: import asks some sixty, at once, and each read
+ *  inflated the part, as large as the package's limit lets it be, anew.
+ *  Readers only read the nodes */
+const customPropsByZip = new WeakMap<JSZip, Promise<XmlNode[] | null>>();
+function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
+  let parsed = customPropsByZip.get(zip);
+  if (!parsed) {
+    parsed = readZipXml(zip, 'docProps/custom.xml');
+    customPropsByZip.set(zip, parsed);
+  }
+  return parsed;
 }
 
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
@@ -4620,7 +4642,7 @@ export function groupCommentThreads(
 
 export async function extractZoteroPrefs(data: Uint8Array | JSZip): Promise<ZoteroDocPrefs | undefined> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return undefined;
 
   // Find ZOTERO_PREF_* properties and concatenate in order
@@ -4732,7 +4754,7 @@ const MAX_STORED_BLANK_LINES = 100;
 
 async function extractChunkedCustomProp(data: Uint8Array | JSZip, propPrefix: string): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const strict = propPrefix.endsWith('_');
@@ -4985,7 +5007,7 @@ export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Pr
 
 export async function extractDefaultTableColWidths(data: Uint8Array | JSZip): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
   const propertyNodes = findAllDeep(parsed, 'property');
   for (const propNode of propertyNodes) {
@@ -5098,7 +5120,7 @@ export async function extractCustomStyles(data: Uint8Array | JSZip): Promise<Rec
 
 export async function extractListIndent(data: Uint8Array | JSZip): Promise<'tab' | 'spaces' | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5119,7 +5141,7 @@ export async function extractListIndent(data: Uint8Array | JSZip): Promise<'tab'
 
 export async function extractConsecutiveReplyParaIds(data: Uint8Array | JSZip): Promise<Set<string> | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5140,7 +5162,7 @@ export async function extractConsecutiveReplyParaIds(data: Uint8Array | JSZip): 
 
 export async function extractFrontmatterBlankLines(data: Uint8Array | JSZip): Promise<number | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5247,7 +5269,7 @@ export async function extractFrontmatterLayout(data: Uint8Array | JSZip): Promis
 
 export async function extractExplicitTableFontSize(data: Uint8Array | JSZip): Promise<boolean> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return false;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5261,7 +5283,7 @@ export async function extractExplicitTableFontSize(data: Uint8Array | JSZip): Pr
 
 export async function extractTableBorders(data: Uint8Array | JSZip): Promise<'horizontal' | 'solid' | 'none' | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5299,7 +5321,7 @@ export async function extractBibData(data: Uint8Array | JSZip): Promise<string |
 
 export async function extractBibliographyPath(data: Uint8Array | JSZip): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5320,7 +5342,7 @@ export async function extractBibliographyPath(data: Uint8Array | JSZip): Promise
 
 export async function extractPipeTableMaxLineWidth(data: Uint8Array | JSZip): Promise<number | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5342,7 +5364,7 @@ export async function extractPipeTableMaxLineWidth(data: Uint8Array | JSZip): Pr
 
 export async function extractGridTableMaxLineWidth(data: Uint8Array | JSZip): Promise<number | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5364,7 +5386,7 @@ export async function extractGridTableMaxLineWidth(data: Uint8Array | JSZip): Pr
 
 async function extractStringCustomProp(data: Uint8Array | JSZip, propName: string): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
   const propertyNodes = findAllDeep(parsed, 'property');
   for (const propNode of propertyNodes) {

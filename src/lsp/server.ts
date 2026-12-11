@@ -134,7 +134,11 @@ interface ResolvedSymbol {
  *  as parsing one takes anyway */
 const MAX_BIB_CACHE_BYTES = MAX_BIBLIOGRAPHY_BYTES;
 
-const bibCache = new LruCache<string, CachedBibData>(Infinity, data => data.read, MAX_BIB_CACHE_BYTES);
+// And at most this many, as an empty .bib weighs nothing: a workspace of
+// them, each read by a symbol search, was held whole
+const MAX_BIB_CACHE_ENTRIES = 256;
+
+const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data => data.read, MAX_BIB_CACHE_BYTES);
 
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
@@ -151,6 +155,13 @@ const severityMap: Record<string, DiagnosticSeverity> = {
 	'warning': DiagnosticSeverity.Warning,
 	'information': DiagnosticSeverity.Information,
 };
+
+/** Whether `doc` was closed since a validation of it began: one that
+ *  awaits a read and finishes after the close stored and published its
+ *  diagnostics again, for a document no longer open, which kept them */
+function closedSince(doc: TextDocument): boolean {
+	return documents.get(doc.uri) !== doc;
+}
 
 function publishDiagnostics(uri: string): void {
 	const citekey = citekeyDiagnostics.get(uri) ?? [];
@@ -793,6 +804,7 @@ async function validateFrontmatterDiags(doc: TextDocument): Promise<void> {
 			resolveBibliographyPath: () => resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths),
 		});
 
+		if (closedSince(doc)) return;
 		frontmatterDiagnostics.set(doc.uri, rawDiags.map(d => ({
 			severity: severityMap[d.severity] ?? DiagnosticSeverity.Warning,
 			range: Range.create(doc.positionAt(d.start), doc.positionAt(d.end)),
@@ -1082,6 +1094,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 		offset += lines[i].length + 1; // +1 for newline
 	}
 
+	if (closedSince(doc)) return;
 	embedDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
@@ -1191,6 +1204,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 	const text = doc.getText();
 	const bibPath = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths, metadata);
 	if (!bibPath) {
+		if (closedSince(doc)) return;
 		citekeyDiagnostics.set(doc.uri, []);
 		publishDiagnostics(doc.uri);
 		return;
@@ -1198,6 +1212,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 
 	const bibData = await getBibDataForPath(bibPath);
 	if (!bibData) {
+		if (closedSince(doc)) return;
 		citekeyDiagnostics.set(doc.uri, []);
 		publishDiagnostics(doc.uri);
 		return;
@@ -1215,6 +1230,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 		}
 	}
 
+	if (closedSince(doc)) return;
 	citekeyDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
