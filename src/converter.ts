@@ -2464,19 +2464,21 @@ export interface WordListCounter {
 export function wordListCounter(defs: NumberingDefs, instances: NumberingInstances): WordListCounter {
   // abstractNumId → its count by level; numId:level where an instance has
   // had a paragraph at a level, which used its start override there
-  const lists = new Map<string, { levels: number[]; restartsAfterBreak: boolean }>();
+  const lists = new Map<string, number[]>();
+  // A break visits only the lists that restart and have been used since
+  // the last break. A list that runs on can outlive thousands of sections.
+  const restartAtBreak = new Set<string>();
   const used = new Set<string>();
   const count = (numId: string, ilvl: number): { number: number; starts: boolean } | undefined => {
     const instance = instances.get(numId);
     if (!instance) return undefined;
-    let list = lists.get(instance.abstractNumId);
-    if (!list) lists.set(instance.abstractNumId, list = { levels: [], restartsAfterBreak: false });
-    if (instance.restartsAfterBreak) list.restartsAfterBreak = true;
+    let levels = lists.get(instance.abstractNumId);
+    if (!levels) lists.set(instance.abstractNumId, levels = []);
+    if (instance.restartsAfterBreak) restartAtBreak.add(instance.abstractNumId);
     const override = (level: number) => used.has(numId + ':' + level) ? undefined : instance.overrides.get(String(level));
     // A level with no w:start starts at 0, as Word numbers it (ECMA-376
     // 17.9.25)
     const start = (level: number) => override(level) ?? defs.get(numId)?.get(String(level))?.start ?? 0;
-    const { levels } = list;
     for (let level = 0; level < ilvl; level++) {
       if (levels[level] !== undefined) continue;
       levels[level] = start(level);
@@ -2493,7 +2495,8 @@ export function wordListCounter(defs: NumberingDefs, instances: NumberingInstanc
   };
   return Object.assign(count, {
     sectionBreak: () => {
-      for (const [abstractNumId, list] of lists) if (list.restartsAfterBreak) lists.delete(abstractNumId);
+      for (const id of restartAtBreak) lists.delete(id);
+      restartAtBreak.clear();
     },
   });
 }
@@ -2507,32 +2510,89 @@ function levelType(numFmt: string): NumberingLevelDef['type'] {
 /** The numbering instance and level a w:numPr gives, where it gives them */
 interface NumberingReference { numId?: string; ilvl?: string }
 
-/** A style's numbering: the numId and ilvl of its w:numPr, each its own or
- *  else its base's, as Word inherits them one by one, and the IDs of the
- *  style and its bases, nearest first, read as they're needed, so that each
- *  style doesn't hold a list of its whole chain */
-interface StyleNumberingEntry { reference: NumberingReference; lineage: Iterable<string> }
+/** A style's inherited numbering and its place in a depth-first walk
+ *  from each base to the styles based on it. Its descendants occupy
+ *  [start, end), including the style itself. */
+interface StyleNumberingEntry {
+  reference: NumberingReference;
+  start: number;
+  end: number;
+  depth: number;
+  cycle?: { start: number; end: number; length: number };
+}
 
 /** Each style's numbering, by style ID, and the default paragraph style */
 export interface StyleNumbering { styles: Map<string, StyleNumberingEntry>; defaultStyle?: string }
 
-/** The first of `levels` linked to the nearest style of `lineage` that one
- *  is linked to (w:pStyle) */
-function nearestLinkedLevel(lineage: Iterable<string> | undefined, levels: Map<string, NumberingLevelDef>): string | undefined {
-  const linked = new Map<string, string>();
-  for (const [ilvl, def] of levels) if (def.style !== undefined && !linked.has(def.style)) linked.set(def.style, ilvl);
-  if (linked.size === 0) return undefined;
-  for (const id of lineage ?? []) {
-    const ilvl = linked.get(id);
-    if (ilvl !== undefined) return ilvl;
+/** Index the basedOn chains once. Looking up a level by walking from each
+ *  paragraph's style to its base took quadratic time even for one list. */
+function indexNumberingStyles(own: Map<string, { basedOn: string; reference?: NumberingReference }>): Map<string, StyleNumberingEntry> {
+  const references = resolveBasedOn(own, style => style.reference ?? {}, (base, reference) => ({ ...base, ...reference }), {});
+  const children = new Map<string, string[]>();
+  for (const [id, { basedOn }] of own) {
+    let derived = children.get(basedOn);
+    if (!derived) children.set(basedOn, derived = []);
+    derived.push(id);
   }
-  return undefined;
+  const indexed = new Map<string, StyleNumberingEntry>();
+  for (const id of own.keys()) {
+    if (indexed.has(id)) continue;
+    // Start at the root of this whole component. If the chain loops,
+    // cut it at the first repeated style and remember which styles can
+    // also be reached by going around the loop (see baseDistance).
+    let root = id;
+    const path = new Map<string, number>();
+    while (!path.has(root) && own.has(own.get(root)!.basedOn)) {
+      path.set(root, path.size);
+      root = own.get(root)!.basedOn;
+    }
+    const loop = path.get(root);
+    const cycle = loop === undefined ? undefined : { start: indexed.size, end: 0, length: path.size - loop };
+    const stack = [{ id: root, depth: 0 }];
+    while (stack.length) {
+      const { id: at, depth } = stack[stack.length - 1];
+      const entry = indexed.get(at);
+      if (entry) {
+        entry.end = indexed.size;
+        stack.pop();
+        continue;
+      }
+      indexed.set(at, {
+        reference: references.get(at)!, start: indexed.size, end: 0, depth,
+        ...(loop !== undefined && (path.get(at) ?? -1) >= loop ? { cycle } : {}),
+      });
+      for (const child of children.get(at) ?? []) if (child !== root) stack.push({ id: child, depth: depth + 1 });
+    }
+    if (cycle) cycle.end = indexed.size;
+  }
+  return indexed;
 }
 
-/** Whether `id` is a style of `lineage` */
-function inLineage(lineage: Iterable<string> | undefined, id: string): boolean {
-  for (const style of lineage ?? []) if (style === id) return true;
-  return false;
+/** Distance along basedOn, or Infinity for an unrelated style. A cycle
+ *  member outside the direct path is reached via the root, which is at
+ *  depth zero, then around the cycle in the direction of the bases. */
+function baseDistance(styles: StyleNumbering, style: StyleNumberingEntry, id: string): number {
+  const base = styles.styles.get(id);
+  if (!base) return Infinity;
+  if (base.start <= style.start && style.start < base.end) return style.depth - base.depth;
+  if (base.cycle && style.start >= base.cycle.start && style.start < base.cycle.end) {
+    return style.depth + base.cycle.length - base.depth;
+  }
+  return Infinity;
+}
+
+/** Check Word's at most nine levels, keeping the first at equal distance. */
+function nearestLinkedLevel(styles: StyleNumbering, style: StyleNumberingEntry, levels: Map<string, NumberingLevelDef>): string | undefined {
+  let nearest: string | undefined, distance = Infinity;
+  for (const [ilvl, def] of levels) {
+    if (def.style === undefined) continue;
+    const d = baseDistance(styles, style, def.style);
+    if (d < distance) {
+      nearest = ilvl;
+      distance = d;
+    }
+  }
+  return nearest;
 }
 
 function numberingReference(pPrChildren: XmlNode[]): NumberingReference | undefined {
@@ -2560,19 +2620,7 @@ async function parseStyleNumbering(zip: JSZip): Promise<StyleNumbering> {
     // A style without a type is a paragraph style
     if ((getAttr(node, 'type') || 'paragraph') === 'paragraph' && xmlOn(getAttr(node, 'default'))) numbering.defaultStyle ??= id;
   }
-  const references = resolveBasedOn(own, style => style.reference ?? {}, (base, reference) => ({ ...base, ...reference }), {});
-  // The style and those along its chain, to one styles.xml doesn't have or
-  // one that comes back around
-  const lineage = (id: string): Iterable<string> => ({
-    *[Symbol.iterator]() {
-      const seen = new Set<string>();
-      for (let at: string | undefined = id; at !== undefined && own.has(at) && !seen.has(at); at = own.get(at)!.basedOn) {
-        seen.add(at);
-        yield at;
-      }
-    },
-  });
-  for (const id of own.keys()) numbering.styles.set(id, { reference: references.get(id)!, lineage: lineage(id) });
+  numbering.styles = indexNumberingStyles(own);
   return numbering;
 }
 
@@ -2903,7 +2951,7 @@ export function parseListMeta(pPrChildren: XmlNode[], numberingDefs: NumberingDe
   // mammoth reads it. Else at level 0, as LibreOffice and docx4j read it,
   // where ECMA-376 gives no default
   const ilvl = reference.ilvl
-    || nearestLinkedLevel(style?.lineage, levels)
+    || (style && nearestLinkedLevel(styleNumbering!, style, levels))
     || '0';
 
   const def = levels.get(ilvl);
@@ -2911,7 +2959,7 @@ export function parseListMeta(pPrChildren: XmlNode[], numberingDefs: NumberingDe
   // Word neither numbers nor counts a paragraph its style puts at a level
   // linked to another style, one that isn't the paragraph's or a base of it,
   // as docx4j measured Word; its own numId always numbers it
-  if (own?.numId === undefined && def.style !== undefined && !inLineage(style?.lineage, def.style)) return undefined;
+  if (own?.numId === undefined && def.style !== undefined && (!style || baseDistance(styleNumbering!, style, def.style) === Infinity)) return undefined;
 
   // Word won't open a file that defines a level above 8 ([MS-OI29500] on
   // Part 1 §17.9.6), so a paragraph at one has none it numbers by, and
