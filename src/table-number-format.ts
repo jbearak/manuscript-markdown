@@ -1,6 +1,6 @@
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
-import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions } from './code-regions';
+import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { maxOf, pushAll } from './arrays';
 import type { LineEdit } from './line-map';
@@ -1256,48 +1256,20 @@ function encodeHtmlText(value: string): string {
 	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function splitPipeRow(line: string): { prefix: string; cells: string[]; suffix: string } | undefined {
-  const leading = line.match(/^\s*/)?.[0] ?? '';
-  const trimmed = line.trim();
-  const hasLeading = trimmed.startsWith('|');
-  const hasTrailing = trimmed.endsWith('|');
-  const inner = trimmed.slice(hasLeading ? 1 : 0, hasTrailing ? -1 : undefined);
-  const cells: string[] = [];
-  let current = '';
-  // As markdown-it splits a row (escapedSplit): a pipe right after a
-  // backslash is text, however many backslashes come before it
-  let previous = '';
-  for (const char of inner) {
-    if (char === '|' && previous !== '\\') { cells.push(current); current = ''; } else current += char;
-    previous = char;
-  }
-  cells.push(current);
-  return { prefix: leading + (hasLeading ? '|' : ''), cells, suffix: hasTrailing ? '|' : '' };
-}
-
-function isPipeSeparator(line: string, header: string): boolean {
-  // markdown-it accepts one dash per cell (as in Expand Table's :-:),
-  // but no list marker or underline with a different number of columns.
-  // A CRLF document's lines end in \r, which the language server reads as is
-  if (!/^ {0,3}(?!-[ \t])[-:|][-:| \t]+\r?$/.test(line)) return false;
-  const cells = splitPipeRow(line)?.cells;
-  return !!cells && cells.every(cell => /^\s*:?-+:?\s*$/.test(cell))
-    && cells.length === splitPipeRow(header)?.cells.length;
-}
-
-function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[]): string {
-  const parsed = splitPipeRow(line);
-  if (!parsed) return line;
-  const cells = parsed.cells.map(cell => {
-    // The whitespace after what is left, which a cell of whitespace alone
-    // has none of, or it went in twice
-    const leading = cell.match(/^\s*/)?.[0] ?? '';
-    // (trimEnd, as /\s*$/ rescanned a run of whitespace inside the cell from each of its characters)
-    const rest = cell.slice(leading.length);
-    const trailing = rest.slice(rest.trimEnd().length);
-    return leading + formatTextCell(cell.trim(), format, warnings) + trailing;
-  });
-  return parsed.prefix + cells.join('|') + parsed.suffix;
+function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[], header = false): string {
+  // The block parser removes quote markers and a list item's opening
+  // marker before reading cells. Keep them outside the numeric text:
+  // formatting "1) 12.34" as "1.0) 12.3" would end the list.
+  const markers = header ? /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))+/ : /^(?:[ \t]*>)+/;
+  const prefix = markers.exec(line)?.[0] ?? '';
+  // markdown-it splits only at pipes without a backslash immediately
+  // before them. Keep any outer pipes and all padding, including CRLF.
+  return prefix + line.slice(prefix.length).split(/(?<!\\)\|/).map(cell => {
+    const content = cell.trim();
+    if (!content) return cell;
+    const start = cell.length - cell.trimStart().length;
+    return cell.slice(0, start) + formatTextCell(content, format, warnings) + cell.slice(start + content.length);
+  }).join('|');
 }
 
 function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings: string[]): string {
@@ -1359,9 +1331,18 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 	// opens no code block, and past whose edges no code span runs, and the
 	// code blocks alone, whose lines hold no table or directive, nor do the
 	// HTML blocks export writes as text, but a directive's own
-	const { codeRegions, blockCodeRegions, literalHtmlRegions } = computeMarkdownRegions(markdown, { html: 'all', literalHtml: exportsLiterally, exportQuotes: true });
+	const options = { includeTables: true, html: 'all', literalHtml: exportsLiterally, exportQuotes: true } as const;
+	const regions = computeMarkdownRegions(markdown, options);
+	const { codeRegions, blockCodeRegions, literalHtmlRegions } = regions;
 	const structuralIndex = buildHtmlStructuralIndex(markdown, codeRegions, lineOffsets, scanStats);
 	const inertRegions = mergeSourceRanges([...codeRegions, ...structuralIndex.inertRegions]);
+	// markdown-it ends a declaration at the first >, even inside quotes.
+	// In that case a quoted <table> can hide a real pipe table after it.
+	const declarations = structuralIndex.inertRegions.filter(({ start, end }) =>
+		/^<![A-Za-z]/.test(markdown.slice(start, start + 3)) && markdown.indexOf('>', start) < end - 1);
+	const tableRegions = declarations.length
+		? computeMarkdownRegions(maskSourceRanges(markdown, declarations), options).tableRegions
+		: regions.tableRegions;
 	const recordWarnings = (from: number, start: number, end: number) => {
 		for (const message of warnings.slice(from)) warningDetails.push({ message, start, end });
 	};
@@ -1463,22 +1444,17 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 			i++;
 			continue;
 		}
-		let nextDetectionLine = lines[i + 1] ?? '';
-		if (i + 1 < lines.length) {
-			const nextStart = lineOffsets[i + 1];
-			nextDetectionLine = maskedSourceRange(markdown, nextStart, nextStart + nextDetectionLine.length, inertRegions);
-		}
-		if (i + 1 < lines.length && detectionLine.includes('|') && isPipeSeparator(nextDetectionLine, lines[i])) {
+		// Use the table the block parser already found. A short row can
+		// have no pipes, and a heading or list after the table can have one.
+		const table = regionAt(currentLineStart, tableRegions);
+		if (table?.start === currentLineStart && i + 1 < lines.length && detectionLine.includes('|')) {
 			const tableStart = lineOffsets[i];
 			const warningsBefore = warnings.length;
-			write(tableStart, tableStart + lines[i].length, formatPipeRow(lines[i], pendingInvalid || error ? {} : format, warnings));
+			write(tableStart, tableStart + lines[i].length, formatPipeRow(lines[i], pendingInvalid || error ? {} : format, warnings, true));
 			output.push(lines[i + 1]);
 			i += 2;
-			while (i < lines.length && lines[i].trim() !== '') {
-				if (/^ {4}/.test(lines[i])) break;
+			while (i < lines.length && lineOffsets[i] < table.end) {
 				const rowStart = lineOffsets[i];
-				const rowDetection = maskedSourceRange(markdown, rowStart, rowStart + lines[i].length, inertRegions);
-				if (!rowDetection.includes('|')) break;
 				write(rowStart, rowStart + lines[i].length, formatPipeRow(lines[i++], pendingInvalid || error ? {} : format, warnings));
 			}
 			const tableEnd = lineOffsets[i - 1] + lines[i - 1].length;
