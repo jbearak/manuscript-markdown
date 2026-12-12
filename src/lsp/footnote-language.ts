@@ -26,7 +26,8 @@ export interface NoteAt {
 	kind: 'reference' | 'definition';
 }
 
-// The last text read, which the language server asks of again and again
+// The texts last read, which the language server asks of again and again,
+// a few, as hovers in one open document and then another alternate
 interface Notes {
 	text: string;
 	definitions: Map<string, NoteDefinition>;
@@ -35,12 +36,18 @@ interface Notes {
 	byLabel?: Map<string, NoteReference[]>;
 }
 
-let last: Notes | undefined;
+const MOST_CACHED_TEXTS = 4;
+const cached: Notes[] = [];
 
 /** The document's notes' definitions, by label, the one export keeps of a
  *  label defined more than once */
 function notesOf(text: string): Notes {
-	if (last?.text === text) return last;
+	const at = cached.findIndex(notes => notes.text === text);
+	if (at >= 0) {
+		const [notes] = cached.splice(at, 1);
+		cached.unshift(notes);
+		return notes;
+	}
 	const definitions = new Map<string, NoteDefinition>();
 	if (/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) {
 		// Its line ends as \n alone, as export has them, whose lines are the
@@ -56,8 +63,10 @@ function notesOf(text: string): Notes {
 	}
 	// A later definition of the same label keeps the first one's map slot.
 	const ordered = [...definitions.values()].sort((a, b) => a.start - b.start);
-	last = { text, definitions, ordered };
-	return last;
+	const notes: Notes = { text, definitions, ordered };
+	cached.unshift(notes);
+	cached.length = Math.min(cached.length, MOST_CACHED_TEXTS);
+	return notes;
 }
 
 export function scanNoteDefinitions(text: string): Map<string, NoteDefinition> {

@@ -123,3 +123,13 @@ describe('notes in other blocks', () => {
 		for (const start of found) expect(text.slice(start, start + 4)).toBe('[^n]');
 	});
 });
+
+describe('the notes of more than one open document', () => {
+	test('are read once each, though lookups alternate between them', () => {
+		const a = 'A[^1].\n\n[^1]: First.\n';
+		const b = 'B[^2].\n\n[^2]: Second.\n';
+		const first = scanNoteDefinitions(a);
+		scanNoteDefinitions(b);
+		expect(scanNoteDefinitions(a)).toBe(first);
+	});
+});
