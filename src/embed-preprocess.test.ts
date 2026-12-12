@@ -330,6 +330,22 @@ describe('preprocessEmbeds — .md embed formats', () => {
     expect(html).not.toContain('After.');
   });
 
+  it.each([
+    '<table>\n<!-- remove later: </table> -->\n<tr><td>First</td></tr>\n</table>',
+    '<table>\n<tr><td title="</table>">First</td></tr>\n</table>',
+    '<table>\n<tr><td>First</td></tr>\n</table >',
+    '<table>\n<tr><td>First</td></tr>\n</table\n>',
+  ])('ends an embedded HTML table at its closing tag in %s', table => {
+    const source = table + '\n\nSkip this.\n\nName | Age\n---|---\nAlice | 30\n\n';
+    const resolver = makeTestResolver({ '/doc/table.md': source });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html).toContain('First</td></tr>');
+    expect(html).toContain('<td>Alice</td>');
+    expect(html).not.toContain('Skip this.');
+    expect(hasNonTableEmbedContent(source)).toBe(true);
+    expect(hasNonTableEmbedContent(table)).toBe(false);
+  });
+
   it('embeds mixed-case HTML tables and stops at their closing tags', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<TABLE class="data">\n\n<TR><TD>First</TD></TR>\n</Table>\n\nSkip this.\n\n<table><tr><td>Second</td></tr></TABLE>\n\nSkip that.',

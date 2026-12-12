@@ -178,6 +178,18 @@ const NEXT_ROW = /^<(?:tr|\/?t(?:head|body|foot))(?=[\s/>])/i;
 const NEXT_GROUP = /^<t(?:body|foot)(?=[\s/>])/i;
 const END_TAG = /^<\/(table|thead|tr|th|td)[ \t\n\r\f]*>$/i;
 
+/** The end of a flat table starting at `start` in an embedded Markdown
+ *  file. As in htmlElements, a comment or a quoted attribute may contain
+ *  </table> without ending the table. */
+export function htmlTableEnd(html: string, start: number): number | undefined {
+  for (let at = start; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'tag' && END_TAG.exec(html.slice(at, piece.end))?.[1].toLowerCase() === 'table') return piece.end;
+    at = piece.end;
+  }
+  return undefined;
+}
+
 interface HtmlElement { name: string; attrs: string; content: string; start: number; end: number }
 
 /** Read one level of a flat table in order. Only tags that htmlPieceAt
@@ -360,7 +372,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
   return cells;
 }
 
-function extractAttr(attrs: string, name: string): string | undefined {
+export function extractAttr(attrs: string, name: string): string | undefined {
   // Attribute by attribute, so a name is a whole one, not the end of
   // another's, as data-align's, nor in another's value
   for (const match of attrs.matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
@@ -416,13 +428,15 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
 
 export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
   const runs: HtmlTableRun[] = [];
-  let bold = false;
-  let italic = false;
-  let underline = false;
-  let strikethrough = false;
-  let code = false;
-  let superscript = false;
-  let subscript = false;
+  // Count tags that give the same format, so </b> inside <strong>
+  // leaves the rest of the strong text bold.
+  let bold = 0;
+  let italic = 0;
+  let underline = 0;
+  let strikethrough = 0;
+  let code = 0;
+  let superscript = 0;
+  let subscript = 0;
   let href: string | undefined;
   // Whether the next text starts an <a>
   let linkStart = false;
@@ -468,13 +482,13 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
     atParagraphStart = false;
   };
   const formatting = (): Partial<HtmlTableRun> => ({
-    ...(bold ? { bold } : {}),
-    ...(italic ? { italic } : {}),
-    ...(underline ? { underline } : {}),
-    ...(strikethrough ? { strikethrough } : {}),
-    ...(code ? { code } : {}),
-    ...(superscript ? { superscript } : {}),
-    ...(subscript ? { subscript } : {}),
+    ...(bold ? { bold: true } : {}),
+    ...(italic ? { italic: true } : {}),
+    ...(underline ? { underline: true } : {}),
+    ...(strikethrough ? { strikethrough: true } : {}),
+    ...(code ? { code: true } : {}),
+    ...(superscript ? { superscript: true } : {}),
+    ...(subscript ? { subscript: true } : {}),
   });
   const emitText = (rawText: string) => {
     if (pre) {
@@ -553,25 +567,26 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
       continue;
     }
     const isClose = match[3] === '/';
+    const change = isClose ? -1 : 1;
     const tag = match[4].toLowerCase();
     const attrs = match[5];
 
     if (tag === 'br') {
       pushLineBreak();
     } else if (tag === 'b' || tag === 'strong') {
-      bold = !isClose;
+      bold = Math.max(0, bold + change);
     } else if (tag === 'i' || tag === 'em') {
-      italic = !isClose;
+      italic = Math.max(0, italic + change);
     } else if (tag === 'u') {
-      underline = !isClose;
+      underline = Math.max(0, underline + change);
     } else if (tag === 's' || tag === 'del' || tag === 'strike') {
-      strikethrough = !isClose;
+      strikethrough = Math.max(0, strikethrough + change);
     } else if (tag === 'code') {
-      code = !isClose;
+      code = Math.max(0, code + change);
     } else if (tag === 'sup') {
-      superscript = !isClose;
+      superscript = Math.max(0, superscript + change);
     } else if (tag === 'sub') {
-      subscript = !isClose;
+      subscript = Math.max(0, subscript + change);
     } else if (tag === 'a') {
       if (!isClose) {
         href = linkHref(attrs);

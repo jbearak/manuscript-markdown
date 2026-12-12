@@ -35,6 +35,18 @@ describe('HTML table metadata', () => {
 describe('HTML table cell paragraphs', () => {
   const runs = (cell: string) => extractHtmlTables('<table><tr><td>' + cell + '</td></tr></table>')[0].rows[0].cells[0].runs;
 
+  test.each([
+    ['strong', 'b', 'bold'], ['em', 'i', 'italic'], ['u', 'u', 'underline'],
+    ['s', 'del', 'strikethrough'], ['code', 'code', 'code'],
+    ['sub', 'sub', 'subscript'], ['sup', 'sup', 'superscript'],
+  ])('keeps the outer <%s> format after the nested <%s> closes', (outer, inner, format) => {
+    const cell = '<' + outer + '>A<' + inner + '>B</' + inner + '>C</' + outer + '>D';
+    expect(runs(cell)).toEqual([
+      ...['A', 'B', 'C'].map(text => ({ type: 'text', text, [format]: true })),
+      { type: 'text', text: 'D' },
+    ]);
+  });
+
   test('separates a cell\'s paragraphs with a paragraph run, apart from its line breaks', () => {
     // Each </p> was one break, and the whitespace between paragraphs a space
     expect(runs('\n  <p>a</p>\n  <p> b<br><br>c</p>\n')).toEqual([
