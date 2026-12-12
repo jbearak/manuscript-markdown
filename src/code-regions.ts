@@ -746,6 +746,20 @@ function merged(regions: readonly CodeRegion[]): CodeRegion[] {
 	return out;
 }
 
+/** Hide delimiters in code before scanning for changes or citations.
+ * Keep UTF-16 offsets intact without allocating one array entry per character. */
+export function blankCodeRegions(text: string, regions: readonly CodeRegion[]): string {
+	if (!regions.length) return text;
+	const parts: string[] = [];
+	let at = 0;
+	for (const { start, end } of merged(regions)) {
+		parts.push(text.slice(at, start), ' '.repeat(end - start));
+		at = end;
+	}
+	parts.push(text.slice(at));
+	return parts.join('');
+}
+
 /**
  * Check if a range [start, end) overlaps any of `regions`: by binary search
  * over them merged (see merged), once for the array, as a caller checks

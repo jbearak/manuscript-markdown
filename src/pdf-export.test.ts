@@ -548,6 +548,38 @@ describe('PDF export edge cases', () => {
   });
 });
 
+describe('list markers from a Word template', () => {
+  async function markers(edit: (xml: string) => string, style = '') {
+    const md = '- A\n- B\n\n1. One\n2. Two';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    zip.file('word/numbering.xml', edit(await zip.file('word/numbering.xml')!.async('string')));
+    if (style) zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', style + '</w:styles>'));
+    const templateDocx = await zip.generateAsync({ type: 'uint8array' });
+    const [page] = await drawnText((await convertMdToDocx(md, { templateDocx })).docx);
+    return page.map(run => run.text).join('');
+  }
+
+  it('draws bullets defined through a numbering style', async () => {
+    const style = '<w:style w:type="numbering" w:styleId="MyList"><w:name w:val="MyList"/>'
+      + '<w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>';
+    const result = await markers(xml => xml.replace('<w:num ', '<w:abstractNum w:abstractNumId="8"><w:numStyleLink w:val="MyList"/></w:abstractNum>'
+      + '<w:num w:numId="3"><w:abstractNumId w:val="0"/></w:num><w:num ')
+      .replace(/(<w:num w:numId="1"[^>]*><w:abstractNumId w:val=")0/, (_, prefix) => prefix + '8'), style);
+    expect(result).toBe('•A•B1.One2.Two');
+  });
+
+  it('matches list IDs by their numeric value', async () => {
+    expect(await markers(xml => xml.replace('w:numId="2"', 'w:numId="+02"')
+      .replace('w:abstractNumId="1"', 'w:abstractNumId="01"'))).toBe('•A•B1.One2.Two');
+  });
+
+  it('keeps the marker and start when an instance overrides just the number format', async () => {
+    const result = await markers(xml => xml.replace(/(<w:num w:numId="2"[^>]*><w:abstractNumId w:val="1"\/>)/,
+      '$1<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="42"/><w:numFmt w:val="upperRoman"/></w:lvl></w:lvlOverride>'));
+    expect(result).toBe('•A•BI.OneII.Two');
+  });
+});
+
 describe('a template header or footer', () => {
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
@@ -581,6 +613,12 @@ describe('a template header or footer', () => {
       + '<w:sym w:font="SYMBOL" w:char="0062"/><w:sym w:font="Wingdings" w:char="F0FC"/></w:r></w:p>';
     const [page] = await drawnText(await withHeaderAndFooter(header, '', 'Body.'));
     expect(page.map(run => run.text).join('')).toBe('Body.≤αβ✓');
+  });
+
+  it('draws the legacy Word page number in a footer on each page', async () => {
+    const footer = '<w:p><w:r><w:t>p.</w:t><w:pgNum/></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:pgNum/></w:r></w:p>';
+    const pages = await drawnText(await withHeaderAndFooter('', footer, 'Body.\n\n'.repeat(50)));
+    expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['p.', '1'], ['p.', '2']]);
   });
 
   it('updates mixed-case page fields in a template instead of drawing cached numbers', async () => {

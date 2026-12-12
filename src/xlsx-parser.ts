@@ -69,6 +69,11 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
   return XLSX.read(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { ...options, type: 'buffer' });
 }
 
+// SheetJS's decode_range assumes cell addresses. Given a formula such
+// as A1*2 it can silently read A12. Check the whole definition once,
+// including the optional sheet name, before any directive uses it.
+const NAMED_CELLS = /^(?:(?:'(?:[^']|'')*'|[^'!\s,:+*/^&=<>%()\-]+)!)?\$?[a-z]+\$?\d+(?::\$?[a-z]+\$?\d+)?$/i;
+
 /** A defined name belongs to one sheet (zero-based Sheet), or to the
  *  workbook. Its Ref may point to a different sheet. Keep the scopes
  *  separate so a sheet's own name wins regardless of declaration order,
@@ -77,7 +82,8 @@ export function workbookNames(book: XLSX.WorkBook) {
   // Excel compares sheet and defined names without regard to case. Do
   // that within each scope so a differently cased local name still wins.
   const sheets = new Map(book.SheetNames.map((name, i) => [name.toLowerCase(), i]));
-  const scopes = new Map<number | undefined, Map<string, string>>();
+  // A local definition that isn't a rectangle still hides a global one.
+  const scopes = new Map<number | undefined, Map<string, string | null>>();
   const defined = book.Workbook?.Names;
   for (const entry of Array.isArray(defined) ? defined : []) {
     const written = entry?.Name;
@@ -85,18 +91,23 @@ export function workbookNames(book: XLSX.WorkBook) {
     const name = written.toLowerCase();
     let names = scopes.get(entry.Sheet);
     if (!names) scopes.set(entry.Sheet, names = new Map());
-    if (!names.has(name)) names.set(name, entry.Ref);
+    if (!names.has(name)) {
+      const ref = entry.Ref?.trim();
+      names.set(name, ref && NAMED_CELLS.test(ref) ? ref : null);
+    }
   }
   const rangeRef = (range: string, sheet?: string) => {
     const idx = Number(sheet);
     const scope = sheet === undefined ? 0 : Number.isInteger(idx) && idx >= 1 ? idx - 1 : sheets.get(sheet.toLowerCase());
     const name = range.toLowerCase();
-    return scopes.get(scope)?.get(name) ?? scopes.get(undefined)?.get(name);
+    const local = scopes.get(scope)?.get(name);
+    const ref = local === undefined ? scopes.get(undefined)?.get(name) : local;
+    if (ref === null) throw new Error('Named range "' + range + '" must refer to a single cell or rectangular range');
+    return ref;
   };
   return {
     sheetCount: book.SheetNames.length,
     hasSheet: (sheet: string) => sheets.has(sheet.toLowerCase()),
-    hasRange: (range: string, sheet?: string) => !!rangeRef(range, sheet),
     rangeRef,
   };
 }

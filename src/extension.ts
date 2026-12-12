@@ -5,7 +5,7 @@ import {
 	ServerOptions,
 	TransportKind,
 } from 'vscode-languageclient/node';
-import * as changes from './changes';
+import { changeCommands } from './changes';
 import * as formatting from './formatting';
 import { formattingCommands } from './formatting-commands';
 import * as author from './author';
@@ -332,10 +332,10 @@ export function activate(context: vscode.ExtensionContext) {
 			void stopLanguageClient();
 		},
 	});
-	// Register existing navigation commands
+	const changes = changeCommands(vscode);
 	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.nextChange', () => changes.next()),
-		vscode.commands.registerCommand('manuscript-markdown.prevChange', () => changes.prev())
+		vscode.commands.registerCommand('manuscript-markdown.nextChange', changes.next),
+		vscode.commands.registerCommand('manuscript-markdown.prevChange', changes.prev)
 	);
 
 	// Preview markup, as Word's views. The preview's title bar shows the

@@ -10,7 +10,7 @@ import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
+import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
@@ -4508,6 +4508,13 @@ function formatHrefForMarkdown(target: string): string {
   return /[()[\]\s]|^</.test(href) ? '<' + escaped.replace(/[<>]/g, c => '\\' + c) + '>' : escaped;
 }
 
+function markdownLink(text: string, href: string): string {
+  // In an HTML table's cell, which export reads as HTML, its tag, as
+  // renderHtmlCellParagraph writes it
+  if (!readsMarkdown) return '<a href="' + escapeHtmlAttr(href) + '">' + text + '</a>';
+  return inlineLinkMarkdown(text, href);
+}
+
 /** A link of Markdown `text` to `href`, with a @ that starts the text,
  *  after a - or not, escaped, as export reads [@ as a citation's, even
  *  before a link's ( (see citationEnd). Export ends a citation at the
@@ -4515,10 +4522,7 @@ function formatHrefForMarkdown(target: string): string {
  *  text as one where a key's @ comes after a space, as in [see @a\]](u),
  *  whose @ is escaped then, as one escaped starts no key. A key in code
  *  stays as it is, where a backslash would be text. */
-function markdownLink(text: string, href: string): string {
-  // In an HTML table's cell, which export reads as HTML, its tag, as
-  // renderHtmlCellParagraph writes it
-  if (!readsMarkdown) return '<a href="' + escapeHtmlAttr(href) + '">' + text + '</a>';
+export function inlineLinkMarkdown(text: string, href: string): string {
   const url = formatHrefForMarkdown(href);
   const label = escapeTagLeftOpen(text.replace(/^(-?)@/, (_m, dash: string) => dash + '\\@'), url);
   const close = label.indexOf(']');
@@ -5732,11 +5736,12 @@ async function extractNotes(
 
   for (const node of findAllDeep(parsed, tagName)) {
     const id = xmlNumberId(getAttr(node, 'id'));
-    if (!id || id === '-1' || id === '0') continue;
+    if (!id) continue;
 
-    // Skip separator and continuationSeparator types
+    // Word usually assigns -1 and 0 to the separators. Other writers
+    // can use either ID for a normal note. Only the type distinguishes them.
     const noteType = getAttr(node, 'type');
-    if (noteType === 'separator' || noteType === 'continuationSeparator') continue;
+    if (noteType === 'separator' || noteType === 'continuationSeparator' || noteType === 'continuationNotice') continue;
 
     const noteChildren = node[tagName];
     if (!Array.isArray(noteChildren)) continue;
@@ -6746,7 +6751,7 @@ function parseNoteBody(
           // A reference to another note, as export writes one only notes
           // refer to (see convertDocx)
           const noteId = xmlNumberId(getAttr(node, 'id'));
-          if (noteId && noteId !== '0' && noteId !== '-1') {
+          if (noteId) {
             target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
@@ -8759,16 +8764,10 @@ export async function extractDocumentContent(
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);
           }
-        } else if (key === 'w:footnoteReference') {
+        } else if (key === 'w:footnoteReference' || key === 'w:endnoteReference') {
           const noteId = xmlNumberId(getAttr(node, 'id'));
-          if (noteId && noteId !== '0' && noteId !== '-1') {
-            target.push({ type: 'footnote_ref', noteId, noteKind: 'footnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
-              ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
-          }
-        } else if (key === 'w:endnoteReference') {
-          const noteId = xmlNumberId(getAttr(node, 'id'));
-          if (noteId && noteId !== '0' && noteId !== '-1') {
-            target.push({ type: 'footnote_ref', noteId, noteKind: 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
+          if (noteId) {
+            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
         } else if (key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) {
@@ -20547,20 +20546,6 @@ const HALF_POINTS_PER_UNIT: Record<string, readonly [bigint, bigint]> = { pt: [2
  *  which may be in either case) */
 function xmlHexId(value: string): string {
   return value.trim().toUpperCase();
-}
-
-/**
- * An ID or index an attribute holds as an integer (see xmlInteger), as a
- * list's w:numId, w:abstractNumId and w:ilvl, or a note's or a comment's
- * w:id, in one spelling for each number: its digits, with no leading
- * zeros, plus sign or whitespace, as `12` for ` +012 `, as Word reads them
- * as numbers. One that's no integer stays as it is. Every such ID import
- * matches, looks up or compares, on both sides, goes through this, so the
- * numbers that are one match whatever their spelling, and the IDs export
- * stores, which it writes so, match them too.
- */
-function xmlNumberId(value: string): string {
-  return xmlInteger(value) === undefined ? value : String(BigInt(value.trim()));
 }
 
 /** A size in half-points, as an ST_HpsMeasure, a w:sz's or w:szCs's, holds

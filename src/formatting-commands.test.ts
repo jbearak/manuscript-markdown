@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { formattingCommands } from './formatting-commands';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { compactTable, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
+import { compactTable, formatLink, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
 import { convertMdToDocx } from './md-to-docx';
 import { extractComments } from './converter';
 import { renderWithPlugin } from './test-helpers';
@@ -137,4 +137,34 @@ test('line selections that expand to the same line cause just one edit', async (
   const editor = open('One two', [[0, 3], [4, 7]]);
   await applyLineBasedFormatting(wrapLinesNumbered);
   expect(editor.document.getText()).toBe('1. One two');
+});
+
+test.each([
+  ['https://example.org/a)b?a=1&copy;=2', 'https://example.org/a)b?a=1&amp;copy;=2'],
+  ['https://example.org/my report.pdf', 'https://example.org/my%20report.pdf'],
+])('keeps the whole destination when making a link to %s', async (url, href) => {
+  const selection = ' ' + url + '\r\n';
+  const editor = open('See' + selection + 'After', [[3, 3 + selection.length]]);
+  await applyFormatting(formatLink);
+  const link = editor.document.getText();
+  expect(editor.cursors()).toEqual([5]);
+  expect(link).toEndWith(')\r\nAfter');
+  expect(renderWithPlugin(link.replace('[]', '[report]'))).toContain('<a href="' + href + '">report</a>');
+});
+
+test('Link keeps a handle in the link text and puts the cursor inside the destination', async () => {
+  const editor = open('@person', [[0, 7]]);
+  await applyFormatting(formatLink);
+  const link = editor.document.getText();
+  expect(editor.cursors()).toEqual([link.length - 1]);
+  expect(renderWithPlugin(link.replace('()', '(site)'))).toContain('<a href="site">@person</a>');
+});
+
+test('Link preserves a selected paragraph break', () => {
+  expect(formatLink('\r\n\r\n').newText).toBe('[]()\r\n\r\n');
+});
+
+test('Link leaves a URL and a following paragraph out of a single destination', () => {
+  const selection = 'https://e.org/x\n\nNext paragraph.';
+  expect(formatLink(selection).newText).toBe(selection);
 });

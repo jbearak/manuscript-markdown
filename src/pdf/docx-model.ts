@@ -19,7 +19,7 @@ import { posix } from 'path';
 import { pushAll } from '../arrays';
 import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
-import { MAX_STYLE_CHAIN, xmlTwips } from '../xml-elements';
+import { MAX_STYLE_CHAIN, xmlNumberId, xmlTwips } from '../xml-elements';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -350,16 +350,19 @@ function readLevels(abstract: XmlNode): Map<number, Level> {
   return levels;
 }
 
-function readLevel(lvl: XmlNode): Level {
+// An instance can override just the number format, leaving the marker
+// text and other settings to the abstract level. Word ignores a start in
+// the override's level. Only startOverride changes it (see templateListLevels).
+function readLevel(lvl: XmlNode, base?: Level): Level {
   const suff = attr(child(lvl, 'suff'), 'val');
   return {
-    start: num(attr(child(lvl, 'start'), 'val')) ?? 1,
-    format: attr(child(lvl, 'numFmt'), 'val') ?? 'decimal',
-    text: attr(child(lvl, 'lvlText'), 'val') ?? '',
-    jc: attr(child(lvl, 'lvlJc'), 'val') ?? 'left',
-    pPr: child(lvl, 'pPr'),
-    rPr: child(lvl, 'rPr'),
-    suffix: suff === 'space' || suff === 'nothing' ? suff : 'tab',
+    start: base?.start ?? num(attr(child(lvl, 'start'), 'val')) ?? 1,
+    format: attr(child(lvl, 'numFmt'), 'val') ?? base?.format ?? 'decimal',
+    text: attr(child(lvl, 'lvlText'), 'val') ?? base?.text ?? '',
+    jc: attr(child(lvl, 'lvlJc'), 'val') ?? base?.jc ?? 'left',
+    pPr: child(lvl, 'pPr') ?? base?.pPr,
+    rPr: child(lvl, 'rPr') ?? base?.rPr,
+    suffix: suff === 'space' || suff === 'nothing' || suff === 'tab' ? suff : base?.suffix ?? 'tab',
   };
 }
 
@@ -402,13 +405,39 @@ class Numbering {
   private nums = new Map<string, { levels: Map<number, Level>; starts: Map<number, number> }>();
   private counters = new Map<string, number[]>();
 
-  constructor(root: XmlNode | undefined) {
+  constructor(root: XmlNode | undefined, styles: Styles) {
     if (!root) return;
     const abstracts = new Map<string, XmlNode>();
     const levelsByAbstract = new Map<XmlNode, Map<number, Level>>();
-    for (const a of childrenNamed(root, 'abstractNum')) abstracts.set(attr(a, 'abstractNumId') ?? '', a);
-    for (const n of childrenNamed(root, 'num')) {
-      const abstract = abstracts.get(attr(child(n, 'abstractNumId'), 'val') ?? '');
+    const links = new Map<XmlNode, string>();
+    const definitions = new Map<string, XmlNode>();
+    for (const a of childrenNamed(root, 'abstractNum')) {
+      abstracts.set(xmlNumberId(attr(a, 'abstractNumId') ?? ''), a);
+      const link = attr(child(a, 'numStyleLink'), 'val');
+      const style = attr(child(a, 'styleLink'), 'val');
+      if (link) links.set(a, link);
+      if (style && !definitions.has(style)) definitions.set(style, a);
+    }
+    const instances = childrenNamed(root, 'num').map(node => ({
+      node, id: xmlNumberId(attr(node, 'numId') ?? ''),
+      abstract: abstracts.get(xmlNumberId(attr(child(node, 'abstractNumId'), 'val') ?? '')),
+    }));
+
+    // Word's built-in lists can name a numbering style instead of
+    // declaring levels. Follow its instance to the definition, falling
+    // back to styleLink as import does in parseNumberingDefinitions.
+    const byId = new Map(instances.map(i => [i.id, i.abstract]));
+    for (const [a, style] of links) {
+      const props = styles.byId.get(style)?.pPr;
+      const id = attr(child(child(props, 'numPr'), 'numId'), 'val');
+      const target = id && byId.get(xmlNumberId(id));
+      const definition = target && !links.has(target) ? target : definitions.get(style);
+      if (!definition || links.has(definition)) continue;
+      let levels = levelsByAbstract.get(definition);
+      if (!levels) levelsByAbstract.set(definition, levels = readLevels(definition));
+      levelsByAbstract.set(a, levels);
+    }
+    for (const { node: n, id, abstract } of instances) {
       if (!abstract) continue;
       // Read each definition once. Only the nine possible levels carry
       // over to an instance, which can replace any of them independently.
@@ -421,9 +450,9 @@ class Numbering {
         const start = num(attr(child(override, 'startOverride'), 'val'));
         if (start !== undefined) starts.set(ilvl, start);
         const lvl = child(override, 'lvl');
-        if (lvl && isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
+        if (lvl && isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl, base.get(ilvl)));
       }
-      this.nums.set(attr(n, 'numId') ?? '', { levels, starts });
+      this.nums.set(id, { levels, starts });
     }
   }
 
@@ -595,7 +624,7 @@ class Reader {
     // Numbering: the style's or the paragraph's own
     let numPr = child(pPr, 'numPr');
     if (!numPr) for (const s of chain) numPr = child(s.pPr, 'numPr') ?? numPr;
-    const numId = attr(child(numPr, 'numId'), 'val');
+    const numId = xmlNumberId(attr(child(numPr, 'numId'), 'val') ?? '');
     const ilvl = num(attr(child(numPr, 'ilvl'), 'val')) ?? 0;
     const level = numId && numId !== '0' ? this.numbering.level(numId, ilvl) : undefined;
     if (level) applyPPr(props, level.pPr);
@@ -698,6 +727,7 @@ class Reader {
           } else if (text) push({ kind: 'text', text, props, change });
           break;
         }
+        case 'pgNum': push({ kind: 'field', field: 'PAGE', props }); break;
         case 'tab': case 'ptab': push({ kind: 'tab', props }); break;
         case 'br': case 'cr': {
           const type = attr(el, 'type');
@@ -1045,7 +1075,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const theme: Theme = { minor: findTheme(themeRoot, 'minorFont') || 'Calibri', major: findTheme(themeRoot, 'majorFont') || 'Calibri Light' };
 
   const styles = new Styles(parse(await text('word/styles.xml')));
-  const numbering = new Numbering(parse(await text('word/numbering.xml')));
+  const numbering = new Numbering(parse(await text('word/numbering.xml')), styles);
   const settings = parse(await text('word/settings.xml'));
   const defaultTab = (num(attr(child(settings, 'defaultTabStop'), 'val')) ?? 720) / 20;
 
