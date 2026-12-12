@@ -120,7 +120,7 @@ export function embedOptionStart(text: string, from = 0): number {
  * Parse an embed directive from an HTML comment string.
  * Returns null if the string is not an embed directive.
  */
-export function parseEmbedDirective(comment: string): EmbedDirective | null {
+export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName: string; startCol: number; endCol: number }>): EmbedDirective | null {
   const trimmed = comment.trim();
   const open = EMBED_OPEN_RE.exec(trimmed);
   if (!open || !trimmed.endsWith('-->') || trimmed.length - 3 < open[0].length) return null;
@@ -131,89 +131,44 @@ export function parseEmbedDirective(comment: string): EmbedDirective | null {
   // A bare path ends at the first key=value option, not at its first space.
   // Quote paths containing text that itself looks like an option.
   const quotedPath = body[0] === '"' || body[0] === "'";
-  const optionStart = embedOptionStart(body);
-  const tokens = quotedPath ? tokenize(body) : [
-    (optionStart < 0 ? body : body.slice(0, optionStart)).trim(),
-    ...tokenize(optionStart < 0 ? '' : body.slice(optionStart).trim()),
-  ];
-  if (tokens.length === 0) return null;
-
-  const path = tokens[0];
+  const end = quotedPath ? body.indexOf(body[0], 1) : embedOptionStart(body);
+  const path = body.slice(quotedPath ? 1 : 0, end < 0 ? body.length : end);
   if (!path) return null;
 
   const result: EmbedDirective = { path };
-
-  for (let i = 1; i < tokens.length; i++) {
-    const kv = tokens[i];
-    const eqIdx = kv.indexOf('=');
-    if (eqIdx === -1) continue;
-    const key = kv.slice(0, eqIdx).toLowerCase();
-    const val = unquote(kv.slice(eqIdx + 1));
-
-    switch (key) {
-      case 'sheet':
-        result.sheet = val;
-        break;
-      case 'range':
-        result.range = val;
-        break;
-      case 'headers': {
-        if (/^\d+$/.test(val)) {
-          result.headers = Number(val);
-        }
-        break;
-      }
-    }
-  }
-
-  return result;
-}
-
-/**
- * Tokenize a directive body, respecting quoted values.
- * "my file.csv" sheet="Sheet One" → ["my file.csv", "sheet=Sheet One"]
- */
-function tokenize(body: string): string[] {
-  const tokens: string[] = [];
-  let i = 0;
-
+  if (end < 0) return result;
+  const bodyStart = comment.length - comment.trimStart().length + open[0].length;
+  let i = quotedPath ? end + 1 : end;
   while (i < body.length) {
-    // Skip whitespace
-    while (i < body.length && body[i] === ' ') i++;
-    if (i >= body.length) break;
-
-    let token = '';
-
-    // Check for key=value where value might be quoted
-    // Or a standalone quoted or unquoted value
-    while (i < body.length && body[i] !== ' ') {
-      if (body[i] === '"' || body[i] === "'") {
-        const quote = body[i];
-        i++; // skip opening quote
-        while (i < body.length && body[i] !== quote) {
-          token += body[i];
-          i++;
-        }
-        if (i < body.length) i++; // skip closing quote
-      } else {
-        token += body[i];
-        i++;
+    while (i < body.length && /\s/.test(body[i])) i++;
+    const keyStart = i;
+    while (i < body.length && !/[\s=]/.test(body[i])) i++;
+    if (body[i] !== '=') continue;
+    const key = body.slice(keyStart, i).toLowerCase();
+    i++;
+    // Quotes wrap a whole value. An apostrophe inside a bare worksheet
+    // name such as O'Brien is part of the name, even before another option.
+    const quote = body[i] === '"' || body[i] === "'" ? body[i++] : undefined;
+    const start = i;
+    while (i < body.length && (quote ? body[i] !== quote : !/\s/.test(body[i]))) i++;
+    const value = body.slice(start, i);
+    const closed = !quote || i < body.length;
+    if (quote && closed) i++;
+    const whole = i === body.length || /\s/.test(body[i]);
+    if (key === 'sheet') {
+      result.sheet = value;
+      // A link covers just the name. Skip malformed or partially quoted
+      // selectors and leave numeric indexes to the workbook path link.
+      if (sheets && value && closed && whole && (quote || !value.includes('"')) && !/^\d+$/.test(value)) {
+        sheets.push({ sheetName: value, startCol: bodyStart + start, endCol: bodyStart + start + value.length });
       }
-    }
-
-    if (token) tokens.push(token);
-  }
-
-  return tokens;
-}
-
-function unquote(s: string): string {
-  if (s.length >= 2) {
-    if ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'")) {
-      return s.slice(1, -1);
+    } else if (key === 'range') {
+      result.range = value;
+    } else if (key === 'headers' && /^\d+$/.test(value)) {
+      result.headers = Number(value);
     }
   }
-  return s;
+  return result;
 }
 
 // ---------------------------------------------------------------------------

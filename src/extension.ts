@@ -7,6 +7,7 @@ import {
 } from 'vscode-languageclient/node';
 import * as changes from './changes';
 import * as formatting from './formatting';
+import { formattingCommands } from './formatting-commands';
 import * as author from './author';
 import { randomBytes } from 'crypto';
 import { BUILT_IN_MERMAID, diagramPageHtml, diagramRequestFromContext, diagramRequestOf, previewDrawsAsExported, type DiagramRequest } from './diagram-view';
@@ -68,6 +69,7 @@ import {
 } from './embed-link-provider';
 import {
 	FRONTMATTER_MENU_SETTINGS,
+	citationStyleEdit,
 	frontmatterSettingCommand,
 	getFrontmatterSettingEdit,
 } from './frontmatter-settings';
@@ -464,36 +466,10 @@ export function activate(context: vscode.ExtensionContext) {
 			const styleId = picked.description!;
 			const eol = editor.document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
 
+			const edit = citationStyleEdit(text, eol, styleId);
 			await editor.edit(editBuilder => {
-				const fmMatch = text.match(/^---[ \t]*\r?\n(?![ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/);
-				if (fmMatch) {
-					const fmStart = fmMatch.index!;
-					const bodyStart = text.indexOf('\n', fmStart) + 1;
-					const fmBody = fmMatch[1];
-					const cslLineMatch = fmBody.match(/^csl:.*$/m);
-					if (cslLineMatch) {
-						// Replace existing csl: line
-						const lineStart = bodyStart + cslLineMatch.index!;
-						const cslLine = cslLineMatch[0].endsWith('\r')
-							? cslLineMatch[0].slice(0, -1)
-							: cslLineMatch[0];
-						const lineEnd = lineStart + cslLine.length;
-						const range = new vscode.Range(
-							editor.document.positionAt(lineStart),
-							editor.document.positionAt(lineEnd)
-						);
-						editBuilder.replace(range, `csl: ${styleId}`);
-					} else {
-						// Insert csl: line at end of frontmatter body
-						const insertOffset = bodyStart + fmBody.length;
-						const insertPos = editor.document.positionAt(insertOffset);
-						const insertionPrefix = fmBody.length > 0 ? eol : '';
-						editBuilder.insert(insertPos, `${insertionPrefix}csl: ${styleId}`);
-					}
-				} else {
-					// No frontmatter — prepend it
-					editBuilder.insert(new vscode.Position(0, 0), `---${eol}csl: ${styleId}${eol}---${eol}`);
-				}
+				const range = new vscode.Range(editor.document.positionAt(edit.start), editor.document.positionAt(edit.end));
+				editBuilder.replace(range, edit.text);
 			});
 		})
 	);
@@ -586,6 +562,8 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
+	const { applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } = formattingCommands(vscode);
+
 	// Register CriticMarkup annotation commands
 	context.subscriptions.push(
 		vscode.commands.registerCommand('manuscript-markdown.markAddition', () => 
@@ -601,22 +579,22 @@ export function activate(context: vscode.ExtensionContext) {
 			const authorName = author.getFormattedAuthorName();
 			const useIds = vscode.workspace.getConfiguration('manuscriptMarkdown').get<boolean>('alwaysUseCommentIds', false);
 			if (useIds) {
-				applyFormatting((text) => formatting.highlightAndCommentWithId(text, authorName));
+				return applyFormatting((text) => formatting.highlightAndCommentWithId(text, authorName));
 			} else {
-				applyFormatting((text) => formatting.highlightAndComment(text, authorName));
+				return applyFormatting((text) => formatting.highlightAndComment(text, authorName));
 			}
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.substituteAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			applyFormatting((text) => formatting.substituteAndComment(text, authorName));
+			return applyFormatting((text) => formatting.substituteAndComment(text, authorName));
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.additionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			applyFormatting((text) => formatting.additionAndComment(text, authorName));
+			return applyFormatting((text) => formatting.additionAndComment(text, authorName));
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.deletionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			applyFormatting((text) => formatting.deletionAndComment(text, authorName));
+			return applyFormatting((text) => formatting.deletionAndComment(text, authorName));
 		})
 	);
 
@@ -641,10 +619,10 @@ export function activate(context: vscode.ExtensionContext) {
 			applyFormatting((text) => formatting.wrapSelection(text, '==', '=='))
 		),
 		vscode.commands.registerCommand('manuscript-markdown.formatInlineCode', () => 
-			applyFormatting((text) => formatting.wrapSelection(text, '`', '`'))
+			applyFormatting(formatting.wrapInlineCode)
 		),
 		vscode.commands.registerCommand('manuscript-markdown.formatCodeBlock', () => 
-			applyFormatting((text) => formatting.wrapCodeBlock(text))
+			applyCodeBlockFormatting()
 		),
 		vscode.commands.registerCommand('manuscript-markdown.formatLink', () => 
 			applyFormatting((text) => formatting.formatLink(text))
@@ -1482,162 +1460,6 @@ async function stopLanguageClient(): Promise<void> {
 			// no-op
 		}
 	}
-}
-
-/**
- * Helper function to apply formatting to the current selection(s)
- * @param formatter - Function that takes text and returns a TextTransformation
- */
-function applyFormatting(formatter: (text: string) => formatting.TextTransformation): void {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	// Store original selections and their transformations before the edit
-	const selectionsData = editor.selections.map(selection => {
-		let effectiveSelection = selection;
-		
-		// If no text is selected (cursor position only), try to expand to word
-		if (selection.isEmpty) {
-			const wordRange = editor.document.getWordRangeAtPosition(selection.active);
-			if (wordRange) {
-				effectiveSelection = new vscode.Selection(wordRange.start, wordRange.end);
-			}
-		}
-		
-		const text = editor.document.getText(effectiveSelection);
-		const transformation = formatter(text);
-		return {
-			selection: effectiveSelection,
-			transformation,
-			text
-		};
-	});
-
-	editor.edit(editBuilder => {
-		// Process each selection (supports multi-cursor)
-		for (const data of selectionsData) {
-			editBuilder.replace(data.selection, data.transformation.newText);
-		}
-	}).then(success => {
-		if (success) {
-			// Handle cursor positioning for commands that need it
-			const newSelections: vscode.Selection[] = [];
-			
-			for (const data of selectionsData) {
-				if (data.transformation.cursorOffset !== undefined) {
-					// Position cursor at the specified offset from the start of the replaced text
-					const newPosition = data.selection.start.translate(0, data.transformation.cursorOffset);
-					newSelections.push(new vscode.Selection(newPosition, newPosition));
-				} else {
-					// Keep the default selection behavior (select the newly inserted text)
-					const endPosition = data.selection.start.translate(0, data.transformation.newText.length);
-					newSelections.push(new vscode.Selection(data.selection.start, endPosition));
-				}
-			}
-			
-			// Update selections if we have any cursor positioning
-			if (newSelections.length > 0) {
-				editor.selections = newSelections;
-			}
-		}
-	});
-}
-
-/**
- * Helper function to apply line-based formatting to the current selection(s)
- * Expands selections to include full lines before applying formatting
- * @param formatter - Function that takes text and returns a TextTransformation
- */
-function applyLineBasedFormatting(formatter: (text: string) => formatting.TextTransformation): void {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	editor.edit(editBuilder => {
-		// Process each selection (supports multi-cursor)
-		for (const selection of editor.selections) {
-			// Expand selection to include full lines
-			const startLine = selection.start.line;
-			const endLine = selection.end.line;
-			const fullLineRange = new vscode.Range(
-				editor.document.lineAt(startLine).range.start,
-				editor.document.lineAt(endLine).range.end
-			);
-			
-			const text = editor.document.getText(fullLineRange);
-			const transformation = formatter(text);
-			editBuilder.replace(fullLineRange, transformation.newText);
-		}
-	});
-}
-
-/**
- * Helper function to apply table formatting
- * If text is selected: applies to all selected lines
- * If no selection: detects table boundaries by looking for empty lines above and below
- * @param formatter - Function that takes text and returns a TextTransformation
- */
-function applyTableFormatting(formatter: (text: string, separatorIndex: number | undefined) => formatting.TextTransformation): void {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	// The document's tables, read once for all selections, which find their
-	// separators in them
-	const lines: string[] = [];
-	for (let line = 0; line < editor.document.lineCount; line++) lines.push(editor.document.lineAt(line).text);
-	const tables = formatting.documentTables(lines);
-
-	editor.edit(editBuilder => {
-		for (const selection of editor.selections) {
-			let startLine: number;
-			let endLine: number;
-
-			if (selection.isEmpty) {
-				// No selection - detect table boundaries
-				const cursorLine = selection.active.line;
-				
-				// Find start of table (look upward for empty line or document start)
-				startLine = cursorLine;
-				while (startLine > 0) {
-					const lineText = editor.document.lineAt(startLine - 1).text.trim();
-					if (lineText === '') {
-						break;
-					}
-					startLine--;
-				}
-				
-				// Find end of table (look downward for empty line or document end)
-				endLine = cursorLine;
-				const lastLine = editor.document.lineCount - 1;
-				while (endLine < lastLine) {
-					const lineText = editor.document.lineAt(endLine + 1).text.trim();
-					if (lineText === '') {
-						break;
-					}
-					endLine++;
-				}
-			} else {
-				// Text is selected - expand to full lines
-				startLine = selection.start.line;
-				endLine = selection.end.line;
-			}
-
-			const fullLineRange = new vscode.Range(
-				editor.document.lineAt(startLine).range.start,
-				editor.document.lineAt(endLine).range.end
-			);
-			
-			const text = editor.document.getText(fullLineRange);
-			// The table's separator, found from its rows around the selection
-			const transformation = formatter(text, formatting.tableSeparatorIndex(tables, lines, startLine, endLine));
-			editBuilder.replace(fullLineRange, transformation.newText);
-		}
-	});
 }
 
 interface MdExportInput {

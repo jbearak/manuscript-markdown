@@ -3263,10 +3263,10 @@ export function runContentShows(tag: string): boolean {
 // Read the selected branch as part of its run, so its tabs, symbols and
 // field characters go through the same readers as the ones beside it.
 function runContent(children: XmlNode[]): XmlNode[] {
-  if (!children.some(child => child['mc:AlternateContent'] !== undefined)) return children;
+  if (!children.some(child => child['mc:AlternateContent'] !== undefined || child['w:drawing'] !== undefined)) return children;
   const out: XmlNode[] = [];
   // Word also stores text boxes as legacy pictures in the fallback.
-  // Lift the chosen drawing's boxes out for the text reader, leaving
+  // Lift boxes out of direct and alternate drawings for the text reader, leaving
   // pictures outside them for drawingImages. A picture inside a text
   // box belongs to that box alone.
   function withoutBoxes(node: XmlNode): XmlNode {
@@ -3279,17 +3279,17 @@ function runContent(children: XmlNode[]): XmlNode[] {
     }
     return node;
   }
-  function append(child: XmlNode, selected: boolean) {
+  function append(child: XmlNode) {
     if (child['mc:AlternateContent'] === undefined) {
-      const content = selected && child['w:drawing'] !== undefined ? withoutBoxes(child) : child;
+      const content = child['w:drawing'] !== undefined ? withoutBoxes(child) : child;
       out.push(content);
       return;
     }
     for (const branch of asXmlNodes(child['mc:AlternateContent'])) {
-      for (const item of asXmlNodes(branch['mc:Choice'] ?? branch['mc:Fallback'])) append(item, true);
+      for (const item of asXmlNodes(branch['mc:Choice'] ?? branch['mc:Fallback'])) append(item);
     }
   }
-  for (const child of children) append(child, false);
+  for (const child of children) append(child);
   return out;
 }
 
@@ -4030,6 +4030,25 @@ function equalsAsReferences(markdown: string): string {
   return out + markdown.slice(from);
 }
 
+export function inlineCodeMarkdown(text: string): string {
+  // Find the longest run of consecutive backticks in the text
+  let maxRun = 0;
+  const backtickRuns = text.match(/`+/g);
+  if (backtickRuns) {
+    for (const run of backtickRuns) {
+      if (run.length > maxRun) maxRun = run.length;
+    }
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  // Add padding space if content starts/ends with a backtick, or if
+  // content has both leading and trailing spaces and isn't all spaces
+  // (CommonMark §6.1 would strip one space from each end, losing the
+  // original whitespace, as of ' \t ', and keeps spaces alone as they are).
+  const hasLeadingTrailingSpaces = text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text);
+  const needsPadding = text.startsWith('`') || text.endsWith('`') || hasLeadingTrailingSpaces;
+  return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
 /** A run's Markdown, as wrapWithFormatting writes it, with its outermost
  *  bold, italic or strikethrough marked for resolveEmphasis, and its
  *  highlight around the rest where `highlightOuter` (see joinsHighlight).
@@ -4069,22 +4088,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
         .map(part => wrapHighlight(markedFormatting(part, code), color) + (color === 'yellow' ? '{yellow}' : '')).join('');
       return wrapFormatting(spans, { ...fmt, superscript: false, subscript: false, highlight: false });
     }
-    // Find the longest run of consecutive backticks in the text
-    let maxRun = 0;
-    const backtickRuns = result.match(/`+/g);
-    if (backtickRuns) {
-      for (const run of backtickRuns) {
-        if (run.length > maxRun) maxRun = run.length;
-      }
-    }
-    const fence = '`'.repeat(maxRun + 1);
-    // Add padding space if content starts/ends with a backtick, or if
-    // content has both leading and trailing spaces and isn't all spaces
-    // (CommonMark §6.1 would strip one space from each end, losing the
-    // original whitespace, as of ' \t ', and keeps spaces alone as they are).
-    const hasLeadingTrailingSpaces = result.startsWith(' ') && result.endsWith(' ') && /[^ ]/.test(result);
-    const needsPadding = result.startsWith('`') || result.endsWith('`') || hasLeadingTrailingSpaces;
-    result = needsPadding ? `${fence} ${result} ${fence}` : `${fence}${result}${fence}`;
+    result = inlineCodeMarkdown(text);
     return wrapFormatting(result, fmt, highlightOuter);
   }
 
@@ -21239,17 +21243,21 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
 const FORMAT_CHANGES = ['rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'trPrChange', 'tcPrChange', 'tblGridChange', 'numberingChange'];
 
 // A record's start tag or a text box's, with its attributes as XML may
-// spell them, or the end tag of a paragraph's properties or a text box
-const FORMAT_CHANGE_TAGS = new RegExp('<(w:(?:' + FORMAT_CHANGES.join('|') + '|txbxContent))' + XML_TAG_ATTRIBUTES + '(/?)>|</(w:(?:pPr|txbxContent))\\s*>');
+// spell them, or the end tag of a paragraph's properties or a text box,
+// and the drawings and alternate content around a text box, which say
+// whether import reads it (see runContent)
+const FORMAT_CHANGE_TAGS = new RegExp('<(w:(?:' + FORMAT_CHANGES.join('|') + '|txbxContent|drawing)|mc:(?:AlternateContent|Choice|Fallback))'
+  + XML_TAG_ATTRIBUTES + '(/?)>|</(w:(?:pPr|txbxContent|drawing)|mc:(?:AlternateContent|Choice|Fallback))\\s*>');
 
 /**
  * The tracked formatting changes in a part's XML (see FORMAT_CHANGES), in
  * order, each as the author it names, or undefined for none: one for each
  * record, as Word shows them, in a deleted or inserted run as in any other,
  * each read as an XML parser reads it, not in a comment, a CDATA section
- * or a processing instruction (see xmlMatches). Not one in a text box,
- * which import doesn't read, and whose text Word writes twice, for readers
- * that know its drawing and for those that don't. Nor one in the
+ * or a processing instruction (see xmlMatches). One in a text box only
+ * where import reads the box, in a drawing (see runContent), and not in
+ * the fallback after a choice, where Word writes the box's text again for
+ * readers that don't know its drawing, nor in a legacy picture's. Nor one in the
  * properties of the document's last section, which come after every
  * paragraph's properties, as a section break's are in its paragraph's:
  * export keeps a template's (see template-sections.ts), so a round trip
@@ -21261,16 +21269,46 @@ export function trackedFormatChanges(xml: string): Array<string | undefined> {
   // ended, which are a section break's where another paragraph's end after
   // them
   let section: Array<string | undefined> = [];
-  let textBoxes = 0;
+  // Text boxes open, each whether import skips it, of which `unread` skip
+  const boxes: boolean[] = [];
+  let unread = 0;
+  let drawings = 0;
+  // Each alternate content open, whether it had a choice, and so whether
+  // its fallback is the copy import doesn't read
+  const alternates: Array<{ choice: boolean; skipping: boolean }> = [];
+  let skipping = 0;
   for (const [tag, name, empty, end] of xmlMatches(xml, FORMAT_CHANGE_TAGS)) {
     if (end === 'w:pPr') {
       pushAll(authors, section);
       section = [];
     } else if (end === 'w:txbxContent') {
-      textBoxes = Math.max(0, textBoxes - 1);
+      if (boxes.pop()) unread--;
+    } else if (end === 'w:drawing') {
+      drawings = Math.max(0, drawings - 1);
+    } else if (end === 'mc:Fallback') {
+      const alternate = alternates[alternates.length - 1];
+      if (alternate?.skipping) { alternate.skipping = false; skipping--; }
+    } else if (end === 'mc:AlternateContent') {
+      if (alternates.pop()?.skipping) skipping--;
+    } else if (end) {
+      // mc:Choice
     } else if (name === 'w:txbxContent') {
-      if (!empty) textBoxes++;
-    } else if (textBoxes === 0) {
+      if (!empty) {
+        const skips = drawings === 0 || skipping > 0;
+        boxes.push(skips);
+        if (skips) unread++;
+      }
+    } else if (name === 'w:drawing') {
+      if (!empty) drawings++;
+    } else if (name === 'mc:AlternateContent') {
+      if (!empty) alternates.push({ choice: false, skipping: false });
+    } else if (name === 'mc:Choice') {
+      const alternate = alternates[alternates.length - 1];
+      if (alternate) alternate.choice = true;
+    } else if (name === 'mc:Fallback') {
+      const alternate = alternates[alternates.length - 1];
+      if (!empty && alternate?.choice && !alternate.skipping) { alternate.skipping = true; skipping++; }
+    } else if (unread === 0) {
       (name === 'w:sectPrChange' ? section : authors).push(xmlAttribute(tag, 'w:author'));
     }
   }

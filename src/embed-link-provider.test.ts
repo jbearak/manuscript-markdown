@@ -248,3 +248,10 @@ describe('findAvailableEmbedSheetRanges', () => {
     expect(findAvailableEmbedSheetRanges(text, false)).toEqual([]);
   });
 });
+
+it.each(["O'Brien", 'Data'])('links the exact worksheet name %s in a tab-separated directive', sheet => {
+  const text = '  <!-- embed: "a.xlsx"\tsheet=' + sheet + '\trange=B2:B2 -->';
+  const ranges = findEmbedSheetRanges(text);
+  expect(ranges.map(r => [r.sheetName, text.slice(r.startCol, r.endCol)])).toEqual([[sheet, sheet]]);
+  expect(findEmbedPathRanges(text)[0].sheet).toBe(sheet);
+});

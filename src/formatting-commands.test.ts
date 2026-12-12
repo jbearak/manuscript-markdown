@@ -1,0 +1,140 @@
+import { expect, test } from 'bun:test';
+import { formattingCommands } from './formatting-commands';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { compactTable, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
+import { convertMdToDocx } from './md-to-docx';
+import { extractComments } from './converter';
+import { renderWithPlugin } from './test-helpers';
+
+class Position {
+  constructor(readonly line: number, readonly character: number) {}
+}
+class Range {
+  constructor(readonly start: Position, readonly end: Position) {}
+  get active() { return this.end; }
+  get isEmpty() { return this.start.line === this.end.line && this.start.character === this.end.character; }
+}
+
+const window: { activeTextEditor?: unknown } = {};
+const { applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } =
+  formattingCommands({ window, Range, Selection: Range, EndOfLine: { LF: 1, CRLF: 2 } } as never);
+
+// Use the language server's UTF-16 positions and simultaneous edits. As in
+// VS Code, a replacement takes the document's line endings.
+function open(text: string, selections: number[][]) {
+  const doc = TextDocument.create('test.md', 'markdown', 1, text);
+  const positionAt = (offset: number) => {
+    const p = doc.positionAt(offset);
+    return new Position(p.line, p.character);
+  };
+  const lines = text.split(/\r?\n/);
+  const crlf = text.includes('\r');
+  const editor = {
+    reads: 0,
+    selections: selections.map(([a, b = a]) => new Range(positionAt(a), positionAt(b))),
+    document: {
+      lineCount: lines.length, eol: crlf ? 2 : 1, positionAt, offsetAt: doc.offsetAt.bind(doc),
+      getText: doc.getText.bind(doc), getWordRangeAtPosition: () => undefined,
+      lineAt(line: number) {
+        editor.reads++;
+        return { text: lines[line], range: new Range(new Position(line, 0), new Position(line, lines[line].length)) };
+      },
+    },
+    async edit(apply: (builder: { replace(range: Range, value: string): void }) => void) {
+      const edits: { range: Range; newText: string }[] = [];
+      apply({ replace(range, value) { edits.push({ range, newText: value.replace(/\r?\n/g, crlf ? '\r\n' : '\n') }); } });
+      TextDocument.update(doc, [{ text: TextDocument.applyEdits(doc, edits) }], 2);
+      return true;
+    },
+    selected: () => editor.selections.map(r => doc.getText(r)),
+    cursors: () => editor.selections.map(r => doc.offsetAt(r.start)),
+  };
+  window.activeTextEditor = editor;
+  return editor;
+}
+
+test('places comment cursors in selection order after earlier replacements and line breaks', async () => {
+  const editor = open('One\r\ntwo three', [[9, 14], [0, 8]]);
+  await applyFormatting(text => highlightAndComment(text));
+  const text = editor.document.getText();
+  expect(editor.cursors()).toEqual([text.lastIndexOf('<<}'), text.indexOf('<<}')]);
+});
+
+test('selects each inserted code block with the line endings the editor writes', async () => {
+  const editor = open('One\r\ntwo', [[0, 3], [5, 8]]);
+  await applyCodeBlockFormatting();
+  expect(editor.selected()).toEqual(['```\r\nOne\r\n```', '```\r\ntwo\r\n```']);
+});
+
+test('comments made in the same millisecond keep separate bodies on Word export', async () => {
+  const now = Date.now;
+  let markdown: string;
+  try {
+    Date.now = () => 1800000000000;
+    markdown = ['one', 'two'].map((word, i) =>
+      highlightAndCommentWithId(word, 'A').newText.replace('<<}', 'comment ' + i + '<<}')).join(' and ');
+  } finally {
+    Date.now = now;
+  }
+  const comments = await extractComments((await convertMdToDocx(markdown)).docx);
+  expect(Array.from(comments.values(), c => c.text)).toEqual(['comment 0', 'comment 1']);
+});
+
+test('a selection ending at column zero leaves the following line alone', async () => {
+  const editor = open('One\ntwo\nthree', [[0, 4]]);
+  await applyLineBasedFormatting(wrapLinesNumbered);
+  expect(editor.document.getText()).toBe('1. One\ntwo\nthree');
+});
+
+test('keeps blank lines around a selected table', async () => {
+  const text = 'Before\n\n| x |\n|---|\n| 1 |\n\nAfter';
+  const editor = open(text, [[7, text.indexOf('After')]]);
+  await applyTableFormatting(compactTable);
+  expect(editor.document.getText()).toBe(text.replace('|---|', '| --- |'));
+});
+
+for (const format of [compactTable, reflowTable]) {
+  test(format.name + ' formats one table once for many cursors, including a selection in it', async () => {
+    const text = '| x |\n|---|\n' + '| 1 |\n'.repeat(512);
+    const selections = Array.from({ length: 512 }, (_, i) => [14 + i * 6]);
+    selections[2].push(selections[2][0] + 1);
+    const editor = open(text, selections.reverse());
+    let calls = 0;
+    await applyTableFormatting((s, separator) => {
+      calls++;
+      return format(s, separator);
+    });
+    expect(calls).toBe(1);
+    expect(editor.reads).toBeLessThan(2 * editor.document.lineCount);
+    expect(editor.document.getText()).toBe(format(text).newText + '\n');
+  });
+}
+
+test('a code fence in the selection stays inside the new code block', () => {
+  const code = 'a\n```\nb';
+  expect(renderWithPlugin(wrapCodeBlock(code).newText + '\n\nAfter')).toContain('<code>' + code + '\n</code>');
+});
+
+test('a block inserted in prose leaves the surrounding text outside both fences', async () => {
+  const editor = open('Before code after', [[7, 11]]);
+  await applyCodeBlockFormatting();
+  expect(editor.document.getText()).toBe('Before \n```\ncode\n```\n after');
+});
+
+test('a block selection through a line ending keeps the following paragraph outside the fence', async () => {
+  const editor = open('code\r\nAfter', [[0, 6]]);
+  await applyCodeBlockFormatting();
+  expect(editor.document.getText()).toBe('```\r\ncode\r\n```\r\nAfter');
+});
+
+test.each(['a ` b', '`start', 'end`', ' a ', 'a `` b'])('keeps %s intact inside inline code', async code => {
+  const editor = open(code, [[0, code.length]]);
+  await applyFormatting(wrapInlineCode);
+  expect(renderWithPlugin(editor.document.getText())).toContain('<code>' + code + '</code>');
+});
+
+test('line selections that expand to the same line cause just one edit', async () => {
+  const editor = open('One two', [[0, 3], [4, 7]]);
+  await applyLineBasedFormatting(wrapLinesNumbered);
+  expect(editor.document.getText()).toBe('1. One two');
+});

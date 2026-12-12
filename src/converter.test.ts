@@ -20538,12 +20538,17 @@ describe('Tracked formatting changes', () => {
     expect(trackedFormatChanges(wrapDocumentXml('<w:p>' + text + run('<w:b/>', 'a') + '</w:p>'))).toEqual([]);
   });
 
-  test('doesn\'t count one in a text box, which import doesn\'t read and Word writes twice', () => {
-    const inBox = '<w:p>' + run('<w:b/>' + record('rPrChange', 'Box', '<w:rPr/>'), 'boxed') + '</w:p>';
-    const textBox = '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>' + inBox + '</w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
-      + '<mc:Fallback><w:pict><v:textbox><w:txbxContent>' + inBox + '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
-    const xml = wrapDocumentXml('<w:p>' + textBox + run('<w:b/>' + record('rPrChange', 'Alice', '<w:rPr/>'), 'a') + '</w:p><w:p><w:r><w:txbxContent/></w:r>' + run('<w:b/>' + record('rPrChange', 'Bob', '<w:rPr/>'), 'b') + '</w:p>');
-    expect(trackedFormatChanges(xml)).toEqual(['Alice', 'Bob']);
+  test('counts one in a text box import reads, once, though Word writes the box twice', () => {
+    const inBox = (author: string) => '<w:p>' + run('<w:b/>' + record('rPrChange', author, '<w:rPr/>'), 'boxed') + '</w:p>';
+    const textBox = '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>' + inBox('Box') + '</w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
+      + '<mc:Fallback><w:pict><v:textbox><w:txbxContent>' + inBox('Copy') + '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+    // A drawing's box outside alternate content, which import reads too,
+    // and a legacy picture's, which it doesn't
+    const direct = '<w:r><w:drawing><wps:txbx><w:txbxContent>' + inBox('Direct') + '</w:txbxContent></wps:txbx></w:drawing></w:r>';
+    const legacy = '<w:r><w:pict><v:textbox><w:txbxContent>' + inBox('Legacy') + '</w:txbxContent></v:textbox></w:pict></w:r>';
+    const xml = wrapDocumentXml('<w:p>' + textBox + run('<w:b/>' + record('rPrChange', 'Alice', '<w:rPr/>'), 'a') + '</w:p><w:p><w:r><w:txbxContent/></w:r>'
+      + run('<w:b/>' + record('rPrChange', 'Bob', '<w:rPr/>'), 'b') + '</w:p><w:p>' + direct + legacy + '</w:p>');
+    expect(trackedFormatChanges(xml)).toEqual(['Box', 'Alice', 'Bob', 'Direct']);
   });
 
   test('counts a section break\'s, but not the last section\'s, which export keeps from a template', () => {
@@ -21655,15 +21660,15 @@ describe('round-trip regression: an image\'s alt text', () => {
   /** The alt text of the document's image, as Word's descr has it */
   const descr = async (docx: Uint8Array) => /descr="([^"]*)"/.exec(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))?.[1];
 
-  test('keeps an image inside a chosen text box once, with its own alt text', async () => {
+  test.each([true, false])('keeps an image inside a text box once, with its own alt text (alternate content: %s)', async (alternate) => {
     const zip = await JSZip.loadAsync(await toWord('![Map](image.png){width=100 height=100}'));
     const xml = await zip.file('word/document.xml')!.async('string');
     zip.file('word/document.xml', xml.replace(/<w:drawing>.*?<\/w:drawing>/s, picture =>
-      '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
-      + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">'
-      + '<w:drawing><wp:anchor><wp:docPr name="Box" descr="Outer"/><a:graphic><a:graphicData><wps:wsp><wps:txbx>'
+      (alternate ? '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+        + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">' : '')
+      + '<w:drawing xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wp:anchor><wp:docPr name="Box" descr="Outer"/><a:graphic><a:graphicData><wps:wsp><wps:txbx>'
       + '<w:txbxContent><w:p><w:r><w:t>Label</w:t>' + picture + '</w:r></w:p></w:txbxContent>'
-      + '</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent>'));
+      + '</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>' + (alternate ? '</mc:Choice></mc:AlternateContent>' : '')));
     const md = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
     expect(md).toContain('Label');
     expect(md.match(/!\[.*?\]/g)).toEqual(['![Map]']);
