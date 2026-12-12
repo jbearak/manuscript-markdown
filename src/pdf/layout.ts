@@ -579,7 +579,10 @@ export class Layout {
           if (box.note) parts[1].note = box.note;
           placed.push({ box: parts[0], x });
           finish();
-          boxes.splice(i + 1, 0, parts[1]);
+          // Retry the rest in the consumed slot. Inserting it would
+          // move every following word at each split in a narrow column.
+          boxes[i] = parts[1];
+          i--;
           continue;
         }
       }
@@ -796,7 +799,7 @@ export class Layout {
         col += cell.span;
         const inner = Math.max(w - cell.margins.left - cell.margins.right, 1);
         const items = cell.vMerge === 'continue' ? [] : this.items(cell.blocks, inner, opts);
-        return { cell, x, w, items, startCol } as RowCell;
+        return { cell, x, w, items, from: 0, height: heightOf(items), startCol };
       });
     });
     // The border above each row, which it's that much taller for: the wider
@@ -959,11 +962,15 @@ function drawSymbols(ctx: DrawCtx, text: string, x: number, baseline: number, si
   }
 }
 
-interface RowCell { cell: Table['rows'][number]['cells'][number]; x: number; w: number; items: Item[]; startCol: number }
+interface RowCell {
+  cell: Table['rows'][number]['cells'][number]; x: number; w: number; startCol: number;
+  // A continuation shares the lines of the original cell, from the
+  // first line still to place. Its height excludes the lines already set.
+  items: Item[]; from: number; height: number;
+}
 
 const heightOf = (items: Item[]) => items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0);
 
-/** A table row's item, which a page break can split between two of its lines */
 /** A cell's border on side `s`: its own, or the table's there */
 function cellSide(t: Table, c: RowCell, s: 'top' | 'bottom' | 'left' | 'right', firstRow: boolean, lastRow: boolean, cols: number): Border | null | undefined {
   if (c.cell.borders[s] !== undefined) return c.cell.borders[s];
@@ -977,39 +984,56 @@ function cellSide(t: Table, c: RowCell, s: 'top' | 'bottom' | 'left' | 'right', 
  *  table's below its last row; `next`, the border above the row after */
 interface RowBands { top: number; bottom: number; next: number }
 
+/** A row's notes and those on its lowest line, needed only for a row
+ *  that could fit. Reading the whole continuation at each page break
+ *  would visit the same lines once for every page before them. */
+function rowNotes(cells: RowCell[]) {
+  const notes: NoteRef[] = [];
+  const ends: { y: number; notes: NoteRef[] }[] = [];
+  let lowest = 0;
+  for (const c of cells) {
+    let y = 0;
+    let lastY: number | undefined;
+    let lastNotes: NoteRef[] | undefined;
+    for (let i = c.from; i < c.items.length; i++) {
+      const it = c.items[i];
+      if ('height' in it) y += it.height;
+      if (it.type === 'line' || it.type === 'row') {
+        pushAll(notes, it.notes);
+        // A nested table's references may be anywhere in its last row.
+        lastY = y;
+        lastNotes = it.type === 'line' ? it.notes : undefined;
+      }
+    }
+    if (lastY !== undefined) {
+      lastY += c.cell.margins.top;
+      lowest = Math.max(lowest, lastY);
+      if (lastNotes?.length) ends.push({ y: lastY, notes: lastNotes });
+    }
+  }
+  const endNotes: NoteRef[] = [];
+  for (const end of ends) if (end.y >= lowest - 0.01) pushAll(endNotes, end.notes);
+  return { notes, endNotes };
+}
+
 /** A table row's item, which a page break can split between two of its lines */
 function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, firstRow: boolean, lastRow: boolean, header: boolean,
   cantSplit: boolean, fixed: Table['rows'][number]['height'], headers: Item[], bands: RowBands): Item & { type: 'row' } {
   const borders = bands.top + bands.bottom;
-  let height = maxOf(cells.map(c => heightOf(c.items) + c.cell.margins.top + c.cell.margins.bottom), 0) + borders;
+  let height = maxOf(cells.map(c => c.height + c.cell.margins.top + c.cell.margins.bottom), 0) + borders;
   if (fixed) height = fixed.rule === 'exact' ? fixed.value : Math.max(height, fixed.value);
-  const notes: NoteRef[] = [];
-  for (const c of cells) for (const it of c.items) if (it.type === 'line' || it.type === 'row') pushAll(notes, it.notes);
-  // Where each cell's text ends: the foot of its last line, without the space after it
-  const lastText = (c: RowCell) => {
-    let i = c.items.length - 1;
-    while (i >= 0 && c.items[i].type !== 'line' && c.items[i].type !== 'row') i--;
-    return i;
-  };
-  const textEnd = (c: RowCell) => c.cell.margins.top + heightOf(c.items.slice(0, lastText(c) + 1));
-  // (of the cells with text: an empty one's margin isn't text below the others')
-  const lowest = maxOf(cells.filter(c => lastText(c) >= 0).map(textEnd), 0);
-  const endNotes: NoteRef[] = [];
-  for (const c of cells) {
-    // (a nested table's last row, whose references may be anywhere in it: none)
-    const last = c.items[lastText(c)];
-    if (last?.type === 'line' && textEnd(c) >= lowest - 0.01) pushAll(endNotes, last.notes);
-  }
+  let refs: ReturnType<typeof rowNotes> | undefined;
   const draw: Draw = (ctx, x0, y0) => {
     for (const c of cells) {
       const cx = x0 + offset + c.x;
       if (c.cell.shading) rect(ctx, cx, y0, c.w, height, c.cell.shading);
       let y = y0 + bands.top + c.cell.margins.top;
       if (c.cell.vAlign !== 'top') {
-        const free = height - borders - c.cell.margins.top - c.cell.margins.bottom - heightOf(c.items);
+        const free = height - borders - c.cell.margins.top - c.cell.margins.bottom - c.height;
         y += c.cell.vAlign === 'center' ? free / 2 : free;
       }
-      for (const it of c.items) {
+      for (let i = c.from; i < c.items.length; i++) {
+        const it = c.items[i];
         if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, cx + c.cell.margins.left, y);
         if ('height' in it) y += it.height;
       }
@@ -1034,20 +1058,19 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     let moved = false, kept = false;
     for (const c of cells) {
       const room = available - bands.top - below - c.cell.margins.top - c.cell.margins.bottom;
-      let used = 0, n = 0;
+      let used = 0, n = c.from;
       while (n < c.items.length) {
         const it = c.items[n];
         const h = 'height' in it ? it.height : 0;
         if (used + h > room + 0.01) break;
+        if (it.type === 'line' || it.type === 'row') kept = true;
         used += h;
         n++;
       }
       if (n < c.items.length) moved = true;
-      if (c.items.slice(0, n).some(it => it.type === 'line' || it.type === 'row')) kept = true;
-      const rest = c.items.slice(n);
-      while (rest.length && rest[0].type === 'gap') rest.shift();
-      firstCells.push({ ...c, items: c.items.slice(0, n) });
-      restCells.push({ ...c, items: rest });
+      firstCells.push({ ...c, items: c.items.slice(c.from, n), from: 0, height: used });
+      for (let gap = c.items[n]; gap?.type === 'gap'; gap = c.items[++n]) used += gap.height;
+      restCells.push({ ...c, from: n, height: n === c.items.length ? 0 : c.height - used });
     }
     if (!moved || !kept) return undefined;
     return [
@@ -1055,7 +1078,11 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
       rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers, { ...bands, top: Math.max(bands.top, below, restTop) }),
     ];
   };
-  return { type: 'row', height, draw, keep: header, notes, endNotes, header, headers, split };
+  return {
+    type: 'row', height, draw, keep: header, header, headers, split,
+    get notes() { return (refs ??= rowNotes(cells)).notes; },
+    get endNotes() { return (refs ??= rowNotes(cells)).endNotes; },
+  };
 }
 
 // --- Pagination ---
@@ -1563,8 +1590,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // A row (or part) fits with its notes' starts only where it ends at
           // their references, as LibreOffice gives a note the room below its
           // reference rather than more of the row
-          const rowFits = (row: Item & { type: 'row' }) => fits(row.height, row.notes)
-            || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && rowFitsNoteStarts(row);
+          const rowFits = (row: Item & { type: 'row' }) => page.y + row.height <= bodyBottom() + 0.01
+            && (fits(row.height, row.notes)
+              || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && rowFitsNoteStarts(row));
           if (item.type === 'row' ? rowFits(item) && !page.carry.length : fits(item.height, item.notes) && !page.carry.length
             || item.closing && hasContent()
             || fitsNoteStarts(item)) {
@@ -1579,9 +1607,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // first part fits beside its notes. In a column with nothing else, the split without notes
             // stands, its notes continuing on the next page.
             const partFits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && rowFits(p[0]);
-            const bare = item.split(limit() - page.y);
-            // (where the whole row fits without its notes, start just short of all of it)
-            let parts = bare ?? item.split(item.height - 0.5);
+            const room = limit() - page.y;
+            const bare = item.split(room);
+            // Try just short of the whole row only if that much could fit.
+            // With no room for even one line, stepping back from the end
+            // tried every line of a tall row before moving to a fresh page.
+            let parts = bare ?? (item.height - 0.5 <= room ? item.split(item.height - 0.5) : undefined);
             while (parts && !partFits(parts)) {
               // One boundary earlier: a first part a little shorter than this one
               const smaller = item.split(heightOf([parts[0]]) - 0.5);
