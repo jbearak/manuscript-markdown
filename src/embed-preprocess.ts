@@ -296,7 +296,6 @@ function renderRuns(runs: HtmlTableRun[]): string {
 
 const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
 const TABLE_START = /^<table(?=[\s>]|$)/i;
-const TABLE_END = /<\/table[ \t\n\r\f]*>/i;
 
 /**
  * Preprocess embed directives in markdown source.
@@ -563,7 +562,8 @@ function literalLines(lines: string[], includeTables = false): LiteralLines {
     if (isInsideCodeRegion(starts[line], blockCodeRegions)) return 'code';
     const region = regionAt(starts[line], literalHtmlRegions);
     if (region && TABLE_START.test(lines[line].trim())) {
-      if (!region.endsAtItsEnd && !TABLE_END.test(text.slice(starts[line], region.end))) return 'table';
+      // An end tag as the table reader finds one, not one in a comment
+      if (!region.endsAtItsEnd && htmlTableEnd(text.slice(starts[line], region.end), 0) === undefined) return 'table';
     }
     return !region ? undefined : region.start === starts[line] && region.end <= starts[line + 1] ? 'alone' : 'within';
   };

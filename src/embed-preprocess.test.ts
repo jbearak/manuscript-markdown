@@ -335,6 +335,8 @@ describe('preprocessEmbeds — .md embed formats', () => {
     '<table>\n<tr><td title="</table>">First</td></tr>\n</table>',
     '<table>\n<tr><td>First</td></tr>\n</table >',
     '<table>\n<tr><td>First</td></tr>\n</table\n>',
+    // A blank line ends markdown-it's HTML block before the real end tag
+    '<table>\n<!-- </table > -->\n\n<tr><td>First</td></tr>\n</table>',
   ])('ends an embedded HTML table at its closing tag in %s', table => {
     const source = table + '\n\nSkip this.\n\nName | Age\n---|---\nAlice | 30\n\n';
     const resolver = makeTestResolver({ '/doc/table.md': source });
