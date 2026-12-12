@@ -296,6 +296,15 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
       });
     }
   }
+  // A row a merge covers entirely, between header rows, is a header row
+  // too, so the header rows stay together and Word repeats them all
+  for (let i = 1; i < rows.length - 1; i++) {
+    if (rows[i].cells.length > 0 || !rows[i - 1].header) continue;
+    let next = i + 1;
+    while (next < rows.length && rows[next].cells.length === 0) next++;
+    if (rows[next]?.header) for (let k = i; k < next; k++) rows[k].header = true;
+    i = next - 1;
+  }
   return rows;
 }
 

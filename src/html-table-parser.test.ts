@@ -308,3 +308,11 @@ describe('HTML table cell alignment', () => {
   });
 });
 
+
+describe('a row a merge covers', () => {
+  test('stays a header row between header rows, and a body row after them', () => {
+    const [table] = extractHtmlTables('<table><tr><th rowspan="2">Group</th></tr><tr></tr><tr><th>Detail</th></tr>'
+      + '<tr><td rowspan="2">1</td></tr><tr></tr><tr><td>2</td></tr></table>');
+    expect(table.rows.map(row => row.header)).toEqual([true, true, true, false, false, false]);
+  });
+});
