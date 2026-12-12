@@ -21243,17 +21243,21 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
 const FORMAT_CHANGES = ['rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'trPrChange', 'tcPrChange', 'tblGridChange', 'numberingChange'];
 
 // A record's start tag or a text box's, with its attributes as XML may
-// spell them, or the end tag of a paragraph's properties or a text box
-const FORMAT_CHANGE_TAGS = new RegExp('<(w:(?:' + FORMAT_CHANGES.join('|') + '|txbxContent))' + XML_TAG_ATTRIBUTES + '(/?)>|</(w:(?:pPr|txbxContent))\\s*>');
+// spell them, or the end tag of a paragraph's properties or a text box,
+// and the drawings and alternate content around a text box, which say
+// whether import reads it (see runContent)
+const FORMAT_CHANGE_TAGS = new RegExp('<(w:(?:' + FORMAT_CHANGES.join('|') + '|txbxContent|drawing)|mc:(?:AlternateContent|Choice|Fallback))'
+  + XML_TAG_ATTRIBUTES + '(/?)>|</(w:(?:pPr|txbxContent|drawing)|mc:(?:AlternateContent|Choice|Fallback))\\s*>');
 
 /**
  * The tracked formatting changes in a part's XML (see FORMAT_CHANGES), in
  * order, each as the author it names, or undefined for none: one for each
  * record, as Word shows them, in a deleted or inserted run as in any other,
  * each read as an XML parser reads it, not in a comment, a CDATA section
- * or a processing instruction (see xmlMatches). Not one in a text box,
- * which import doesn't read, and whose text Word writes twice, for readers
- * that know its drawing and for those that don't. Nor one in the
+ * or a processing instruction (see xmlMatches). One in a text box only
+ * where import reads the box, in a drawing (see runContent), and not in
+ * the fallback after a choice, where Word writes the box's text again for
+ * readers that don't know its drawing, nor in a legacy picture's. Nor one in the
  * properties of the document's last section, which come after every
  * paragraph's properties, as a section break's are in its paragraph's:
  * export keeps a template's (see template-sections.ts), so a round trip
@@ -21265,16 +21269,46 @@ export function trackedFormatChanges(xml: string): Array<string | undefined> {
   // ended, which are a section break's where another paragraph's end after
   // them
   let section: Array<string | undefined> = [];
-  let textBoxes = 0;
+  // Text boxes open, each whether import skips it, of which `unread` skip
+  const boxes: boolean[] = [];
+  let unread = 0;
+  let drawings = 0;
+  // Each alternate content open, whether it had a choice, and so whether
+  // its fallback is the copy import doesn't read
+  const alternates: Array<{ choice: boolean; skipping: boolean }> = [];
+  let skipping = 0;
   for (const [tag, name, empty, end] of xmlMatches(xml, FORMAT_CHANGE_TAGS)) {
     if (end === 'w:pPr') {
       pushAll(authors, section);
       section = [];
     } else if (end === 'w:txbxContent') {
-      textBoxes = Math.max(0, textBoxes - 1);
+      if (boxes.pop()) unread--;
+    } else if (end === 'w:drawing') {
+      drawings = Math.max(0, drawings - 1);
+    } else if (end === 'mc:Fallback') {
+      const alternate = alternates[alternates.length - 1];
+      if (alternate?.skipping) { alternate.skipping = false; skipping--; }
+    } else if (end === 'mc:AlternateContent') {
+      if (alternates.pop()?.skipping) skipping--;
+    } else if (end) {
+      // mc:Choice
     } else if (name === 'w:txbxContent') {
-      if (!empty) textBoxes++;
-    } else if (textBoxes === 0) {
+      if (!empty) {
+        const skips = drawings === 0 || skipping > 0;
+        boxes.push(skips);
+        if (skips) unread++;
+      }
+    } else if (name === 'w:drawing') {
+      if (!empty) drawings++;
+    } else if (name === 'mc:AlternateContent') {
+      if (!empty) alternates.push({ choice: false, skipping: false });
+    } else if (name === 'mc:Choice') {
+      const alternate = alternates[alternates.length - 1];
+      if (alternate) alternate.choice = true;
+    } else if (name === 'mc:Fallback') {
+      const alternate = alternates[alternates.length - 1];
+      if (!empty && alternate?.choice && !alternate.skipping) { alternate.skipping = true; skipping++; }
+    } else if (unread === 0) {
       (name === 'w:sectPrChange' ? section : authors).push(xmlAttribute(tag, 'w:author'));
     }
   }
