@@ -17,7 +17,7 @@
 // count them.
 
 import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFFont, type PDFImage, type PDFName, type PDFPage, type PDFPageDrawTextOptions, type PDFRef } from 'pdf-lib';
-import { maxOf, pushAll, spliceAll } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
@@ -785,7 +785,7 @@ export class Layout {
     const starts = [0];
     for (const c of cols) starts.push(starts[starts.length - 1] + c);
     const rows = t.rows.map(row => {
-      let col = 0;
+      let col = row.gridBefore ?? 0;
       return row.cells.map(cell => {
         const x = starts[Math.min(col, cols.length)];
         // (up to Word's 63 columns added up, as before, rather than the
@@ -1474,10 +1474,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       return moved.map(m => m.item);
     };
 
-    // The items to place, in order; placing one may put items back before the rest
+    // Next item last, so putting a line back at each page break or
+    // replacing a paragraph in a new column never moves the rest of the section.
     let queue: Item[] = [];
-    let next = 0;
-    const putBack = (items: Item[]) => { spliceAll(queue, next, 0, items); };
+    const putBack = (items: Item[]) => {
+      for (let i = items.length - 1; i >= 0; i--) queue.push(items[i]);
+    };
 
     /** Where each table starts: its page and column */
     const tableStart = new Map<Item[], { page: number; col: number }>();
@@ -1543,9 +1545,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           if (item.type === 'line' && item.rewrap && Math.abs(item.rewrap.width - column().width) > 0.01) {
             const fresh = item.rewrap.again(column().width);
             if (fresh) {
-              let end = next;
-              while (end < queue.length && 'of' in queue[end] && (queue[end] as { of?: Paragraph }).of === item.of) end++;
-              spliceAll(queue, next, end - next, fresh);
+              while (queue.length) {
+                const next = queue[queue.length - 1];
+                if (!('of' in next) || next.of !== item.of) break;
+                queue.pop();
+              }
+              putBack(fresh);
               // At a column's top, where the paragraph set again ends in one
               // line, widow control brings the line before it from the last
               // column, with the lines kept with that one
@@ -1658,10 +1663,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       const items = layout.items(section.blocks, width);
       if (index === model.sections.length - 1) pushAll(items, layout.endnoteItems(width));
       if (index === 0) newPage(section, true);
-      else items.unshift({ type: 'section', section });
-      queue = items;
-      next = 0;
-      while (next < queue.length) place(queue[next++]);
+      queue = items.reverse();
+      if (index > 0) queue.push({ type: 'section', section });
+      while (queue.length) place(queue.pop()!);
     });
     // Footnotes still to show continue at the next columns' feet, and pages of their own
     while (page.carry.length) nextColumn(true);

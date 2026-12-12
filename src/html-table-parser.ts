@@ -171,36 +171,51 @@ export function htmlPieceAt(html: string, at: number): { end: number; kind: 'com
   return { end: at + 1, kind: 'text' };
 }
 
-/** The elements whose start tags `name` finds in `html`, past the pieces
- *  between them (see htmlPieceAt), with the comments among those in
- *  `comments`: each one's name, attributes and content, to its end tag, or
- *  else to the end, where a piece in it with no end runs to it, and where
- *  it starts and ends. One with neither is none. A search for the end goes
- *  piece by piece, so its cost is the content's length, and one that found
- *  none past a point finds none past a later one. */
-function htmlElements(html: string, name: RegExp, comments?: string[]): Array<{ name: string; attrs: string; content: string; start: number; end: number }> {
-  const elements: Array<{ name: string; attrs: string; content: string; start: number; end: number }> = [];
-  // Where a search for each end tag found none from
-  const noEndFrom = new Map<string, number>();
+// A cell, row or header group can end at the next one's start or
+// the end of its parent. A row also ends where its row group ends.
+const NEXT_CELL = /^<t[dh](?=[\s/>])/i;
+const NEXT_ROW = /^<(?:tr|\/?t(?:head|body|foot))(?=[\s/>])/i;
+const NEXT_GROUP = /^<t(?:body|foot)(?=[\s/>])/i;
+const END_TAG = /^<\/(table|thead|tr|th|td)[ \t\n\r\f]*>$/i;
+
+interface HtmlElement { name: string; attrs: string; content: string; start: number; end: number }
+
+/** Read one level of a flat table in order. Only tags that htmlPieceAt
+ *  reads on their own can end an element, so a <td> in a comment, a
+ *  script or a quoted attribute starts no new cell. A table itself still
+ *  needs its end tag unless a comment or raw text runs to the end. */
+function htmlElements(html: string, name: RegExp, comments?: string[], implicitEnd?: RegExp): HtmlElement[] {
+  const elements: HtmlElement[] = [];
+  let open: { name: string; start: number; from: number } | undefined;
+  const close = (to: number, end: number) => {
+    if (!open) return;
+    const { name, start, from } = open;
+    elements.push({ name, attrs: html.slice(start + 1 + name.length, from - 1), content: html.slice(from, to), start, end });
+    open = undefined;
+  };
   for (let at = 0; at < html.length;) {
     const start = at;
     const piece = htmlPieceAt(html, at);
     at = piece.end;
-    if (piece.kind === 'comment') comments?.push(html.slice(start, at));
-    const tag = piece.kind === 'tag' ? name.exec(html.slice(start, at)) : null;
-    if (!tag || at >= (noEndFrom.get(tag[1].toLowerCase()) ?? Infinity)) continue;
-    const endTag = '</' + tag[1].toLowerCase() + '>';
-    for (let k = at; k < html.length;) {
-      const inner = htmlPieceAt(html, k);
-      if (inner.rest || inner.kind === 'tag' && html.slice(k, inner.end).toLowerCase() === endTag) {
-        elements.push({ name: tag[1], attrs: html.slice(start + 1 + tag[1].length, at - 1), content: html.slice(at, inner.rest ? html.length : k), start, end: inner.end });
-        at = inner.end;
-        break;
-      }
-      k = inner.end;
+    if (open && piece.rest) {
+      close(at, at);
+      break;
     }
-    if (elements[elements.length - 1]?.start !== start) noEndFrom.set(tag[1].toLowerCase(), at);
+    if (!open && piece.kind === 'comment') comments?.push(html.slice(start, at));
+    if (piece.kind !== 'tag') continue;
+    const tag = html.slice(start, at);
+    if (open) {
+      if (END_TAG.exec(tag)?.[1].toLowerCase() === open.name.toLowerCase()) {
+        close(start, at);
+        continue;
+      }
+      if (!implicitEnd?.test(tag)) continue;
+      close(start, start);
+    }
+    const match = name.exec(tag);
+    if (match) open = { name: match[1], start, from: at };
   }
+  if (implicitEnd) close(html.length, html.length);
   return elements;
 }
 
@@ -278,10 +293,10 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
   let spanEnd = 0;
   // Where the table's <thead> groups are, whose rows are its header rows
   // though a merge leaves one no cells of its own to say so
-  const heads = htmlElements(tableHtml, /^<(thead)(?=[\s/>])/i);
+  const heads = htmlElements(tableHtml, /^<(thead)(?=[\s/>])/i, undefined, NEXT_GROUP);
   // Similarly, nested <tr> structures are out of scope for this lightweight parser.
   // Not one in a comment, as for a table (see extractHtmlTables).
-  for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments)) {
+  for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments, NEXT_ROW)) {
     const cells = extractHtmlTableCells(row.content, comments);
     // A row with no cells of its own still counts toward a rowspan.
     // Dropping it would move the merge into the following row.
@@ -315,7 +330,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
   const cells: Array<HtmlTableCell & { isHeader: boolean }> = [];
   // Nested table-cell tags are not supported; this matches flat <th>/<td> content only.
   // Not one in a comment, as for a table (see extractHtmlTables).
-  for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments)) {
+  for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments, NEXT_CELL)) {
     const isHeader = cell.name.toLowerCase() === 'th';
     const attrs = cell.attrs;
     const runs = parseHtmlCellRuns(cell.content);

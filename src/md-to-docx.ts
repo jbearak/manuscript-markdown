@@ -2886,56 +2886,41 @@ function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): numbe
   for (const row of rows) sourceCells += row.cells.length;
   const limit = Math.max(MAX_EMBED_CELLS, 4 * sourceCells);
   const tooLarge = () => new Error('A table is too large to write to Word: ' + rows.length + ' rows, from ' + sourceCells + ' cells');
-  let walked = 0;
   let totalCols = 0;
-  // The cells export adds: a rowspan's continuation in each row it covers,
-  // and the empty ones after each row's last, to the widest; not the
-  // columns a colspan covers, which its one cell does
-  let continuations = 0;
-  const rowEnds: number[] = [];
+  // Each original cell covers its whole span. A continuation covers all
+  // but one of its columns for free, since we write one cell for it.
+  let covered = 0;
   const simMerge = new Map<number, { remaining: number; colspan: number }>();
   for (const row of rows) {
     let gridCol = 0;
     let ci = 0;
-    // Walk the grid for this row, skipping columns occupied by rowspan continuations
-    while (ci < row.cells.length) {
-      // Skip columns occupied by pending vertical merges
-      let pending = simMerge.get(gridCol);
-      while (pending && pending.remaining > 0) {
-        continuations++;
-        pending.remaining--;
-        if (pending.remaining === 0) simMerge.delete(gridCol);
+    // Walk past gaps to the end of the grid while merges are pending.
+    // Otherwise a merge after a short row's last cell would still occupy
+    // its columns on the next row, though Word already got its last part.
+    while (ci < row.cells.length || (simMerge.size && gridCol < totalCols)) {
+      const pending = simMerge.get(gridCol);
+      if (pending) {
+        if (--pending.remaining === 0) simMerge.delete(gridCol);
         gridCol += pending.colspan;
-        pending = simMerge.get(gridCol);
+        covered += pending.colspan - 1;
+      } else if (ci < row.cells.length) {
+        const cell = row.cells[ci++];
+        const colspan = cell.colspan || 1;
+        if (cell.rowspan && cell.rowspan > 1) simMerge.set(gridCol, { remaining: cell.rowspan - 1, colspan });
+        gridCol += colspan;
+        covered += colspan;
+      } else {
+        gridCol++;
       }
-      const cell = row.cells[ci++];
-      const cs = cell.colspan || 1;
-      const rs = cell.rowspan || 1;
-      if (rs > 1) {
-        simMerge.set(gridCol, { remaining: rs - 1, colspan: cs });
-      }
-      gridCol += cs;
     }
-    // Skip any trailing columns still occupied by merges
-    let pending = simMerge.get(gridCol);
-    while (pending && pending.remaining > 0) {
-      continuations++;
-      pending.remaining--;
-      if (pending.remaining === 0) simMerge.delete(gridCol);
-      gridCol += pending.colspan;
-      pending = simMerge.get(gridCol);
-    }
-    rowEnds.push(gridCol);
-    if (gridCol > totalCols) totalCols = gridCol;
-    walked += gridCol;
-    if (walked > limit) throw tooLarge();
+    totalCols = Math.max(totalCols, gridCol);
+    // Check before walking another row, which can now span this width.
+    if (rows.length * totalCols > limit) throw tooLarge();
   }
-  if (rows.length * totalCols > limit) throw tooLarge();
   // And the cells past their own all the document's tables have written
   // no more than one table may: each table under its limit, many of them
   // were as large as one past it
-  let extra = continuations;
-  for (const end of rowEnds) extra += Math.max(totalCols, 1) - end;
+  const extra = rows.length * Math.max(totalCols, 1) - covered;
   if (padding && extra > 0) {
     if (extra > padding.left) throw new Error('The document\u2019s tables are too large to write to Word: their rows would need more than ' + MAX_EMBED_CELLS + ' cells they don\u2019t have');
     padding.left -= extra;

@@ -7,6 +7,29 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 
 describe('table number formatting', () => {
+  test('formats each cell when HTML leaves out closing tags', () => {
+    const html = '<table><thead><tr><th>Mean<th>SD<tbody><tr><td>1.24<td>3.46<tr><td>7.89</td><td>0.12</table>';
+    expect(formatTableNumbers(html, { digits: 1 }).output)
+      .toBe('<table><thead><tr><th>Mean<th>SD<tbody><tr><td>1.2<td>3.5<tr><td>7.9</td><td>0.1</table>');
+  });
+
+  test('keeps a nested table with omitted cell ends apart from its enclosing cell', () => {
+    const html = '<table><tr><td>12.34<table><tr><td>4.56</table></td><td>7.89</td></tr></table>';
+    expect(formatTableNumbers(html, { digits: 1 }).output)
+      .toBe('<table><tr><td>12.3<table><tr><td>4.6</table></td><td>7.9</td></tr></table>');
+  });
+
+  test('formats columns with short aligned separators as Expand Table writes them', () => {
+    const pipe = '| A | B | C |\n| :-- | :-: | --: |\n| 1 | 2 | 3 |';
+    expect(formatTableNumbers(pipe, { digits: 1 }).output).toBe(pipe.replace('1 | 2 | 3', '1.0 | 2.0 | 3.0'));
+  });
+
+  test('leaves numbers outside a pipe table alone when the next line is a heading underline or a list', () => {
+    for (const text of ['| 1 | 2 |\n---\n3 | 4', '1 | 2\n- | -\n3 | 4']) {
+      expect(formatTableNumbers(text, { digits: 1 }).output).toBe(text);
+    }
+  });
+
   test('rounds and pads pipe-table values while formatting separators independently', () => {
     const input = '| Value | Stat |\n| --- | --- |\n| 1234.5 | 12.3 (4.56) |';
     const result = formatTableNumbers(input, { digits: 2, decimalMark: 'midpoint', digitGrouping: 'thin-space' });
@@ -924,3 +947,14 @@ describe('grid table source map', () => {
     }
   });
 });
+
+describe('a pipe table as markdown-it reads it', () => {
+  test('formats a CRLF table, as the language server passes it', () => {
+    expect(formatTableNumbers('| A | B |\r\n| --- | --- |\r\n| 1.24 | 3.46 |\r\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
+  });
+
+  test('counts a header cell whose pipe follows two backslashes as markdown-it does', () => {
+    expect(formatTableNumbers('| A\\\\|B | C |\n| --- | --- |\n| 1.24 | 3.46 |\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
+  });
+});
+

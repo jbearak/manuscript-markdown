@@ -97,7 +97,7 @@ export interface Cell {
   margins: { top: number; left: number; bottom: number; right: number };
 }
 
-export interface Row { cells: Cell[]; header: boolean; cantSplit: boolean; height?: { value: number; rule: 'atLeast' | 'exact' } }
+export interface Row { cells: Cell[]; gridBefore?: number; header: boolean; cantSplit: boolean; height?: { value: number; rule: 'atLeast' | 'exact' } }
 
 export interface Table {
   kind: 'table';
@@ -830,6 +830,7 @@ class Reader {
       const hv = num(attr(heightEl, 'val'));
       const row: Row = {
         cells: [],
+        gridBefore: Math.max(0, Math.trunc(num(attr(child(trPr, 'gridBefore'), 'val')) ?? 0)),
         header: on(child(trPr, 'tblHeader')),
         cantSplit: on(child(trPr, 'cantSplit')),
         height: hv ? { value: hv / 20, rule: attr(heightEl, 'hRule') === 'exact' ? 'exact' : 'atLeast' } : undefined,

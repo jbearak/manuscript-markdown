@@ -1555,6 +1555,15 @@ describe('compactTable', () => {
     if (!isTableRow('| a | b\\|')) throw new Error('Should recognize row with escaped trailing pipe');
   });
 
+  it('keeps the last cell when its escaped pipe ends the line', () => {
+    const source = '| A | B |\n| --- | --- |\n| Ann | 30\\|';
+    for (const format of [compactTable, reflowTable]) {
+      const result = format(source).newText;
+      expect(parseTable(result)?.rows[2].cells).toEqual(['Ann', '30\\|']);
+      expect(renderWithPlugin(result)).toBe(renderWithPlugin(source));
+    }
+  });
+
   it('splits on pipe after escaped backslash (\\\\|)', () => {
     // \\| means escaped backslash followed by unescaped pipe (delimiter)
     const input = [
