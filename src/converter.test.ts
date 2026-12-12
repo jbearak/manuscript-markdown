@@ -9704,6 +9704,31 @@ describe('generated Zotero citation keys', () => {
     expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smithsurvey']);
   });
 
+  test('finds a stored entry by a URI any of the item\'s fields lists', async () => {
+    const [u0, u1] = ['http://zotero.org/users/1/items/OLD00001', 'http://zotero.org/users/1/items/NEW00001'];
+    const bibtex = '@book{smith2020,\n  title = {Survey},\n  zotero-uri = {' + u0 + '}\n}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    const rich = { id: 1, uris: [u1], itemData: { id: 1, type: 'book', title: 'Survey', author: [{ family: 'Smith' }], issued: { 'date-parts': [[2020]] }, publisher: 'P', abstract: 'Long' } };
+    const poor = { id: 1, uris: [u1, u0], itemData: { id: 1, type: 'book', title: 'Survey' } };
+    zip.file('word/document.xml', wrapDocumentXml('<w:p>' + zoteroFieldOf([poor]) + '</w:p><w:p>' + zoteroFieldOf([rich]) + '</w:p>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'authorYear');
+    expect(result.markdown).toBe('[@smith2020]\n\n[@smith2020]\n');
+    expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smith2020']);
+  });
+
+  test('gives another item no numeric key a stored entry\'s URI already gave', async () => {
+    const uri = 'http://zotero.org/users/1/items/FIRST001';
+    const bibtex = '@book{1,\n  title = {First},\n  zotero-uri = {' + uri + '}\n}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    const first = { id: 1, uris: [uri], itemData: { id: 1, type: 'book', title: 'First' } };
+    const second = { id: 2, uris: ['http://zotero.org/users/1/items/SECOND01'], itemData: { id: 2, type: 'book', title: 'Second', 'citation-key': '1' } };
+    zip.file('word/document.xml', wrapDocumentXml('<w:p>' + zoteroFieldOf([first, second]) + '</w:p>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'numeric');
+    const keys = /\[@(\w+); @(\w+)\]/.exec(result.markdown);
+    expect(keys?.[1]).toBe('1');
+    expect(keys?.[2]).not.toBe('1');
+  });
+
   test.each(['authorYearTitle', 'numeric'] as const)('a new field cannot cite an unrelated stored entry in %s mode', async format => {
     const key = format === 'numeric' ? '1' : 'smithsurvey';
     const bibtex = '@book{' + key + ', title={Uncited}}\n';

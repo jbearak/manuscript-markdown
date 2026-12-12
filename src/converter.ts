@@ -7316,15 +7316,16 @@ export function buildCitationKeyMap(
   const nextSuffix = new Map<string, number>();
   let numericCounter = 1;
 
-  for (const { meta, ids, citationKey } of items) {
+  for (const { meta, ids, citationKey, uris } of items) {
     let key: string;
     // A field added in Word that cites an item the stored .bib already has
     // an entry for, by its URI, cites that entry, not a new one
-    const stored = citationKey ? undefined : meta.zoteroUris?.map(uri => storedKeyByUri?.get(uri)).find(k => k !== undefined && !seen.has(k));
+    const stored = citationKey ? undefined : [...uris].map(uri => storedKeyByUri?.get(uri)).find(k => k !== undefined && !seen.has(k));
     if (stored !== undefined) {
       key = stored;
     } else if (format === 'numeric') {
-      do { key = String(numericCounter++); } while (key !== citationKey && storedKeys?.has(key));
+      // Nor one another item took, as a stored entry's key through its URI
+      do { key = String(numericCounter++); } while (seen.has(key) || (key !== citationKey && storedKeys?.has(key)));
     } else if (citationKey && !seen.has(citationKey)) {
       // Prefer stored citation-key from round-trip or Zotero
       key = citationKey;
@@ -7349,7 +7350,7 @@ export function buildCitationKeyMap(
  *  Each comes with its fields' identifiers, the first citation key one has,
  *  and the field whose data its key and .bib entry take: the one with the
  *  most, the first of those, as a field can have less, or none. */
-function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata; ids: Set<string>; citationKey?: string }> {
+function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata; ids: Set<string>; citationKey?: string; uris: Set<string> }> {
   // A field's item's names: each of its URIs, else its identifier
   const names = (meta: CitationMetadata) => meta.zoteroUris?.length ? meta.zoteroUris.map(uri => 'uri:' + uri) : [itemIdentifier(meta)];
   // Union-find over the names, which the fields that list two join
@@ -7366,15 +7367,17 @@ function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata
     for (const name of [first, ...rest]) if (!parent.has(name)) parent.set(name, name);
     for (const name of rest) parent.set(find(name), find(first));
   }
-  const items = new Map<string, { meta: CitationMetadata; ids: Set<string>; citationKey?: string }>();
+  // uris: every URI the item's fields list, as one may list one another doesn't
+  const items = new Map<string, { meta: CitationMetadata; ids: Set<string>; citationKey?: string; uris: Set<string> }>();
   for (const meta of fields) {
     const root = find(names(meta)[0]);
     const item = items.get(root);
     if (!item) {
-      items.set(root, { meta, ids: new Set([itemIdentifier(meta)]), citationKey: meta.citationKey });
+      items.set(root, { meta, ids: new Set([itemIdentifier(meta)]), citationKey: meta.citationKey, uris: new Set(meta.zoteroUris) });
       continue;
     }
     item.ids.add(itemIdentifier(meta));
+    for (const uri of meta.zoteroUris ?? []) item.uris.add(uri);
     item.citationKey ??= meta.citationKey;
     if (itemDataSize(meta) > itemDataSize(item.meta)) item.meta = meta;
   }
