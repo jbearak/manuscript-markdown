@@ -5,6 +5,40 @@ import { convertMdToDocx, generateDocumentXml, type MdToken, type DocxGenState }
 import { convertDocx } from './converter';
 
 describe('parseFrontmatter with title', () => {
+  it('keeps the closing quote of a phrase at the end of plain text', () => {
+    const md = '---\ntitle: On "authorship"\nauthor: Jane "JJ"\n---\n';
+    expect(parseFrontmatter(md).metadata).toMatchObject({ title: ['On "authorship"'], author: 'Jane "JJ"' });
+  });
+
+  it('keeps commas and quotes inside a quoted title in an inline list', () => {
+    const md = "---\ntitle: [\"One, two\", 'Authors'' names', Plain, \"He said \\\"yes\\\"\"]\n---\n";
+    expect(parseFrontmatter(md).metadata.title).toEqual(['One, two', "Authors' names", 'Plain', 'He said "yes"']);
+  });
+
+  it('keeps a backslash whose escape would put a forbidden character in Word', () => {
+    const md = '---\ntitle: ["A \\beta", "One, two"]\n---\n';
+    expect(parseFrontmatter(md).metadata.title).toEqual(['A \\beta', 'One, two']);
+  });
+
+  it('reads a quoted bracketed title as one line, including in a block list', () => {
+    for (const value of [' "[Draft, revised]"', '\n  - "[Draft, revised]"']) {
+      expect(parseFrontmatter('---\ntitle:' + value + '\n---\n').metadata.title).toEqual(['[Draft, revised]']);
+    }
+  });
+
+  it.each(['"Who cares?"', '[Draft, revised]', "'Tis the season", 'On "authorship"'])('keeps the Word title %s on re-export', async title => {
+    const { docx } = await convertMdToDocx('---\ntitle: Placeholder\n---\n\nBody.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const part = 'word/document.xml';
+    zip.file(part, (await zip.file(part)!.async('string')).replace('Placeholder', title));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const back = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    const xml = await back.file(part)!.async('string');
+    expect(xml.match(/<w:pStyle w:val="Title"/g)).toHaveLength(1);
+    expect(xml.replace(/&quot;/g, '"').replace(/&apos;/g, "'")).toContain('>' + title + '</w:t>');
+  });
+
   it('parses a single title entry', () => {
     const md = '---\ntitle: My Document Title\n---\n\nBody text.';
     const { metadata, body } = parseFrontmatter(md);

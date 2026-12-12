@@ -7283,7 +7283,9 @@ export function generateCitationKey(
   const clean = (s: string) => s.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   const cleanSurname = clean(surname);
   const cleanYear = year.replace(/[^0-9]/g, '');
-  if (format === 'authorYear') { return `${cleanSurname}${cleanYear}`; }
+  // An undated work whose author has no ASCII letters would get an
+  // empty key and disappear from both the citation and the bibliography.
+  if (format === 'authorYear') return cleanSurname + cleanYear || 'unknown';
   if (format === 'numeric') { return ''; }
   const words = title.toLowerCase().match(/\b[a-zA-Z]+\b/g) ?? [];
   const firstWord = words.find(w => !['the', 'a', 'an'].includes(w)) ?? 'unknown';
@@ -7295,8 +7297,18 @@ export function generateCitationKey(
 export function buildCitationKeyMap(
   allCitations: ZoteroCitation[],
   format: CitationKeyFormat = 'authorYearTitle',
+  storedKeys?: ReadonlySet<string>,
+  // The stored entries' keys by the Zotero URI each records (see
+  // generateBibTeX's zotero-uri), whose item a new field may cite again
+  storedKeyByUri?: ReadonlyMap<string, string>,
 ): Map<string, string> {
   const keyMap = new Map<string, string>(); // itemId -> citationKey
+  const items = citedItems(allCitations);
+  // A new field in Word can come before an old one or reuse an uncited
+  // entry's key. Layer 1 keeps that entry verbatim, so a generated key
+  // must not take it. An explicit key still refers to its own entry.
+  const explicit = new Set<string>();
+  if (format !== 'numeric') for (const item of items) if (item.citationKey) explicit.add(item.citationKey);
   const seen = new Set<string>();
   // The suffix each base key's next probe starts at: those below it are
   // taken, as keys are never given back, and probing from 2 for each item
@@ -7304,10 +7316,16 @@ export function buildCitationKeyMap(
   const nextSuffix = new Map<string, number>();
   let numericCounter = 1;
 
-  for (const { meta, ids, citationKey } of citedItems(allCitations)) {
+  for (const { meta, ids, citationKey, uris } of items) {
     let key: string;
-    if (format === 'numeric') {
-      key = String(numericCounter++);
+    // A field added in Word that cites an item the stored .bib already has
+    // an entry for, by its URI, cites that entry, not a new one
+    const stored = citationKey ? undefined : [...uris].map(uri => storedKeyByUri?.get(uri)).find(k => k !== undefined && !seen.has(k));
+    if (stored !== undefined) {
+      key = stored;
+    } else if (format === 'numeric') {
+      // Nor one another item took, as a stored entry's key through its URI
+      do { key = String(numericCounter++); } while (seen.has(key) || (key !== citationKey && storedKeys?.has(key)));
     } else if (citationKey && !seen.has(citationKey)) {
       // Prefer stored citation-key from round-trip or Zotero
       key = citationKey;
@@ -7316,7 +7334,7 @@ export function buildCitationKeyMap(
       const baseKey = generateCitationKey(surname, meta.year, meta.title, format);
       key = baseKey;
       let counter = nextSuffix.get(baseKey) ?? 2;
-      while (seen.has(key)) { key = baseKey + counter++; }
+      while (seen.has(key) || explicit.has(key) || storedKeys?.has(key)) { key = baseKey + counter++; }
       nextSuffix.set(baseKey, counter);
     }
     seen.add(key);
@@ -7332,7 +7350,7 @@ export function buildCitationKeyMap(
  *  Each comes with its fields' identifiers, the first citation key one has,
  *  and the field whose data its key and .bib entry take: the one with the
  *  most, the first of those, as a field can have less, or none. */
-function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata; ids: Set<string>; citationKey?: string }> {
+function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata; ids: Set<string>; citationKey?: string; uris: Set<string> }> {
   // A field's item's names: each of its URIs, else its identifier
   const names = (meta: CitationMetadata) => meta.zoteroUris?.length ? meta.zoteroUris.map(uri => 'uri:' + uri) : [itemIdentifier(meta)];
   // Union-find over the names, which the fields that list two join
@@ -7349,15 +7367,17 @@ function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata
     for (const name of [first, ...rest]) if (!parent.has(name)) parent.set(name, name);
     for (const name of rest) parent.set(find(name), find(first));
   }
-  const items = new Map<string, { meta: CitationMetadata; ids: Set<string>; citationKey?: string }>();
+  // uris: every URI the item's fields list, as one may list one another doesn't
+  const items = new Map<string, { meta: CitationMetadata; ids: Set<string>; citationKey?: string; uris: Set<string> }>();
   for (const meta of fields) {
     const root = find(names(meta)[0]);
     const item = items.get(root);
     if (!item) {
-      items.set(root, { meta, ids: new Set([itemIdentifier(meta)]), citationKey: meta.citationKey });
+      items.set(root, { meta, ids: new Set([itemIdentifier(meta)]), citationKey: meta.citationKey, uris: new Set(meta.zoteroUris) });
       continue;
     }
     item.ids.add(itemIdentifier(meta));
+    for (const uri of meta.zoteroUris ?? []) item.uris.add(uri);
     item.citationKey ??= meta.citationKey;
     if (itemDataSize(meta) > itemDataSize(item.meta)) item.meta = meta;
   }
@@ -15233,7 +15253,8 @@ export function structureBody(content: ContentItem[], blockquotePlaces: Map<numb
  *  where a template's styles number paragraphs, as import reads the blocks
  *  then by Word's numbering, and keys its records of the lists by them */
 export async function listPlacesOf(zip: JSZip, paraIds: ReadonlySet<string>): Promise<Map<string, [number, number]>> {
-  const { zoteroCitations, keyMap, options, blockquotePlaces } = await documentContentInputs(zip);
+  const { zoteroCitations, allCitations, options, blockquotePlaces } = await documentContentInputs(zip);
+  const keyMap = buildCitationKeyMap(allCitations);
   const { content } = await extractDocumentContent(zip, zoteroCitations, keyMap, { ...options, paraIdsOf: paraIds });
   structureBody(content, blockquotePlaces);
   const places = new Map<string, [number, number]>();
@@ -20129,7 +20150,7 @@ function bibtexVerbatim(value: string): string {
  *  space, comma or @, which end a key in an entry's header (see
  *  readEntryKey), and no brace, which would end the entry or leave it open.
  *  One no citation can cite is kept (see the tests of keys no citation can
- *  cite): a key made in its place could be another entry's, or empty. */
+ *  cite) so the item stays associated with its stored entry. */
 const keptCitationKey = (key: string) => !/[\s,@{}]/.test(key);
 
 /** CSL-JSON field → BibTeX field mapping (for fields stored in fullItemData). */
@@ -20427,12 +20448,12 @@ type AwaitedRecord<T extends Record<string, PromiseLike<unknown>>> = {
  *  quotes with (`blockquotePlaces`). Export's read-back of
  *  its own document (listPlacesOf) takes them here too, so its items, and
  *  the structure import reads from them, are convertDocx's. Only what names
- *  the files and keys an item writes can differ there: `format`, which
- *  names the citations' keys, and `imageFolder`, which names the images'
+ *  the files and keys an item writes can differ there: buildCitationKeyMap,
+ *  which names the citations' keys, and `imageFolder`, which names the images'
  *  files. convertDocx uses the rest of what this returns besides: the
  *  comments, whose bodies it writes, the notes' citations, and the custom
  *  styles, which go in the frontmatter */
-async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'authorYearTitle', imageFolder?: string) {
+async function documentContentInputs(zip: JSZip, imageFolder?: string) {
   const { comments, threads, zoteroCitations, footnoteCitations, endnoteCitations, footnoteCrossRefMapping, storedCustomStyles, sections, numbering, rels, styleLayouts, blockquotePlaces } = await allNamed({
     comments: extractComments(zip),
     threads: extractCommentThreads(zip),
@@ -20453,7 +20474,6 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
   // One key for each item, wherever it's cited, and a .bib entry for it: the
   // body's items take theirs first, then the footnotes', then the endnotes'
   const allCitations = [...zoteroCitations, ...footnoteCitations, ...endnoteCitations];
-  const keyMap = buildCitationKeyMap(allCitations, format);
   // One set of image files for the document and its notes, whose images'
   // relationships are each part's own
   const imageFiles: ImageFiles = { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
@@ -20493,7 +20513,7 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
     footnoteCrossRefMap: footnoteCrossRefMapping ?? undefined,
     styleLayouts,
   };
-  return { zoteroCitations, keyMap, options, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles };
+  return { zoteroCitations, options, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles };
 }
 
 /** The records of the document's sections that export writes in custom
@@ -21700,7 +21720,7 @@ export async function convertDocx(
     defaultTableDigitGrouping,
     formatChanges,
   } = await allNamed({
-    inputs: documentContentInputs(zip, format, options?.imageFolder),
+    inputs: documentContentInputs(zip, options?.imageFolder),
     zoteroPrefs: extractZoteroPrefs(zip),
     author: extractAuthor(zip),
     commentIdMapping: extractCommentIdMapping(zip),
@@ -21779,7 +21799,15 @@ export async function convertDocx(
 
   // The inputs extractDocumentContent reads the body with, which export's
   // read-back of its own document reads with too
-  const { zoteroCitations, keyMap, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
+  const { zoteroCitations, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
+  const storedEntries = storedBibData ? parseBibtex(storedBibData) : undefined;
+  const storedKeys = new Set(storedEntries?.keys() ?? []);
+  const storedKeyByUri = new Map<string, string>();
+  for (const [key, entry] of storedEntries ?? []) {
+    const uri = entry.fields.get('zotero-uri');
+    if (uri && !storedKeyByUri.has(uri)) storedKeyByUri.set(uri, key);
+  }
+  const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
   // Mark parent comments whose replies were originally in consecutive format
@@ -22067,7 +22095,7 @@ export async function convertDocx(
     // export couldn't write, as a deleted one
     citationKeys: new Set([
       ...keyMap.values(),
-      ...storedBibData ? parseBibtex(storedBibData).keys() : [],
+      ...storedKeys,
       ...options?.existingBibtex ? parseBibtex(options.existingBibtex).keys() : [],
     ]),
     alwaysUseCommentIds: options?.alwaysUseCommentIds,
@@ -22307,7 +22335,6 @@ export async function convertDocx(
   if (storedBibData) {
     // Layer 1: stored .bib is authoritative — preserve verbatim.
     // Only append genuinely new Zotero entries (citations added in Word).
-    const storedKeys = new Set(parseBibtex(storedBibData).keys());
     const generated = generateBibTeX(allCitations, keyMap);
     // Let the parser delimit the entries.  Splitting on blank lines would cut
     // an entry in half the moment a field value contains one — `abstract` and

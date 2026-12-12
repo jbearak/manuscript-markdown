@@ -194,6 +194,8 @@ Configurable via `manuscriptMarkdown.citationKeyFormat`:
 
 Each cited item gets one key, wherever it's cited. Import tells Zotero items apart by their URI, or by their ID where a field has no URI, as Zotero does. Fields that share any URI cite one item, as after a sync or a merge, where Zotero lists an item's earlier URIs after its own. Citations of one item share its key and its `.bib` entry, which takes the data of the field that has the most, as a field can have less or none. When two items would get the same key, as with the same author, year and title, the second gets a number after it, as in `smith2020effects2`.
 
+Import reserves keys in the embedded bibliography, including keys of uncited works. A new citation added in Word gets the next free key, even in numeric mode. In the two author formats, an explicit key takes priority over a generated one regardless of citation order. If `authorYear` would leave an undated work with an empty key, import uses `unknown`, then `unknown2`, and so on.
+
 ## Usage
 
 1. Right-click a `.docx` file in VS Code Explorer

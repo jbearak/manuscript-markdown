@@ -94,6 +94,18 @@ test('keeps blank lines around a selected table', async () => {
 });
 
 for (const format of [compactTable, reflowTable]) {
+  test.each([
+    ['pipe', '| X |\n|---|\n| 12 |'],
+    ['grid', '+---+\n| X |\n+===+\n| 1 |\n+---+'],
+    ['HTML', '<table><tr><th>X</th></tr><tr><td>1</td></tr></table>'],
+  ])(format.name + ' keeps a %s table inside its footnote', async (_, table) => {
+    const indent = (value: string) => value.replace(/^/gm, '    ');
+    const head = 'Body[^1].\n\n[^1]: First.\n\n';
+    const editor = open(head + indent(table) + '\n\nAfter.', [[head.length + 4]]);
+    await applyTableFormatting(format);
+    expect(editor.document.getText()).toBe(head + indent(format(table).newText) + '\n\nAfter.');
+  });
+
   test(format.name + ' formats one table once for many cursors, including a selection in it', async () => {
     const text = '| x |\n|---|\n' + '| 1 |\n'.repeat(512);
     const selections = Array.from({ length: 512 }, (_, i) => [14 + i * 6]);

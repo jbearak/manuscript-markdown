@@ -156,6 +156,8 @@ title: [Main Title, Subtitle]
 ---
 ```
 
+Quote a title that contains a comma inside the list, as in `title: ["One, two", Subtitle]`. To keep the brackets in a single title, quote the whole value, as in `title: "[Draft, revised]"`.
+
 A YAML block list works too, for `title` and for the keys that take an inline array:
 
 ```yaml

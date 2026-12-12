@@ -1,5 +1,6 @@
 import type * as vscode from 'vscode';
 import { documentTables, tableSeparatorIndex, wrapCodeBlock, type TextTransformation } from './formatting';
+import { MAX_PADDED_TABLE_CHARS } from './converter';
 
 type Formatter = (text: string, range: vscode.Range, document: vscode.TextDocument) => TextTransformation;
 
@@ -105,8 +106,22 @@ export function formattingCommands({ window, EndOfLine, Range, Selection }: Pick
 		const lines: string[] = [];
 		for (let line = 0; line < editor.document.lineCount; line++) lines.push(editor.document.lineAt(line).text);
 		const tables = documentTables(lines);
-		return formatLines(editor, (text, { start, end }) =>
-			formatter(text, tableSeparatorIndex(tables, lines, start, end)), lines);
+		return formatLines(editor, (text, { start, end }) => {
+			const formatted = formatter(text, tableSeparatorIndex(tables, lines, start, end));
+			if (formatted.newText === text || !/^[ \t]/m.test(text)) return formatted;
+			// The formatter trims its input. The indentation belongs to the
+			// surrounding note or list, and losing it moves the table out.
+			// An HTML table can become many rows from just one source line.
+			const indent = (line: string) => /^[ \t]*/.exec(line)![0];
+			const rows = formatted.newText.split('\n');
+			if (lines[start].trimStart().startsWith('<')) {
+				const prefix = indent(lines[start]);
+				if (prefix.length * rows.length + formatted.newText.length > MAX_PADDED_TABLE_CHARS) return { newText: text };
+				return { newText: prefix + rows.join('\n' + prefix) };
+			}
+			if (rows.length !== end - start + 1) return { newText: text };
+			return { newText: rows.map((row, i) => indent(lines[start + i]) + row).join('\n') };
+		}, lines);
 	}
 
 	return { applyFormatting, applyCodeBlockFormatting, applyLineBasedFormatting, applyTableFormatting };

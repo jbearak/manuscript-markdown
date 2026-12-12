@@ -10,6 +10,7 @@ import {
   type TableDigitGrouping,
 } from './table-number-format';
 import { yamlScalar } from './yaml-scalar';
+import { hasNonXmlCharacter } from './xml-parser';
 
 export { yamlScalar };
 
@@ -402,6 +403,50 @@ function unquote(value: string): string {
   return value.trim().replace(/^["']|["']$/g, '');
 }
 
+// YAML 1.2.2 §§7.3.1–2. Decode a complete quoted title or author once.
+// In plain text a phrase like On "authorship" keeps both quotes. Keep
+// the old handling of a lone closing quote from a previous line.
+function documentText(raw: string): string {
+  if (raw[0] === '"' || raw[0] === "'") {
+    const text = yamlScalar(raw);
+    // Keep the spelling of an escape that Word would drop, as the
+    // backspace in \beta (XML 1.0 §2.2).
+    return text === undefined || hasNonXmlCharacter(text) ? unquote(raw) : text;
+  }
+  const last = raw.at(-1);
+  if ((last === '"' || last === "'") && raw.indexOf(last) === raw.length - 1) return raw.slice(0, -1);
+  return raw;
+}
+
+// Quoting protects literal quotes and brackets in Word's text from
+// becoming delimiters on the next export.
+function writtenDocumentText(value: string): string {
+  const text = value.trim();
+  return /^["'\[]|["']$/.test(text) ? JSON.stringify(text) : value;
+}
+
+// Only unquoted brackets introduce a list, and a comma inside quotes
+// belongs to that title (YAML 1.2.2 §7.4.1). A bare title may contain
+// apostrophes, so look for an opening quote only at an item's start.
+function titleValues(lines: string[]): string[] {
+  const first = lines[0];
+  if (lines.length !== 1 || !first.startsWith('[') || !first.endsWith(']')) return lines.map(documentText);
+  const titles: string[] = [];
+  const inner = first.slice(1, -1);
+  for (let at = 0; at < inner.length;) {
+    while (inner[at] === ' ' || inner[at] === '\t') at++;
+    const quoted = inner[at] === '"' || inner[at] === "'";
+    const close = quoted ? closingQuoteFrom(inner, at) : at;
+    if (close < 0) return parseInlineArray(first);
+    const comma = inner.indexOf(',', close);
+    const raw = inner.slice(at, comma < 0 ? inner.length : comma).trim();
+    if (raw) titles.push(quoted ? documentText(raw) : raw);
+    if (comma < 0) break;
+    at = comma + 1;
+  }
+  return titles;
+}
+
 /** Parse a value that may be a YAML inline array `[v1, v2, ...]` or bare comma-separated values. */
 /** The most characters a font's name, or a caption's word or delimiter,
  *  may have; a longer value is ignored, as an invalid one is. Each is
@@ -613,14 +658,6 @@ export function parseFrontmatter(markdown: string): { metadata: Frontmatter; bod
   const warnings: string[] = [];
   const { metadata, fieldOrder } = readFrontmatterLines(markdown.slice(range.yamlStart, range.closingStart).trimEnd().split('\n'), warnings);
 
-  // Title inline array: if exactly one title entry looks like [v1, v2, ...], expand it
-  if (metadata.title && metadata.title.length === 1) {
-    const t = metadata.title[0];
-    if (t.startsWith('[') && t.endsWith(']')) {
-      metadata.title = parseInlineArray(t);
-    }
-  }
-
   return warnings.length > 0 ? { metadata, body, fieldOrder, warnings } : { metadata, body, fieldOrder };
 }
 
@@ -642,7 +679,8 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
     const colonIdx = line.indexOf(':');
     if (colonIdx < 0) continue;
     const key = line.slice(0, colonIdx).trim();
-    const value = line.slice(colonIdx + 1).trim().replace(/^["']|["']$/g, '');
+    const raw = line.slice(colonIdx + 1).trim();
+    const value = unquote(raw);
     if (!seenFields.has(key)) {
       seenFields.add(key);
       fieldOrder.push(key);
@@ -766,11 +804,13 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
     switch (key) {
       case 'title':
         if (!metadata.title) metadata.title = [];
-        metadata.title.push(value);
+        metadata.title.push(raw);
         break;
-      case 'author':
-        if (value) metadata.author = value;
+      case 'author': {
+        const author = documentText(raw);
+        if (author) metadata.author = author;
         break;
+      }
       case 'csl':
         metadata.csl = value;
         break;
@@ -968,6 +1008,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
     }
   }
+  if (metadata.title) metadata.title = titleValues(metadata.title);
   return { metadata, fieldOrder };
 }
 
@@ -1218,8 +1259,8 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
 
   // Map from YAML key name to emission function
   const emitters: Record<string, () => void> = {
-    'title': () => { if (metadata.title && metadata.title.length > 0) { for (const t of metadata.title) lines.push(`title: ${t}`); } },
-    'author': () => { if (metadata.author) lines.push(`author: ${metadata.author}`); },
+    'title': () => { for (const title of metadata.title ?? []) lines.push('title: ' + writtenDocumentText(title)); },
+    'author': () => { if (metadata.author) lines.push('author: ' + writtenDocumentText(metadata.author)); },
     'csl': () => { if (metadata.csl) lines.push(`csl: ${metadata.csl}`); },
     'locale': () => { if (metadata.locale) lines.push(`locale: ${metadata.locale}`); },
     'zotero-notes': () => { if (metadata.zoteroNotes) lines.push(`zotero-notes: ${metadata.zoteroNotes}`); },
