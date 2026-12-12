@@ -154,6 +154,8 @@ export class Layout {
   private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
   private math!: MathSetter;
   private noteNumbers = new Map<string, string>();
+  /** Footnotes reached only from notes, by the body reference they go with */
+  private nestedFootnotes = new Map<string, NoteRef[]>();
   private fallbacks: Face[] = [];
   /** Installed faces for the CJK text no bundled face has, by its runs' East Asian font */
   private systemFaces = new Map<string, Face[]>();
@@ -308,12 +310,14 @@ export class Layout {
   numberNotes(pageOf?: ReadonlyMap<string, number>): boolean {
     const before = [...this.noteNumbers].join('\n');
     this.noteNumbers.clear();
+    this.nestedFootnotes.clear();
     this.noteItems.clear();
     // A counter starts at the first reference (undefined before it)
     const counters: Record<'footnote' | 'endnote', { base: number; count: number } | undefined> = { footnote: undefined, endnote: undefined };
     const onPage = new Map<number, number>();
     const numbering = (s: Section, note: 'footnote' | 'endnote') => note === 'footnote' ? s.footnoteNumbering : s.endnoteNumbering;
-    const visit = (blocks: Block[], section: Section) => {
+    const queue: { ref: NoteRef; section: Section; root: string }[] = [];
+    const visit = (blocks: Block[], section: Section, root?: string) => {
       for (const b of blocks) {
         if (b.kind === 'p') {
           for (const i of b.inlines) {
@@ -321,6 +325,18 @@ export class Layout {
             const key = i.note + ':' + i.id;
             if (this.noteNumbers.has(key)) continue;
             const how = numbering(section, i.note);
+            queue.push({ ref: i, section, root: root ?? key });
+            if (root !== undefined) {
+              // Export numbers a note with no owner in the body by its ID
+              // (withNoteNumbers), including cached cross-references to it.
+              this.noteNumbers.set(key, noteNumberText(how.start + Number(i.id) - 1, how.format));
+              if (i.note === 'footnote') {
+                const group = this.nestedFootnotes.get(root);
+                if (group) group.push(i);
+                else this.nestedFootnotes.set(root, [i]);
+              }
+              continue;
+            }
             const page = how.restart === 'eachPage' ? pageOf?.get(key) : undefined;
             let n: number;
             if (page !== undefined) {
@@ -335,13 +351,19 @@ export class Layout {
             this.noteNumbers.set(key, noteNumberText(n, how.format));
           }
         } else {
-          for (const r of b.rows) for (const c of r.cells) visit(c.blocks, section);
+          for (const r of b.rows) for (const c of r.cells) visit(c.blocks, section, root);
         }
       }
     };
     for (const s of this.model.sections) {
       for (const note of ['footnote', 'endnote'] as const) if (numbering(s, note).restart === 'eachSect') counters[note] = undefined;
       visit(s.blocks, s);
+    }
+    // Body references take precedence. Follow those in the notes in
+    // turn, once each even for a cycle, without recursing down a chain.
+    for (const { ref, section, root } of queue) {
+      const blocks = (ref.note === 'footnote' ? this.model.footnotes : this.model.endnotes).get(ref.id);
+      if (blocks) visit(blocks, section, root);
     }
     return [...this.noteNumbers].join('\n') !== before;
   }
@@ -851,11 +873,18 @@ export class Layout {
     const key = ref.note + ':' + ref.id + ':' + width;
     let entry = this.noteItems.get(key);
     if (!entry) {
-      const blocks = (ref.note === 'footnote' ? this.model.footnotes : this.model.endnotes).get(ref.id) ?? [];
-      const number = this.noteNumbers.get(ref.note + ':' + ref.id) ?? '';
-      // The note's own mark (footnoteRef) shows its number
-      const numbered = blocks.map(b => b.kind === 'p' ? { ...b, inlines: b.inlines.map(i => i.kind === 'noteRef' && i.mark ? { ...i, mark: false, kind: 'text' as const, text: number, change: undefined } : i) } : b) as Block[];
-      const items = this.items(numbered, width);
+      // Keep a footnote and those it alone reaches in the same flow,
+      // which can continue on the next page. Endnotes each have their
+      // own place in endnoteItems.
+      const items: Item[] = [];
+      const nested = this.nestedFootnotes.get(ref.note + ':' + ref.id);
+      for (const note of nested ? [ref, ...nested] : [ref]) {
+        const blocks = (note.note === 'footnote' ? this.model.footnotes : this.model.endnotes).get(note.id) ?? [];
+        const number = this.noteNumbers.get(note.note + ':' + note.id) ?? '';
+        // The note's own mark (footnoteRef) shows its number
+        const numbered = blocks.map(b => b.kind === 'p' ? { ...b, inlines: b.inlines.map(i => i.kind === 'noteRef' && i.mark ? { ...i, mark: false, kind: 'text' as const, text: number, change: undefined } : i) } : b) as Block[];
+        pushAll(items, this.items(numbered, width));
+      }
       entry = { items, height: items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0) };
       this.noteItems.set(key, entry);
     }
