@@ -360,6 +360,20 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
     return readStyleFile(name);
   }
 
+  // One downloaded before, whose memory copy the cache has since let go
+  if (cacheDir) {
+    const savedPath = join(cacheDir, fileName + '.csl');
+    if (existsSync(savedPath)) {
+      try {
+        const xml = readRegularFileSync(savedPath, MAX_STYLE_FILE_BYTES).toString('utf-8');
+        cacheStyle(name, xml);
+        return xml;
+      } catch {
+        // Not a readable style file: download it again
+      }
+    }
+  }
+
   // Try downloading from the CSL repository
   const url = CSL_STYLES_URL + fileName + '.csl';
   try {

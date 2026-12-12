@@ -1300,6 +1300,23 @@ describe('forgetStyleFiles', () => {
     }
   });
 
+  test('a style saved in the cache directory is read from it, not downloaded again', async () => {
+    const { loadStyleAsync, forgetStyleFiles } = await import('./csl-loader');
+    const dir = mkdtempSync(join(tmpdir(), 'csl-saved-'));
+    const fetched = spyOn(globalThis, 'fetch').mockImplementation((() => Promise.reject(new Error('offline'))) as unknown as typeof fetch);
+    try {
+      forgetStyleFiles();
+      const xml = '<style xmlns="http://purl.org/net/xbiblio/csl"><!-- saved --></style>';
+      writeFileSync(join(dir, 'saved-style.csl'), xml);
+      expect(await loadStyleAsync('saved-style', dir)).toBe(xml);
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      fetched.mockRestore();
+      forgetStyleFiles();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('a downloaded style, cached by its name, is read again from the cache directory once forgotten', async () => {
     const { downloadStyle, forgetStyleFiles, loadStyle } = await import('./csl-loader');
     const dir = mkdtempSync(join(tmpdir(), 'csl-forget-'));
@@ -1447,6 +1464,24 @@ describe('a style whose macros expand without end', () => {
       engine.updateItems(['c']);
       expect(renderBibliography(engine)!.entries[0]).toContain('Short');
       expect(renderCitationText(engine, ['a', 'a'])).toBeFalsy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('charges both a given and a family name\'s affixes for each author', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-name-parts-'));
+    try {
+      const path = join(dir, 'parts.csl');
+      const affix = 'p'.repeat(3000);
+      writeFileSync(path, '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>S</title><id>s</id></info>'
+        + '<macro name="n"><names variable="author"><name><name-part name="given" prefix="' + affix + '"/><name-part name="family" prefix="' + affix + '"/></name></names></macro>'
+        + '<citation><layout><text variable="title"/></layout></citation>'
+        + '<bibliography><layout>' + '<text macro="n"/>'.repeat(100) + '</layout></bibliography></style>');
+      const authors = Array.from({ length: 30 }, (_, i) => 'F' + i + ', G').join(' and ');
+      const engine = createCiteprocEngine(parseBibtex('@misc{a, title={T}, author={' + authors + '}}'), path)!;
+      engine.updateItems(['a']);
+      expect(engine.registrationRefused).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

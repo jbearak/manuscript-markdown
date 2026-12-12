@@ -391,6 +391,7 @@ function macroExpansion(style: CslNode) {
   const bodies = new Map<string, CslNode>();
   const terms = new Map<string, number>();
   let longestTerm = 0, nameSeparator = 0, initials = 0;
+  const nameParts = new Map<string, number>();
   const findMacros = (node: CslNode, term?: string) => {
     const attrs = node.attrs ?? {};
     if (node.name === 'term' && typeof attrs.name === 'string') term = attrs.name;
@@ -399,8 +400,14 @@ function macroExpansion(style: CslNode) {
     const length = (key: string) => typeof attrs[key] === 'string' ? attrs[key].length : 0;
     initials = Math.max(initials, length('initialize-with'));
     nameSeparator = Math.max(nameSeparator, length('name-delimiter'), length('names-delimiter'), length('sort-separator'));
-    if (['name', 'name-part', 'names'].includes(node.name)) {
+    if (node.name === 'name' || node.name === 'names') {
       nameSeparator = Math.max(nameSeparator, length('delimiter') + length('prefix') + length('suffix'));
+    }
+    // Each part's affixes print for every name, a given name's and a
+    // family name's both, so they add up, the longest of each part
+    if (node.name === 'name-part') {
+      const part = typeof attrs.name === 'string' ? attrs.name : '';
+      nameParts.set(part, Math.max(nameParts.get(part) ?? 0, length('prefix') + length('suffix')));
     }
     for (const child of node.children ?? []) {
       if (!isNode(child)) {
@@ -418,6 +425,7 @@ function macroExpansion(style: CslNode) {
     }
   };
   findMacros(style);
+  for (const affixes of nameParts.values()) nameSeparator += affixes;
   const citation = expansion(), bibliography = expansion();
   const memo = new Map<string, Expansion>();
   const visiting = new Set<string>();
