@@ -69,6 +69,38 @@ describe('serializeFrontmatter with title', () => {
 });
 
 describe('extractTitleLines', () => {
+  it('removes consecutive titles without moving the body for every title', () => {
+    const items: ContentItem[] = [];
+    for (let i = 0; i < 200; i++) items.push({ type: 'para', isTitle: true });
+    for (let i = 0; i < 200; i++) items.push({ type: 'para', headingLevel: 1 });
+    let reads = 0;
+    const content = new Proxy(items, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(extractTitleLines(content)).toHaveLength(200);
+    expect(content).toHaveLength(200);
+    expect(reads).toBeLessThan(4000);
+  });
+
+  it('reads a multiline Word title’s formatting once and keeps the next title’s style', async () => {
+    const { docx } = await convertMdToDocx('---\ntitle: FIRST\ntitle: Second\ntitle-font-style: [bold, italic]\n---\n\nBody.');
+    const zip = await (await import('jszip')).default.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const n = 1100;
+    const lines = '<w:r><w:rPr><w:b/></w:rPr><w:t>x</w:t><w:br/></w:r>'.repeat(n);
+    zip.file('word/document.xml', xml.replace(/<w:r>(?:(?!<\/w:r>)[\s\S])*?<w:t>FIRST<\/w:t><\/w:r>/, lines));
+    const edited = await zip.generateAsync({ type: 'uint8array' });
+    const start = performance.now();
+    const { metadata, body } = parseFrontmatter((await convertDocx(edited)).markdown);
+    expect(metadata.title).toEqual([...Array(n).fill('x'), 'Second']);
+    expect(metadata.titleFontStyle).toEqual([...Array(n).fill('bold'), 'italic']);
+    expect(body.trim()).toBe('Body.');
+    expect(performance.now() - start).toBeLessThan(1500);
+  }, 30000);
+
   it('extracts title paragraphs from beginning of content', () => {
     const content: ContentItem[] = [
       { type: 'para', isTitle: true },
