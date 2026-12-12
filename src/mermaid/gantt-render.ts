@@ -13,7 +13,7 @@
 import { maxOf } from '../arrays';
 import { parseColor, parseStyle } from './common';
 import { DAY_MS, startOfDay } from './gantt-dates';
-import { isExcludedDay, type GanttChart, type GanttTask } from './gantt-parse';
+import { excludedDays, type GanttChart, type GanttTask } from './gantt-parse';
 import type { Paint, Scene, Shape } from './scene';
 import { ellipsize, linesWidth, textWidth, wrapText } from './text-metrics';
 import { THEME } from './theme';
@@ -153,6 +153,7 @@ export function renderGantt(chart: GanttChart): Scene {
 
   // Excluded days, a day at a time from the domain's start, as Mermaid
   if ((chart.excludes.length || chart.includes.length) && d1 - d0 < SHADE_SPAN) {
+    const isExcluded = excludedDays(chart);
     let from: number | undefined, to = 0;
     const shade = () => {
       if (from === undefined) return;
@@ -161,7 +162,7 @@ export function renderGantt(chart: GanttChart): Scene {
       from = undefined;
     };
     for (let d = d0; d <= d1; d += DAY_MS) {
-      if (isExcludedDay(chart, d)) { from ??= d; to = d; } else shade();
+      if (isExcluded(d)) { from ??= d; to = d; } else shade();
     }
     shade();
   }

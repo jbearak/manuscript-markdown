@@ -105,8 +105,8 @@ function frontMatterSettings(yaml: string | undefined): { top: Map<string, strin
 }
 
 /** Lowercase words of an excludes or includes line, added to `into` */
-function mergeTokens(into: string[], text: string): void {
-  for (const t of text.toLowerCase().split(/[\s,]+/)) if (t && !into.includes(t)) into.push(t);
+function mergeTokens(into: Set<string>, text: string): void {
+  for (const t of text.toLowerCase().split(/[\s,]+/)) if (t) into.add(t);
 }
 
 export function parseGantt(source: string, firstLine = 1, frontMatter?: string): GanttChart {
@@ -118,6 +118,7 @@ export function parseGantt(source: string, firstLine = 1, frontMatter?: string):
     sections: [], tasks: [], now: wallClockNow(),
   };
   let axisFormat: string | undefined, tickInterval: string | undefined;
+  const excludes = new Set<string>(), includes = new Set<string>();
   const raws: RawTask[] = [];
   let autoIds = 0;
   let inAccDescr = false;
@@ -139,8 +140,8 @@ export function parseGantt(source: string, firstLine = 1, frontMatter?: string):
         case 'dateformat': chart.dateFormat = value; break;
         case 'axisformat': axisFormat = value; break;
         case 'tickinterval': tickInterval = value; break;
-        case 'includes': mergeTokens(chart.includes, value); break;
-        case 'excludes': mergeTokens(chart.excludes, value); break;
+        case 'includes': mergeTokens(includes, value); break;
+        case 'excludes': mergeTokens(excludes, value); break;
       }
       return;
     }
@@ -183,6 +184,8 @@ export function parseGantt(source: string, firstLine = 1, frontMatter?: string):
   const interval = TICK_INTERVAL.exec(tickInterval ?? fm.gantt.get('tickInterval') ?? '');
   if (interval) chart.tickInterval = { every: Number(interval[1]), unit: interval[2] as TickUnit };
 
+  chart.excludes = [...excludes];
+  chart.includes = [...includes];
   resolveDates(chart, raws);
   const plain = raws.filter(r => !r.tags.has('vert'));
   const rows = new Map<RawTask, number>();
@@ -224,22 +227,24 @@ export function parseGantt(source: string, firstLine = 1, frontMatter?: string):
   return chart;
 }
 
-/** Whether the day at `t` is excluded: by name, as a weekend, or as a date
- *  written in the dateFormat or as YYYY-MM-DD, unless it's included */
-export function isExcludedDay(chart: GanttChart, t: number): boolean {
-  const { excludes, includes } = chart;
-  const named = (x: string) => x === 'weekends' || DAY_NAMES.some(d => d.toLowerCase() === x);
-  const dated = excludes.some(x => !named(x)) || includes.length > 0;
-  const formatted = dated ? formatDate(t, chart.dateFormat).toLowerCase() : '';
-  const dateOnly = dated ? formatDate(t, 'YYYY-MM-DD') : '';
-  if (dated && (includes.includes(formatted) || includes.includes(dateOnly))) return false;
-  const dow = weekdayOf(t);
-  if (excludes.includes('weekends')) {
-    const weekend = chart.weekend === 'friday' ? [5, 6] : [6, 0];
-    if (weekend.includes(dow)) return true;
-  }
-  if (excludes.includes(DAY_NAMES[dow].toLowerCase())) return true;
-  return dated && (excludes.includes(formatted) || excludes.includes(dateOnly));
+// Index the calendar once per pass, both when scheduling tasks and when
+// shading the chart. A list of individual dates otherwise costs a scan
+// for every day of every task.
+export function excludedDays(chart: GanttChart): (t: number) => boolean {
+  const excludes = new Set(chart.excludes), includes = new Set(chart.includes);
+  const names = DAY_NAMES.map(day => day.toLowerCase());
+  const dated = includes.size > 0 || chart.excludes.some(x => x !== 'weekends' && !names.includes(x));
+  const weekend = chart.weekend === 'friday' ? [5, 6] : [6, 0];
+  return t => {
+    if (dated) {
+      const dateOnly = formatDate(t, 'YYYY-MM-DD');
+      const formatted = chart.dateFormat === 'YYYY-MM-DD' ? dateOnly : formatDate(t, chart.dateFormat).toLowerCase();
+      if (includes.has(formatted) || includes.has(dateOnly)) return false;
+      if (excludes.has(formatted) || excludes.has(dateOnly)) return true;
+    }
+    const dow = weekdayOf(t);
+    return excludes.has(names[dow]) || excludes.has('weekends') && weekend.includes(dow);
+  };
 }
 
 /** Each task's start and end, over as many passes as Mermaid takes */
@@ -248,6 +253,7 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
   raws.forEach((r, i) => byId.set(r.id, i));
   const today = startOfDay(chart.now);
   const format = chart.dateFormat.trim();
+  const isExcluded = excludedDays(chart);
   let checks = 0;
 
   /** The tasks `text` names after `keyword`, or undefined where it names none */
@@ -301,7 +307,7 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
     while (day <= end) {
       if (++checks > MAX_DAY_CHECKS) throw new MermaidError('Too many days to check against excludes', r.line);
       if (!invalid) renderEnd = end;
-      invalid = isExcludedDay(chart, day);
+      invalid = isExcluded(day);
       if (invalid) {
         end += DAY_MS;
         if (end > latest) throw new MermaidError('No day in 10,000 after "' + r.name + '" is one excludes leaves', r.line);
