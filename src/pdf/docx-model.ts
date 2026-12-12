@@ -757,7 +757,9 @@ class Reader {
           break;
         }
         case 'footnoteReference': case 'endnoteReference': {
-          const id = attr(el, 'id');
+          // Both ends use ST_DecimalNumber (ISO/IEC 29500-1 §§17.11.2,
+          // 17.11.7, 17.11.10, 17.11.14 and 17.18.10). Match by value.
+          const id = xmlNumberId(attr(el, 'id') ?? '');
           if (id) push({ kind: 'noteRef', id, note: local(nameOf(el)) === 'footnoteReference' ? 'footnote' : 'endnote', props });
           break;
         }
@@ -1142,7 +1144,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     for (const note of childrenNamed(root, name)) {
       const type = attr(note, 'type');
       if (type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice') continue;
-      map.set(attr(note, 'id') ?? '', partBlocks(reader, own, note));
+      map.set(xmlNumberId(attr(note, 'id') ?? ''), partBlocks(reader, own, note));
     }
     return map;
   };
