@@ -1542,6 +1542,27 @@ describe('hostile document parts', () => {
     expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
   });
 
+  it('shows a page number after a hidden separator whose result has no text', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const end = '<w:fldChar w:fldCharType="end"/>';
+    const hidden = (text: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r>';
+    for (const result of ['<w:r><w:t></w:t></w:r>', '<w:r><w:tab/></w:r>', '']) {
+      const body = '<w:p>' + hidden(page) + result + '<w:r>' + end + '<w:t>after</w:t></w:r></w:p>';
+      const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+      expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
+    }
+  });
+
+  it('closes a field whose end is in a hidden run\'s alternate content, and keeps that content hidden', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const body = '<w:p xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:r><w:rPr><w:vanish/></w:rPr>' + page
+      + '<mc:AlternateContent><mc:Fallback><w:fldChar w:fldCharType="end"/><w:t>hidden</w:t></mc:Fallback></mc:AlternateContent></w:r>'
+      + '<w:r><w:t>after</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    // All of the field hidden, it shows nothing, and the text after it shows
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['after']);
+  });
+
   it('omits a display equation in field instructions just like inline math', async () => {
     const body = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
       + '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath/></m:oMathPara>'

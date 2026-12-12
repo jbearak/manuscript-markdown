@@ -680,7 +680,8 @@ class Reader {
       const tag = local(nameOf(el));
       // Hidden runs can still open or close a field. Skipping an end
       // would hide everything after a computed field in the same story.
-      if (props.hidden && tag !== 'fldChar' && tag !== 'instrText') continue;
+      // So can a run's alternate content, read with the run's properties
+      if (props.hidden && tag !== 'fldChar' && tag !== 'instrText' && tag !== 'AlternateContent') continue;
       switch (tag) {
         case 't': case 'delText': {
           const text = textOf(el);
@@ -733,6 +734,10 @@ class Reader {
             this.fields.push({ phase: 'instr', instr: '', outerVisible: this.visible() });
           } else if (type === 'separate' || type === 'end') {
             const frame = type === 'end' ? this.fields.pop() : this.fields[this.fields.length - 1];
+            // A page number a hidden separator left to a result with no
+            // text, at the field's end where that shows, as a field all
+            // hidden shows nothing
+            if (type === 'end' && frame?.pending && !props.hidden) paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
             if (!frame || frame.phase !== 'instr') break;
             const field = COMPUTED_FIELD.exec(frame.instr);
             frame.phase = field ? 'computed' : 'result';
@@ -751,7 +756,9 @@ class Reader {
         }
         case 'AlternateContent': {
           const branch = child(el, 'Fallback') ?? child(el, 'Choice');
-          if (branch) this.run({ r: elements(branch) } as unknown as XmlNode, paraRun, paragraph, change);
+          // With this run's properties, so a hidden run's content stays
+          // hidden, and its field characters still open and close fields
+          if (branch) this.run({ r: elements(branch) } as unknown as XmlNode, props, paragraph, change);
           break;
         }
       }
