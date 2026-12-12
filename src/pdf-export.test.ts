@@ -13,7 +13,7 @@ import { GifWriter } from 'omggif';
 import { formatNumber, MAX_MARKER_LENGTH, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
 import { Layout, renderPdf } from './pdf/layout';
-import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { fastestRun, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import fontkit from '@pdf-lib/fontkit';
 
 /** The names of the fonts a PDF embeds */
@@ -1573,15 +1573,20 @@ describe('hostile document parts', () => {
   });
 
   it('reads text inside nested field results without walking the stack for each run', async () => {
-    const n = 40000;
+    // Growth, not a time, as CI's runners are some times slower: a check
+    // of every open field for each run grew 256-fold here
     const field = '<w:fldChar w:fldCharType="begin"/><w:fldChar w:fldCharType="separate"/>';
-    const docx = await docxOfParts('<w:p><w:r>' + field.repeat(n) + '<w:t>x</w:t>'.repeat(n)
-      + '<w:fldChar w:fldCharType="end"/>'.repeat(n) + '</w:r></w:p>');
-    const start = performance.now();
-    const p = (await readDocx(docx)).sections[0].blocks[0];
-    expect(p.kind === 'p' && p.inlines.length).toBe(n);
-    expect(performance.now() - start).toBeLessThan(1500);
-  }, 30000);
+    const time = async (n: number) => {
+      const docx = await docxOfParts('<w:p><w:r>' + field.repeat(n) + '<w:t>x</w:t>'.repeat(n)
+        + '<w:fldChar w:fldCharType="end"/>'.repeat(n) + '</w:r></w:p>');
+      const start = performance.now();
+      const p = (await readDocx(docx)).sections[0].blocks[0];
+      const elapsed = performance.now() - start;
+      expect(p.kind === 'p' && p.inlines.length).toBe(n);
+      return elapsed;
+    };
+    expect(await growthOverSixteenfoldAsync(time, 5000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60000);
 
   it('reads shared list levels once and keeps overrides and counters local to each list', async () => {
     const level = (label: string) => '<w:lvl w:ilvl="0"><w:lvlText w:val="' + label + '%1."/></w:lvl>';
