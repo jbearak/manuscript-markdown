@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
-import { MAX_XLSX_INFLATED, parseXlsx, readWorkbook } from './xlsx-parser';
+import { MAX_XLSX_INFLATED, parseXlsx, readWorkbook, workbookNames } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
 function buildXlsx(data: string[][], opts?: {
@@ -119,6 +119,44 @@ describe('parseXlsx', () => {
     expect(meta.rows[0].header).toBe(true);
     expect(meta.rows[0].cells[0].runs[0].text).toBe('B');
     expect(meta.rows[0].cells[1].runs[0].text).toBe('C');
+  });
+
+  it.each([["O'Brien", "O''Brien"], ['Sales!Final', 'Sales!Final']])('reads a named range on the sheet %s', (sheet, quoted) => {
+    const buf = buildXlsx([['wrong sheet']], {
+      extraSheets: [{ name: sheet, data: [['right sheet']] }],
+      definedNames: [{ name: 'Report', ref: '$A$1', sheet: quoted }],
+    });
+    expect(parseXlsx(buf, { range: 'Report' }).rows[0].cells[0].runs[0].text).toBe('right sheet');
+  });
+
+  it('does not substitute the selected sheet for a missing named range target', () => {
+    const buf = buildXlsx([['wrong sheet']], {
+      definedNames: [{ name: 'Report', ref: '$A$1', sheet: 'Missing' }],
+    });
+    expect(() => parseXlsx(buf, { range: 'Report' })).toThrow('Sheet "Missing" not found in workbook');
+  });
+
+  it('checks repeated embed directives without scanning the workbook names again', () => {
+    let reads = 0;
+    const names = Array.from({ length: 200 }, (_, i) => ({
+      get Name() { reads++; return 'Range_' + i; },
+      Ref: 'Data!A1',
+    }));
+    const sheets = new Proxy(['Data', 'Sales'], {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const index = workbookNames({ SheetNames: sheets, Workbook: { Names: names }, Sheets: {} });
+    expect(index.sheetCount).toBe(2);
+    for (let i = 0; i < 200; i++) {
+      expect(index.hasRange('Range_199')).toBe(true);
+      expect(index.hasSheet('Sales')).toBe(true);
+    }
+    expect(index.hasRange('missing')).toBe(false);
+    expect(index.hasSheet('missing')).toBe(false);
+    expect(reads).toBeLessThan(410);
   });
 
   it('resolves a named range that points to a different sheet', () => {
