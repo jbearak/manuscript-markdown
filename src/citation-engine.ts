@@ -1430,6 +1430,27 @@ export function locatorsByItem(keys: string[], locators: Map<string, string> | u
   });
 }
 
+// Keep only the name fallback citations show, for the life of the entry.
+// Both the decoded field and its spelling matter: a tie and a literal
+// tilde have the same decoded value. Prefixes and locators vary by use.
+const fallbackAuthors = new WeakMap<BibtexEntry, { author: string; written?: string; name?: string }>();
+
+function fallbackAuthor(entry: BibtexEntry): string | undefined {
+  const author = entry.fields.get('author');
+  if (!author) return undefined;
+  const written = entry.writtenFields?.get('author');
+  const cached = fallbackAuthors.get(entry);
+  if (cached?.author === author && cached.written === written) return cached.name;
+  const list = nameList(entry, 'author');
+  const names = parseAuthors(list?.names ?? author, list?.tilde);
+  // A list of `others` alone gives no names (see withOthersAsEtAl).
+  const first = names[0];
+  const name = names.length === 1 && isOthersName(first) ? undefined
+    : first ? first.literal ?? first.family ?? '' : author.trim();
+  fallbackAuthors.set(entry, { author, written, name });
+  return name;
+}
+
 export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, locators?: Map<string, string>, suppressAuthorKeys?: Set<string>, prefixes?: string[]): string {
   const itemLocators = locatorsByItem(keys, locators);
   // Built no further than the citation text a document may show, past
@@ -1450,29 +1471,8 @@ export function generateFallbackText(keys: string[], entries: Map<string, Bibtex
     const entry = entries.get(key);
     if (!entry) return key;
 
-    const author = entry.fields.get('author');
     const year = entry.fields.get('year');
-    const keySuppressed = suppressAuthorKeys?.has(key);
-
-    const list = author ? nameList(entry, 'author') : undefined;
-    const names = author ? parseAuthors(list?.names ?? author, list?.tilde) : [];
-    // A list of `others` alone gives no names (see withOthersAsEtAl)
-    const named = author && !(names.length === 1 && isOthersName(names[0]));
-
-    let text: string;
-    if (!keySuppressed && named) {
-      // The first author's family name, or an institution's whole name, as
-      // citeproc's data has it (see parseAuthors)
-      const first = names[0];
-      text = first ? first.literal ?? first.family ?? '' : author.trim();
-    } else if (keySuppressed) {
-      // suppress-author: year only, no author name
-      text = '';
-    } else {
-      // Prefer institution over raw citekey for display text (mirrors buildItemData fallback).
-      const institution = entry.fields.get('institution');
-      text = institution || key;
-    }
+    let text = suppressAuthorKeys?.has(key) ? '' : fallbackAuthor(entry) ?? (entry.fields.get('institution') || key);
 
     if (year) text += (text ? ' ' : '') + year;
 

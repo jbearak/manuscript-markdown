@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { generateCitation, orderPPr, orderRPr, generateCitationId, generateMathXml, escapeXml, generateMissingKeysXml, htmlToOoxmlRuns, generateFallbackText, bibliographyEntryAsShown, buildItemData, createCiteprocEngine, renderBibliography, renderCitationText, textElements } from './md-to-docx-citations';
 import { BibtexEntry, parseBibtex, serializeBibtex } from './bibtex-parser';
 import { parseMd, convertMdToDocx, type MdRun } from './md-to-docx';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 /** Extract and parse the CSL_CITATION JSON from a Zotero field code XML string. */
 function extractCsl(xml: string) {
@@ -1536,6 +1536,26 @@ describe('BibTeX names with groups', () => {
     const entries = parseBibtex('@book{b,\n  author = {' + author + '},\n  year = {2019}\n}\n');
     expect(generateFallbackText(['b'], entries)).toBe(expected);
   });
+
+  it('reads a long author list once across fallback citations with different prefixes', () => {
+    const time = (n: number) => {
+      const source = '@book{k, author={Jane Doe' + ' and John Smith'.repeat(n - 1) + '}, year={2000}}';
+      return fastestRun(() => {
+        const entries = parseBibtex(source);
+        let last = '';
+        for (let i = 0; i < n; i++) last = generateFallbackText(['k'], entries, undefined, undefined, ['p' + i]);
+        expect(last).toBe('(p' + (n - 1) + ' Doe 2000)');
+      });
+    };
+    expect(growthOverSixteenfold(time, 50)).toBeLessThan(GROWTH_LIMIT);
+    const entries = parseBibtex('@book{k, author={{A~B}}, year={2000}}');
+    const entry = entries.get('k')!;
+    expect(generateFallbackText(['k'], entries)).toBe('(A B 2000)');
+    entry.writtenFields!.set('author', '{{A\\textasciitilde{}B}}');
+    expect(generateFallbackText(['k'], entries)).toBe('(A~B 2000)');
+    entry.fields.set('author', 'John Smith');
+    expect(generateFallbackText(['k'], entries)).toBe('(Smith 2000)');
+  }, 30000);
 
   it('shows a group in a name without its braces in a bibliography', () => {
     const bib = '@book{b,\n  author = {Ludwig {van Beethoven} and {Barnes and Noble, Inc.}},\n  title = {T},\n  publisher = {P},\n  year = {2019}\n}\n';
