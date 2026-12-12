@@ -568,6 +568,21 @@ describe('a template header or footer', () => {
   }
   const WARNING = 'A header or footer is too large to draw on every page; the PDF leaves it out';
 
+  it('uses the supported choice in a template header before its fallback', async () => {
+    const header = '<w:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+      + '<mc:Choice Requires="w"><w:r><w:t>Current</w:t></w:r></mc:Choice>'
+      + '<mc:Fallback><w:r><w:t>Old</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>';
+    const [page] = await drawnText(await withHeaderAndFooter(header, '', 'Body.'));
+    expect(page.map(run => run.text)).toEqual(['Body.', 'Current']);
+  });
+
+  it('draws Symbol characters as Unicode and keeps Wingdings check marks', async () => {
+    const header = '<w:p><w:r><w:sym w:font="Symbol" w:char="F0A3"/><w:sym w:font="Symbol" w:char="F061"/>'
+      + '<w:sym w:font="SYMBOL" w:char="0062"/><w:sym w:font="Wingdings" w:char="F0FC"/></w:r></w:p>';
+    const [page] = await drawnText(await withHeaderAndFooter(header, '', 'Body.'));
+    expect(page.map(run => run.text).join('')).toBe('Body.≤αβ✓');
+  });
+
   it('updates mixed-case page fields in a template instead of drawing cached numbers', async () => {
     const header = '<w:p><w:fldSimple w:instr=" page "><w:r><w:t>88</w:t></w:r></w:fldSimple></w:p>';
     const footer = '<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText> Num</w:instrText>'

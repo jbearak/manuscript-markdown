@@ -157,6 +157,15 @@ const RESERVED_PREFIXES: ReadonlyMap<string, string> = new Map([['xml', XML_NAME
  *  namespace it's bound to */
 export type Scope = ReadonlyMap<string, string>;
 
+// Reading an alternative needs just the bindings for its name and its
+// Requires. Check its own declarations first, without copying the entire
+// scope around every choice that declares a namespace.
+type Lookup = Pick<Scope, 'get'>;
+function lookupIn(node: XmlNode, outer: Lookup): Lookup {
+  const attrs = node[':@'];
+  return attrs ? { get: prefix => attrs[prefix ? '@_xmlns:' + prefix : '@_xmlns'] ?? outer.get(prefix) } : outer;
+}
+
 /** The scope inside an element: the scope around it, with its own
  *  declarations, which its own name and attributes are read in too */
 export function scopeIn(node: XmlNode, outer: Scope): Scope {
@@ -172,7 +181,7 @@ export function scopeIn(node: XmlNode, outer: Scope): Scope {
  *  every document binds without declaring it (Namespaces in XML 1.0 §3),
  *  or none where it isn't bound: for the prefix of a name, or of a token of
  *  markup compatibility's lists, as Requires */
-export const namespaceOfPrefix = (prefix: string, scope: Scope): string | undefined => prefix === 'xml' ? XML_NAMESPACE : scope.get(prefix);
+export const namespaceOfPrefix = (prefix: string, scope: Lookup): string | undefined => prefix === 'xml' ? XML_NAMESPACE : scope.get(prefix);
 
 /** A prefix bound to a namespace in a scope, xml for xml's, which no other
  *  prefix can be bound to (Namespaces in XML 1.0 §3), or none where none
@@ -273,7 +282,7 @@ export interface ExpandedName { namespace: string | undefined; local: string }
 /** The namespace and local name of a qualified name in a scope: an
  *  element's without a prefix is the default namespace's, an attribute's
  *  none's, and one whose prefix isn't bound none's */
-export function expandName(qname: string, scope: Scope, attribute = false): ExpandedName {
+export function expandName(qname: string, scope: Lookup, attribute = false): ExpandedName {
   const colon = qname.indexOf(':');
   // xmlns="" leaves none
   if (colon === -1) return { namespace: attribute ? undefined : scope.get('') || undefined, local: qname };
@@ -289,9 +298,9 @@ const inNamespace = (namespace: string | undefined, namespaces: string | Readonl
 
 /** Whether a node, in a scope, is an element of one of `namespaces`, or
  *  of the one given, named `local` */
-export function isNamed(node: XmlNode, scope: Scope, namespaces: string | ReadonlySet<string>, local: string): boolean {
+export function isNamed(node: XmlNode, scope: Lookup, namespaces: string | ReadonlySet<string>, local: string): boolean {
   if (!isElement(node)) return false;
-  const name = expandName(nameOf(node), scopeIn(node, scope));
+  const name = expandName(nameOf(node), lookupIn(node, scope));
   return name.local === local && inNamespace(name.namespace, namespaces);
 }
 
@@ -541,8 +550,9 @@ const isUnderstood = (namespace: string | undefined) => namespace !== undefined 
  *  namespaces it understands (see WORD_UNDERSTOOD_NAMESPACES), xml's too,
  *  which no document declares, or else mc:Fallback, or else none (ECMA-376
  *  Part 3 §10.2). The scope around it is the one inside the alternatives */
-export function chosenBranch(alternatives: XmlNode, scope: Scope): XmlNode | undefined {
-  for (const { node: branch, scope: outer } of elementsIn(alternatives, scope)) {
+export function chosenBranch(alternatives: XmlNode, scope: Lookup): XmlNode | undefined {
+  const outer = lookupIn(alternatives, scope);
+  for (const branch of childrenOf(alternatives)) {
     if (isNamed(branch, outer, MARKUP_COMPATIBILITY, 'Choice')) {
       if (readsChoice(branch, outer)) return branch;
     } else if (isNamed(branch, outer, MARKUP_COMPATIBILITY, 'Fallback')) return branch;
@@ -553,16 +563,16 @@ export function chosenBranch(alternatives: XmlNode, scope: Scope): XmlNode | und
 /** Whether Word reads a choice in a scope where it reads none before it:
  *  where its Requires names namespaces, each one it understands, as
  *  chosenBranch has it */
-export function readsChoice(choice: XmlNode, scope: Scope): boolean {
+export function readsChoice(choice: XmlNode, scope: Lookup): boolean {
   const requires = requiresOf(choice, scope);
   return requires.length > 0 && requires.every(isUnderstood);
 }
 
 /** The namespaces a choice in a scope requires, each its Requires names by
  *  a prefix bound where the choice is, or none for one that isn't */
-export function requiresOf(choice: XmlNode, scope: Scope): Array<string | undefined> {
-  const inner = scopeIn(choice, scope);
-  return (attributeNamed(choice, scope, undefined, 'Requires') ?? '').split(/\s+/).filter(Boolean).map(prefix => namespaceOfPrefix(prefix, inner));
+export function requiresOf(choice: XmlNode, scope: Lookup): Array<string | undefined> {
+  const inner = lookupIn(choice, scope);
+  return (choice[':@']?.['@_Requires'] ?? '').split(/\s+/).filter(Boolean).map(prefix => namespaceOfPrefix(prefix, inner));
 }
 
 /** Of markup compatibility's settings in effect in an element, those of

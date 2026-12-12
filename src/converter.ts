@@ -1,7 +1,8 @@
 import JSZip from 'jszip';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
+import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
-import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, symbolFontCharacter, type XmlNode } from './omml';
+import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
@@ -3077,7 +3078,7 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   // (see normalizeTrackedMath)
   // Each name under the prefix import reads it by, where the part binds
   // its namespace to another (see canonicalPrefixes)
-  const renamed = needsCanonicalPrefixes(text);
+  const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
@@ -3257,6 +3258,39 @@ export const RUN_CONTENT: Record<string, string | null | 'object'> = {
 export function runContentShows(tag: string): boolean {
   const content = RUN_CONTENT[tag];
   return content === null || content === 'object' || content !== undefined && /[^\s\u00AD]/.test(content);
+}
+
+// Read the selected branch as part of its run, so its tabs, symbols and
+// field characters go through the same readers as the ones beside it.
+function runContent(children: XmlNode[]): XmlNode[] {
+  if (!children.some(child => child['mc:AlternateContent'] !== undefined)) return children;
+  const out: XmlNode[] = [];
+  // Word also stores text boxes as legacy pictures in the fallback.
+  // Lift the chosen drawing's boxes out for the text reader, leaving
+  // pictures outside them for drawingImages. A picture inside a text
+  // box belongs to that box alone.
+  function withoutBoxes(node: XmlNode): XmlNode {
+    if (node['w:txbxContent'] !== undefined) {
+      out.push(node);
+      return { 'w:txbxContent': [] };
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (Array.isArray(value)) return { ...node, [key]: value.map(withoutBoxes) };
+    }
+    return node;
+  }
+  function append(child: XmlNode, selected: boolean) {
+    if (child['mc:AlternateContent'] === undefined) {
+      const content = selected && child['w:drawing'] !== undefined ? withoutBoxes(child) : child;
+      out.push(content);
+      return;
+    }
+    for (const branch of asXmlNodes(child['mc:AlternateContent'])) {
+      for (const item of asXmlNodes(branch['mc:Choice'] ?? branch['mc:Fallback'])) append(item, true);
+    }
+  }
+  for (const child of children) append(child, false);
+  return out;
 }
 
 /** A run's children with each tab, non-breaking hyphen, optional hyphen
@@ -6980,7 +7014,7 @@ function parseNoteBody(
           }
         } else if (key === 'w:r') {
           let runFormatting = currentFormatting;
-          const runChildren = withCharactersAsText(asXmlNodes(node[key]));
+          const runChildren = withCharactersAsText(runContent(asXmlNodes(node[key])));
           let rPrChildren: XmlNode[] | undefined;
           for (const child of runChildren) {
             if (child['w:rPr']) {
@@ -8804,7 +8838,7 @@ export async function extractDocumentContent(
         } else if (key === 'w:r') {
           // Process run - extract formatting from w:rPr
           let runFormatting = currentFormatting;
-          const runChildren = withCharactersAsText(asXmlNodes(node[key]));
+          const runChildren = withCharactersAsText(runContent(asXmlNodes(node[key])));
           let rPrChildren: XmlNode[] | undefined;
           for (const child of runChildren) {
             if (child['w:rPr']) {

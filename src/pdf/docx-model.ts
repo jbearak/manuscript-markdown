@@ -11,6 +11,8 @@
 // Units: everything here is in points (twips / 20, half-points / 2,
 // eighths of a point / 8, EMUs / 12700).
 
+import { canonicalPrefixes } from '../import-prefixes';
+import { symbolFontCharacter } from '../symbol-font';
 import { readsAsText } from '../zip-budget';
 import JSZip from 'jszip';
 import { posix } from 'path';
@@ -194,7 +196,8 @@ const on = (node: XmlNode | undefined) => !!node && !/^(0|false|off|none)$/i.tes
 
 function parse(xml: string | undefined): XmlNode | undefined {
   if (!xml) return undefined;
-  const nodes = parseOrdered(xml);
+  let nodes = parseOrdered(xml);
+  if (nodes && xml.includes('AlternateContent')) nodes = canonicalPrefixes(nodes);
   return nodes?.find(n => !isText(n) && !nameOf(n).startsWith('?'));
 }
 
@@ -703,10 +706,12 @@ class Reader {
         }
         case 'noBreakHyphen': push({ kind: 'text', text: '‑', props, change }); break;
         case 'sym': {
-          const code = parseInt(attr(el, 'char') ?? '', 16);
+          const char = attr(el, 'char') ?? '';
+          const code = parseInt(char, 16);
           if (isFinite(code)) {
-            const c = String.fromCharCode(code >= 0xF000 ? code : code);
-            push({ kind: 'text', text: SYMBOL_BULLETS[c] ?? (code >= 0xF000 ? String.fromCharCode(code - 0xF000) : c), props, change });
+            const text = symbolFontCharacter(attr(el, 'font') ?? '', char)
+              ?? SYMBOL_BULLETS[String.fromCharCode(code)] ?? String.fromCharCode(code >= 0xF000 ? code - 0xF000 : code);
+            push({ kind: 'text', text, props, change });
           }
           break;
         }

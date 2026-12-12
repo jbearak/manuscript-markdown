@@ -15,7 +15,7 @@
 // is given one no XML has, ~w:val, so it can't take a WordprocessingML
 // name's place. Declarations stay as they were.
 
-import type { XmlNode } from './scoped-xml';
+import { chosenBranch, MARKUP_COMPATIBILITY, type XmlNode } from './scoped-xml';
 
 /** The prefix import reads each namespace by, '' for none */
 const PREFIXES = new Map<string, string>([
@@ -33,7 +33,7 @@ const PREFIXES = new Map<string, string>([
   ['http://purl.oclc.org/ooxml/drawingml/picture', 'pic'],
   ['http://schemas.microsoft.com/office/word/2010/wordml', 'w14'],
   ['http://schemas.microsoft.com/office/word/2012/wordml', 'w15'],
-  ['http://schemas.openxmlformats.org/markup-compatibility/2006', 'mc'],
+  [MARKUP_COMPATIBILITY, 'mc'],
   ['http://schemas.microsoft.com/office/drawing/2016/SVG/main', 'asvg'],
   ['urn:schemas-microsoft-com:vml', 'v'],
   ['urn:schemas-microsoft-com:office:office', 'o'],
@@ -70,7 +70,9 @@ export function needsCanonicalPrefixes(xml: string): boolean {
 
 /** `nodes`, as the parser read them with preserveOrder and attributes
  *  prefixed @_, under the prefixes import reads them by (see the file's
- *  header), as new nodes where a name changes */
+ *  header). Keep only the branch of alternate content Word reads, while
+ *  the original namespace bindings for its Requires are still in scope.
+ *  The wrapper stays so table font detection still knows about it. */
 export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
   // The namespace each prefix is bound to where the walk is, and how many
   // prefixes there bind the namespace each of import's prefixes stands
@@ -128,8 +130,12 @@ export function canonicalPrefixes(nodes: XmlNode[]): XmlNode[] {
       renamedAttributes = {};
       for (const [key, value] of Object.entries(attributes)) renamedAttributes['@_' + rename(key.slice(2), true)] = value;
     }
-    const children = node[name];
     const renamed = rename(name, false);
+    let children = node[name];
+    if (renamed === 'mc:AlternateContent') {
+      const branch = chosenBranch(node, scope);
+      children = branch ? [branch] : [];
+    }
     const out = {
       [renamed]: Array.isArray(children) ? (children as XmlNode[]).map(walk) : children,
       ...(renamedAttributes ? { ':@': renamedAttributes } : {}),
