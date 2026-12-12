@@ -181,6 +181,29 @@ describe('PDF export edge cases', () => {
     expect(doc.getPageCount()).toBe(2);
   });
 
+  it('gives auto-sized tables distinct PDF columns with and without a grid', async () => {
+    const pipe = '<!-- table-col-widths: auto -->\n\n|Alpha|Beta|Gamma|\n|---|---|---|\n|one|two|three|\n';
+    const merged = '<table data-col-widths="auto"><tr><th colspan="2">Heading</th><th>Total</th></tr>'
+      + '<tr><td>one</td><td>two</td><td>three</td></tr></table>';
+    for (const md of [pipe, merged]) {
+      const [page] = await drawnText((await convertMdToDocx(md)).docx);
+      const [one, two, three] = page.slice(-3);
+      expect(two.x - one.x).toBeCloseTo(156);
+      expect(three.x - two.x).toBeCloseTo(156);
+      expect(page.at(-4)!.x).toBeCloseTo(three.x);
+    }
+  });
+
+  it('repeats only the consecutive header rows at the start of a table', async () => {
+    const md = '<table><tr><th>Start</th></tr>' + '<tr><td>first</td></tr>'.repeat(50)
+      + '<tr><th>Later</th></tr>' + '<tr><td>second</td></tr>'.repeat(50) + '</table>';
+    const pages = await drawnText((await convertMdToDocx(md)).docx);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.every(page => page[0].text === 'Start')).toBe(true);
+    const body = pages.flatMap(page => page.slice(1).map(run => run.text));
+    expect(body).toEqual([...Array(50).fill('first'), 'Later', ...Array(50).fill('second')]);
+  });
+
   it('repeats a header row once a page, and only where a row fits below it', async () => {
     const lines = (n: number, p: string) => Array.from({ length: n }, (_, i) => p + i).join('<br>');
     // A tall header with a short row once overflowed the stack
@@ -551,6 +574,19 @@ describe('a template header or footer', () => {
       + '<w:instrText>Pages </w:instrText><w:fldChar w:fldCharType="separate"/><w:t>99</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>';
     const pages = await drawnText(await withHeaderAndFooter(header, footer, 'Body.\n\n'.repeat(50)));
     expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['1', '2'], ['2', '2']]);
+  });
+
+  it('shares the remaining header width across unsized columns and counts skipped grid positions', async () => {
+    const cell = (text: string) => '<w:tc>' + para(text) + '</w:tc>';
+    const header = '<w:tbl><w:tblGrid><w:gridCol/><w:gridCol w:w="2400"/><w:gridCol/></w:tblGrid>'
+      + '<w:tr>' + cell('A') + cell('B') + cell('C') + '</w:tr></w:tbl>';
+    const footer = '<w:tbl><w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>'
+      + cell('Middle') + '</w:tr></w:tbl>';
+    const [page] = await drawnText(await withHeaderAndFooter(header, footer, 'Body.'));
+    const [, a, b, c, middle] = page;
+    expect(b.x - a.x).toBeCloseTo(174);
+    expect(c.x - b.x).toBeCloseTo(120);
+    expect(middle.x - a.x).toBeCloseTo(156);
   });
 
   it('positions a header cell after the grid columns its row skips', async () => {
