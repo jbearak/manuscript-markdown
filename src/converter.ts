@@ -5741,7 +5741,13 @@ async function extractNotes(
     // Word usually assigns -1 and 0 to the separators. Other writers
     // can use either ID for a normal note. Only the type distinguishes them.
     const noteType = getAttr(node, 'type');
-    if (noteType === 'separator' || noteType === 'continuationSeparator' || noteType === 'continuationNotice') continue;
+    if (noteType === 'separator' || noteType === 'continuationSeparator' || noteType === 'continuationNotice') {
+      // Its citations are in the file's list too, which the next note's
+      // would read in their place
+      const skipped = node[tagName];
+      if (context?.zoteroCitations.length && Array.isArray(skipped)) citationCounter.idx += extractZoteroCitationsFromParsed(skipped).length;
+      continue;
+    }
 
     const noteChildren = node[tagName];
     if (!Array.isArray(noteChildren)) continue;

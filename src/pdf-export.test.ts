@@ -1755,6 +1755,14 @@ describe('hostile document parts', () => {
     expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
   });
 
+  it('shows a page number a hidden separator left to a legacy page number result', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const hidden = (text: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r>';
+    const body = '<w:p>' + hidden(page) + '<w:r><w:pgNum/></w:r>' + hidden('<w:fldChar w:fldCharType="end"/>') + '<w:r><w:t>after</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
+  });
+
   it('shows a page number after a hidden separator whose result has no text', async () => {
     const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
     const end = '<w:fldChar w:fldCharType="end"/>';

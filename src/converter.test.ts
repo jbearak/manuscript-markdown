@@ -9157,6 +9157,24 @@ describe('DOCX footnote extraction', () => {
     });
   }
 
+  test('a continuation notice\'s citation leaves the next note its own', async () => {
+    const field = (family: string, title: string) => {
+      const payload = JSON.stringify({
+        citationItems: [{ uris: ['http://zotero.org/users/0/items/' + family.toUpperCase()], itemData: { type: 'book', title, author: [{ family, given: 'A' }], issued: { 'date-parts': [[2020]] } } }],
+        properties: { plainCitation: '(' + family + ' 2020)' },
+      });
+      return '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN ZOTERO_ITEM CSL_CITATION ' + payload.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(' + family + ' 2020)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    };
+    const doc = wrapDocumentXml('<w:p><w:r><w:t>Body</w:t><w:footnoteReference w:id="1"/></w:r></w:p>');
+    const { markdown } = await convertDocx(await buildSyntheticDocx(doc, {
+      'word/footnotes.xml': wrapNotesXml('footnotes', '<w:footnote w:type="continuationNotice" w:id="2"><w:p>' + field('Notice', 'Skipped') + '</w:p></w:footnote>'
+        + '<w:footnote w:id="1"><w:p><w:r><w:t>See </w:t></w:r>' + field('Real', 'Kept') + '</w:p></w:footnote>'),
+    }));
+    expect(markdown).toContain('[@real2020kept]');
+    expect(markdown).not.toContain('notice2020');
+  });
+
   test('a footnote continuation notice alone leaves an endnote document in endnote mode', async () => {
     const doc = wrapDocumentXml('<w:p><w:r><w:t>Body</w:t><w:endnoteReference w:id="1"/></w:r></w:p>');
     const { markdown } = await convertDocx(await buildSyntheticDocx(doc, {

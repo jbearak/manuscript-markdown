@@ -727,7 +727,16 @@ class Reader {
           } else if (text) push({ kind: 'text', text, props, change });
           break;
         }
-        case 'pgNum': push({ kind: 'field', field: 'PAGE', props }); break;
+        case 'pgNum': {
+          // A page number a hidden separator left to its result, where
+          // this is that result, as for a result's text
+          const frame = this.fields.at(-1);
+          if (frame?.pending) {
+            paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
+            frame.pending = undefined;
+          } else push({ kind: 'field', field: 'PAGE', props });
+          break;
+        }
         case 'tab': case 'ptab': push({ kind: 'tab', props }); break;
         case 'br': case 'cr': {
           const type = attr(el, 'type');
