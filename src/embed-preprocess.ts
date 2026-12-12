@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap } from './preview/line-map';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -208,13 +208,14 @@ function unquote(s: string): string {
 
 /**
  * Render HtmlTableMeta as an HTML <table> string. Its cells' text is
- * charged to `text` first, and a table with more than is left throws
+ * checked against `text` first, and a table with more than is left throws
  * (see MAX_DOCUMENT_EMBED_TEXT): a workbook's shared string is one string
  * in each cell's run until it's written.
  */
 export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): string {
+  const countBreaks = embedLineBreaks();
+  let chars = 0;
   if (text) {
-    let chars = 0;
     for (const row of meta.rows) {
       for (const cell of row.cells) {
         for (const run of cell.runs) chars += run.text.length;
@@ -222,7 +223,6 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
       }
     }
     if (chars > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
-    text.left -= chars;
   }
   const headerRows = meta.rows.filter(r => r.header);
   const bodyRows = meta.rows.filter(r => !r.header);
@@ -239,7 +239,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
       html += '<tr>';
       for (const cell of row.cells) {
         const attrs = cellAttrs(cell);
-        html += '<th' + attrs + '>' + renderRuns(cell.runs) + '</th>';
+        html += '<th' + attrs + '>' + renderRuns(cell.runs, countBreaks) + '</th>';
       }
       html += '</tr>';
     }
@@ -252,7 +252,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
       html += '<tr>';
       for (const cell of row.cells) {
         const attrs = cellAttrs(cell);
-        html += '<td' + attrs + '>' + renderRuns(cell.runs) + '</td>';
+        html += '<td' + attrs + '>' + renderRuns(cell.runs, countBreaks) + '</td>';
       }
       html += '</tr>';
     }
@@ -260,6 +260,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
   }
 
   html += '</table>';
+  if (text) text.left -= chars;
   return html;
 }
 
@@ -276,7 +277,7 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   return attrs;
 }
 
-function renderRuns(runs: HtmlTableRun[]): string {
+function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): string {
   let html = '';
   for (const run of runs) {
     if (run.type === 'hardbreak' || run.type === 'softbreak') {
@@ -284,7 +285,8 @@ function renderRuns(runs: HtmlTableRun[]): string {
     } else if (run.type === 'paragraph') {
       html += '<br><br>';
     } else {
-      html += escapeHtml(run.text);
+      countBreaks(run.text);
+      html += escapeHtml(run.text).replace(/\r\n?|\n/g, '<br>');
     }
   }
   return html;

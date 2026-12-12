@@ -14,6 +14,16 @@ describe('HTML table metadata', () => {
     expect(hrefs('<a href=" FILE:///etc/passwd">')).toEqual([undefined]);
   });
 
+  test('reads table settings only from their own attributes', () => {
+    const [table] = extractHtmlTables('<table title="data-embed-idx=0 data-orientation=landscape data-font-size=24"'
+      + ' other-data-font="Unused" data-font="O&amp;B" data-digits="&#50;"><tr><td>2.75</td></tr></table>');
+    expect(table.embedIdx).toBeUndefined();
+    expect(table.orientation).toBeUndefined();
+    expect(table.fontSize).toBeUndefined();
+    expect(table.font).toBe('O&B');
+    expect(table.digits).toBe(2);
+  });
+
   test('parses shared numeric attributes', () => {
     const [table] = extractHtmlTables('<table data-digits="2" data-decimal-mark="midpoint" data-digit-grouping="thin-space"><tr><td>1</td></tr></table>');
     expect(table).toMatchObject({
