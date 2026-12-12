@@ -169,6 +169,11 @@ function withoutTrailingBlanks(text: string): string {
   return text.slice(0, end);
 }
 
+/** Only spaces and tabs pad a grid cell. Other spaces belong to its text. */
+export function gridCellText(text: string, first = true): string {
+  return withoutTrailingBlanks(text.replace(first ? /^[ \t]+/ : /^[ \t]/, ''));
+}
+
 export interface GridTablePreprocessResult {
   output: string;
   sourceMap: GridTableSourceMapEntry[];
@@ -314,10 +319,10 @@ function gridLine(line: string, boundaries: number[]): GridLine {
   return { chars, columns, pipes, display: at(display), index: at(index) };
 }
 
-/** Whether a line's cuts are all under + signs and end at its last |, its
- *  edge, and not at a | in its last cell's text */
+/** Both edges must be the outer pipes. A pipe inside the last cell can
+ *  line up with the final + after an edit that lengthens the cell. */
 function fitsLine(line: GridLine, cuts: number[]): boolean {
-  return !cuts.includes(-1) && cuts[cuts.length - 1] === line.pipes[line.pipes.length - 1].k;
+  return !cuts.includes(-1) && cuts[0] === line.pipes[0].k && cuts[cuts.length - 1] === line.pipes[line.pipes.length - 1].k;
 }
 
 /**
@@ -346,11 +351,12 @@ function gridLineCells(line: GridLine, boundaries: number[], layout?: 'display' 
     && (k === chars.length - 1 || /[ \t]/.test(chars[k + 1]))).length;
   let cuts = line.display;
   const byIndex = line.index;
-  const indexFits = fitsLine(line, byIndex) && (!fitsLine(line, cuts)
+  const displayFits = fitsLine(line, cuts);
+  const indexFits = fitsLine(line, byIndex) && (!displayFits
     || (layout ? layout === 'characters' : padded(byIndex) >= padded(cuts)));
-  if (indexFits || cuts.includes(-1) && !byIndex.includes(-1)) {
+  if (indexFits) {
     cuts = byIndex;
-  } else if (cuts.includes(-1) && pipes.length >= boundaries.length) {
+  } else if (!displayFits && pipes.length >= boundaries.length) {
     const last = boundaries.length - 1;
     let next = 1;
     cuts = boundaries.map((b, c) => {
@@ -358,16 +364,23 @@ function gridLineCells(line: GridLine, boundaries: number[], layout?: 'display' 
       // nearest | that leaves one for each + after
       if (c === 0) return pipes[0].k;
       if (c === last) return pipes[pipes.length - 1].k;
-      let best = next;
-      for (let p = next; p < pipes.length - (last - c); p++) {
-        if (Math.abs(pipes[p].column - b) < Math.abs(pipes[best].column - b)) best = p;
-      }
-      next = best + 1;
-      return pipes[best].k;
+      // The pipes are in column order. Once the next one is no
+      // closer, none after it can win. Keep the earlier pipe on a tie.
+      while (next + 1 < pipes.length - (last - c)
+        && Math.abs(pipes[next + 1].column - b) < Math.abs(pipes[next].column - b)) next++;
+      return pipes[next++].k;
     });
   }
   if (cuts.includes(-1)) {
-    return boundaries.slice(0, -1).map((b, c) => chars.filter((_ch, k) => columns[k] > b && columns[k] < boundaries[c + 1]).join(''));
+    // Too few pipes. Walk the display columns once, skipping every
+    // character on a boundary, including zero-width characters there.
+    let k = 0;
+    return boundaries.slice(0, -1).map((b, c) => {
+      while (k < chars.length && columns[k] <= b) k++;
+      const start = k;
+      while (k < chars.length && columns[k] < boundaries[c + 1]) k++;
+      return chars.slice(start, k).join('');
+    });
   }
   return boundaries.slice(0, -1).map((_b, c) => chars.slice(cuts[c] + 1, cuts[c + 1]).join(''));
 }
@@ -376,6 +389,22 @@ function gridLineCells(line: GridLine, boundaries: number[], layout?: 'display' 
  *  reads them, or null where they don't form one */
 export function readGridTableCells(lines: string[]): string[][] | null {
   return parseGridTable(lines)?.rows.map(row => row.cells) ?? null;
+}
+
+/** A grid too sparse to pad. An embed reports it because it would
+ *  otherwise discard the plain text left in place of the table. */
+export function gridPaddingOutgrowsContent(lines: string[], numCols = lines[0].split('+').length - 2): boolean {
+  if (numCols * lines.length <= 1_000_000) return false;
+  // Each content line takes two arrays of cuts and a string per column,
+  // even a short line like "| a |" under a border thousands of columns
+  // wide. Bound that padding before allocating it, as on Word import.
+  let positions = 0, characters = 0;
+  for (const line of lines) {
+    if (!line.trimStart().startsWith('|')) continue;
+    positions += numCols;
+    characters += line.length;
+  }
+  return positions > 1_000_000 + 4 * characters;
 }
 
 /**
@@ -396,6 +425,8 @@ function parseGridTable(lines: string[]): GridTableData | null {
   }
   if (colBoundaries.length < 2) return null;
   const numCols = colBoundaries.length - 1;
+
+  if (gridPaddingOutgrowsContent(lines, numCols)) return null;
 
   const boundaries = colBoundaries.map(b => b + indent);
   const gridLines = lines.map((line, li) => li > 0 && !GRID_TABLE_SEPARATOR_RE.test(line.trim()) ? gridLine(line, boundaries) : undefined);
@@ -432,7 +463,7 @@ function parseGridTable(lines: string[]): GridTableData | null {
           // line after the first, a paragraph's text after a line end drops,
           // as Markdown reads it, but a comment, or other text Markdown keeps
           // raw, keeps, as in a paragraph
-          const cellLines = lineCells.map((cells, k) => withoutTrailingBlanks(cells[col].replace(k === 0 ? /^[ \t]+/ : /^[ \t]/, '')));
+          const cellLines = lineCells.map((cells, k) => gridCellText(cells[col], k === 0));
 
           // Blank lines at a cell's end pad it to its row's height, as Pandoc
           // reads them, and aren't line breaks, but a backslash before them

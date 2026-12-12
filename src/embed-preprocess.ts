@@ -2,7 +2,7 @@ import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap } from './preview/line-map';
-import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
+import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
 import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
@@ -517,7 +517,9 @@ function resolveMd(data: Uint8Array): string {
   // Phase 2: Convert each block's table content to HTML.
   const outputParts: string[] = [];
   for (const block of blocks) {
-    // Convert the table content to HTML
+    if (GRID_TABLE_SEPARATOR_RE.test(block.tableLines[0].trim()) && gridPaddingOutgrowsContent(block.tableLines)) {
+      throw new Error('too many empty grid cells');
+    }
     const html = tableContentToHtml(block.tableLines.join('\n'));
     if (html) {
       // Only emit directives when the block produced a valid table

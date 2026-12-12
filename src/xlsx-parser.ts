@@ -74,6 +74,13 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
 // including the optional sheet name, before any directive uses it.
 const NAMED_CELLS = /^(?:(?:'(?:[^']|'')*'|[^'!\s,:+*/^&=<>%()\-]+)!)?\$?[a-z]+\$?\d+(?::\$?[a-z]+\$?\d+)?$/i;
 
+/** An embed's 1-based index is written in digits. Number alone would
+ *  also turn worksheet names such as "1.0" and "1E2" into indexes. */
+export function sheetIndex(sheet: string): number | undefined {
+  const index = /^\d+$/.test(sheet) ? Number(sheet) : 0;
+  return index > 0 ? index : undefined;
+}
+
 /** A defined name belongs to one sheet (zero-based Sheet), or to the
  *  workbook. Its Ref may point to a different sheet. Keep the scopes
  *  separate so a sheet's own name wins regardless of declaration order,
@@ -96,9 +103,9 @@ export function workbookNames(book: XLSX.WorkBook) {
       names.set(name, ref && NAMED_CELLS.test(ref) ? ref : null);
     }
   }
-  const rangeRef = (range: string, sheet?: string) => {
-    const idx = Number(sheet);
-    const scope = sheet === undefined ? 0 : Number.isInteger(idx) && idx >= 1 ? idx - 1 : sheets.get(sheet.toLowerCase());
+  const rangeRef = (range: string, sheet = '1') => {
+    const idx = sheetIndex(sheet);
+    const scope = idx === undefined ? sheets.get(sheet.toLowerCase()) : idx - 1;
     const name = range.toLowerCase();
     const local = scopes.get(scope)?.get(name);
     const ref = local === undefined ? scopes.get(undefined)?.get(name) : local;
@@ -267,8 +274,8 @@ function resolveSheet(wb: XLSX.WorkBook, sheet?: string): XLSX.WorkSheet {
   }
 
   // Try as 1-based index
-  const idx = Number(sheet);
-  if (Number.isInteger(idx) && idx >= 1) {
+  const idx = sheetIndex(sheet);
+  if (idx !== undefined) {
     if (idx > wb.SheetNames.length) {
       throw new Error('Sheet index ' + idx + ' out of range (workbook has ' + wb.SheetNames.length + ' sheets)');
     }

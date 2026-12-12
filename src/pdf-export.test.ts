@@ -13,7 +13,7 @@ import { GifWriter } from 'omggif';
 import { formatNumber, MAX_MARKER_LENGTH, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
 import { Layout, renderPdf } from './pdf/layout';
-import { fastestRun, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import fontkit from '@pdf-lib/fontkit';
 
 /** The names of the fonts a PDF embeds */
@@ -558,6 +558,17 @@ describe('list markers from a Word template', () => {
     const [page] = await drawnText((await convertMdToDocx(md, { templateDocx })).docx);
     return page.map(run => run.text).join('');
   }
+
+  it('keeps the parent number in a template marker when a sublist starts at 5', async () => {
+    const md = '3. Parent\n\n   5. Child\n   6. Child two\n4. Parent two\n   1. Child three';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const numbering = await zip.file('word/numbering.xml')!.async('string');
+    zip.file('word/numbering.xml', numbering.replaceAll('%2.', '%1.%2.'));
+    const templateDocx = await zip.generateAsync({ type: 'uint8array' });
+    const { docx } = await convertMdToDocx(md, { templateDocx });
+    const blocks = (await readDocx(docx)).sections[0].blocks;
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['3.', '3.5.', '3.6.', '4.', '4.1.']);
+  });
 
   it('draws bullets defined through a numbering style', async () => {
     const style = '<w:style w:type="numbering" w:styleId="MyList"><w:name w:val="MyList"/>'
@@ -1834,18 +1845,48 @@ describe('hostile document parts', () => {
     expect(await growthOverSixteenfoldAsync(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
-  it('reads shared list levels once and keeps overrides and counters local to each list', async () => {
-    const level = (label: string) => '<w:lvl w:ilvl="0"><w:lvlText w:val="' + label + '%1."/></w:lvl>';
-    const lists = Array.from({ length: 2000 }, (_, i) => '<w:num w:numId="' + (i + 1) + '"><w:abstractNumId w:val="1"/>'
-      + (i === 0 ? '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/>' + level('A') + '</w:lvlOverride>' : '') + '</w:num>');
-    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">' + level('X').repeat(2000) + level('B')
-      + '</w:abstractNum>' + lists.join('') + '</w:numbering>';
-    const body = [1, 2, 1, 2000].map(id => '<w:p><w:pPr><w:numPr><w:numId w:val="' + id + '"/></w:numPr></w:pPr></w:p>').join('');
+  it('honors a level without a start and a child that never restarts', async () => {
+    // ECMA-376 Part 1 §17.9.25 and §17.9.10
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">'
+      + '<w:lvl w:ilvl="0"><w:lvlText w:val="%1."/></w:lvl>'
+      + '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%1.%2."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const body = [0, 1, 0, 1].map(l => '<w:p><w:pPr><w:numPr><w:ilvl w:val="' + l + '"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>').join('');
     const docx = await docxOfParts(body, { 'word/numbering.xml': numbering });
-    const start = performance.now();
     const blocks = (await readDocx(docx)).sections[0].blocks;
-    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['A4.', 'B1.', 'A5.', 'B1.']);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['0.', '0.1.', '1.', '1.2.']);
+  });
+
+  it('counts a note apart from the body and honors section restarts', async () => {
+    const paragraph = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:p>';
+    const numbering = '<w:numbering ' + W + ' xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">'
+      + '<w:abstractNum w:abstractNumId="1" w15:restartNumberingAfterBreak="1">'
+      + '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const docx = await docxOfParts(paragraph + '<w:p><w:pPr>' + SECT + '</w:pPr></w:p>' + paragraph, {
+      'word/numbering.xml': numbering,
+      'word/footnotes.xml': '<w:footnotes ' + W + '><w:footnote w:id="1">' + paragraph + '</w:footnote></w:footnotes>',
+    });
+    const { sections, footnotes } = await readDocx(docx);
+    const items = [sections[0].blocks[0], sections[1].blocks[0], footnotes.get('1')![0]];
+    expect(items.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['1.', '1.', '1.']);
+  });
+
+  it('reads shared list levels once and keeps formatting local while numbering across instances', async () => {
+    const level = (label: string) => '<w:lvl w:ilvl="0"><w:lvlText w:val="' + label + '%1."/></w:lvl>';
+    const time = async (n: number) => {
+      const lists = Array.from({ length: n }, (_, i) => '<w:num w:numId="' + (i + 1) + '"><w:abstractNumId w:val="1"/>'
+        + (i === 0 ? '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/>' + level('A') + '</w:lvlOverride>' : '') + '</w:num>');
+      const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">' + level('X').repeat(n) + level('B')
+        + '</w:abstractNum>' + lists.join('') + '</w:numbering>';
+      const body = [1, 2, 1, n].map(id => '<w:p><w:pPr><w:numPr><w:numId w:val="' + id + '"/></w:numPr></w:pPr></w:p>').join('');
+      const docx = await docxOfParts(body, { 'word/numbering.xml': numbering });
+      return fastestRunAsync(async () => {
+        const blocks = (await readDocx(docx)).sections[0].blocks;
+        expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['A4.', 'B5.', 'A6.', 'B7.']);
+      });
+    };
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('shares inherited tab stops and applies local clears and replacements only to their paragraph', async () => {

@@ -974,7 +974,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						// For XLSX, validate sheet and range params
 						if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
-								const { readWorkbook, workbookNames } = require('../xlsx-parser') as typeof import('../xlsx-parser');
+								const { readWorkbook, workbookNames, sheetIndex } = require('../xlsx-parser') as typeof import('../xlsx-parser');
 								let book = workbooks.get(absPath);
 								if (!book) {
 									try {
@@ -993,8 +993,8 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								if (book instanceof Error) throw book;
 
 								if (directive.sheet) {
-									const idx = Number(directive.sheet);
-									if (Number.isInteger(idx) && idx >= 1) {
+									const idx = sheetIndex(directive.sheet);
+									if (idx !== undefined) {
 										if (idx > book.sheetCount) {
 											diagnostics.push({
 												severity: DiagnosticSeverity.Error,

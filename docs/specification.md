@@ -223,7 +223,7 @@ The three numeric settings inherit independently. An omitted per-table property 
 
 Known limit: number formatting reads a `<!--` with no `-->` after it in its paragraph, as in `a <!-- b`, as a comment that runs to the next `-->` in the document, even in a later paragraph. A number directive it covers doesn't apply, and a table it covers keeps its source format. The same holds for `a \<!-- b`, which is how import writes Word's own `<!--`. Write the text as `a &lt;!-- b` or put it in a code span, and the directive applies again.
 
-Excel cells use Excel's displayed value and number format by default; Stata cells use their display format. Percent, currency, and scientific semantics are retained. Value labels, missing values, dates, Booleans, and identifiers are not treated as ordinary numbers. Markdown and CSV/TSV cells are formatted only when the whole cell matches a strict numeric or statistical grammar; ambiguous punctuation is left unchanged. Decimal and grouping settings that use the same character are invalid.
+Excel cells use Excel's displayed value and number format by default; Stata cells use their display format. Percent, currency, and scientific semantics are retained. Value labels, missing values, dates, Booleans, and identifiers are not treated as ordinary numbers. Markdown and CSV/TSV cells are formatted only when the whole cell matches a strict numeric or statistical grammar; ambiguous punctuation is left unchanged. A pipe or grid cell containing dollar-delimited math keeps the equation as written, even when the expression contains only numbers and arithmetic signs. Decimal and grouping settings that use the same character are invalid.
 
 #### Table Font Configuration
 
@@ -633,6 +633,7 @@ Grid tables use [Pandoc grid table syntax](https://pandoc.org/MANUAL.html#extens
 - A `:` at either end of a column's `=` in the header's separator sets its alignment, as in `+:===+===:+` (left, then right); a table without a header takes them in its top line
 - Multiple content lines between separators form a single logical row with multi-line cells. Blank lines at a cell's end pad it to its row's height, as Pandoc reads them, and aren't line breaks, though a `\` before them ends its line in one
 - A cell's padding is the spaces and tabs at each line's end, the space or tab at its start, as Pandoc reads it, and all of them at the cell's start. A line after the first reads as a paragraph's line does: its text drops the spaces and tabs it starts with, but a comment over lines, or other text Markdown keeps as it is, as code, keeps them
+- A grid with far fewer cells than its border defines stays as text when its column count times its number of content lines exceeds 1,000,000 plus four times the length of those lines in UTF-16 code units. A Markdown embed reports an error for such a grid.
 - Grid tables do not support colspan or rowspan (use HTML tables for spans)
 - A grid table's lines in an HTML block, as on the lines after a `<div>` or a `</table>` before a blank line, or in a comment, are the block's text, as markdown-it reads them and a pipe table's there, and not a table, in the preview or in Word. A blank line before the table ends the block, so `<div>`, a blank line and then the table make a table
 - On round-trip, grid tables are stored with `sourceFormat: 'grid'` metadata so the format is preserved

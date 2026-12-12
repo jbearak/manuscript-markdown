@@ -433,6 +433,13 @@ describe('preprocessEmbeds — .md embed formats', () => {
     expect((await convertDocx(docx)).markdown.trim()).toBe(directive);
   });
 
+  it('reports a grid that would need millions of empty cell lines in a Markdown embed', () => {
+    const border = '+---'.repeat(1100) + '+';
+    const grid = [border, ...Array(1100).fill('| a |'), border].join('\n');
+    const resolver = makeTestResolver({ '/doc/table.md': grid });
+    expect(preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md')).toContain('too many empty grid cells');
+  });
+
   it('converts an embedded pipe table to HTML', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '| Name | Age |\n|------|-----|\n| Alice | 30 |\n| Bob | 25 |',
