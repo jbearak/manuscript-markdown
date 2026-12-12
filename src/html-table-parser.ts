@@ -276,6 +276,9 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
 function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableRow[] {
   const rows: HtmlTableRow[] = [];
   let spanEnd = 0;
+  // Where the table's <thead> groups are, whose rows are its header rows
+  // though a merge leaves one no cells of its own to say so
+  const heads = htmlElements(tableHtml, /^<(thead)(?=[\s/>])/i);
   // Similarly, nested <tr> structures are out of scope for this lightweight parser.
   // Not one in a comment, as for a table (see extractHtmlTables).
   for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments)) {
@@ -292,7 +295,7 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
           ...(cell.rowspan && cell.rowspan > 1 ? { rowspan: cell.rowspan } : {}),
           ...(cell.align ? { align: cell.align } : {}),
         })),
-        header: cells.some(c => c.isHeader)
+        header: cells.some(c => c.isHeader) || cells.length === 0 && heads.some(head => head.start <= row.start && row.end <= head.end)
       });
     }
   }

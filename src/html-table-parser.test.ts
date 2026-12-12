@@ -315,4 +315,10 @@ describe('a row a merge covers', () => {
       + '<tr><td rowspan="2">1</td></tr><tr></tr><tr><td>2</td></tr></table>');
     expect(table.rows.map(row => row.header)).toEqual([true, true, true, false, false, false]);
   });
+
+  test('stays a header row at the end of a <thead>, and a body row in a <tbody>', () => {
+    const [table] = extractHtmlTables('<table><thead><tr><th rowspan="2">Group</th></tr><tr></tr></thead>'
+      + '<tbody><tr><td rowspan="2">Data</td></tr><tr></tr></tbody></table>');
+    expect(table.rows.map(row => row.header)).toEqual([true, true, false, false]);
+  });
 });
