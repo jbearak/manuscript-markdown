@@ -33,10 +33,11 @@ import {
   type DocxGenState
 } from './md-to-docx';
 import { type GfmAlertType } from './gfm';
+import { applySectionAndBibliographyDirectives } from './md-to-docx-parse';
 import { getDisplayWidth } from './grid-table-preprocess';
 import { parseFrontmatter, serializeFrontmatter, parseColWidths, expandColWidths, colWidthsToPct } from './frontmatter';
 import { alertColorsByScheme, setDefaultColorScheme, getDefaultColorScheme, GITHUB_ALERT_COLORS, GUTTMACHER_ALERT_COLORS } from './alert-colors';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { splitCriticMarkupInMath } from './critic-math';
 
 function makeState(): DocxGenState {
@@ -256,6 +257,21 @@ describe('GFM support in Markdown→DOCX parser', () => {
 
   it('reads alerts\' markers that start a quote\'s lines', () => {
     expect(parseMd('> [!NOTE]\n> b\n> [!TIP]\n> c').map(t => t.alertType)).toEqual(['note', 'tip']);
+  });
+
+  it('splits a long run of adjacent alerts in linear time with each alert on its own lines', () => {
+    expect(parseMd('> a\n> [!NOTE] b\n> c\n> [!TIP] d').map(t => [t.alertType, t.sourceRange]))
+      .toEqual([[undefined, [0, 1]], ['note', [1, 3]], ['tip', [3, 4]]]);
+    const time = (n: number) => {
+      const text = '> [!NOTE] a\n'.repeat(n);
+      return fastestRun(() => expect(parseMd(text)).toHaveLength(n));
+    };
+    expect(growthOverSixteenfold(time, 625)).toBeLessThan(GROWTH_LIMIT);
+  });
+
+  it('keeps marker text in a heading and list items inside a quote', () => {
+    const tokens = parseMd('> # [!NOTE] heading\n>\n> - [!TIP] a\n> - [!TIP] b');
+    expect(tokens.map(t => t.runs.map(r => r.text).join(''))).toEqual(['[!NOTE] heading', '[!TIP] a', '[!TIP] b']);
   });
 
   it('does not promote nested sublist paragraph to parent list item', () => {
@@ -5944,6 +5960,18 @@ describe('alert-colors module', () => {
 
 describe('landscape sections', () => {
   describe('parseMd', () => {
+    it.each(['landscape', 'references'])('handles repeated %s markers in linear time', name => {
+      const time = (n: number) => {
+        const marker: MdToken = { type: 'paragraph', runs: [{ type: 'html_comment', text: '<!-- ' + name + ' -->' }] };
+        return fastestRun(() => {
+          const tokens = Array<MdToken>(n).fill(marker);
+          const result = applySectionAndBibliographyDirectives(tokens, false);
+          expect(result).toHaveLength(name === 'landscape' ? 2 * n : 1);
+        });
+      };
+      expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
+    });
+
     it('converts <!-- landscape --> / <!-- /landscape --> to sentinel tokens', () => {
       const md = '<!-- landscape -->\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<!-- /landscape -->';
       const tokens = parseMd(md);

@@ -136,8 +136,6 @@ function alertOcticonSvg(type: GfmAlertType): string {
   }
 }
 
-interface AlertHit { inlineIdx: number; paraOpenIdx: number; type: GfmAlertType; rest: string }
-
 /**
  * Whether children[c] can hold a task's box or an alert's marker, as GFM
  * reads one: text, not code, formatting, a link or an escaped [, that starts
@@ -152,233 +150,85 @@ function holdsMarker(children: Token[], c: number, afterBreak = false): boolean 
   return true;
 }
 
+/** Only a paragraph directly in a quote can start an alert. Looking back
+ *  for a paragraph from a heading or table cell could split the enclosing
+ *  block, or even take the quote's opener as a paragraph. Write each
+ *  paragraph once, starting a sibling quote at each subsequent marker. */
 function alertBlockquoteRule(state: StateCore): void {
-  // Each top-level quote's tokens on their own, so a splice in one moves
-  // that quote's tokens after it, not all of the document's
   const tokens = state.tokens;
   const out: Token[] = [];
-  for (let i = 0; i < tokens.length;) {
-    if (tokens[i].type !== 'blockquote_open') {
-      out.push(tokens[i++]);
+  const quotes: Token[] = [];
+  const hideLabels = getPreviewEnvironment(state).calloutLabels === false;
+  for (let i = 0; i < tokens.length; i++) {
+    const open = tokens[i];
+    if (open.type === 'blockquote_open') quotes.push(open);
+    if (open.type === 'blockquote_close') quotes.pop();
+    const quote = quotes[quotes.length - 1];
+    const inline = tokens[i + 1], close = tokens[i + 2];
+    if (!quote || open.type !== 'paragraph_open' || open.level !== quote.level + 1 ||
+        inline?.type !== 'inline' || !inline.children || close?.type !== 'paragraph_close') {
+      out.push(open);
       continue;
     }
-    let depth = 0;
-    let end = i;
-    do {
-      if (tokens[end].type === 'blockquote_open') depth++;
-      else if (tokens[end].type === 'blockquote_close') depth--;
-      end++;
-    } while (depth > 0 && end < tokens.length);
-    const quote = tokens.slice(i, end);
-    splitAlertsInQuote(state, quote);
-    pushAll(out, quote);
-    i = end;
+
+    const children = inline.children;
+    const markers: Array<{ at: number; type: GfmAlertType; rest: string }> = [];
+    for (let c = 0; c < children.length; c++) {
+      if (!children[c].content || !holdsMarker(children, c, true)) continue;
+      const marker = parseGfmAlertMarker(children[c].content);
+      if (marker) markers.push({ at: c, ...marker });
+    }
+    i += 2;
+    if (!markers.length) {
+      out.push(open, inline, close);
+      continue;
+    }
+
+    // markdown-it merges consecutive lines into one paragraph. Keep the
+    // original tokens for a single intact paragraph, including its maps.
+    const paragraph = (start: number, end: number, marker?: typeof markers[number]) => {
+      if (end < children.length && (children[end - 1]?.type === 'softbreak' || children[end - 1]?.type === 'hardbreak')) end--;
+      if (end <= start) return;
+      const whole = start === 0 && end === children.length;
+      const part = whole ? children : children.slice(start, end);
+      const first = whole ? open : Object.assign(new state.Token('paragraph_open', 'p', 1), { level: open.level });
+      const text = whole ? inline : Object.assign(new state.Token('inline', '', 0), {
+        children: part, level: inline.level, content: part.map(c => c.content).join(''),
+      });
+      const last = whole ? close : Object.assign(new state.Token('paragraph_close', 'p', -1), { level: close.level });
+      if (marker) {
+        let alert = quote;
+        if (out[out.length - 1] !== quote) {
+          const endQuote = new state.Token('blockquote_close', 'blockquote', -1);
+          alert = new state.Token('blockquote_open', 'blockquote', 1);
+          endQuote.level = alert.level = quote.level;
+          endQuote.markup = alert.markup = '>';
+          alert.map = quote.map;
+          out.push(endQuote, alert);
+        }
+        alert.meta = { ...alert.meta, gfmAlertType: marker.type, gfmAlertTitle: gfmAlertTitle(marker.type) };
+        part[marker.at - start].content = marker.rest;
+        if (hideLabels && !marker.rest) {
+          // Keep comments on a hidden label's line, without a leading
+          // break or an empty paragraph before the body.
+          const invisible = (child: Token) => child.type === 'text' && !child.content.trim()
+            || child.type === 'html_inline' && /^<!--[\s\S]*-->$/.test(child.content.trim());
+          let separator = marker.at - start + 1;
+          while (part[separator] && invisible(part[separator])) separator++;
+          if (part[separator]?.type === 'softbreak' || part[separator]?.type === 'hardbreak') part.splice(separator, 1);
+          if (part.every(invisible)) first.hidden = last.hidden = true;
+        }
+      }
+      out.push(first, text, last);
+    };
+    const firstAt = holdsMarker(children, markers[0].at) ? 0 : markers[0].at;
+    if (firstAt > 0) paragraph(0, firstAt);
+    for (let m = 0; m < markers.length; m++) {
+      paragraph(m === 0 ? firstAt : markers[m].at, markers[m + 1]?.at ?? children.length, markers[m]);
+    }
   }
   tokens.length = 0;
   pushAll(tokens, out);
-}
-
-/** Alerts in `tokens`, those of one top-level quote, marked on their quotes,
- *  with each of more than one in a quote or a paragraph in a quote of its
- *  own */
-function splitAlertsInQuote(state: StateCore, tokens: Token[]): void {
-  let i = 0;
-  while (i < tokens.length) {
-    if (tokens[i].type !== 'blockquote_open') { i++; continue; }
-    let depth = 1;
-    let closeIdx = i + 1;
-    while (closeIdx < tokens.length) {
-      if (tokens[closeIdx].type === 'blockquote_open') depth++;
-      else if (tokens[closeIdx].type === 'blockquote_close') {
-        depth--;
-        if (depth === 0) break;
-      }
-      closeIdx++;
-    }
-    if (closeIdx >= tokens.length) { i++; continue; }
-
-    // Pre-pass: when a single inline token contains multiple [!TYPE] markers
-    // (merged blockquotes without blank lines), split it into separate
-    // paragraph_open/inline/paragraph_close groups within the blockquote.
-    for (let j = i + 1; j < closeIdx; j++) {
-      const inlineToken = tokens[j];
-      const children = inlineToken.children;
-      if (inlineToken.type !== 'inline' || !children) continue;
-      // Find all child indices that are alert markers
-      const markerChildIndices: number[] = [];
-      for (let c = 0; c < children.length; c++) {
-        if (holdsMarker(children, c, true) && parseGfmAlertMarker(children[c].content)) {
-          markerChildIndices.push(c);
-        }
-      }
-      if (markerChildIndices.length === 0) continue;
-      // Single marker that IS the first text child — no split needed
-      const firstTextChildIdx = children.findIndex(c => c.type === 'text' && c.content.length > 0);
-      if (markerChildIndices.length === 1 && markerChildIndices[0] === firstTextChildIdx) continue;
-
-      // Find the paragraph_open and paragraph_close around this inline
-      let pOpenIdx = j - 1;
-      while (pOpenIdx > i && tokens[pOpenIdx].type !== 'paragraph_open') pOpenIdx--;
-      let pCloseIdx = j + 1;
-      while (pCloseIdx < closeIdx && tokens[pCloseIdx].type !== 'paragraph_close') pCloseIdx++;
-
-      // Build replacement tokens: one paragraph group per marker segment
-      const replacement: Token[] = [];
-      // Content before first marker (plain blockquote paragraph)
-      if (markerChildIndices[0] > 0) {
-        let preChildren = children.slice(0, markerChildIndices[0]);
-        // Strip trailing softbreaks
-        while (preChildren.length > 0 && preChildren[preChildren.length - 1].type === 'softbreak') preChildren = preChildren.slice(0, -1);
-        if (preChildren.length > 0) {
-          const pOpen = new state.Token('paragraph_open', 'p', 1);
-          replacement.push(pOpen);
-          const inlineTok = new state.Token('inline', '', 0);
-          inlineTok.children = preChildren;
-          inlineTok.content = preChildren.map(c => c.content || '').join('');
-          replacement.push(inlineTok);
-          replacement.push(new state.Token('paragraph_close', 'p', -1));
-        }
-      }
-      for (let m = 0; m < markerChildIndices.length; m++) {
-        const start = markerChildIndices[m];
-        const end = m + 1 < markerChildIndices.length ? markerChildIndices[m + 1] : children.length;
-        let segChildren = children.slice(start, end);
-        // Strip leading/trailing softbreaks
-        while (segChildren.length > 0 && segChildren[0].type === 'softbreak') segChildren = segChildren.slice(1);
-        while (segChildren.length > 0 && segChildren[segChildren.length - 1].type === 'softbreak') segChildren = segChildren.slice(0, -1);
-        if (segChildren.length > 0) {
-          const pOpen = new state.Token('paragraph_open', 'p', 1);
-          replacement.push(pOpen);
-          const inlineTok = new state.Token('inline', '', 0);
-          inlineTok.children = segChildren;
-          inlineTok.content = segChildren.map(c => c.content || '').join('');
-          replacement.push(inlineTok);
-          replacement.push(new state.Token('paragraph_close', 'p', -1));
-        }
-      }
-      // Replace paragraph_open/inline/paragraph_close with expanded groups
-      const removeCount = pCloseIdx - pOpenIdx + 1;
-      spliceAll(tokens, pOpenIdx, removeCount, replacement);
-      closeIdx += replacement.length - removeCount;
-      // Re-scan from current position
-      j = pOpenIdx - 1;
-    }
-
-    // Collect all top-level inline tokens that start with an alert marker.
-    // Track the paragraph_open index preceding each hit for splitting.
-    const hits: AlertHit[] = [];
-    let nestedDepth = 0;
-    for (let j = i + 1; j < closeIdx; j++) {
-      const token = tokens[j];
-      if (token.type === 'blockquote_open') { nestedDepth++; continue; }
-      if (token.type === 'blockquote_close') { nestedDepth--; continue; }
-      if (nestedDepth > 0) continue;
-      if (token.type !== 'inline' || !token.children) continue;
-      const firstTextIdx = token.children.findIndex(child => child.type === 'text' && child.content.length > 0);
-      if (!holdsMarker(token.children, firstTextIdx)) continue;
-      const parsed = parseGfmAlertMarker(token.children[firstTextIdx].content);
-      if (!parsed) continue;
-      let paraOpenIdx = j - 1;
-      while (paraOpenIdx > i && tokens[paraOpenIdx].type !== 'paragraph_open') paraOpenIdx--;
-      hits.push({ inlineIdx: j, paraOpenIdx, type: parsed.type, rest: parsed.rest });
-    }
-
-    if (hits.length === 0) { i++; continue; }
-
-    // Strip marker text from all hits. When the generated title is hidden,
-    // also remove the source-line separator so breaks mode does not render
-    // an empty first row before the authored body.
-    const hidesAlertLabels = getPreviewEnvironment(state).calloutLabels === false;
-    for (const hit of hits) {
-      const children = tokens[hit.inlineIdx].children;
-      if (!children) continue;
-      const firstTextIdx = children.findIndex(child => child.type === 'text' && child.content.length > 0);
-      if (firstTextIdx === -1) continue;
-      children[firstTextIdx].content = hit.rest;
-      if (hidesAlertLabels && hit.rest.length === 0) {
-        let separatorIndex = firstTextIdx + 1;
-        while (
-          (children[separatorIndex]?.type === 'html_inline'
-            && /^<!--[\s\S]*-->$/.test(children[separatorIndex].content.trim()))
-          || (children[separatorIndex]?.type === 'text'
-            && children[separatorIndex].content.trim().length === 0)
-        ) {
-          separatorIndex++;
-        }
-        const separator = children[separatorIndex];
-        if (separator?.type === 'softbreak' || separator?.type === 'hardbreak') {
-          children.splice(separatorIndex, 1);
-        }
-        const markerParagraphIsEmpty = children.every(child =>
-          (child.type === 'text' && child.content.trim().length === 0)
-          || (child.type === 'html_inline'
-            && /^<!--[\s\S]*-->$/.test(child.content.trim()))
-        );
-        if (markerParagraphIsEmpty) {
-          tokens[hit.paraOpenIdx].hidden = true;
-          const paragraphClose = tokens[hit.inlineIdx + 1];
-          if (paragraphClose?.type === 'paragraph_close') {
-            paragraphClose.hidden = true;
-          }
-        }
-      }
-    }
-
-    if (hits.length === 1) {
-      // Single alert — just annotate the blockquote_open
-      tokens[i].meta = {
-        ...(tokens[i].meta || {}),
-        gfmAlertType: hits[0].type,
-        gfmAlertTitle: gfmAlertTitle(hits[0].type),
-      };
-      i = closeIdx + 1;
-      continue;
-    }
-
-    // Multiple alert markers — rebuild the token segment.
-    // Collect inner tokens (between blockquote_open and blockquote_close).
-    const inner = tokens.slice(i + 1, closeIdx);
-    // Map all hit paraOpenIdx to offsets within inner (subtract i+1)
-    const allOffsets = hits.map(h => h.paraOpenIdx - (i + 1));
-
-    const rebuilt: Token[] = [];
-
-    // Content before the first alert marker becomes a plain blockquote
-    if (allOffsets[0] > 0) {
-      const bqOpen = new state.Token('blockquote_open', 'blockquote', 1);
-      bqOpen.markup = '>';
-      bqOpen.map = tokens[i].map;
-      rebuilt.push(bqOpen);
-      for (let k = 0; k < allOffsets[0]; k++) {
-        rebuilt.push(inner[k]);
-      }
-      const bqClose = new state.Token('blockquote_close', 'blockquote', -1);
-      bqClose.markup = '>';
-      rebuilt.push(bqClose);
-    }
-
-    for (let h = 0; h < hits.length; h++) {
-      const startOffset = allOffsets[h];
-      const endOffset = h + 1 < hits.length ? allOffsets[h + 1] : inner.length;
-      const bqOpen = new state.Token('blockquote_open', 'blockquote', 1);
-      bqOpen.markup = '>';
-      bqOpen.map = tokens[i].map;
-      bqOpen.meta = { gfmAlertType: hits[h].type, gfmAlertTitle: gfmAlertTitle(hits[h].type) };
-      rebuilt.push(bqOpen);
-      for (let k = startOffset; k < endOffset; k++) {
-        rebuilt.push(inner[k]);
-      }
-      const bqClose = new state.Token('blockquote_close', 'blockquote', -1);
-      bqClose.markup = '>';
-      rebuilt.push(bqClose);
-    }
-
-    // Replace original blockquote_open...blockquote_close with rebuilt
-    spliceAll(tokens, i, closeIdx - i + 1, rebuilt);
-    // Don't increment i — re-process from same position since rebuilt tokens
-    // are already annotated and won't match the hits scan again
-    i += rebuilt.length;
-  }
 }
 
 /** A display equation's fence, as VS Code's math extension reads one */
@@ -3186,38 +3036,35 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Core rule: wrap <!-- style: X -->...<!-- /style --> blocks in <div class="ms-custom-style ms-custom-style-{name}">
   md.core.ruler.after('manuscript_figures', 'manuscript_custom_style_wrap', (state: StateCore) => {
     const tokens = state.tokens;
-    // First pass (reverse): find close directives and record their indices
-    const closeIndices: number[] = [];
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const tok = tokens[i];
-      if (tok.type !== 'html_block') continue;
-      if (styleFence(tok.content || '')?.kind === 'close') closeIndices.push(i);
-    }
-    // Second pass (reverse): match opens with closes (stack-based pairing)
-    const pairedCloses = new Set<number>();
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const tok = tokens[i];
-      if (tok.type !== 'html_block') continue;
-      const fence = styleFence(tok.content || '');
-      if (fence?.kind === 'open') {
-        // Find the nearest unpaired close after this open
-        const closeIdx = closeIndices.find(ci => ci > i && !pairedCloses.has(ci));
-        if (closeIdx !== undefined) {
-          pairedCloses.add(closeIdx);
-          const safeName = fence.style.replace(/[^a-zA-Z0-9-]/g, '-');
-          const divOpen = new state.Token('html_block', '', 0);
-          divOpen.content = '<div class="ms-custom-style ms-custom-style-' + safeName + '">\n';
-          divOpen.meta = { manuscriptStyleBlock: 'open' };
-          tokens.splice(i, 1, divOpen);
-        }
-      }
-    }
-    // Replace paired closes with </div>; leave unpaired closes as-is
-    for (const ci of pairedCloses) {
+    // Pair each close with the nearest unmatched opener. Searching all
+    // closes in reverse took quadratic time and let a stray later close
+    // extend a block past its own end.
+    const opens: Array<{ at: number; style: string }> = [];
+    for (const [i, token] of tokens.entries()) {
+      if (token.type !== 'html_block') continue;
+      const fence = styleFence(token.content || '');
+      if (fence?.kind === 'open') opens.push({ at: i, style: fence.style });
+      if (fence?.kind !== 'close') continue;
+      const open = opens.pop();
+      if (!open) continue;
+      const safeName = open.style.replace(/[^a-zA-Z0-9-]/g, '-');
+      const divOpen = new state.Token('html_block', '', 0);
+      divOpen.content = '<div class="ms-custom-style ms-custom-style-' + safeName + '">\n';
+      divOpen.meta = { manuscriptStyleBlock: 'open' };
+      tokens[open.at] = divOpen;
       const divClose = new state.Token('html_block', '', 0);
       divClose.content = '</div>\n';
       divClose.meta = { manuscriptStyleBlock: 'close' };
-      tokens.splice(ci, 1, divClose);
+      tokens[i] = divClose;
+    }
+    // A cached parse can be rendered again, with or without a diagram
+    // renderer. Remember the matched blocks here so each Mermaid fence
+    // needn't scan every token before it on each render.
+    let depth = 0;
+    for (const token of tokens) {
+      if (token.meta?.manuscriptStyleBlock === 'open') depth++;
+      else if (token.meta?.manuscriptStyleBlock === 'close') depth--;
+      else if (depth && token.type === 'fence') token.meta = { ...token.meta, inStyleBlock: true };
     }
   });
 
@@ -3269,23 +3116,6 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     }
   });
 
-  // VS Code's built-in GFM renderer may replace our blockquote renderer, so use
-  // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
-  /** Whether export draws the fence at tokens[at] as a diagram: one at the
-   *  top level, not in a list, a quote or a note, and outside style blocks
-   *  (see promoteMermaidDiagrams in md-to-docx.ts). Style blocks as the
-   *  preview pairs them, which differs from export only where their
-   *  directives nest or don't close */
-  const drawsAsExport = (tokens: Token[], at: number): boolean => {
-    if (tokens[at].level !== 0) return false;
-    let depth = 0;
-    for (let i = 0; i < at; i++) {
-      const style = tokens[i].meta?.manuscriptStyleBlock;
-      if (style === 'open') depth++;
-      else if (style === 'close') depth = Math.max(0, depth - 1);
-    }
-    return depth === 0;
-  };
   // A Mermaid fence as the diagram export draws, inline, on its white
   // ground, as the printed figure, where the extension hands a renderer.
   // One that doesn't draw shows as the code it is, which export writes
@@ -3344,7 +3174,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       }
     }
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    let result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
+    let result = token.level === 0 && !token.meta?.inStyleBlock ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
     // The SVG this render's diagrams may still draw, as export's (see
     // MAX_DOCUMENT_DIAGRAM_SVG): a cached diagram is drawn again in each
@@ -3369,6 +3199,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       + '<div class="manuscript-mermaid-error">Mermaid: ' + md.utils.escapeHtml(result.error) + '</div>\n';
   };
 
+  // VS Code's built-in GFM renderer may replace our blockquote renderer, so use
+  // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
   md.core.ruler.push('manuscript_callout_labels_style', (state: StateCore) => {
     if (getPreviewEnvironment(state).calloutLabels !== false) return;
     const token = new state.Token('manuscript_style', '', 0);
