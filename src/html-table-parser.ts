@@ -275,12 +275,18 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
 
 function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableRow[] {
   const rows: HtmlTableRow[] = [];
+  let spanEnd = 0;
+  // Where the table's <thead> groups are, whose rows are its header rows
+  // though a merge leaves one no cells of its own to say so
+  const heads = htmlElements(tableHtml, /^<(thead)(?=[\s/>])/i);
   // Similarly, nested <tr> structures are out of scope for this lightweight parser.
   // Not one in a comment, as for a table (see extractHtmlTables).
   for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments)) {
     const cells = extractHtmlTableCells(row.content, comments);
-    // Invariant: rows with no cells are skipped.
-    if (cells.length > 0) {
+    // A row with no cells of its own still counts toward a rowspan.
+    // Dropping it would move the merge into the following row.
+    if (cells.length > 0 || rows.length < spanEnd) {
+      for (const cell of cells) if (cell.rowspan) spanEnd = Math.max(spanEnd, rows.length + cell.rowspan);
       rows.push({
         cells: cells.map(cell => ({
           runs: cell.runs,
@@ -289,9 +295,18 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
           ...(cell.rowspan && cell.rowspan > 1 ? { rowspan: cell.rowspan } : {}),
           ...(cell.align ? { align: cell.align } : {}),
         })),
-        header: cells.some(c => c.isHeader)
+        header: cells.some(c => c.isHeader) || cells.length === 0 && heads.some(head => head.start <= row.start && row.end <= head.end)
       });
     }
+  }
+  // A row a merge covers entirely, between header rows, is a header row
+  // too, so the header rows stay together and Word repeats them all
+  for (let i = 1; i < rows.length - 1; i++) {
+    if (rows[i].cells.length > 0 || !rows[i - 1].header) continue;
+    let next = i + 1;
+    while (next < rows.length && rows[next].cells.length === 0) next++;
+    if (rows[next]?.header) for (let k = i; k < next; k++) rows[k].header = true;
+    i = next - 1;
   }
   return rows;
 }

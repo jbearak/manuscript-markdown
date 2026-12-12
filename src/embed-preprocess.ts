@@ -1,7 +1,7 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
-import { LineMap, type LineMapSegment } from './preview/line-map';
+import { LineMap } from './preview/line-map';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
 import { realpathSync } from 'fs';
@@ -226,11 +226,15 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
   }
   const headerRows = meta.rows.filter(r => r.header);
   const bodyRows = meta.rows.filter(r => !r.header);
+  // HTML ends a rowspan at its row group's boundary. Keep the th cells
+  // in the same group as the data where an Excel merge crosses that line.
+  const sharedGroup = bodyRows.length > 0 && headerRows.some((row, i) =>
+    row.cells.some(cell => i + (cell.rowspan ?? 1) > headerRows.length));
 
   let html = '<table>';
 
   if (headerRows.length > 0) {
-    html += '<thead>';
+    html += sharedGroup ? '<tbody>' : '<thead>';
     for (const row of headerRows) {
       html += '<tr>';
       for (const cell of row.cells) {
@@ -239,11 +243,11 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
       }
       html += '</tr>';
     }
-    html += '</thead>';
+    if (!sharedGroup) html += '</thead>';
   }
 
   if (bodyRows.length > 0) {
-    html += '<tbody>';
+    if (!sharedGroup) html += '<tbody>';
     for (const row of bodyRows) {
       html += '<tr>';
       for (const cell of row.cells) {
@@ -754,7 +758,8 @@ function gridTableDataToHtml(data: GridTableData): string {
 
 /**
  * Preprocess embeds and return a LineMap tracking the line expansion.
- * Uses the same buildMapFromLines approach as other preprocessors.
+ * Use the source lines export tracks as it expands the embeds. Adjacent
+ * tables need separate anchors even when no unchanged line separates them.
  */
 export function preprocessEmbedsWithMap(
   src: string,
@@ -762,73 +767,6 @@ export function preprocessEmbedsWithMap(
   documentPath: string,
   options?: EmbedOptions,
 ): { output: string; map: LineMap } {
-  const output = preprocessEmbeds(src, resolver, documentPath, options);
-  if (output === src) return { output, map: LineMap.identity() };
-
-  const origLines = src.split('\n');
-  const outLines = output.split('\n');
-  return { output, map: buildMapFromLines(origLines, outLines) };
-}
-
-/**
- * Build a LineMap by comparing original and output line arrays.
- * Mirrors the implementation in preprocess-with-map.ts.
- */
-function buildMapFromLines(origLines: string[], outLines: string[]): LineMap {
-  if (origLines.length === outLines.length) {
-    let allMatch = true;
-    for (let i = 0; i < origLines.length; i++) {
-      if (origLines[i] !== outLines[i]) { allMatch = false; break; }
-    }
-    if (allMatch) return LineMap.identity();
-  }
-
-  const segments: LineMapSegment[] = [];
-  let oi = 0;
-  let pi = 0;
-
-  while (oi < origLines.length && pi < outLines.length) {
-    if (origLines[oi] === outLines[pi]) {
-      const segStart = pi;
-      const origStart = oi;
-      while (oi < origLines.length && pi < outLines.length && origLines[oi] === outLines[pi]) {
-        oi++;
-        pi++;
-      }
-      segments.push({ preprocessedStart: segStart, originalStart: origStart, length: pi - segStart });
-      continue;
-    }
-
-    let foundAnchor = false;
-    const origIndex = new Map<string, number>();
-    for (let oScan = oi; oScan < origLines.length; oScan++) {
-      const line = origLines[oScan];
-      if (line.trim() !== '' && !origIndex.has(line)) {
-        origIndex.set(line, oScan);
-      }
-    }
-    for (let pScan = pi; pScan < outLines.length; pScan++) {
-      if (outLines[pScan].trim() === '') continue;
-      const oMatch = origIndex.get(outLines[pScan]);
-      if (oMatch !== undefined) {
-        oi = oMatch;
-        pi = pScan;
-        foundAnchor = true;
-        break;
-      }
-    }
-
-    if (!foundAnchor) break;
-  }
-
-  if (segments.length === 0) {
-    // No unchanged anchors found — anchor all output lines to the first
-    // non-empty original line (typically the embed directive itself).
-    let anchorLine = 0;
-    for (let k = 0; k < origLines.length; k++) {
-      if (origLines[k].trim() !== '') { anchorLine = k; break; }
-    }
-    return LineMap.fromSegments([{ preprocessedStart: 0, originalStart: anchorLine, length: outLines.length }]);
-  }
-  return LineMap.fromSegments(segments);
+  const { output, lines } = preprocessEmbedsTracked(src, resolver, documentPath, 0, options);
+  return { output, map: LineMap.fromLineMappings(lines) };
 }

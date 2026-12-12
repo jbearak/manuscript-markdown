@@ -1294,6 +1294,19 @@ describe('generateParagraph', () => {
       + '</w:hyperlink><w:r><w:t xml:space="preserve"> d</w:t></w:r></w:p>');
   });
 
+  it('renumbers the hyperlink but keeps relationship IDs in the text as written', async () => {
+    const example = 'r:id="rId77" r:embed="rId88" r:link="rId99"';
+    const { docx } = await convertMdToDocx('`' + example + '` [site](https://e.com)');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    const id = /Id="(rId\d+)"[^>]*Target="https:\/\/e\.com"/.exec(rels)?.[1];
+    expect(id).toBeDefined();
+    expect(xml).toContain('<w:hyperlink r:id="' + id + '">');
+    expect(xml).toContain('<w:t>' + example + '</w:t>');
+  });
+
   it.each([
     ['two links to one place', '<a href="https://e.com">a</a><a href="https://e.com">b</a>', 2],
     ['a link with formatting', '<a href="https://e.com">a <b>b</b></a>', 1],
@@ -2413,6 +2426,20 @@ console.log('code');
     expect(document).toContain('<w:tbl>');
     expect(document).toContain('Col');
     expect(document).toContain('Val');
+  });
+
+  it('keeps a row covered by a merged cell so the next row starts in the first column', async () => {
+    const markdown = '<table><tr><td colspan="2" rowspan="2">Group</td></tr><tr></tr><tr><td>A</td><td>B</td></tr></table>';
+    const { docx } = await convertMdToDocx(markdown);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:gridCol /g)).toHaveLength(2);
+    const rows = xml.split('<w:tr>').slice(1);
+    expect(rows).toHaveLength(3);
+    expect(rows[1]).toContain('<w:vMerge/>');
+    expect(rows[2]).not.toContain('<w:vMerge/>');
+    expect(rows[2]).toContain('<w:t>A</w:t>');
+    expect(rows[2]).toContain('<w:t>B</w:t>');
   });
 
   it('exports HTML tables with colspan/rowspan to correct OOXML', async () => {

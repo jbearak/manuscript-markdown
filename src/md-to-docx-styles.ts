@@ -911,24 +911,17 @@ export function templateWithFontOverrides(
     const normalFont = normalRFonts && xmlAttribute(normalRFonts.tag, 'w:ascii');
     const bodyFontStr = normalFont ? '<w:rFonts w:ascii="' + escapeXmlAttribute(normalFont) + '" w:hAnsi="' + escapeXmlAttribute(normalFont) + '"/>' : '';
     const localSzPair = (hp: number) => '<w:sz w:val="' + hp + '"/><w:szCs w:val="' + hp + '"/>';
-    const seenIds = new Set<string>();
+    const normalToggles = new Map<FontStyleProperty, boolean>();
+    const normalTurnsOn = (property: FontStyleProperty) => {
+      if (!normalToggles.has(property)) normalToggles.set(property, turnsOn('Normal', property));
+      return normalToggles.get(property)!;
+    };
+    const replacements = new Map<string, string>();
     for (const [name, def] of Object.entries(customStyles)) {
       const sid = customStyleId(name);
-      if (seenIds.has(sid)) continue;
-      seenIds.add(sid);
-      const newStyleXml = customStyleXml(name, def, bodyFontStr, localSzPair, property => turnsOn('Normal', property));
-      // Replace existing custom style, of any type, as it's found, in its
-      // place, before what follows it as it was, whitespace or a comment,
-      // or inject new one. A copy of it under the ID Word gave it, as
-      // `Custombox` (see OwnStyle), stays till withStylesOnce, which leaves
-      // it out and points what refers to it to this one.
-      const existing = findStyleElement(xml, sid, ids, true);
-      if (existing) {
-        xml = xml.slice(0, existing.at) + newStyleXml.replace(/\n$/, '') + xml.slice(existing.at + existing.element.length);
-      } else {
-        xml = withStyleAdded(xml, newStyleXml);
-      }
+      if (!replacements.has(sid)) replacements.set(sid, customStyleXml(name, def, bodyFontStr, localSzPair, normalTurnsOn));
     }
+    xml = withCustomStyles(xml, replacements);
   }
 
   return { xml, sizedStyleIds, ids };
@@ -1154,6 +1147,46 @@ function stylesOf(stylesXml: string): Array<{ start: number; end: number; tag: s
   return styles;
 }
 
+/** Replace each custom style in place or append it. Read the template once
+ *  and copy the XML between replacements unchanged. As in findStyleElement
+ *  with anyType, an exact ID of any type wins, then the first paragraph
+ *  style matching without case. A replacement or addition is itself a
+ *  paragraph style for the next name, whose ID may differ only in case. */
+function withCustomStyles(xml: string, replacements: Map<string, string>): string {
+  const styles = stylesOf(xml);
+  const exact = new Map<string, number[]>();
+  const paragraph = new Map<string, number>();
+  styles.forEach(({ id, type }, i) => {
+    if (id === undefined) return;
+    const indices = exact.get(id) ?? [];
+    indices.push(i);
+    exact.set(id, indices);
+    if (type === 'paragraph' && !paragraph.has(id.toLowerCase())) paragraph.set(id.toLowerCase(), i);
+  });
+  const writes = new Map<number, string>();
+  let end = styles.length;
+  for (const [id, style] of replacements) {
+    const lower = id.toLowerCase();
+    // Each exact ID is requested once. A style already replaced no
+    // longer has this exact ID.
+    const first = paragraph.get(lower);
+    const i = exact.get(id)?.find(index => !writes.has(index)) ?? first ?? end++;
+    writes.set(i, style);
+    if (first === undefined || i < first) paragraph.set(lower, i);
+  }
+  let out = '', at = 0;
+  styles.forEach(({ start, end }, i) => {
+    const style = writes.get(i);
+    if (style === undefined) return;
+    out += xml.slice(at, start) + style.replace(/\n$/, '');
+    at = end;
+  });
+  out += xml.slice(at);
+  let added = '';
+  for (let i = styles.length; i < end; i++) added += writes.get(i)!;
+  return added ? withStyleAdded(out, added) : out;
+}
+
 /** What a style's content says of its formatting, as Word writes it, for
  *  comparing two: without its name, which names its copies apart, or its
  *  revision IDs (w:rsid), which Word adds as it saves, nor whitespace
@@ -1215,11 +1248,33 @@ export function ensureManuscriptStyles(xml: string): string {
  */
 export function withStylesOnce(stylesXml: string, own: OwnStyle[]): { xml: string; ids: Map<string, string> } {
   const styles = stylesOf(stylesXml);
+  // A custom style's copies match by ID or name (see isOwnStyleCopy).
+  // Keep their original order, as the first wins when no ID matches exactly.
+  // Only the two built-in manuscript styles also look for numbered copies.
+  const byId = new Map<string, number[]>();
+  const byName = new Map<string, number[]>();
+  const index = (map: Map<string, number[]>, key: string, i: number) => {
+    const matches = map.get(key);
+    if (matches) matches.push(i);
+    else map.set(key, [i]);
+  };
+  if (own.some(style => style.numbered === undefined)) {
+    styles.forEach(({ type, id, name }, i) => {
+      if (id === undefined) return;
+      index(byId, type + ' ' + id.toLowerCase(), i);
+      if (name !== undefined) index(byName, type + ' ' + name.toLowerCase(), i);
+    });
+  }
   const dropped = new Set<number>();
   const retagged = new Map<number, string>();
   const ids = new Map<string, string>();
   for (const style of own) {
-    const copies = styles.flatMap((candidate, index) => isOwnStyleCopy(candidate, style) ? [index] : []);
+    const copies = style.numbered !== undefined
+      ? styles.flatMap((candidate, index) => isOwnStyleCopy(candidate, style) ? [index] : [])
+      : [...new Set([
+        ...byId.get(style.type + ' ' + style.id.toLowerCase()) ?? [],
+        ...byName.get(style.type + ' ' + style.name.toLowerCase()) ?? [],
+      ])].sort((a, b) => a - b);
     if (copies.length === 0) continue;
     const kept = copies.find(index => styles[index].id === style.id) ?? copies[0];
     for (const index of copies) {

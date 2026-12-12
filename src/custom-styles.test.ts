@@ -6,12 +6,61 @@ import {
   customStyleId,
 } from './md-to-docx';
 import { parseFrontmatter, serializeFrontmatter, type CustomStyleDef } from './frontmatter';
-import { convertDocx } from './converter';
+import { convertDocx, extractDocumentContent } from './converter';
 import { styleFence } from './style-fence';
+import { customOwnStyle, templateWithFontOverrides, withStylesOnce } from './md-to-docx-styles';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 const twoStyles = '---\nstyles:\n  box:\n    font-style: italic\n  note:\n    font-style: bold\n---\n\n';
+
+it('looks up stored custom styles across paragraphs without reading every name again', async () => {
+  const JSZip = (await import('jszip')).default;
+  const zip = new JSZip();
+  const paragraph = '<w:p><w:pPr><w:pStyle w:val="MsCustomPullQuote"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>';
+  zip.file('word/document.xml', '<w:document><w:body>' + paragraph.repeat(200) + '</w:body></w:document>');
+  let reads = 0;
+  // Two spellings give the same ID. The first definition wins, as in export.
+  const customStyles = new Proxy({ 'Pull Quote': {}, 'pull-quote': {} }, {
+    ownKeys(target) { reads++; return Reflect.ownKeys(target); },
+  });
+  const { content } = await extractDocumentContent(zip, [], new Map(), { customStyles });
+  expect(content.filter(item => item.type === 'para' && item.customStyleName === 'Pull Quote')).toHaveLength(200);
+  expect(reads).toBeLessThan(5);
+});
+
+it('replaces and adds custom styles without rescanning the template for each', () => {
+  const time = (n: number) => {
+    const names = Array.from({ length: n }, (_, i) => 'Book Style ' + i);
+    const styles = Object.fromEntries(names.map(name => [name, { fontStyle: 'bold' }]));
+    const template = '<w:styles>' + names.map((name, i) =>
+      '<w:style w:styleId="' + (i % 2 ? 'other' + i : customStyleId(name)) + '"><w:name w:val="old' + i + '"/></w:style>'
+    ).join('') + '</w:styles>';
+    const bytes = new TextEncoder().encode(template);
+    let xml = '';
+    const elapsed = fastestRun(() => { xml = templateWithFontOverrides(bytes, {}, styles).xml; });
+    expect(xml.match(/<w:b\/>/g)).toHaveLength(n);
+    expect(xml).toContain('<w:name w:val="old1"/>');
+    expect(xml).not.toContain('<w:name w:val="old0"/>');
+    return elapsed;
+  };
+  expect(growthOverSixteenfold(time, 50)).toBeLessThan(GROWTH_LIMIT);
+});
+
+it('matches custom styles saved under other IDs without comparing every pair', () => {
+  let reads = 0;
+  const own = Array.from({ length: 200 }, (_, i) => new Proxy(customOwnStyle('Label ' + i), {
+    get(style, key) { reads++; return Reflect.get(style, key); },
+  }));
+  const xml = '<w:styles>' + own.map((style, i) =>
+    '<w:style w:styleId="Label' + i + '"><w:name w:val="' + style.name + '"/></w:style>'
+  ).join('') + '</w:styles>';
+  const result = withStylesOnce(xml, own);
+  expect(result.ids.size).toBe(own.length);
+  expect(result.ids.get('paragraph Label199')).toBe('MsCustomLabel199');
+  expect(reads).toBeLessThan(own.length * 30);
+});
+
 /** Each paragraph's style and text in the document of `docx` */
 const paragraphStyles = async (docx: Uint8Array) => {
   const JSZip = (await import('jszip')).default;
