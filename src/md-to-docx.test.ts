@@ -3674,6 +3674,14 @@ describe('Footnote parsing', () => {
 });
 
 describe('extractFootnoteDefinitions', () => {
+  it('exports all the text after Unicode separators in a footnote', async () => {
+    const JSZip = (await import('jszip')).default;
+    const note = 'First\u2028second\u2029third.';
+    const { docx } = await convertMdToDocx('Text[^n].\n\n[^n]: ' + note);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
+    expect(xml).toContain(note);
+  });
+
   it('extracts single-line definition', () => {
     const input = 'Body text.\n\n[^1]: This is a footnote.';
     const { cleaned, definitions } = extractFootnoteDefinitions(input);

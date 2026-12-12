@@ -2,7 +2,7 @@ import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
 import { scanOrientationDirectives } from '../orientation-scan';
-import { MAX_EMBED_FILE_BYTES, parseEmbedDirective } from '../embed-preprocess';
+import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective } from '../embed-preprocess';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import { readRegularFileSync } from '../regular-file';
@@ -89,7 +89,7 @@ import {
 } from './comment-language';
 import { type Frontmatter, parseFrontmatter, maskFrontmatter } from '../frontmatter';
 import { formatTableNumbers, validateTableNumberFormat } from '../table-number-format';
-import { gridTableSourceAt, preprocessGridTablesWithSourceMap, GRID_TABLE_SEPARATOR_RE } from '../grid-table-preprocess';
+import { gridTableSourceAt, preprocessGridTablesWithSourceMap } from '../grid-table-preprocess';
 import { BUNDLED_STYLE_LABELS, isCslAvailableAsync } from '../csl-loader';
 import {
 	getFrontmatterLocation,
@@ -1060,29 +1060,13 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
 							}
 						}
-						if (content !== undefined) {
-							const mdLines = content.split('\n');
-							let hasNonTableContent = false;
-							let inTable = false;
-							for (const mdLine of mdLines) {
-								const t = mdLine.trim();
-								if (t === '') continue;
-								if (/^<!--\s*table-(font-size|font|orientation|col-widths):/.test(t)) continue;
-								if (t.startsWith('<table') || t === '<table>') { inTable = true; continue; }
-								if (inTable) { if (t.includes('</table>')) inTable = false; continue; }
-								if (t.startsWith('|') && t.endsWith('|')) continue;
-								if (GRID_TABLE_SEPARATOR_RE.test(t)) continue;
-								hasNonTableContent = true;
-								break;
-							}
-							if (hasNonTableContent) {
-								diagnostics.push({
-									severity: DiagnosticSeverity.Information,
-									range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-									message: 'Embedded .md file contains non-table content (will be ignored)',
-									source: 'manuscript-markdown',
-								});
-							}
+						if (content !== undefined && hasNonTableEmbedContent(content)) {
+							diagnostics.push({
+								severity: DiagnosticSeverity.Information,
+								range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
+								message: 'Embedded .md file contains non-table content (will be ignored)',
+								source: 'manuscript-markdown',
+							});
 						}
 					} catch {
 						diagnostics.push({
