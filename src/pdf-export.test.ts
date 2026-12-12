@@ -412,7 +412,7 @@ describe('PDF export edge cases', () => {
   });
 });
 
-describe('a header or footer too large to draw on every page', () => {
+describe('a template header or footer', () => {
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
   /** A document of a few pages, its header's and footer's bodies `header` and `footer` */
@@ -431,6 +431,37 @@ describe('a header or footer too large to draw on every page', () => {
     return zip.generateAsync({ type: 'uint8array' });
   }
   const WARNING = 'A header or footer is too large to draw on every page; the PDF leaves it out';
+
+  it('draws header table rows and cells inside content controls and custom XML', async () => {
+    const control = (text: string) => '<w:sdt><w:sdtContent>' + text + '</w:sdtContent></w:sdt>';
+    const custom = (text: string) => '<w:customXml w:element="cell">' + text + '</w:customXml>';
+    const cell = (text: string) => '<w:tc>' + para(text) + '</w:tc>';
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>'
+      + control('<w:tr>' + custom(cell('First')) + cell('Second') + '</w:tr>')
+      + '<w:tr>' + cell('Third') + control(cell('Fourth')) + '</w:tr></w:tbl>';
+    const [page] = await drawnText(await withHeaderAndFooter(table, '', 'Body.'));
+    expect(page.map(run => run.text)).toEqual(['Body.', 'First', 'Second', 'Third', 'Fourth']);
+  });
+
+  it('reads and prepares a shared header once whether referenced again or inherited', async () => {
+    const zip = await JSZip.loadAsync(await withHeaderAndFooter(para('X'.repeat(3000)), '', 'Body.'));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const ref = xml.match(/<w:headerReference[^>]*\/>/)![0];
+    const section = (reference: string) => '<w:p><w:pPr><w:sectPr>' + reference + '</w:sectPr></w:pPr></w:p>';
+    zip.file('word/document.xml', xml.replace('<w:body>', '<w:body>' + section(ref) + section('').repeat(10)));
+    const model = await readDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const headers = model.sections.map(section => section.headers.default);
+    expect(headers).toHaveLength(12);
+    expect(new Set(headers).size).toBe(1);
+    const paragraph = headers[0]![0];
+    if (paragraph.kind !== 'p') throw new Error('Missing header paragraph');
+    const inlines = paragraph.inlines;
+    let reads = 0;
+    Object.defineProperty(paragraph, 'inlines', { get: () => { reads++; return inlines; } });
+    expect((await renderPdf(model)).warnings).toContain(WARNING);
+    // Once in preparation and once to check its size before drawing.
+    expect(reads).toBeLessThanOrEqual(2);
+  });
 
   // A template's header of 2,000 words, laid out and drawn on each of 200 pages, took 14 s and 2.3 GB
   it('is left out, with a warning, and a smaller one drawn', async () => {

@@ -158,6 +158,23 @@ const kids = (node: XmlNode): XmlNode[] => (node[nameOf(node)] as XmlNode[] | un
 const elements = (node: XmlNode) => kids(node).filter(n => !isText(n) && !nameOf(n).startsWith('?'));
 const child = (node: XmlNode | undefined, name: string) => node ? elements(node).find(n => local(nameOf(n)) === name) : undefined;
 const childrenNamed = (node: XmlNode | undefined, name: string) => node ? elements(node).filter(n => local(nameOf(n)) === name) : [];
+
+/** A header or footer table can wrap a row or cell in a content control
+ *  or custom XML. Descend only through those wrappers so a nested table
+ *  stays in its cell. */
+function* tableChildren(node: XmlNode, name: 'tr' | 'tc'): Iterable<XmlNode> {
+  const pending = elements(node).reverse();
+  while (pending.length) {
+    const el = pending.pop()!;
+    const tag = local(nameOf(el));
+    if (tag === name) yield el;
+    else {
+      const content = tag === 'sdt' ? child(el, 'sdtContent') : tag === 'customXml' ? el : undefined;
+      if (content) pushAll(pending, elements(content).reverse());
+    }
+  }
+}
+
 function attr(node: XmlNode | undefined, name: string): string | undefined {
   const attrs = node?.[':@'];
   if (!attrs) return undefined;
@@ -765,7 +782,7 @@ class Reader {
     }
     const grid = childrenNamed(child(tbl, 'tblGrid'), 'gridCol').map(g => (num(attr(g, 'w')) ?? 0) / 20);
     const rows: Row[] = [];
-    for (const tr of childrenNamed(tbl, 'tr')) {
+    for (const tr of tableChildren(tbl, 'tr')) {
       const trPr = child(tr, 'trPr');
       const heightEl = child(trPr, 'trHeight');
       const hv = num(attr(heightEl, 'val'));
@@ -775,7 +792,7 @@ class Reader {
         cantSplit: on(child(trPr, 'cantSplit')),
         height: hv ? { value: hv / 20, rule: attr(heightEl, 'hRule') === 'exact' ? 'exact' : 'atLeast' } : undefined,
       };
-      for (const tc of childrenNamed(tr, 'tc')) {
+      for (const tc of tableChildren(tr, 'tc')) {
         const tcPr = child(tc, 'tcPr');
         const vMerge = child(tcPr, 'vMerge');
         const tcBorders = child(tcPr, 'tcBorders');
@@ -809,7 +826,7 @@ class Reader {
   }
 }
 
-interface Part { node: XmlNode; rels: Map<string, string> }
+interface Part { node: XmlNode; rels: Map<string, string>; blocks?: Block[] }
 
 /** The blocks of a part other than the document, read with its own relationships */
 function partBlocks(reader: Reader, part: Part, node: XmlNode = part.node): Block[] {
@@ -859,7 +876,10 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
     for (const ref of childrenNamed(sectPr, name)) {
       const type = attr(ref, 'type') ?? 'default';
       const part = parts(attr(ref, 'id') ?? '');
-      if (part && (type === 'default' || type === 'first' || type === 'even')) target[type] = partBlocks(reader, part);
+      if (part && (type === 'default' || type === 'first' || type === 'even')) {
+        part.blocks ??= partBlocks(reader, part);
+        target[type] = part.blocks;
+      }
     }
   }
   const pgNumType = child(sectPr, 'pgNumType');
@@ -981,13 +1001,20 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const defaultTab = (num(attr(child(settings, 'defaultTabStop'), 'val')) ?? 720) / 20;
 
   const reader = new Reader(styles, numbering, theme, media, rels);
+  // One story per part, even when several relationships or sections
+  // name it. Page numbers are filled in later, when the page is drawn.
   const partXml = new Map<string, Part>();
+  const byPath = new Map<string, Part | undefined>();
   for (const [id, target] of rels) {
     // Not a part a template copied that its budget counted as binary (see
     // readsAsText), which XML reads whatever bytes come first
     if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '') || !readsAsText(target)) continue;
-    const node = parse(await text(target));
-    if (node) partXml.set(id, { node, rels: await readRels(target) });
+    if (!byPath.has(target)) {
+      const node = parse(await text(target));
+      byPath.set(target, node ? { node, rels: await readRels(target) } : undefined);
+    }
+    const part = byPath.get(target);
+    if (part) partXml.set(id, part);
   }
 
   const body = child(document, 'body');
