@@ -291,6 +291,8 @@ function renderRuns(runs: HtmlTableRun[]): string {
 // ---------------------------------------------------------------------------
 
 const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
+const TABLE_START = /^<table(?=[\s>]|$)/i;
+const TABLE_END = /<\/table>/i;
 
 /**
  * Preprocess embed directives in markdown source.
@@ -358,7 +360,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 
       // Tag all <table> elements in the expanded content with data-embed-idx for round-trip tracking.
       // .md embeds may produce multiple tables; all must map back to the same directive.
-      expanded = expanded.replace(/<table(?=[\s>])/g, '<table data-embed-idx="' + embedIdx + '"');
+      expanded = expanded.replace(/<table(?=[\s>])/gi, '$& data-embed-idx="' + embedIdx + '"');
       embedIdx++;
 
       // Ensure blank line before
@@ -508,7 +510,7 @@ function resolveMd(data: Uint8Array): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const blocks = extractTableBlocks(content);
+  const { blocks } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
@@ -546,26 +548,35 @@ function resolveMd(data: Uint8Array): string {
  *  HTML blocks. And whether an embed, at a line's start, in place of a
  *  line, which ends the list the line is in, leaves the code and HTML
  *  blocks after it as they are (see endsListInPlace) */
-function literalLines(lines: string[]): LiteralLines {
+function literalLines(lines: string[], includeTables = false): LiteralLines {
   const text = lines.join('\n');
   const regions = computeMarkdownRegions(text,
-    { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, exportQuotes: true });
+    { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, includeTables, exportQuotes: true });
   const { blockCodeRegions, literalHtmlRegions } = regions;
   const starts = [0];
   for (const line of lines) starts.push(starts[starts.length - 1] + line.length + 1);
   const at = (line: number): Literal => {
     if (isInsideCodeRegion(starts[line], blockCodeRegions)) return 'code';
     const region = regionAt(starts[line], literalHtmlRegions);
-    if (region && lines[line].trim().startsWith('<table')) {
-      if (!region.endsAtItsEnd && !text.slice(starts[line], region.end).includes('</table>')) return 'table';
+    if (region && TABLE_START.test(lines[line].trim())) {
+      if (!region.endsAtItsEnd && !TABLE_END.test(text.slice(starts[line], region.end))) return 'table';
     }
     return !region ? undefined : region.start === starts[line] && region.end <= starts[line + 1] ? 'alone' : 'within';
   };
-  return { at, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
+  // The outer pipes are optional on each row. Use the table markdown-it
+  // already read, up to a grid table, whose border it reads as a row too.
+  const pipeTableEnd = (line: number): number => {
+    const table = regionAt(starts[line], regions.tableRegions);
+    if (!table || table.start !== starts[line]) return line;
+    let end = line + 2;
+    while (starts[end] < table.end && !GRID_TABLE_SEPARATOR_RE.test(lines[end].trim())) end++;
+    return end;
+  };
+  return { at, pipeTableEnd, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
-interface LiteralLines { at: (line: number) => Literal; inPlace: (line: number) => boolean }
+interface LiteralLines { at: (line: number) => Literal; inPlace: (line: number) => boolean; pipeTableEnd: (line: number) => number }
 
 interface TableBlock {
   directives: string[];
@@ -575,11 +586,12 @@ interface TableBlock {
 /**
  * Scan markdown content and extract table blocks with their preceding directives.
  */
-function extractTableBlocks(content: string): TableBlock[] {
+function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean } {
   const lines = content.split('\n');
   const blocks: TableBlock[] = [];
   let pendingDirectives: string[] = [];
-  const literal = literalLines(lines);
+  const literal = literalLines(lines, true);
+  let hasNonTableContent = false;
   let i = 0;
 
   while (i < lines.length) {
@@ -589,6 +601,7 @@ function extractTableBlocks(content: string): TableBlock[] {
     // a block holds only part of, which the HTML table's case below reads
     const where = literal.at(i);
     if (where === 'code' || where === 'within' || (where === 'alone' && !TABLE_DIRECTIVE_RE.test(lines[i].trim()))) {
+      if (lines[i].trim()) hasNonTableContent = true;
       pendingDirectives = [];
       i++;
       continue;
@@ -610,11 +623,11 @@ function extractTableBlocks(content: string): TableBlock[] {
     }
 
     // HTML table block
-    if (trimmed.startsWith('<table') || trimmed === '<table>') {
+    if (TABLE_START.test(trimmed)) {
       const tableLines: string[] = [];
       while (i < lines.length) {
         tableLines.push(lines[i]);
-        if (lines[i].trim().includes('</table>')) {
+        if (TABLE_END.test(lines[i])) {
           i++;
           break;
         }
@@ -640,35 +653,32 @@ function extractTableBlocks(content: string): TableBlock[] {
       if (tableLines.length >= 3) {
         blocks.push({ directives: pendingDirectives, tableLines });
         pendingDirectives = [];
+      } else {
+        hasNonTableContent = true;
       }
       continue;
     }
 
-    // Pipe table (starts and ends with |)
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      const tableLines: string[] = [];
-      while (i < lines.length) {
-        const t = lines[i].trim();
-        if (t.startsWith('|') && t.endsWith('|')) {
-          tableLines.push(lines[i]);
-          i++;
-        } else {
-          break;
-        }
-      }
-      if (tableLines.length >= 2) {
-        blocks.push({ directives: pendingDirectives, tableLines });
-        pendingDirectives = [];
-      }
+    const end = literal.pipeTableEnd(i);
+    if (end > i) {
+      blocks.push({ directives: pendingDirectives, tableLines: lines.slice(i, end) });
+      pendingDirectives = [];
+      i = end;
       continue;
     }
 
     // Non-table content — discard any pending directives
+    hasNonTableContent = true;
     pendingDirectives = [];
     i++;
   }
 
-  return blocks;
+  return { blocks, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
+}
+
+/** Use the same table boundaries for the editor's diagnostic and the embed. */
+export function hasNonTableEmbedContent(content: string): boolean {
+  return extractTableBlocks(normalizeNewlines(content)).hasNonTableContent;
 }
 
 /**
@@ -677,7 +687,7 @@ function extractTableBlocks(content: string): TableBlock[] {
  */
 function tableContentToHtml(tableContent: string): string | null {
   // If already HTML, return as-is
-  if (tableContent.trim().startsWith('<table')) {
+  if (TABLE_START.test(tableContent.trim())) {
     return tableContent.trim();
   }
 

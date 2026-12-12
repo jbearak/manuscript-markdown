@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -301,6 +301,62 @@ describe('preprocessEmbeds', () => {
 // ---------------------------------------------------------------------------
 
 describe('preprocessEmbeds — .md embed formats', () => {
+  it('reports only the content outside embedded tables and their directives', () => {
+    const tables = '<!-- table-digits: 2 -->\r\nName | Age\r\n--- | ---\r\nAlice | 30\r\n\r\n<TABLE><tr><td>End</td></tr></TABLE>';
+    expect(hasNonTableEmbedContent(tables)).toBe(false);
+    expect(hasNonTableEmbedContent(tables + '\r\n\r\nAfter.')).toBe(true);
+    expect(hasNonTableEmbedContent('Left | Right')).toBe(true);
+  });
+
+  it('keeps the grid table immediately after a pipe table separate', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': 'A | B\n--- | ---\n1 | 2\n+---+---+\n| C | D |\n+===+===+\n| 3 | 4 |\n+---+---+',
+    });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
+    expect(html).toContain('<th>C</th>');
+    expect(html).not.toContain('+---');
+  });
+
+  it('embeds pipe tables and rows without outer pipes', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': 'Intro.\n\n<!-- table-font-size: 10 -->\n\nName | Age\n--- | ---\nAlice | 30\n\n| Name | Age |\n|---|---|\nBob | 25\n| Eve | 40 |\n\nAfter.',
+    });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
+    expect(html).toContain('<!-- table-font-size: 10 -->');
+    for (const name of ['Alice', 'Bob', 'Eve']) expect(html).toContain('<td>' + name + '</td>');
+    expect(html).not.toContain('Intro.');
+    expect(html).not.toContain('After.');
+  });
+
+  it('embeds mixed-case HTML tables and stops at their closing tags', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': '<TABLE class="data">\n\n<TR><TD>First</TD></TR>\n</Table>\n\nSkip this.\n\n<table><tr><td>Second</td></tr></TABLE>\n\nSkip that.',
+    });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html.match(/data-embed-idx="0"/g)).toHaveLength(2);
+    expect(html).toContain('First');
+    expect(html).toContain('Second');
+    expect(html).not.toContain('Skip');
+  });
+
+  it('exports both tables and recovers their shared embed directive once', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const JSZip = (await import('jszip')).default;
+    const embedResolver = makeTestResolver({
+      '/doc/table.md': 'Name | Age\n--- | ---\nAlice | 30\n\n<TABLE>\n<TR><TD>First cell</TD></TR>\n</Table>',
+    });
+    const directive = '<!-- embed: table.md -->';
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath: '/doc/file.md' });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tbl>/g)).toHaveLength(2);
+    expect(xml).toContain('Alice');
+    expect(xml).toContain('First cell');
+    expect((await convertDocx(docx)).markdown.trim()).toBe(directive);
+  });
+
   it('converts an embedded pipe table to HTML', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '| Name | Age |\n|------|-----|\n| Alice | 30 |\n| Bob | 25 |',

@@ -14,6 +14,11 @@ function listed(html: string): Array<[string, string]> {
 }
 
 describe('notes in the preview', () => {
+  test('keeps the text after Unicode separators in a note', () => {
+    const note = 'First\u2028second\u2029third.';
+    expect(render('Text[^n].\n\n[^n]: ' + note)).toContain('<p>' + note + '</p>');
+  });
+
   test('a reference is a link to its note, listed at the end, and back', () => {
     const html = render('Text[^1].\n\n[^1]: The *note*.\n');
     expect(html).toContain('<p>Text<sup class="manuscript-markdown-footnote-ref" id="mm-fnref-1-1" data-footnote="mm-fn-1"><a href="#mm-fn-1">1</a></sup>.</p>');

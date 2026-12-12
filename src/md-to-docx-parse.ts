@@ -1448,7 +1448,9 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
       keptLines.push(i);
       continue;
     }
-    const defMatch = line.match(/^\[\^([a-zA-Z0-9_-]+)\]:\s?(.*)/);
+    // Only LF ends a source line. A Unicode line or paragraph separator
+    // in the note is text, and a plain dot would drop everything after it.
+    const defMatch = line.match(/^\[\^([a-zA-Z0-9_-]+)\]:[ \t]?(.*)/s);
     if (defMatch) {
       finishDefinition();
       currentLabel = defMatch[1];
