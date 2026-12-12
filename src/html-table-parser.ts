@@ -16,6 +16,18 @@ import {
  *  and gigabytes to embed */
 export const MAX_EMBED_CELLS = 100_000;
 
+// Each line break becomes a Word run. Count them across the table before
+// splitting a field or expanding a shared workbook string or value label.
+export function embedLineBreaks() {
+  let breaks = 0;
+  return (text: string) => {
+    const newline = /\r\n?|\n/g;
+    while (newline.test(text)) {
+      if (++breaks > MAX_EMBED_CELLS) throw new Error('The table has too many line breaks to embed (limit ' + MAX_EMBED_CELLS + ')');
+    }
+  };
+}
+
 /** Most bytes all of a document's embeds may read, each time one is read
  *  again: a workbook's as it inflates. A table's cells are bounded, but a
  *  directive is a line, so one can repeat a file that costs seconds to read
@@ -247,53 +259,24 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
     if (rows.length > 0 || comments.length > 0) {
       const meta: HtmlTableMeta = { rows, start: table.start, end: table.end };
       if (comments.length > 0) meta.comments = comments;
-      const fontSizeMatch = attrs.match(/data-font-size\s*=\s*["']?(\d+(?:\.\d+)?)["']?/i);
-      if (fontSizeMatch) {
-        const n = parseFloat(fontSizeMatch[1]);
-        if (isFinite(n) && n > 0) meta.fontSize = n;
-      }
-      // data-font regex: separate double-quoted and single-quoted branches so that
-      // apostrophes inside double-quoted values (e.g. "O'Brien Sans") are preserved.
-      // After extraction the value is HTML-entity-decoded and whitespace-normalized.
-      const fontMatch = attrs.match(/data-font\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"]+))/i);
-      const fontVal = fontMatch ? (fontMatch[1] ?? fontMatch[2] ?? fontMatch[3]) : undefined;
-      if (fontVal) {
-        const normalized = decodeHtmlAttribute(fontVal).trim().replace(/\s+/g, ' ');
-        if (normalized) meta.font = normalized;
-      }
-      // data-orientation: "landscape" or "portrait"
-      // Uses separate quote branches (like data-font) so whitespace-padded values are handled.
-      const orientMatch = attrs.match(/data-orientation\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"]+))/i);
-      const orientVal = (orientMatch?.[1] ?? orientMatch?.[2] ?? orientMatch?.[3])?.trim().toLowerCase();
-      if (orientVal === 'landscape' || orientVal === 'portrait') meta.orientation = orientVal;
-      // data-col-widths: "2,1,1", "equal", "auto", etc.
-      const colWidthsMatch = attrs.match(/data-col-widths\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"]+))/i);
-      const colWidthsVal = (colWidthsMatch?.[1] ?? colWidthsMatch?.[2] ?? colWidthsMatch?.[3])?.trim();
-      if (colWidthsVal) {
-        const parsed = parseColWidthsAttr(colWidthsVal);
-        if (parsed) meta.colWidths = parsed;
-      }
-      // data-embed-idx: integer index set by embed preprocessing for round-trip
-      const embedIdxMatch = attrs.match(/data-embed-idx\s*=\s*["']?(\d+)["']?/i);
-      if (embedIdxMatch) {
-        const idx = parseInt(embedIdxMatch[1], 10);
-        if (Number.isFinite(idx)) meta.embedIdx = idx;
-      }
-      const digitsMatch = attrs.match(/data-digits\s*=\s*["']?([^\s"'>]+)["']?/i);
-      if (digitsMatch) {
-        const parsed = parseTableDigits(digitsMatch[1]);
-        if (parsed !== undefined) meta.digits = parsed;
-      }
-      const decimalMatch = attrs.match(/data-decimal-mark\s*=\s*["']?([^\s"'>]+)["']?/i);
-      if (decimalMatch) {
-        const parsed = parseTableDecimalMark(decimalMatch[1]);
-        if (parsed) meta.decimalMark = parsed;
-      }
-      const groupingMatch = attrs.match(/data-digit-grouping\s*=\s*["']?([^\s"'>]+)["']?/i);
-      if (groupingMatch) {
-        const parsed = parseTableDigitGrouping(groupingMatch[1]);
-        if (parsed) meta.digitGrouping = parsed;
-      }
+      const attr = (name: string) => extractAttr(attrs, name);
+      const size = Number(/^\d+(?:\.\d+)?/.exec(attr('data-font-size')?.trim() ?? '')?.[0]);
+      if (Number.isFinite(size) && size > 0) meta.fontSize = size;
+      const font = attr('data-font')?.trim().replace(/\s+/g, ' ');
+      if (font) meta.font = font;
+      const orientation = attr('data-orientation')?.trim().toLowerCase();
+      if (orientation === 'landscape' || orientation === 'portrait') meta.orientation = orientation;
+      const widths = attr('data-col-widths')?.trim();
+      const parsed = widths && parseColWidthsAttr(widths);
+      if (parsed) meta.colWidths = parsed;
+      const embed = attr('data-embed-idx')?.trim();
+      if (embed && /^\d+$/.test(embed) && Number.isSafeInteger(Number(embed))) meta.embedIdx = Number(embed);
+      const digits = parseTableDigits(attr('data-digits') ?? '');
+      if (digits !== undefined) meta.digits = digits;
+      const decimal = parseTableDecimalMark(attr('data-decimal-mark') ?? '');
+      if (decimal) meta.decimalMark = decimal;
+      const grouping = parseTableDigitGrouping(attr('data-digit-grouping') ?? '');
+      if (grouping) meta.digitGrouping = grouping;
       tables.push(meta);
     }
   }

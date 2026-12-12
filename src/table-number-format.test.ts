@@ -7,6 +7,13 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 
 describe('table number formatting', () => {
+  test('ignores numeric settings and raw cell values quoted in another attribute', () => {
+    const table = '<table title="data-digits=0 example"><tr><td>2.75</td></tr></table>';
+    expect(formatTableNumbers(table).output).toBe(table);
+    const cell = '<table data-digits="1"><tr><td title="data-mm-kind=number data-mm-raw=444 example">2.75</td></tr></table>';
+    expect(formatTableNumbers(cell).output).toBe(cell.replace('2.75', '2.8'));
+  });
+
   test('formats each cell when HTML leaves out closing tags', () => {
     const html = '<table><thead><tr><th>Mean<th>SD<tbody><tr><td>1.24<td>3.46<tr><td>7.89</td><td>0.12</table>';
     expect(formatTableNumbers(html, { digits: 1 }).output)

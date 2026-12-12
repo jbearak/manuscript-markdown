@@ -1,10 +1,10 @@
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
-import type { HtmlTableCellSource } from './html-table-parser';
+import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
 import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { maxOf, pushAll } from './arrays';
 import type { LineEdit } from './line-map';
-import { decodeHtmlAttribute, decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
+import { decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
 import { isGfmDisallowedRawHtml } from './gfm';
 import {
   MAX_TABLE_DIGITS,
@@ -829,10 +829,7 @@ function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], 
 }
 
 function parseHtmlTableFormat(openingTag: string): Partial<TableNumberFormat> {
-	const attr = (name: string): string | undefined => {
-		const match = openingTag.match(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\\\'([^\\\']*)\\\'|([^\\s>]+))', 'i'));
-		return match ? decodeHtmlAttribute(match[1] ?? match[2] ?? match[3]) : undefined;
-	};
+	const attr = (name: string) => extractAttr(openingTag, name);
 	return {
 		digits: parseTableDigits(attr('data-digits') ?? ''),
 		decimalMark: parseTableDecimalMark(attr('data-decimal-mark') ?? ''),
@@ -1203,10 +1200,7 @@ function formatIndexedHtmlRange(source: string, start: number, end: number, form
 }
 
 function parseHtmlCellSource(openingTag: string): HtmlTableCellSource | undefined {
-	const attr = (name: string): string | undefined => {
-		const match = openingTag.match(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\\\'([^\\\']*)\\\'|([^\\s>]+))', 'i'));
-		return match ? decodeHtmlAttribute(match[1] ?? match[2] ?? match[3]) : undefined;
-	};
+	const attr = (name: string) => extractAttr(openingTag, name);
 	const kind = parseHtmlTableCellSourceKind(attr('data-mm-kind'));
 	if (!kind) return undefined;
 	const rawText = attr('data-mm-raw');

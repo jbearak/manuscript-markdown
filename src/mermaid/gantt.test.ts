@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import { withClock } from './clock';
 import { formatDate, parseDate } from './gantt-dates';
 import { MAX_TASKS, parseGantt, type GanttChart } from './gantt-parse';
@@ -181,6 +182,16 @@ describe('Gantt charts: reading', () => {
     expect(task(c, 'B')).toMatchObject({ vert: true, end: t('2017-02-28') });
     expect(c.tasks.slice(2).map(x => x.end - x.start)).toEqual([2 * 864e5, 11 * 864e5, 90 * 6e4, 30 * 6e4, 30e3, 500, t('2014-02-01') - t('2014-01-01'), 0]);
   });
+
+  it('looks up excluded dates without scanning the calendar for each day of each task', () => {
+    const time = (n: number) => {
+      const dates = Array.from({ length: n }, (_, i) => new Date(Date.UTC(2025, 0, 1 + 3 * i)).toISOString().slice(0, 10));
+      const tasks = Array.from({ length: 8 }, (_, i) => 'Task ' + i + ' : 2025-01-01, ' + n + 'd');
+      const source = 'gantt\nexcludes ' + dates.join(',') + '\n' + tasks.join('\n');
+      return fastestRun(() => parseGantt(source));
+    };
+    expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
 
   it('extends a task past excluded days, and draws it to before them where it ends on them', () => {
     const c = parse('dateFormat YYYY-MM-DD\nexcludes weekends\nexcludes 2014-01-21\nDone :done, des1, 2014-01-06, 2014-01-08\nActive :active, des2, 2014-01-09, 3d\nFuture :des3, after des2, 5d\nShort :2014-01-09, 2d');

@@ -13476,6 +13476,29 @@ describe('Hyphens, symbols and carriage returns', () => {
     }
   });
 
+  test('reads just the first supported choice or fallback of alternate content', async () => {
+    const run = (text: string) => '<w:r><w:t>' + text + '</w:t></w:r>';
+    const alternatives = (choices: string, fallback = '') => '<alt:AlternateContent>' + choices
+      + (fallback ? '<alt:Fallback>' + fallback + '</alt:Fallback>' : '') + '</alt:AlternateContent>';
+    const choice = (text: string) => '<alt:Choice Requires="ext">' + text + '</alt:Choice>';
+    const unsupported = '<alt:Choice xmlns:ext="urn:unknown" Requires="ext">' + run('unused') + '</alt:Choice>';
+    const xml = wrapDocumentXml('<w:p xmlns:alt="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+      + ' xmlns:ext="http://schemas.microsoft.com/office/word/2010/wordml">'
+      + alternatives(unsupported + choice(run('North')) + choice(run('East')), run('South'))
+      + '<w:r>' + alternatives(choice('<w:tab/><w:t>West</w:t>'), '<w:t>East</w:t>') + '</w:r>'
+      + alternatives(unsupported, run('!')) + alternatives(unsupported) + '</w:p>');
+    expect(strip((await convertDocx(await buildSyntheticDocx(xml))).markdown)).toBe('North\tWest!');
+  });
+
+  test('keeps the text of a Word drawing with a legacy text box fallback exactly once', async () => {
+    const box = '<w:txbxContent><w:p><w:r><w:t>Label</w:t></w:r></w:p></w:txbxContent>';
+    const xml = wrapDocumentXml('<w:p><w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+      + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml">'
+      + '<mc:Choice Requires="wps"><w:drawing><wps:txbx>' + box + '</wps:txbx></w:drawing></mc:Choice>'
+      + '<mc:Fallback><w:pict><v:textbox>' + box.replace('Label', 'Old label') + '</v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>');
+    expect(strip((await convertDocx(await buildSyntheticDocx(xml))).markdown)).toBe('Label');
+  });
+
   test('reads a Symbol font character as the Unicode one it shows', async () => {
     // Word writes one picked from the Symbol font as a w:sym, which import
     // dropped, so p ≤ 0.05 came back p  0.05. One from another font, as
@@ -21631,6 +21654,20 @@ describe('round-trip regression: an image\'s alt text', () => {
   const attr = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   /** The alt text of the document's image, as Word's descr has it */
   const descr = async (docx: Uint8Array) => /descr="([^"]*)"/.exec(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))?.[1];
+
+  test('keeps an image inside a chosen text box once, with its own alt text', async () => {
+    const zip = await JSZip.loadAsync(await toWord('![Map](image.png){width=100 height=100}'));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace(/<w:drawing>.*?<\/w:drawing>/s, picture =>
+      '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+      + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">'
+      + '<w:drawing><wp:anchor><wp:docPr name="Box" descr="Outer"/><a:graphic><a:graphicData><wps:wsp><wps:txbx>'
+      + '<w:txbxContent><w:p><w:r><w:t>Label</w:t>' + picture + '</w:r></w:p></w:txbxContent>'
+      + '</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent>'));
+    const md = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
+    expect(md).toContain('Label');
+    expect(md.match(/!\[.*?\]/g)).toEqual(['![Map]']);
+  });
 
   test.each([
     ['a $', 'a $b', 'a \\$b', ' x$ y'],

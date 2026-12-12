@@ -272,6 +272,21 @@ describe('XML read by namespace', () => {
     expect(compatibilityProblems([effectiveSectPr(sectPr, around)], EXPORT_CONTEXT)).toEqual([]);
   });
 
+  it('looks up the prefixes an alternate needs without copying the surrounding declarations', () => {
+    const { node } = root('<mc:AlternateContent xmlns:mc="' + MARKUP_COMPATIBILITY + '">'
+      + '<mc:Choice Requires="w x" xmlns:x="' + W14 + '"/><mc:Fallback/></mc:AlternateContent>');
+    let copies = 0;
+    const outer = new Proxy(new Map([['w', W]]), {
+      get(target, key) {
+        if (key === Symbol.iterator) copies++;
+        const value = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    expect(nameOf(chosenBranch(node, outer)!)).toBe('mc:Choice');
+    expect(copies).toBe(0);
+  });
+
   it('takes, of markup compatibility\'s alternatives, the first choice that needs only what Word understands, or else the fallback, or else none', () => {
     const alternatives = (xml: string) => parseOrdered('<mc:AlternateContent xmlns:mc="' + MARKUP_COMPATIBILITY + '" xmlns:x="urn:x">' + xml + '</mc:AlternateContent>')![0];
     const chosen = (xml: string) => {

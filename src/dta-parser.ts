@@ -11,7 +11,7 @@ import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
 import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
-import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
+import { embedLineBreaks, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
@@ -55,11 +55,14 @@ export function parseDta(
   // --- Determine header and body rows ---
   const headerCount = directive.headers;
   // Charged once the table is built, so one refused leaves the rest
+  const countBreaks = embedLineBreaks();
   let written = 0;
   const format = (cell: Cell, c: number): FormattedCell => {
     const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
     written += formatted.chars + (formatted.sourceFormat?.length ?? 0);
     if (text && written > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+    countBreaks(formatted.html);
+    formatted.html = formatted.html.replace(/\r\n?|\n/g, '<br>');
     return formatted;
   };
 

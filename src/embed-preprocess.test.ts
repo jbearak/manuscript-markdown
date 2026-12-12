@@ -145,6 +145,39 @@ describe('preprocessEmbeds', () => {
     expect(asked).toEqual([['/doc/big.csv', MAX_EMBED_FILE_BYTES]]);
   });
 
+  it.each(['xlsx', 'dta'])('keeps line breaks and following rows in a .%s cell in HTML and Word', async ext => {
+    const { writeDta } = await import('@jbearak/dta-parser');
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const values = ['North & West\n\nSouth', 'East'];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['region'], ...values.map(v => [v])]), 'S');
+    const data = ext === 'xlsx' ? new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+      : writeDta({ variables: [{ name: 'region', type: 'str30', values }] });
+    const resolver: EmbedResolver = { readFile: () => data, resolveRelative: (_base, rel) => '/doc/' + rel };
+    const md = '<!-- embed: data.' + ext + ' -->';
+    const documentPath = '/doc/test.md';
+    const html = preprocessEmbeds(md, resolver, documentPath);
+    expect(html).toContain('North &amp; West<br><br>South');
+    expect(preprocessEmbeds(md, resolver, documentPath, { cellBudget: { left: 4 } })).toContain('cells and line breaks');
+    const { docx } = await convertMdToDocx(md, { embedResolver: resolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tr>/g)).toHaveLength(3);
+    expect(xml.match(/<w:br\/>/g)).toHaveLength(2);
+    expect(xml).toMatch(/North &amp; West.*South.*East.*<\/w:tbl>/s);
+  });
+
+  it('limits line breaks across shared workbook strings without charging a refused table', () => {
+    const wb = XLSX.utils.book_new();
+    const values = Array.from({ length: 5 }, () => ['a' + '\n'.repeat(25000)]);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(values), 'S');
+    const data = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', bookSST: true }));
+    const resolver: EmbedResolver = { readFile: () => data, resolveRelative: () => '/doc/data.xlsx' };
+    const cellBudget = { left: 200000, text: 200000 };
+    expect(preprocessEmbeds('<!-- embed: data.xlsx -->', resolver, '/doc/test.md', { cellBudget })).toContain('too many line breaks');
+    expect(cellBudget.text).toBe(200000);
+  });
+
   it('replaces a CSV embed with an HTML table', () => {
     const resolver = makeTestResolver({
       '/doc/data.csv': 'Name,Age\nAlice,30\nBob,25',
