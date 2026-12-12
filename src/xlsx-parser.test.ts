@@ -75,6 +75,21 @@ describe('parseXlsx', () => {
     expect(meta.rows[0].cells[0].runs[0].text).toBe('B');
   });
 
+  it('uses a version number as a sheet name for both cells and local names', () => {
+    const data = buildXlsx([['First']], {
+      sheetName: 'First', extraSheets: [{ name: '1.0', data: [['Version']] }],
+      definedNames: [
+        { name: 'Costs', ref: '$A$1', sheet: 'First', scope: 0 },
+        { name: 'Costs', ref: '$A$1', sheet: '1.0', scope: 1 },
+      ],
+    });
+    const read = (sheet: string, range?: string) => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
+    expect([read('1.0'), read('1.0', 'Costs'), read('1', 'Costs'), read('02')]).toEqual(['Version', 'Version', 'First', 'Version']);
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(index.rangeRef('Costs', '1.0')).toBe("'1.0'!$A$1");
+    expect(() => read('1e0')).toThrow('Sheet "1e0" not found');
+  });
+
   it('auto-detects the bounding rectangle when no range specified', () => {
     // Create a sheet with data not starting at A1
     const wb = XLSX.utils.book_new();

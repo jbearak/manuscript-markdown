@@ -2,7 +2,7 @@ import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table
 import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { separatorAlign, type TableAlign } from './grid-table-preprocess';
+import { gridCellText, separatorAlign, type TableAlign } from './grid-table-preprocess';
 import { maxOf } from './arrays';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
 import { hasNonXmlCharacter } from './xml-parser';
@@ -609,7 +609,7 @@ function parseGridRow(line: string): string[] | null {
   if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) {
     return null;
   }
-  return trimmed.slice(1, -1).split('|').map(cell => cell.trim());
+  return trimmed.slice(1, -1).split('|').map(cell => gridCellText(cell));
 }
 
 // Simplified grid-table parser for Expand/Compact Table (single-line cells only).

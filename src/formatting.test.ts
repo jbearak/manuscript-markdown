@@ -507,6 +507,13 @@ describe('Formatting Module Property Tests', () => {
 });
 
 describe('grid table support for Expand Table and Compact Table', () => {
+  it('keeps nonbreaking and ideographic spaces at grid cell edges', () => {
+    const input = '+-----+-----+\n|\u00a0A\u00a0  | B\u3000 |\n+-----+-----+';
+    for (const command of [reflowTable, compactTable]) {
+      expect(command(input).newText.split('\n')[1]).toBe('| \u00a0A\u00a0 | B\u3000 |');
+    }
+  });
+
   it('reflowTable expands Pandoc-style grid tables while preserving separator style', () => {
     const input = [
       '+-------+----+',

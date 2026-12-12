@@ -34,7 +34,7 @@ import {
 } from './md-to-docx';
 import { type GfmAlertType } from './gfm';
 import { applySectionAndBibliographyDirectives } from './md-to-docx-parse';
-import { getDisplayWidth } from './grid-table-preprocess';
+import { getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
 import { parseFrontmatter, serializeFrontmatter, parseColWidths, expandColWidths, colWidthsToPct } from './frontmatter';
 import { alertColorsByScheme, setDefaultColorScheme, getDefaultColorScheme, GITHUB_ALERT_COLORS, GUTTMACHER_ALERT_COLORS } from './alert-colors';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
@@ -839,6 +839,29 @@ describe('parseMd grid tables', () => {
     // The | nearest the last + was in the cell's text, before the line's edge
     const table = parseMd('+-----+\n| a|     |\n+-----+').find(t => t.type === 'table');
     expect(table?.rows?.map(row => row.cells.map(cell => cell.runs.map(run => run.text).join('')))).toEqual([['a|']]);
+  });
+
+  it('keeps the rest of the last grid cell when a pipe in code lines up with the last +', () => {
+    const grid = '+---+---+\n| a | `x|y` |\n+---+---+';
+    const table = parseMd(grid).find(t => t.type === 'table');
+    expect(table?.rows?.[0].cells[1].runs[0]).toMatchObject({ text: 'x|y', code: true });
+  });
+
+  it.each(['missing', 'extra'])('reads a grid line with %s pipes in linear time', kind => {
+    const time = (n: number) => {
+      const border = '+---'.repeat(n) + '+';
+      const row = '| a '.repeat(n - 1) + (kind === 'missing' ? '    |' : '  | ' + '|a'.repeat(n) + '|');
+      const lines = [border, row, border];
+      expect(readGridTableCells(lines)?.[0].length).toBe(n);
+      return fastestRun(() => readGridTableCells(lines));
+    };
+    expect(growthOverSixteenfold(time, 512)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('leaves a grid as written if a wide border would create millions of empty cell lines', () => {
+    const border = '+---'.repeat(1100) + '+';
+    const grid = [border, ...Array(1100).fill('| a |'), border].join('\n');
+    expect(preprocessGridTables(grid) === grid).toBe(true);
   });
 
   it('reads a grid table with no padding, as Compact Table wrote one', () => {

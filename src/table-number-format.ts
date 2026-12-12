@@ -6,6 +6,7 @@ import { maxOf, pushAll } from './arrays';
 import type { LineEdit } from './line-map';
 import { decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
 import { isGfmDisallowedRawHtml } from './gfm';
+import { computeDollarMathRegions, DOCX_DOLLAR_MATH_OPTIONS } from './math-delimiters';
 import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import {
   MAX_TABLE_DIGITS,
@@ -1268,6 +1269,10 @@ function encodeHtmlText(value: string): string {
 function formatMarkdownCell(text: string, format: TableNumberFormat, warnings: string[],
   definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
   if (text.includes('](') || text.includes('][')) return text;
+  // Arithmetic can consist entirely of statistical punctuation. Leave
+  // equations to the math reader, but still format currency amounts.
+  if (text.indexOf('$') !== text.lastIndexOf('$')
+    && computeDollarMathRegions(text, undefined, DOCX_DOLLAR_MATH_OPTIONS).length) return text;
   if ((definitions || documentDefinitions) && text.includes('[')) {
     for (const match of text.matchAll(/\[([^\[\]]+)\]/g)) {
       const label = normalizeReference(match[1]);

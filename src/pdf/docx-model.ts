@@ -19,7 +19,8 @@ import { posix } from 'path';
 import { pushAll } from '../arrays';
 import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
-import { MAX_STYLE_CHAIN, xmlNumberId, xmlTwips } from '../xml-elements';
+import { MAX_STYLE_CHAIN, xmlNumberId, xmlOn, xmlTwips } from '../xml-elements';
+import { wordListCounter, type NumberingInstances, type WordListCounter } from '../word-list-counter';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -337,17 +338,17 @@ function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
 
 // --- Numbering ---
 
-interface Level { start: number; format: string; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
+interface Level { start: number; restart?: number; format: string; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
 
 /** Whether `ilvl` is a list level Word has, 0 to 8: Numbering.next counts
  *  every level up to a paragraph's, and one of 3 × 10^8 took 7 s and 4 GB */
 const isListLevel = (ilvl: number) => Number.isInteger(ilvl) && ilvl >= 0 && ilvl <= 8;
 
-function readLevels(abstract: XmlNode): Map<number, Level> {
-  const levels = new Map<number, Level>();
+function readLevels(abstract: XmlNode): Map<string, Level> {
+  const levels = new Map<string, Level>();
   for (const lvl of childrenNamed(abstract, 'lvl')) {
     const ilvl = num(attr(lvl, 'ilvl')) ?? 0;
-    if (isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
+    if (isListLevel(ilvl)) levels.set(String(ilvl), readLevel(lvl));
   }
   return levels;
 }
@@ -355,10 +356,13 @@ function readLevels(abstract: XmlNode): Map<number, Level> {
 // An instance can override just the number format, leaving the marker
 // text and other settings to the abstract level. Word ignores a start in
 // the override's level. Only startOverride changes it (see templateListLevels).
-function readLevel(lvl: XmlNode, base?: Level): Level {
+function readLevel(lvl: XmlNode, base?: Level, override = false): Level {
   const suff = attr(child(lvl, 'suff'), 'val');
   return {
-    start: base?.start ?? num(attr(child(lvl, 'start'), 'val')) ?? 1,
+    start: base?.start ?? num(attr(child(lvl, 'start'), 'val')) ?? 0,
+    // Word ignores lvlRestart in an override ([MS-OI29500] 2.1.282 b),
+    // one that adds a level the abstract hasn't too
+    restart: override ? base?.restart : num(attr(child(lvl, 'lvlRestart'), 'val')),
     format: attr(child(lvl, 'numFmt'), 'val') ?? base?.format ?? 'decimal',
     text: attr(child(lvl, 'lvlText'), 'val') ?? base?.text ?? '',
     jc: attr(child(lvl, 'lvlJc'), 'val') ?? base?.jc ?? 'left',
@@ -404,13 +408,17 @@ const SYMBOL_BULLETS: Record<string, string> = { '': '•', '': '▪', '�
 export const MAX_MARKER_LENGTH = 1000;
 
 class Numbering {
-  private nums = new Map<string, { levels: Map<number, Level>; starts: Map<number, number> }>();
-  private counters = new Map<string, number[]>();
+  private nums = new Map<string, Map<string, Level>>();
+  private instances: NumberingInstances = new Map();
+
+  counter(): WordListCounter {
+    return wordListCounter(this.nums, this.instances);
+  }
 
   constructor(root: XmlNode | undefined, styles: Styles) {
     if (!root) return;
     const abstracts = new Map<string, XmlNode>();
-    const levelsByAbstract = new Map<XmlNode, Map<number, Level>>();
+    const levelsByAbstract = new Map<XmlNode, Map<string, Level>>();
     const links = new Map<XmlNode, string>();
     const definitions = new Map<string, XmlNode>();
     for (const a of childrenNamed(root, 'abstractNum')) {
@@ -446,34 +454,33 @@ class Numbering {
       let base = levelsByAbstract.get(abstract);
       if (!base) levelsByAbstract.set(abstract, base = readLevels(abstract));
       const levels = new Map(base);
-      const starts = new Map<number, number>();
+      const overrides = new Map<string, number>();
       for (const override of childrenNamed(n, 'lvlOverride')) {
         const ilvl = num(attr(override, 'ilvl')) ?? 0;
+        if (!isListLevel(ilvl)) continue;
+        const key = String(ilvl);
         const start = num(attr(child(override, 'startOverride'), 'val'));
-        if (start !== undefined) starts.set(ilvl, start);
+        if (start !== undefined) overrides.set(key, start);
         const lvl = child(override, 'lvl');
-        if (lvl && isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl, base.get(ilvl)));
+        if (lvl) levels.set(key, readLevel(lvl, base.get(key), true));
       }
-      this.nums.set(id, { levels, starts });
+      this.nums.set(id, levels);
+      this.instances.set(id, {
+        abstractNumId: xmlNumberId(attr(abstract, 'abstractNumId') ?? ''),
+        restartsAfterBreak: xmlOn(attr(abstract, 'restartNumberingAfterBreak')),
+        overrides,
+      });
     }
   }
 
   level(numId: string, ilvl: number): Level | undefined {
-    return this.nums.get(numId)?.levels.get(ilvl);
+    return this.nums.get(numId)?.get(String(ilvl));
   }
 
   /** The marker of the next paragraph in list `numId` at level `ilvl` */
-  next(numId: string, ilvl: number): string | undefined {
-    const list = this.nums.get(numId);
-    const level = list?.levels.get(ilvl);
-    if (!list || !level) return undefined;
-    let counts = this.counters.get(numId);
-    if (!counts) { counts = []; this.counters.set(numId, counts); }
-    for (let l = 0; l <= ilvl; l++) {
-      if (counts[l] === undefined) counts[l] = (list.starts.get(l) ?? list.levels.get(l)?.start ?? 1) - (l === ilvl ? 1 : 0);
-    }
-    counts[ilvl]++;
-    counts.length = ilvl + 1;
+  next(numId: string, ilvl: number, count: WordListCounter): string | undefined {
+    const level = this.level(numId, ilvl);
+    if (!level || !count(numId, ilvl)) return undefined;
     // None longer than MAX_MARKER_LENGTH, built no further than that: each
     // paragraph of the list repeats it, and a template's lvlText of 7 MB on
     // 10 items took minutes
@@ -485,7 +492,8 @@ class Numbering {
     const text = level.text.replace(/%([1-9])/g, (_, d: string) => {
       if (length > MAX_MARKER_LENGTH) return '';
       const l = Number(d) - 1;
-      const n = formatNumber(counts![l] ?? list.levels.get(l)?.start ?? 1, list.levels.get(l)?.format ?? 'decimal');
+      const referenced = this.level(numId, l);
+      const n = referenced ? formatNumber(count.current(numId, l) ?? referenced.start, referenced.format) : '1';
       length += n.length;
       return n;
     });
@@ -570,7 +578,8 @@ function computedField(instruction: string): 'PAGE' | 'NUMPAGES' | undefined {
 }
 
 class Reader {
-  fields: FieldFrame[] = [];
+  private fields: FieldFrame[] = [];
+  readonly count: WordListCounter;
 
   constructor(
     private styles: Styles,
@@ -578,8 +587,23 @@ class Reader {
     private theme: Theme,
     private media: Map<string, Uint8Array>,
     /** The relationships of the part being read: a drawing's r:embed is one of its own part's */
-    public rels: Map<string, string>,
-  ) {}
+    private rels: Map<string, string>,
+    count?: WordListCounter,
+  ) {
+    this.count = count ?? numbering.counter();
+  }
+
+  /** A list counter of its own, as for the notes of one notes part */
+  listCounter(): WordListCounter {
+    return this.numbering.counter();
+  }
+
+  /** Fields belong to the story that contains them, and list counters
+   *  too, but where `count` is shared, as Word counts a list's items
+   *  across all the notes of a part */
+  partBlocks(part: Part, node: XmlNode = part.node, count?: WordListCounter): Block[] {
+    return new Reader(this.styles, this.numbering, this.theme, this.media, part.rels, count).blocks(node);
+  }
 
   baseRun(): RunProps {
     const props = defaultRunProps();
@@ -636,7 +660,7 @@ class Reader {
     applyRPr(markProps, child(pPr, 'rPr'), this.theme);
 
     if (level && numId) {
-      const text = this.numbering.next(numId, ilvl);
+      const text = this.numbering.next(numId, ilvl, this.count);
       if (text !== undefined) {
         const numProps = { ...run };
         applyRPr(numProps, level.rPr, this.theme);
@@ -920,20 +944,6 @@ class Reader {
 
 interface Part { node: XmlNode; rels: Map<string, string>; blocks?: Block[] }
 
-/** The blocks of a part other than the document, read with its own relationships */
-function partBlocks(reader: Reader, part: Part, node: XmlNode = part.node): Block[] {
-  const outer = reader.rels, outerFields = reader.fields;
-  reader.rels = part.rels;
-  // Each story has its own fields: one left open in a header ends with it
-  reader.fields = [];
-  try {
-    return reader.blocks(node);
-  } finally {
-    reader.rels = outer;
-    reader.fields = outerFields;
-  }
-}
-
 /** How a section numbers its notes, `name` footnotePr or endnotePr
  *  (ECMA-376 Part 1 §17.11.11, §17.11.17 to §17.11.20): each property its
  *  section's, else the document's, in settings.xml, else Word's default.
@@ -969,7 +979,7 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
       const type = attr(ref, 'type') ?? 'default';
       const part = parts(attr(ref, 'id') ?? '');
       if (part && (type === 'default' || type === 'first' || type === 'even')) {
-        part.blocks ??= partBlocks(reader, part);
+        part.blocks ??= reader.partBlocks(part);
         target[type] = part.blocks;
       }
     }
@@ -1123,6 +1133,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
       const sectPr = child(child(el, 'pPr'), 'sectPr');
       if (sectPr && blocks.length > before) {
         sections.push({ ...readSection(sectPr, reader, id => partXml.get(id), settings), blocks });
+        reader.count.sectionBreak();
         blocks = [];
       }
     }
@@ -1141,10 +1152,11 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     const root = parse(await text(part));
     if (!root) return map;
     const own: Part = { node: root, rels: await readRels(part) };
+    const count = reader.listCounter();
     for (const note of childrenNamed(root, name)) {
       const type = attr(note, 'type');
       if (type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice') continue;
-      map.set(xmlNumberId(attr(note, 'id') ?? ''), partBlocks(reader, own, note));
+      map.set(xmlNumberId(attr(note, 'id') ?? ''), reader.partBlocks(own, note, count));
     }
     return map;
   };

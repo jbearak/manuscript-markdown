@@ -7,6 +7,22 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 
 describe('table number formatting', () => {
+  test('leaves equations intact alongside dollar amounts in pipe and grid cells', async () => {
+    const pipe = '|A|B|\n|---|---|\n|$0.25+0.25$|$3.75|';
+    const grid = '+-------------+-------+\n| $0.25+0.25$ | $3.75 |\n+-------------+-------+';
+    const markdown = '---\ntable-digits: 0\n---\n\n' + pipe + '\n\n' + grid;
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    expect(html.split('$0.25+0.25$')).toHaveLength(3);
+    expect(html.split('$4')).toHaveLength(3);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml.match(/<m:oMath>.*?<\/m:oMath>/g)?.map(math => math.replace(/<[^>]+>/g, '')))
+      .toEqual(['0.25+0.25', '0.25+0.25']);
+    expect(xml.match(/<w:t>\$4<\/w:t>/g)).toHaveLength(2);
+  });
+
   test('leaves numeric link destinations and reference labels intact', () => {
     const table = '| A | B |\n| --- | --- |\n| [12](34) | [12][34] |\n| 1.5 | 2.45 |\n\n[34]: /report';
     expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replace('2.45', '2.5'));
