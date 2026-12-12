@@ -12,7 +12,8 @@ import JSZip from 'jszip';
 import { GifWriter } from 'omggif';
 import { formatNumber, MAX_MARKER_LENGTH, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
-import { renderPdf } from './pdf/layout';
+import { Layout, renderPdf } from './pdf/layout';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import fontkit from '@pdf-lib/fontkit';
 
 /** The names of the fonts a PDF embeds */
@@ -196,6 +197,23 @@ describe('PDF export edge cases', () => {
     expect(performance.now() - start).toBeLessThan(10000);
     expect((await PDFDocument.load(pdf)).getPageCount()).toBeGreaterThan(5);
   }, 120000);
+
+  it('lays out a paragraph with many leading runs of spaces in linear time', async () => {
+    const model = await readDocx((await convertMdToDocx('x')).docx);
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    const p = model.sections[0].blocks[0];
+    if (p.kind !== 'p' || p.inlines[0].kind !== 'text') throw new Error('Expected a text paragraph');
+    const space = { ...p.inlines[0], text: ' ' };
+    const time = (n: number) => {
+      const block = { ...p, inlines: [...Array(n).fill(space), ...p.inlines] };
+      return fastestRun(() => {
+        expect(layout.items([block], 468).filter(item => item.type === 'line')).toHaveLength(1);
+      });
+    };
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
+  });
 
   // Characters with no width, as combining marks in Liberation Serif, kept
   // a split measuring ever longer prefixes: 4,000 of them took 20 s
