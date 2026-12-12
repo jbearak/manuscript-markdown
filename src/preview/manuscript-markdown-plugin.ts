@@ -173,8 +173,12 @@ function alertBlockquoteRule(state: StateCore): void {
 
     const children = inline.children;
     const markers: Array<{ at: number; type: GfmAlertType; rest: string }> = [];
+    // Formatting or a link open from an earlier line holds a marker as
+    // text, as export reads an italic marker as text
+    let formatting = 0;
     for (let c = 0; c < children.length; c++) {
-      if (!children[c].content || !holdsMarker(children, c, true)) continue;
+      formatting += children[c].nesting;
+      if (formatting > 0 || !children[c].content || !holdsMarker(children, c, true)) continue;
       const marker = parseGfmAlertMarker(children[c].content);
       if (marker) markers.push({ at: c, ...marker });
     }
@@ -203,7 +207,11 @@ function alertBlockquoteRule(state: StateCore): void {
           alert = new state.Token('blockquote_open', 'blockquote', 1);
           endQuote.level = alert.level = quote.level;
           endQuote.markup = alert.markup = '>';
-          alert.map = quote.map;
+          // From the marker's line, for scroll sync, the lines before it
+          // in the paragraph each ending at a break
+          let line = open.map?.[0];
+          if (line !== undefined) for (let c = 0; c < marker.at; c++) if (children[c].type === 'softbreak' || children[c].type === 'hardbreak') line++;
+          alert.map = line !== undefined && quote.map ? [line, quote.map[1]] : quote.map;
           out.push(endQuote, alert);
         }
         alert.meta = { ...alert.meta, gfmAlertType: marker.type, gfmAlertTitle: gfmAlertTitle(marker.type) };
@@ -3039,9 +3047,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     // Pair each close with the nearest unmatched opener. Searching all
     // closes in reverse took quadratic time and let a stray later close
     // extend a block past its own end.
-    const opens: Array<{ at: number; style: string }> = [];
+    // Each container's openers on their own, so a closer in a quote or
+    // list item leaves an opener outside it for its own closer
+    const containers: Array<Array<{ at: number; style: string }>> = [[]];
     for (const [i, token] of tokens.entries()) {
+      if (token.nesting === 1) containers.push([]);
+      else if (token.nesting === -1 && containers.length > 1) containers.pop();
       if (token.type !== 'html_block') continue;
+      const opens = containers[containers.length - 1];
       const fence = styleFence(token.content || '');
       if (fence?.kind === 'open') opens.push({ at: i, style: fence.style });
       if (fence?.kind !== 'close') continue;

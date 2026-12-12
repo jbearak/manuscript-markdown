@@ -91,9 +91,11 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
   it('checks style blocks once when rendering many Mermaid fences from cached tokens', () => {
     const md = createMarkdownItWithPlugin();
     const fence = '```mermaid\nx\n```\n';
-    const tokens = md.parse('<!-- style: X -->\n\n' + fence + '\n<!-- /style -->\n\n' + fence.repeat(100), {});
+    const inside = '```mermaid\ninside\n```\n';
+    const tokens = md.parse('<!-- style: X -->\n\n' + inside + '\n<!-- /style -->\n\n' + fence.repeat(100), {});
     let draws = 0;
-    md.manuscriptDiagrams = () => { draws++; return { ok: false, error: 'example' }; };
+    const drawn: string[] = [];
+    md.manuscriptDiagrams = (source: string) => { draws++; drawn.push(source); return { ok: false, error: 'example' }; };
     let reads = 0;
     const counted = new Proxy(tokens, {
       get(target, key, receiver) {
@@ -103,7 +105,28 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
     });
     md.renderer.render(counted, md.options, {});
     expect(draws).toBe(100);
+    expect(drawn.some(source => source.includes('inside'))).toBe(false);
     expect(reads).toBeLessThan(10 * tokens.length);
+  });
+
+  it('pairs a style\'s closer only in its own container', () => {
+    const html = renderWithPlugin('<!-- style: X -->\n\nfirst\n\n> <!-- /style -->\n\nsecond\n\n<!-- /style -->\n\nafter');
+    expect(html).toMatch(/second<\/p>\s*<\/div>\s*<p>after<\/p>/);
+    const quote = html.slice(html.indexOf('<blockquote'), html.indexOf('</blockquote>'));
+    expect(quote).toContain('<!-- /style -->');
+  });
+
+  it('keeps an alert marker literal in formatting from the line before', () => {
+    const html = renderWithPlugin('> *`x`\n> [!NOTE] body*');
+    expect(html).toContain('[!NOTE]');
+    expect(html).not.toContain('markdown-alert');
+  });
+
+  it('gives an alert split from a quote the line of its marker', () => {
+    const md = createMarkdownItWithPlugin();
+    const tokens = md.parse('> Plain.\n> [!NOTE] body', {});
+    const quotes = tokens.filter(token => token.type === 'blockquote_open');
+    expect(quotes.map(quote => quote.map?.[0])).toEqual([0, 1]);
   });
 
   describe('GFM alerts', () => {
