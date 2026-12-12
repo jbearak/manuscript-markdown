@@ -82,6 +82,8 @@ export interface CiteprocEngine {
   makeCitationCluster(items: CiteprocCitationItem[]): string;
   makeBibliography(): [CiteprocBibliographyMeta, string[]] | false | null;
   updateItems(ids: string[]): unknown;
+  /** Registration itself renders citations for disambiguation. */
+  registrationRefused?: boolean;
   /** citeproc-js internal: the style's in-cluster sort keys. makeCitationCluster
    *  sorts whenever these are non-empty; it has no "unsorted" option. */
   citation_sort?: { tokens: unknown[] };
@@ -358,65 +360,144 @@ function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
   return citeproc.parseXml(readableStyleXml(text));
 }
 
-/** The elements citeproc writes out for `style`: each in its layouts and
- *  sort keys, and for each macro call the elements of the macro it names,
- *  with theirs, and so on, or in any macro, whichever is more, as a macro
- *  of a thousand elements called a thousand times is a million. Of a
- *  choose, only its largest branch, which is the most it writes, as a
- *  style's conditions write one branch of many. Infinity where macros call
- *  each other in a cycle, or nest deeper than the stack */
-function macroExpansion(style: CslNode): number {
+/** One expansion, before citeproc builds its output. Count literals and
+ *  uses of each field separately so an abstract a style never prints costs
+ *  nothing, and a long title costs only the items that have it. */
+interface Expansion {
+  elements: number;
+  literal: number;
+  uses: Map<string, number>;
+}
+
+function expansion(): Expansion {
+  return { elements: 0, literal: 0, uses: new Map() };
+}
+
+function addExpansion(to: Expansion, from: Expansion, largest = false): void {
+  const combine = (a: number, b: number) => largest ? Math.max(a, b) : a + b;
+  to.elements = combine(to.elements, from.elements);
+  to.literal = combine(to.literal, from.literal);
+  for (const [key, count] of from.uses) to.uses.set(key, combine(to.uses.get(key) ?? 0, count));
+  // Keep a chain of macros introducing new variable names from making
+  // ever larger maps. CSL has fewer than this many different variables.
+  if (to.uses.size > 256) throw new Error('Too many CSL variables');
+}
+
+/** The elements citeproc writes out for a style, including each macro
+ *  body at each call, and the text they can print. Keep the maximum of
+ *  each cost across a choose's branches, only one of which runs. */
+function macroExpansion(style: CslNode) {
   const isNode = (n: unknown): n is CslNode => typeof n === 'object' && n !== null && typeof (n as CslNode).name === 'string';
   const bodies = new Map<string, CslNode>();
-  const findMacros = (node: CslNode) => {
+  const terms = new Map<string, number>();
+  let longestTerm = 0, nameSeparator = 0, initials = 0;
+  const nameParts = new Map<string, number>();
+  const findMacros = (node: CslNode, term?: string) => {
+    const attrs = node.attrs ?? {};
+    if (node.name === 'term' && typeof attrs.name === 'string') term = attrs.name;
+    // A name's decorations and separators can recur for every author,
+    // and the string after an initial for each word of a given name.
+    const length = (key: string) => typeof attrs[key] === 'string' ? attrs[key].length : 0;
+    initials = Math.max(initials, length('initialize-with'));
+    nameSeparator = Math.max(nameSeparator, length('name-delimiter'), length('names-delimiter'), length('sort-separator'));
+    if (node.name === 'name' || node.name === 'names') {
+      nameSeparator = Math.max(nameSeparator, length('delimiter') + length('prefix') + length('suffix'));
+    }
+    // Each part's affixes print for every name, a given name's and a
+    // family name's both, so they add up, the longest of each part
+    if (node.name === 'name-part') {
+      const part = typeof attrs.name === 'string' ? attrs.name : '';
+      nameParts.set(part, Math.max(nameParts.get(part) ?? 0, length('prefix') + length('suffix')));
+    }
     for (const child of node.children ?? []) {
-      if (!isNode(child)) continue;
+      if (!isNode(child)) {
+        if (term && typeof child === 'string') {
+          terms.set(term, Math.max(terms.get(term) ?? 0, child.length));
+          longestTerm = Math.max(longestTerm, child.length);
+        }
+        continue;
+      }
       if (child.name === 'macro' && typeof child.attrs?.name === 'string') {
-        // Two of a name: which one citeproc writes out isn't this to say
         if (bodies.has(child.attrs.name)) throw new Error('Macro ' + child.attrs.name + ' defined twice');
         bodies.set(child.attrs.name, child);
       }
-      findMacros(child);
+      findMacros(child, term);
     }
   };
-  const memo = new Map<string, number>();
+  findMacros(style);
+  for (const affixes of nameParts.values()) nameSeparator += affixes;
+  const citation = expansion(), bibliography = expansion();
+  const memo = new Map<string, Expansion>();
   const visiting = new Set<string>();
-  // The elements `node`'s children write, with the macros they call, but
-  // a macro's definition in it, which writes nothing where it is
-  const within = (node: CslNode): number => {
-    let elements = 0;
+  const within = (node: CslNode): Expansion => {
+    const cost = expansion();
+    const attrs = node.attrs ?? {};
+    const length = (key: string) => typeof attrs[key] === 'string' ? attrs[key].length : 0;
+    cost.elements = 1;
+    cost.literal = length('value') + length('prefix') + length('suffix')
+      + length('delimiter') * Math.max(1, (node.children?.length ?? 0) - 1);
+    if (typeof attrs.term === 'string') cost.literal += terms.get(attrs.term) ?? 1;
+    if (attrs.quotes === 'true') cost.literal += (terms.get('open-quote') ?? 1) + (terms.get('close-quote') ?? 1);
+    // A label or date can select a term at run time. Charge unusually
+    // long terms even there, without pricing every label of a large
+    // bundled style as its longest translation.
+    if (['label', 'date', 'date-part', 'number', 'names', 'et-al'].includes(node.name)) cost.literal += longestTerm > 64 ? longestTerm : 1;
+    if (node.name === 'citation' || node.name === 'bibliography') {
+      cost.literal += length('year-suffix-delimiter') + length('after-collapse-delimiter') + length('cite-group-delimiter') + length('subsequent-author-substitute');
+    }
+    if (typeof attrs.variable === 'string' && ['text', 'names', 'number', 'key'].includes(node.name)) {
+      for (const variable of attrs.variable.split(/\s+/)) {
+        // Short forms can themselves be longer than the title. A missing
+        // abbreviation falls back to the full field in itemText.
+        const field = attrs.form === 'short' && (variable === 'title' || variable === 'container-title') ? variable + '-short' : variable;
+        cost.uses.set(field, (cost.uses.get(field) ?? 0) + 1);
+      }
+    }
+    if (typeof attrs.macro === 'string') addExpansion(cost, macro(attrs.macro));
+    const children = node.name === 'choose' ? expansion() : cost;
     for (const child of node.children ?? []) {
       if (!isNode(child) || child.name === 'macro') continue;
-      let own = 0;
-      if (child.name === 'choose') {
-        for (const branch of child.children ?? []) if (isNode(branch)) own = Math.max(own, 1 + within(branch));
-      } else own = within(child);
-      elements += 1 + own;
-      const macro = child.attrs?.macro;
-      if (typeof macro === 'string') elements += expansion(macro);
-      if (elements > MAX_MACRO_EXPANSION) return elements;
+      const part = within(child);
+      addExpansion(children, part, node.name === 'choose');
+      if (child.name === 'citation') addExpansion(citation, part);
+      if (child.name === 'bibliography') addExpansion(bibliography, part);
     }
-    return elements;
+    if (children !== cost) addExpansion(cost, children);
+    return cost;
   };
-  const expansion = (name: string): number => {
+  const macro = (name: string): Expansion => {
     const known = memo.get(name);
-    if (known !== undefined) return known;
-    if (visiting.has(name)) return Infinity;
+    if (known) return known;
+    if (visiting.has(name)) throw new Error('Recursive CSL macro');
     visiting.add(name);
     const body = bodies.get(name);
-    const elements = 1 + (body ? within(body) : 0);
+    const cost = body ? within(body) : { ...expansion(), elements: 1 };
     visiting.delete(name);
-    memo.set(name, elements);
-    return elements;
+    memo.set(name, cost);
+    return cost;
   };
-  try {
-    findMacros(style);
-    let most = 0;
-    for (const name of bodies.keys()) most = Math.max(most, expansion(name));
-    return Math.max(most, within(style));
-  } catch {
-    return Infinity;
+  let elements = within(style).elements - 1;
+  for (const name of bodies.keys()) elements = Math.max(elements, macro(name).elements);
+  return { elements, citation, bibliography, nameSeparator, initials };
+}
+
+/** The text of one item, before formatting. Count name lists together,
+ *  and short forms by the full field they fall back to. */
+function itemText(cost: Expansion, item: CiteprocItemData, style: ReturnType<typeof macroExpansion>): number {
+  let length = cost.literal;
+  for (const [key, count] of cost.uses) {
+    const field = key === 'page-first' ? 'page' : key === 'citation-key' ? 'id' : key;
+    const value = item[field as keyof CiteprocItemData] ?? item[field.replace(/-short$/, '') as keyof CiteprocItemData];
+    if (typeof value === 'string') length += count * value.length;
+    else if (Array.isArray(value)) {
+      for (const name of value) {
+        length += count * style.nameSeparator;
+        for (const part of Object.values(name)) if (typeof part === 'string') length += count * part.length;
+        length += count * style.initials * (name.given?.length ?? 0);
+      }
+    } else if (key === 'citation-number' || key === 'year-suffix') length += count * 8;
   }
+  return length;
 }
 
 /** The macro calls the style `styleXml` expands to (see macroExpansion),
@@ -425,7 +506,7 @@ export function styleMacroExpansion(styleXml: string): number {
   const citeproc = csl();
   if (!citeproc) return 0;
   try {
-    return macroExpansion(parsedStyle(citeproc, styleXml));
+    return macroExpansion(parsedStyle(citeproc, styleXml)).elements;
   } catch {
     return Infinity;
   }
@@ -439,13 +520,16 @@ function buildEngine(
   const citeproc = csl();
   if (!citeproc) return undefined;
   let style: CslNode;
+  let costs: ReturnType<typeof macroExpansion>;
   try {
     style = parsedStyle(citeproc, styleXml);
+    costs = macroExpansion(style);
   } catch {
     return undefined;
   }
   // A style citeproc would take hours to write, as one that can't be read
-  if (macroExpansion(style) > MAX_MACRO_EXPANSION) return undefined;
+  if (costs.elements > MAX_MACRO_EXPANSION || costs.citation.literal > MAX_DOCUMENT_CITATION_TEXT
+    || costs.bibliography.literal > MAX_DOCUMENT_CITATION_TEXT) return undefined;
 
   // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
   // its ellipsis before the last name given, which reads as the list's last
@@ -471,7 +555,50 @@ function buildEngine(
 
   try {
     const engine = new citeproc.Engine(sys, style, locale || 'en-US');
-    return engine;
+    // updateItems builds disambiguation strings and sort keys for the
+    // entire set, and makeBibliography returns every entry at once. Check
+    // before either, and separately before a cluster repeats one item.
+    const lengths = new Map<string, { citation: number; bibliography: number }>();
+    const measure = (id: string) => {
+      let known = lengths.get(id);
+      if (known) return known;
+      const item = items.get(id);
+      if (!item) return undefined;
+      known = { citation: itemText(costs.citation, item, costs), bibliography: itemText(costs.bibliography, item, costs) };
+      lengths.set(id, known);
+      return known;
+    };
+    return {
+      citation_sort: engine.citation_sort,
+      updateItems(ids) {
+        let citations = 0, bibliography = 0;
+        this.registrationRefused = false;
+        for (const id of ids) {
+          const length = measure(id);
+          if (!length) continue;
+          citations += length.citation;
+          bibliography += length.bibliography;
+          if (citations > MAX_DOCUMENT_CITATION_TEXT || bibliography > MAX_DOCUMENT_CITATION_TEXT) {
+            this.registrationRefused = true;
+            return;
+          }
+        }
+        return engine.updateItems(ids);
+      },
+      makeBibliography() {
+        return this.registrationRefused ? false : engine.makeBibliography();
+      },
+      makeCitationCluster(cluster) {
+        if (this.registrationRefused) return '';
+        let length = 0;
+        for (const item of cluster) {
+          length += measure(String(item.id))?.citation ?? 0;
+          length += (item.locator?.length ?? 0) * (costs.citation.uses.get('locator') ?? 0);
+          if (length > MAX_DOCUMENT_CITATION_TEXT) return '';
+        }
+        return engine.makeCitationCluster(cluster);
+      },
+    };
   } catch {
     return undefined;
   }
@@ -645,7 +772,7 @@ export interface CitationShown {
 
 /** What `cluster` shows (see CitationShown), with `engine`'s style, or the
  *  fallback text without one */
-export function citationShown(cluster: CitationCluster, entries: Map<string, BibtexEntry>, engine?: CiteprocEngine): CitationShown {
+export function citationShown(cluster: CitationCluster, entries: Map<string, BibtexEntry>, engine?: CiteprocEngine, skipRendering = false): CitationShown {
   if (!cluster.keys || cluster.keys.length === 0) return { fieldKeys: [], missingText: '[' + cluster.text + ']', missingKeys: [] };
   // Prefixes are per occurrence, not per key, so classify by position
   const keys = cluster.keys;
@@ -666,7 +793,9 @@ export function citationShown(cluster: CitationCluster, entries: Map<string, Bib
     return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
   }).join('; ') + ']';
   if (fieldKeys.length > 0) {
-    shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
+    // Once the budget is spent, keep the keys and missing items for
+    // Word and the preview, without building a field only to discard it.
+    if (!skipRendering) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
     shown.fieldAsWritten = () => asWritten(resolved);
   }
   if (missing.length > 0) {
@@ -699,8 +828,8 @@ export const CITATION_TEXT_WARNING = 'The document\'s citations would show more 
 /** `shown`, its field's text charged against `budget`; past it, the field
  *  shows its items as written, which are no longer than their source */
 export function citationShownWithin(shown: CitationShown, budget: CitationTextBudget): CitationShown {
-  if (shown.fieldHtml === undefined) return shown;
-  if (shown.fieldHtml.length <= budget.left) {
+  if (shown.fieldKeys.length === 0) return shown;
+  if (shown.fieldHtml !== undefined && shown.fieldHtml.length <= budget.left) {
     budget.left -= shown.fieldHtml.length;
     return shown;
   }

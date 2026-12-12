@@ -2,7 +2,7 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { citationHtml, citationPopups, clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -736,6 +736,41 @@ describe('citation text budget', () => {
     expect(xml.length).toBeLessThan(2 * MAX_DOCUMENT_CITATION_TEXT + 32_000_000 + 8_000_000);
     // About 2 s here, and CI's runners take several times as long
   }, 60_000);
+
+  test('does not render or cache a field after the budget runs out, even when its locator changes', () => {
+    clearPreviewCitationCaches();
+    const citations = previewCitations('[@doe2019]', DOC_PATH, citationOptions());
+    const popups = citationPopups();
+    popups.text.left = 0;
+    const renderCluster = spyOn(citations.engine!, 'makeCitationCluster');
+    try {
+      const cluster = { keys: ['doe2019', 'missing'], text: '', locators: new Map([['doe2019', 'p. 2']]) };
+      expect(citationHtml(cluster, citations, popups)).toContain('>[@doe2019, p. 2] [@missing]<');
+      expect(renderCluster).not.toHaveBeenCalled();
+      expect(citationHtml(cluster, citations)).toContain('Doe, 2019');
+      expect(renderCluster).toHaveBeenCalledTimes(1);
+    } finally {
+      renderCluster.mockRestore();
+      clearPreviewCitationCaches();
+    }
+  });
+
+  test('evicts long fields edited away even when the same keys stay registered', () => {
+    clearPreviewCitationCaches();
+    const citations = previewCitations('[@doe2019]', DOC_PATH, citationOptions());
+    const renderCluster = spyOn(citations.engine!, 'makeCitationCluster').mockReturnValue('x'.repeat(MAX_DOCUMENT_CITATION_TEXT / 2));
+    try {
+      const cite = (page: string) => citations.shown({ keys: ['doe2019'], text: '', locators: new Map([['doe2019', page]]) });
+      cite('1');
+      cite('2');
+      cite('2');
+      cite('1');
+      expect(renderCluster).toHaveBeenCalledTimes(3);
+    } finally {
+      renderCluster.mockRestore();
+      clearPreviewCitationCaches();
+    }
+  });
 
   test('the bibliography holds entries up to MAX_DOCUMENT_CITATION_TEXT', () => {
     const entry = '<div class="csl-entry">' + 'x'.repeat(1_000_000) + '</div>';

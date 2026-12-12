@@ -11,7 +11,7 @@ import {
   type FontOverrides,
 } from './md-to-docx';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
-import { fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { orderPPr } from './md-to-docx-citations';
 import { extractHtmlTables } from './html-table-parser';
 
@@ -532,6 +532,27 @@ describe('Font customization unit tests', () => {
   // 10. Per-table directive comment parsing in parseMd
   // ---------------------------------------------------------------
   describe('per-table directive parsing', () => {
+    it('looks past a run of comments only once when no table follows', () => {
+      const growth = growthOverSixteenfold(n => {
+        const source = '<!-- table-font: Arial -->\n\n'.repeat(n) + 'End.\n';
+        return fastestRun(() => expect(parseMd(source)).toHaveLength(n + 1));
+      }, 1500);
+      expect(growth).toBeLessThan(GROWTH_LIMIT);
+    }, 30_000);
+
+    it('keeps a per-table font name within the same limit as a document font', () => {
+      for (const size of [64, 65]) {
+        const font = 'F'.repeat(size);
+        for (const source of [
+          '<!-- table-font: ' + font + ' -->\n\n| A |\n|---|\n| 1 |',
+          '<table data-font="' + font + '"><tr><td>A</td></tr></table>',
+        ]) {
+          const table = parseMd(source).find(token => token.type === 'table')!;
+          expect(table.tableFont).toBe(size === 64 ? font : undefined);
+        }
+      }
+    });
+
     it('transfers table-font-size directive to table token', () => {
       const tokens = parseMd('<!-- table-font-size: 8 -->\n\n| A | B |\n|---|---|\n| 1 | 2 |');
       const tables = tokens.filter(t => t.type === 'table');

@@ -198,9 +198,17 @@ export class Layout {
         }
       }
     };
+    // A section can inherit the same header or footer as every other
+    // section. Prepare its fonts and images once, even if it is too large
+    // to draw on each page.
+    const prepared = new Set<Block[]>();
     for (const s of this.model.sections) {
       visitBlocks(s.blocks);
-      for (const part of [...Object.values(s.headers), ...Object.values(s.footers)]) visitBlocks(part ?? []);
+      for (const part of [...Object.values(s.headers), ...Object.values(s.footers)]) {
+        if (!part || prepared.has(part)) continue;
+        prepared.add(part);
+        visitBlocks(part);
+      }
     }
     for (const notes of [this.model.footnotes, this.model.endnotes]) for (const blocks of notes.values()) visitBlocks(blocks);
     for (const p of runs) {

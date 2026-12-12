@@ -3,6 +3,7 @@
 // (with sourceDir fallback for relative .csl paths). loadStyle/loadStyleAsync
 // follow the same cascade but do not accept a sourceDir option.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'fs';
+import { LruCache } from './lru-cache';
 import { readRegularFileSync } from './regular-file';
 import { isForeignNetworkPath } from './network-path';
 import { access } from 'fs/promises';
@@ -44,15 +45,15 @@ const BUNDLED_LOCALES_DIR = resolveDir('csl-locales');
 const CSL_STYLES_URL = 'https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/';
 const CSL_LOCALES_URL = 'https://raw.githubusercontent.com/citation-style-language/locales/master/';
 
-// Cache loaded styles and locales in memory
-const styleCache = new Map<string, string>();
+/** The most bytes of a style file read: the largest of the styles shipped
+ *  is under a megabyte */
+export const MAX_STYLE_FILE_BYTES = 8 * 1_048_576;
+
+// Keep the bundled styles, and at most one maximum-size style's worth
+// of others. A local file's revision goes with its text on eviction.
+const bundledStyles = new Map<string, string>();
+const styleCache = new LruCache<string, { xml: string; revision?: string }>(64, style => Buffer.byteLength(style.xml), MAX_STYLE_FILE_BYTES);
 const localeCache = new Map<string, string>();
-// The revision, as styleFileRevision gives it, of each style read from a
-// .csl file by its path, when it was read: a cached copy of one is used only
-// while its file is unchanged, as the file may be outside the workspace and
-// the download cache, which the extension watches. The preview reads styles
-// into the cache Word export reads them from (see citation-engine.ts).
-const styleRevisions = new Map<string, string>();
 
 const ZOTERO_STYLE_PREFIX = 'http://www.zotero.org/styles/';
 
@@ -75,7 +76,7 @@ let embeddedAssets: BundledCslAssets | undefined;
 export function registerBundledCslAssets(assets: BundledCslAssets | undefined): void {
   embeddedAssets = assets;
   styleCache.clear();
-  styleRevisions.clear();
+  bundledStyles.clear();
   localeCache.clear();
 }
 
@@ -137,19 +138,14 @@ function bundledStyleFileName(name: string): string {
   return entry?.fileName ?? entry?.name ?? name;
 }
 
-function styleCacheKey(name: string): string {
-  return BUNDLED_STYLE_BY_NAME.has(name) ? bundledStyleFileName(name) : name;
+function cacheStyle(name: string, xml: string, revision?: string): void {
+  if (BUNDLED_STYLE_BY_NAME.has(name)) bundledStyles.set(bundledStyleFileName(name), xml);
+  else styleCache.set(name, { xml, revision });
 }
 
-/** Forget each style read from a .csl file, by its path or as one
- *  downloaded, by its name, as when one changes: the next load reads it
- *  again. Not a bundled style's, which doesn't change. */
+/** Forget local and downloaded styles when a style file changes. */
 export function forgetStyleFiles(): void {
-  const bundled = new Set([...BUNDLED_STYLE_BY_NAME.keys()].map(styleCacheKey));
-  for (const key of [...styleCache.keys()]) {
-    if (!bundled.has(key)) styleCache.delete(key);
-  }
-  styleRevisions.clear();
+  styleCache.clear();
 }
 
 /** The revision of the .csl file at `path`, its modification time and
@@ -166,20 +162,14 @@ export function styleFileRevision(path: string): string {
 /** The cached style for `name`, unless it was read from a file that has
  *  changed since */
 function cachedStyle(name: string): string | undefined {
-  const key = styleCacheKey(name);
-  const cached = styleCache.get(key);
-  const revision = styleRevisions.get(key);
-  if (cached && revision !== undefined && styleFileRevision(name) !== revision) {
-    styleCache.delete(key);
-    styleRevisions.delete(key);
+  if (BUNDLED_STYLE_BY_NAME.has(name)) return bundledStyles.get(bundledStyleFileName(name));
+  const cached = styleCache.get(name);
+  if (cached?.revision !== undefined && styleFileRevision(name) !== cached.revision) {
+    styleCache.delete(name);
     return undefined;
   }
-  return cached;
+  return cached?.xml;
 }
-
-/** The most bytes of a style file read: the largest of the styles shipped
- *  is under a megabyte */
-export const MAX_STYLE_FILE_BYTES = 8 * 1_048_576;
 
 /** The style at the file path `name`, read and cached with its revision.
  *  Only a regular file: the path is the document's to say, and /dev/zero
@@ -188,8 +178,7 @@ function readStyleFile(name: string): string {
   const revision = styleFileRevision(name);
   // Nor one larger than any style, as a file of any size could be named
   const xml = readRegularFileSync(name, MAX_STYLE_FILE_BYTES).toString('utf-8');
-  styleCache.set(styleCacheKey(name), xml);
-  styleRevisions.set(styleCacheKey(name), revision);
+  cacheStyle(name, xml, revision);
   return xml;
 }
 
@@ -337,7 +326,7 @@ export function loadStyle(name: string): string {
     throw new Error(`CSL style not found: ${name}. Use loadStyleAsync() to download from the CSL repository.`);
   }
 
-  styleCache.set(styleCacheKey(name), xml);
+  cacheStyle(name, xml);
   return xml;
 }
 
@@ -357,18 +346,32 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
   const bundledPath = join(BUNDLED_STYLES_DIR, fileName + '.csl');
   const embedded = embeddedAssets?.styles.get(fileName);
   if (embedded) {
-    styleCache.set(styleCacheKey(name), embedded);
+    cacheStyle(name, embedded);
     return embedded;
   }
   if (existsSync(bundledPath)) {
     const xml = readRegularFileSync(bundledPath).toString('utf-8');
-    styleCache.set(styleCacheKey(name), xml);
+    cacheStyle(name, xml);
     return xml;
   }
 
   // If it's an absolute path or .csl file path, read directly
   if (isAbsolute(name) || name.endsWith('.csl')) {
     return readStyleFile(name);
+  }
+
+  // One downloaded before, whose memory copy the cache has since let go
+  if (cacheDir) {
+    const savedPath = join(cacheDir, fileName + '.csl');
+    if (existsSync(savedPath)) {
+      try {
+        const xml = readRegularFileSync(savedPath, MAX_STYLE_FILE_BYTES).toString('utf-8');
+        cacheStyle(name, xml);
+        return xml;
+      } catch {
+        // Not a readable style file: download it again
+      }
+    }
   }
 
   // Try downloading from the CSL repository
@@ -394,7 +397,7 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
       // Disk caching is best-effort; memory cache still works
     }
 
-    styleCache.set(styleCacheKey(name), xml);
+    cacheStyle(name, xml);
     return xml;
   } catch (e) {
     throw new Error(`CSL style "${name}" not found locally and could not be downloaded from ${url}`, { cause: e });
@@ -430,7 +433,7 @@ export async function downloadStyle(name: string, targetDir: string): Promise<st
   writeFileSync(join(targetDir, fileName + '.csl'), xml, 'utf-8');
 
   // Also cache in memory
-  styleCache.set(styleCacheKey(name), xml);
+  cacheStyle(name, xml);
   return xml;
 }
 

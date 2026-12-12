@@ -5433,6 +5433,10 @@ export async function convertMdToDocx(
   // document order (not bib-file order) for numeric styles.
   if (citeprocEngine && state.citedKeys.size > 0) {
     citeprocEngine.updateItems([...state.citedKeys]);
+    if (citeprocEngine.registrationRefused) {
+      state.warnings.push('The CSL style would expand the cited entries past the citation text limit. Export completed without CSL citation formatting.');
+      citeprocEngine = undefined;
+    }
   }
 
   // Resolve effective blockquote style: frontmatter > options > default
