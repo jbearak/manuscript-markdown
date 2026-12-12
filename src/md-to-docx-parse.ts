@@ -31,7 +31,7 @@ import { imageAltMarkdown } from './converter';
 import { imagePathsWithSpaces } from './image-paths';
 import { linearInlineComments } from './inline-html-comments';
 import { normalizeNewlines } from './newlines';
-import { parseColWidths } from './frontmatter';
+import { MAX_NAME_LENGTH, parseColWidths } from './frontmatter';
 import { parseImageDimension } from './image-utils';
 import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
@@ -735,7 +735,7 @@ export function directiveRest(comment: string): string | undefined {
   const colWidths = TABLE_COL_WIDTHS_RE.exec(text);
   const format = TABLE_NUMBER_FORMAT_RE.exec(text);
   const reads = fontSize ? parseFloat(fontSize[1]) > 0 && isFinite(parseFloat(fontSize[1]))
-    : font ? !!font[1].trim()
+    : font ? !!font[1].trim() && font[1].trim().length <= MAX_NAME_LENGTH
     : colWidths ? parseColWidths(colWidths[1]) !== undefined
     : format ? (format[1].toLowerCase() === 'digits' ? parseTableDigits(format[2])
       : format[1].toLowerCase() === 'decimal-mark' ? parseTableDecimalMark(format[2]) : parseTableDigitGrouping(format[2])) !== undefined
@@ -2454,6 +2454,78 @@ export function figureImageRun(caption: string, label: string, linkDefinitions?:
   return run?.type === 'image' && run.figure ? run : undefined;
 }
 
+/** Transfer a table's directives before the section and bibliography
+ *  comments become sentinels. Looking back from each table keeps the
+ *  nearest value for each property, past other comments. Looking forward
+ *  from each directive read a run with no table in quadratic time. */
+function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
+  let table: MdToken | undefined;
+  const consumed = new Set<MdToken>();
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i];
+    if (token.type !== 'paragraph' || token.runs.length !== 1 || token.runs[0].type !== 'html_comment') {
+      table = token.type === 'table' ? token : undefined;
+      continue;
+    }
+    if (!table) continue;
+    const text = token.runs[0].text.trim();
+    const size = text.match(TABLE_FONT_SIZE_RE);
+    const font = text.match(TABLE_FONT_RE)?.[1].trim();
+    const orientation = text.match(TABLE_ORIENTATION_RE);
+    const widths = text.match(TABLE_COL_WIDTHS_RE);
+    const format = text.match(TABLE_NUMBER_FORMAT_RE);
+    if (size) {
+      const n = parseFloat(size[1]);
+      if (!isFinite(n) || n <= 0) {
+        warnings?.push('Invalid <!-- table-font-size: ' + size[1] + ' --> directive ignored.');
+        continue;
+      }
+      table.tableFontSize ??= n;
+    } else if (font) {
+      // A table's font is copied onto its runs and paragraph marks.
+      if (font.length > MAX_NAME_LENGTH) {
+        warnings?.push('Table font name longer than ' + MAX_NAME_LENGTH + ' characters ignored.');
+        continue;
+      }
+      table.tableFont ??= font;
+    } else if (orientation) {
+      table.tableOrientation ??= orientation[1].toLowerCase() as 'landscape' | 'portrait';
+    } else if (widths) {
+      const parsed = parseColWidths(widths[1]);
+      if (!parsed) {
+        warnings?.push('Invalid <!-- table-col-widths: ' + widths[1] + ' --> directive ignored.');
+        continue;
+      }
+      table.tableColWidths ??= parsed;
+    } else if (format) {
+      // An explicit source value cancels a document-level default.
+      const key = format[1].toLowerCase();
+      const raw = format[2];
+      let valid = false;
+      if (key === 'digits') {
+        const value = parseTableDigits(raw);
+        if (value !== undefined) { table.tableDigits ??= value; valid = true; }
+      } else if (key === 'decimal-mark') {
+        const value = parseTableDecimalMark(raw);
+        if (value !== undefined) { table.tableDecimalMark ??= value; valid = true; }
+      } else {
+        const value = parseTableDigitGrouping(raw);
+        if (value !== undefined) { table.tableDigitGrouping ??= value; valid = true; }
+      }
+      if (!valid) {
+        warnings?.push('Invalid ' + text + ' directive ignored.');
+        continue;
+      }
+    } else continue;
+    consumed.add(token);
+  }
+  if (consumed.size) {
+    let kept = 0;
+    for (const token of tokens) if (!consumed.has(token)) tokens[kept++] = token;
+    tokens.length = kept;
+  }
+}
+
 /**
  * `source` is the Markdown `markdown` was made from, `text`, where it was,
  * and its `lines`, for each line of `markdown`, and one past its last, the
@@ -2560,124 +2632,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     }
   }
 
-  // Post-process: transfer table-font directives from HTML comment tokens to table tokens
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-    const run = result[i].runs[0];
-    if (run.type !== 'html_comment') continue;
-    const text = run.text.trim();
-    const fontSizeMatch = text.match(TABLE_FONT_SIZE_RE);
-    const fontMatch = text.match(TABLE_FONT_RE);
-    if (!fontSizeMatch && !fontMatch) continue;
-    // Look for the next table token, skipping intervening HTML comment paragraphs.
-    // Note: sentinel comments (landscape/portrait/references/bibliography) are still
-    // plain HTML comment paragraphs at this point — sentinel post-processing runs later,
-    // so the directive is safely consumed before sentinel conversion.
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') {
-      target++;
-    }
-    if (target < result.length && result[target].type === 'table') {
-      let consumed = false;
-      if (fontSizeMatch) {
-        const n = parseFloat(fontSizeMatch[1]);
-        if (isFinite(n) && n > 0) {
-          if (result[target].tableFontSize === undefined) result[target].tableFontSize = n;
-          consumed = true;
-        } else {
-          if (warnings) warnings.push('Invalid <!-- table-font-size: ' + fontSizeMatch[1] + ' --> directive ignored.');
-        }
-      }
-      if (fontMatch) {
-        const fontVal = fontMatch[1].trim();
-        if (fontVal) {
-          if (result[target].tableFont === undefined) result[target].tableFont = fontVal;
-          consumed = true;
-        }
-      }
-      if (consumed) result.splice(i, 1);
-    }
-  }
-
-  // Post-process: transfer table-orientation directive from HTML comments to table tokens
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-    const run = result[i].runs[0];
-    if (run.type !== 'html_comment') continue;
-    const text = run.text.trim();
-    const orientMatch = text.match(TABLE_ORIENTATION_RE);
-    if (!orientMatch) continue;
-    // Forward scan: skip HTML comment paragraphs to find the table token.
-    // Sentinel post-processing has not yet run, so sentinels are still plain
-    // HTML comments and the directive is consumed before they are converted.
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') {
-      target++;
-    }
-    if (target < result.length && result[target].type === 'table') {
-      if (result[target].tableOrientation === undefined) {
-        result[target].tableOrientation = orientMatch[1].toLowerCase() as 'landscape' | 'portrait';
-      }
-      result.splice(i, 1);
-    }
-  }
-
-  // Post-process: transfer table-col-widths directive from HTML comments to table tokens
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-    const run = result[i].runs[0];
-    if (run.type !== 'html_comment') continue;
-    const text = run.text.trim();
-    const cwMatch = text.match(TABLE_COL_WIDTHS_RE);
-    if (!cwMatch) continue;
-    // Forward scan: skip HTML comment paragraphs to find the table token.
-    // Sentinel post-processing has not yet run, so sentinels are still plain
-    // HTML comments and the directive is consumed before they are converted.
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') {
-      target++;
-    }
-    if (target < result.length && result[target].type === 'table') {
-      const parsed = parseColWidths(cwMatch[1]);
-      if (parsed) {
-        if (result[target].tableColWidths === undefined) result[target].tableColWidths = parsed;
-        result.splice(i, 1);
-      } else {
-        if (warnings) warnings.push('Invalid <!-- table-col-widths: ' + cwMatch[1] + ' --> directive ignored.');
-      }
-    }
-  }
-
-  // Transfer numeric-format directives independently so explicit `source`
-  // values can cancel document-level defaults and survive DOCX round trips.
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1 || result[i].runs[0].type !== 'html_comment') continue;
-    const text = result[i].runs[0].text.trim();
-    const match = text.match(TABLE_NUMBER_FORMAT_RE);
-    if (!match) continue;
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') target++;
-    if (target >= result.length || result[target].type !== 'table') continue;
-    const key = match[1].toLowerCase();
-    const raw = match[2];
-    let valid = false;
-    if (key === 'digits') {
-      const value = parseTableDigits(raw);
-      if (value !== undefined) { if (result[target].tableDigits === undefined) result[target].tableDigits = value; valid = true; }
-    } else if (key === 'decimal-mark') {
-      const value = parseTableDecimalMark(raw);
-      if (value !== undefined) { if (result[target].tableDecimalMark === undefined) result[target].tableDecimalMark = value; valid = true; }
-    } else {
-      const value = parseTableDigitGrouping(raw);
-      if (value !== undefined) { if (result[target].tableDigitGrouping === undefined) result[target].tableDigitGrouping = value; valid = true; }
-    }
-    if (valid) result.splice(i, 1);
-    else if (warnings) warnings.push('Invalid ' + text + ' directive ignored.');
-  }
+  applyTableDirectives(result, warnings);
 
   // Pre-scan: warn on unclosed/orphaned/nested/crossed orientation directives with line numbers.
   // When the source is given (from convertMdToDocx), scan that so line numbers match the
@@ -3691,7 +3646,8 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
                   sourceFormat: 'html',
                 };
                 if (meta.fontSize) tableToken.tableFontSize = meta.fontSize;
-                if (meta.font) tableToken.tableFont = meta.font;
+                if (meta.font && meta.font.length <= MAX_NAME_LENGTH) tableToken.tableFont = meta.font;
+                else if (meta.font) warnings?.push('Table font name longer than ' + MAX_NAME_LENGTH + ' characters ignored.');
                 if (meta.orientation) tableToken.tableOrientation = meta.orientation;
                 if (meta.colWidths) tableToken.tableColWidths = meta.colWidths;
                 if (meta.digits !== undefined) tableToken.tableDigits = meta.digits;
