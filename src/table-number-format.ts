@@ -51,6 +51,9 @@ export interface TableNumberFormatWarning {
 // no --> after it.
 const DIRECTIVE_RE = /^\s*<!--\s*table-(digits|decimal-mark|digit-grouping):([\s\S]*)-->\s*$/i;
 const NUMERIC_TOKEN_RE = /[+-]?(?:\d{1,3}(?:[ ,.\u00a0\u202f]\d{3})+(?!\d)|\d+)(?:[.,\u00b7]\d+)?(?:[eE][+-]?\d+)?(?:[ \u00a0\u202f]?%)?/g;
+// A numeric cell's display can omit the zero before the decimal mark.
+// In untyped text a comma can instead separate two numbers.
+const TYPED_TOKEN_RE = new RegExp(NUMERIC_TOKEN_RE.source + '|' + /[+-]?[.,·]\d+(?:[eE][+-]?\d+)?(?:[ \u00a0\u202f]?%)?/.source, 'g');
 const ALLOWED_REMAINDER_RE = /^[\s()[\]{}$\u00a3\u20ac\u00a5+\-\u2013\u2014\u00b1,;:/]*$/;
 const CURRENCY_CODE_RE = /\b(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|NZD|CNY|RMB|INR|KRW|RUB|BRL|MXN|ZAR|SEK|NOK|DKK|PLN|CZK|HUF|TRY|ILS|AED|SAR|SGD|HKD|TWD|THB)\b/;
 
@@ -135,6 +138,9 @@ function parseNumericToken(token: string): NumericParts | undefined {
   const mantissa = match[2];
   const exponent = match[3] ?? '';
   const percent = match[4] ?? '';
+  if (/^[.,·]\d+$/.test(mantissa)) {
+    return { sign, integer: '', fraction: mantissa.slice(1), exponent, percent, decimal: mantissa[0], grouping: '' };
+  }
   const separators = [...mantissa.matchAll(/[.,\u00b7 \u00a0\u202f]/g)];
   let decimal = '';
   let grouping = '';
@@ -145,6 +151,9 @@ function parseNumericToken(token: string): NumericParts | undefined {
     if (last[0] === '\u00b7' || after !== 3 || distinct.size > 1) decimal = last[0];
     else if (separators.length > 1) grouping = last[0];
     else return undefined; // A single separator followed by three digits is ambiguous.
+    // A space can group digits on either side of the decimal mark,
+    // but cannot be the decimal mark itself, as in 3.141 592.
+    if (/\s/.test(decimal)) return undefined;
     for (const separator of separators) {
       if (separator[0] !== decimal) grouping = separator[0];
     }
@@ -167,17 +176,13 @@ function roundDecimal(integer: string, fraction: string, digits: number): { inte
   return { integer: padded.slice(0, -digits), fraction: padded.slice(-digits) };
 }
 
-function numberToDecimalParts(value: number): { integer: string; fraction: string } {
-  const source = Math.abs(value).toString().toLowerCase();
-  if (!source.includes('e')) {
-    const [integer, fraction = ''] = source.split('.');
-    return { integer, fraction };
-  }
-  const [mantissa, exponentRaw] = source.split('e');
-  const exponent = Number(exponentRaw);
+// Shift the decimal point in the digits themselves: 0.145 * 100 in
+// floating point is just below 14.5, so rounding it gives 14% instead of 15%.
+function numberToDecimalParts(value: number, shift: number): { integer: string; fraction: string } {
+  const [mantissa, exponentRaw] = Math.abs(value).toExponential().split('e');
   const digits = mantissa.replace('.', '');
-  const decimalAt = mantissa.indexOf('.') < 0 ? mantissa.length : mantissa.indexOf('.');
-  const target = decimalAt + exponent;
+  const target = 1 + Number(exponentRaw) + shift;
+  if (!value || target <= -MAX_TABLE_DIGITS) return { integer: '0', fraction: '' };
   if (target <= 0) return { integer: '0', fraction: '0'.repeat(-target) + digits };
   if (target >= digits.length) return { integer: digits + '0'.repeat(target - digits.length), fraction: '' };
   return { integer: digits.slice(0, target), fraction: digits.slice(target) };
@@ -252,10 +257,11 @@ function currencyAffixFromFormat(sourceFormat: string, value = 1): string {
 	return withoutControls.match(/\p{Sc}/u)?.[0] ?? '';
 }
 
-function excelSourceScale(sourceFormat: string, value: number): number {
+function excelScaleExponent(sourceFormat: string, value: number): number {
+	if (!sourceFormat.includes(',')) return 0;
 	const primary = stripExcelFormatLiterals(selectExcelFormatSection(sourceFormat, value));
 	const commas = primary.match(/,+(?=[^0#?]*$)/)?.[0].length ?? 0;
-	return 1000 ** commas;
+	return -3 * commas;
 }
 
 function groupInteger(integer: string, separator: string): string {
@@ -337,8 +343,12 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
   const rawNumber = raw;
   if (!Number.isFinite(rawNumber)) return display;
   const plainDisplay = display;
-	const tokenMatch = plainDisplay.match(NUMERIC_TOKEN_RE);
-	const allTokens = plainDisplay.match(NUMERIC_TOKEN_RE) ?? [];
+  const allTokens = plainDisplay.match(TYPED_TOKEN_RE) ?? [];
+  const sourceFormat = sourceMeta?.sourceFormat ?? '';
+  const shift = (kind === 'percent' ? 2 : 0) + excelScaleExponent(sourceFormat, rawNumber);
+  // A sign before a currency symbol is outside the token we replace.
+  const addMinus = rawNumber < 0 && !/^\s*[(−-]/.test(plainDisplay) && !/[-−]\s*$/.test(plainDisplay)
+    && !hasExcelNegativeSection(sourceFormat);
 	if (allTokens.length === 0 && rawNumber === 0 && typeof format.digits === 'number') {
 		const placeholder = plainDisplay.match(/^\s*(?:(?:\p{Sc}|[A-Z]{3})\s*)?[-\u2013\u2014](?:\s*(?:\p{Sc}|[A-Z]{3}))?(?:\s*%)?\s*$/u);
 		if (placeholder) {
@@ -349,7 +359,6 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
 				warnings.push('Conflicting decimal and grouping separators left unchanged: ' + plainDisplay);
 				return display;
 			}
-			const sourceFormat = sourceMeta?.sourceFormat ?? '';
 			const displayCurrency = plainDisplay.match(/\p{Sc}|[A-Z]{3}/u)?.[0];
 			const formatCurrency = currencyAffixFromFormat(sourceFormat, rawNumber) || currencyAffixFromFormat(sourceFormat, 1);
 			const currency = kind === 'currency' ? displayCurrency ?? formatCurrency ?? '' : '';
@@ -391,66 +400,59 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
 		for (const literal of sourceLiterals) normalizedFractionRemainder = normalizedFractionRemainder.replace(literal, '');
 		const allowedFractionRemainder = ALLOWED_REMAINDER_RE.test(normalizedFractionRemainder.replace(/[ \u00a0\u202f]?%/, ''));
 		if (typeof format.digits === 'number' && fraction && allowedFractionRemainder) {
-			let scaledRaw = kind === 'percent' ? rawNumber * 100 : rawNumber;
-			scaledRaw /= excelSourceScale(sourceMeta?.sourceFormat ?? '', rawNumber);
-			const parts = numberToDecimalParts(scaledRaw);
+			const parts = numberToDecimalParts(rawNumber, shift);
 			const rounded = roundDecimal(parts.integer, parts.fraction, format.digits);
-			const sourceEncodesNegative = /^\s*\(/.test(plainDisplay) || /-\s*$/.test(plainDisplay)
-				|| (scaledRaw < 0 && hasExcelNegativeSection(sourceMeta?.sourceFormat ?? ''));
 			const displayedSign = fraction[0].startsWith('-') ? '-' : fraction[0].startsWith('+') ? '+' : '';
-			const replacement = formatParsed({ sign: displayedSign || (scaledRaw < 0 && !sourceEncodesNegative ? '-' : ''), integer: rounded.integer,
+			const replacement = formatParsed({ sign: displayedSign || (addMinus ? '-' : ''), integer: rounded.integer,
 				fraction: rounded.fraction, exponent: '', percent: '', decimal: '.', grouping: '' }, { ...format, digits: 'source' }, warnings, fraction[0]);
 			const start = fraction.index ?? 0;
 			return plainDisplay.slice(0, start) + replacement + plainDisplay.slice(start + fraction[0].length);
 		}
 		return display;
 	}
-  let source = tokenMatch ? parseNumericToken(tokenMatch[0]) : undefined;
-  if (!source && tokenMatch) {
-    const sourceFormat = sourceMeta?.sourceFormat ?? '';
-    const token = tokenMatch[0];
-    const ambiguous = token.match(/^([+-]?)(\d+)([.,])(\d{3})(%)?$/);
+  const token = allTokens[0];
+  let source = parseNumericToken(token);
+  if (!source) {
+    const ambiguous = token.match(/^([+-]?)(\d+)([., \u00a0\u202f])(\d{3})([eE][+-]?\d+)?([ \u00a0\u202f]?%)?$/);
     if (ambiguous) {
-      const decimalCandidate = Number(ambiguous[2] + '.' + ambiguous[4]);
-      const groupingCandidate = Number(ambiguous[2] + ambiguous[4]);
-      const scaledRaw = Math.abs(kind === 'percent' ? rawNumber * 100 : rawNumber);
+      const [, sign, integer, separator, fraction, exponent = '', percent = ''] = ambiguous;
+      const decimalCandidate = Number(integer + '.' + fraction);
+      const groupingCandidate = Number(integer + fraction);
+      // Compare at the scale of the displayed mantissa, including a
+      // format that shows thousands or millions (1.235M).
+      const scaledRaw = Math.abs(rawNumber) * 10 ** (shift - Number(exponent.slice(1)));
       const groupingDistance = Math.abs(groupingCandidate - scaledRaw);
       const decimalDistance = Math.abs(decimalCandidate - scaledRaw);
-      const separatorIsGrouping = groupingDistance < decimalDistance
-        || (groupingDistance === decimalDistance && ambiguous[3] === ',' && (sourceFormat.includes(',') || /fc/i.test(sourceFormat)));
+      const separatorIsGrouping = /\s/.test(separator) || groupingDistance < decimalDistance
+        || (groupingDistance === decimalDistance && separator === ',' && (sourceFormat.includes(',') || /fc/i.test(sourceFormat)));
       source = separatorIsGrouping
-        ? { sign: ambiguous[1], integer: ambiguous[2] + ambiguous[4], fraction: '', exponent: '', percent: ambiguous[5] ?? '', decimal: '', grouping: ambiguous[3] }
-        : { sign: ambiguous[1], integer: ambiguous[2], fraction: ambiguous[4], exponent: '', percent: ambiguous[5] ?? '', decimal: ambiguous[3], grouping: '' };
+        ? { sign, integer: integer + fraction, fraction: '', exponent, percent, decimal: '', grouping: separator }
+        : { sign, integer, fraction, exponent, percent, decimal: separator, grouping: '' };
     }
   }
   if (!source) return display;
-  if (typeof format.digits !== 'number') return plainDisplay.replace(tokenMatch![0], formatParsed(source, format, warnings, tokenMatch![0]));
-  let scaled = rawNumber;
-  if (kind === 'percent') scaled *= 100;
-	scaled /= excelSourceScale(sourceMeta?.sourceFormat ?? '', rawNumber);
-  const sourceEncodesNegative = /^\s*\(/.test(plainDisplay) || /-\s*$/.test(plainDisplay);
-	const explicitNegativeSection = rawNumber < 0 && hasExcelNegativeSection(sourceMeta?.sourceFormat ?? '');
-	const replacementSign = source.sign || (scaled < 0 && !sourceEncodesNegative && !explicitNegativeSection ? '-' : '');
+  if (typeof format.digits !== 'number') return plainDisplay.replace(token, formatParsed(source, format, warnings, token));
+  const replacementSign = source.sign || (addMinus ? '-' : '');
   let replacement: string;
 	if (kind === 'scientific' || source.exponent) {
-    const exp = Math.abs(scaled).toExponential();
+    const exp = Math.abs(rawNumber).toExponential();
     const expMatch = exp.match(/^(\d+)(?:\.(\d+))?e([+-]?\d+)$/);
     if (!expMatch) return display;
     let rounded = roundDecimal(expMatch[1], expMatch[2] ?? '', format.digits);
-    let exponent = Number(expMatch[3]);
+    let exponent = rawNumber === 0 ? 0 : Number(expMatch[3]) + shift;
     if (rounded.integer.length > 1) {
       const normalized = rounded.integer + rounded.fraction;
       exponent += rounded.integer.length - 1;
       rounded = { integer: normalized[0], fraction: normalized.slice(1).padEnd(format.digits, '0').slice(0, format.digits) };
     }
 		replacement = formatParsed({ sign: replacementSign, integer: rounded.integer, fraction: rounded.fraction,
-			exponent: 'E' + (exponent >= 0 ? '+' : '') + exponent, percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, tokenMatch![0]);
+			exponent: 'E' + (exponent >= 0 ? '+' : '') + exponent, percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, token);
   } else {
-    const sourceParts = numberToDecimalParts(scaled);
+    const sourceParts = numberToDecimalParts(rawNumber, shift);
     const rounded = roundDecimal(sourceParts.integer, sourceParts.fraction, format.digits);
-		replacement = formatParsed({ sign: replacementSign, integer: rounded.integer, fraction: rounded.fraction, exponent: '', percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, tokenMatch![0]);
+		replacement = formatParsed({ sign: replacementSign, integer: rounded.integer, fraction: rounded.fraction, exponent: '', percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, token);
   }
-  return plainDisplay.replace(tokenMatch![0], replacement);
+  return plainDisplay.replace(token, replacement);
 }
 
 export interface TableNumberFormatScanStats {
