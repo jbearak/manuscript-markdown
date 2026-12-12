@@ -163,6 +163,75 @@ describe('PDF export edge cases', () => {
     expect((await pdfOf('| HEADER |\n|---|\n| ' + lines(120, 'L') + ' |\n')).doc.getPageCount()).toBe(3);
   });
 
+  it('splits a tall table row without repeatedly copying and measuring the remaining lines', async () => {
+    const model = await readDocx((await convertMdToDocx('|x|\n|-|\n|a|\n')).docx);
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    const table = model.sections[0].blocks.find(b => b.kind === 'table');
+    if (table?.kind !== 'table') throw new Error('Expected a table');
+    table.rows = table.rows.slice(1);
+    const p = table.rows[0].cells[0].blocks[0];
+    if (p.kind !== 'p') throw new Error('Expected a paragraph');
+    const time = (n: number) => {
+      p.inlines = Array(n).fill({ kind: 'break', type: 'line', props: p.markProps });
+      const row = layout.items([table], 468)[0];
+      return fastestRun(() => {
+        let rest = row, pieces = 1;
+        while (rest.type === 'row' && rest.split) {
+          const parts = rest.split(300);
+          if (!parts) break;
+          rest = parts[1];
+          pieces++;
+        }
+        expect(pieces).toBeGreaterThan(n / 30);
+        expect(rest.type === 'row' && rest.height <= 300).toBe(true);
+      });
+    };
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('moves a tall row to a fresh page without trying every split when no line fits', async () => {
+    const model = await readDocx((await convertMdToDocx('Intro.\n\n|x|\n|-|\n|a|\n')).docx);
+    const [intro, table] = model.sections[0].blocks;
+    if (intro.kind !== 'p' || table.kind !== 'table') throw new Error('Expected a paragraph and table');
+    intro.props.line = { rule: 'exact', value: 647 };
+    intro.props.after = 0;
+    table.rows = table.rows.slice(1);
+    table.borders = {};
+    const cell = table.rows[0].cells[0];
+    const p = cell.blocks[0];
+    if (p.kind !== 'p') throw new Error('Expected a paragraph');
+    p.inlines = Array(500).fill({ kind: 'break', type: 'line', props: p.markProps });
+    let reads = 0;
+    cell.margins = new Proxy(cell.margins, {
+      get(target, key, receiver) {
+        if (key === 'top') reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const pages = (await PDFDocument.load((await renderPdf(model)).pdf)).getPageCount();
+    expect(pages).toBe(11);
+    expect(reads).toBeLessThan(20 * pages);
+  });
+
+  it('splits words in a narrow column without moving every following box', async () => {
+    const model = await readDocx((await convertMdToDocx('xx '.repeat(500))).docx);
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    const boxes = layout['inlineBoxes'].bind(layout);
+    let reads = 0;
+    layout['inlineBoxes'] = (p, opts) => new Proxy(boxes(p, opts), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(layout.items(model.sections[0].blocks, 6).filter(item => item.type === 'line')).toHaveLength(1000);
+    expect(reads).toBeLessThan(10000);
+  });
+
   it('starts body text below a footnote continued onto its page', async () => {
     const long = Array.from({ length: 300 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
     const { doc } = await pdfOf('Start.[^1]\n\n# After\n\n' + Array.from({ length: 80 }, (_, i) => 'Body ' + i + '.').join('\n\n') + '\n\n[^1]: ' + long + '\n');
@@ -449,6 +518,14 @@ describe('a template header or footer', () => {
     return zip.generateAsync({ type: 'uint8array' });
   }
   const WARNING = 'A header or footer is too large to draw on every page; the PDF leaves it out';
+
+  it('updates mixed-case page fields in a template instead of drawing cached numbers', async () => {
+    const header = '<w:p><w:fldSimple w:instr=" page "><w:r><w:t>88</w:t></w:r></w:fldSimple></w:p>';
+    const footer = '<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText> Num</w:instrText>'
+      + '<w:instrText>Pages </w:instrText><w:fldChar w:fldCharType="separate"/><w:t>99</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const pages = await drawnText(await withHeaderAndFooter(header, footer, 'Body.\n\n'.repeat(50)));
+    expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['1', '2'], ['2', '2']]);
+  });
 
   it('draws header table rows and cells inside content controls and custom XML', async () => {
     const control = (text: string) => '<w:sdt><w:sdtContent>' + text + '</w:sdtContent></w:sdt>';

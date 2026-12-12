@@ -9,7 +9,8 @@ import { join } from 'path';
 import { convertMdToDocx } from './md-to-docx';
 import { addTemplateSectionParts, type TemplateSections } from './template-sections';
 import { convertDocx } from './converter';
-import { fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { listNumIds, withNumberingOverrides } from './md-to-docx-numbering';
 import { documentCompatibilityProblems } from './markup-compatibility-check';
 import { EXPORT_CONTEXT, EXPORT_NAMESPACES, MARKUP_COMPATIBILITY as MC_NAMESPACE, NO_COMPATIBILITY, buildOrdered, childrenOf as childNodesOf, compatibilityIn, contextIn, expandName, isElement, isNamed, isProcessedWrapper, nameOf, parseOrdered, resolvedNode, scopeIn, sectPrPropertyOf, type Compatibility, type Context, type Scope, type XmlNode } from './scoped-xml';
 
@@ -1736,6 +1737,39 @@ const firstLevelFormat = (numbering: string, numId: string) => {
 };
 
 describe('a template\'s numbering', () => {
+  it.each(['numbering style', 'abstract numbering'])('reads a shared %s once when finding a free list number', shared => {
+    const styled = shared === 'numbering style';
+    const time = (n: number) => {
+      const ids = Array.from({ length: n }, (_, k) => k + 1);
+      const used = new Set(ids);
+      const styles = '<w:styles><w:style w:type="numbering" w:styleId="List"><w:pPr><w:tabs>'
+        + '<w:tab w:val="left" w:pos="720"/>'.repeat(styled ? 3 * n : 0)
+        + '</w:tabs><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style></w:styles>';
+      // Either each definition links to the same style, or every instance
+      // shares a definition whose first level comes last.
+      const xml = '<w:numbering>' + (styled ? ids : [1]).map(id => '<w:abstractNum w:abstractNumId="' + id + '">'
+        + (styled ? '<w:numStyleLink w:val="List"/>' : '<w:lvl w:ilvl="1"/>'.repeat(3 * n)
+          + '<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>') + '</w:abstractNum>').join('')
+        + ids.map(id => '<w:num w:numId="' + id + '"><w:abstractNumId w:val="' + (styled ? id : 1) + '"/></w:num>').join('')
+        + '</w:numbering>';
+      return fastestRun(() => {
+        const result = listNumIds(xml, styles, used);
+        expect(result.bullet).toBe(n + 1);
+        expect(result.decimal).toBe(styled ? n + 2 : 2);
+      });
+    };
+    expect(growthOverSixteenfold(time, 400)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('bounds the template formatting copied into restarted lists', () => {
+    const format = '<w:lvl w:ilvl="0"><w:lvlText w:val="' + 'a'.repeat(65536) + '"/></w:lvl>';
+    const xml = '<w:numbering><w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0">'
+      + '<w:startOverride w:val="7"/>' + format + '</w:lvlOverride></w:num></w:numbering>';
+    const starts = Array.from({ length: 500 }, (_, k) => ({ numId: k + 3, ilvl: 0, start: 5 }));
+    expect(withNumberingOverrides(xml, starts.slice(0, 2), 2)).toContain('<w:startOverride w:val="5"/>' + format);
+    expect(() => { withNumberingOverrides(xml, starts, 2); }).toThrow(/list formatting/i);
+  });
+
   /** A template whose numbering's numIds 1 and 2 are formatted by `edit` */
   const listTemplate = async (edit: (numbering: string) => string) => editTemplate((await convertMdToDocx('- a\n\n1. b')).docx, 'word/numbering.xml', edit);
   const decimalAt1 = (numbering: string) => numbering.replace(/(<w:num w:numId="1"[^>]*>)<w:abstractNumId w:val="0"\/>/, '$1<w:abstractNumId w:val="1"/>');

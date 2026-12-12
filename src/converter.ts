@@ -6290,28 +6290,24 @@ const IMAGE_ALT_AFTER = new RunsAfter(indexText('\u0001$\u0001=='), 0, ']', true
  *  own and keeps only its text. A < is escaped, as export would keep a tag's
  *  or comment's Markdown as it is, escapes and all, and a line break, which
  *  would be a soft break's space there, goes as a reference. Each goes in as
- *  a character the text doesn't have, which escapeMarkdownChars reads as text
+ *  a private-use character, which escapeMarkdownChars reads as text
  *  that is no space, as the reference is, and a \ before one, which it
  *  leaves alone, as no punctuation follows, is escaped after. A $ or ==
  *  that the Markdown `after` it could close is escaped too, as export reads
  *  math or a highlight from one in the brackets past their ]. */
 export function imageAltMarkdown(alt: string, after = IMAGE_ALT_AFTER): string {
-  const stands = new Map<string, string>();
-  let next = 0xE000;
-  const standIn = (markdown: string) => {
-    while (alt.includes(String.fromCharCode(next))) next++;
-    const c = String.fromCharCode(next++);
-    stands.set(c, markdown);
-    return c;
-  };
-  const lt = standIn('\\<');
-  const lf = standIn('&#10;');
-  const cr = standIn('&#13;');
-  const escaped = escapeMarkdownChars(alt.replace(/[<\n\r]/g, c => c === '<' ? lt : c === '\n' ? lf : cr), false, after);
-  return escaped.replace(/(\\*)([\uE000-\uF8FF])/g, (match, backslashes: string, c: string) => {
-    const markdown = stands.get(c);
-    if (markdown === undefined) return match;
-    return backslashes + (backslashes.length % 2 === 1 ? '\\' : '') + markdown;
+  // Escaping inserts backslashes but keeps the marks in order. Read
+  // their originals in that order too, including any literal marks.
+  const originals = /[<\n\r\uE000]/g;
+  const escaped = escapeMarkdownChars(alt.replace(/[<\n\r]/g, '\uE000'), false, after);
+  return escaped.replace(/\uE000/g, (mark, at: number) => {
+    const c = originals.exec(alt)![0];
+    if (c === mark) return mark;
+    // Count backslashes only at a mark. Looking for a mark after each
+    // backslash scanned a long run of them once per character.
+    let start = at;
+    while (start > 0 && escaped[start - 1] === '\\') start--;
+    return ((at - start) % 2 ? '\\' : '') + (c === '<' ? '\\<' : c === '\n' ? '&#10;' : '&#13;');
   });
 }
 
@@ -8904,7 +8900,11 @@ export async function extractDocumentContent(
                   const lineRule = getAttr(spacingNode, 'lineRule');
                   const pBdrChildren = asXmlNodes(pBdrNode['w:pBdr']);
                   const hasLeftBorder = pBdrChildren.some((c) => c['w:left'] !== undefined);
-                  if (xmlTwips(lineVal, true) === 1 && lineRule === 'exact' && hasLeftBorder) {
+                  // Word can leave the spacer's formatting on an edited
+                  // paragraph. Keep its content, comment ranges and breaks.
+                  if (xmlTwips(lineVal, true) === 1 && lineRule === 'exact' && hasLeftBorder
+                      && !paragraphCarriesContent(paraChildren) && !holdsCommentRange(paraChildren)
+                      && !pPrChildren.some(c => c['w:sectPr'] !== undefined)) {
                     isSpacerParagraph = true;
                     break;
                   }
@@ -15013,7 +15013,7 @@ function renderTableOrFallback(
 }
 
 const PARAGRAPH_CONTENT_ELEMENTS = new Set([
-  'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', 'w:tab', 'w:ptab', 'w:br',
+  'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', ...Object.keys(RUN_CHARACTERS), 'w:br', 'w:cr',
   'w:footnoteReference', 'w:endnoteReference', 'w:fldChar', 'w:fldSimple',
 ]);
 const PARAGRAPH_TEXT_ELEMENTS = new Set(['w:t', 'w:delText', 'w:instrText']);
@@ -15148,7 +15148,7 @@ function* listBlockPlaces(content: ContentItem[]): Generator<[ParaItem, number, 
  *  items, and the spacers around code blocks, tables and quotes taken out.
  *  Returns the quotes' spacing the spacers gave. Export repeats it on its
  *  own document (see listPlacesOf) */
-function structureBody(content: ContentItem[], blockquotePlaces: Map<number, BlockquotePlace> | null): ReturnType<typeof annotateStructuralParagraphMetadata> {
+export function structureBody(content: ContentItem[], blockquotePlaces: Map<number, BlockquotePlace> | null): ReturnType<typeof annotateStructuralParagraphMetadata> {
   // A task item is a list item, which the code block's spacer goes before
   markTaskListItems(content);
   dropCodeBlockSeparators(content);
@@ -15156,10 +15156,7 @@ function structureBody(content: ContentItem[], blockquotePlaces: Map<number, Blo
   const derived = annotateStructuralParagraphMetadata(content, blockquotePlaces);
   // Spacer markers have served their sole purpose as grouping boundaries; remove
   // them before all later structural scans and Markdown rendering.
-  for (let i = content.length - 1; i >= 0; i--) {
-    const item = content[i];
-    if (item.type === 'para' && item.isBlockquoteSpacer) content.splice(i, 1);
-  }
+  retainContent(content, item => item.type !== 'para' || !item.isBlockquoteSpacer);
   return derived;
 }
 
@@ -15408,6 +15405,17 @@ function codeBlockFence(content: ContentItem[], start: number, lang: string): { 
   return { block: fence + (lang.startsWith(fenceChar) ? ' ' : '') + lang + '\n' + codeLines.join('\n') + '\n' + fence, end: i };
 }
 
+/** Remove spacers in one pass, without moving the remaining document
+ *  once per spacer. At index i the items after it are still in place. */
+function retainContent(content: ContentItem[], keep: (item: ContentItem, i: number) => boolean): void {
+  let out = 0;
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
+    if (keep(item, i)) content[out++] = item;
+  }
+  content.length = out;
+}
+
 /**
  * Export spaces a code block from what follows with an empty paragraph. A
  * plain paragraph after it fills that paragraph with its text; a heading,
@@ -15418,25 +15426,23 @@ function codeBlockFence(content: ContentItem[], start: number, lang: string): { 
  */
 function dropCodeBlockSeparators(content: ContentItem[]): void {
   let afterCodeBlock = false;
-  for (let i = 0; i < content.length; i++) {
-    const item = content[i];
+  retainContent(content, (item, i) => {
     if (item.type !== 'para') {
       // Only the code block's own text keeps it the last block
       if (item.type !== 'text') afterCodeBlock = false;
-      continue;
+      return true;
     }
     const next = content[i + 1];
     if (afterCodeBlock && item.spacerShaped && isPlainEmptyParagraph(item) && item.emptyParagraphCount === 1
         && next?.type === 'para' && (next.headingLevel || next.listMeta || next.horizontalRule)) {
       // One of spaces and tabs alone, which export numbered, still counts
       if (item.blankParagraphs) next.blankParagraphs = (next.blankParagraphs ?? 0) + item.blankParagraphs;
-      content.splice(i, 1);
-      i--;
       afterCodeBlock = false;
-      continue;
+      return false;
     }
     afterCodeBlock = !!item.isCodeBlock;
-  }
+    return true;
+  });
 }
 
 /**
@@ -15449,14 +15455,17 @@ function dropCodeBlockSeparators(content: ContentItem[]): void {
  * the next paragraph's (see blankParagraphs).
  */
 function dropTableSeparators(content: ContentItem[], plain: (item: Extract<ContentItem, { type: 'para' }>) => boolean): void {
-  for (let i = 1; i + 1 < content.length; i++) {
-    const item = content[i];
-    if (content[i - 1].type === 'table' && content[i + 1].type === 'table' && item.type === 'para' && plain(item)) {
-      const next = item.blankParagraphs ? content.slice(i + 1).find(after => after.type === 'para') : undefined;
-      if (next?.type === 'para') next.blankParagraphs = (next.blankParagraphs ?? 0) + item.blankParagraphs!;
-      content.splice(i, 1);
+  let blanks = 0;
+  retainContent(content, (item, i) => {
+    if (item.type !== 'para') return true;
+    if (content[i - 1]?.type === 'table' && content[i + 1]?.type === 'table' && plain(item)) {
+      blanks += item.blankParagraphs ?? 0;
+      return false;
     }
-  }
+    if (blanks) item.blankParagraphs = (item.blankParagraphs ?? 0) + blanks;
+    blanks = 0;
+    return true;
+  });
 }
 
 /** Whether export numbers a paragraph of this kind among the body's, for

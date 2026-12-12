@@ -530,7 +530,10 @@ interface FieldFrame {
   pending?: 'PAGE' | 'NUMPAGES';
 }
 
-const COMPUTED_FIELD = /^\s*(PAGE|NUMPAGES)\b/;
+function computedField(instruction: string): 'PAGE' | 'NUMPAGES' | undefined {
+  const name = /^\s*(PAGE|NUMPAGES)\b/i.exec(instruction)?.[1].toUpperCase();
+  return name === 'PAGE' || name === 'NUMPAGES' ? name : undefined;
+}
 
 class Reader {
   fields: FieldFrame[] = [];
@@ -625,12 +628,12 @@ class Reader {
         case 'r': this.run(el, paraRun, paragraph, change); break;
         case 'fldSimple': {
           // A page number field is computed; any other shows its result
-          const field = COMPUTED_FIELD.exec(attr(el, 'instr') ?? '');
+          const field = computedField(attr(el, 'instr') ?? '');
           if (field) {
             // Shown as its result run is formatted
             const result = childrenNamed(el, 'r')[0];
             const props = this.runProps(result, paraRun);
-            if (this.visible() && !props.hidden) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props });
+            if (this.visible() && !props.hidden) paragraph.inlines.push({ kind: 'field', field, props });
           } else {
             this.inlines(el, paraRun, paragraph, change);
           }
@@ -739,12 +742,11 @@ class Reader {
             // hidden shows nothing
             if (type === 'end' && frame?.pending && !props.hidden) paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
             if (!frame || frame.phase !== 'instr') break;
-            const field = COMPUTED_FIELD.exec(frame.instr);
+            const field = computedField(frame.instr);
             frame.phase = field ? 'computed' : 'result';
             if (field && frame.outerVisible) {
-              const name = field[1] as 'PAGE' | 'NUMPAGES';
-              if (props.hidden) frame.pending = name;
-              else paragraph.inlines.push({ kind: 'field', field: name, props });
+              if (props.hidden) frame.pending = field;
+              else paragraph.inlines.push({ kind: 'field', field, props });
             }
           }
           break;

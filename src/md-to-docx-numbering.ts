@@ -112,7 +112,7 @@ export function listNumIds(numberingXml: string | undefined, stylesXml: string |
   const numbering = numberingXml === undefined ? undefined : parseTemplateNumbering(numberingXml);
   if (!numbering) return { bullet: 1, decimal: 2, own };
   // The template's instances and abstract numberings, the first of each
-  // number, and where the body of each style of the styles starts, the
+  // number, and the instance each style's w:numPr names, the
   // first of each ID, each read once, so that a template of many lists, or
   // of lists that link to styles, takes time in proportion to them
   const instances = new Map<number, OrderedXmlNode>();
@@ -124,22 +124,23 @@ export function listNumIds(numberingXml: string | undefined, stylesXml: string |
   }
   // Each style's content, the first of each ID, read as an XML parser reads
   // it (see xmlElement), with its ID in either quotes and holding the other
-  const styleBodies = new Map<string, string>();
+  const styleInstances = new Map<string, number | undefined>();
   for (let style = xmlElement(stylesXml ?? '', 'w:style'); style; style = xmlElement(stylesXml ?? '', 'w:style', style.end)) {
     const id = xmlAttribute(style.tag, 'w:styleId');
-    if (id !== undefined && !styleBodies.has(id)) styleBodies.set(id, style.content);
+    if (id === undefined || styleInstances.has(id)) continue;
+    const numId = xmlStartTag(style.content, 'w:numId');
+    styleInstances.set(id, xmlInteger(numId && xmlAttribute(numId.tag, 'w:val')));
   }
-  /** The instance a style's w:numPr gives, by the style's ID */
-  const styleNumId = (styleId: string): number | undefined => {
-    const numId = xmlStartTag(styleBodies.get(styleId) ?? '', 'w:numId');
-    return xmlInteger(numId && xmlAttribute(numId.tag, 'w:val'));
-  };
   const instance = (numId: number) => instances.get(numId);
   const formatOf = (level: OrderedXmlNode | undefined) => level && childNodes(level, 'w:lvl').find(n => 'w:numFmt' in n)?.[':@']?.['@_w:val'];
+  // Many instances can share a definition, and many definitions can
+  // name the same style. Resolve each step once, including missing links.
+  type FirstLevel = { format?: string; linked?: number };
+  const definitions = new Map<OrderedXmlNode, FirstLevel>();
   /** An instance's format at its first level, its own or its abstract
    *  numbering's, or else the instance its abstract numbering links to
    *  through a numbering style, whose format it has */
-  const ownFirstLevelFormat = (num: OrderedXmlNode): { format?: string; linked?: number } => {
+  const ownFirstLevelFormat = (num: OrderedXmlNode): FirstLevel => {
     const children = childNodes(num, 'w:num');
     for (const o of children.filter(n => 'w:lvlOverride' in n && intAttr(n, 'w:ilvl') === 0)) {
       const format = formatOf(childNodes(o, 'w:lvlOverride').find(n => 'w:lvl' in n));
@@ -147,11 +148,15 @@ export function listNumIds(numberingXml: string | undefined, stylesXml: string |
     }
     const abstractNumId = children.find(n => 'w:abstractNumId' in n);
     const abstractNum = abstractNumId && abstractNums.get(intAttr(abstractNumId, 'w:val'));
+    if (!abstractNum) return {};
+    const known = definitions.get(abstractNum);
+    if (known) return known;
     const definition = childNodes(abstractNum, 'w:abstractNum');
     const format = formatOf(definition.find(n => 'w:lvl' in n && intAttr(n, 'w:ilvl') === 0));
-    if (format) return { format };
     const link = definition.find(n => 'w:numStyleLink' in n)?.[':@']?.['@_w:val'];
-    return { linked: link ? styleNumId(link) : undefined };
+    const first = format ? { format } : { linked: link ? styleInstances.get(link) : undefined };
+    definitions.set(abstractNum, first);
+    return first;
   };
   /** An instance's format at its first level: its own, its abstract
    *  numbering's, or that of the numbering style the abstract one links to,
@@ -216,11 +221,8 @@ export type NumberingOverride = { numId: number; ilvl: number; start: number };
  * of 0 (tdf#153104).
  */
 function numberingOverrideXml(o: NumberingOverride, abstractNumId: string,
-    durableId: boolean, levelOverrides = new Map<number, string>()): string {
-  const formats = new Map([...levelOverrides].map(([ilvl, inner]) =>
-    [ilvl, inner.replace(/<w:startOverride\b[^>]*(?:\/>|>[\s\S]*?<\/w:startOverride>)/g, '')] as const));
-  const levels = [...new Set([...formats.keys(), o.ilvl])].filter(ilvl => ilvl === o.ilvl || formats.get(ilvl)?.trim())
-    .sort((a, b) => a - b);
+    durableId: boolean, formats = new Map<number, string>()): string {
+  const levels = [...new Set([...formats.keys(), o.ilvl])].sort((a, b) => a - b);
   return '<w:num w:numId="' + o.numId + '"' + (durableId ? ' w16cid:durableId="' + Math.floor(Math.random() * 2000000000) + '"' : '') + '>' +
     '<w:abstractNumId w:val="' + abstractNumId + '"/>' +
     levels.map(ilvl => '<w:lvlOverride w:ilvl="' + ilvl + '">'
@@ -286,6 +288,10 @@ export function templateListLevels(xml: string | undefined, numId: number, style
   return levels;
 }
 
+// Template formatting repeated in numbering.xml, in characters. A 64 KiB
+// level used for 1,536 restarts alone wrote over 100 million characters.
+const MAX_COPIED_LIST_FORMATTING = 32_000_000;
+
 /** A template's numbering with start overrides added as instances like the
  *  one numbers take, `numId`, or undefined when it has none. */
 export function withNumberingOverrides(xml: string, startOverrides: NumberingOverride[], numId: number): string | undefined {
@@ -301,7 +307,19 @@ export function withNumberingOverrides(xml: string, startOverrides: NumberingOve
   const levelOverrides = new Map<number, string>();
   for (const n of instance) {
     const ilvl = intAttr(n, 'w:ilvl');
-    if ('w:lvlOverride' in n && Number.isInteger(ilvl)) levelOverrides.set(ilvl, buildOrdered(childNodes(n, 'w:lvlOverride').filter(isElement)));
+    if (!('w:lvlOverride' in n) || !Number.isInteger(ilvl)) continue;
+    const format = buildOrdered(childNodes(n, 'w:lvlOverride').filter(child => isElement(child) && !('w:startOverride' in child)));
+    if (format) levelOverrides.set(ilvl, format);
+    else levelOverrides.delete(ilvl);
+  }
+  // Count the level wrappers too. Refuse before joining the copies, as
+  // dropping a level's formatting can change numbers into bullets.
+  let copied = 0;
+  for (const [ilvl, format] of levelOverrides) {
+    copied += ('<w:lvlOverride w:ilvl="' + ilvl + '"></w:lvlOverride>').length + format.length;
+  }
+  if (copied * startOverrides.length > MAX_COPIED_LIST_FORMATTING) {
+    throw new Error('Restarting these lists would copy more than 32 million characters of template list formatting. Simplify the template’s numbering or export without a template.');
   }
   // Durable IDs only where the template declares their namespace
   const durableId = numbering.root[':@']?.['@_xmlns:w16cid'] !== undefined;

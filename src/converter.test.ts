@@ -8,7 +8,9 @@ import {
   extractZoteroCitations,
   buildCitationKeyMap,
   extractDocumentContent,
+  structureBody,
   buildMarkdown,
+  imageAltMarkdown,
   keepParagraphWhitespace,
   generateBibTeX,
   convertDocx,
@@ -90,6 +92,51 @@ describe('extractComments', () => {
     const buf = await buildSyntheticDocx(docXml, { 'word/comments.xml': commentsXml });
     const comments = await extractComments(buf);
     expect(comments.get('1')?.paraId).toBe('ABCD1234');
+  });
+});
+
+describe('Word paragraph separators', () => {
+  test('keeps text added to a quote spacer in the body and in a table cell', async () => {
+    const edited = (text: string) => '<w:p><w:pPr><w:pBdr><w:left w:val="single"/></w:pBdr>'
+      + '<w:spacing w:line="1" w:lineRule="exact"/></w:pPr><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+    const body = edited('Body') + '<w:tbl><w:tr><w:tc>' + edited('Cell') + '</w:tc></w:tr></w:tbl>';
+    const { markdown } = await convertDocx(await buildSyntheticDocx(wrapDocumentXml(body)));
+    expect(markdown).toContain('Body');
+    expect(markdown).toContain('Cell');
+  });
+
+  test.each(['w:noBreakHyphen', 'w:softHyphen', 'w:cr'])('keeps a lone %s at a section break', async tag => {
+    const read = async (properties: string) => {
+      const body = '<w:p>' + properties + '<w:r><' + tag + '/></w:r></w:p><w:p><w:r><w:t>After</w:t></w:r></w:p>';
+      return (await convertDocx(await buildSyntheticDocx(wrapDocumentXml(body)))).markdown;
+    };
+    const plain = await read('');
+    expect(plain).not.toBe('After\n');
+    expect(await read('<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>')).toBe(plain);
+  });
+
+  test.each(['table', 'code', 'quote'])('removes %s spacers without moving the rest of the body for each', kind => {
+    const n = 300;
+    const items: ContentItem[] = [];
+    for (let i = 0; i < n; i++) {
+      if (kind === 'table') items.push({ type: 'table', rows: [] }, { type: 'para', emptyParagraphCount: 1, blankParagraphs: 1 });
+      else if (kind === 'code') items.push({ type: 'para', isCodeBlock: true },
+        { type: 'para', spacerShaped: true, emptyParagraphCount: 1, blankParagraphs: 1 }, { type: 'para', headingLevel: 2 });
+      else items.push({ type: 'para', isBlockquoteSpacer: true }, { type: 'para', blockquoteLevel: 1 });
+    }
+    if (kind === 'table') items.push({ type: 'table', rows: [] }, { type: 'para', blankParagraphs: 2 });
+    let reads = 0;
+    const content = new Proxy(items, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    structureBody(content, null);
+    if (kind === 'table') expect(items.at(-1)).toEqual({ type: 'para', blankParagraphs: n + 2 });
+    if (kind === 'code') expect(items.at(-1)).toMatchObject({ type: 'para', headingLevel: 2, blankParagraphs: 1 });
+    expect(items).toHaveLength(kind === 'table' ? n + 2 : kind === 'code' ? n * 2 : n);
+    expect(reads).toBeLessThan(n * 30);
   });
 });
 
@@ -22075,6 +22122,20 @@ describe('round-trip regression: linked images', () => {
 });
 
 describe('round-trip regression: text before an image that its alt text closes', () => {
+  test('escapes alt text even when it uses every private-use character in the BMP', () => {
+    const chars = Array.from({ length: 6400 }, (_, i) => String.fromCharCode(0xE000 + i)).join('');
+    expect(imageAltMarkdown(chars + '<a>\r\n').slice(chars.length)).toBe('\\<a>&#13;&#10;');
+    expect(imageAltMarkdown('\\\uE000\\<\n')).toBe('\\\uE000\\\\\\<&#10;');
+  });
+
+  test('escapes a long run of backslashes in image alt text in linear time', () => {
+    const time = (n: number) => {
+      const alt = '\\'.repeat(n) + 'x<a>';
+      return fastestRun(() => expect(imageAltMarkdown(alt)).toEndWith('x\\<a>'));
+    };
+    expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   // Minimal 1x1 white PNG (67 bytes)
   const TINY_PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIABQAB' +
