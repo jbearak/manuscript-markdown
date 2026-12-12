@@ -983,6 +983,31 @@ describe('grid table source map', () => {
 });
 
 describe('a pipe table as markdown-it reads it', () => {
+  test.each(['1) ', '> 1) '])('keeps the list marker in %s before a numeric table header', prefix => {
+    const indent = prefix.replace('1)', '  ');
+    const table = prefix + '12.34 | Count\n' + indent + '--- | ---\n' + indent + '2.35 | 4';
+    expect(formatTableNumbers(table, { digits: 1 }).output)
+      .toBe(prefix + '12.3 | Count\n' + indent + '--- | ---\n' + indent + '2.4 | 4.0');
+  });
+
+  test.each(['# Figure | 3.55', '- Item | 3.55', '> Note | 3.55'])('stops formatting at %s', after => {
+    const table = '| A | B |\n| --- | --- |\n| 1.24 | 2.35 |';
+    expect(formatTableNumbers(table + '\n' + after, { digits: 1 }).output)
+      .toBe('| A | B |\n| --- | --- |\n| 1.2 | 2.4 |\n' + after);
+  });
+
+  test('formats a short row without pipes and the rows after it', () => {
+    const table = '| A | B |\n| --- | --- |\n1.24\n| 2.35 | 2.45 |';
+    expect(formatTableNumbers(table, { digits: 1 }).output).toBe('| A | B |\n| --- | --- |\n1.2\n| 2.4 | 2.5 |');
+  });
+
+  test('changes only the numbers in a CRLF table with trailing spaces', () => {
+    const table = '| A | B |  \r\n| --- | --- |\r\n| 1.24 | 3.46 |  \r\n';
+    const result = formatTableNumbers(table, { digits: 1 });
+    expect(result.output).toBe(table.replace('1.24 | 3.46', '1.2 | 3.5'));
+    expect(result.edits).toHaveLength(1);
+  });
+
   test('formats a CRLF table, as the language server passes it', () => {
     expect(formatTableNumbers('| A | B |\r\n| --- | --- |\r\n| 1.24 | 3.46 |\r\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
   });

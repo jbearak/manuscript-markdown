@@ -942,6 +942,49 @@ describe('Table Formatting Unit Tests', () => {
    * Table and Compact Table find it */
   const separatorOf = (lines: string[], start: number, end: number) => tableSeparatorIndex(documentTables(lines), lines, start, end);
 
+  it('looks up each selection without reading all earlier tables', () => {
+    const lines = '| h |\n| --- |\n| x |\n\n'.repeat(1024).split('\n');
+    let reads = 0;
+    const tables = new Proxy(documentTables(lines), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(tables.length).toBe(1024);
+    for (let i = 0; i < tables.length; i++) {
+      expect(tableSeparatorIndex(tables, lines, i * 4, i * 4 + 2)).toBe(1);
+    }
+    expect(reads).toBeLessThan(tables.length * 16);
+  });
+
+  it('leaves separate tables in a selection apart', () => {
+    const text = '| A |\n| --- |\n| x |\n \n| B |\n| --- |\n| y |';
+    for (const format of [compactTable, reflowTable]) expect(format(text).newText).toBe(text);
+  });
+
+  it('keeps a pipe after two backslashes in its cell, as the preview does', () => {
+    const text = '| A | B |\n| --- | --- |\n| x\\\\|y | z |';
+    for (const format of [compactTable, reflowTable]) {
+      expect(renderWithPlugin(format(text).newText)).toBe(renderWithPlugin(text));
+    }
+  });
+
+  it('does not expand a long pipe cell into over 64 million characters of padding', () => {
+    const text = '| A |\n| --- |\n| ' + 'x'.repeat(16000) + ' |\n' + '| b |\n'.repeat(4000);
+    expect(reflowTable(text).newText === text).toBe(true);
+  });
+
+  it('bounds padding when either command realigns a grid', () => {
+    const text = '+---+\n| ' + 'x'.repeat(16000) + ' |\n+---+\n' + '| b |\n+---+\n'.repeat(2000);
+    for (const format of [compactTable, reflowTable]) expect(format(text).newText === text).toBe(true);
+  });
+
+  it('does not compact a ragged selection into a million extra cells', () => {
+    const text = '| A |\n| --- |\n|' + ' b |'.repeat(1100) + '\n' + '| c |\n'.repeat(1000);
+    expect(compactTable(text).newText === text).toBe(true);
+  });
+
   it('takes a first row of dashes and colons for the separator where the text starts at it', () => {
     // As a selection from the separator down does
     expect(reflowTable('| --- |\n| abcdef |').newText).toBe('| ------ |\n| abcdef |');
@@ -1563,8 +1606,7 @@ describe('compactTable', () => {
     }
   });
 
-  it('splits on pipe after escaped backslash (\\\\|)', () => {
-    // \\| means escaped backslash followed by unescaped pipe (delimiter)
+  it('splits at a pipe separated from the backslashes by a space', () => {
     const input = [
       '| A | B |',
       '| --- | --- |',
@@ -1578,6 +1620,26 @@ describe('compactTable', () => {
 });
 
 describe('HTML table support for Expand/Compact Table', () => {
+  it.each([
+    ['a caption', '<table><caption>Revenue</caption><tr><td>1</td></tr></table>'],
+    ['an image', '<table><tr><td><img src="chart.png" alt="revenue"></td></tr></table>'],
+    ['table settings', '<table data-digits="1"><tr><td>2.54</td></tr></table>'],
+    ['a source value', '<table><tr><td data-mm-kind="number" data-mm-raw="2.54">2.5</td></tr></table>'],
+    ['different alignments in a column', '<table><tr><th>A</th></tr><tr><td align="right">22</td></tr></table>'],
+  ])('keeps HTML with %s that the Markdown table would lose', (_name, html) => {
+    for (const format of [compactTable, reflowTable]) expect(format(html).newText).toBe(html);
+  });
+
+  it.each(['22', '22<br>23'])('keeps the alignment of an HTML column with %s', value => {
+    const html = '<table><tr><th align="right">A</th></tr><tr><td style="text-align:right">' + value + '</td></tr></table>';
+    for (const format of [compactTable, reflowTable]) {
+      const md = format(html).newText;
+      expect(md).not.toContain('<table');
+      const [table] = extractHtmlTables(renderWithPlugin(md));
+      expect(table.rows.map(row => row.cells[0].align)).toEqual(['right', 'right']);
+    }
+  });
+
   // A table's rows as the preview shows them: whether each is a header row,
   // and its cells' text, formatting, line breaks and links, with text runs
   // alike joined, as <i>a</i><i>b</i> shows as *ab* does, but not the HTML

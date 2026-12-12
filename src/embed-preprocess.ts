@@ -14,6 +14,16 @@ const sharedMarkdownIt = new MarkdownIt({ html: true });
 // but each line break starts a new line. Keep the generated HTML on one
 // line even for consecutive breaks, which would end its Markdown block.
 sharedMarkdownIt.renderer.rules.softbreak = sharedMarkdownIt.renderer.rules.hardbreak = () => '<br>';
+// Word's HTML table reader has no image runs. Keep a pipe or grid
+// cell's Markdown visible, including the image's alt text and path.
+sharedMarkdownIt.core.ruler.push('embed_image_cells', state => {
+  for (const token of state.tokens) {
+    if (token.type !== 'inline' || !token.children?.some(child => child.type === 'image')) continue;
+    const source = new state.Token('html_inline', '', 0);
+    source.content = escapeHtml(token.content).replace(/\n/g, '<br>');
+    token.children = [source];
+  }
+});
 
 // The .xlsx and .dta readers, with SheetJS and @jbearak/dta-parser, load the
 // first time a workbook or .dta file is embedded, not with the extension or
@@ -745,17 +755,6 @@ function tableContentToHtml(tableContent: string): string | null {
   return end === undefined ? null : html.slice(start, end);
 }
 
-function renderGridCell(cell: string): string {
-  const env = {};
-  const tokens = sharedMarkdownIt.parseInline(cell, env);
-  // Word's HTML table reader has no image runs. Keep the source of
-  // an image cell visible as before, including its alt text and path.
-  if (tokens[0].children?.some(child => child.type === 'image')) {
-    return escapeHtml(cell).replace(/\n/g, '<br>');
-  }
-  return sharedMarkdownIt.renderer.render(tokens, sharedMarkdownIt.options, env);
-}
-
 /**
  * Convert GridTableData to an HTML <table> string.
  */
@@ -771,7 +770,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of headerRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = renderGridCell(cell);
+        const formatted = sharedMarkdownIt.renderInline(cell);
         html += '<th' + alignAttr(ci) + '>' + formatted + '</th>';
       }
       html += '</tr>';
@@ -784,7 +783,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of bodyRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = renderGridCell(cell);
+        const formatted = sharedMarkdownIt.renderInline(cell);
         html += '<td' + alignAttr(ci) + '>' + formatted + '</td>';
       }
       html += '</tr>';

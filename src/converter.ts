@@ -13902,7 +13902,7 @@ function commentsOpenAfterTable(rows: TableRow[], open: Set<string>, renderOpts?
  *  thousands of cells over thousands of rows of one does: an 18 KB .docx
  *  took 1.9 GB so. Such a table goes as HTML, which writes the cells it
  *  has */
-function paddingOutgrowsCells(rows: TableRow[], numCols: number): boolean {
+export function paddingOutgrowsCells(rows: { cells: unknown[] }[], numCols: number): boolean {
   let cells = 0;
   for (const row of rows) cells += row.cells.length;
   // A million padded cells take about 250 MB; a table of tens of columns
@@ -13915,7 +13915,7 @@ function paddingOutgrowsCells(rows: TableRow[], numCols: number): boolean {
  *  widths: each line is padded to the widest cell in each column, so one
  *  long cell over thousands of short rows would pad every row to its width.
  *  A table past it is written unaligned, or as HTML, neither of which pads */
-const MAX_PADDED_TABLE_CHARS = 64_000_000;
+export const MAX_PADDED_TABLE_CHARS = 64_000_000;
 
 function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {
   if (maxLineWidth <= 0) return null;
