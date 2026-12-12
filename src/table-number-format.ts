@@ -1268,11 +1268,12 @@ function splitPipeRow(line: string): { prefix: string; cells: string[]; suffix: 
   const inner = trimmed.slice(hasLeading ? 1 : 0, hasTrailing ? -1 : undefined);
   const cells: string[] = [];
   let current = '';
-  let escaped = false;
+  // As markdown-it splits a row (escapedSplit): a pipe right after a
+  // backslash is text, however many backslashes come before it
+  let previous = '';
   for (const char of inner) {
-    if (escaped) { current += char; escaped = false; continue; }
-    if (char === '\\') { current += char; escaped = true; continue; }
-    if (char === '|') { cells.push(current); current = ''; } else current += char;
+    if (char === '|' && previous !== '\\') { cells.push(current); current = ''; } else current += char;
+    previous = char;
   }
   cells.push(current);
   return { prefix: leading + (hasLeading ? '|' : ''), cells, suffix: hasTrailing ? '|' : '' };
@@ -1281,7 +1282,8 @@ function splitPipeRow(line: string): { prefix: string; cells: string[]; suffix: 
 function isPipeSeparator(line: string, header: string): boolean {
   // markdown-it accepts one dash per cell (as in Expand Table's :-:),
   // but no list marker or underline with a different number of columns.
-  if (!/^ {0,3}(?!-[ \t])[-:|][-:| \t]+$/.test(line)) return false;
+  // A CRLF document's lines end in \r, which the language server reads as is
+  if (!/^ {0,3}(?!-[ \t])[-:|][-:| \t]+\r?$/.test(line)) return false;
   const cells = splitPipeRow(line)?.cells;
   return !!cells && cells.every(cell => /^\s*:?-+:?\s*$/.test(cell))
     && cells.length === splitPipeRow(header)?.cells.length;

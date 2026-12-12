@@ -132,8 +132,16 @@ describe('the header row of a Word table', () => {
     const body = row([cell(run('A')), cell(run('Ann')), merged('', '<w:vMerge/>')]);
     const wide = table([head, body]).replace('<w:tblGrid>', '<w:tblGrid><w:gridCol w:w="4675"/>');
     const md = await imported(wide);
-    expect(md).toContain('colspan="2"');
+    // Two empty cells for the skipped columns, not one merged across them
+    expect(md).not.toContain('colspan');
     expect(md).toContain('rowspan="2"');
+  });
+
+  test('keeps a table whose row skips two grid columns a pipe table', async () => {
+    const head = row([cell(run('Age'))], '<w:tblHeader/><w:gridBefore w:val="2"/>');
+    const body = row([cell(run('A')), cell(run('Ann')), cell(run('30'))]);
+    const wide = table([head, body]).replace('<w:tblGrid>', '<w:tblGrid><w:gridCol w:w="4675"/>');
+    expect(await imported(wide)).toBe('| | | Age |\n| --- | --- | --- |\n| A | Ann | 30 |');
   });
 
   test('a Table Grid table with Header Row on and a plain first row has no header row', async () => {

@@ -947,3 +947,14 @@ describe('grid table source map', () => {
     }
   });
 });
+
+describe('a pipe table as markdown-it reads it', () => {
+  test('formats a CRLF table, as the language server passes it', () => {
+    expect(formatTableNumbers('| A | B |\r\n| --- | --- |\r\n| 1.24 | 3.46 |\r\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
+  });
+
+  test('counts a header cell whose pipe follows two backslashes as markdown-it does', () => {
+    expect(formatTableNumbers('| A\\\\|B | C |\n| --- | --- |\n| 1.24 | 3.46 |\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
+  });
+});
+

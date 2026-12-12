@@ -2044,6 +2044,10 @@ export interface TableLook { firstRow: boolean; lastRow: boolean; firstColumn: b
 /** Word can wrap rows or cells in content controls or custom XML. Expose
  *  them in document order before counting columns, reading styles or
  *  converting the table. Stop at cells so a nested table stays in its cell. */
+/** The widest gap a row's gridBefore or gridAfter is given a cell per
+ *  column for (see tableStructure); a wider one is one cell spanning it */
+const MOST_GAP_CELLS = 16;
+
 function tableStructure(children: XmlNode[]): XmlNode[] {
   function unwrap(nodes: XmlNode[]): XmlNode[] {
     if (!nodes.some(n => n['w:sdt'] !== undefined || n['w:customXml'] !== undefined)) return nodes;
@@ -2071,13 +2075,16 @@ function tableStructure(children: XmlNode[]): XmlNode[] {
     // empty cell spanning it, so styles and vertical merges see the same
     // columns as Word without allocating a cell per declared column.
     const props = asXmlNodes(cells.find(c => c['w:trPr'] !== undefined)?.['w:trPr']);
-    const gap = (name: string): XmlNode | undefined => {
+    // A small gap as cells of one column each, as a span would read as a
+    // merge, which only an HTML table can hold, where an equation is text
+    const gap = (name: string): XmlNode[] => {
       const span = xmlInteger(getAttr(props.find(c => c[name] !== undefined), 'val'));
-      if (!span || span < 1 || !Number.isSafeInteger(span)) return undefined;
-      return { 'w:tc': [{ 'w:tcPr': [{ 'w:gridSpan': [], ':@': { '@_w:val': String(span) } }] }, { 'w:p': [] }] };
+      if (!span || span < 1 || !Number.isSafeInteger(span)) return [];
+      if (span <= MOST_GAP_CELLS) return Array.from({ length: span }, () => ({ 'w:tc': [{ 'w:p': [] }] }));
+      return [{ 'w:tc': [{ 'w:tcPr': [{ 'w:gridSpan': [], ':@': { '@_w:val': String(span) } }] }, { 'w:p': [] }] }];
     };
     const before = gap('w:gridBefore'), after = gap('w:gridAfter');
-    if (before || after) return { ...node, 'w:tr': [...(before ? [before] : []), ...cells, ...(after ? [after] : [])] };
+    if (before.length || after.length) return { ...node, 'w:tr': [...before, ...cells, ...after] };
     return cells === row ? node : { ...node, 'w:tr': cells };
   });
 }
