@@ -3263,10 +3263,10 @@ export function runContentShows(tag: string): boolean {
 // Read the selected branch as part of its run, so its tabs, symbols and
 // field characters go through the same readers as the ones beside it.
 function runContent(children: XmlNode[]): XmlNode[] {
-  if (!children.some(child => child['mc:AlternateContent'] !== undefined)) return children;
+  if (!children.some(child => child['mc:AlternateContent'] !== undefined || child['w:drawing'] !== undefined)) return children;
   const out: XmlNode[] = [];
   // Word also stores text boxes as legacy pictures in the fallback.
-  // Lift the chosen drawing's boxes out for the text reader, leaving
+  // Lift boxes out of direct and alternate drawings for the text reader, leaving
   // pictures outside them for drawingImages. A picture inside a text
   // box belongs to that box alone.
   function withoutBoxes(node: XmlNode): XmlNode {
@@ -3279,17 +3279,17 @@ function runContent(children: XmlNode[]): XmlNode[] {
     }
     return node;
   }
-  function append(child: XmlNode, selected: boolean) {
+  function append(child: XmlNode) {
     if (child['mc:AlternateContent'] === undefined) {
-      const content = selected && child['w:drawing'] !== undefined ? withoutBoxes(child) : child;
+      const content = child['w:drawing'] !== undefined ? withoutBoxes(child) : child;
       out.push(content);
       return;
     }
     for (const branch of asXmlNodes(child['mc:AlternateContent'])) {
-      for (const item of asXmlNodes(branch['mc:Choice'] ?? branch['mc:Fallback'])) append(item, true);
+      for (const item of asXmlNodes(branch['mc:Choice'] ?? branch['mc:Fallback'])) append(item);
     }
   }
-  for (const child of children) append(child, false);
+  for (const child of children) append(child);
   return out;
 }
 
@@ -4030,6 +4030,25 @@ function equalsAsReferences(markdown: string): string {
   return out + markdown.slice(from);
 }
 
+export function inlineCodeMarkdown(text: string): string {
+  // Find the longest run of consecutive backticks in the text
+  let maxRun = 0;
+  const backtickRuns = text.match(/`+/g);
+  if (backtickRuns) {
+    for (const run of backtickRuns) {
+      if (run.length > maxRun) maxRun = run.length;
+    }
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  // Add padding space if content starts/ends with a backtick, or if
+  // content has both leading and trailing spaces and isn't all spaces
+  // (CommonMark §6.1 would strip one space from each end, losing the
+  // original whitespace, as of ' \t ', and keeps spaces alone as they are).
+  const hasLeadingTrailingSpaces = text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text);
+  const needsPadding = text.startsWith('`') || text.endsWith('`') || hasLeadingTrailingSpaces;
+  return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
 /** A run's Markdown, as wrapWithFormatting writes it, with its outermost
  *  bold, italic or strikethrough marked for resolveEmphasis, and its
  *  highlight around the rest where `highlightOuter` (see joinsHighlight).
@@ -4069,22 +4088,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
         .map(part => wrapHighlight(markedFormatting(part, code), color) + (color === 'yellow' ? '{yellow}' : '')).join('');
       return wrapFormatting(spans, { ...fmt, superscript: false, subscript: false, highlight: false });
     }
-    // Find the longest run of consecutive backticks in the text
-    let maxRun = 0;
-    const backtickRuns = result.match(/`+/g);
-    if (backtickRuns) {
-      for (const run of backtickRuns) {
-        if (run.length > maxRun) maxRun = run.length;
-      }
-    }
-    const fence = '`'.repeat(maxRun + 1);
-    // Add padding space if content starts/ends with a backtick, or if
-    // content has both leading and trailing spaces and isn't all spaces
-    // (CommonMark §6.1 would strip one space from each end, losing the
-    // original whitespace, as of ' \t ', and keeps spaces alone as they are).
-    const hasLeadingTrailingSpaces = result.startsWith(' ') && result.endsWith(' ') && /[^ ]/.test(result);
-    const needsPadding = result.startsWith('`') || result.endsWith('`') || hasLeadingTrailingSpaces;
-    result = needsPadding ? `${fence} ${result} ${fence}` : `${fence}${result}${fence}`;
+    result = inlineCodeMarkdown(text);
     return wrapFormatting(result, fmt, highlightOuter);
   }
 

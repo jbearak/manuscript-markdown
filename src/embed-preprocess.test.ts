@@ -961,3 +961,20 @@ describe.skipIf(process.platform === 'win32')('an embed through a symlink', () =
     }
   });
 });
+
+describe('worksheet selectors', () => {
+  it('keeps an apostrophe in a bare worksheet name when another sheet lacks it', () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Wrong']]), 'OBrien');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Right']]), "O'Brien");
+    const resolver = makeTestResolver({ '/dir/a.xlsx': XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) });
+    const output = preprocessEmbeds("<!-- embed: a.xlsx sheet=O'Brien -->", resolver, '/dir/paper.md');
+    expect(output).toContain('Right');
+    expect(output).not.toContain('Wrong');
+  });
+
+  it('reads options separated by tabs after a quoted path', () => {
+    expect(parseEmbedDirective('<!-- embed: "a.xlsx"\tsheet=OBrien\trange=B2:B2\theaders=0 -->'))
+      .toEqual({ path: 'a.xlsx', sheet: 'OBrien', range: 'B2:B2', headers: 0 });
+  });
+});

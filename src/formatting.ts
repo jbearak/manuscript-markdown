@@ -1,5 +1,5 @@
 import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table-parser';
-import { DEFAULT_FORMATTING, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
+import { DEFAULT_FORMATTING, inlineCodeMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { separatorAlign, type TableAlign } from './grid-table-preprocess';
@@ -153,6 +153,7 @@ export function highlightAndComment(text: string, authorName?: string | null): T
   };
 }
 
+let lastCommentId = 0;
 
 /**
  * Wraps text with ID-based comment syntax: {#id}text{/id}{#id>>@author | <<}
@@ -162,8 +163,10 @@ export function highlightAndComment(text: string, authorName?: string | null): T
  * @returns TextTransformation with ID-based comment syntax, cursor positioned in comment
  */
 export function highlightAndCommentWithId(text: string, authorName?: string | null): TextTransformation {
-  // Generate a unique ID based on timestamp
-  const id = Date.now().toString(36);
+  // One command can create several comments in the same millisecond.
+  // Word export writes only one body per ID.
+  lastCommentId = Math.max(Date.now(), lastCommentId + 1);
+  const id = lastCommentId.toString(36);
   const rangeStart = `{#${id}}`;
   const rangeEnd = `{/${id}}`;
   const authorPrefix = buildCommentAuthorPrefix(authorName);
@@ -177,14 +180,15 @@ export function highlightAndCommentWithId(text: string, authorName?: string | nu
   };
 }
 
-/**
- * Wraps text in a code block with triple backticks
- * @param text - The text to wrap
- * @returns TextTransformation with code block formatting
- */
+export function wrapInlineCode(text: string): TextTransformation {
+  return { newText: inlineCodeMarkdown(text) };
+}
+
 export function wrapCodeBlock(text: string): TextTransformation {
-  const newText = '```\n' + text + '\n```';
-  return { newText };
+  let length = 3;
+  for (const run of text.matchAll(/`{3,}/g)) length = Math.max(length, run[0].length + 1);
+  const fence = '`'.repeat(length);
+  return { newText: fence + '\n' + text + '\n' + fence };
 }
 
 /**

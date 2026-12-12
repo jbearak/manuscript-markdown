@@ -138,3 +138,16 @@ export function getFrontmatterSettingEdit(
 		selectionEnd: cursor,
 	};
 }
+
+/** Set Citation Style edits the same value that the frontmatter menu
+ * selects. An empty block ends at its second delimiter, even when another
+ * horizontal rule follows later in the body. */
+export function citationStyleEdit(markdown: string, eol: '\n' | '\r\n', style: string) {
+	const edit = getFrontmatterSettingEdit(markdown, eol, 'csl');
+	if (edit.text) {
+		const at = edit.selectionStart - edit.offset;
+		return { start: edit.offset, end: edit.offset, text: edit.text.slice(0, at) + style + edit.text.slice(at) };
+	}
+	const space = markdown[edit.selectionStart - 1] === ':' ? ' ' : '';
+	return { start: edit.selectionStart, end: edit.selectionEnd, text: space + style };
+}

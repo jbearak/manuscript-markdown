@@ -21655,15 +21655,15 @@ describe('round-trip regression: an image\'s alt text', () => {
   /** The alt text of the document's image, as Word's descr has it */
   const descr = async (docx: Uint8Array) => /descr="([^"]*)"/.exec(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))?.[1];
 
-  test('keeps an image inside a chosen text box once, with its own alt text', async () => {
+  test.each([true, false])('keeps an image inside a text box once, with its own alt text (alternate content: %s)', async (alternate) => {
     const zip = await JSZip.loadAsync(await toWord('![Map](image.png){width=100 height=100}'));
     const xml = await zip.file('word/document.xml')!.async('string');
     zip.file('word/document.xml', xml.replace(/<w:drawing>.*?<\/w:drawing>/s, picture =>
-      '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
-      + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">'
-      + '<w:drawing><wp:anchor><wp:docPr name="Box" descr="Outer"/><a:graphic><a:graphicData><wps:wsp><wps:txbx>'
+      (alternate ? '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+        + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">' : '')
+      + '<w:drawing xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wp:anchor><wp:docPr name="Box" descr="Outer"/><a:graphic><a:graphicData><wps:wsp><wps:txbx>'
       + '<w:txbxContent><w:p><w:r><w:t>Label</w:t>' + picture + '</w:r></w:p></w:txbxContent>'
-      + '</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent>'));
+      + '</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>' + (alternate ? '</mc:Choice></mc:AlternateContent>' : '')));
     const md = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
     expect(md).toContain('Label');
     expect(md.match(/!\[.*?\]/g)).toEqual(['![Map]']);

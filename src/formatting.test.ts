@@ -223,21 +223,13 @@ describe('Formatting Module Property Tests', () => {
   // Feature: markdown-context-menu, Property 4: Code block wrapping with newlines
   // Validates: Requirements 2.6
   describe('Property 4: Code block wrapping with newlines', () => {
-    it('should wrap text with ``` on separate lines before and after', () => {
+    it('uses matching fences longer than any backtick run in the selection', () => {
       fc.assert(
-        fc.property(fc.string(), (text) => {
-          const result = wrapCodeBlock(text);
-          
-          // Check that result starts with ``` followed by newline
-          const startsCorrectly = result.newText.startsWith('```\n');
-          
-          // Check that result ends with newline followed by ```
-          const endsCorrectly = result.newText.endsWith('\n```');
-          
-          // Check that the text is in between
-          const extractedText = result.newText.slice(4, -4);
-          
-          return startsCorrectly && endsCorrectly && extractedText === text;
+        fc.property(fc.string(), fc.integer({ min: 0, max: 8 }), (prefix, length) => {
+          const text = prefix + '\n' + '`'.repeat(length);
+          const { newText } = wrapCodeBlock(text);
+          const fence = newText.slice(0, newText.indexOf('\n'));
+          return /^`{3,}$/.test(fence) && !text.includes(fence) && newText === fence + '\n' + text + '\n' + fence;
         }),
         { numRuns: 100 }
       );
