@@ -1,5 +1,5 @@
-import { extractHtmlTables, type HtmlTableCell } from './html-table-parser';
-import { DEFAULT_FORMATTING, markdownTable, type ContentItem, type TableCell } from './converter';
+import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table-parser';
+import { DEFAULT_FORMATTING, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { separatorAlign, type TableAlign } from './grid-table-preprocess';
@@ -322,31 +322,10 @@ interface ParsedGridTable {
   borderAligns: Array<Array<TableAlign | null>>; // Each border line's columns' alignment colons
 }
 
-/**
- * Split a string on unescaped `|` characters.
- * `\|` (escaped pipe) is kept as part of the cell; `\\|` (escaped backslash
- * then unescaped pipe) splits normally.
- */
+// As markdown-it's escapedSplit: the backslash immediately before a
+// pipe escapes it, even where another backslash precedes that one.
 function splitOnPipes(line: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\\' && i + 1 < line.length) {
-      // Consume the escape pair as literal content
-      current += line[i] + line[i + 1];
-      i += 2;
-    } else if (line[i] === '|') {
-      parts.push(current);
-      current = '';
-      i++;
-    } else {
-      current += line[i];
-      i++;
-    }
-  }
-  parts.push(current);
-  return parts;
+  return line.split(/(?<!\\)\|/);
 }
 
 /**
@@ -470,8 +449,16 @@ export function documentTables(lines: string[]): TableLines[] {
  * code block's, aren't taken for its header.
  */
 export function tableSeparatorIndex(tables: TableLines[], lines: string[], start: number, end: number): number | undefined {
-  const table = tables.find(table => end >= table.start && start < table.end);
-  if (!table) return undefined;
+  // documentTables returns disjoint ranges in source order. Each cursor
+  // needs only the first table ending after its selection starts.
+  let lo = 0, hi = tables.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (tables[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const table = tables[lo];
+  if (!table || table.start > end) return undefined;
   if (table.separator < start || table.separator > end) return -1;
   let index = 0;
   for (let i = start; i < table.separator; i++) if (lines[i].trim().length > 0) index++;
@@ -486,6 +473,8 @@ export function tableSeparatorIndex(tables: TableLines[], lines: string[], start
  * @returns ParsedTable object with rows and column widths, or null if not a valid table
  */
 export function parseTable(text: string, separatorIndex?: number): ParsedTable | null {
+  // A selection across a blank line can hold two separate tables.
+  if (/\n[ \t\r]*\n/.test(text.trim())) return null;
   const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
   
   if (lines.length === 0) {
@@ -725,7 +714,18 @@ function htmlCellAsWord(cell: HtmlTableCell, links: { count: number }): TableCel
       para.push({ type: 'text', text: run.text, commentIds: new Set(), formatting, ...linked });
     } else return undefined;
   }
-  return { paragraphs };
+  return { paragraphs, align: cell.align };
+}
+
+// The HTML reader returns only rows and text runs. Converting a table
+// with a caption or image would silently erase it from the manuscript.
+function holdsCaptionOrImage(html: string): boolean {
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'tag' && /^<(?:caption|img)(?=[\s/>])/i.test(html.slice(at, piece.end))) return true;
+    at = piece.end;
+  }
+  return false;
 }
 
 function convertHtmlTable(text: string, pad: boolean): string | null {
@@ -742,6 +742,15 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   if (tables.length !== 1 || tables[0].start !== 0 || tables[0].end !== trimmed.length || tables[0].comments || tables[0].rows.some(row => row.cells.some(cell =>
     cell.runs.some(run => run.type === 'html_comment' && (/[\r\n|]/.test(run.text) || HTML_TAG_RE.exec(run.text)?.[0] !== run.text))))) return null;
 
+  // Neither Markdown form carries HTML table settings or per-cell
+  // alignments. A shared alignment can go on the column separator.
+  const table = tables[0];
+  if (table.fontSize || table.font || table.orientation || table.colWidths || table.digits !== undefined
+    || table.decimalMark || table.digitGrouping || holdsCaptionOrImage(trimmed)) return null;
+  for (const row of table.rows) {
+    if (row.cells.some((cell, i) => cell.source || cell.align !== table.rows[0].cells[i]?.align)) return null;
+  }
+
   // The table as Word's, as export reads the HTML, which import writes as
   // a pipe or grid table, as it reads back the same, so a cell's text,
   // which is literal in HTML, takes an escape wherever it would read as
@@ -749,7 +758,7 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   // with merged cells or a cell of paragraphs, stays HTML.
   const links = { count: 0 };
   const cells: TableCell[][] = [];
-  for (const row of tables[0].rows) {
+  for (const row of table.rows) {
     const rowCells = row.cells.map(cell => cell.colspan && cell.colspan > 1 || cell.rowspan && cell.rowspan > 1 ? undefined : htmlCellAsWord(cell, links));
     if (rowCells.some(cell => cell === undefined)) return null;
     cells.push(rowCells as TableCell[]);
@@ -760,7 +769,7 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   // which a line of its own holds, and else a pipe table, which holds a
   // break as <br>
   let headerEnd = 0;
-  while (headerEnd < cells.length && tables[0].rows[headerEnd].header) headerEnd++;
+  while (headerEnd < cells.length && table.rows[headerEnd].header) headerEnd++;
   const isBreak = (item: ContentItem) => item.type === 'text' && item.text === '\\\n';
   // A cell's items before the line breaks at its end
   const beforeEndBreaks = (items: ContentItem[]) => {
@@ -779,6 +788,23 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   return pad && markdown.startsWith('|') ? reflowTable(markdown).newText : markdown;
 }
 
+// Both commands align grids. Each cell adds three characters around
+// its content, plus the row's first delimiter and final line break.
+function paddedTableFits(widths: number[], lines: number): boolean {
+  return widths.reduce((sum, width) => sum + width + 3, 2) * lines <= MAX_PADDED_TABLE_CHARS;
+}
+
+function formatGrid(grid: ParsedGridTable, original: string): TextTransformation {
+  if (!paddedTableFits(grid.columnWidths, 2 * grid.rows.length + 1)) return { newText: original };
+  const lines: string[] = [];
+  for (let i = 0; i < grid.rows.length; i++) {
+    lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[i], grid.borderAligns[i]));
+    lines.push(formatGridContentRow(grid.rows[i], grid.columnWidths, true));
+  }
+  lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[grid.rows.length], grid.borderAligns[grid.rows.length]));
+  return { newText: lines.join('\n') };
+}
+
 /**
  * Compacts a markdown table by removing padding whitespace.
  * Each cell is trimmed and separated by ` | ` with no extra padding.
@@ -789,6 +815,7 @@ export function compactTable(text: string, separatorIndex?: number): TextTransfo
   if (parsed) {
     const { rows, columnWidths, alignments } = parsed;
     const columnCount = columnWidths.length;
+    if (paddingOutgrowsCells(rows, columnCount)) return { newText: text };
     const formatCompactRow = (cells: string[]): string => {
       let line = '|';
       for (const cell of cells) {
@@ -825,15 +852,7 @@ export function compactTable(text: string, separatorIndex?: number): TextTransfo
   }
 
   const grid = parseGridTable(text);
-  if (grid) {
-    const lines: string[] = [];
-    for (let i = 0; i < grid.rows.length; i++) {
-      lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[i] || 'dash', grid.borderAligns[i]));
-      lines.push(formatGridContentRow(grid.rows[i], grid.columnWidths, true));
-    }
-    lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[grid.rows.length] || 'dash', grid.borderAligns[grid.rows.length]));
-    return { newText: lines.join('\n') };
-  }
+  if (grid) return formatGrid(grid, text);
 
   const htmlCompact = convertHtmlTable(text, false);
   if (htmlCompact !== null) return { newText: htmlCompact };
@@ -852,6 +871,7 @@ export function reflowTable(text: string, separatorIndex?: number): TextTransfor
   
   if (parsed) {
     const { rows, columnWidths, alignments } = parsed;
+    if (!paddedTableFits(columnWidths, rows.length)) return { newText: text };
     
     // Format each row
     const formattedRows = rows.map(row => {
@@ -868,15 +888,7 @@ export function reflowTable(text: string, separatorIndex?: number): TextTransfor
   }
 
   const grid = parseGridTable(text);
-  if (grid) {
-    const lines: string[] = [];
-    for (let i = 0; i < grid.rows.length; i++) {
-      lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[i] || 'dash', grid.borderAligns[i]));
-      lines.push(formatGridContentRow(grid.rows[i], grid.columnWidths, true));
-    }
-    lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[grid.rows.length] || 'dash', grid.borderAligns[grid.rows.length]));
-    return { newText: lines.join('\n') };
-  }
+  if (grid) return formatGrid(grid, text);
 
   const htmlReflow = convertHtmlTable(text, true);
   if (htmlReflow !== null) return { newText: htmlReflow };

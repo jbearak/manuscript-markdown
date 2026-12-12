@@ -664,6 +664,8 @@ On DOCX import, a column whose cells share an alignment takes it in a pipe or gr
 
 Expand Table and Compact Table write an HTML table as import writes Word's: as a pipe table, or a grid table where it starts with more than one `<th>` row or a cell has a line break before its last text. A cell with two line breaks in a row before its last text, as a `<pre>` with a blank line, makes a pipe table, as `a<br><br>b`, so both breaks are explicit, and a table that also starts with more than one `<th>` row stays HTML. A cell's text stays the text it is in HTML, so it takes an escape wherever the pipe or grid cell would read it as Markdown, as `\*a\*` for `*a*` or `\[@key]` for `[@key]`. A table neither can hold as it is, as one with merged cells, a cell of paragraphs, or a control character, which Word can't hold either, stays HTML. A pipe table's header is its first row, so a table that doesn't start with a `<th>` row gets one there.
 
+Both commands keep a column’s shared alignment in the separator. They leave the table in HTML if alignments differ within a column or if conversion would lose a `<caption>`, an `<img>`, table settings, or source values for number formatting. They also leave separate pipe tables in a single selection unchanged. To avoid generating huge edits, the commands use the same padding limits as Word import. They skip alignment if the padded table would exceed 64 million characters and skip filling short rows if the resulting cell count would exceed one million plus four times the original count.
+
 Per-table overrides use `data-` attributes directly on the `<table>` element (`data-font-size`, `data-font`, `data-col-widths`, `data-orientation`):
 
 ```html
