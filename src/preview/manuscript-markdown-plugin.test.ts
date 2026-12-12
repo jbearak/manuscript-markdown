@@ -88,6 +88,50 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
     expect(html.slice(html.indexOf('outside'))).toContain('<!-- /style -->');
   });
 
+  it.each([
+    ['table captions', 'manuscript_figures', '|a|\n|---|\n|b|\n\n: Cap {#tbl-test}\n\n', 'manuscript-markdown-table-caption'],
+    ['Mermaid figures', 'manuscript_figures', '```mermaid\n%%| label: fig-x\ngraph TD\nA-->B\n```\n\n', 'manuscript-markdown-figure'],
+    ['missing citation notes', 'manuscript_citations', 'Citation data for @x was not found in the bibliography file.\n\nyes\n\n', 'yes'],
+  ])('processes %s without shifting the rest of the document for each paragraph', (_name, rule, input, kept) => {
+    const md = createMarkdownItWithPlugin();
+    let reads = 0;
+    let length = 0;
+    let counting = false;
+    md.core.ruler.before(rule, 'count_reads', state => {
+      length = state.tokens.length;
+      counting = true;
+      state.tokens = new Proxy(state.tokens, {
+        get(target, key, receiver) {
+          if (counting && typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    });
+    md.core.ruler.after(rule, 'stop_counting', () => { counting = false; });
+    const tokens = md.parse(input.repeat(150), {});
+    expect(tokens.filter(token => token.attrGet('class') === kept || token.content === kept)).toHaveLength(150);
+    expect(tokens.some(token => token.content.startsWith('Citation data for'))).toBe(false);
+    expect(reads).toBeLessThan(12 * length);
+  });
+
+  it('maps successive alerts in one paragraph without recounting earlier line breaks', () => {
+    const md = createMarkdownItWithPlugin();
+    let reads = 0;
+    md.core.ruler.before('manuscript_markdown_alert_blockquote', 'count_breaks', state => {
+      const inline = state.tokens.find(token => token.type === 'inline')!;
+      inline.children = new Proxy(inline.children!, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    });
+    const tokens = md.parse('> [!TIP] marker\n> body\n'.repeat(150), {});
+    const alerts = tokens.filter(token => token.type === 'blockquote_open');
+    expect(alerts.map(token => token.map?.[0])).toEqual(Array.from({ length: 150 }, (_, i) => i * 2));
+    expect(reads).toBeLessThan(150 * 40);
+  });
+
   it('checks style blocks once when rendering many Mermaid fences from cached tokens', () => {
     const md = createMarkdownItWithPlugin();
     const fence = '```mermaid\nx\n```\n';
@@ -3351,6 +3395,22 @@ describe('a number and a no-break space at the start of an inline equation', () 
 });
 
 describe('frontmatter for VS Code\'s preview table', () => {
+  it('looks ahead past comments without copying the rest of the frontmatter for each title', () => {
+    const yaml = 'title: a\n'.repeat(120000) + '# comment\n\nfont: X';
+    const start = performance.now();
+    const result = frontmatterYamlForPreview(yaml);
+    expect(result.startsWith('title:\n  - "a"')).toBe(true);
+    expect(result.endsWith('# comment\n\nfont: X')).toBe(true);
+    expect(performance.now() - start).toBeLessThan(2500);
+  }, 30000);
+
+  it('skips anchor lookups in frontmatter without a possible alias', () => {
+    const yaml = 'text: a&b\n'.repeat(100000);
+    const start = performance.now();
+    expect(frontmatterYamlForPreview(yaml)).toBe(yaml);
+    expect(performance.now() - start).toBeLessThan(1000);
+  }, 30000);
+
   it('writes a title of several lines as one key holding a list', () => {
     expect(frontmatterYamlForPreview('title: A {--b--}\ntitle: {++C++}\nfont: X'))
       .toBe('title:\n  - "A {--b--}"\n  - "{++C++}"\nfont: X');
