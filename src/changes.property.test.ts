@@ -2,69 +2,69 @@
 
 import { describe, test, expect } from 'bun:test';
 import fc from 'fast-check';
+import { changeCommands } from './changes';
 import { navigationMatches } from './navigation-matches';
+import { blankCodeRegions, computeCodeRegions, overlapsCodeRegion } from './code-regions';
 
-// **Validates: Requirements 5.2, 5.3**
+let comparisons = 0;
+class Position {
+	constructor(readonly offset: number) {}
+	compareTo(other: Position) { comparisons++; return this.offset - other.offset; }
+}
+class Range {
+	constructor(readonly start: Position, readonly end: Position = start) {}
+	get isEmpty() { return this.start.offset === this.end.offset; }
+}
+const window: { activeTextEditor?: unknown } = {};
+const { getAllMatches, next, prev } = changeCommands({ window, Range, Selection: Range } as never);
 
-/**
- * The production getAllMatches in changes.ts uses a version-keyed cache:
- *   - (uri, version) → cached ranges
- *   - Return cached on match; fresh regex scan on mismatch
- *
- * Since getAllMatches depends on vscode.TextDocument and vscode.Range,
- * we test the caching pattern in isolation with a test-local scanner
- * that mirrors the production logic exactly.
- */
+function open(text: string, uri = 'file:///paper.md', version = 1) {
+	const document = { uri, version, text, reads: 0, getText() { this.reads++; return this.text; },
+		positionAt: (offset: number) => new Position(offset) };
+	const editor = { document, selection: new Range(new Position(0)), revealRange() {} };
+	window.activeTextEditor = editor;
+	return { editor, document, matches: () => getAllMatches(document as never) };
+}
+
+test('Next Change visits a comment touching a highlight and wraps around', () => {
+	const { editor } = open(' {==x==}{>>note<<}');
+	next();
+	expect(editor.selection.start.offset).toBe(1);
+	next();
+	expect(editor.selection.start.offset).toBe(8);
+	next();
+	expect(editor.selection.start.offset).toBe(1);
+	prev();
+	expect(editor.selection.start.offset).toBe(8);
+});
+
+test.each([
+	['Use `~~` for ~~deletion~~', '~~deletion~~'],
+	['Use `{++` to start {++an addition++}', '{++an addition++}'],
+	['`<!--` before <!-- keep -->', '<!-- keep -->'],
+])('a delimiter in code leaves the following change available in %s', (text, change) => {
+	const { matches } = open(text, text);
+	expect(matches().map(range => text.slice(range.start.offset, range.end.offset))).toEqual([change]);
+});
+
+test('reopening a changed file with the same version discards old ranges', () => {
+	expect(open('{++x++}', 'reopened').matches()).toHaveLength(1);
+	expect(open('No changes', 'reopened').matches()).toHaveLength(0);
+});
+
+for (const command of [next, prev]) {
+	test(command.name + ' searches the cached changes in logarithmic time', () => {
+		const { matches, editor } = open(' {++x++}'.repeat(1024), command.name);
+		expect(matches()).toHaveLength(1024);
+		comparisons = 0;
+		for (let i = 0; i < 1024; i++) command();
+		expect(comparisons).toBeLessThan(12 * 1024);
+		expect(editor.selection.start.offset).toBe(command === next ? 1023 * 8 + 1 : 1);
+	});
+}
 
 // Same combined pattern from changes.ts
 const combinedPattern = /\{(?<!(?<!\\)(?:\\\\)*\\\{)(?:\+\+([\s\S]*?)\+\+\}|--([\s\S]*?)--\}|\~\~([\s\S]*?)\~\~\}|#[a-zA-Z0-9_-]+>>([\s\S]*?)<<\}|>>([\s\S]*?)<<\}|#(?!(?:fig|tbl)-[a-zA-Z0-9_-])[a-zA-Z0-9_-]+\}|\/[a-zA-Z0-9_-]+\}|==([\s\S]*?)==\})|(?<!=)==(?<!(?<!\\)(?:\\\\)*\\==)(?<!(?<!\\)(?:\\\\)*\{==)([^}=]+)==(?<!(?<!\\)(?:\\\\)*\{==)\{[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\}|(?<!=)==(?<!(?<!\\)(?:\\\\)*\\==)(?<!(?<!\\)(?:\\\\)*\{==)([^}=]+)==(?<!(?<!\\)(?:\\\\)*\{==)(?![}=])|\~\~([\s\S]*?)\~\~|<!--([\s\S]*?)-->/g;
-
-/** Perform a fresh regex scan on text, returning matched strings. */
-function freshScan(text: string): string[] {
-	// Filter contained ranges (same logic as production getAllMatches)
-	const filtered: string[] = [];
-	const offsets = navigationMatches(combinedPattern, text).map(({ start, end }) => ({ start, end, text: text.slice(start, end) }));
-	let lastKept: { start: number; end: number } | undefined;
-	for (const o of offsets) {
-		if (!lastKept || !(lastKept.start <= o.start && o.end <= lastKept.end)) {
-			filtered.push(o.text);
-			lastKept = o;
-		}
-	}
-	return filtered;
-}
-
-/**
- * Test-local version-keyed cache that mirrors the production caching logic
- * in getAllMatches (changes.ts).
- */
-function createCachedScanner() {
-	let cachedUri: string | undefined;
-	let cachedVersion: number | undefined;
-	let cachedResult: string[] | undefined;
-	let scanCount = 0;
-
-	return {
-		scan(uri: string, version: number, text: string): string[] {
-			if (cachedUri === uri && cachedVersion === version && cachedResult) {
-				return cachedResult;
-			}
-			scanCount++;
-			const results = freshScan(text);
-			cachedUri = uri;
-			cachedVersion = version;
-			cachedResult = results;
-			return results;
-		},
-		get scanCount() { return scanCount; },
-		reset() {
-			cachedUri = undefined;
-			cachedVersion = undefined;
-			cachedResult = undefined;
-			scanCount = 0;
-		},
-	};
-}
 
 // Generators
 const safeTextGen = fc.string({ minLength: 0, maxLength: 40 }).filter(
@@ -89,114 +89,23 @@ const uriGen = fc.string({ minLength: 1, maxLength: 20 }).map(s => `file:///${s.
 const versionGen = fc.integer({ min: 0, max: 1000 });
 
 describe('Property 6: Navigation cache correctness and idempotence', () => {
+	test('reads each version once and recomputes ranges on a new version or document', () => {
+		fc.assert(fc.property(uriGen, versionGen, documentTextGen, documentTextGen, (uri, version, before, after) => {
+			const { document, matches } = open(before, uri, version);
+			const first = matches();
+			expect(matches()).toBe(first);
+			expect(document.reads).toBe(1);
 
-	test('two calls with same (uri, version) return identical arrays', () => {
-		fc.assert(
-			fc.property(
-				uriGen,
-				versionGen,
-				documentTextGen,
-				(uri, version, text) => {
-					const scanner = createCachedScanner();
-					const first = scanner.scan(uri, version, text);
-					const second = scanner.scan(uri, version, text);
-
-					// Same reference (cached)
-					expect(second).toBe(first);
-					// Deep equality as well
-					expect(second).toEqual(first);
-				}
-			),
-			{ numRuns: 100 }
-		);
-	});
-
-	test('second call with same (uri, version) does NOT trigger a fresh scan', () => {
-		fc.assert(
-			fc.property(
-				uriGen,
-				versionGen,
-				documentTextGen,
-				(uri, version, text) => {
-					const scanner = createCachedScanner();
-					scanner.scan(uri, version, text);
-					expect(scanner.scanCount).toBe(1);
-
-					scanner.scan(uri, version, text);
-					expect(scanner.scanCount).toBe(1); // no additional scan
-				}
-			),
-			{ numRuns: 100 }
-		);
-	});
-
-	test('call with new version triggers fresh scan matching new text', () => {
-		fc.assert(
-			fc.property(
-				uriGen,
-				versionGen,
-				documentTextGen,
-				documentTextGen,
-				(uri, version1, text1, text2) => {
-					const version2 = version1 + 1;
-					const scanner = createCachedScanner();
-
-					scanner.scan(uri, version1, text1);
-					expect(scanner.scanCount).toBe(1);
-
-					const result2 = scanner.scan(uri, version2, text2);
-					expect(scanner.scanCount).toBe(2); // fresh scan triggered
-
-					// Result must match a fresh independent scan of text2
-					const expected = freshScan(text2);
-					expect(result2).toEqual(expected);
-				}
-			),
-			{ numRuns: 100 }
-		);
-	});
-
-	test('call with different URI triggers a fresh scan', () => {
-		fc.assert(
-			fc.property(
-				uriGen,
-				uriGen,
-				versionGen,
-				documentTextGen,
-				documentTextGen,
-				(uri1, uri2Raw, version, text1, text2) => {
-					// Ensure URIs are distinct
-					const uri2 = uri2Raw === uri1 ? uri1 + '/other' : uri2Raw;
-					const scanner = createCachedScanner();
-
-					scanner.scan(uri1, version, text1);
-					expect(scanner.scanCount).toBe(1);
-
-					const result2 = scanner.scan(uri2, version, text2);
-					expect(scanner.scanCount).toBe(2); // fresh scan for different URI
-
-					const expected = freshScan(text2);
-					expect(result2).toEqual(expected);
-				}
-			),
-			{ numRuns: 100 }
-		);
-	});
-
-	test('cached result matches fresh scan for any document text', () => {
-		fc.assert(
-			fc.property(
-				uriGen,
-				versionGen,
-				documentTextGen,
-				(uri, version, text) => {
-					const scanner = createCachedScanner();
-					const result = scanner.scan(uri, version, text);
-					const expected = freshScan(text);
-					expect(result).toEqual(expected);
-				}
-			),
-			{ numRuns: 100 }
-		);
+			document.version++;
+			document.text = after;
+			const second = matches();
+			expect(document.reads).toBe(2);
+			const code = computeCodeRegions(after);
+			const expected = navigationMatches(combinedPattern, blankCodeRegions(after, code))
+				.filter(({ start, end }) => !overlapsCodeRegion(start, end, code))
+				.map(({ start, end }) => new Range(new Position(start), new Position(end)));
+			expect(second).toEqual(expected);
+			expect(open(after, uri + '/other', version + 1).matches()).toEqual(expected);
+		}));
 	});
 });

@@ -149,6 +149,13 @@ describe('parseXlsx', () => {
     expect(parseXlsx(buf, { range: 'Report' }).rows[0].cells[0].runs[0].text).toBe('right sheet');
   });
 
+  it.each(['$A$1*2', '$A$1,$A$3'])('rejects a defined expression %s instead of decoding it as an unrelated cell', ref => {
+    const data = buildXlsx([['Rate']], { definedNames: [{ name: 'Result', ref, sheet: 'Sheet1' }] });
+    expect(() => parseXlsx(data, { range: 'Result' })).toThrow(/single cell or rectangular range/);
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(() => index.rangeRef('Result')).toThrow(/single cell or rectangular range/);
+  });
+
   it('does not substitute the selected sheet for a missing named range target', () => {
     const buf = buildXlsx([['wrong sheet']], {
       definedNames: [{ name: 'Report', ref: '$A$1', sheet: 'Missing' }],
@@ -173,11 +180,11 @@ describe('parseXlsx', () => {
     expect(read('Feb', 'Costs')).toBe('Jan');
     expect(() => read('Jan', 'Costs')).toThrow('Named range "Costs" not found');
     const index = workbookNames(readWorkbook(data, { sheets: [] }));
-    expect(index.hasRange('Results', '3')).toBe(true);
-    expect(index.hasRange('Costs')).toBe(false);
-    expect(index.hasRange('Costs', 'Feb')).toBe(true);
-    expect(index.hasRange('Costs', '2')).toBe(true);
-    expect(index.hasRange('Costs', 'Mar')).toBe(false);
+    expect(index.rangeRef('Results', '3')).toBeDefined();
+    expect(index.rangeRef('Costs')).toBeUndefined();
+    expect(index.rangeRef('Costs', 'Feb')).toBeDefined();
+    expect(index.rangeRef('Costs', '2')).toBeDefined();
+    expect(index.rangeRef('Costs', 'Mar')).toBeUndefined();
   });
 
   it('keeps a local name ahead of a workbook name even when their case differs', () => {
@@ -195,8 +202,8 @@ describe('parseXlsx', () => {
     expect(read('2', 'costs')).toBe('Jan');
     const index = workbookNames(readWorkbook(data, { sheets: [] }));
     expect(index.hasSheet('feb')).toBe(true);
-    expect(index.hasRange('costs', 'FEB')).toBe(true);
-    expect(index.hasRange('costs', 'Jan')).toBe(false);
+    expect(index.rangeRef('costs', 'FEB')).toBeDefined();
+    expect(index.rangeRef('costs', 'Jan')).toBeUndefined();
   });
 
   it('checks repeated embed directives without scanning the workbook names again', () => {
@@ -214,10 +221,10 @@ describe('parseXlsx', () => {
     const index = workbookNames({ SheetNames: sheets, Workbook: { Names: names }, Sheets: {} });
     expect(index.sheetCount).toBe(2);
     for (let i = 0; i < 200; i++) {
-      expect(index.hasRange('Range_199')).toBe(true);
+      expect(index.rangeRef('Range_199')).toBeDefined();
       expect(index.hasSheet('Sales')).toBe(true);
     }
-    expect(index.hasRange('missing')).toBe(false);
+    expect(index.rangeRef('missing')).toBeUndefined();
     expect(index.hasSheet('missing')).toBe(false);
     expect(reads).toBeLessThan(410);
   });

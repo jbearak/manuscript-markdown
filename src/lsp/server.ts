@@ -1014,7 +1014,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								}
 
 								if (directive.range && !/^[A-Z]+\d+:[A-Z]+\d+$/i.test(directive.range.replace(/\$/g, ''))) {
-									if (!book.hasRange(directive.range, directive.sheet)) {
+									if (!book.rangeRef(directive.range, directive.sheet)) {
 										diagnostics.push({
 											severity: DiagnosticSeverity.Error,
 											range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),

@@ -6,7 +6,7 @@ import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { BibtexEntry, BibtexSourceRange, parseBibtexWithRaw, stripOuterBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } from '../citation-syntax';
-import { computeCodeRegions, isInsideCodeRegion, type CodeRegion } from '../code-regions';
+import { blankCodeRegions, computeCodeRegions, isInsideCodeRegion } from '../code-regions';
 import { Frontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
 import { scanCrossRefs } from './crossref-language';
 import { isForeignNetworkPath } from '../network-path';
@@ -60,18 +60,6 @@ function citationOpen(scanText: string, start: number, close: number): number {
 		if (next === -1 || next > close) return at;
 		at = next;
 	}
-}
-
-/** Replace all characters inside code regions with spaces, preserving offsets. */
-function blankCodeRegions(text: string, regions: CodeRegion[]): string {
-	if (regions.length === 0) return text;
-	const chars = text.split('');
-	for (const r of regions) {
-		for (let i = r.start; i < r.end && i < chars.length; i++) {
-			chars[i] = ' ';
-		}
-	}
-	return chars.join('');
 }
 
 export { LruCache } from '../lru-cache';

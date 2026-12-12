@@ -1,5 +1,5 @@
 import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table-parser';
-import { DEFAULT_FORMATTING, inlineCodeMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
+import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { separatorAlign, type TableAlign } from './grid-table-preprocess';
@@ -260,28 +260,19 @@ export function deletionAndComment(text: string, authorName?: string | null): Te
  * @returns TextTransformation with link formatting, cursor positioned for URL
  */
 export function formatLink(text: string): TextTransformation {
-  if (text.trim() === '') {
-    // Empty selection: insert link template with cursor in link text position
-    return {
-      newText: '[]()',
-      cursorOffset: 1
-    };
-  }
-  
-  // Check if text looks like a URL
-  const urlPattern = /^https?:\/\//i;
-  if (urlPattern.test(text.trim())) {
-    // Text is a URL: use it as the href, cursor in link text position
-    return {
-      newText: `[](${text})`,
-      cursorOffset: 1
-    };
-  }
-  
-  // Text is link text: cursor in URL position
+  const value = text.trim();
+  if (!value) return { newText: '[]()' + text, cursorOffset: 1 };
+
+  // Leave spaces and line endings around the selection outside the link.
+  // A selection spanning paragraphs can't be one inline link, and text on
+  // the line after a URL should never become part of the destination.
+  const url = /^https?:\/\//i.test(value);
+  if (/\n[ \t\r]*\n/.test(value) || (url && /[\r\n]/.test(value))) return { newText: text };
+  const start = text.length - text.trimStart().length;
+  const link = url ? inlineLinkMarkdown('', value) : inlineLinkMarkdown(value, '');
   return {
-    newText: `[${text}]()`,
-    cursorOffset: text.length + 3
+    newText: text.slice(0, start) + link + text.slice(start + value.length),
+    cursorOffset: start + (url ? 1 : link.length - 1),
   };
 }
 

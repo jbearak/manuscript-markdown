@@ -187,11 +187,25 @@ const XML_INTEGER = /^[ \t\r\n]*[+-]?\d+[ \t\r\n]*$/;
 /** An integer an attribute holds, as an xsd:integer's or an
  *  ST_DecimalNumber's: digits, with leading zeros, a sign before them and
  *  whitespace around them (see xmlNumber). Import reads an integer with
- *  this (see xmlTwips, and xmlNumberId in converter.ts), and export a
+ *  this (see xmlTwips, and xmlNumberId), and export a
  *  template's list's numId and its notes' start (see noteNumberingOf in
  *  md-to-docx.ts), so they agree. */
 export function xmlInteger(value: string | undefined): number | undefined {
   return value !== undefined && XML_INTEGER.test(value) ? Number(value) : undefined;
+}
+
+/**
+ * An ID or index an attribute holds as an integer (see xmlInteger), as a
+ * list's w:numId, w:abstractNumId and w:ilvl, or a note's or a comment's
+ * w:id, in one spelling for each number: its digits, with no leading
+ * zeros, plus sign or whitespace, as `12` for ` +012 `, as Word reads them
+ * as numbers. One that's no integer stays as it is. Every such ID import
+ * matches, looks up or compares, on both sides, goes through this, so the
+ * numbers that are one match whatever their spelling, and the IDs export
+ * stores, which it writes so, match them too.
+ */
+export function xmlNumberId(value: string): string {
+  return xmlInteger(value) === undefined ? value : String(BigInt(value.trim()));
 }
 
 /** `xml` with each element of `names` (see xmlElement) as `replace` gives

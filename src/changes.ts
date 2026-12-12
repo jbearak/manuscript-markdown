@@ -1,5 +1,5 @@
-import * as vscode from 'vscode';
-import { computeCodeRegions, overlapsCodeRegion } from './code-regions';
+import type * as vscode from 'vscode';
+import { blankCodeRegions, computeCodeRegions, overlapsCodeRegion } from './code-regions';
 import { navigationMatches } from './navigation-matches';
 
 // Combined pattern for all Manuscript Markdown syntax in a single regex
@@ -43,102 +43,54 @@ import { navigationMatches } from './navigation-matches';
 // first of a closer after it needs a check there.
 const combinedPattern = /\{(?<!(?<!\\)(?:\\\\)*\\\{)(?:\+\+([\s\S]*?)\+\+\}|--([\s\S]*?)--\}|\~\~([\s\S]*?)\~\~\}|#[a-zA-Z0-9_-]+>>([\s\S]*?)<<\}|>>([\s\S]*?)<<\}|#(?!(?:fig|tbl)-[a-zA-Z0-9_-])[a-zA-Z0-9_-]+\}|\/[a-zA-Z0-9_-]+\}|==([\s\S]*?)==\})|(?<!=)==(?<!(?<!\\)(?:\\\\)*\\==)(?<!(?<!\\)(?:\\\\)*\{==)([^}=]+)==(?<!(?<!\\)(?:\\\\)*\{==)\{[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\}|(?<!=)==(?<!(?<!\\)(?:\\\\)*\\==)(?<!(?<!\\)(?:\\\\)*\{==)([^}=]+)==(?<!(?<!\\)(?:\\\\)*\{==)(?![}=])|\~\~([\s\S]*?)\~\~|<!--([\s\S]*?)-->/g;
 
-// Version-keyed cache for navigation match results (single-document cache)
-let cachedUri: string | undefined;
-let cachedVersion: number | undefined;
-let cachedRanges: vscode.Range[] | undefined;
+export function changeCommands({ window, Range, Selection }: Pick<typeof vscode, 'window' | 'Range' | 'Selection'>) {
+	// Reopening a file can reuse both its URI and its previous version number.
+	const cache = new WeakMap<vscode.TextDocument, { version: number; ranges: vscode.Range[] }>();
 
-export function getAllMatches(document: vscode.TextDocument): vscode.Range[] {
-	const uri = document.uri.toString();
-	const version = document.version;
+	function getAllMatches(document: vscode.TextDocument): vscode.Range[] {
+		const cached = cache.get(document);
+		if (cached?.version === document.version) return cached.ranges;
 
-	// Return cached ranges when (uri, version) matches
-	if (cachedUri === uri && cachedVersion === version && cachedRanges) {
-		return cachedRanges;
-	}
-
-	const text = document.getText();
-	const codeRegions = computeCodeRegions(text);
-	const rawRanges: Array<{ range: vscode.Range; offset: number; length: number }> = [];
-
-	for (const { start, end } of navigationMatches(combinedPattern, text)) {
-		rawRanges.push({ range: new vscode.Range(document.positionAt(start), document.positionAt(end)), offset: start, length: end - start });
-	}
-
-	// Filter out matches inside code regions
-	const ranges = rawRanges
-		.filter(r => !overlapsCodeRegion(r.offset, r.offset + r.length, codeRegions))
-		.map(r => r.range);
-
-	// Ranges are already in document order from single-pass regex
-	// Filter out contained ranges (O(N) pass)
-	const filteredRanges: vscode.Range[] = [];
-	let lastKept: vscode.Range | undefined;
-
-	for (const range of ranges) {
-		if (!lastKept || !lastKept.contains(range)) {
-			filteredRanges.push(range);
-			lastKept = range;
+		const text = document.getText();
+		const codeRegions = computeCodeRegions(text);
+		// Filtering only after the scan let an opener in a code example
+		// consume a real change's closer and hide both from navigation.
+		const source = blankCodeRegions(text, codeRegions);
+		const ranges: vscode.Range[] = [];
+		// navigationMatches resumes at each match's end, so the ranges are
+		// disjoint and already sorted by start.
+		for (const { start, end } of navigationMatches(combinedPattern, source)) {
+			if (!overlapsCodeRegion(start, end, codeRegions)) {
+				ranges.push(new Range(document.positionAt(start), document.positionAt(end)));
+			}
 		}
+		cache.set(document, { version: document.version, ranges });
+		return ranges;
 	}
 
-	// Cache results for this document version
-	cachedUri = uri;
-	cachedVersion = version;
-	cachedRanges = filteredRanges;
-	return filteredRanges;
-}
+	function navigate(forward: boolean) {
+		const editor = window.activeTextEditor;
+		if (!editor) return;
+		const ranges = getAllMatches(editor.document);
+		if (!ranges.length) return;
 
-export function next() {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
+		// With a bare cursor, skip a change starting exactly there. A selected
+		// change can touch the next one, as a highlight does its comment.
+		const selection = editor.selection;
+		const position = forward ? selection.end : selection.start;
+		let lo = 0, hi = ranges.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			const order = ranges[mid].start.compareTo(position);
+			if (order < 0 || (order === 0 && forward && selection.isEmpty)) lo = mid + 1;
+			else hi = mid;
+		}
+		const range = forward ? ranges[lo] ?? ranges[0] : ranges.at(lo - 1)!;
+		editor.selection = new Selection(range.start, range.end);
+		editor.revealRange(range);
 	}
 
-	const ranges = getAllMatches(editor.document);
-	if (ranges.length === 0) {
-		return;
-	}
-
-	const currentPos = editor.selection.active;
-
-	// Find first range that starts after current position
-	let nextRange = ranges.find((r) => r.start.isAfter(currentPos));
-
-	// Wrap around
-	if (!nextRange) {
-		nextRange = ranges[0];
-	}
-
-	if (nextRange) {
-		editor.selection = new vscode.Selection(nextRange.start, nextRange.end);
-		editor.revealRange(nextRange);
-	}
-}
-
-export function prev() {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	const ranges = getAllMatches(editor.document);
-	if (ranges.length === 0) {
-		return;
-	}
-
-	const currentPos = editor.selection.start;
-
-	// Find last range that starts before current position
-	let prevRange = [...ranges].reverse().find((r) => r.start.isBefore(currentPos));
-
-	// Wrap around
-	if (!prevRange) {
-		prevRange = ranges[ranges.length - 1];
-	}
-
-	if (prevRange) {
-		editor.selection = new vscode.Selection(prevRange.start, prevRange.end);
-		editor.revealRange(prevRange);
-	}
+	function next() { navigate(true); }
+	function prev() { navigate(false); }
+	return { getAllMatches, next, prev };
 }
