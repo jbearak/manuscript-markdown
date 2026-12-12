@@ -11854,7 +11854,7 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['link text before a label a note has too, in a note', 'S x[^2] e.\n\n[^2]: m [see @roe2019][^1].\n\n> [^1]: https://e.org\n\n[^1]: n', 'S x[^2] e.\n\n[^2]: m [see @roe2019](https://e.org).', 'S x^ e.'],
     // In a grid table's cell
     ['text before a note\'s reference in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '[see @roe2019]^'],
-    ['text before a label a note has too, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n> [^1]: https://e.org\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '[see @roe2019]^'],
+    ['link text before a label a note has too, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n> [^1]: https://e.org\n\n[^1]: n', '+-------------------------------+\n| [see @roe2019](https://e.org) |\n+-------------------------------+', '⟨see @roe2019⟩'],
     // In a link's text, which a citation would take out of the link, where
     // markdown-it scans it for its ], as a link in it, which makes the link none
     ['link text before a note\'s reference in a link', 'S [link [see @roe2019][^1]](https://e.org) e.\n\n[^1]: n', 'S [link \\[see @roe2019\\][^1]](https://e.org) e.\n\n[^1]: n', 'S ⟨link [see @roe2019]^⟩ e.'],
@@ -23739,7 +23739,8 @@ describe('Highlights across runs', () => {
     // with its closer as text, as http://== b\==
     const markdown = buildMarkdown([{ type: 'para' }, ...items] as ContentItem[], new Map()).trim();
     expect(markdown).toBe(md);
-    expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()).toBe(md);
+    const definition = markdown.includes('[^1]') ? '\n\n[^1]: n' : '';
+    expect((await convertDocx((await convertMdToDocx(markdown + definition)).docx)).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()).toBe(md + definition);
   });
 
   const yellow = '<w:highlight w:val="yellow"/>';
