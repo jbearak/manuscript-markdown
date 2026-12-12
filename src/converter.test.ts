@@ -22,6 +22,10 @@ import {
   TableRow,
   RevisionInfo,
   isToggleOn,
+  wordListCounter,
+  type NumberingInstances,
+  parseListMeta,
+  parseNumberingDefinitions,
   parseHeadingLevel,
   parseAlertType,
   parseBlockquoteLevel,
@@ -1388,6 +1392,24 @@ describe('Ordered list numbering', () => {
     expect(markdown).toBe('1. a\n2. b\n\n<!-- landscape -->\n\nT.\n\n<!-- /landscape -->\n\n' + last);
   });
 
+  test('handles many lists and section breaks in linear time', () => {
+    const time = (n: number) => {
+      const instances: NumberingInstances = new Map();
+      const overrides = new Map<string, number>();
+      for (let i = 0; i < n; i++) instances.set(String(i), { abstractNumId: String(i), overrides, restartsAfterBreak: i % 10 === 0 });
+      return fastestRun(() => {
+        const count = wordListCounter(new Map(), instances);
+        for (const id of instances.keys()) {
+          count(id, 0);
+          count.sectionBreak();
+        }
+        expect(count('0', 0)?.number).toBe(0);
+        expect(count('1', 0)?.number).toBe(1);
+      });
+    };
+    expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   test('reads a list Word numbers on across a paragraph', async () => {
     // One numbering instance throughout, as a document made in Word has
     const { docx } = await convertMdToDocx('1. a\n2. b\n\nPara.\n\n1. c');
@@ -2110,6 +2132,34 @@ describe('Where Word list numbering comes from', () => {
   test('numbers a paragraph whose own numbering gives a level linked to another style', async () => {
     const md = '1. a\n2. x';
     expect(await imported([[pStyle('ListNumber'), 'a'], [numPr(2, 0), 'x']], { styles: listStyles, numbering: linkedToListNumber })).toBe(md);
+  });
+
+  test('finds the nearest linked base even across the end of a cycle', async () => {
+    // Start at Middle, so the link to ListTop goes around the cycle.
+    const styles = withStyles(paragraphStyle('Middle', '', 'ListTop'), paragraphStyle('Branch', '', 'Middle'),
+      paragraphStyle('ListTop', numPr(2), 'ListChild'), paragraphStyle('ListChild', '', 'Middle'),
+      paragraphStyle('Other', '', 'ListChild'));
+    expect(await imported([[pStyle('Branch'), 'a'], [pStyle('Other'), 'b'], [pStyle('Middle'), 'c']],
+      { styles, numbering: linkedLevels })).toBe('1. a\n   1. b\n2. c');
+  });
+
+  test('looks up linked levels along a chain of styles in linear time', async () => {
+    const time = (n: number) => {
+      const xml = Array.from({ length: n }, (_, i) => paragraphStyle('S' + i, i ? '' : numPr(2), i ? 'S' + (i - 1) : undefined));
+      const paragraphs = xml.map((_, i) => [{ 'w:pStyle': [], ':@': { '@_w:val': 'S' + i } }]);
+      return fastestRunAsync(async () => {
+        const zip = new JSZip();
+        zip.file('word/styles.xml', '<w:styles>' + xml.join('') + '</w:styles>');
+        zip.file('word/numbering.xml', '<w:numbering><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="1">'
+          + pStyle('S0') + '</w:lvl></w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>');
+        const { defs, styles } = await parseNumberingDefinitions(zip);
+        expect(paragraphs.filter(p => {
+          const list = parseListMeta(p, defs, undefined, undefined, styles);
+          return list && 'level' in list && list.level === 1;
+        })).toHaveLength(n);
+      });
+    };
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   });
 
   // A list style, as Word's built-in multilevel lists are: abstract

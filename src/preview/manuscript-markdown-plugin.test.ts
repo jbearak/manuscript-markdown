@@ -82,6 +82,53 @@ function renderWithEmbedSetup(
 }
 
 describe('Manuscript Markdown Plugin Property Tests', () => {
+  it('ends a style at its first closing fence and leaves a stray closer alone', () => {
+    const html = renderWithPlugin('<!-- style: X -->\n\ninside\n\n<!-- /style -->\n\noutside\n\n<!-- /style -->');
+    expect(html).toMatch(/inside<\/p>\s*<\/div>\s*<p>outside<\/p>/);
+    expect(html.slice(html.indexOf('outside'))).toContain('<!-- /style -->');
+  });
+
+  it('checks style blocks once when rendering many Mermaid fences from cached tokens', () => {
+    const md = createMarkdownItWithPlugin();
+    const fence = '```mermaid\nx\n```\n';
+    const inside = '```mermaid\ninside\n```\n';
+    const tokens = md.parse('<!-- style: X -->\n\n' + inside + '\n<!-- /style -->\n\n' + fence.repeat(100), {});
+    let draws = 0;
+    const drawn: string[] = [];
+    md.manuscriptDiagrams = (source: string) => { draws++; drawn.push(source); return { ok: false, error: 'example' }; };
+    let reads = 0;
+    const counted = new Proxy(tokens, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    md.renderer.render(counted, md.options, {});
+    expect(draws).toBe(100);
+    expect(drawn.some(source => source.includes('inside'))).toBe(false);
+    expect(reads).toBeLessThan(10 * tokens.length);
+  });
+
+  it('pairs a style\'s closer only in its own container', () => {
+    const html = renderWithPlugin('<!-- style: X -->\n\nfirst\n\n> <!-- /style -->\n\nsecond\n\n<!-- /style -->\n\nafter');
+    expect(html).toMatch(/second<\/p>\s*<\/div>\s*<p>after<\/p>/);
+    const quote = html.slice(html.indexOf('<blockquote'), html.indexOf('</blockquote>'));
+    expect(quote).toContain('<!-- /style -->');
+  });
+
+  it('keeps an alert marker literal in formatting from the line before', () => {
+    const html = renderWithPlugin('> *`x`\n> [!NOTE] body*');
+    expect(html).toContain('[!NOTE]');
+    expect(html).not.toContain('markdown-alert');
+  });
+
+  it('gives an alert split from a quote the line of its marker', () => {
+    const md = createMarkdownItWithPlugin();
+    const tokens = md.parse('> Plain.\n> [!NOTE] body', {});
+    const quotes = tokens.filter(token => token.type === 'blockquote_open');
+    expect(quotes.map(quote => quote.map?.[0])).toEqual([0, 1]);
+  });
+
   describe('GFM alerts', () => {
     it('renders NOTE alert with title row and strips marker text', () => {
       const html = renderWithPlugin('> [!NOTE]\n> Useful information.');
@@ -202,6 +249,21 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
       const html = renderWithPlugin('> Plain text.\n> [!NOTE]\n> A note.');
       expect(html).toContain('Plain text.');
       expect(html).toContain('markdown-alert-note');
+    });
+
+    it('starts a single alert after the plain part of a quote and handles nested alerts independently', () => {
+      const html = renderWithPlugin('> Plain.\n> [!NOTE] body\n> > [!TIP] nested');
+      expect(html).toMatch(/Plain\.<\/p>\s*<\/blockquote>\s*<blockquote [^>]*markdown-alert-note/);
+      expect(html).toContain('markdown-alert-tip');
+      expect(html).not.toContain('[!TIP]');
+    });
+
+    it('leaves marker text in headings and lists inside a quote, and splits at a following paragraph', () => {
+      const html = renderWithPlugin('> # [!NOTE] heading\n>\n> - [!TIP] a\n> - [!TIP] b\n>\n> [!WARNING] body');
+      expect(html).toContain('[!NOTE] heading');
+      expect(html).toContain('<li>[!TIP] a</li>');
+      expect(html).toContain('<li>[!TIP] b</li>');
+      expect(html).toMatch(/<\/ul>\s*<\/blockquote>\s*<blockquote [^>]*markdown-alert-warning/);
     });
 
     it('adds color-scheme-guttmacher class when frontmatter has colors: guttmacher', () => {

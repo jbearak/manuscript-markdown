@@ -535,11 +535,15 @@ export class Layout {
       placed.push({ box: { width: target - x, ascent: 0, descent: 0, breakAfter: false, space: false, draw() {} }, x });
       x = target;
     }
+    // A line of spaces or zero-width boxes still takes the first word.
+    // Check the marker once, then update as boxes are placed or carried.
+    let lineEmpty = !placed.some(pl => !pl.box.space && pl.box.width > 0);
     let right = widthAt(0) - props.right;
     const finish = (forced?: 'line' | 'page' | 'column') => {
       lines.push({ placed, start, end: right, forced });
       right = widthAt(lines.length) - props.right;
       placed = [];
+      lineEmpty = true;
       start = props.left;
       x = start;
     };
@@ -560,7 +564,6 @@ export class Layout {
         finish(box.lineBreak);
         continue;
       }
-      const lineEmpty = !placed.some(pl => !pl.box.space && pl.box.width > 0);
       // A word wider than an empty line: as much as fits, then the rest
       if (!box.space && lineEmpty && x + box.width > right + 0.01 && box.split) {
         const parts = box.split(right - x);
@@ -576,6 +579,7 @@ export class Layout {
       // A box that doesn't fit starts a new line, unless the line has no other
       if (box.space || x + box.width <= right + 0.01 || lineEmpty) {
         placed.push({ box, x });
+        if (!box.space && box.width > 0) lineEmpty = false;
         x += box.width;
         continue;
       }
@@ -593,6 +597,7 @@ export class Layout {
       for (const pl of carry) {
         if (pl.box.tab) pl.box.width = Math.max(this.nextTab(x, props) - x, 0);
         placed.push({ box: pl.box, x });
+        if (!pl.box.space && pl.box.width > 0) lineEmpty = false;
         x += pl.box.width;
       }
       i--;

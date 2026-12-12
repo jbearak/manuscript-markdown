@@ -2566,7 +2566,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   const unformattedLines = unformatted === undefined ? undefined
     : preprocessCriticMarkup(preprocessBlocks(unformatted, inNote).output).split('\n');
   const sourceLines = unformattedLines?.length === processedLines.length ? unformattedLines : processedLines;
-  const result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, 0, 0, warnings, sourceLines)));
+  let result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, 0, 0, warnings, sourceLines)));
   annotateBlockquoteBoundaries(result);
   // For each line markdown-it read, the line of the source it comes from,
   // the source's where there is one, and the source's lines, which quotes'
@@ -2683,113 +2683,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     }
   }
 
-  // Post-process: convert <!-- landscape/portrait --> fences into sentinel tokens.
-  // A single pass with shared state ensures cross-type nesting (e.g. portrait inside
-  // an active landscape section) gracefully closes the previous orientation before
-  // opening the new one, rather than emitting overlapping section breaks.
-  //
-  // NOTE: This pass handles graceful recovery independently from the diagnostic scanner
-  // in orientation-scan.ts. The scanner keeps the original opener on its stack for
-  // accurate diagnostics; this pass tracks activeOrientation for correct sentinel
-  // generation. The two do not need to agree on stack state.
-  {
-    let activeOrientation: 'landscape' | 'portrait' | null = null;
-    for (let i = 0; i < result.length; i++) {
-      if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-      const run = result[i].runs[0];
-      if (run.type !== 'html_comment') continue;
-      const text = run.text.trim();
-
-      const openMatch = ORIENTATION_OPEN_RE.exec(text);
-      if (openMatch) {
-        const orientation = openMatch[1].toLowerCase() as 'landscape' | 'portrait';
-        const src = result[i];
-        if (activeOrientation) {
-          // Any new open replaces the currently active orientation.
-          const closeKey = activeOrientation === 'landscape' ? 'landscapeClose' : 'portraitClose';
-          const openKey = orientation === 'landscape' ? 'landscapeOpen' : 'portraitOpen';
-          const closeSentinel: MdToken = { type: 'paragraph', runs: [], [closeKey]: true };
-          // Import writes a closing fence here, with the comment's blank
-          // lines before it, then this opener, with the comment's blank lines
-          // after each. The opener has none of its own before it, so import
-          // writes the closing fence's there
-          const openSentinel: MdToken = { type: 'paragraph', runs: [], [openKey]: true };
-          closeSentinel.blankLinesBefore = src.blankLinesBefore;
-          closeSentinel.blankLinesAfter = src.blankLinesAfter;
-          openSentinel.blankLinesAfter = src.blankLinesAfter;
-          result.splice(i, 1, closeSentinel, openSentinel);
-          i++; // skip past both sentinels
-          activeOrientation = orientation;
-        } else {
-          const openKey = orientation === 'landscape' ? 'landscapeOpen' : 'portraitOpen';
-          const sentinel: MdToken = { type: 'paragraph', runs: [], [openKey]: true };
-          sentinel.blankLinesBefore = src.blankLinesBefore;
-          sentinel.blankLinesAfter = src.blankLinesAfter;
-          result.splice(i, 1, sentinel);
-          activeOrientation = orientation;
-        }
-        continue;
-      }
-
-      const closeMatch = ORIENTATION_CLOSE_RE.exec(text);
-      if (closeMatch) {
-        const orientation = closeMatch[1].toLowerCase() as 'landscape' | 'portrait';
-        if (activeOrientation === orientation) {
-          const closeKey = orientation === 'landscape' ? 'landscapeClose' : 'portraitClose';
-          const sentinel: MdToken = { type: 'paragraph', runs: [], [closeKey]: true };
-          sentinel.blankLinesBefore = result[i].blankLinesBefore;
-          sentinel.blankLinesAfter = result[i].blankLinesAfter;
-          result.splice(i, 1, sentinel);
-          activeOrientation = null;
-        } else if (activeOrientation) {
-          // Cross-type close (e.g. /portrait while landscape active): close the active
-          // orientation. The directive name doesn't match, but we close what's actually
-          // open to avoid leaving a dangling section break in the DOCX output.
-          const closeKey = activeOrientation === 'landscape' ? 'landscapeClose' : 'portraitClose';
-          const sentinel: MdToken = { type: 'paragraph', runs: [], [closeKey]: true };
-          sentinel.blankLinesBefore = result[i].blankLinesBefore;
-          sentinel.blankLinesAfter = result[i].blankLinesAfter;
-          result.splice(i, 1, sentinel);
-          activeOrientation = null;
-        }
-        // If no active orientation, leave the comment as-is (user error, but harmless)
-      }
-    }
-    // A section still open at the document's end ends there, so it has its
-    // own page, not the template's, and import fences it. Export closes
-    // one in the source where it can (see closingFenceAtEnd), so this is
-    // one it couldn't, where the document ends in code or an HTML comment
-    // with no end, which would hold that fence, or has a comment's start
-    // with no end, which the fence would end: the section ends after its
-    // last block. Not in a note, which has no sections
-    if (activeOrientation && !inNote) {
-      result.push({ type: 'paragraph', runs: [], [activeOrientation === 'landscape' ? 'landscapeClose' : 'portraitClose']: true, blankLinesBefore: 1 });
-    }
-  }
-
-  // Post-process: convert <!-- references --> / <!-- bibliography --> into a bibliography marker sentinel
-  {
-    let markerCount = 0;
-    for (let i = 0; i < result.length; i++) {
-      if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-      const run = result[i].runs[0];
-      if (run.type !== 'html_comment') continue;
-      if (!REFERENCES_RE.test(run.text.trim())) continue;
-      if (markerCount === 0) {
-        // With the blank lines around its comment, which the sentinel gaps
-        // record, as a fence's
-        const marker: MdToken = { type: 'paragraph', runs: [], bibliographyMarker: true };
-        marker.blankLinesBefore = result[i].blankLinesBefore;
-        marker.blankLinesAfter = result[i].blankLinesAfter;
-        result.splice(i, 1, marker);
-      } else {
-        if (warnings) warnings.push('Multiple <!-- references --> markers found; only the first is used.');
-        result.splice(i, 1);
-        i--;
-      }
-      markerCount++;
-    }
-  }
+  result = applySectionAndBibliographyDirectives(result, inNote, warnings);
 
   // Post-process: transfer <!-- indent --> / <!-- no-indent --> directives
   // to the next paragraph token. From the end, with what the scan for each
@@ -2886,6 +2780,55 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
 
   if (env.references) linkDefinitionsOf.set(result, env.references);
   return result;
+}
+
+/** Replace section and bibliography directives with the tokens Word export
+ *  reads. Write from the first edit on, since inserting each implicit close
+ *  or deleting each duplicate marker moved every block after it. */
+export function applySectionAndBibliographyDirectives(tokens: MdToken[], inNote: boolean, warnings?: string[]): MdToken[] {
+  let out: MdToken[] | undefined;
+  let active: 'landscape' | 'portrait' | undefined;
+  let bibliography = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const run = token.type === 'paragraph' && token.runs.length === 1 ? token.runs[0] : undefined;
+    if (run?.type !== 'html_comment') {
+      out?.push(token);
+      continue;
+    }
+    const text = run.text.trim();
+    const open = ORIENTATION_OPEN_RE.exec(text);
+    const { blankLinesBefore, blankLinesAfter } = token;
+    if (open || active && ORIENTATION_CLOSE_RE.test(text)) {
+      out ??= tokens.slice(0, i);
+      // Unlike the diagnostic scanner, export closes the active section
+      // on any new opener or close, even a mismatched one. On a switch,
+      // import puts the blank lines before the close and after each fence.
+      if (active) {
+        const key = active === 'landscape' ? 'landscapeClose' : 'portraitClose';
+        out.push({ type: 'paragraph', runs: [], [key]: true, blankLinesBefore, blankLinesAfter });
+      }
+      if (open) {
+        const orientation = open[1].toLowerCase() as 'landscape' | 'portrait';
+        const key = orientation === 'landscape' ? 'landscapeOpen' : 'portraitOpen';
+        const sentinel: MdToken = { type: 'paragraph', runs: [], [key]: true, blankLinesAfter };
+        if (!active) sentinel.blankLinesBefore = blankLinesBefore;
+        out.push(sentinel);
+        active = orientation;
+      } else active = undefined;
+    } else if (REFERENCES_RE.test(text)) {
+      out ??= tokens.slice(0, i);
+      if (bibliography) warnings?.push('Multiple <!-- references --> markers found; only the first is used.');
+      else out.push({ type: 'paragraph', runs: [], bibliographyMarker: true, blankLinesBefore, blankLinesAfter });
+      bibliography = true;
+    } else out?.push(token);
+  }
+  // Where closingFenceAtEnd couldn't close a section in the source (as
+  // after unclosed code), end it after its last block. Notes have no sections.
+  if (active && !inNote) {
+    out!.push({ type: 'paragraph', runs: [], [active === 'landscape' ? 'landscapeClose' : 'portraitClose']: true, blankLinesBefore: 1 });
+  }
+  return out ?? tokens;
 }
 
 /** Whether `token` is the close applyCustomStyleSentinels puts in where a
@@ -3072,14 +3015,15 @@ function annotateBlockquoteAlert(tokens: MdToken[], level: number): MdToken[] {
   // blank lines into one paragraph).
   const expanded: MdToken[] = [];
   for (const token of tokens) {
-    // A code block's lines are code, not markers
-    if (token.type === 'blockquote' || token.type === 'code_block' || token.runs.length === 0) {
+    // A heading or item can start with the same text, but its line
+    // starts with a heading or list marker.
+    if (token.type !== 'paragraph' || token.listContinuation || token.runs.length === 0) {
       expanded.push(token);
       continue;
     }
     const markerIndices: number[] = [];
     for (let r = 0; r < token.runs.length; r++) {
-      if (holdsMarker(token.runs, r, true) && parseGfmAlertMarker(token.runs[r].text)) {
+      if (token.runs[r].text && holdsMarker(token.runs, r, true) && parseGfmAlertMarker(token.runs[r].text)) {
         markerIndices.push(r);
       }
     }
@@ -3093,7 +3037,12 @@ function annotateBlockquoteAlert(tokens: MdToken[], level: number): MdToken[] {
     }
     // Each segment's own lines, from the line breaks before its runs
     const range = token.sourceRange;
-    const lineOf = (runIndex: number) => range![0] + token.runs.slice(0, runIndex).filter(endsLine).length;
+    // Segment boundaries come in order. Count each break only once.
+    let at = 0, line = range?.[0] ?? 0;
+    const lineOf = (runIndex: number) => {
+      while (at < runIndex) if (endsLine(token.runs[at++])) line++;
+      return line;
+    };
     const segmentRange = (start: number, end: number) => range
       ? { sourceRange: [lineOf(start), end < token.runs.length ? lineOf(end) : range[1]] as [number, number] }
       : {};
@@ -3115,46 +3064,22 @@ function annotateBlockquoteAlert(tokens: MdToken[], level: number): MdToken[] {
     }
   }
 
-  // Find all tokens whose runs start with an alert marker
-  interface Hit { idx: number; type: GfmAlertType; runs: MdRun[] }
-  const hits: Hit[] = [];
-  for (let idx = 0; idx < expanded.length; idx++) {
-    if (expanded[idx].type === 'blockquote' || expanded[idx].type === 'code_block' || expanded[idx].runs.length === 0) continue;
-    const parsed = stripLeadingAlertMarker(expanded[idx].runs);
-    if (parsed.alertType) {
-      hits.push({ idx, type: parsed.alertType, runs: parsed.runs });
-    }
-  }
-
-  if (hits.length === 0) {
-    return expanded.map(t => ({ ...t, type: 'blockquote' as const, level: t.type === 'blockquote' ? t.level : level }));
-  }
-
-  // Assign each group of tokens (from one marker to the next) its alert type.
-  // Tokens before the first marker become a plain blockquote.
-  const result: MdToken[] = [];
-  for (let idx = 0; idx < expanded.length; idx++) {
-    const t = expanded[idx];
-    const hit = hits.find(h => h.idx === idx);
-    let currentAlert: GfmAlertType | undefined;
-    let isLead = false;
-    if (hit) {
-      currentAlert = hit.type;
-      isLead = true;
-    } else {
-      for (let h = hits.length - 1; h >= 0; h--) {
-        if (hits[h].idx < idx) { currentAlert = hits[h].type; break; }
-      }
-    }
-    result.push({
+  // A marker applies until the next one at this level. A nested quote
+  // already has its own alerts and leaves the outer alert unchanged.
+  let currentAlert: GfmAlertType | undefined;
+  return expanded.map(t => {
+    if (t.type === 'blockquote') return t;
+    const marker = t.type === 'paragraph' && !t.listContinuation ? stripLeadingAlertMarker(t.runs) : undefined;
+    if (marker?.alertType) currentAlert = marker.alertType;
+    return {
       ...t,
       type: 'blockquote' as const,
-      level: t.type === 'blockquote' ? t.level : level,
-      ...(currentAlert && t.type !== 'blockquote' ? { alertType: currentAlert } : {}),
-      ...(isLead ? { alertLead: true, runs: hit!.runs } : {}),
-    });
-  }
-  return result;
+      level,
+      listContinuation: undefined,
+      ...(currentAlert ? { alertType: currentAlert } : {}),
+      ...(marker?.alertType ? { alertLead: true, runs: marker.runs } : {}),
+    };
+  });
 }
 
 /**
@@ -3356,7 +3281,8 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
             ? t.listContinuation ? { ...t, listContinuation: undefined, level: bqLevel + (t.level ?? 1) } : { ...t }
             : {
               ...t,
-              listContinuation: undefined,
+              // Keep listContinuation until the alert pass can tell an
+              // item's paragraph from the quote's own.
               itemCustomStyle: undefined,
               trailingBlankLine: undefined,
               ...(t.type === 'code_block' ? { runs: t.runs.flatMap(codeBlockLines) } : {}),
