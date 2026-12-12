@@ -447,6 +447,20 @@ describe('preprocessEmbeds — .md embed formats', () => {
     expect(result).not.toContain('|');
   });
 
+  it('keeps Markdown images in embedded pipe cells in Word, as in grid cells', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const source = '| Chart | Value |\n| --- | --- |\n| ![North](north.png) | **12** |';
+    const embedResolver = makeTestResolver({ '/doc/table.md': source });
+    const directive = '<!-- embed: table.md -->';
+    const documentPath = '/doc/file.md';
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:t>![North](north.png)</w:t>');
+    expect(xml).toContain('<w:t>12</w:t>');
+    expect(preprocessEmbeds(directive, embedResolver, documentPath)).toContain('<td><strong>12</strong></td>');
+  });
+
   it('renders ordinary Markdown in embedded grid cells with their line breaks', async () => {
     const { convertMdToDocx } = await import('./md-to-docx');
     const JSZip = (await import('jszip')).default;
