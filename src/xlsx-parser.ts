@@ -145,7 +145,14 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
   if (rangeResult.ws) ws = rangeResult.ws;
 
   // --- Parse cells within range ---
-  const range = XLSX.utils.decode_range(rangeRef);
+  // SheetJS reads column letters only in uppercase. Normalize the cell
+  // coordinates after resolving the sheet and any defined name. Either
+  // corner may come first, so order both axes before checking the area.
+  const { s, e } = XLSX.utils.decode_range(rangeRef.toUpperCase());
+  const range = {
+    s: { r: Math.min(s.r, e.r), c: Math.min(s.c, e.c) },
+    e: { r: Math.max(s.r, e.r), c: Math.max(s.c, e.c) },
+  };
   const merges = ws['!merges'] || [];
 
   // The range comes from the manuscript or the workbook, and each position
@@ -161,21 +168,10 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
 
   // Build a set of cells that are "covered" by a merge (not the top-left origin)
   const coveredCells = new Set<string>();
-  const mergeMap = new Map<string, { colspan?: number; rowspan?: number }>();
+  const mergeMap = new Map<string, { colspan: number; rowspan: number; clippedStart: boolean }>();
   let mergeWork = 0;
 
   for (const merge of merges) {
-    // A span is cut where the range ends, so the table (and the grid export
-    // pads its rows to) is no wider or longer than the range
-    const colspan = Math.min(merge.e.c, range.e.c) - merge.s.c + 1;
-    const rowspan = Math.min(merge.e.r, range.e.r) - merge.s.r + 1;
-    const originKey = XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c });
-    if (colspan > 1 || rowspan > 1) {
-      const info: { colspan?: number; rowspan?: number } = {};
-      if (colspan > 1) info.colspan = colspan;
-      if (rowspan > 1) info.rowspan = rowspan;
-      mergeMap.set(originKey, info);
-    }
     // Only cells inside the range are read, so mark only those: a merge the
     // size of the sheet costs no more than the range. Merges don't overlap
     // in a valid workbook, so together they cover at most the range.
@@ -186,9 +182,16 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
     if (mergeWork > MAX_XLSX_CELLS) {
       throw new Error('Merged cells overlap too much to embed');
     }
+    // Keep the intersection even where the merge starts above or left
+    // of the range. Its blank origin holds the columns open without
+    // showing an unselected value or a covered cell's hidden contents.
+    mergeMap.set(XLSX.utils.encode_cell({ r: r0, c: c0 }), {
+      colspan: c1 - c0 + 1, rowspan: r1 - r0 + 1,
+      clippedStart: r0 !== merge.s.r || c0 !== merge.s.c,
+    });
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
-        if (r === merge.s.r && c === merge.s.c) continue;
+        if (r === r0 && c === c0) continue;
         coveredCells.add(XLSX.utils.encode_cell({ r, c }));
       }
     }
@@ -201,7 +204,8 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
       const cellRef = XLSX.utils.encode_cell({ r, c });
       if (coveredCells.has(cellRef)) continue;
 
-      const cell = ws[cellRef];
+      const mergeInfo = mergeMap.get(cellRef);
+      const cell = mergeInfo?.clippedStart ? undefined : ws[cellRef];
       const text = cell ? (cell.w ?? XLSX.utils.format_cell(cell) ?? String(cell.v ?? '')) : '';
       const runs: HtmlTableRun[] = [{ type: 'text', text }];
       const tableCell: HtmlTableCell = { runs };
@@ -217,10 +221,9 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
         };
       }
 
-      const mergeInfo = mergeMap.get(cellRef);
       if (mergeInfo) {
-        if (mergeInfo.colspan) tableCell.colspan = mergeInfo.colspan;
-        if (mergeInfo.rowspan) tableCell.rowspan = mergeInfo.rowspan;
+        if (mergeInfo.colspan > 1) tableCell.colspan = mergeInfo.colspan;
+        if (mergeInfo.rowspan > 1) tableCell.rowspan = mergeInfo.rowspan;
       }
 
       cells.push(tableCell);

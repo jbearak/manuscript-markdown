@@ -5695,11 +5695,12 @@ export async function convertMdToDocx(
   let finalDocumentXml = withoutCommentMarkers(documentXmlWithRefs, unwritten);
   if (actualFixedCount < state.rIdOffset) {
     const shift = state.rIdOffset - actualFixedCount;
-    // Remap dynamic rId references in XML attribute contexts only
-    const rIdAttrRe = /(?<=r:id="|r:embed="|r:link=")rId(\d+)/g;
-    const remapRId = (match: string, numStr: string) => {
+    // Each generated hyperlink or picture tag carries one relationship.
+    // Match from the tag, as literal r:id="rId77" in run text keeps its quotes.
+    const rIdAttrRe = /(<(?:w:hyperlink|a:hlinkClick|a:blip|asvg:svgBlip)\b[^<>]*? r:(?:id|embed|link)="rId)(\d+)"/g;
+    const remapRId = (match: string, prefix: string, numStr: string) => {
       const n = parseInt(numStr, 10);
-      return n > state.rIdOffset ? 'rId' + (n - shift) : match;
+      return n > state.rIdOffset ? prefix + (n - shift) + '"' : match;
     };
     finalDocumentXml = finalDocumentXml.replace(rIdAttrRe, remapRId);
     // Note: footnote/endnote body rIds are in a separate namespace (footnotes.xml.rels)

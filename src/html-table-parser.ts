@@ -275,12 +275,15 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
 
 function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableRow[] {
   const rows: HtmlTableRow[] = [];
+  let spanEnd = 0;
   // Similarly, nested <tr> structures are out of scope for this lightweight parser.
   // Not one in a comment, as for a table (see extractHtmlTables).
   for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments)) {
     const cells = extractHtmlTableCells(row.content, comments);
-    // Invariant: rows with no cells are skipped.
-    if (cells.length > 0) {
+    // A row with no cells of its own still counts toward a rowspan.
+    // Dropping it would move the merge into the following row.
+    if (cells.length > 0 || rows.length < spanEnd) {
+      for (const cell of cells) if (cell.rowspan) spanEnd = Math.max(spanEnd, rows.length + cell.rowspan);
       rows.push({
         cells: cells.map(cell => ({
           runs: cell.runs,

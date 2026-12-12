@@ -2772,27 +2772,34 @@ export function parseHeadingLevel(pPrChildren: XmlNode[]): number | undefined {
   return undefined;
 }
 
+/** The first stored name of each ID, as export takes the first definition
+ *  when several names give one ID. Build once for all the paragraphs. */
+function storedStyleNames(styles?: Record<string, CustomStyleDef>): Map<string, string> | undefined {
+  if (!styles) return undefined;
+  const names = new Map<string, string>();
+  for (const name of Object.keys(styles)) {
+    const id = customStyleId(name);
+    if (!names.has(id)) names.set(id, name);
+  }
+  return names;
+}
+
 /** Detect a custom style (MsCustomXxx) and return the user-facing name, or
  *  undefined: the one of `knownStyles` whose ID it is, or else the name
  *  `names` gives its ID (see customStyleNames), or else one from the ID.
  *  A custom style under an ID Word gave it takes the name `renamed` gives
  *  that ID (see StyleLayouts.renamedCustomStyles). */
-export function parseCustomStyleName(pPrChildren: XmlNode[], knownStyles?: Record<string, CustomStyleDef>, names?: ReadonlyMap<string, string>,
+export function parseCustomStyleName(pPrChildren: XmlNode[], knownStyles?: Record<string, CustomStyleDef> | Map<string, string>, names?: ReadonlyMap<string, string>,
   renamed?: ReadonlyMap<string, string>): string | undefined {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return undefined;
   const val = getAttr(pStyleElement, 'val');
   // By the ID's lowercase, as Word matches a style's ID whatever its case
   if (!val.startsWith('MsCustom')) return renamed?.get(val.toLowerCase());
-  // Reverse-lookup: if we have the known styles map, find the name whose customStyleId matches
-  if (knownStyles) {
-    for (const name of Object.keys(knownStyles)) {
-      if (customStyleId(name) === val) return name;
-    }
-  }
+  const stored = knownStyles instanceof Map ? knownStyles : storedStyleNames(knownStyles);
   // The styles part's name, which the frontmatter's styles take where
   // there are no custom properties, as R&D, which an ID drops the & of
-  const named = names?.get(val);
+  const named = stored?.get(val) ?? names?.get(val);
   if (named !== undefined) return named;
   // Fallback: derive name from PascalCase by lowering and inserting hyphens
   const suffix = val.slice('MsCustom'.length);
@@ -2803,6 +2810,7 @@ export function parseCustomStyleName(pPrChildren: XmlNode[], knownStyles?: Recor
  *  notes' alike (see extractDocumentContent's options, which have these) */
 interface CustomStyleReading {
   customStyles?: Record<string, CustomStyleDef>;
+  storedStyleNames?: Map<string, string>;
   customStyleNames?: ReadonlyMap<string, string>;
   renamedCustomStyleNames?: ReadonlyMap<string, string>;
   unwritableCustomStyles?: ReadonlyMap<string, string>;
@@ -2815,7 +2823,7 @@ interface CustomStyleReading {
  *  end its comment, whatever gives the name, and a warning where the
  *  paragraph loses its style (see lostCustomStyles) */
 function readCustomStyle(pPrChildren: XmlNode[], reading: CustomStyleReading): string | undefined {
-  const customStyle = parseCustomStyleName(pPrChildren, reading.customStyles, reading.customStyleNames, reading.renamedCustomStyleNames);
+  const customStyle = parseCustomStyleName(pPrChildren, reading.storedStyleNames, reading.customStyleNames, reading.renamedCustomStyleNames);
   const unwritable = reading.unwritableCustomStyles?.get(getAttr(pPrChildren.find(child => child['w:pStyle'] !== undefined), 'val').toLowerCase());
   if (customStyle !== undefined && !commentSafe(customStyle)) {
     reading.lostCustomStyles?.add(customStyle);
@@ -8305,6 +8313,7 @@ export async function extractDocumentContent(
     /** The last section, by the number of breaks before it, where its landscape page is the template's, which no fence set */
     templatePageSections?: Set<number>;
     customStyles?: Record<string, CustomStyleDef>;
+    storedStyleNames?: Map<string, string>;
     /** The custom styles' names by their IDs, from the styles part, where
      *  there are no customStyles (see customStyleNames) */
     customStyleNames?: ReadonlyMap<string, string>;
@@ -8346,6 +8355,8 @@ export async function extractDocumentContent(
   const imageRelMap = options?.imageRelationships ?? new Map<string, string>();
   const imageFolder = options?.imageFolder ?? '';
   const styleLayouts = options?.styleLayouts ?? await parseStyleLayouts(zip);
+  const styleReading = options?.customStyles && !options.storedStyleNames
+    ? { ...options, storedStyleNames: storedStyleNames(options.customStyles) } : options ?? {};
   useBuiltInStyleIds(parsed, styleLayouts.builtInIds);
   const imageFiles: ImageFiles = options?.imageFiles ?? { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
 
@@ -8955,7 +8966,7 @@ export async function extractDocumentContent(
               alertType = parseAlertType(pPrChildren);
               isCodeBlock = parseCodeBlockStyle(pPrChildren);
               generatedListContinuation = parseListContinuationStyle(pPrChildren);
-              customStyle = readCustomStyle(pPrChildren, options ?? {});
+              customStyle = readCustomStyle(pPrChildren, styleReading);
               paragraphLeftIndentTwips = parseParagraphLeftIndentTwips(pPrChildren);
               spacerShaped = pPrChildren.length === 1 && pPrChildren[0]['w:spacing'] !== undefined
                 && Object.keys(pPrChildren[0][':@'] ?? {}).join() === '@_w:after' && xmlTwips(getAttr(pPrChildren[0], 'after')) === 0;
@@ -20416,6 +20427,7 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
     imageFiles,
     ...sections,
     customStyles: storedCustomStyles ?? undefined,
+    storedStyleNames: storedStyleNames(storedCustomStyles ?? undefined),
     customStyleNames: namesStyles ? names : undefined,
     renamedCustomStyleNames: renamed && names
       ? new Map([...names].filter(([id]) => renamed.has(id)).map(([id, name]) => [id.toLowerCase(), name] as const)) : undefined,
@@ -20645,7 +20657,7 @@ async function commentCustomStyles(zip: JSZip, styleLayouts: StyleLayouts, readi
       const pPr = asXmlNodes(paragraph['w:p']).find(child => child['w:pPr'] !== undefined);
       if (!pPr) continue;
       const pPrChildren = asXmlNodes(pPr['w:pPr']);
-      const name = parseCustomStyleName(pPrChildren, reading.customStyles, reading.customStyleNames, reading.renamedCustomStyleNames);
+      const name = parseCustomStyleName(pPrChildren, reading.storedStyleNames, reading.customStyleNames, reading.renamedCustomStyleNames);
       const unwritable = reading.unwritableCustomStyles?.get(getAttr(pPrChildren.find(child => child['w:pStyle'] !== undefined), 'val').toLowerCase());
       const named = name !== undefined && Object.hasOwn(reading.customStyles ?? {}, name) ? name : unwritable ?? name;
       if (named !== undefined) names.add(named);

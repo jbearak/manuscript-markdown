@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import { preprocessEmbedsWithMap, type EmbedResolver } from './embed-preprocess';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 /** In-memory resolver for testing. */
 function makeTestResolver(files: Record<string, string>): EmbedResolver {
@@ -17,6 +18,26 @@ function makeTestResolver(files: Record<string, string>): EmbedResolver {
 }
 
 describe('preprocessEmbedsWithMap', () => {
+  it('maps adjacent tables to their own directives, including the end of the document', () => {
+    const resolver = makeTestResolver({ '/doc/data.csv': 'A,B\n1,2' });
+    const src = 'Results\n<!-- embed: data.csv -->\n<!-- embed: data.csv -->';
+    const { output, map } = preprocessEmbedsWithMap(src, resolver, '/doc/file.md');
+    const lines = output.split('\n');
+    expect(lines.flatMap((line, i) => line.startsWith('<table') ? [map.remap(i)] : [])).toEqual([1, 2]);
+    expect(map.remap(lines.length)).toBe(3);
+  });
+
+  it('maps interleaved results and tables without searching the remaining document at each embed', () => {
+    const resolver = makeTestResolver({ '/doc/data.csv': 'A,B\n1,2' });
+    const time = (n: number) => {
+      const src = Array.from({ length: n }, (_, i) =>
+        Array.from({ length: 20 }, (_, j) => 'Results ' + i + ' line ' + j).join('\n') + '\n<!-- embed: data.csv -->\n'
+      ).join('');
+      return fastestRun(() => preprocessEmbedsWithMap(src, resolver, '/doc/file.md'));
+    };
+    expect(growthOverSixteenfold(time, 40)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   it('returns identity map when no embeds present', () => {
     const resolver = makeTestResolver({});
     const src = 'Hello\n\nWorld\n';

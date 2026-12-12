@@ -104,6 +104,23 @@ describe('parseXlsx', () => {
     expect(meta.rows[1].cells[0].runs[0].text).toBe('5');
   });
 
+  it.each(['b1:c2', '$B$1:$c$2', 'Report'])('reads lowercase column letters in %s', range => {
+    const buf = buildXlsx([['A', 'B', 'C'], ['1', '2', '3']], {
+      definedNames: [{ name: 'Report', ref: '$b$1:$c$2', sheet: 'Sheet1' }],
+    });
+    const { rows } = parseXlsx(buf, { range });
+    expect(rows.map(row => row.cells.map(cell => cell.runs[0].text))).toEqual([['B', 'C'], ['2', '3']]);
+  });
+
+  it.each(['C3:A1', 'C1:A3', 'A3:C1'])('reads the rectangle between either pair of corners in %s', range => {
+    const buf = buildXlsx([['A', 'B', 'C'], ['1', '2', '3'], ['4', '5', '6']]);
+    const { rows } = parseXlsx(buf, { range });
+    expect(rows.map(row => row.cells.map(cell => cell.runs[0].text))).toEqual([
+      ['A', 'B', 'C'], ['1', '2', '3'], ['4', '5', '6'],
+    ]);
+    expect(() => parseXlsx(buf, { range: 'XFE3:A1' })).toThrow(/too large/);
+  });
+
   it('resolves a named range', () => {
     const data = [
       ['A', 'B', 'C'],
@@ -170,6 +187,28 @@ describe('parseXlsx', () => {
     expect(meta.rows.length).toBe(2);
     expect(meta.rows[0].cells[0].runs[0].text).toBe('Right');
     expect(meta.rows[1].cells[0].runs[0].text).toBe('Data');
+  });
+
+  it.each([
+    ['B2:D4', 2, 2],
+    ['B1:D4', 2, 3],
+    ['A2:D4', 3, 2],
+    ['C3:D4', 1, 1],
+  ] as const)('keeps columns in place where %s starts inside a merged cell', (range, width, height) => {
+    const buf = buildXlsx([
+      ['outside', '', '', 'D1'],
+      ['', 'covered', '', 'D2'],
+      ['', '', 'covered', 'D3'],
+      ['A4', 'B4', 'C4', 'D4'],
+    ], { merges: [XLSX.utils.decode_range('A1:C3')] });
+    const { rows } = parseXlsx(buf, { range, headers: 0 });
+    const blank = rows[0].cells[0];
+    expect(blank.runs).toEqual([{ type: 'text', text: '' }]);
+    expect(blank.source).toBeUndefined();
+    expect(blank.colspan ?? 1).toBe(width);
+    expect(blank.rowspan ?? 1).toBe(height);
+    expect(rows[0].cells[1].runs[0].text).toBe('D' + (4 - height));
+    expect(rows.at(-1)!.cells).toHaveLength(width + 1);
   });
 
   it('handles merged cells with colspan', () => {
