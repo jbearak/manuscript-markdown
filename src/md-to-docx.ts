@@ -573,6 +573,7 @@ export interface DocxGenState {
   footnoteId: number;           // next available note ID (starts at 1)
   footnoteEntries: FootnoteEntry[];
   footnoteLabelToId: Map<string, number>;
+  missingNoteLabels?: Set<string>;
   notesMode: 'footnotes' | 'endnotes';
   missingKeys: Set<string>;
   citationIds: Set<string>;
@@ -1164,7 +1165,7 @@ function generateDeletedCriticContent(
       continue;
     }
     if (run.type === 'footnote_ref') {
-      emit(noteReferenceXml(run.footnoteLabel || '', state, 'deletion', highlightRPr(run)), run);
+      emit(noteReferenceXml(run, state, 'deletion'), run);
       continue;
     }
     if (run.type === 'image') {
@@ -1269,14 +1270,21 @@ function withNoteNumbers(xml: string, numbers: ReadonlyMap<number, string>, numb
 }
 
 /**
- * A reference to the note `label`, inside a tracked change of `revision` or
+ * A note reference `run`, inside a tracked change of `revision` or
  * none. The reference that owns the note gets Word's note reference; any
  * other cross-references it with a NOTEREF field, whose instruction Word
  * keeps as w:delInstrText inside a deletion. A tracked reference owns its
  * note only when no untracked reference does, so accepting or rejecting the
  * change can't take the note from a reference that stays.
  */
-function noteReferenceXml(label: string, state: DocxGenState, revision?: 'addition' | 'deletion', extraRPr = ''): string {
+function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition' | 'deletion'): string {
+  const label = run.footnoteLabel || '';
+  // A reference needs a matching note (ISO/IEC 29500-1 §§17.11.7,
+  // 17.11.14). Keep a missing one as text, as the preview does.
+  if (state.missingNoteLabels?.has(label)) {
+    const text = '[^' + label + ']';
+    return '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + (revision === 'deletion' ? delText(text) : wt(text)) + '</w:r>';
+  }
   let noteId = state.footnoteLabelToId.get(label);
   if (noteId === undefined) {
     noteId = state.footnoteId++;
@@ -1288,7 +1296,7 @@ function noteReferenceXml(label: string, state: DocxGenState, revision?: 'additi
   else state.hasFootnotes = true;
   const noteExtraRPr = tableRunRPr(state) ?? '';
   const refStyleName = state.notesMode === 'endnotes' ? 'EndnoteReference' : 'FootnoteReference';
-  const rPr = '<w:rPr>' + orderRPr('<w:rStyle w:val="' + refStyleName + '"/>' + extraRPr + noteExtraRPr) + '</w:rPr>';
+  const rPr = '<w:rPr>' + orderRPr('<w:rStyle w:val="' + refStyleName + '"/>' + highlightRPr(run) + noteExtraRPr) + '</w:rPr>';
   if (owns) {
     owned.add(label);
     (state.noteLandscape ??= new Map()).set(label, sectionIsLandscape(state));
@@ -1690,7 +1698,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         xml += '<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"' + rid + '\"/></w:r>';
       }
     } else if (run.type === 'footnote_ref') {
-      xml += noteReferenceXml(run.footnoteLabel || '', state, state.noteRevision, highlightRPr(run));
+      xml += noteReferenceXml(run, state, state.noteRevision);
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
         orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData, state.citationText);
@@ -5406,7 +5414,13 @@ export async function convertMdToDocx(
   // the order generateRuns reaches them (see prescanCitations)
   const prescan = prescanCitations(tokens, footnoteDefs, bibEntries);
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
-  for (const label of prescan.noteLabels) state.footnoteLabelToId.set(label, state.footnoteId++);
+  // An undefined reference must not take an ID or advance the numbering.
+  const missingNoteLabels = new Set<string>();
+  state.missingNoteLabels = missingNoteLabels;
+  for (const label of prescan.noteLabels) {
+    if (footnoteDefs.has(label)) state.footnoteLabelToId.set(label, state.footnoteId++);
+    else missingNoteLabels.add(label);
+  }
   // The order of the labels' first references, tracked or not, which import
   // writes notes in where their labels tie (see compareNoteLabels)
   const firstReferences = prescan.firstReferences;
@@ -5458,7 +5472,9 @@ export async function convertMdToDocx(
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
     for (const item of reachedIn(noteBody)) {
-      if ('label' in item && footnoteDefs.has(item.label) && !queuedNotes.has(item.label)) {
+      if (!('label' in item)) continue;
+      if (!footnoteDefs.has(item.label)) missingNoteLabels.add(item.label);
+      else if (!queuedNotes.has(item.label)) {
         queuedNotes.add(item.label);
         noteQueue.push(item.label);
       }
@@ -5631,12 +5647,8 @@ export async function convertMdToDocx(
   settleQuoteStarts(state, xml => withCrossRefs(xml, state));
   crossRefWarnings(state);
 
-  // Warn for orphaned references (use footnoteLabelToId, not the pre-body-processing
-  // snapshot, so cross-references allocated during footnote body generation are covered)
-  for (const [label] of state.footnoteLabelToId) {
-    if (!footnoteDefs.has(label)) {
-      state.warnings.push(`Footnote reference [^${label}] has no matching definition.`);
-    }
+  for (const label of missingNoteLabels) {
+    state.warnings.push(`Footnote reference [^${label}] has no matching definition.`);
   }
 
   // Word gets the comments' part where it gets a comment, which a range

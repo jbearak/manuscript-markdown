@@ -605,12 +605,46 @@ let linkifySeparatorRe: RegExp | undefined;
 type Linkify = MarkdownIt['linkify'];
 type LinkifyMatch = NonNullable<ReturnType<Linkify['match']>>[number];
 
+/** GFM §6.9, example 625. Only surplus closing parentheses at
+ *  the end of a bare URL belong to the surrounding text. */
+export function urlParenthesisBalance(url: string): number {
+  let balance = 0;
+  for (const ch of url) {
+    if (ch === '(') balance++;
+    else if (ch === ')') balance--;
+  }
+  return balance;
+}
+
+// linkify-it can end a URL after the inner close in a_(b_(c)).
+// Extend only through adjacent closes that belong to the path, in
+// both the inline rule and the matches import uses to test a bare URL.
+function completeUrl(link: LinkifyMatch, text: string): void {
+  if (text[link.lastIndex] !== ')' || !/^https?:$/i.test(link.schema)) return;
+  let balance = urlParenthesisBalance(link.raw);
+  const start = link.lastIndex;
+  while (balance > 0 && text[link.lastIndex] === ')') {
+    link.lastIndex++;
+    balance--;
+  }
+  if (start === link.lastIndex) return;
+  const suffix = text.slice(start, link.lastIndex);
+  link.raw += suffix;
+  link.url += suffix;
+  link.text += suffix;
+}
+
 /** The links `linkify` finds in text, as its own match finds them, from
  *  pieces of it about `pieceLength` long */
 function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): LinkifyMatch[] | null {
   // Its own, which createMarkdownIt puts this in place of
   const matchWhole: Linkify['match'] = Object.getPrototypeOf(linkify).match;
-  if (text.length <= pieceLength) return matchWhole.call(linkify, text);
+  const matches = (piece: string) => {
+    const found = matchWhole.call(linkify, piece);
+    for (const link of found ?? []) completeUrl(link, piece);
+    return found;
+  };
+  if (text.length <= pieceLength) return matches(text);
   // The separators linkify's own patterns use, which its typing leaves out
   linkifySeparatorRe ??= new RegExp('(?:' + (linkify.re as unknown as Record<string, string>).src_ZCc + ')', 'g');
   const links: LinkifyMatch[] = [];
@@ -621,7 +655,7 @@ function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): L
     linkifySeparatorRe.lastIndex = Math.min(pieceLength, limit - start);
     const found = linkifySeparatorRe.exec(text.slice(start, limit));
     const end = found ? start + found.index : limit;
-    for (const link of matchWhole.call(linkify, text.slice(start, end)) ?? []) {
+    for (const link of matches(text.slice(start, end)) ?? []) {
       link.index += start;
       link.lastIndex += start;
       links.push(link);
@@ -654,7 +688,12 @@ export function linkifyInPiecesRule(md: MarkdownIt): void {
 export function linkifyAtStartBounded(md: MarkdownIt): void {
   const linkify = md.linkify;
   const { matchAtStart } = linkify;
-  linkify.matchAtStart = text => matchAtStart.call(linkify, text.length > LINKIFY_PIECE_MAX ? text.slice(0, LINKIFY_PIECE_MAX) : text);
+  linkify.matchAtStart = text => {
+    const piece = text.length > LINKIFY_PIECE_MAX ? text.slice(0, LINKIFY_PIECE_MAX) : text;
+    const link = matchAtStart.call(linkify, piece);
+    if (link) completeUrl(link, piece);
+    return link;
+  };
 }
 
 /** The URLs and email addresses linkify finds in text, as export reads it,
@@ -2565,7 +2604,16 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   const unformattedLines = unformatted === undefined ? undefined
     : preprocessCriticMarkup(preprocessBlocks(unformatted, inNote).output).split('\n');
   const sourceLines = unformattedLines?.length === processedLines.length ? unformattedLines : processedLines;
-  let result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, 0, 0, warnings, sourceLines)));
+  // Read grid cells with the same parser and link definitions as pipe
+  // cells, including definitions later in the document (CommonMark §6.3).
+  // A cell's line breaks are always hard breaks.
+  const gridCell = (text: string): MdRun[] => {
+    if (!text) return [];
+    const runs = convertInlineTokens(md.parseInline(text, { references: env.references }));
+    promoteSoftbreaks(runs);
+    return runs;
+  };
+  let result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, gridCell, 0, 0, warnings, sourceLines)));
   annotateBlockquoteBoundaries(result);
   // For each line markdown-it read, the line of the source it comes from,
   // the source's where there is one, and the source's lines, which quotes'
@@ -3192,7 +3240,7 @@ export const HTML_AROUND_TABLE_WARNING = 'HTML around a table in its HTML block 
 const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.';
 const SHARED_HTML_AROUND_TABLES_WARNING = 'HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.';
 
-function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel = 0, warnings?: string[], sourceLines?: string[]): MdToken[] {
+function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], listLevel = 0, blockquoteLevel = 0, warnings?: string[], sourceLines?: string[]): MdToken[] {
   const result: MdToken[] = [];
   let i = 0;
   
@@ -3237,7 +3285,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         // A start of 0 too, which reads as false
         const startAttr = token.attrGet('start');
         const listStart = startAttr !== null ? parseInt(startAttr, 10) : undefined;
-        const listItems = extractListItems(tokens.slice(i + 1, listClose), token.type === 'ordered_list_open', currentLevel, warnings, listStart, sourceLines);
+        const listItems = extractListItems(tokens.slice(i + 1, listClose), gridCell, token.type === 'ordered_list_open', currentLevel, warnings, listStart, sourceLines);
         pushAll(result, listItems);
         i = listClose + 1;
         break;
@@ -3249,7 +3297,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         // Intentionally reset listLevel inside blockquotes.
         // In Markdown, `> - item` starts a new list context within the quote,
         // so numbering/indentation should not inherit from outer lists.
-        const blockquoteTokens = convertTokens(tokens.slice(i + 1, blockquoteClose), 0, bqLevel, warnings, sourceLines);
+        const blockquoteTokens = convertTokens(tokens.slice(i + 1, blockquoteClose), gridCell, 0, bqLevel, warnings, sourceLines);
         // Its blocks become its paragraphs, in its style, which keeps a list
         // item's, heading's or code block's text but not what it was, and
         // has nothing for a table or rule: warn of each, and drop a table or
@@ -3407,13 +3455,9 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
           try {
             const gridData = decodeGridPlaceholder(b64);
             if (!gridData) throw new Error('Not a grid table');
-            const md = createMarkdownIt();
             const gridRows: MdTableRow[] = gridData.rows.map(row => ({
               cells: row.cells.map((cellText, ci) => ({
-                // Grid table cells always treat bare newlines as hard breaks
-                runs: cellText
-                  ? (() => { const runs = convertInlineTokens(md.parseInline(cellText, {})); promoteSoftbreaks(runs); return runs; })()
-                  : [],
+                runs: gridCell(cellText),
                 ...(gridColumnAlign(gridData, ci) ? { align: gridColumnAlign(gridData, ci)! } : {}),
               })),
               header: row.header,
@@ -4109,7 +4153,7 @@ function blankLineBeforeItem(line: number, sourceLines: string[] | undefined, dr
   return false;
 }
 
-function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: number, warnings?: string[], startNumber?: number, sourceLines?: string[], styleBlock: ItemStyleBlock = {}, droppedBlocks: DroppedBlocks = new Map()): MdToken[] {
+function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], ordered: boolean, level: number, warnings?: string[], startNumber?: number, sourceLines?: string[], styleBlock: ItemStyleBlock = {}, droppedBlocks: DroppedBlocks = new Map()): MdToken[] {
   const items: MdToken[] = [];
   let i = 0;
   let itemOrdinal = 0;
@@ -4184,7 +4228,7 @@ function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: nu
         } else if (itemTokens[j].type === 'blockquote_open') {
           if (itemStyle()) warnings?.push(styleInItemWarning('Blockquote'));
           const blockquoteClose = findClosingToken(itemTokens, j, 'blockquote_close');
-          const blockquoteTokens = convertTokens(itemTokens.slice(j, blockquoteClose + 1), 0, 0, warnings, sourceLines);
+          const blockquoteTokens = convertTokens(itemTokens.slice(j, blockquoteClose + 1), gridCell, 0, 0, warnings, sourceLines);
           childSegments.push({
             startIndex: itemTokens[j].map?.[0] ?? j,
             order: childSegmentOrder++,
@@ -4207,7 +4251,7 @@ function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: nu
           childSegments.push({
             startIndex: itemTokens[j].map?.[0] ?? j,
             order: childSegmentOrder++,
-            items: extractListItems(itemTokens.slice(j + 1, subClose), subOrdered, level + 1, warnings, subStart, sourceLines, styleBlock, droppedBlocks),
+            items: extractListItems(itemTokens.slice(j + 1, subClose), gridCell, subOrdered, level + 1, warnings, subStart, sourceLines, styleBlock, droppedBlocks),
           });
           j = subClose;
         } else if (itemTokens[j].type === 'inline' && !foundFirstParagraph) {
@@ -4224,7 +4268,7 @@ function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: nu
           // listItemHtmlBlock drops, which the orientation scan reads the
           // same way, so a block after it can still be the item's text.
           let blocks: MdToken[] = [];
-          const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
+          const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], gridCell, 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
           if (fate === 'skipped') continue;
           const first = !foundFirstParagraph && childSegments.length === 0 && blocks.length === 1;
           const directive = !first && blocks.length === 1 && blocks[0].runs.length === 1 && blocks[0].runs[0].type === 'html_comment'

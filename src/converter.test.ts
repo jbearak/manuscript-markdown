@@ -11839,7 +11839,7 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     // Before a note's reference, which export reads as link text, as in
     // a highlight, and before what footnoteRefRule reads no note's
     // reference in, or one to a note the document doesn't define, which
-    // export gives an empty note, which import writes no definition of
+    // export writes as text, which import escapes
     ['text before a note\'s reference', 'S [see @roe2019][^1] e.\n\n[^1]: n', '', 'S [see @roe2019]^ e.'],
     ['text before a note\'s reference, in a highlight', 'S ==[see @roe2019][^1]== e.\n\n[^1]: n', '', 'S [see @roe2019]^ e.'],
     // Word's literal text before a note's reference, where the bibliography
@@ -11847,7 +11847,7 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['escaped text before a note\'s reference', 'S \\[see @roe2019\\][^1] e.\n\n[^1]: n', 'S [see @roe2019][^1] e.\n\n[^1]: n', 'S [see @roe2019]^ e.'],
     ['text before a ^ alone', 'S [see @roe2019][^] e.\n\n[^1]: n', 'S \\[see @roe2019]\\[^] e.', 'S [see @roe2019][^] e.'],
     ['text before a ^ and a label no note can have', 'S [see @roe2019][^not a note] e.', 'S \\[see @roe2019]\\[^not a note] e.', 'S [see @roe2019][^not a note] e.'],
-    ['text before a note\'s reference the document defines no note for', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S [see @roe2019][^1] e.', 'S [see @roe2019]^ e.'],
+    ['text before a note\'s reference the document defines no note for', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S \\[see @roe2019]\\[^undefined] e.', 'S [see @roe2019][^undefined] e.'],
     // Before a reference link to a label a quote defines, which a note has
     // too, in the text and in a note's, which export reads as a link
     ['link text before a label a note has too', 'S [see @roe2019][^1] e.\n\n> [^1]: https://e.org\n\n[^1]: n', 'S [see @roe2019](https://e.org) e.', 'S ⟨see @roe2019⟩ e.'],

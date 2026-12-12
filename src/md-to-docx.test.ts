@@ -199,6 +199,23 @@ describe('generateRPr', () => {
 });
 
 describe('GFM support in Markdown→DOCX parser', () => {
+  it('keeps the closing parentheses of a nested URL through a Word edit', async () => {
+    const { convertDocx } = await import('./converter');
+    const { linkifyMatches } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const url = 'https://example.org/wiki/Model_(test_(A))';
+    const text = '(See ' + url + ').';
+    const { docx } = await convertMdToDocx(text);
+    const zip = await JSZip.loadAsync(docx);
+    expect(await zip.file('word/_rels/document.xml.rels')!.async('string')).toContain('Target="' + url + '"');
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('See', 'Compare'));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(parseMd(markdown)[0].runs.filter(run => run.href).map(run => run.href)).toEqual([url]);
+    for (const size of [4, 256]) {
+      expect(linkifyMatches(text, size)[0]).toMatchObject({ index: 5, lastIndex: 5 + url.length, url, text: url, raw: url });
+    }
+  });
+
   it('parses bare URLs as links (autolink literals)', () => {
     const tokens = parseMd('Visit https://example.com for docs.');
     const hrefRun = tokens[0].runs.find(run => run.href === 'https://example.com');
@@ -703,6 +720,13 @@ describe('parseMd table-col-widths directive', () => {
 });
 
 describe('parseMd grid tables', () => {
+  it('resolves grid links and images using the document definitions', () => {
+    const grid = '+--------------+-------------+\n| [See][data]  | ![Map][img] |\n+--------------+-------------+';
+    const table = parseMd(grid + '\n\n[data]: /report\n[img]: map.png')[0];
+    expect(table.rows![0].cells[0].runs[0]).toMatchObject({ text: 'See', href: '/report' });
+    expect(table.rows![0].cells[1].runs[0]).toMatchObject({ type: 'image', imageSrc: 'map.png' });
+  });
+
   it('parses a grid table with header', () => {
     const markdown = [
       '+------+------+',
@@ -3996,6 +4020,39 @@ describe('Full MD→DOCX footnote generation', () => {
     const md = 'Text[^1] without definition.';
     const { warnings } = await convertMdToDocx(md);
     expect(warnings.some(w => w.includes('[^1]') && w.includes('no matching definition'))).toBe(true);
+  });
+
+  for (const kind of ['footnote', 'endnote']) {
+    it('keeps a missing ' + kind + ' as text without numbering it, even inside a note', async () => {
+      const JSZip = (await import('jszip')).default;
+      const { convertDocx } = await import('./converter');
+      const head = kind === 'endnote' ? '---\nnotes: endnotes\n---\n\n' : '';
+      const { docx, warnings } = await convertMdToDocx(head + 'A[^draft] B[^ok] C[^ok].\n\n[^ok]: Good[^draft].');
+      expect(warnings.filter(w => w.includes('[^draft]'))).toHaveLength(1);
+      const zip = await JSZip.loadAsync(docx);
+      const body = await zip.file('word/document.xml')!.async('string');
+      const part = 'word/' + kind + 's.xml';
+      const notes = await zip.file(part)!.async('string');
+      expect(body).toContain('<w:t>[^draft]</w:t>');
+      expect(body.match(/<w:(?:footnote|endnote)Reference\b[^>]*>/g)).toEqual(['<w:' + kind + 'Reference w:id="1"/>']);
+      expect(body).toContain('<w:t>' + (kind === 'endnote' ? 'i' : '1') + '</w:t>');
+      expect(notes).toContain('<w:t>[^draft]</w:t>');
+      expect(notes).not.toContain('NOTEREF');
+      zip.file(part, notes.replace('Good', 'Edited'));
+      const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+      expect(markdown).toContain('B[^ok] C[^ok].');
+      expect(markdown).toContain('[^ok]: Edited');
+      expect(markdown.match(/\[\^draft\]/g)).toHaveLength(2);
+    });
+  }
+
+  it('writes an undefined reference in deleted text without making a notes part', async () => {
+    const { docx, warnings } = await convertMdToDocx('{--See[^missing].--}');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    expect(warnings).toContain('Footnote reference [^missing] has no matching definition.');
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('<w:delText>[^missing]</w:delText>');
+    expect(zip.file('word/footnotes.xml')).toBeNull();
   });
 
   it('warns for orphaned footnote definition', async () => {

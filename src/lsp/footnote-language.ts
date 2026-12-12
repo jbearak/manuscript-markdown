@@ -27,12 +27,20 @@ export interface NoteAt {
 }
 
 // The last text read, which the language server asks of again and again
-let last: { text: string; definitions: Map<string, NoteDefinition> } | undefined;
+interface Notes {
+	text: string;
+	definitions: Map<string, NoteDefinition>;
+	ordered: NoteDefinition[];
+	references?: NoteReference[];
+	byLabel?: Map<string, NoteReference[]>;
+}
+
+let last: Notes | undefined;
 
 /** The document's notes' definitions, by label, the one export keeps of a
  *  label defined more than once */
-export function scanNoteDefinitions(text: string): Map<string, NoteDefinition> {
-	if (last?.text === text) return last.definitions;
+function notesOf(text: string): Notes {
+	if (last?.text === text) return last;
 	const definitions = new Map<string, NoteDefinition>();
 	if (/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) {
 		// Its line ends as \n alone, as export has them, whose lines are the
@@ -46,27 +54,55 @@ export function scanNoteDefinitions(text: string): Map<string, NoteDefinition> {
 			definitions.set(label, { label, start, end: start + label.length + 3, body });
 		}
 	}
-	last = { text, definitions };
-	return definitions;
+	// A later definition of the same label keeps the first one's map slot.
+	const ordered = [...definitions.values()].sort((a, b) => a.start - b.start);
+	last = { text, definitions, ordered };
+	return last;
+}
+
+export function scanNoteDefinitions(text: string): Map<string, NoteDefinition> {
+	return notesOf(text).definitions;
+}
+
+// References need the preview parse. Locate them once, on the first
+// lookup outside a definition, and reuse their source order for hovers.
+function referencesOf(notes: Notes): NoteReference[] {
+	return notes.references ??= scanNoteReferences(notes.text);
+}
+
+// Disjoint labels in source order. Between [^a][^b] take the one
+// starting there, but include the end of a label elsewhere.
+function atOffset(labels: NoteReference[], offset: number): NoteReference | undefined {
+	let lo = 0, hi = labels.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (labels[mid].start <= offset) lo = mid + 1;
+		else hi = mid;
+	}
+	const label = labels[lo - 1];
+	return label && offset <= label.end ? label : undefined;
 }
 
 /** The note whose reference or definition's label is at `offset`, at
  *  either end of it too, or undefined */
 export function findNoteAt(text: string, offset: number): NoteAt | undefined {
-	if (!text.includes('[^')) return undefined;
-	for (const definition of scanNoteDefinitions(text).values()) {
-		if (offset >= definition.start && offset <= definition.end) {
-			return { label: definition.label, start: definition.start, end: definition.end, kind: 'definition' };
-		}
-	}
-	// One that starts at `offset` before one that ends there, as of
-	// `[^a][^b]` at the second's [
-	const references = scanNoteReferences(text);
-	const reference = references.find(found => offset >= found.start && offset < found.end) ?? references.find(found => offset === found.end);
+	const notes = notesOf(text);
+	const definition = atOffset(notes.ordered, offset);
+	if (definition) return { label: definition.label, start: definition.start, end: definition.end, kind: 'definition' };
+	const reference = atOffset(referencesOf(notes), offset);
 	return reference && { ...reference, kind: 'reference' };
 }
 
 /** The references to the note labelled `label`, in order */
 export function findNoteReferences(text: string, label: string): NoteReference[] {
-	return scanNoteReferences(text).filter(reference => reference.label === label);
+	const notes = notesOf(text);
+	if (!notes.byLabel) {
+		notes.byLabel = new Map();
+		for (const ref of referencesOf(notes)) {
+			const group = notes.byLabel.get(ref.label);
+			if (group) group.push(ref);
+			else notes.byLabel.set(ref.label, [ref]);
+		}
+	}
+	return notes.byLabel.get(label)?.slice() ?? [];
 }
