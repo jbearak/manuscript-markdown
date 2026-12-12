@@ -77,7 +77,9 @@ export type Inline =
   | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: ImageFormat; name?: string; fallback?: { data: Uint8Array; format: ImageFormat } }
   | { kind: 'noteRef'; id: string; note: 'footnote' | 'endnote'; props: RunProps; mark?: boolean }
   | { kind: 'math'; node: XmlNode; props: RunProps }
-  | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps };
+  // decimal: a legacy page number block (w:pgNum), which shows the page
+  // in decimal whatever the section's page number format
+  | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps; decimal?: boolean };
 
 export interface Paragraph {
   kind: 'p';
@@ -734,7 +736,7 @@ class Reader {
           if (frame?.pending) {
             paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
             frame.pending = undefined;
-          } else push({ kind: 'field', field: 'PAGE', props });
+          } else push({ kind: 'field', field: 'PAGE', props, decimal: true });
           break;
         }
         case 'tab': case 'ptab': push({ kind: 'tab', props }); break;

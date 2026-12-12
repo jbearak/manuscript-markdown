@@ -621,6 +621,17 @@ describe('a template header or footer', () => {
     expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['p.', '1'], ['p.', '2']]);
   });
 
+  it('draws the legacy page number in decimal and a PAGE field in the section\'s format', async () => {
+    // ISO/IEC 29500-1 17.3.3.22: a page number block shows ascending
+    // decimal numbers, whatever the section's page number format
+    const footer = '<w:p><w:r><w:pgNum/><w:t>/</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>';
+    const zip = await JSZip.loadAsync(await withHeaderAndFooter('', footer, 'Body.\n\n'.repeat(50)));
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/(<w:pgMar[^>]*\/>)(?![\s\S]*<w:pgMar\b)/, '$1<w:pgNumType w:fmt="lowerRoman"/>'));
+    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.map(page => page.slice(-3).map(run => run.text).join(''))).toEqual(['1/i', '2/ii']);
+  });
+
   it('updates mixed-case page fields in a template instead of drawing cached numbers', async () => {
     const header = '<w:p><w:fldSimple w:instr=" page "><w:r><w:t>88</w:t></w:r></w:fldSimple></w:p>';
     const footer = '<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText> Num</w:instrText>'

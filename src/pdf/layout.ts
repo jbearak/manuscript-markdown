@@ -139,7 +139,7 @@ function tooLargeForEachPage(blocks: Block[]): boolean {
 const MAX_MARKS_IN_A_ROW = 30;
 const TOO_MANY_MARKS = new RegExp('\\p{M}{' + (MAX_MARKS_IN_A_ROW + 1) + ',}', 'gu');
 
-export interface LayoutOptions { pageNumber?: string; totalPages?: number }
+export interface LayoutOptions { pageNumber?: string; decimalPageNumber?: string; totalPages?: number }
 
 export class Layout {
   private faces = new Map<string, Face>();
@@ -510,7 +510,7 @@ export class Layout {
         break;
       }
       case 'field': {
-        const value = inline.field === 'PAGE' ? opts.pageNumber ?? '1' : opts.totalPages ?? 1;
+        const value = inline.field === 'PAGE' ? (inline.decimal ? opts.decimalPageNumber : opts.pageNumber) ?? '1' : opts.totalPages ?? 1;
         this.textBoxes(String(value), inline.props, undefined, out);
         break;
       }
@@ -1779,7 +1779,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     const even = model.evenAndOddHeaders && number % 2 === 0;
     const header = drawable(first ? s.headers.first : even ? s.headers.even : s.headers.default);
     const footer = drawable(first ? s.footers.first : even ? s.footers.even : s.footers.default);
-    const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), totalPages: total };
+    const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), decimalPageNumber: String(number), totalPages: total };
     if (header) {
       let y = s.margins.header;
       for (const it of layout.items(header, contentWidth(s), opts)) {
