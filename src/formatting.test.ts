@@ -364,10 +364,16 @@ describe('Formatting Module Property Tests', () => {
   // Feature: markdown-context-menu, Property 9: Heading level replacement
   // Validates: Requirements 2.9
   describe('Property 9: Heading level replacement', () => {
+    it('only replaces ATX heading markers and keeps indentation and line endings', () => {
+      const text = '  ## Title\r\n####### appendix\r\n#\r\n#\u00a0ID';
+      expect(formatHeading(text, 1).newText).toBe('  # Title\r\n# ####### appendix\r\n# \r\n# #\u00a0ID');
+      expect(formatHeading('###\tTitle\n##', 2).newText).toBe('## Title\n## ');
+    });
+
     it('should remove existing heading indicators and prepend exactly N # characters followed by a space for heading level N', () => {
       fc.assert(
         fc.property(
-          fc.string().filter(s => !s.split('\n').some(l => /^#+\s/.test(l))),
+          fc.string().filter(s => !s.split('\n').some(l => /^ {0,3}#+(?:\s|$)/.test(l))),
           fc.integer({ min: 1, max: 6 }),
           fc.integer({ min: 0, max: 6 }), // existing heading level (0 means no heading)
           (baseText, newLevel, existingLevel) => {
