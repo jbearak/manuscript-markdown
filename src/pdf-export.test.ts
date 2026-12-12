@@ -1857,6 +1857,30 @@ describe('hostile document parts', () => {
     expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['0.', '0.1.', '1.', '1.2.']);
   });
 
+  it('ignores the restart of a level an override adds', async () => {
+    // [MS-OI29500] 2.1.282 b: Word ignores lvlRestart in an override
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">'
+      + '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/>'
+      + '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%1.%2."/></w:lvl></w:lvlOverride></w:num></w:numbering>';
+    const body = [0, 1, 0, 1].map(l => '<w:p><w:pPr><w:numPr><w:ilvl w:val="' + l + '"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>').join('');
+    const blocks = (await readDocx(await docxOfParts(body, { 'word/numbering.xml': numbering }))).sections[0].blocks;
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['1.', '1.1.', '2.', '2.1.']);
+  });
+
+  it('continues a list across the notes of one notes part', async () => {
+    const paragraph = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:p>';
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">'
+      + '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const docx = await docxOfParts('<w:p/>', {
+      'word/numbering.xml': numbering,
+      'word/footnotes.xml': '<w:footnotes ' + W + '><w:footnote w:id="1">' + paragraph + '</w:footnote><w:footnote w:id="2">' + paragraph + '</w:footnote></w:footnotes>',
+    });
+    const { footnotes } = await readDocx(docx);
+    expect(['1', '2'].map(id => { const p = footnotes.get(id)![0]; return p.kind === 'p' && p.props.numbering?.text; })).toEqual(['1.', '2.']);
+  });
+
   it('counts a note apart from the body and honors section restarts', async () => {
     const paragraph = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:p>';
     const numbering = '<w:numbering ' + W + ' xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">'

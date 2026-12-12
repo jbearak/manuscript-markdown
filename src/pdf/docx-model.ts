@@ -356,12 +356,13 @@ function readLevels(abstract: XmlNode): Map<string, Level> {
 // An instance can override just the number format, leaving the marker
 // text and other settings to the abstract level. Word ignores a start in
 // the override's level. Only startOverride changes it (see templateListLevels).
-function readLevel(lvl: XmlNode, base?: Level): Level {
+function readLevel(lvl: XmlNode, base?: Level, override = false): Level {
   const suff = attr(child(lvl, 'suff'), 'val');
   return {
     start: base?.start ?? num(attr(child(lvl, 'start'), 'val')) ?? 0,
-    // Word ignores lvlRestart in an override ([MS-OI29500] 2.1.282 b).
-    restart: base ? base.restart : num(attr(child(lvl, 'lvlRestart'), 'val')),
+    // Word ignores lvlRestart in an override ([MS-OI29500] 2.1.282 b),
+    // one that adds a level the abstract hasn't too
+    restart: override ? base?.restart : num(attr(child(lvl, 'lvlRestart'), 'val')),
     format: attr(child(lvl, 'numFmt'), 'val') ?? base?.format ?? 'decimal',
     text: attr(child(lvl, 'lvlText'), 'val') ?? base?.text ?? '',
     jc: attr(child(lvl, 'lvlJc'), 'val') ?? base?.jc ?? 'left',
@@ -461,7 +462,7 @@ class Numbering {
         const start = num(attr(child(override, 'startOverride'), 'val'));
         if (start !== undefined) overrides.set(key, start);
         const lvl = child(override, 'lvl');
-        if (lvl) levels.set(key, readLevel(lvl, base.get(key)));
+        if (lvl) levels.set(key, readLevel(lvl, base.get(key), true));
       }
       this.nums.set(id, levels);
       this.instances.set(id, {
@@ -587,13 +588,21 @@ class Reader {
     private media: Map<string, Uint8Array>,
     /** The relationships of the part being read: a drawing's r:embed is one of its own part's */
     private rels: Map<string, string>,
+    count?: WordListCounter,
   ) {
-    this.count = numbering.counter();
+    this.count = count ?? numbering.counter();
   }
 
-  /** Fields and list counters belong to the story that contains them. */
-  partBlocks(part: Part, node: XmlNode = part.node): Block[] {
-    return new Reader(this.styles, this.numbering, this.theme, this.media, part.rels).blocks(node);
+  /** A list counter of its own, as for the notes of one notes part */
+  listCounter(): WordListCounter {
+    return this.numbering.counter();
+  }
+
+  /** Fields belong to the story that contains them, and list counters
+   *  too, but where `count` is shared, as Word counts a list's items
+   *  across all the notes of a part */
+  partBlocks(part: Part, node: XmlNode = part.node, count?: WordListCounter): Block[] {
+    return new Reader(this.styles, this.numbering, this.theme, this.media, part.rels, count).blocks(node);
   }
 
   baseRun(): RunProps {
@@ -1143,10 +1152,11 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     const root = parse(await text(part));
     if (!root) return map;
     const own: Part = { node: root, rels: await readRels(part) };
+    const count = reader.listCounter();
     for (const note of childrenNamed(root, name)) {
       const type = attr(note, 'type');
       if (type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice') continue;
-      map.set(xmlNumberId(attr(note, 'id') ?? ''), reader.partBlocks(own, note));
+      map.set(xmlNumberId(attr(note, 'id') ?? ''), reader.partBlocks(own, note, count));
     }
     return map;
   };
