@@ -535,21 +535,26 @@ export const FRONTMATTER_OPENING_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)/;
 /** The line that closes it, which can end in spaces too. */
 export const FRONTMATTER_CLOSING_RE = /\n---[ \t]*(?=\r?\n|$)/;
 
-function frontmatterBodyStartOffset(markdown: string): number | undefined {
-  const leadingTrimmedLength = markdown.length - markdown.trimStart().length;
-  const trimmed = markdown.slice(leadingTrimmedLength);
-  if (!FRONTMATTER_OPENING_RE.test(trimmed)) return undefined;
-
-  const endMatch = trimmed.substring(3).match(FRONTMATTER_CLOSING_RE);
-  if (!endMatch) return undefined;
-  const closeEnd = endMatch.index! + 3 + endMatch[0].length;
-  const consumedLeadingNewline = trimmed.slice(closeEnd).match(/^\r?\n/)?.[0].length ?? 0;
-  return leadingTrimmedLength + closeEnd + consumedLeadingNewline;
+/** Offsets in the original document, including any leading BOM or blank
+ *  lines. Search from the opening line's newline so an empty block ends
+ *  at its second delimiter, even when a later horizontal rule follows. */
+export function frontmatterRange(markdown: string) {
+  const trimmed = markdown.trimStart();
+  const opening = FRONTMATTER_OPENING_RE.exec(trimmed);
+  if (!opening) return undefined;
+  const start = markdown.length - trimmed.length;
+  const yamlStart = start + opening[0].length;
+  const close = FRONTMATTER_CLOSING_RE.exec(markdown.slice(yamlStart - 1));
+  if (!close) return undefined;
+  const closingStart = yamlStart + close.index;
+  const end = closingStart + close[0].length - 1;
+  const bodyStart = end + (markdown.startsWith('\r\n', end) ? 2 : markdown.startsWith('\n', end) ? 1 : 0);
+  return { start, yamlStart, closingStart, end, bodyStart };
 }
 
 /** Replace YAML frontmatter characters with spaces while preserving length and newlines. */
 export function maskFrontmatter(markdown: string): string {
-  const bodyStart = frontmatterBodyStartOffset(markdown);
+  const bodyStart = frontmatterRange(markdown)?.bodyStart;
   if (bodyStart === undefined) return markdown;
   return markdown.slice(0, bodyStart).replace(/[^\r\n]/g, ' ') + markdown.slice(bodyStart);
 }
@@ -600,13 +605,13 @@ export function colWidthsToPct(ratios: number[]): number[] {
  * where it reads something other than what's written (see readBlockLists).
  */
 export function parseFrontmatter(markdown: string): { metadata: Frontmatter; body: string; fieldOrder: string[]; warnings?: string[] } {
-  const bodyStart = frontmatterBodyStartOffset(markdown);
-  if (bodyStart === undefined) {
+  const range = frontmatterRange(markdown);
+  if (!range) {
     return { metadata: {}, body: markdown, fieldOrder: [] };
   }
-  const body = markdown.slice(bodyStart);
+  const body = markdown.slice(range.bodyStart);
   const warnings: string[] = [];
-  const { metadata, fieldOrder } = readFrontmatterLines(frontmatterYaml(markdown).trimEnd().split('\n'), warnings);
+  const { metadata, fieldOrder } = readFrontmatterLines(markdown.slice(range.yamlStart, range.closingStart).trimEnd().split('\n'), warnings);
 
   // Title inline array: if exactly one title entry looks like [v1, v2, ...], expand it
   if (metadata.title && metadata.title.length === 1) {
@@ -617,19 +622,6 @@ export function parseFrontmatter(markdown: string): { metadata: Frontmatter; bod
   }
 
   return warnings.length > 0 ? { metadata, body, fieldOrder, warnings } : { metadata, body, fieldOrder };
-}
-
-/**
- * The YAML of frontmatter the Markdown has, from the line after the opening
- * one, with its indentation, which says whether a key there opens a block
- * list, as the language server reads it, to the line end before the
- * closing one
- */
-function frontmatterYaml(markdown: string): string {
-  const trimmed = markdown.trimStart();
-  const endMatch = trimmed.substring(3).match(FRONTMATTER_CLOSING_RE)!;
-  const endIdx = endMatch.index! + 3;
-  return trimmed.slice(3, endIdx).replace(/^[ \t]*\r?\n/, '');
 }
 
 /** The settings frontmatter's lines give, and the keys they have, in order, as parseFrontmatter reads them */
@@ -1153,8 +1145,9 @@ function topLevelEntries(lines: readonly string[]): { key: string; yamlKey: stri
  * goes has an anchor, which a key held could refer to.
  */
 export function frontmatterLayout(markdown: string): FrontmatterLayout | undefined {
-  if (frontmatterBodyStartOffset(markdown) === undefined) return undefined;
-  const lines = frontmatterYaml(markdown).split('\n');
+  const range = frontmatterRange(markdown);
+  if (!range) return undefined;
+  const lines = markdown.slice(range.yamlStart, range.closingStart - 1).split('\n');
   const entries = topLevelEntries(lines);
   if (!entries) return undefined;
   const layout: FrontmatterLayout = [];

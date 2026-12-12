@@ -1,4 +1,4 @@
-import { FRONTMATTER_CLOSING_RE, FRONTMATTER_OPENING_RE } from './frontmatter';
+import { frontmatterRange } from './frontmatter';
 
 export interface FrontmatterMenuSetting {
 	key: string;
@@ -96,20 +96,9 @@ export function getFrontmatterSettingEdit(
 	eol: '\n' | '\r\n',
 	key: string,
 ): FrontmatterSettingEdit {
-	// Match parseFrontmatter's treatment of leading whitespace and UTF-8 BOMs.
-	const openingOffset = markdown.length - markdown.trimStart().length;
-	const trimmed = markdown.slice(openingOffset);
-	if (!FRONTMATTER_OPENING_RE.test(trimmed)) {
-		return newFrontmatterEdit(eol, key);
-	}
-
-	const bodyStart = openingOffset + 3;
-	const closingMatch = FRONTMATTER_CLOSING_RE.exec(markdown.slice(bodyStart));
-	if (!closingMatch) {
-		// Without a closing delimiter, the converter treats the text as Markdown.
-		return newFrontmatterEdit(eol, key);
-	}
-	const bodyEnd = bodyStart + closingMatch.index + 1;
+	const range = frontmatterRange(markdown);
+	if (!range) return newFrontmatterEdit(eol, key);
+	const { yamlStart: bodyStart, closingStart: bodyEnd } = range;
 	const names = [key, ...(FRONTMATTER_ALIASES[key] ?? [])].map(escapeRegex);
 	const settingPattern = new RegExp('^(?:' + names.join('|') + '):([ \\t]*)(.*?)(\\r?)$', 'm');
 	const settingMatch = settingPattern.exec(markdown.slice(bodyStart, bodyEnd));
