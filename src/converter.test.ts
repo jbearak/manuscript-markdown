@@ -9694,6 +9694,16 @@ describe('generated Zotero citation keys', () => {
     expect(parseBibtex(result.bibtex).get('smithsurvey')?.fields.get('title')).toBe('Prior');
   });
 
+  test('a new field citing an item the stored bibliography has, by its Zotero URI, cites that entry', async () => {
+    const uri = 'http://zotero.org/users/1/items/SURVEY01';
+    const bibtex = '@book{smithsurvey,\n  title = {Survey results},\n  zotero-uri = {' + uri + '}\n}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    zip.file('word/document.xml', wrapDocumentXml('<w:p>' + zoteroFieldOf([{ id: 1, uris: [uri], itemData: { id: 1, type: 'book', title: 'Survey results', author: [{ family: 'Smith' }] } }]) + '</w:p>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(result.markdown).toContain('[@smithsurvey]');
+    expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smithsurvey']);
+  });
+
   test.each(['authorYearTitle', 'numeric'] as const)('a new field cannot cite an unrelated stored entry in %s mode', async format => {
     const key = format === 'numeric' ? '1' : 'smithsurvey';
     const bibtex = '@book{' + key + ', title={Uncited}}\n';

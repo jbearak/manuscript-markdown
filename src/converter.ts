@@ -7298,6 +7298,9 @@ export function buildCitationKeyMap(
   allCitations: ZoteroCitation[],
   format: CitationKeyFormat = 'authorYearTitle',
   storedKeys?: ReadonlySet<string>,
+  // The stored entries' keys by the Zotero URI each records (see
+  // generateBibTeX's zotero-uri), whose item a new field may cite again
+  storedKeyByUri?: ReadonlyMap<string, string>,
 ): Map<string, string> {
   const keyMap = new Map<string, string>(); // itemId -> citationKey
   const items = citedItems(allCitations);
@@ -7315,7 +7318,12 @@ export function buildCitationKeyMap(
 
   for (const { meta, ids, citationKey } of items) {
     let key: string;
-    if (format === 'numeric') {
+    // A field added in Word that cites an item the stored .bib already has
+    // an entry for, by its URI, cites that entry, not a new one
+    const stored = citationKey ? undefined : meta.zoteroUris?.map(uri => storedKeyByUri?.get(uri)).find(k => k !== undefined && !seen.has(k));
+    if (stored !== undefined) {
+      key = stored;
+    } else if (format === 'numeric') {
       do { key = String(numericCounter++); } while (key !== citationKey && storedKeys?.has(key));
     } else if (citationKey && !seen.has(citationKey)) {
       // Prefer stored citation-key from round-trip or Zotero
@@ -21789,8 +21797,14 @@ export async function convertDocx(
   // The inputs extractDocumentContent reads the body with, which export's
   // read-back of its own document reads with too
   const { zoteroCitations, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
-  const storedKeys = new Set(storedBibData ? parseBibtex(storedBibData).keys() : []);
-  const keyMap = buildCitationKeyMap(allCitations, format, storedKeys);
+  const storedEntries = storedBibData ? parseBibtex(storedBibData) : undefined;
+  const storedKeys = new Set(storedEntries?.keys() ?? []);
+  const storedKeyByUri = new Map<string, string>();
+  for (const [key, entry] of storedEntries ?? []) {
+    const uri = entry.fields.get('zotero-uri');
+    if (uri && !storedKeyByUri.has(uri)) storedKeyByUri.set(uri, key);
+  }
+  const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
   // Mark parent comments whose replies were originally in consecutive format
