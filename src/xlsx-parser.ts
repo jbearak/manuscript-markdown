@@ -74,24 +74,28 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
  *  separate so a sheet's own name wins regardless of declaration order,
  *  both on export and when checking repeated embeds in the language server. */
 export function workbookNames(book: XLSX.WorkBook) {
-  const sheets = new Map(book.SheetNames.map((name, i) => [name, i]));
+  // Excel compares sheet and defined names without regard to case. Do
+  // that within each scope so a differently cased local name still wins.
+  const sheets = new Map(book.SheetNames.map((name, i) => [name.toLowerCase(), i]));
   const scopes = new Map<number | undefined, Map<string, string>>();
   const defined = book.Workbook?.Names;
   for (const entry of Array.isArray(defined) ? defined : []) {
-    const name = entry?.Name;
-    if (typeof name !== 'string') continue;
+    const written = entry?.Name;
+    if (typeof written !== 'string') continue;
+    const name = written.toLowerCase();
     let names = scopes.get(entry.Sheet);
     if (!names) scopes.set(entry.Sheet, names = new Map());
     if (!names.has(name)) names.set(name, entry.Ref);
   }
   const rangeRef = (range: string, sheet?: string) => {
     const idx = Number(sheet);
-    const scope = sheet === undefined ? 0 : Number.isInteger(idx) && idx >= 1 ? idx - 1 : sheets.get(sheet);
-    return scopes.get(scope)?.get(range) ?? scopes.get(undefined)?.get(range);
+    const scope = sheet === undefined ? 0 : Number.isInteger(idx) && idx >= 1 ? idx - 1 : sheets.get(sheet.toLowerCase());
+    const name = range.toLowerCase();
+    return scopes.get(scope)?.get(name) ?? scopes.get(undefined)?.get(name);
   };
   return {
     sheetCount: book.SheetNames.length,
-    hasSheet: (sheet: string) => sheets.has(sheet),
+    hasSheet: (sheet: string) => sheets.has(sheet.toLowerCase()),
     hasRange: (range: string, sheet?: string) => !!rangeRef(range, sheet),
     rangeRef,
   };
@@ -260,12 +264,17 @@ function resolveSheet(wb: XLSX.WorkBook, sheet?: string): XLSX.WorkSheet {
     return wb.Sheets[wb.SheetNames[idx - 1]];
   }
 
-  // Try as name
-  const ws = wb.Sheets[sheet];
-  if (!ws) {
+  return namedSheet(wb, sheet);
+}
+
+// A qualifier in a defined name is always a name, even when numeric.
+function namedSheet(wb: XLSX.WorkBook, sheet: string): XLSX.WorkSheet {
+  const key = sheet.toLowerCase();
+  const actual = wb.SheetNames.find(name => name.toLowerCase() === key);
+  if (actual === undefined || !Object.hasOwn(wb.Sheets, actual)) {
     throw new Error('Sheet "' + sheet + '" not found in workbook');
   }
-  return ws;
+  return wb.Sheets[actual];
 }
 
 function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string, sheetName?: string): { range: string; ws?: XLSX.WorkSheet } {
@@ -301,8 +310,7 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string, she
     const qualifier = ref.slice(0, bang);
     const sheet = qualifier.startsWith("'") && qualifier.endsWith("'")
       ? qualifier.slice(1, -1).replace(/''/g, "'") : qualifier;
-    if (!Object.hasOwn(wb.Sheets, sheet)) throw new Error('Sheet "' + sheet + '" not found in workbook');
-    return { range: refPart, ws: wb.Sheets[sheet] };
+    return { range: refPart, ws: namedSheet(wb, sheet) };
   }
 
   throw new Error('Named range "' + range + '" not found in workbook');
