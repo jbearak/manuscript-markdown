@@ -13103,7 +13103,7 @@ function renderInlineRangeWithIds(
   comments: Map<string, Comment>,
   opts?: InlineRangeOpts,
   commentIdRemap?: Map<string, string>,
-  emittedIdCommentBodies?: Set<string>,
+  emittedIdCommentBodies?: EmittedCommentBodies,
   noteLabels?: Map<string, string>,
   imageFormatMapping?: Map<string, string>,
   timezone?: string,
@@ -13784,7 +13784,12 @@ function tableHtmlAroundIndex(mapping: Map<string, [string, string, string, stri
   return index;
 }
 
-type RenderOpts = { alwaysUseCommentIds?: boolean; commentIdRemap?: Map<string, string>; forceIdCommentIds?: Set<string>; emittedIdCommentBodies?: Set<string>; noteLabels?: Map<string, string>; imageFormatMapping?: Map<string, string>; noteImageFormatMapping?: Map<string, string>; tableFormatMapping?: Map<string, string>; pipeTableAlignedMapping?: Map<string, string>; gridSourceColWidthsMapping?: Map<string, string>; tableFontSizeMapping?: Map<string, string>; tableFontMapping?: Map<string, string>; tableColWidthsMapping?: Map<string, string>; tableDigitsMapping?: Map<string, string>; tableDecimalMarkMapping?: Map<string, string>; tableDigitGroupingMapping?: Map<string, string>; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]>; tablesWrittenAt?: (number | undefined)[]; usedTableHtmlAround?: Set<string>; tablesAlike?: Map<string, number>; tablesAlikeRendered?: Map<string, number>; landscapeTableIndices?: Set<number>; portraitTableIndices?: Set<number>; embedDirectiveMapping?: Map<string, string>; timezone?: string; breaks?: boolean; openIdComments?: Set<string>; lastCommentItem?: Map<string, ContentItem>; htmlCells?: boolean; cellRangeComments?: Set<string>; aroundTable?: { open: Set<string>; lastItems?: Map<string, ContentItem> }; tableSizeHp?: number; tableFontName?: string };
+interface EmittedCommentBodies {
+  has(id: string): boolean;
+  add(id: string): void;
+}
+
+type RenderOpts = { alwaysUseCommentIds?: boolean; commentIdRemap?: Map<string, string>; forceIdCommentIds?: Pick<Set<string>, 'has'>; emittedIdCommentBodies?: EmittedCommentBodies; noteLabels?: Map<string, string>; imageFormatMapping?: Map<string, string>; noteImageFormatMapping?: Map<string, string>; tableFormatMapping?: Map<string, string>; pipeTableAlignedMapping?: Map<string, string>; gridSourceColWidthsMapping?: Map<string, string>; tableFontSizeMapping?: Map<string, string>; tableFontMapping?: Map<string, string>; tableColWidthsMapping?: Map<string, string>; tableDigitsMapping?: Map<string, string>; tableDecimalMarkMapping?: Map<string, string>; tableDigitGroupingMapping?: Map<string, string>; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]>; tablesWrittenAt?: (number | undefined)[]; usedTableHtmlAround?: Set<string>; tablesAlike?: Map<string, number>; tablesAlikeRendered?: Map<string, number>; landscapeTableIndices?: Set<number>; portraitTableIndices?: Set<number>; embedDirectiveMapping?: Map<string, string>; timezone?: string; breaks?: boolean; openIdComments?: Set<string>; lastCommentItem?: Map<string, ContentItem>; htmlCells?: boolean; cellRangeComments?: Set<string>; aroundTable?: { open: Set<string>; lastItems?: Map<string, ContentItem> }; tableSizeHp?: number; tableFontName?: string };
 
 /**
  * The ranges of comments over more than one paragraph (see
@@ -13825,9 +13830,19 @@ function tableCommentRanges(rows: TableRow[], renderOpts?: RenderOpts): Map<stri
  * empty cell's too, and changes only the ranges that end in that cell, as
  * a table can have a range in each of thousands of rows.
  */
-function cellCommentRanges(rows: TableRow[], renderOpts?: RenderOpts): { renderOpts?: RenderOpts; cell: () => void } {
+function cellCommentRanges(rows: TableRow[], renderOpts?: RenderOpts) {
+  // Keep only the bodies this layout would add. A failed attempt leaves
+  // them for the next layout. Copying all earlier IDs here, and the
+  // document's forced IDs below, made many annotated tables quadratic.
+  const emitted = renderOpts?.emittedIdCommentBodies;
+  const pending = new Set<string>();
+  const commit = () => { for (const id of pending) emitted?.add(id); };
+  const options: RenderOpts = emitted ? { ...renderOpts, emittedIdCommentBodies: {
+    has: id => pending.has(id) || emitted.has(id),
+    add: id => pending.add(id),
+  } } : renderOpts ?? {};
   const ranges = tableCommentRanges(rows, renderOpts);
-  if (ranges.size === 0) return { renderOpts, cell: () => {} };
+  if (ranges.size === 0) return { renderOpts: options, cell: () => {}, commit };
   // An item no cell holds, which a range's last item is till its last cell,
   // so the range stays open past each cell before it (see
   // renderInlineRangeWithIds)
@@ -13845,7 +13860,11 @@ function cellCommentRanges(rows: TableRow[], renderOpts?: RenderOpts): { renderO
   const open = new Set([...renderOpts?.aroundTable?.open ?? []].filter(id => ranges.has(id)));
   let at = 0;
   return {
-    renderOpts: { ...renderOpts, forceIdCommentIds: new Set([...renderOpts?.forceIdCommentIds ?? [], ...ranges.keys()]), openIdComments: open, lastCommentItem, aroundTable: undefined },
+    renderOpts: {
+      ...options, openIdComments: open, lastCommentItem, aroundTable: undefined,
+      forceIdCommentIds: { has: (id: string) => ranges.has(id) || !!renderOpts?.forceIdCommentIds?.has(id) },
+    },
+    commit,
     cell: () => {
       for (const id of endIn.get(at++) ?? []) lastCommentItem.delete(id);
     },
@@ -13923,19 +13942,6 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
   const explicitHeaderRows = rows.reduce((n, r) => n + (r.isHeader ? 1 : 0), 0);
   if (explicitHeaderRows !== 1 || !rows[0].isHeader) return null;
 
-  // Snapshot emittedIdCommentBodies so we can restore on fallback.
-  // renderInlineSegment marks deferred comment bodies as emitted; if we
-  // bail out after rendering (newline or width), the HTML path must be
-  // able to re-render them.
-  const emittedSnapshot = renderOpts?.emittedIdCommentBodies
-    ? new Set(renderOpts.emittedIdCommentBodies) : undefined;
-  const rollback = () => {
-    if (emittedSnapshot && renderOpts?.emittedIdCommentBodies) {
-      renderOpts.emittedIdCommentBodies.clear();
-      for (const v of emittedSnapshot) renderOpts.emittedIdCommentBodies.add(v);
-    }
-  };
-
   // Render all cell contents (single pass — side effects happen here)
   const rendered: { text: string; deferred: string[] }[][] = [];
   const ranges = cellCommentRanges(rows, renderOpts);
@@ -13966,7 +13972,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
           from = start;
         }
         text += r.text.slice(from);
-        if (text.includes('\n')) { rollback(); return null; }
+        if (text.includes('\n')) return null;
         // Comments that start the cell, as a paragraph's (see
         // withoutLeadingCommentSpace), which its line reads inline, as
         // after text
@@ -13994,7 +14000,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
     for (const c of rowCells) {
       width += 1 + getDisplayWidth(c.text) + 1 + 1; // space + content + space + |
     }
-    if (width > maxLineWidth) { rollback(); return null; }
+    if (width > maxLineWidth) return null;
   }
 
   // A column's alignment as colons at the ends of its dashes
@@ -14011,7 +14017,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
   // and 3 chars around them
   let separatorWidth = 1;
   for (let ci = 0; ci < numCols; ci++) separatorWidth += dashes(ci, 3).length + 3;
-  if (separatorWidth > maxLineWidth) { rollback(); return null; }
+  if (separatorWidth > maxLineWidth) return null;
 
   // Build pipe table lines
   const lines: string[] = [];
@@ -14069,6 +14075,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
     for (const c of rowCells) pushAll(deferredAll, c.deferred);
   }
 
+  ranges.commit();
   let result = lines.join('\n');
   if (deferredAll.length > 0) {
     // A line right after the table could read as part of it
@@ -14187,16 +14194,6 @@ function tryRenderGridTable(
 
   const numCols = maxOf(rows.map(r => r.cells.length));
   if (paddingOutgrowsCells(rows, numCols)) return null;
-
-  // Snapshot emittedIdCommentBodies for rollback
-  const emittedSnapshot = renderOpts?.emittedIdCommentBodies
-    ? new Set(renderOpts.emittedIdCommentBodies) : undefined;
-  const rollback = () => {
-    if (emittedSnapshot && renderOpts?.emittedIdCommentBodies) {
-      renderOpts.emittedIdCommentBodies.clear();
-      for (const v of emittedSnapshot) renderOpts.emittedIdCommentBodies.add(v);
-    }
-  };
 
   // Render all cells: a cell's line breaks → multiple lines
   const rendered: { lines: string[]; deferred: string[] }[][] = [];
@@ -14343,7 +14340,6 @@ function tryRenderGridTable(
       }
     }
 
-    // If something went wrong with rendering, rollback
     return lines.length <= 2 ? null : lines;
   };
 
@@ -14362,11 +14358,9 @@ function tryRenderGridTable(
   // written is padded by characters, which does (see gridLineCells)
   let lines = layOut(getDisplayWidth);
   if (lines && !readsBack(lines)) lines = layOut(text => text.length);
-  if (!lines || !readsBack(lines)) {
-    rollback();
-    return null;
-  }
+  if (!lines || !readsBack(lines)) return null;
 
+  ranges.commit();
   let result = lines.join('\n');
   if (deferredAll.length > 0) {
     // A line right after the table could read as part of it
@@ -19673,9 +19667,9 @@ function buildMarkdownOnce(
     // their relationship IDs are that part's, not the document's, but where
     // there is none, as before export wrote one, the document's held them
     const noteMapping = renderOpts.noteImageFormatMapping;
-    const noteRenderOptsByKind = Object.fromEntries((['footnote', 'endnote'] as const).map(kind => [kind, noteMapping
+    const noteRenderOptsByKind = Object.fromEntries<RenderOpts>((['footnote', 'endnote'] as const).map(kind => [kind, noteMapping
       ? { ...renderOpts, imageFormatMapping: noteImageFormats(noteMapping, kind === 'endnote' ? 'endnotes' : 'footnotes') }
-      : renderOpts])) as Record<'footnote' | 'endnote', RenderOpts>;
+      : renderOpts]));
     citationsNoted = false;
     for (const entry of noteEntries) {
       const noteRenderOpts = noteRenderOptsByKind[entry.noteKind];
