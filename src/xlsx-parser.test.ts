@@ -8,7 +8,7 @@ function buildXlsx(data: string[][], opts?: {
   sheetName?: string;
   merges?: XLSX.Range[];
   extraSheets?: Array<{ name: string; data: string[][] }>;
-  definedNames?: Array<{ name: string; ref: string; sheet: string }>;
+  definedNames?: Array<{ name: string; ref: string; sheet: string; scope?: number }>;
 }): Uint8Array {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(data);
@@ -26,6 +26,7 @@ function buildXlsx(data: string[][], opts?: {
     wb.Workbook = wb.Workbook || {};
     wb.Workbook.Names = opts.definedNames.map(dn => ({
       Name: dn.name,
+      Sheet: dn.scope,
       Ref: `'${dn.sheet}'!${dn.ref}`,
     }));
   }
@@ -151,6 +152,30 @@ describe('parseXlsx', () => {
       definedNames: [{ name: 'Report', ref: '$A$1', sheet: 'Missing' }],
     });
     expect(() => parseXlsx(buf, { range: 'Report' })).toThrow('Sheet "Missing" not found in workbook');
+  });
+
+  it('resolves names in the selected worksheet before workbook names in embeds and diagnostics', () => {
+    const data = buildXlsx([['Jan']], {
+      sheetName: 'Jan',
+      extraSheets: [{ name: 'Feb', data: [['Feb']] }, { name: 'Mar', data: [['Mar']] }],
+      definedNames: [
+        { name: 'Results', ref: '$A$1', sheet: 'Jan', scope: 0 },
+        { name: 'Results', ref: '$A$1', sheet: 'Mar' },
+        { name: 'Results', ref: '$A$1', sheet: 'Feb', scope: 1 },
+        { name: 'Costs', ref: '$A$1', sheet: 'Jan', scope: 1 },
+      ],
+    });
+    const read = (sheet?: string, range = 'Results') => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
+    expect([read(), read('Feb'), read('2'), read('Mar')]).toEqual(['Jan', 'Feb', 'Feb', 'Mar']);
+    // The sheet a name belongs to can differ from the sheet its cells are on.
+    expect(read('Feb', 'Costs')).toBe('Jan');
+    expect(() => read('Jan', 'Costs')).toThrow('Named range "Costs" not found');
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(index.hasRange('Results', '3')).toBe(true);
+    expect(index.hasRange('Costs')).toBe(false);
+    expect(index.hasRange('Costs', 'Feb')).toBe(true);
+    expect(index.hasRange('Costs', '2')).toBe(true);
+    expect(index.hasRange('Costs', 'Mar')).toBe(false);
   });
 
   it('checks repeated embed directives without scanning the workbook names again', () => {
