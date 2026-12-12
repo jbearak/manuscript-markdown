@@ -12,13 +12,14 @@
 // fragment, resolved against the document's folder).
 
 import { existsSync, statSync } from 'fs';
+import { LruCache } from '../lru-cache';
 import { isForeignNetworkPath } from '../network-path';
 import { readRegularFileSync } from '../regular-file';
 import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
-  bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
+  bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
   type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
@@ -169,7 +170,7 @@ const engineCache = new Map<string, { engine?: CiteprocEngine }>();
 interface EngineRendered {
   keys: string;
   bibliography?: Array<{ keys: string[]; html: string }>;
-  fields: Map<string, CitationShown>;
+  fields: LruCache<string, { field: CitationShown; chars: number }>;
 }
 const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
 const MAX_FIELDS = 10_000;
@@ -306,7 +307,9 @@ export function previewCitations(
       const keys = registered ??= JSON.stringify(scan().citedKeys);
       if (renderedCache.get(made)?.keys !== keys) {
         made.updateItems(scan().citedKeys);
-        renderedCache.set(made, { keys, fields: new Map() });
+        // An engine survives edits. Limit the text of fields edited away
+        // too, as a few long fields can outweigh thousands of short ones.
+        renderedCache.set(made, { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) });
       }
     }
     return made;
@@ -329,12 +332,11 @@ export function previewCitations(
     const rendered = clusterEngine && renderedCache.get(clusterEngine);
     if (!rendered) return citationShown(cluster, entries, clusterEngine);
     const key = clusterKey(cluster);
-    let field = rendered.fields.get(key);
-    if (!field) {
-      // Started over where the citations edited away since outnumber any document's
-      if (rendered.fields.size >= MAX_FIELDS) rendered.fields.clear();
-      rendered.fields.set(key, field = citationShown(cluster, entries, clusterEngine));
-    }
+    const cached = rendered.fields.get(key);
+    if (cached) return cached.field;
+    const field = citationShown(cluster, entries, clusterEngine);
+    const chars = key.length + (field.fieldHtml?.length ?? 0) + (field.missingText?.length ?? 0);
+    if (chars <= MAX_DOCUMENT_CITATION_TEXT) rendered.fields.set(key, { field, chars });
     return field;
   };
   return {
@@ -483,7 +485,8 @@ function popupHtml(keys: string[], citations: PreviewCitations, popups: Citation
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
 export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups()): string {
-  const shown = citationShownWithin(citations.shown(cluster), popups.text);
+  const field = popups.text.left === 0 ? citationShown(cluster, citations.entries, undefined, true) : citations.shown(cluster);
+  const shown = citationShownWithin(field, popups.text);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);

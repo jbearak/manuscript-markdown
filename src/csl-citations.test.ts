@@ -1276,6 +1276,30 @@ describe('A source\'s publication state', () => {
 });
 
 describe('forgetStyleFiles', () => {
+  test('drops old local styles before the cache grows past the largest file it reads', async () => {
+    const files = await import('./regular-file');
+    const { forgetStyleFiles } = await import('./csl-loader');
+    const dir = mkdtempSync(join(tmpdir(), 'csl-cache-'));
+    const paths = Array.from({ length: 9 }, (_, i) => join(dir, i + '.csl'));
+    const read = spyOn(files, 'readRegularFileSync');
+    try {
+      forgetStyleFiles();
+      const xml = '<style><!--' + 's'.repeat(1_000_000) + '--></style>';
+      for (const path of paths) {
+        writeFileSync(path, xml);
+        loadStyle(path);
+      }
+      loadStyle(paths[8]);
+      expect(read).toHaveBeenCalledTimes(9);
+      loadStyle(paths[0]);
+      expect(read).toHaveBeenCalledTimes(10);
+    } finally {
+      read.mockRestore();
+      forgetStyleFiles();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('a downloaded style, cached by its name, is read again from the cache directory once forgotten', async () => {
     const { downloadStyle, forgetStyleFiles, loadStyle } = await import('./csl-loader');
     const dir = mkdtempSync(join(tmpdir(), 'csl-forget-'));
@@ -1379,6 +1403,64 @@ describe('a style whose macros expand without end', () => {
     ] }))).toBe(Infinity);
     for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
       expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(20_000);
+    }
+  });
+
+  test('refuses expanded literals, suffixes, terms and delimiters below the element limit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-text-'));
+    try {
+      const path = join(dir, 's.csl');
+      const literal = 'x'.repeat(5000);
+      const entries = parseBibtex('@article{a, title={' + literal + '}}');
+      const repeated = '<text macro="m2"/>'.repeat(100);
+      for (const [element, section] of [
+        ['<text value="' + literal + '"/>', 'bibliography'],
+        ['<text value="X" suffix="' + literal.slice(0, 3000) + '"/>', 'citation'],
+        ['<text term="and"/>', 'bibliography'],
+        ['<group delimiter="' + literal + '"><text value="a"/><text value="b"/></group>', 'citation'],
+      ]) {
+        const style = '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>S</title><id>s</id></info>'
+          + (element.includes('term=') ? '<locale><terms><term name="and">' + literal + '</term></terms></locale>' : '')
+          + '<macro name="m">' + element + '</macro><macro name="m2">' + '<text macro="m"/>'.repeat(element.startsWith('<group') ? 100 : 300) + '</macro>'
+          + '<citation><layout>' + (section === 'citation' ? repeated : '<text variable="title"/>') + '</layout></citation>'
+          + '<bibliography><layout>' + (section === 'bibliography' ? repeated : '<text variable="title"/>') + '</layout></bibliography></style>';
+        writeFileSync(path, style);
+        expect(styleMacroExpansion(style), element.slice(0, 28)).toBeLessThan(100_000);
+        expect(createCiteprocEngine(entries, path)).toBeUndefined();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('charges the titles of registered items and of repeated keys in a cluster before rendering', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-fields-'));
+    try {
+      const path = join(dir, 'fields.csl');
+      writeFileSync(path, doubling(8));
+      const title = 't'.repeat(40_000);
+      const entries = parseBibtex('@misc{a, title={' + title + '}}\n@misc{b, title={' + title + '}}\n@misc{c, title={Short}}');
+      const engine = createCiteprocEngine(entries, path)!;
+      engine.updateItems(['a', 'b']);
+      expect(engine.registrationRefused).toBe(true);
+      expect(renderBibliography(engine)).toBeUndefined();
+      engine.updateItems(['c']);
+      expect(renderBibliography(engine)!.entries[0]).toContain('Short');
+      expect(renderCitationText(engine, ['a', 'a'])).toBeFalsy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('charges a journal abbreviation when the style asks for the short form', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-short-'));
+    try {
+      writeFileSync(join(dir, 'short.csl'), doubling(8).replace('<text variable="title"/>', '<text variable="container-title" form="short"/>'));
+      const bibtex = '@article{a, title={T}, journal={Full}, container-title-short={' + 'X'.repeat(70_000) + '}}';
+      const { warnings } = await convertMdToDocx('---\ncsl: short.csl\n---\n\nSee [@a].\n', { bibtex, sourceDir: dir });
+      expect(warnings.join(' ')).toContain('past the citation text limit');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

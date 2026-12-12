@@ -414,7 +414,7 @@ export function generateCitation(
   textBudget?: CitationTextBudget
 ): CitationResult {
   const rPrOpen = textRPr ?? (extraRPr ? '<w:rPr>' + extraRPr + '</w:rPr>' : '');
-  const engineShown = citationShown(run, entries, citeprocEngine);
+  const engineShown = citationShown(run, entries, citeprocEngine, textBudget?.left === 0);
   const shown = textBudget ? citationShownWithin(engineShown, textBudget) : engineShown;
   // A field for the keys the bibliography has (works for both Zotero and non-Zotero entries)
   let xml = shown.fieldHtml === undefined ? ''
