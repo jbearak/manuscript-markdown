@@ -3,7 +3,7 @@
 // does: dates read in the dateFormat (strictly, else as an ISO date), a
 // start after the latest end of other tasks or the end of the one before,
 // an end at a date, after a duration, or until the earliest start of
-// others, references ahead resolved over repeated passes, and a task's end
+// others, references ahead resolved as their dates become known, and a task's end
 // pushed past the excluded days it spans. A reference to no task starts or
 // ends today, as Mermaid's do. Interaction (click, call, href) and
 // accessibility lines are read and dropped; config in the front matter
@@ -247,7 +247,7 @@ export function excludedDays(chart: GanttChart): (t: number) => boolean {
   };
 }
 
-/** Each task's start and end, over as many passes as Mermaid takes */
+/** Each task's start and end, including references to tasks written later */
 function resolveDates(chart: GanttChart, raws: RawTask[]): void {
   const byId = new Map<string, number>();
   raws.forEach((r, i) => byId.set(r.id, i));
@@ -255,6 +255,32 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
   const format = chart.dateFormat.trim();
   const isExcluded = excludedDays(chart);
   let checks = 0;
+
+  // A start can be known while the end still waits on another task.
+  // Retry each phase only once, when the last date it needs is known.
+  const ready = [...raws];
+  const waiting = { start: new Map<RawTask, RawTask[]>(), end: new Map<RawTask, RawTask[]>() };
+  const remaining = new Map<RawTask, number>();
+  const waitFor = (task: RawTask, dependencies: RawTask[], date: 'start' | 'end') => {
+    let count = 0;
+    for (const dependency of dependencies) {
+      if (dependency[date] !== undefined) continue;
+      const list = waiting[date].get(dependency);
+      if (list) list.push(task);
+      else waiting[date].set(dependency, [task]);
+      count++;
+    }
+    if (count) remaining.set(task, count);
+    return count > 0;
+  };
+  const resolved = (task: RawTask, date: 'start' | 'end') => {
+    for (const other of waiting[date].get(task) ?? []) {
+      const left = remaining.get(other)! - 1;
+      remaining.set(other, left);
+      if (!left) ready.push(other);
+    }
+    waiting[date].delete(task);
+  };
 
   /** The tasks `text` names after `keyword`, or undefined where it names none */
   const refs = (keyword: string, text: string): RawTask[] | undefined => {
@@ -266,7 +292,9 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
   const startOf = (r: RawTask): number | undefined => {
     if (r.startText === undefined) {
       if (r.prev < 0) throw new MermaidError('The first task needs a start date', r.line);
-      return raws[r.prev].end;
+      const previous = raws[r.prev];
+      waitFor(r, [previous], 'end');
+      return previous.end;
     }
     const text = r.startText;
     if ((format === 'x' || format === 'X') && /^\d+$/.test(text)) {
@@ -277,7 +305,7 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
     const after = refs('after', text);
     if (after) {
       if (after.length === 0) return today;
-      if (after.some(x => x.end === undefined)) return undefined;
+      if (waitFor(r, after, 'end')) return undefined;
       return after.reduce((latest, x) => Math.max(latest, x.end!), -Infinity);
     }
     const t = parseDate(text, format, chart.now) ?? parseIsoDate(text);
@@ -290,7 +318,7 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
     const until = refs('until', text);
     if (until) {
       if (until.length === 0) return today;
-      if (until.some(x => x.start === undefined)) return undefined;
+      if (waitFor(r, until, 'start')) return undefined;
       return until.reduce((earliest, x) => Math.min(earliest, x.start!), Infinity);
     }
     const date = parseDate(text, format, chart.now);
@@ -317,28 +345,19 @@ function resolveDates(chart: GanttChart, raws: RawTask[]): void {
     return [end, renderEnd];
   };
 
-  // Passes, as Mermaid's: each works out every task it can from the
-  // others, for as long as each works out something new (a start or an
-  // end, at most twice the tasks); one that works out nothing is a cycle
-  for (;;) {
-    let all = true, progress = false;
-    for (const r of raws) {
-      // Worked out already, from what was then final: as it stays
-      if (r.end !== undefined) continue;
-      const start = startOf(r);
-      if (start === undefined) { all = false; continue; }
-      // Kept at once, for an until in another task while this end waits
-      if (r.start === undefined) progress = true;
-      r.start = start;
-      const end = endOf(r, start);
-      if (end === undefined) { all = false; continue; }
-      const manual = parseDate(r.endText, 'YYYY-MM-DD', chart.now) !== undefined;
-      [r.end, r.renderEnd] = chart.excludes.length && !manual ? skipExcluded(r, start, end) : [end, undefined];
-      progress = true;
+  for (const r of ready) {
+    if (r.start === undefined) {
+      r.start = startOf(r);
+      if (r.start === undefined) continue;
+      resolved(r, 'start');
     }
-    if (all) return;
-    if (!progress) break;
+    const end = endOf(r, r.start);
+    if (end === undefined) continue;
+    const manual = parseDate(r.endText, 'YYYY-MM-DD', chart.now) !== undefined;
+    [r.end, r.renderEnd] = chart.excludes.length && !manual ? skipExcluded(r, r.start, end) : [end, undefined];
+    resolved(r, 'end');
   }
-  const stuck = raws.find(r => r.end === undefined) ?? raws[0];
+  const stuck = raws.find(r => r.end === undefined);
+  if (!stuck) return;
   throw new MermaidError('Can\'t work out when "' + stuck.name + '" starts or ends: its after or until leads back to it', stuck.line);
 }

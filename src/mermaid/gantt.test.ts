@@ -183,6 +183,18 @@ describe('Gantt charts: reading', () => {
     expect(c.tasks.slice(2).map(x => x.end - x.start)).toEqual([2 * 864e5, 11 * 864e5, 90 * 6e4, 30 * 6e4, 30e3, 500, t('2014-02-01') - t('2014-01-01'), 0]);
   });
 
+  it('resolves dates without reparsing every waiting task for each forward reference', () => {
+    const time = (n: number) => {
+      // The first half run until the last task in a chain written in reverse.
+      const source = 'gantt\n' + Array.from({ length: n }, (_, i) => 'Task ' + i + ' :a' + i + ', '
+        + (i < n / 2 ? '2026-01-01, until a' + n / 2 : (i === n - 1 ? '2026-01-01' : 'after a' + (i + 1)) + ', 1d')).join('\n');
+      const chart = parseGantt(source);
+      expect(chart.tasks[0].end).toBe(t('2026-01-01') + (n / 2 - 1) * 864e5);
+      return fastestRun(() => parseGantt(source), 5);
+    };
+    expect(growthOverSixteenfold(time, 30)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   it('looks up excluded dates without scanning the calendar for each day of each task', () => {
     const time = (n: number) => {
       const dates = Array.from({ length: n }, (_, i) => new Date(Date.UTC(2025, 0, 1 + 3 * i)).toISOString().slice(0, 10));
