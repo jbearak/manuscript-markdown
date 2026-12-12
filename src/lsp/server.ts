@@ -931,7 +931,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const input = { left: MAX_DOCUMENT_EMBED_INPUT };
 	// What the check uses of each: its sheets' names and its named ranges,
 	// or why it couldn't be read
-	type WorkbookNames = { SheetNames: string[]; Names: unknown } | Error;
+	type WorkbookNames = ReturnType<typeof import('../xlsx-parser').workbookNames> | Error;
 	const workbooks = new Map<string, WorkbookNames>();
 
 	let offset = 0;
@@ -974,7 +974,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						// For XLSX, validate sheet and range params
 						if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 							try {
-								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
+								const { readWorkbook, workbookNames } = require('../xlsx-parser') as typeof import('../xlsx-parser');
 								let book = workbooks.get(absPath);
 								if (!book) {
 									try {
@@ -984,27 +984,26 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 										// it's checked by, with none of its cells read: SheetJS
 										// reads a sheet at about twenty times its XML in memory
 										const read = readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), { sheets: [] }, input);
-										book = { SheetNames: read.SheetNames, Names: read.Workbook?.Names };
+										book = workbookNames(read);
 									} catch (e) {
 										book = e instanceof Error ? e : new Error(String(e));
 									}
 									workbooks.set(absPath, book);
 								}
 								if (book instanceof Error) throw book;
-								const wb = { SheetNames: book.SheetNames, Workbook: { Names: book.Names } };
 
 								if (directive.sheet) {
 									const idx = Number(directive.sheet);
 									if (Number.isInteger(idx) && idx >= 1) {
-										if (idx > wb.SheetNames.length) {
+										if (idx > book.sheetCount) {
 											diagnostics.push({
 												severity: DiagnosticSeverity.Error,
 												range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-												message: 'Sheet index ' + idx + ' out of range (workbook has ' + wb.SheetNames.length + ' sheets)',
+												message: 'Sheet index ' + idx + ' out of range (workbook has ' + book.sheetCount + ' sheets)',
 												source: 'manuscript-markdown',
 											});
 										}
-									} else if (!wb.SheetNames.includes(directive.sheet)) {
+									} else if (!book.hasSheet(directive.sheet)) {
 										diagnostics.push({
 											severity: DiagnosticSeverity.Error,
 											range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
@@ -1015,12 +1014,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								}
 
 								if (directive.range && !/^[A-Z]+\d+:[A-Z]+\d+$/i.test(directive.range.replace(/\$/g, ''))) {
-									// Check if it's a named range
-									const names = wb.Workbook?.Names;
-									const hasNamedRange = Array.isArray(names) && names.some((name: unknown) =>
-										typeof name === 'object' && name !== null && 'Name' in name && name.Name === directive.range
-									);
-									if (!hasNamedRange) {
+									if (!book.hasRange(directive.range)) {
 										diagnostics.push({
 											severity: DiagnosticSeverity.Error,
 											range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),

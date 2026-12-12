@@ -508,7 +508,14 @@ export class Layout {
 
   /** The tab stop after `pos`: the paragraph's own, the hanging indent, else the default grid */
   private nextStop(pos: number, props: ParaProps): { pos: number; align: TabStop['align'] } {
-    for (const tab of props.tabs) if (tab.pos > pos + 0.01) return tab;
+    const tabs = props.tabs;
+    let lo = 0, hi = tabs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (tabs[mid].pos > pos + 0.01) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo < tabs.length) return tabs[lo];
     if (props.firstLine < 0 && pos < props.left - 0.01) return { pos: props.left, align: 'left' };
     const step = this.model.defaultTab || 36;
     return { pos: (Math.floor(pos / step + 0.0001) + 1) * step, align: 'left' };

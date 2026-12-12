@@ -254,6 +254,31 @@ function readBorder(el: XmlNode | undefined): Border | null | undefined {
   };
 }
 
+// A style's stops are shared by all paragraphs inheriting the same set.
+// Keep only the last combination for a given XML element. A paragraph
+// with its own stops builds a new array, leaving the style's intact.
+const tabSets = new WeakMap<XmlNode, { inherited: TabStop[]; stops: TabStop[] }>();
+
+function tabStops(el: XmlNode, inherited: TabStop[]): TabStop[] {
+  const known = tabSets.get(el);
+  if (known && (known.inherited === inherited || !known.inherited.length && !inherited.length)) return known.stops;
+  // Positions in points, compared exactly after conversion from whole
+  // twips. A stop at 0.25in replaces one at 360, including a clear.
+  const byPosition = new Map<number, TabStop>();
+  for (const tab of inherited) byPosition.set(tab.pos, tab);
+  for (const tab of childrenNamed(el, 'tab')) {
+    const twips = xmlTwips(attr(tab, 'pos'), true);
+    if (twips === undefined || !Number.isFinite(twips)) continue;
+    const pos = twips / 20;
+    const v = attr(tab, 'val');
+    if (v === 'clear') byPosition.delete(pos);
+    else byPosition.set(pos, { pos, align: v === 'center' || v === 'right' || v === 'decimal' ? v : v === 'end' ? 'right' : 'left' });
+  }
+  const stops = [...byPosition.values()].sort((a, b) => a.pos - b.pos);
+  tabSets.set(el, { inherited, stops });
+  return stops;
+}
+
 function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
   if (!pPr) return;
   for (const el of elements(pPr)) {
@@ -300,20 +325,7 @@ function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
         break;
       }
       case 'shd': { const fill = attr(el, 'fill'); props.shading = fill && fill !== 'auto' ? hexColor(fill) : undefined; break; }
-      case 'tabs': {
-        const tabs = [...props.tabs];
-        for (const tab of childrenNamed(el, 'tab')) {
-          const pos = num(attr(tab, 'pos'));
-          if (pos === undefined) continue;
-          const v = attr(tab, 'val');
-          const align: TabStop['align'] = v === 'center' || v === 'right' || v === 'decimal' || v === 'clear' ? v : v === 'end' ? 'right' : 'left';
-          const at = tabs.findIndex(t => Math.abs(t.pos - pos / 20) < 0.01);
-          if (at >= 0) tabs.splice(at, 1);
-          tabs.push({ pos: pos / 20, align });
-        }
-        props.tabs = tabs.filter(t => t.align !== 'clear').sort((a, b) => a.pos - b.pos);
-        break;
-      }
+      case 'tabs': props.tabs = tabStops(el, props.tabs); break;
     }
   }
 }
@@ -390,11 +402,16 @@ class Numbering {
   constructor(root: XmlNode | undefined) {
     if (!root) return;
     const abstracts = new Map<string, XmlNode>();
+    const levelsByAbstract = new Map<XmlNode, Map<number, Level>>();
     for (const a of childrenNamed(root, 'abstractNum')) abstracts.set(attr(a, 'abstractNumId') ?? '', a);
     for (const n of childrenNamed(root, 'num')) {
       const abstract = abstracts.get(attr(child(n, 'abstractNumId'), 'val') ?? '');
       if (!abstract) continue;
-      const levels = readLevels(abstract);
+      // Read each definition once. Only the nine possible levels carry
+      // over to an instance, which can replace any of them independently.
+      let base = levelsByAbstract.get(abstract);
+      if (!base) levelsByAbstract.set(abstract, base = readLevels(abstract));
+      const levels = new Map(base);
       const starts = new Map<number, number>();
       for (const override of childrenNamed(n, 'lvlOverride')) {
         const ilvl = num(attr(override, 'ilvl')) ?? 0;
@@ -505,7 +522,13 @@ function defaultParaProps(): ParaProps {
 
 /** A field being read: its instruction, then its result, which a page
  *  number field's (computed) replaces */
-interface FieldFrame { phase: 'instr' | 'result'; instr: string; computed: boolean }
+interface FieldFrame {
+  phase: 'instr' | 'result' | 'computed';
+  instr: string;
+  outerVisible: boolean;
+  /** A hidden separator leaves a page number to the first visible result run. */
+  pending?: 'PAGE' | 'NUMPAGES';
+}
 
 const COMPUTED_FIELD = /^\s*(PAGE|NUMPAGES)\b/;
 
@@ -590,8 +613,10 @@ class Reader {
     return paragraph;
   }
 
-  private visible(frames = this.fields): boolean {
-    return frames.every(f => f.phase === 'result' && !f.computed);
+  private visible(): boolean {
+    // The enclosing fields cannot change while this one is open.
+    const frame = this.fields.at(-1);
+    return !frame || frame.outerVisible && frame.phase === 'result';
   }
 
   private inlines(container: XmlNode, paraRun: RunProps, paragraph: Paragraph, change: 'ins' | 'del' | undefined): void {
@@ -620,6 +645,7 @@ class Reader {
           if (this.visible()) paragraph.inlines.push({ kind: 'math', node: el, props: { ...paraRun } });
           break;
         case 'oMathPara': {
+          if (!this.visible()) break;
           const jc = attr(child(child(el, 'oMathParaPr'), 'jc'), 'val');
           paragraph.displayMath = { jc: jc === 'left' ? 'left' : jc === 'right' ? 'right' : 'center' };
           for (const math of childrenNamed(el, 'oMath')) {
@@ -649,13 +675,21 @@ class Reader {
 
   private run(r: XmlNode, paraRun: RunProps, paragraph: Paragraph, change: 'ins' | 'del' | undefined): void {
     const props = this.runProps(r, paraRun);
-    if (props.hidden) return;
     const push = (inline: Inline) => { if (this.visible()) paragraph.inlines.push(inline); };
     for (const el of elements(r)) {
-      switch (local(nameOf(el))) {
+      const tag = local(nameOf(el));
+      // Hidden runs can still open or close a field. Skipping an end
+      // would hide everything after a computed field in the same story.
+      // So can a run's alternate content, read with the run's properties
+      if (props.hidden && tag !== 'fldChar' && tag !== 'instrText' && tag !== 'AlternateContent') continue;
+      switch (tag) {
         case 't': case 'delText': {
           const text = textOf(el);
-          if (text) push({ kind: 'text', text, props, change });
+          const frame = this.fields.at(-1);
+          if (text && frame?.pending) {
+            paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
+            frame.pending = undefined;
+          } else if (text) push({ kind: 'text', text, props, change });
           break;
         }
         case 'tab': case 'ptab': push({ kind: 'tab', props }); break;
@@ -697,16 +731,20 @@ class Reader {
         case 'fldChar': {
           const type = attr(el, 'fldCharType');
           if (type === 'begin') {
-            this.fields.push({ phase: 'instr', instr: '', computed: false });
+            this.fields.push({ phase: 'instr', instr: '', outerVisible: this.visible() });
           } else if (type === 'separate' || type === 'end') {
             const frame = type === 'end' ? this.fields.pop() : this.fields[this.fields.length - 1];
-            if (!frame || frame.phase === 'result') break;
-            frame.phase = 'result';
+            // A page number a hidden separator left to a result with no
+            // text, at the field's end where that shows, as a field all
+            // hidden shows nothing
+            if (type === 'end' && frame?.pending && !props.hidden) paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
+            if (!frame || frame.phase !== 'instr') break;
             const field = COMPUTED_FIELD.exec(frame.instr);
-            if (field) {
-              frame.computed = true;
-              const outer = type === 'end' ? this.fields : this.fields.slice(0, -1);
-              if (this.visible(outer)) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props });
+            frame.phase = field ? 'computed' : 'result';
+            if (field && frame.outerVisible) {
+              const name = field[1] as 'PAGE' | 'NUMPAGES';
+              if (props.hidden) frame.pending = name;
+              else paragraph.inlines.push({ kind: 'field', field: name, props });
             }
           }
           break;
@@ -718,7 +756,9 @@ class Reader {
         }
         case 'AlternateContent': {
           const branch = child(el, 'Fallback') ?? child(el, 'Choice');
-          if (branch) this.run({ r: elements(branch) } as unknown as XmlNode, paraRun, paragraph, change);
+          // With this run's properties, so a hidden run's content stays
+          // hidden, and its field characters still open and close fields
+          if (branch) this.run({ r: elements(branch) } as unknown as XmlNode, props, paragraph, change);
           break;
         }
       }

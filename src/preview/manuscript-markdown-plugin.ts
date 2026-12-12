@@ -172,15 +172,17 @@ function alertBlockquoteRule(state: StateCore): void {
     }
 
     const children = inline.children;
-    const markers: Array<{ at: number; type: GfmAlertType; rest: string }> = [];
+    const markers: Array<{ at: number; line?: number; type: GfmAlertType; rest: string }> = [];
     // Formatting or a link open from an earlier line holds a marker as
     // text, as export reads an italic marker as text
     let formatting = 0;
+    let line = open.map?.[0];
     for (let c = 0; c < children.length; c++) {
+      if (line !== undefined && (children[c].type === 'softbreak' || children[c].type === 'hardbreak')) line++;
       formatting += children[c].nesting;
       if (formatting > 0 || !children[c].content || !holdsMarker(children, c, true)) continue;
       const marker = parseGfmAlertMarker(children[c].content);
-      if (marker) markers.push({ at: c, ...marker });
+      if (marker) markers.push({ at: c, line, ...marker });
     }
     i += 2;
     if (!markers.length) {
@@ -207,11 +209,8 @@ function alertBlockquoteRule(state: StateCore): void {
           alert = new state.Token('blockquote_open', 'blockquote', 1);
           endQuote.level = alert.level = quote.level;
           endQuote.markup = alert.markup = '>';
-          // From the marker's line, for scroll sync, the lines before it
-          // in the paragraph each ending at a break
-          let line = open.map?.[0];
-          if (line !== undefined) for (let c = 0; c < marker.at; c++) if (children[c].type === 'softbreak' || children[c].type === 'hardbreak') line++;
-          alert.map = line !== undefined && quote.map ? [line, quote.map[1]] : quote.map;
+          // For scroll sync, from the line recorded when we read the marker.
+          alert.map = marker.line !== undefined && quote.map ? [marker.line, quote.map[1]] : quote.map;
           out.push(endQuote, alert);
         }
         alert.meta = { ...alert.meta, gfmAlertType: marker.type, gfmAlertTitle: gfmAlertTitle(marker.type) };
@@ -2459,13 +2458,23 @@ function citationsRule(state: StateCore): void {
     render(token.children, !!tableCaption);
   }
 
-  // The missing-key notes in the source, each a paragraph of a line of its own
-  const lineMap = env.lineMap;
-  for (let i = tokens.length - 3; i >= 0; i--) {
-    const open = tokens[i];
-    if (open.type !== 'paragraph_open' || open.level !== 0 || !open.map || open.map[1] - open.map[0] !== 1 || tokens[i + 2]?.type !== 'paragraph_close') continue;
-    const line = open.meta?.manuscriptMapIsOriginal || !lineMap ? open.map[0] : lineMap.remap(open.map[0]);
-    if (citations.noteLines.has(line)) tokens.splice(i, 3);
+  // Compact once, skipping each missing-key note's paragraph. Removing
+  // them one at a time shifted all following paragraphs at every note.
+  if (citations.noteLines.size) {
+    const lineMap = env.lineMap;
+    let kept = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const open = tokens[i];
+      if (open.type === 'paragraph_open' && open.level === 0 && open.map && open.map[1] - open.map[0] === 1 && tokens[i + 2]?.type === 'paragraph_close') {
+        const line = open.meta?.manuscriptMapIsOriginal || !lineMap ? open.map[0] : lineMap.remap(open.map[0]);
+        if (citations.noteLines.has(line)) {
+          i += 2;
+          continue;
+        }
+      }
+      tokens[kept++] = open;
+    }
+    tokens.length = kept;
   }
 
   // Whether it shows anything is export's pre-scan's to say, which reads
@@ -2523,6 +2532,14 @@ function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; l
 function captionsRule(state: StateCore): void {
   const options = getPreviewEnvironment(state).captions ?? DEFAULT_CAPTION_OPTIONS;
   const tokens = state.tokens;
+  // Only build a new sequence when a figure or caption changes the
+  // order. Copy the unchanged spans once, keeping all indices in the
+  // original sequence until every table has its caption.
+  const out: Token[] = [];
+  let copied = 0;
+  const copyTo = (end: number) => {
+    while (copied < end) out.push(tokens[copied++]);
+  };
   let styleDepth = 0;
   let number = 0;
   let tableNumber = 0;
@@ -2592,8 +2609,9 @@ function captionsRule(state: StateCore): void {
       const inline = Object.assign(new state.Token('inline', '', 0), { map: token.map, block: true, content: '' });
       token.map = null;
       inline.children = options.figCapLocation === 'top' ? [...caption, token] : [token, ...caption];
-      tokens.splice(i, 1, open, inline, Object.assign(new state.Token('paragraph_close', 'figure', -1), { block: true }));
-      i += 2;
+      copyTo(i);
+      out.push(open, inline, Object.assign(new state.Token('paragraph_close', 'figure', -1), { block: true }));
+      copied = i + 1;
       continue;
     }
     if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styleDepth > 0) continue;
@@ -2610,7 +2628,7 @@ function captionsRule(state: StateCore): void {
       label.meta = { captionLabel: captionLabelText(options.tblTitle, tableNumber) };
       inline.children = [label, ...table.children];
       if (options.tblCapLocation === 'top') {
-        const paragraph = tokens.splice(i, 3);
+        copyTo(afterTable!);
         // Its paragraph's source line the table's first, as scroll sync
         // reads the blocks' lines in the order shown, as ascending; its
         // text's, which the language server reads, its own
@@ -2620,7 +2638,8 @@ function captionsRule(state: StateCore): void {
         };
         if (lastTableLine === undefined) {
           startsAt(tokens[afterTable!]);
-          spliceAll(tokens, afterTable!, 0, paragraph);
+          out.push(token, inline, tokens[i + 2]);
+          copyTo(i);
         } else {
           // The block's HTML before the table, then the caption, then the
           // table, each a block of its own, from the lines they were on
@@ -2634,9 +2653,9 @@ function captionsRule(state: StateCore): void {
             rest.map = [split, block.map[1]];
           }
           startsAt(rest);
-          spliceAll(tokens, afterTable!, 1, [before, ...paragraph, rest]);
-          i++;
+          out.push(before, token, inline, tokens[i + 2], rest);
         }
+        copied = i + 3;
       }
       i += 2;
       continue;
@@ -2665,6 +2684,10 @@ function captionsRule(state: StateCore): void {
     if (style.length > 0) image.attrSet('style', style.join('; '));
     inline.children = options.figCapLocation === 'top' ? [...caption, image] : [image, ...caption];
   }
+  if (copied) {
+    copyTo(tokens.length);
+    state.tokens = out;
+  }
   // Each cross-reference's text, its first letter a capital for `@Fig-`
   const shownIn = (children: Token[] | null): void => {
     for (const child of children ?? []) {
@@ -2675,7 +2698,7 @@ function captionsRule(state: StateCore): void {
       shownIn(child.children);
     }
   };
-  for (const token of tokens) if (token.type === 'inline') shownIn(token.children);
+  for (const token of state.tokens) if (token.type === 'inline') shownIn(token.children);
 }
 
 /**
@@ -2747,9 +2770,14 @@ export function frontmatterYamlForPreview(content: string): string {
   // with one, or an anchor one refers to, as `x: &t v`, which quoting the
   // title could take away, or move after the alias, or show an alias that
   // a title YAML read on into took in, as after `title: {a}{b}`
-  if (/(?:^|[:,[{-])[ \t]*\*[^\s,[\]{}]/m.test(content)) return content;
-  for (const [, name] of content.matchAll(/&([^\s,[\]{}]+)/g)) {
-    if (content.includes('*' + name)) return content;
+  if (content.includes('*')) {
+    if (/(?:^|[:,[{-])[ \t]*\*[^\s,[\]{}]/m.test(content)) return content;
+    const checked = new Set<string>();
+    for (const [, name] of content.matchAll(/&([^\s,[\]{}]+)/g)) {
+      if (checked.has(name)) continue;
+      if (content.includes('*' + name)) return content;
+      checked.add(name);
+    }
   }
   const lines = content.split('\n');
   // Each title entry's lines: its key's, and its block list's, with the
@@ -2766,7 +2794,9 @@ export function frontmatterYamlForPreview(content: string): string {
     // Not a value YAML reads over more lines: the line after it, past blank
     // lines and comments, is another key's, or there's none, not one
     // indented, as a block scalar's, nor a collection's closer, as `]`
-    const after = lines.slice(end).find(line => line.trim() !== '' && !line.startsWith('#'));
+    let next = end;
+    while (next < lines.length && (lines[next].trim() === '' || lines[next].startsWith('#'))) next++;
+    const after = lines[next];
     if (after !== undefined && !/^[^\s#\-[\]{}?:,][^:]*:(?:[ \t]|$)/.test(after)) return content;
     entries.push({ start: k, end });
     k = end - 1;

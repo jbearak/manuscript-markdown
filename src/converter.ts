@@ -20289,7 +20289,6 @@ export function extractTitleLines(content: ContentItem[], paragraphs: string[] =
     titleAt ??= i;
 
     // Collect text runs following this title para marker
-    const startIdx = i;
     i++;
     const lineRuns: TitleRun[][] = [[]];
     while (i < content.length && content[i].type === 'text') {
@@ -20308,10 +20307,9 @@ export function extractTitleLines(content: ContentItem[], paragraphs: string[] =
     const own = shown.length > 0 ? shown : [titleLineMarkdown(lineRuns.flat())];
     pushAll(titles, own);
     for (let k = 1; k < own.length; k++) paragraphs.push(item.titleXml ?? '');
-    // Remove extracted items
-    content.splice(startIdx, i - startIdx);
-    i = startIdx;
   }
+  // The extracted paragraphs are consecutive. Move the body only once.
+  if (titleAt !== undefined) content.splice(titleAt, i - titleAt);
 
   // Not those still on the body's items, in a table's cells too
   const keepOn = (items: ContentItem[]): void => {
@@ -21066,8 +21064,16 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
     if (tFont && tFont !== unsetFont && oneLatinFont('Title')) result.titleFont = [tFont];
     const tSizeHp = inheritedSizeHp('Title');
     if (tSizeHp !== undefined && tSizeHp !== exportedSizeHp(56)) result.titleFontSize = [tSizeHp / 2];
-    // Each title's, or else the style's
-    const tStyles = opts?.titleParagraphs?.length ? opts.titleParagraphs.map(paragraph => inheritedStyle('Title', titleOwnProperties(paragraph))) : [inheritedStyle('Title')];
+    // Each line of a multiline title has the same paragraph XML. Read
+    // its runs once, keeping a style for every line for the next title's
+    // position in title-font-style.
+    const tStyles: string[] = [];
+    let previous: string | undefined;
+    for (const paragraph of opts?.titleParagraphs ?? []) {
+      tStyles.push(paragraph === previous ? tStyles[tStyles.length - 1] : inheritedStyle('Title', titleOwnProperties(paragraph)));
+      previous = paragraph;
+    }
+    if (!tStyles.length) tStyles.push(inheritedStyle('Title'));
     if (tStyles.some(style => style !== 'normal')) result.titleFontStyle = trimTrailing(tStyles);
   }
 

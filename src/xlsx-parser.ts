@@ -69,6 +69,24 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
   return XLSX.read(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { ...options, type: 'buffer' });
 }
 
+/** The names the language server checks for each embed of this workbook. */
+export function workbookNames(book: XLSX.WorkBook) {
+  const sheets = new Set(book.SheetNames);
+  const ranges = new Set<string>();
+  const names = book.Workbook?.Names;
+  if (Array.isArray(names)) {
+    for (const entry of names) {
+      const name = entry?.Name;
+      if (typeof name === 'string') ranges.add(name);
+    }
+  }
+  return {
+    sheetCount: book.SheetNames.length,
+    hasSheet: (sheet: string) => sheets.has(sheet),
+    hasRange: (range: string) => ranges.has(range),
+  };
+}
+
 const spreadsheetFormatApi = XLSX.SSF as unknown as SpreadsheetFormatApi;
 
 function isDateFormat(format: string): boolean {
@@ -263,12 +281,17 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string): { 
   if (names) {
     const found = names.find(n => n.Name === range);
     if (found && found.Ref) {
-      // Ref format: 'SheetName'!$A$1:$B$2 or SheetName!A1:B2
-      const refPart = found.Ref.replace(/^.*!/, '').replace(/\$/g, '');
-      // Extract the sheet name from the ref and switch to it if different
-      const sheetMatch = found.Ref.match(/^'?([^'!]+)'?!/);
-      const targetSheet = sheetMatch ? wb.Sheets[sheetMatch[1]] : undefined;
-      return { range: refPart, ws: targetSheet };
+      // A quoted sheet name may contain ! and doubles its apostrophes.
+      // Only an unqualified range uses the selected sheet. Falling back
+      // to it for an unknown target can silently embed unrelated cells.
+      const bang = found.Ref.lastIndexOf('!');
+      const refPart = found.Ref.slice(bang + 1).replace(/\$/g, '');
+      if (bang < 0) return { range: refPart };
+      const qualifier = found.Ref.slice(0, bang);
+      const sheet = qualifier.startsWith("'") && qualifier.endsWith("'")
+        ? qualifier.slice(1, -1).replace(/''/g, "'") : qualifier;
+      if (!Object.hasOwn(wb.Sheets, sheet)) throw new Error('Sheet "' + sheet + '" not found in workbook');
+      return { range: refPart, ws: wb.Sheets[sheet] };
     }
   }
 
