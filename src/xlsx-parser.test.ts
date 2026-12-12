@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
+import { renderHtmlTable } from './embed-preprocess';
+import { formatTableNumbers } from './table-number-format';
 import { MAX_XLSX_INFLATED, parseXlsx, readWorkbook, workbookNames } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
@@ -354,6 +356,21 @@ describe('parseXlsx', () => {
     expect(meta.rows[1].cells[0].source).toMatchObject({ kind: 'number', rawValue: 12.345, sourceFormat: '#,##0.00' });
     expect(meta.rows[1].cells[1].runs[0].text).toBe('12.35%');
     expect(meta.rows[1].cells[1].source).toMatchObject({ kind: 'percent', rawValue: 0.12345 });
+  });
+
+  it('rounds displayed Excel numbers without leaving a decimal point or duplicating a minus sign', () => {
+    const ws = XLSX.utils.aoa_to_sheet([[0.5, -123, 0.145, 1234]]);
+    ws.A1.z = '#.0';
+    ws.B1.z = '$0.00';
+    ws.C1.z = '0.0%';
+    ws.D1.z = '0.000E+00';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    const html = renderHtmlTable(parseXlsx(bytes, { headers: 0 }));
+    const displayed = (digits: number) => [...formatTableNumbers(html, { digits }).output.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(m => m[1]);
+    expect(displayed(0)).toEqual(['1', '-$123', '15%', '1E+3']);
+    expect(displayed(2)).toEqual(['0.50', '-$123.00', '14.50%', '1.23E+3']);
   });
 
   it('classifies boolean and scientific cells', () => {

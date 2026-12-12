@@ -142,6 +142,33 @@ describe('table number formatting', () => {
     expect(formatTableNumbers(html, { digits: 1 }).output).toContain('12.3-');
   });
 
+  test('keeps the signs of currency fractions and rounds percent fractions in decimal', () => {
+    const cells = '<td data-mm-kind="currency" data-mm-raw="-1.5">-$1 1/2</td>'
+      + '<td data-mm-kind="percent" data-mm-raw="0.145">14 1/2%</td>';
+    const output = formatTableNumbers('<table><tr>' + cells + '</tr></table>', { digits: 0 }).output;
+    expect(output).toContain('>-$2<');
+    expect(output).toContain('>15%<');
+  });
+
+  test('changes decimal marks at the displayed scale without changing affixes or precision', () => {
+    const cells = '<td data-mm-kind="number" data-mm-raw="-0.125">-.125</td>'
+      + '<td data-mm-kind="scientific" data-mm-raw="1234">1.234E+03</td>'
+      + '<td data-mm-kind="percent" data-mm-raw="0.12345">12.345 %</td>'
+      + '<td data-mm-kind="number" data-mm-raw="1234567" data-mm-format="0.000,,&quot;M&quot;">1.235M</td>';
+    const output = formatTableNumbers('<table><tr>' + cells + '</tr></table>', { decimalMark: 'midpoint' }).output;
+    for (const shown of ['-·125', '1·234E+03', '12·345 %', '1·235M']) expect(output).toContain('>' + shown + '<');
+  });
+
+  test('leaves ambiguous groups of digits after a decimal point unchanged', () => {
+    const table = '| Value |\n| --- |\n| 3.141 592 |\n| 1,234 567 |';
+    expect(formatTableNumbers(table, { digits: 2 }).output).toBe(table);
+  });
+
+  test('uses a space between thousands in a typed number as grouping', () => {
+    const html = '<table><tr><td data-mm-kind="number" data-mm-raw="1234">1&nbsp;234</td></tr></table>';
+    expect(formatTableNumbers(html, { digitGrouping: 'none', digits: 1 }).output).toContain('>1234.0<');
+  });
+
   test('honors HTML table data attributes over document defaults', () => {
     const html = '<table data-digits="1"><tr><td>12.34</td></tr></table>';
     expect(formatTableNumbers(html, { digits: 3 }).output).toContain('12.3');
