@@ -55,7 +55,7 @@ Embed a sheet (or part of a sheet) from an Excel workbook:
 <!-- embed: data/budget.xlsx sheet=2 range=Q1Results -->
 ```
 
-- **Sheet selection**: by name or 1-based index. If omitted, uses the first sheet.
+- **Sheet selection**: by name or 1-based index. Sheet and range names are case-insensitive. If omitted, uses the first sheet.
 - **Range** accepts a cell reference like `A1:D10` or a named range. A name defined on the selected sheet takes precedence over a workbook-wide name. Names local to other sheets do not apply. Column letters can be lowercase, and either corner can come first. For example, `d10:a1` selects the same cells as `A1:D10`. If omitted, the bounding rectangle of all non-empty cells is used.
 - **Merged cells** keep their `colspan` and `rowspan` within the selected range. If the top-left cell of a merge falls outside the range, the selected part stays blank so the remaining columns line up.
 - **Number formats**: displayed values and Excel number-format semantics are preserved.
@@ -68,7 +68,7 @@ Embed tables from another markdown file:
 <!-- embed: shared/standard-table.md -->
 ```
 
-Only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. Non-table content is silently ignored, with an informational diagnostic in the editor. Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables.
+Only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. Non-table content is silently ignored, with an informational diagnostic in the editor. Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables. A grid cell containing a Markdown image keeps its source text, including the image path, because Word export cannot place images in embedded HTML tables.
 
 ### Stata dataset (.dta)
 

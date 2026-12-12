@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap } from './preview/line-map';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -10,6 +10,10 @@ import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true });
+// An embedded grid cell reads ordinary inline Markdown like a pipe cell,
+// but each line break starts a new line. Keep the generated HTML on one
+// line even for consecutive breaks, which would end its Markdown block.
+sharedMarkdownIt.renderer.rules.softbreak = sharedMarkdownIt.renderer.rules.hardbreak = () => '<br>';
 
 // The .xlsx and .dta readers, with SheetJS and @jbearak/dta-parser, load the
 // first time a workbook or .dta file is embedded, not with the extension or
@@ -324,6 +328,38 @@ export function preprocessEmbeds(markdown: string, resolver: EmbedResolver, docu
 }
 
 /**
+ * Tag every table from the same directive with its index and count the
+ * cells and breaks it adds. A tag in a comment or an attribute is text:
+ * inserting the index there could even close the attribute's quotes.
+ */
+function tagEmbeddedTables(html: string, index: number, path: string): { output: string; cells: number } {
+  const attribute = ' data-embed-idx="' + index + '"';
+  // The other readers write one table with all text and attributes
+  // escaped. Count its tags directly, without parsing every cell again.
+  if (!/\.md$/i.test(path)) {
+    return {
+      output: html.replace(/^<table>/, '<table' + attribute + '>'),
+      cells: html.match(/<(?:t[dh]|br)[ >]/g)?.length ?? 0,
+    };
+  }
+  let cells = 0, from = 0;
+  let output = '';
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'tag') {
+      const tag = html.slice(at, piece.end);
+      if (TABLE_START.test(tag)) {
+        const end = at + '<table'.length;
+        output += html.slice(from, end) + attribute;
+        from = end;
+      } else if (/^<(?:t[dh]|br)[\s>/]/i.test(tag)) cells++;
+    }
+    at = piece.end;
+  }
+  return { output: output + html.slice(from), cells };
+}
+
+/**
  * Preprocess embeds and track which directives were expanded.
  * Each expanded table gets a `data-embed-idx` attribute for round-trip tracking.
  */
@@ -354,19 +390,14 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       embedDirectives.push(trimmed);
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
-      let expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget));
-      // Its line breaks too, each a run, as many as a cell may hold
-      const cells = (expanded.match(/<t[dh][\s>/]/gi)?.length ?? 0) + (expanded.match(/<br[\s>/]/gi)?.length ?? 0);
+      const html = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget));
+      const { output, cells } = tagEmbeddedTables(html, embedIdx++, directive.path);
+      let expanded = output;
       if (cells > budget.left) {
         expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks</strong></p>';
       } else {
         budget.left -= cells;
       }
-
-      // Tag all <table> elements in the expanded content with data-embed-idx for round-trip tracking.
-      // .md embeds may produce multiple tables; all must map back to the same directive.
-      expanded = expanded.replace(/<table(?=[\s>])/gi, '$& data-embed-idx="' + embedIdx + '"');
-      embedIdx++;
 
       // Ensure blank line before
       if (result.length > 0 && result[result.length - 1].trim() !== '') {
@@ -707,9 +738,22 @@ function tableContentToHtml(tableContent: string): string | null {
   // Must be a pipe table — render via markdown-it
   const html = sharedMarkdownIt.render(processed);
 
-  // Extract <table>...</table> from the rendered HTML
-  const tableMatch = html.match(/<table>[\s\S]*?<\/table>/i);
-  return tableMatch ? tableMatch[0] : null;
+  // A cell's inline HTML may include </table> in a comment or a
+  // quoted value, just as in an embedded HTML table.
+  const start = html.indexOf('<table>');
+  const end = start < 0 ? undefined : htmlTableEnd(html, start);
+  return end === undefined ? null : html.slice(start, end);
+}
+
+function renderGridCell(cell: string): string {
+  const env = {};
+  const tokens = sharedMarkdownIt.parseInline(cell, env);
+  // Word's HTML table reader has no image runs. Keep the source of
+  // an image cell visible as before, including its alt text and path.
+  if (tokens[0].children?.some(child => child.type === 'image')) {
+    return escapeHtml(cell).replace(/\n/g, '<br>');
+  }
+  return sharedMarkdownIt.renderer.render(tokens, sharedMarkdownIt.options, env);
 }
 
 /**
@@ -727,7 +771,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of headerRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = escapeHtml(cell).replace(/\n/g, '<br>');
+        const formatted = renderGridCell(cell);
         html += '<th' + alignAttr(ci) + '>' + formatted + '</th>';
       }
       html += '</tr>';
@@ -740,7 +784,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of bodyRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = escapeHtml(cell).replace(/\n/g, '<br>');
+        const formatted = renderGridCell(cell);
         html += '<td' + alignAttr(ci) + '>' + formatted + '</td>';
       }
       html += '</tr>';

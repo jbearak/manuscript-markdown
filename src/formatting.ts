@@ -769,9 +769,7 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
     return items.slice(0, end);
   };
   const lined = cells.some(row => row.some(cell => beforeEndBreaks(cell.paragraphs[0]).some(isBreak)));
-  // Two line breaks in a row before a cell's last text, a blank line in a
-  // grid table's cell, whose preview shows one line break for them, as of a
-  // <pre> with a blank line, which a pipe table holds as <br><br>
+  // A pipe table makes both breaks of a blank line explicit as <br><br>.
   const blankLine = cells.some(row => row.some(cell => beforeEndBreaks(cell.paragraphs[0]).some((item, k, items) => isBreak(item) && isBreak(items[k + 1]))));
   const pipe = () => headerEnd > 1 ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri === 0, cells: row })), 'pipe');
   const grid = () => blankLine ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri < headerEnd, cells: row })), 'grid');

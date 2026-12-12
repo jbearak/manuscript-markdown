@@ -2258,46 +2258,29 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
   if (!gridData) return false;
   if (silent) return true;
 
-  // Split into header and body rows
-  const headerRows = gridData.rows.filter(r => r.header);
-  const bodyRows = gridData.rows.filter(r => !r.header);
-
   const tableOpen = state.push('table_open', 'table', 1);
   tableOpen.map = [startLine, startLine + 1];
 
-  if (headerRows.length > 0) {
-    state.push('thead_open', 'thead', 1);
-    for (const row of headerRows) {
+  // Only the rows above an = separator are headers, as in Word.
+  for (const [group, tag] of [['thead', 'th'], ['tbody', 'td']] as const) {
+    const rows = gridData.rows.filter(row => row.header === (group === 'thead'));
+    if (!rows.length) continue;
+    state.push(group + '_open', group, 1);
+    for (const row of rows) {
       state.push('tr_open', 'tr', 1);
       for (const [ci, cellText] of row.cells.entries()) {
-        const open = state.push('th_open', 'th', 1);
-        if (gridColumnAlign(gridData, ci)) open.attrSet('style', 'text-align:' + gridColumnAlign(gridData, ci));
-        const inlineTok = state.push('inline', '', 0);
-        inlineTok.content = cellText.replace(/\n/g, '  \n');
-        inlineTok.children = [];
-        state.push('th_close', 'th', -1);
-      }
-      state.push('tr_close', 'tr', -1);
-    }
-    state.push('thead_close', 'thead', -1);
-  }
-
-  if (bodyRows.length > 0) {
-    state.push('tbody_open', 'tbody', 1);
-    for (const [ri, row] of bodyRows.entries()) {
-      state.push('tr_open', 'tr', 1);
-      for (const [ci, cellText] of row.cells.entries()) {
-        const tag = headerRows.length === 0 && ri === 0 ? 'th' : 'td';
         const open = state.push(tag + '_open', tag, 1);
-        if (gridColumnAlign(gridData, ci)) open.attrSet('style', 'text-align:' + gridColumnAlign(gridData, ci));
-        const inlineTok = state.push('inline', '', 0);
-        inlineTok.content = cellText.replace(/\n/g, '  \n');
-        inlineTok.children = [];
+        const align = gridColumnAlign(gridData, ci);
+        if (align) open.attrSet('style', 'text-align:' + align);
+        const inline = state.push('inline', '', 0);
+        inline.content = cellText;
+        if (cellText.includes('\n')) inline.meta = { gridCell: true };
+        inline.children = [];
         state.push(tag + '_close', tag, -1);
       }
       state.push('tr_close', 'tr', -1);
     }
-    state.push('tbody_close', 'tbody', -1);
+    state.push(group + '_close', group, -1);
   }
 
   state.push('table_close', 'table', -1);
@@ -3056,9 +3039,19 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     return '<a href="#' + escapeHtmlAttr(label) + '" class="manuscript-markdown-cross-reference">' + escapeHtmlText(token.meta.shown) + '</a>';
   };
 
+  // Promote line breaks after inline parsing, as Word export does.
+  // Inserting two spaces before each newline changed code spans and
+  // turned a backslash that ends a line into a literal backslash.
+  md.core.ruler.after('inline', 'manuscript_grid_breaks', (state: StateCore) => {
+    for (const token of state.tokens) {
+      if (!token.meta?.gridCell) continue;
+      for (const child of token.children ?? []) if (child.type === 'softbreak') child.type = 'hardbreak';
+    }
+  });
+
   // Register core rule to associate comments with annotated elements
   // Runs after inline parsing to post-process the token stream
-  md.core.ruler.after('inline', 'manuscript_markdown_autolink_literals', autolinkLiteralsRule);
+  md.core.ruler.after('manuscript_grid_breaks', 'manuscript_markdown_autolink_literals', autolinkLiteralsRule);
   md.core.ruler.after('manuscript_markdown_autolink_literals', 'manuscript_markdown_promote_critic_headings', promoteCriticHeadingsRule);
   md.core.ruler.after('manuscript_markdown_promote_critic_headings', 'manuscript_markdown_associate_comments', associateCommentsRule);
   md.core.ruler.after('manuscript_markdown_associate_comments', 'manuscript_markdown_key_element_comments', (state: StateCore) => {

@@ -1,7 +1,9 @@
 import { describe, test, expect } from 'bun:test';
-import { fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import {
   buildMarkdown,
+  type Comment,
+  type ContentItem,
   convertDocx,
   DEFAULT_FORMATTING,
   formatLocalIsoMinute,
@@ -33,6 +35,27 @@ function makeState(): DocxGenState {
 }
 
 describe('Overlapping comments: docx-to-md (buildMarkdown)', () => {
+  test('tries pipe and grid layouts without copying earlier tables’ comment IDs', () => {
+    const time = (n: number) => {
+      const comments = new Map<string, Comment>();
+      const tables: ContentItem[] = Array.from({ length: n }, (_, i) => {
+        const ids = Array.from({ length: 4 }, (_, j) => String(i * 4 + j));
+        for (const id of ids) comments.set(id, { text: 'Check total', author: 'Editor', date: '' });
+        return { type: 'table', rows: [{ isHeader: true, cells: ['Item', 'Cost'].map(text => ({
+          paragraphs: [[{ type: 'text', text, commentIds: new Set(ids), formatting: DEFAULT_FORMATTING }]],
+        })) }] };
+      });
+      // The ranges make the row too wide for a pipe table. Its bodies
+      // must still be written, once each, after the grid table.
+      let markdown = '';
+      const elapsed = fastestRun(() => { markdown = buildMarkdown(tables, comments, { pipeTableMaxLineWidth: 30 }); });
+      expect(markdown).toStartWith('+');
+      expect(markdown.match(/Check total/g)).toHaveLength(n * 4);
+      return elapsed;
+    };
+    expect(growthOverSixteenfold(time, 192)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   test('non-overlapping comments use traditional syntax', () => {
     const comments = new Map([
       ['c1', { author: 'alice', text: 'comment 1', date: '' }],

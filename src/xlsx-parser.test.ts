@@ -178,6 +178,25 @@ describe('parseXlsx', () => {
     expect(index.hasRange('Costs', 'Mar')).toBe(false);
   });
 
+  it('keeps a local name ahead of a workbook name even when their case differs', () => {
+    const data = buildXlsx([['Jan']], {
+      sheetName: 'Jan', extraSheets: [{ name: 'Feb', data: [['Feb']] }],
+      definedNames: [
+        { name: 'Results', ref: '$A$1', sheet: 'Jan' },
+        { name: 'RESULTS', ref: '$A$1', sheet: 'Feb', scope: 1 },
+        { name: 'Costs', ref: '$A$1', sheet: 'JAN', scope: 1 },
+      ],
+    });
+    const read = (sheet: string, range: string) => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
+    expect(read('Feb', 'Results')).toBe('Feb');
+    expect(read('FEB', 'results')).toBe('Feb');
+    expect(read('2', 'costs')).toBe('Jan');
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(index.hasSheet('feb')).toBe(true);
+    expect(index.hasRange('costs', 'FEB')).toBe(true);
+    expect(index.hasRange('costs', 'Jan')).toBe(false);
+  });
+
   it('checks repeated embed directives without scanning the workbook names again', () => {
     let reads = 0;
     const names = Array.from({ length: 200 }, (_, i) => ({

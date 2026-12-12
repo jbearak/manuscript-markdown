@@ -2484,8 +2484,8 @@ describe('Grid table preview', () => {
     const withHeader = fastestRun(() => renderWithPlugin(headed), 1);
     const withoutHeader = fastestRun(() => { html = renderWithPlugin(headerless); }, 1);
     expect(withoutHeader).toBeLessThan(2 * withHeader + 200);
-    expect(html.split('<th>').length - 1).toBe(1);
-    expect(html.split('<td>').length - 1).toBe(199999);
+    expect(html).not.toContain('<th>');
+    expect(html.split('<td>').length - 1).toBe(200000);
   }, 120000);
 
   it('a grid table placeholder the document writes that holds no table stays a comment', () => {
@@ -2511,6 +2511,14 @@ describe('Grid table preview', () => {
     expect(renderWithPlugin('a ' + d(1) + 'x' + d(1) + ' b')).toContain('x');
   }, 120000);
 
+  it('keeps explicit line breaks and code text in grid cells as Word reads them', () => {
+    const grid = ['+-----------+', '| A\\        |', '| B         |', '+===========+',
+      '| `A        |', '| B`        |', '|           |', '| C         |', '+-----------+'].join('\n');
+    const html = renderWithPlugin(grid);
+    expect(html).toContain('<th>A<br>\nB</th>');
+    expect(html).toContain('<td><code>A B</code><br>\n<br>\nC</td>');
+  });
+
   it('renders grid table without header', () => {
     const gridMd = [
       '+------+------+',
@@ -2521,8 +2529,9 @@ describe('Grid table preview', () => {
     ].join('\n');
     const html = renderWithPlugin(gridMd);
     expect(html).toContain('<table>');
-    expect(html).toContain('A');
-    expect(html).toContain('D');
+    expect(html).not.toContain('<th>');
+    expect(html).toContain('<td>A</td>');
+    expect(html).toContain('<td>D</td>');
   });
 
   it('renders a grid table\'s alignment', () => {
@@ -3188,7 +3197,7 @@ describe('Citations in the preview', () => {
     ['a link around it', '[see [@a<b>]](x)', '<a href="x">see [@a&lt;b&gt;]</a>'],
     ['a reference link around it', '[see [@a]][r]\n\n[r]: x', '<a href="x">see [@a]</a>'],
     // Whose source, a placeholder, has no @, which showed none as <>
-    ['a grid table around it, the only one', '+---------------+\n| [@smith2020]  |\n+---------------+\n', '<th>[@smith2020]</th>'],
+    ['a grid table around it, the only one', '+---------------+\n| [@smith2020]  |\n+---------------+\n', '<td>[@smith2020]</td>'],
   ])('shows a citation with %s', (_name, md, html) => {
     expect(withoutCitationMarkup(renderWithPlugin(md, 'github'))).toContain(html);
   });

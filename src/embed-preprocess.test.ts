@@ -392,6 +392,31 @@ describe('preprocessEmbeds — .md embed formats', () => {
     expect(html).not.toContain('Skip');
   });
 
+  it.each(['<!-- was </table> -->', '<span title="</table>"></span>'])('keeps a pipe table past %s in a cell', async markup => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const embedResolver = makeTestResolver({
+      '/doc/table.md': '|Key|Reading|\n|---|---|\n|A|2 ' + markup + ' kg|\n|B|3 kg|',
+    });
+    const directive = '<!-- embed: table.md -->';
+    const documentPath = '/doc/file.md';
+    const html = preprocessEmbeds(directive, embedResolver, documentPath);
+    expect(html).toContain(markup + ' kg</td>');
+    expect(html).toContain('<td>3 kg</td>');
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tr>/g)).toHaveLength(3);
+    expect(xml).toContain('3 kg');
+  });
+
+  it('tags only real tables in an embed and counts only real cells and breaks', () => {
+    const cell = '<td title="Use <table> here">One<!-- <table><tr><td><br></td></tr></table> --></td>';
+    const resolver = makeTestResolver({ '/doc/table.md': '<TABLE><tr>' + cell + '</tr></TABLE>' });
+    const embed = (left: number) => preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md', { cellBudget: { left } });
+    expect(embed(10)).toContain(cell);
+    expect(embed(1)).toBe('<TABLE data-embed-idx="0"><tr>' + cell + '</tr></TABLE>');
+  });
+
   it('exports both tables and recovers their shared embed directive once', async () => {
     const { convertMdToDocx } = await import('./md-to-docx');
     const { convertDocx } = await import('./converter');
@@ -420,6 +445,26 @@ describe('preprocessEmbeds — .md embed formats', () => {
     expect(result).toContain('Alice');
     expect(result).toContain('Bob');
     expect(result).not.toContain('|');
+  });
+
+  it('renders ordinary Markdown in embedded grid cells with their line breaks', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const source = ['+-------------+', '| *Area*      |', '+=============+',
+      '| **North**\\  |', '| A &amp; B   |', '| [map](m)    |', '+-------------+', '| ![A](a.png) |', '+-------------+'].join('\n');
+    const embedResolver = makeTestResolver({ '/doc/table.md': source });
+    const directive = '<!-- embed: table.md -->';
+    const documentPath = '/doc/file.md';
+    const html = preprocessEmbeds(directive, embedResolver, documentPath);
+    expect(html).toContain('<th><em>Area</em></th>');
+    expect(html).toContain('<strong>North</strong><br>A &amp; B<br><a href="m">map</a>');
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:t>![A](a.png)</w:t>');
+    expect(xml).toContain('<w:t>North</w:t>');
+    expect(xml).toContain('<w:t>A &amp; B</w:t>');
+    expect(xml.match(/<w:br\/>/g)).toHaveLength(2);
+    expect(xml).toContain('<w:hyperlink ');
   });
 
   it('converts an embedded grid table to HTML', () => {
