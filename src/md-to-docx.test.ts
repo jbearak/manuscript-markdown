@@ -476,6 +476,18 @@ describe('GFM support in Markdown→DOCX parser', () => {
 });
 
 describe('parseMd HTML tables', () => {
+  it.each([
+    ['whitespace before >', '<table><tr><th>Name</TH ><th>Age</th></tr\t><tr><td>Ann</td ><td>30</td></tr></table >'],
+    ['optional cell ends', '<table><tr><th>Name</th><th>Age</th></tr><tr><td>Ann<td>30</tr></table>'],
+    ['optional row and group ends', '<table><thead><tr><th>Name<th>Age<tbody><tr><td>Ann<td>30</table>'],
+    ['a quoted tag and a comment', '<table><tr><th>Name<th>Age<tr><td title="<td>">Ann<!-- <tr> --><td>30</table>'],
+  ])('keeps rows and cells separate with %s', (_name, markdown) => {
+    const table = parseMd(markdown).find(t => t.type === 'table');
+    expect(table?.rows?.map(row => row.cells.map(cell => cell.runs.filter(r => r.type === 'text').map(r => r.text).join(''))))
+      .toEqual([['Name', 'Age'], ['Ann', '30']]);
+    expect(table?.rows?.map(row => row.header)).toEqual([true, false]);
+  });
+
   it('parses HTML table blocks into table tokens', () => {
     const markdown = '<table><tr><th>H1</th><th>H2</th></tr><tr><td>A</td><td>B</td></tr></table>';
     const tokens = parseMd(markdown);
@@ -1389,6 +1401,16 @@ describe('generateParagraph', () => {
 });
 
 describe('table grid size', () => {
+  test('ends a rowspan on a short row even with empty columns before the merge', () => {
+    const [table] = parseMd('<table><tr><td>A</td><td>B</td><td rowspan="2">C</td></tr>'
+      + '<tr><td>D</td></tr><tr><td>E</td><td>F</td><td>G</td></tr></table>');
+    const xml = generateTable(table, makeState());
+    expect(xml.match(/<w:gridCol /g)).toHaveLength(3);
+    expect(xml.match(/<w:tc>/g)).toHaveLength(9);
+    expect(xml.split('<w:tr>')[2]).toContain('<w:vMerge/>');
+    expect(xml.split('<w:tr>')[3]).toContain('<w:t>G</w:t>');
+  });
+
   // Export pads each row with an empty cell per grid column it doesn't
   // fill: a 2 KB table whose one cell spanned 100,000 columns took 18 s and
   // 9 GB, and short rows under one wide row do the same

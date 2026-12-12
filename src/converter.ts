@@ -2067,6 +2067,17 @@ function tableStructure(children: XmlNode[]): XmlNode[] {
     if (node['w:tr'] === undefined) return node;
     const row = asXmlNodes(node['w:tr']);
     const cells = unwrap(row);
+    // A row can omit grid columns at either edge. Give each gap one
+    // empty cell spanning it, so styles and vertical merges see the same
+    // columns as Word without allocating a cell per declared column.
+    const props = asXmlNodes(cells.find(c => c['w:trPr'] !== undefined)?.['w:trPr']);
+    const gap = (name: string): XmlNode | undefined => {
+      const span = xmlInteger(getAttr(props.find(c => c[name] !== undefined), 'val'));
+      if (!span || span < 1 || !Number.isSafeInteger(span)) return undefined;
+      return { 'w:tc': [{ 'w:tcPr': [{ 'w:gridSpan': [], ':@': { '@_w:val': String(span) } }] }, { 'w:p': [] }] };
+    };
+    const before = gap('w:gridBefore'), after = gap('w:gridAfter');
+    if (before || after) return { ...node, 'w:tr': [...(before ? [before] : []), ...cells, ...(after ? [after] : [])] };
     return cells === row ? node : { ...node, 'w:tr': cells };
   });
 }

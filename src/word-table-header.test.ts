@@ -120,6 +120,22 @@ const BOLD_HEADERLESS = '+----------+---------+\n| **Name** | **Age** |\n+------
 const firstRow = (rPr = '', pStyle = '') => row([cell(run('Name', rPr), pStyle), cell(run('Age', rPr), pStyle)]);
 
 describe('the header row of a Word table', () => {
+  test('keeps headings over their data when a row skips a grid column', async () => {
+    const head = row([cell(run('Age'))], '<w:tblHeader/><w:gridBefore w:val="1"/>');
+    const short = row([cell(run('Bob'))], '<w:gridAfter w:val="1"/>');
+    expect(await imported(table([head, BODY, short]))).toBe('| | Age |\n| --- | --- |\n| Ann | 30 |\n| Bob | |');
+  });
+
+  test('keeps a vertical merge in its column after two skipped columns', async () => {
+    const merged = (text: string, merge: string) => cell(run(text)).replace('<w:tcPr>', '<w:tcPr>' + merge);
+    const head = row([merged('Age', '<w:vMerge w:val="restart"/>')], '<w:gridBefore w:val="2"/>');
+    const body = row([cell(run('A')), cell(run('Ann')), merged('', '<w:vMerge/>')]);
+    const wide = table([head, body]).replace('<w:tblGrid>', '<w:tblGrid><w:gridCol w:w="4675"/>');
+    const md = await imported(wide);
+    expect(md).toContain('colspan="2"');
+    expect(md).toContain('rowspan="2"');
+  });
+
   test('a Table Grid table with Header Row on and a plain first row has no header row', async () => {
     // Word's Insert Table: Table Grid's first row looks like the rest
     expect(await imported(table([firstRow(), BODY]))).toBe(HEADERLESS);

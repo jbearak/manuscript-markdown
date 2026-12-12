@@ -509,12 +509,12 @@ export function parseTable(text: string, separatorIndex?: number): ParsedTable |
   const rows: TableRow[] = lines.map((line, index) => {
     const isSep = index === separatorIndex;
     
-    // Extract cells by splitting on unescaped | and removing first/last empty elements
+    // Only a delimiter leaves an empty part after it. A final \| is
+    // text in the last cell, which the row can end without a delimiter.
     const parts = splitOnPipes(line);
-    // Trim all cells to get the actual content without padding
-    // This means cell content is defined as the trimmed text between pipes
-    const cells = parts.slice(1, -1).map(cell => cell.trim());
-    
+    if (parts[parts.length - 1] === '') parts.pop();
+    const cells = parts.slice(1).map(cell => cell.trim());
+
     // If this is a separator row, parse alignments
     let alignments: ColumnAlignment[] | undefined;
     if (isSep) {

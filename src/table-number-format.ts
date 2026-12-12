@@ -696,17 +696,40 @@ interface OwnedHtmlCellRange extends HtmlElementRange {
 function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], lineOffsets: number[], stats?: TableNumberFormatScanStats): HtmlStructuralIndex {
 	const masked = maskSourceRanges(markdown, codeRegions);
 	const scanned = scanHtmlSource(masked, stats);
-	const tableStack: Array<{ token: HtmlSourceToken; index: number }> = [];
-	const cellStacks = new Map<string, Array<{ token: HtmlSourceToken; index: number; ownerTableOpenTokenIndex?: number }>>();
+	interface OpenCell { token: HtmlSourceToken; index: number; ownerTableOpenTokenIndex?: number; implicitEnd?: number }
+	const tableStack: Array<{ token: HtmlSourceToken; index: number; cell?: OpenCell }> = [];
+	const cellStacks = new Map<string, OpenCell[]>();
 	const tableRanges: HtmlElementRange[] = [];
 	const cellRanges: OwnedHtmlCellRange[] = [];
+	const closeImplicit = (open: OpenCell) => {
+		if (open.implicitEnd === undefined) return;
+		const end = scanned.tokens[open.implicitEnd].start;
+		cellRanges.push({ start: open.token.start, end, contentStart: open.token.end,
+			contentEnd: end, openTokenIndex: open.index, closeTokenIndex: open.implicitEnd,
+			ownerTableOpenTokenIndex: open.ownerTableOpenTokenIndex });
+	};
 	for (let index = 0; index < scanned.tokens.length; index++) {
 		const token = scanned.tokens[index];
 		if (token.selfClosing || !token.name) continue;
+		// Only the innermost table's cell can end here. Remember its
+		// boundary in case there's no explicit end tag. Still pair explicit
+		// tags first so overlapping ranges are rejected as before.
+		const table = tableStack[tableStack.length - 1];
+		if (table?.cell && (token.name === 'table' ? token.closing : /^(?:td|th|tr|thead|tbody|tfoot)$/.test(token.name))) {
+			table.cell.implicitEnd = index;
+			table.cell = undefined;
+		}
 		if (token.name === 'table') {
 			if (!token.closing) tableStack.push({ token, index });
 			else {
 				const open = tableStack.pop();
+				// A closing tag in the enclosing table cannot belong to
+				// this table, even if its last cell omitted its end tag.
+				if (open && tableStack.length) {
+					for (const stack of cellStacks.values()) {
+						while (stack[stack.length - 1]?.ownerTableOpenTokenIndex === open.index) closeImplicit(stack.pop()!);
+					}
+				}
 				if (open) tableRanges.push({ start: open.token.start, end: token.end, contentStart: open.token.end,
 					contentEnd: token.start, openTokenIndex: open.index, closeTokenIndex: index });
 			}
@@ -715,7 +738,9 @@ function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], 
 		if (token.name !== 'td' && token.name !== 'th') continue;
 		const stack = cellStacks.get(token.name) ?? [];
 		if (!token.closing) {
-			stack.push({ token, index, ownerTableOpenTokenIndex: tableStack[tableStack.length - 1]?.index });
+			const open = { token, index, ownerTableOpenTokenIndex: table?.index };
+			stack.push(open);
+			if (table) table.cell = open;
 			cellStacks.set(token.name, stack);
 		} else {
 			const open = stack.pop();
@@ -724,6 +749,7 @@ function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], 
 				ownerTableOpenTokenIndex: open.ownerTableOpenTokenIndex });
 		}
 	}
+	for (const stack of cellStacks.values()) for (const open of stack) closeImplicit(open);
 	tableRanges.sort((a, b) => a.start - b.start || b.end - a.end);
 	const tables: IndexedHtmlTable[] = tableRanges.map(range => ({ ...range, children: [], cells: [] }));
 	const tableByOpenToken = new Map<number, IndexedHtmlTable>();
@@ -1252,9 +1278,13 @@ function splitPipeRow(line: string): { prefix: string; cells: string[]; suffix: 
   return { prefix: leading + (hasLeading ? '|' : ''), cells, suffix: hasTrailing ? '|' : '' };
 }
 
-function isPipeSeparator(line: string): boolean {
-  const parsed = splitPipeRow(line);
-  return Boolean(parsed && parsed.cells.length > 0 && parsed.cells.every(cell => /^\s*:?-{3,}:?\s*$/.test(cell)));
+function isPipeSeparator(line: string, header: string): boolean {
+  // markdown-it accepts one dash per cell (as in Expand Table's :-:),
+  // but no list marker or underline with a different number of columns.
+  if (!/^ {0,3}(?!-[ \t])[-:|][-:| \t]+$/.test(line)) return false;
+  const cells = splitPipeRow(line)?.cells;
+  return !!cells && cells.every(cell => /^\s*:?-+:?\s*$/.test(cell))
+    && cells.length === splitPipeRow(header)?.cells.length;
 }
 
 function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[]): string {
@@ -1440,7 +1470,7 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 			const nextStart = lineOffsets[i + 1];
 			nextDetectionLine = maskedSourceRange(markdown, nextStart, nextStart + nextDetectionLine.length, inertRegions);
 		}
-		if (i + 1 < lines.length && detectionLine.includes('|') && isPipeSeparator(nextDetectionLine)) {
+		if (i + 1 < lines.length && detectionLine.includes('|') && isPipeSeparator(nextDetectionLine, lines[i])) {
 			const tableStart = lineOffsets[i];
 			const warningsBefore = warnings.length;
 			write(tableStart, tableStart + lines[i].length, formatPipeRow(lines[i], pendingInvalid || error ? {} : format, warnings));

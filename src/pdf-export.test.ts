@@ -149,6 +149,32 @@ describe('PDF export', () => {
 });
 
 describe('PDF export edge cases', () => {
+  it('moves lines to the next page without shifting the rest of the section', async () => {
+    const model = await readDocx((await convertMdToDocx('Line.')).docx);
+    const section = model.sections[0];
+    const paragraphs = 2000;
+    section.blocks = Array(paragraphs).fill(section.blocks[0]);
+    const original = Layout.prototype.items;
+    let reads = 0;
+    Layout.prototype.items = function (blocks, width, opts) {
+      const items = original.call(this, blocks, width, opts);
+      return blocks !== section.blocks ? items : new Proxy(items, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    };
+    try {
+      const doc = await PDFDocument.load((await renderPdf(model)).pdf);
+      expect(doc.getPageCount()).toBe(80);
+      expect(textStarts(doc).every(page => page.length === 25)).toBe(true);
+      expect(reads).toBeLessThan(10 * paragraphs);
+    } finally {
+      Layout.prototype.items = original;
+    }
+  });
+
   it('continues a footnote taller than the room left on its page', async () => {
     const long = Array.from({ length: 120 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
     const { doc } = await pdfOf('Start.[^1]\n\nAfter.\n\n[^1]: ' + long + '\n');
@@ -525,6 +551,17 @@ describe('a template header or footer', () => {
       + '<w:instrText>Pages </w:instrText><w:fldChar w:fldCharType="separate"/><w:t>99</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>';
     const pages = await drawnText(await withHeaderAndFooter(header, footer, 'Body.\n\n'.repeat(50)));
     expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['1', '2'], ['2', '2']]);
+  });
+
+  it('positions a header cell after the grid columns its row skips', async () => {
+    const cell = (text: string) => '<w:tc>' + para(text) + '</w:tc>';
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="3600"/></w:tblGrid>'
+      + '<w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('Age') + '</w:tr>'
+      + '<w:tr>' + cell('Ann') + cell('30') + '</w:tr></w:tbl>';
+    const [page] = await drawnText(await withHeaderAndFooter(table, '', 'Body.'));
+    const [, age, ann, years] = page;
+    expect(age.x).toBe(years.x);
+    expect(age.x - ann.x).toBeCloseTo(120);
   });
 
   it('draws header table rows and cells inside content controls and custom XML', async () => {
