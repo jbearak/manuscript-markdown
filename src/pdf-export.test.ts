@@ -1517,6 +1517,102 @@ describe('hostile document parts', () => {
     return zip.generateAsync({ type: 'uint8array' });
   }
 
+  it('keeps text after a hidden field end and respects fields around it', async () => {
+    const begin = '<w:fldChar w:fldCharType="begin"/>';
+    const separate = '<w:fldChar w:fldCharType="separate"/>';
+    const end = '<w:fldChar w:fldCharType="end"/>';
+    const page = begin + '<w:instrText>PAGE</w:instrText>' + separate;
+    const hidden = (text: string) => '</w:r><w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r><w:r>';
+    const body = '<w:p><w:r>' + begin + '<w:instrText>REF x</w:instrText>' + page + end + separate
+      + page + '<w:t>cached</w:t>' + hidden(end + '<w:t>hidden</w:t>') + '<w:t>after</w:t>'
+      + hidden(begin) + '<w:t>instruction</w:t>' + separate + '<w:t>result</w:t>' + end + end
+      + '<w:t>outside</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text))
+      .toEqual(['PAGE', 'after', 'result', 'outside']);
+  });
+
+  it('computes a visible page number after a hidden separator and skips hidden results', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const end = '<w:fldChar w:fldCharType="end"/>';
+    const hidden = (text: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r>';
+    const body = '<w:p>' + hidden(page) + '<w:r><w:t>9</w:t></w:r>' + hidden(end)
+      + hidden(page + '<w:t>8</w:t>' + end) + '<w:r><w:t>after</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
+  });
+
+  it('omits a display equation in field instructions just like inline math', async () => {
+    const body = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+      + '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath/></m:oMathPara>'
+      + '<w:r><w:fldChar w:fldCharType="separate"/><w:t>result</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind)).toEqual(['text']);
+    expect(p.kind === 'p' && p.displayMath).toBeUndefined();
+  });
+
+  it('reads text inside nested field results without walking the stack for each run', async () => {
+    const n = 40000;
+    const field = '<w:fldChar w:fldCharType="begin"/><w:fldChar w:fldCharType="separate"/>';
+    const docx = await docxOfParts('<w:p><w:r>' + field.repeat(n) + '<w:t>x</w:t>'.repeat(n)
+      + '<w:fldChar w:fldCharType="end"/>'.repeat(n) + '</w:r></w:p>');
+    const start = performance.now();
+    const p = (await readDocx(docx)).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.length).toBe(n);
+    expect(performance.now() - start).toBeLessThan(1500);
+  }, 30000);
+
+  it('reads shared list levels once and keeps overrides and counters local to each list', async () => {
+    const level = (label: string) => '<w:lvl w:ilvl="0"><w:lvlText w:val="' + label + '%1."/></w:lvl>';
+    const lists = Array.from({ length: 2000 }, (_, i) => '<w:num w:numId="' + (i + 1) + '"><w:abstractNumId w:val="1"/>'
+      + (i === 0 ? '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/>' + level('A') + '</w:lvlOverride>' : '') + '</w:num>');
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">' + level('X').repeat(2000) + level('B')
+      + '</w:abstractNum>' + lists.join('') + '</w:numbering>';
+    const body = [1, 2, 1, 2000].map(id => '<w:p><w:pPr><w:numPr><w:numId w:val="' + id + '"/></w:numPr></w:pPr></w:p>').join('');
+    const docx = await docxOfParts(body, { 'word/numbering.xml': numbering });
+    const start = performance.now();
+    const blocks = (await readDocx(docx)).sections[0].blocks;
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['A4.', 'B1.', 'A5.', 'B1.']);
+    expect(performance.now() - start).toBeLessThan(1000);
+  }, 30000);
+
+  it('shares inherited tab stops and applies local clears and replacements only to their paragraph', async () => {
+    const tab = (pos: number | string, align: string) => '<w:tab w:pos="' + pos + '" w:val="' + align + '"/>';
+    const styles = '<w:styles ' + W + '><w:style w:styleId="X"><w:pPr><w:tabs>'
+      + tab(720, 'left') + tab(360, 'right') + '</w:tabs></w:pPr></w:style></w:styles>';
+    const para = (own = '') => '<w:p><w:pPr><w:pStyle w:val="X"/>' + own + '</w:pPr></w:p>';
+    const body = para() + para('<w:tabs>' + tab('0.25in', 'clear') + tab('36pt', 'center') + '</w:tabs>') + para();
+    const { blocks } = (await readDocx(await docxOfParts(body, { 'word/styles.xml': styles }))).sections[0];
+    const tabs = blocks.map(p => p.kind === 'p' && p.props.tabs);
+    expect(tabs[0]).toEqual([{ pos: 18, align: 'right' }, { pos: 36, align: 'left' }]);
+    expect(tabs[1]).toEqual([{ pos: 36, align: 'center' }]);
+    expect(tabs[2]).toBe(tabs[0]);
+  });
+
+  it('indexes tab positions when reading and laying out a long row of stops', async () => {
+    const n = 75000;
+    const stops = Array.from({ length: n }, (_, i) => '<w:tab w:pos="' + i + '" w:val="left"/>').join('');
+    const docx = await docxOfParts('<w:p><w:pPr><w:tabs>' + stops + '</w:tabs></w:pPr><w:r>' + '<w:tab/>'.repeat(500) + '</w:r></w:p>');
+    const start = performance.now();
+    const model = await readDocx(docx);
+    expect(performance.now() - start).toBeLessThan(1500);
+    const p = model.sections[0].blocks[0];
+    if (p.kind !== 'p') throw new Error('Expected a paragraph');
+    expect(p.props.tabs.length).toBe(n);
+    let reads = 0;
+    p.props.tabs = new Proxy(p.props.tabs, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    expect(layout.items([p], 468).filter(item => item.type === 'line')).toHaveLength(1);
+    expect(reads).toBeLessThan(500 * 25);
+  }, 30000);
+
   // Each cell's place summed the grid's columns before it: a row of 64,000 took 8 s
   it('lays out a table row of 150,000 cells in linear time', async () => {
     const n = 150000;
