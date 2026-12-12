@@ -9675,13 +9675,45 @@ describe('Zotero items with the same title and year', () => {
   });
 });
 
+describe('generated Zotero citation keys', () => {
+  const body = (items: object[]) => wrapDocumentXml('<w:p>' + zoteroFieldOf(items) + '</w:p>');
+  const book = (id: number, family: string, title: string, key?: string) =>
+    ({ id, itemData: { id, type: 'book', title, author: [{ family }], 'citation-key': key } });
+
+  test('keeps undated items with no ASCII letters in their surnames in authorYear mode', async () => {
+    const doc = await buildSyntheticDocx(body([book(1, '张', '北'), book(2, '王', '南')]));
+    const result = await convertDocx(doc, 'authorYear');
+    expect(result.markdown).toBe('[@unknown; @unknown2]\n');
+    expect([...parseBibtex(result.bibtex).values()].map(entry => entry.fields.get('title'))).toEqual(['北', '南']);
+  });
+
+  test('reserves a later field’s explicit key before naming the first item', async () => {
+    const doc = await buildSyntheticDocx(body([book(1, 'Smith', 'Survey results'), book(2, 'Doe', 'Prior', 'smithsurvey')]));
+    const result = await convertDocx(doc);
+    expect(result.markdown).toBe('[@smithsurvey2; @smithsurvey]\n');
+    expect(parseBibtex(result.bibtex).get('smithsurvey')?.fields.get('title')).toBe('Prior');
+  });
+
+  test.each(['authorYearTitle', 'numeric'] as const)('a new field cannot cite an unrelated stored entry in %s mode', async format => {
+    const key = format === 'numeric' ? '1' : 'smithsurvey';
+    const bibtex = '@book{' + key + ', title={Uncited}}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    zip.file('word/document.xml', body([book(1, 'Smith', 'Survey results')]));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), format);
+    const assigned = format === 'numeric' ? '2' : 'smithsurvey2';
+    expect(result.markdown).toContain('[@' + assigned + ']');
+    const entries = parseBibtex(result.bibtex);
+    expect(entries.get(key)?.fields.get('title')).toBe('Uncited');
+    expect(entries.get(assigned)?.fields.get('title')).toBe('Survey results');
+  });
+});
+
 describe('Zotero citation keys no citation can cite', () => {
   const body = (field: string) => wrapDocumentXml('<w:p><w:r><w:t xml:space="preserve">x </w:t></w:r>' + field + '</w:p>');
   const fieldOf = (itemData: object) => zoteroFieldOf([{ id: 1, uris: ['http://zotero.org/users/1/items/AAAAAAA1'], itemData: { id: 1, ...itemData } }]);
 
   // Import keeps an item's stored key even where no citation reads it whole:
-  // a key it made in its place could be the key of another item's entry in
-  // the stored .bib, or empty
+  // a generated key would lose the link to its original entry.
   test('cites an item by its stored key where the key import would make is a stored entry\'s', async () => {
     const customXml = '<?xml version="1.0"?>'
       + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
@@ -9695,7 +9727,7 @@ describe('Zotero citation keys no citation can cite', () => {
     expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smith2020test', 'bad`key']);
   });
 
-  test('cites an undated item by its stored key where import would make it no key', async () => {
+  test('cites an undated item by its stored key where import would use the fallback', async () => {
     const field = fieldOf({ type: 'book', title: 'T', author: [{ family: '张' }], 'citation-key': 'a`b' });
     const result = await convertDocx(await buildSyntheticDocx(body(field)), 'authorYear');
     expect(result.markdown).toBe('x [@a`b]\n');
