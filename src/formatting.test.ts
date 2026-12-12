@@ -584,7 +584,6 @@ describe('grid table support for Expand Table and Compact Table', () => {
     ['a <pre>', '<pre><code>a&#10;&#10;b</code></pre>', '`a`<br><br>`b`'],
     ['line breaks', 'a<br><br>b', 'a<br><br>b'],
   ])('writes an HTML table whose cell has a blank line in %s as a pipe table, whose preview shows it', (_name, cell, expected) => {
-    // A grid table's, whose preview shows one line break for the two
     const input = '<table><tr><th>h</th></tr><tr><td>' + cell + '</td></tr></table>';
     expect(compactTable(input).newText).toBe('| h |\n| --- |\n| ' + expected + ' |');
     expect(reflowTable(input).newText).toBe(reflowTable('| h |\n| --- |\n| ' + expected + ' |').newText);
