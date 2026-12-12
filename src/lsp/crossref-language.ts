@@ -262,6 +262,7 @@ interface InlineLines {
 	map: [number, number];
 	starts: number[];
 	shifts: Array<number | null | undefined>;
+	cellOffsets?: number[];
 }
 
 /** A cross-reference the parser read, with its source as written and where
@@ -332,33 +333,44 @@ class SourceFinder {
 	 * Where inline token `inline`'s text, whose lines are `lines`, is in
 	 * the document, where it's on one line, which more than one may share,
 	 * as a table row's cells do, or a heading's text with closing #s: the
-	 * end of the line, or else its text first after the last such token's
-	 * on the line, as the cells are in order. Each such token comes here,
+	 * end of the line for a paragraph, the first match after the previous
+	 * cell for a pipe table. An earlier cell may be identical to the end
+	 * of the row where there's no trailing pipe. Each such token comes here,
 	 * whether it has a cross-reference or not, so each is found after
 	 * those before it.
 	 */
-	place(inline: Token, lines: InlineLines): void {
+	place(inline: Token, lines: InlineLines, hasReferences: boolean): void {
 		if (lines.starts.length !== 1 || lines.map[1] - lines.map[0] !== 1) return;
-		lines.shifts[0] = this.shift(inline, lines, 0);
+		lines.shifts[0] = inline.map ? this.shift(inline, lines, 0) : null;
 		const line = this.parse.lines[lines.map[0]];
 		const lineStart = line === undefined ? undefined : this.parse.lineStarts[line];
 		if (lineStart === undefined) return;
 		const from = this.placed.get(line!) ?? lineStart;
+		// markdown-it removes one backslash before each pipe in a cell.
+		// Search only this row, even if the preview rewrote the cell.
+		const escaped = !inline.map && inline.content.includes('|');
+		const source = escaped ? inline.content.replace(/\|/g, '\\|') : inline.content;
 		let at = lines.shifts[0] ?? -1;
 		if (at < from) {
-			at = inline.content ? this.text.indexOf(inline.content, from) : -1;
-			if (at === -1 || at >= this.lineEnd(line!)) {
-				lines.shifts[0] = null;
-				return;
-			}
-			lines.shifts[0] = at;
+			const index = source ? this.text.slice(from, this.lineEnd(line!)).indexOf(source) : -1;
+			lines.shifts[0] = index < 0 ? null : from + index;
+			if (index < 0) return;
+			at = from + index;
 		}
-		this.placed.set(line!, at + inline.content.length);
+		if (escaped && hasReferences) {
+			lines.cellOffsets = [];
+			for (let i = 0, pos = at; i < inline.content.length; i++) {
+				if (inline.content[i] === '|') pos++;
+				lines.cellOffsets.push(pos++);
+			}
+		}
+		this.placed.set(line!, at + source.length);
 	}
 
 	/** Where offset `offset` of inline token `inline`'s text is in the
 	 *  document, or undefined, each line's shift found once */
 	private mapped(inline: Token, lines: InlineLines, offset: number): number | undefined {
+		if (lines.cellOffsets) return lines.cellOffsets[offset];
 		let low = 0;
 		let high = lines.starts.length - 1;
 		while (low < high) {
@@ -403,6 +415,8 @@ class SourceFinder {
 	/** Where `ref`, of inline token `inline`, whose text's lines are
 	 *  `lines`, is, from its start to its end */
 	find(ref: ParsedCrossRef, inline: Token, lines: InlineLines | undefined): [number, number] | undefined {
+		// A literal citation can itself contain an escaped cell pipe.
+		if (lines?.cellOffsets && ref.source.includes('|')) ref = { ...ref, source: ref.source.replace(/\|/g, '\\|') };
 		const [first, past] = lines ? documentLines(this.parse, lines.map) : [0, this.parse.lineStarts.length];
 		const window = first + ':' + past;
 		if (ref.offset !== undefined && lines) {
@@ -454,8 +468,9 @@ function locateParsed(text: string, pick: (children: Token[] | null) => ParsedCr
 		// Where each line of its text starts
 		const lines: InlineLines | undefined = map ? { map, starts: [0], shifts: [] } : undefined;
 		if (lines) for (let at = token.content.indexOf('\n'); at !== -1; at = token.content.indexOf('\n', at + 1)) lines.starts.push(at + 1);
-		if (lines) finder.place(token, lines);
-		for (const ref of pick(token.children)) {
+		const refs = pick(token.children);
+		if (lines) finder.place(token, lines, refs.length > 0);
+		for (const ref of refs) {
 			// Else, of a token with no lines of its own, anywhere
 			const found = finder.find(ref, token, lines) ?? (!token.map && lines ? finder.find(ref, token, undefined) : undefined);
 			if (found) located.push({ ref, start: found[0], end: found[1] });

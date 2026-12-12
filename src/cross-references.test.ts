@@ -10,8 +10,8 @@ import { citationEnd, crossRefAt, isCitableKey, isCrossRefKey } from './citation
 import { convertDocx } from './converter';
 import { convertMdToDocx, createMarkdownIt, parseMd, type MdRun } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync } from './test-timing';
-import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanCrossRefs } from './lsp/crossref-language';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanCrossRefs, scanNoteReferences } from './lsp/crossref-language';
 import { findCitekeyAtOffset, findUsagesForKey, getCompletionContextAtOffset, scanCitationUsages } from './lsp/citekey-language';
 
 // A cross-reference to a figure or a table, as Quarto writes one: @fig-map
@@ -487,6 +487,27 @@ describe('the LSP and cross-references', () => {
     // Export ends the quote before the line with no >
     expect(literal('> See [@tbl-a;\nb @tbl-b]')).toEqual([['bare', '@tbl-a'], ['bare', '@tbl-b']]);
   });
+
+  it('locates repeated references in pipe cells in order even without a final pipe', () => {
+    const table = 'A | B | C\r\n---|---|---\r\n';
+    const figures = table + '@fig-a | @fig-b | See @fig-a';
+    const notes = table + '[^a] | [^b] | See [^a]';
+    expect(scanCrossRefs(figures).map(ref => ref.start)).toEqual([0, 9, 22].map(i => table.length + i));
+    expect(scanNoteReferences(notes).map(ref => ref.start)).toEqual([0, 7, 18].map(i => table.length + i));
+    const pipes = table + 'A \\| B | $@fig-a$ \\| @fig-a | @fig-b';
+    expect(scanCrossRefs(pipes).map(ref => ref.start)).toEqual([pipes.lastIndexOf('@fig-a'), pipes.indexOf('@fig-b')]);
+    const literal = table + 'x | [see @fig-a; a \\| b] | y';
+    expect(scanCrossRefs(literal).map(ref => literal.slice(ref.start, ref.end))).toEqual(['[see @fig-a; a \\| b]']);
+  });
+
+  it('limits the search for a pipe cell with an escape to its row', () => {
+    const time = (n: number) => {
+      const text = 'See @fig-map\n\n|Header|Values|\n|---|---|\n' + '|Drug A \\| Drug B | Open label, random assignment |\n'.repeat(n);
+      scanCrossRefs(text); // Reuse the parse, as when looking up references on hover.
+      return fastestRun(() => scanCrossRefs(text));
+    };
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
 
   it('finds each reference where it is, not where the same text is in code, HTML or another cell', () => {
     const at = (md: string) => scanCrossRefs(md).map(usage => usage.start);
