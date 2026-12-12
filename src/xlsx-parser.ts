@@ -69,21 +69,31 @@ export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, inp
   return XLSX.read(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { ...options, type: 'buffer' });
 }
 
-/** The names the language server checks for each embed of this workbook. */
+/** A defined name belongs to one sheet (zero-based Sheet), or to the
+ *  workbook. Its Ref may point to a different sheet. Keep the scopes
+ *  separate so a sheet's own name wins regardless of declaration order,
+ *  both on export and when checking repeated embeds in the language server. */
 export function workbookNames(book: XLSX.WorkBook) {
-  const sheets = new Set(book.SheetNames);
-  const ranges = new Set<string>();
-  const names = book.Workbook?.Names;
-  if (Array.isArray(names)) {
-    for (const entry of names) {
-      const name = entry?.Name;
-      if (typeof name === 'string') ranges.add(name);
-    }
+  const sheets = new Map(book.SheetNames.map((name, i) => [name, i]));
+  const scopes = new Map<number | undefined, Map<string, string>>();
+  const defined = book.Workbook?.Names;
+  for (const entry of Array.isArray(defined) ? defined : []) {
+    const name = entry?.Name;
+    if (typeof name !== 'string') continue;
+    let names = scopes.get(entry.Sheet);
+    if (!names) scopes.set(entry.Sheet, names = new Map());
+    if (!names.has(name)) names.set(name, entry.Ref);
   }
+  const rangeRef = (range: string, sheet?: string) => {
+    const idx = Number(sheet);
+    const scope = sheet === undefined ? 0 : Number.isInteger(idx) && idx >= 1 ? idx - 1 : sheets.get(sheet);
+    return scopes.get(scope)?.get(range) ?? scopes.get(undefined)?.get(range);
+  };
   return {
     sheetCount: book.SheetNames.length,
     hasSheet: (sheet: string) => sheets.has(sheet),
-    hasRange: (range: string) => ranges.has(range),
+    hasRange: (range: string, sheet?: string) => !!rangeRef(range, sheet),
+    rangeRef,
   };
 }
 
@@ -140,7 +150,7 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
   let ws = resolveSheet(wb, options?.sheet);
 
   // --- Range resolution (may switch ws if named range points to another sheet) ---
-  const rangeResult = resolveRange(wb, ws, options?.range);
+  const rangeResult = resolveRange(wb, ws, options?.range, options?.sheet);
   const rangeRef = rangeResult.range;
   if (rangeResult.ws) ws = rangeResult.ws;
 
@@ -258,7 +268,7 @@ function resolveSheet(wb: XLSX.WorkBook, sheet?: string): XLSX.WorkSheet {
   return ws;
 }
 
-function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string): { range: string; ws?: XLSX.WorkSheet } {
+function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string, sheetName?: string): { range: string; ws?: XLSX.WorkSheet } {
   if (!range) {
     // Auto-detect bounding rectangle by scanning actual cell keys
     let minR = Infinity, maxR = -1, minC = Infinity, maxC = -1;
@@ -280,22 +290,19 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string): { 
   }
 
   // Try as named range
-  const names = wb.Workbook?.Names;
-  if (names) {
-    const found = names.find(n => n.Name === range);
-    if (found && found.Ref) {
-      // A quoted sheet name may contain ! and doubles its apostrophes.
-      // Only an unqualified range uses the selected sheet. Falling back
-      // to it for an unknown target can silently embed unrelated cells.
-      const bang = found.Ref.lastIndexOf('!');
-      const refPart = found.Ref.slice(bang + 1).replace(/\$/g, '');
-      if (bang < 0) return { range: refPart };
-      const qualifier = found.Ref.slice(0, bang);
-      const sheet = qualifier.startsWith("'") && qualifier.endsWith("'")
-        ? qualifier.slice(1, -1).replace(/''/g, "'") : qualifier;
-      if (!Object.hasOwn(wb.Sheets, sheet)) throw new Error('Sheet "' + sheet + '" not found in workbook');
-      return { range: refPart, ws: wb.Sheets[sheet] };
-    }
+  const ref = workbookNames(wb).rangeRef(range, sheetName);
+  if (ref) {
+    // A quoted sheet name may contain ! and doubles its apostrophes.
+    // Only an unqualified range uses the selected sheet. Falling back
+    // to it for an unknown target can silently embed unrelated cells.
+    const bang = ref.lastIndexOf('!');
+    const refPart = ref.slice(bang + 1).replace(/\$/g, '');
+    if (bang < 0) return { range: refPart };
+    const qualifier = ref.slice(0, bang);
+    const sheet = qualifier.startsWith("'") && qualifier.endsWith("'")
+      ? qualifier.slice(1, -1).replace(/''/g, "'") : qualifier;
+    if (!Object.hasOwn(wb.Sheets, sheet)) throw new Error('Sheet "' + sheet + '" not found in workbook');
+    return { range: refPart, ws: wb.Sheets[sheet] };
   }
 
   throw new Error('Named range "' + range + '" not found in workbook');

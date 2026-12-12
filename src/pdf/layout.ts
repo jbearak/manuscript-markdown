@@ -775,8 +775,31 @@ export class Layout {
   // --- Tables ---
 
   private tableItems(t: Table, width: number, opts: LayoutOptions, out: Item[]) {
-    const cols = t.grid.length ? t.grid : [width];
-    const total = cols.reduce((a, b) => a + b, 0);
+    // With table-col-widths: auto, export writes no grid, or a grid
+    // without widths where there are spans. Give the columns equal shares
+    // of the available width. Inferring a width per cell alone left cells
+    // at the same x, or past the right margin.
+    let cols = t.grid;
+    let count = cols.length;
+    if (!count) {
+      // Count only, without allocating an array the size of a gridSpan.
+      for (const row of t.rows) {
+        let end = row.gridBefore ?? 0;
+        for (const cell of row.cells) end += cell.span;
+        count = Math.max(count, end + (row.gridAfter ?? 0));
+      }
+      count ||= 1;
+    } else if (cols.some(w => w <= 0)) {
+      let fixed = 0, missing = 0;
+      for (const w of cols) {
+        if (w > 0) fixed += w;
+        else missing++;
+      }
+      const share = fixed < width ? (width - fixed) / missing : width / count;
+      const scale = fixed < width ? 1 : (width - share * missing) / fixed;
+      cols = cols.map(w => w > 0 ? w * scale : share);
+    }
+    const total = cols.length ? cols.reduce((a, b) => a + b, 0) : width;
     const offset = t.jc === 'center' ? (width - total) / 2 : t.jc === 'right' ? width - total : t.indent;
     const headers: Item[] = [];
     // Where each grid column starts (and, last, where the grid ends), so a
@@ -787,12 +810,13 @@ export class Layout {
     const rows = t.rows.map(row => {
       let col = row.gridBefore ?? 0;
       return row.cells.map(cell => {
-        const x = starts[Math.min(col, cols.length)];
+        const x = cols.length ? starts[Math.min(col, count)] : col / count * width;
         // (up to Word's 63 columns added up, as before, rather than the
         // difference of two starts, which can differ in its last bit)
         const end = Math.min(col + cell.span, cols.length);
         let w = 0;
-        if (end - col > 63) w = starts[end] - x;
+        if (!cols.length) w = cell.span / count * width;
+        else if (end - col > 63) w = starts[end] - x;
         else for (let i = col; i < end; i++) w += cols[i];
         w ||= width / Math.max(row.cells.length, 1);
         const startCol = col;
@@ -806,14 +830,17 @@ export class Layout {
     // of its own top and the bottom of the row above, as LibreOffice does
     const last = rows.length - 1;
     const widest = (cells: RowCell[], s: 'top' | 'bottom', ri: number) =>
-      maxOf(cells.map(c => cellSide(t, c, s, ri === 0, ri === last, cols.length)?.width ?? 0), 0);
+      maxOf(cells.map(c => cellSide(t, c, s, ri === 0, ri === last, count)?.width ?? 0), 0);
     const above = rows.map((cells, ri) => Math.max(
       widest(cells.filter(c => c.cell.vMerge !== 'continue'), 'top', ri), ri > 0 ? widest(rows[ri - 1], 'bottom', ri - 1) : 0));
     t.rows.forEach((row, ri) => {
       // (the table's last row is taller by its bottom border, too)
       const bands = { top: above[ri], bottom: ri === last ? widest(rows[ri], 'bottom', ri) : 0, next: ri < last ? above[ri + 1] : 0 };
-      const item = rowItem(t, rows[ri], cols.length, offset, ri === 0, ri === last, row.header, row.cantSplit, row.height, headers, bands);
-      if (row.header) headers.push(item);
+      // Word repeats only the leading header rows. A later heading would
+      // otherwise show up even above rows that precede it.
+      const repeat = row.header && headers.length === ri;
+      const item = rowItem(t, rows[ri], count, offset, ri === 0, ri === last, repeat, row.cantSplit, row.height, headers, bands);
+      if (repeat) headers.push(item);
       out.push(item);
     });
   }

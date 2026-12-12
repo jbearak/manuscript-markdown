@@ -12,7 +12,7 @@ import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
-import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractHtmlTables } from './html-table-parser';
+import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
@@ -24,7 +24,6 @@ import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
 import { countsForIndent, isCommentsWithIds } from './md-to-docx-custom-props';
-import { decodeHtmlAttribute } from './html-entities';
 import { holdsLatexComment, trackedEquationLatex } from './md-to-docx-citations';
 import { holdsRawHtmlLineEnd } from './md-to-docx-styles';
 import { imageAltMarkdown } from './converter';
@@ -3475,31 +3474,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
             runs: [{ type: 'text', text: htmlContent.replace(/\n$/, ''), rawHtml: true }]
           });
         } else if (kind === 'image') {
-          const srcMatch = htmlContent.match(/src\s*=\s*["']([^"']+)["']/);
-          const altMatch = htmlContent.match(/alt\s*=\s*["']([^"']*?)["']/);
-          const width = parseHtmlImageDimension(htmlContent, 'width');
-          const height = parseHtmlImageDimension(htmlContent, 'height');
-          if (srcMatch) {
-            result.push({
-              type: 'paragraph',
-              runs: [{
-                type: 'image' as const,
-                text: '',
-                imageSrc: decodeHtmlAttribute(srcMatch[1]),
-                imageAlt: altMatch ? decodeHtmlAttribute(altMatch[1]) : '',
-                imageWidth: width,
-                imageHeight: height,
-                imageSyntax: 'html' as const,
-                imageSource: htmlContent.trim(),
-              }]
-            });
-          } else {
-            // Preserve malformed <img> tags as literal text
-            result.push({
-              type: 'paragraph',
-              runs: [{ type: 'text', text: htmlContent.replace(/\n$/, ''), rawHtml: true }]
-            });
-          }
+          result.push({ type: 'paragraph', runs: htmlImageBlock(htmlContent) });
         } else if (kind === 'breaks') {
           // Line breaks alone, as import writes a paragraph that is one,
           // which markdown-it reads as a block, not a paragraph's text, or
@@ -3805,22 +3780,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           // the end of a paragraph, or in a heading
           runs.push({ type: 'hardbreak', text: '\n', htmlBreak: true, ...formatStack, href: currentHref });
         } else if (/^<img\s/i.test(html)) {
-          const srcMatch = html.match(/src\s*=\s*["']([^"']+)["']/);
-          const altMatch = html.match(/alt\s*=\s*["']([^"']*?)["']/);
-          const width = parseHtmlImageDimension(html, 'width');
-          const height = parseHtmlImageDimension(html, 'height');
-          if (srcMatch) {
-            runs.push({
-              type: 'image',
-              text: '',
-              imageSrc: decodeHtmlAttribute(srcMatch[1]),
-              imageAlt: altMatch ? decodeHtmlAttribute(altMatch[1]) : '',
-              imageWidth: width,
-              imageHeight: height,
-              imageSyntax: 'html',
-              imageSource: html,
-              href: currentHref,
-            });
+          const image = htmlImageRun(html);
+          if (image) {
+            runs.push({ ...image, href: currentHref });
           } else {
             // Preserve malformed <img> tags as literal text
             runs.push({ type: 'text', text: html, ...formatStack, rawHtml: true });
@@ -4442,11 +4404,49 @@ export function decodeXmlText(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
-function parseHtmlImageDimension(html: string, attrName: 'width' | 'height'): number | undefined {
-  const re = new RegExp('(?:^|\\s)' + attrName + '\\s*=\\s*["\\\']?' + IMAGE_DIMENSION_ATTR_RE + '["\\\']?(?=[\\s\\/>])', 'i');
-  const match = html.match(re);
-  if (!match) return undefined;
-  return parseImageDimension(match[1] + (match[2] || ''));
+/** Read a single tag's own attributes, as for table cells. An apostrophe
+ *  in double quotes is text, and data-src or a title containing "width="
+ *  specifies neither the image's path nor its size. */
+function htmlImageRun(tag: string): MdRun | undefined {
+  const attrs = tag.slice(4, tag.endsWith('/>') ? -2 : -1);
+  const imageSrc = extractAttr(attrs, 'src');
+  if (!imageSrc) return undefined;
+  return {
+    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc,
+    imageAlt: extractAttr(attrs, 'alt') ?? '',
+    imageWidth: parseImageDimension(extractAttr(attrs, 'width') ?? ''),
+    imageHeight: parseImageDimension(extractAttr(attrs, 'height') ?? ''),
+  };
+}
+
+/** markdown-it puts everything up to the next blank line in the block
+ *  starting with an image. Each image gets only its own tag as its source,
+ *  so embedding one leaves the others and any text after it in Word. */
+function htmlImageBlock(content: string): MdRun[] {
+  const html = content.replace(/\n$/, '');
+  const runs: MdRun[] = [];
+  let from = 0;
+  const keep = (end: number) => {
+    if (end > from) runs.push({ type: 'text', text: html.slice(from, end), rawHtml: true });
+  };
+  for (let at = 0; at < html.length;) {
+    const start = at;
+    const piece = htmlPieceAt(html, at);
+    at = piece.end;
+    if (piece.kind === 'comment') {
+      keep(start);
+      runs.push({ type: 'html_comment', text: html.slice(start, at) });
+    } else {
+      if (piece.kind !== 'tag' || !/^<img\s/i.test(html.slice(start, at))) continue;
+      const image = htmlImageRun(html.slice(start, at));
+      if (!image) continue;
+      if (from || html.slice(0, start).trim()) keep(start);
+      runs.push(image);
+    }
+    from = at;
+  }
+  if (html.slice(from).trim() || !runs.length) keep(html.length);
+  return runs;
 }
 
 function parseMarkdownImageDimension(attrs: string, attrName: 'width' | 'height'): number | undefined {

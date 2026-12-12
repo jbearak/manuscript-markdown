@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap } from './preview/line-map';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -296,7 +296,6 @@ function renderRuns(runs: HtmlTableRun[]): string {
 
 const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
 const TABLE_START = /^<table(?=[\s>]|$)/i;
-const TABLE_END = /<\/table>/i;
 
 /**
  * Preprocess embed directives in markdown source.
@@ -563,7 +562,8 @@ function literalLines(lines: string[], includeTables = false): LiteralLines {
     if (isInsideCodeRegion(starts[line], blockCodeRegions)) return 'code';
     const region = regionAt(starts[line], literalHtmlRegions);
     if (region && TABLE_START.test(lines[line].trim())) {
-      if (!region.endsAtItsEnd && !TABLE_END.test(text.slice(starts[line], region.end))) return 'table';
+      // An end tag as the table reader finds one, not one in a comment
+      if (!region.endsAtItsEnd && htmlTableEnd(text.slice(starts[line], region.end), 0) === undefined) return 'table';
     }
     return !region ? undefined : region.start === starts[line] && region.end <= starts[line + 1] ? 'alone' : 'within';
   };
@@ -576,11 +576,16 @@ function literalLines(lines: string[], includeTables = false): LiteralLines {
     while (starts[end] < table.end && !GRID_TABLE_SEPARATOR_RE.test(lines[end].trim())) end++;
     return end;
   };
-  return { at, pipeTableEnd, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
+  const pastHtmlTable = (line: number): number => {
+    const end = htmlTableEnd(text, starts[line]) ?? text.length;
+    while (starts[line] < end) line++;
+    return line;
+  };
+  return { at, pipeTableEnd, pastHtmlTable, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
-interface LiteralLines { at: (line: number) => Literal; inPlace: (line: number) => boolean; pipeTableEnd: (line: number) => number }
+interface LiteralLines { at: (line: number) => Literal; inPlace: (line: number) => boolean; pipeTableEnd: (line: number) => number; pastHtmlTable: (line: number) => number }
 
 interface TableBlock {
   directives: string[];
@@ -628,16 +633,9 @@ function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTabl
 
     // HTML table block
     if (TABLE_START.test(trimmed)) {
-      const tableLines: string[] = [];
-      while (i < lines.length) {
-        tableLines.push(lines[i]);
-        if (TABLE_END.test(lines[i])) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      blocks.push({ directives: pendingDirectives, tableLines });
+      const end = literal.pastHtmlTable(i);
+      blocks.push({ directives: pendingDirectives, tableLines: lines.slice(i, end) });
+      i = end;
       pendingDirectives = [];
       continue;
     }
