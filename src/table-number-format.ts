@@ -6,6 +6,7 @@ import { maxOf, pushAll } from './arrays';
 import type { LineEdit } from './line-map';
 import { decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
 import { isGfmDisallowedRawHtml } from './gfm';
+import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import {
   MAX_TABLE_DIGITS,
   parseHtmlTableCellSourceKind,
@@ -31,6 +32,8 @@ export {
 
 export interface TableNumberFormatResult {
   output: string;
+  /** A note parsed separately can still use the document's link definitions. */
+  linkDefinitions?: Record<string, unknown>;
   warnings: string[];
   warningDetails: TableNumberFormatWarning[];
   /** Where it wrote a table's cells, in order, which can take its lines
@@ -308,6 +311,9 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   if (format.digits === undefined && format.decimalMark === undefined && format.digitGrouping === undefined) return text;
   const wrapper = text.match(/^(\*\*|__|\*|_|~~)([\s\S]+)\1$/);
   if (wrapper) return wrapper[1] + formatTextCell(wrapper[2], format, warnings) + wrapper[1];
+  // A comma without a preceding digit may start a fraction. As with
+  // .25, leave it alone instead of formatting just the digits after it.
+  if (/(?:^|\D),\d/.test(text)) return text;
   const tokens = [...text.matchAll(NUMERIC_TOKEN_RE)];
   if (tokens.length === 0) return text;
 	if (/^\s*\d+(?:\s*,\s*\d+){2,}\s*$/.test(text)) {
@@ -1256,7 +1262,23 @@ function encodeHtmlText(value: string): string {
 	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[], header = false): string {
+// Numeric Markdown links (CommonMark §6.3) can consist entirely of
+// statistical punctuation. A bracketed number alone is a shortcut link
+// only if the block parser found its definition.
+function formatMarkdownCell(text: string, format: TableNumberFormat, warnings: string[],
+  definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
+  if (text.includes('](') || text.includes('][')) return text;
+  if ((definitions || documentDefinitions) && text.includes('[')) {
+    for (const match of text.matchAll(/\[([^\[\]]+)\]/g)) {
+      const label = normalizeReference(match[1]);
+      if (definitions?.[label] || documentDefinitions?.[label]) return text;
+    }
+  }
+  return formatTextCell(text, format, warnings);
+}
+
+function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[], header: boolean,
+  definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
   // The block parser removes quote markers and a list item's opening
   // marker before reading cells. Keep them outside the numeric text:
   // formatting "1) 12.34" as "1.0) 12.3" would end the list.
@@ -1268,7 +1290,7 @@ function formatPipeRow(line: string, format: TableNumberFormat, warnings: string
     const content = cell.trim();
     if (!content) return cell;
     const start = cell.length - cell.trimStart().length;
-    return cell.slice(0, start) + formatTextCell(content, format, warnings) + cell.slice(start + content.length);
+    return cell.slice(0, start) + formatMarkdownCell(content, format, warnings, definitions, documentDefinitions) + cell.slice(start + content.length);
   }).join('|');
 }
 
@@ -1283,7 +1305,7 @@ function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings
   try {
     const data = decodeGridPlaceholder(encoded);
     if (!data) return line;
-    for (const row of data.rows) row.cells = row.cells.map(cell => formatTextCell(cell, format, warnings));
+    for (const row of data.rows) row.cells = row.cells.map(cell => formatMarkdownCell(cell, format, warnings));
     return line.slice(0, start) + GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
   } catch {
     return line;
@@ -1318,7 +1340,7 @@ function isRangeEnclosed(start: number, end: number, ranges: SourceRange[]): boo
 
 /** Apply document and per-table numeric formatting without modifying any embedded source file. */
 export function formatTableNumbers(markdown: string, documentFormat: TableNumberFormat = {},
-	scanStats?: TableNumberFormatScanStats): TableNumberFormatResult {
+	scanStats?: TableNumberFormatScanStats, documentDefinitions?: Record<string, unknown>): TableNumberFormatResult {
 	const warnings: string[] = [];
 	const warningDetails: TableNumberFormatWarning[] = [];
 	const documentError = validateTableNumberFormat(documentFormat);
@@ -1340,9 +1362,9 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 	// In that case a quoted <table> can hide a real pipe table after it.
 	const declarations = structuralIndex.inertRegions.filter(({ start, end }) =>
 		/^<![A-Za-z]/.test(markdown.slice(start, start + 3)) && markdown.indexOf('>', start) < end - 1);
-	const tableRegions = declarations.length
-		? computeMarkdownRegions(maskSourceRanges(markdown, declarations), options).tableRegions
-		: regions.tableRegions;
+	const { tableRegions, linkDefinitions } = declarations.length
+		? computeMarkdownRegions(maskSourceRanges(markdown, declarations), options)
+		: regions;
 	const recordWarnings = (from: number, start: number, end: number) => {
 		for (const message of warnings.slice(from)) warningDetails.push({ message, start, end });
 	};
@@ -1450,12 +1472,13 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 		if (table?.start === currentLineStart && i + 1 < lines.length && detectionLine.includes('|')) {
 			const tableStart = lineOffsets[i];
 			const warningsBefore = warnings.length;
-			write(tableStart, tableStart + lines[i].length, formatPipeRow(lines[i], pendingInvalid || error ? {} : format, warnings, true));
+			const row = (line: string, header: boolean) => formatPipeRow(line, pendingInvalid || error ? {} : format, warnings, header, linkDefinitions, documentDefinitions);
+			write(tableStart, tableStart + lines[i].length, row(lines[i], true));
 			output.push(lines[i + 1]);
 			i += 2;
 			while (i < lines.length && lineOffsets[i] < table.end) {
 				const rowStart = lineOffsets[i];
-				write(rowStart, rowStart + lines[i].length, formatPipeRow(lines[i++], pendingInvalid || error ? {} : format, warnings));
+				write(rowStart, rowStart + lines[i].length, row(lines[i++], false));
 			}
 			const tableEnd = lineOffsets[i - 1] + lines[i - 1].length;
 			if (error) warningDetails.push({ message: error, start: tableStart, end: tableEnd });
@@ -1468,5 +1491,5 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 		if (lines[i].trim() && !/^\s*<!--/.test(lines[i])) { pending = {}; pendingInvalid = false; }
 		i++;
 	}
-	return { output: output.join('\n'), warnings: [...new Set(warnings)], warningDetails, edits };
+	return { output: output.join('\n'), warnings: [...new Set(warnings)], warningDetails, edits, linkDefinitions };
 }

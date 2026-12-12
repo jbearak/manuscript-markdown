@@ -168,6 +168,19 @@ describe('findTypoSuggestions', () => {
 // ---------------------------------------------------------------------------
 
 describe('getFrontmatterLocation', () => {
+	test('keeps body text after empty frontmatter out of settings completions', () => {
+		const text = '---\n---\nAn example\ncsl: literal\n---\nBody';
+		expect(getFrontmatterLocation(text, text.indexOf('literal')).kind).toBe('outside');
+	});
+
+	test('keeps setting offsets after a BOM and blank line', () => {
+		const text = '\uFEFF\r\n---\r\ntitle: Draft\r\ncsl: apa\r\n---\r\nBody';
+		const valueStart = text.indexOf('apa');
+		expect(getFrontmatterLocation(text, valueStart + 1)).toMatchObject({
+			kind: 'value', key: 'csl', valueStart, valueEnd: valueStart + 3,
+		});
+	});
+
 	test('returns outside when no frontmatter', () => {
 		const text = 'Just a document.';
 		const loc = getFrontmatterLocation(text, 5);

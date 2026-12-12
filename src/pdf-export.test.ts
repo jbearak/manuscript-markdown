@@ -1552,6 +1552,20 @@ function notesMarkdown(names: string[], filler = 0) {
 }
 
 describe('footnote numbering', () => {
+  it('matches footnote and endnote IDs by number when the reference and body spell them differently', async () => {
+    const zip = new JSZip();
+    const ns = ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    zip.file('word/document.xml', '<w:document' + ns + '><w:body><w:p><w:r><w:t>Body</w:t>'
+      + '<w:footnoteReference w:id="+01"/><w:endnoteReference w:id="2"/></w:r></w:p></w:body></w:document>');
+    for (const [name, id] of [['footnote', '1'], ['endnote', '002']]) {
+      zip.file('word/' + name + 's.xml', '<w:' + name + 's' + ns + '><w:' + name + ' w:id="' + id + '">'
+        + '<w:p><w:r><w:' + name + 'Ref/><w:t>' + name + 'body</w:t></w:r></w:p></w:' + name + '></w:' + name + 's>');
+    }
+    const text = (await drawnText(await zip.generateAsync({ type: 'uint8array' }))).flat().map(run => run.text);
+    expect(text).toContain('footnotebody');
+    expect(text).toContain('endnotebody');
+  });
+
   for (const endnotes of [false, true]) {
     it('draws ' + (endnotes ? 'endnotes' : 'footnotes') + ' reached only through another note, once each', async () => {
       const md = (endnotes ? '---\nnotes: endnotes\n---\n\n' : '') + 'Mark alpha[^a].\n\n'

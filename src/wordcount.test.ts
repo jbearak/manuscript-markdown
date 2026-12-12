@@ -173,6 +173,13 @@ describe('Word Count Property Tests', () => {
   });
 
   describe('YAML frontmatter exclusion', () => {
+    it('counts prose after empty frontmatter and skips metadata after a BOM and blank line', () => {
+      for (const count of [countWords, countAcceptedWords]) {
+        expect(count('---\n---\nAn example\ncsl: literal\n---\nBody')).toBe(6);
+        expect(count('\uFEFF\r\n---\r\ntitle: Draft\r\ncsl: apa\r\n---\r\nBody')).toBe(1);
+      }
+    });
+
     it('should not count words in YAML frontmatter', () => {
       const text = '---\ntitle: My Document\nauthor: Someone\n---\nHello world';
       expect(countWords(text)).toBe(2);

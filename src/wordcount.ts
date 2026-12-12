@@ -3,6 +3,7 @@ import { criticSpanStarts } from './critic-markup';
 import { type CriticSpan, criticSpanAt } from './inline-syntax';
 import { isEscapedAt } from './math-delimiters';
 import { normalizeNewlines } from './newlines';
+import { frontmatterRange } from './frontmatter';
 
 // The count as written reads each character once and allocates nothing, as
 // the status bar counts the whole document again after each edit: the
@@ -11,15 +12,6 @@ import { normalizeNewlines } from './newlines';
 // those preprocessing reads for the preview and Word export (see
 // criticSpanStarts), each read with criticSpanAt (see inline-syntax.ts), and
 // a text with no opener costs one more regex test.
-
-const FRONTMATTER_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)[\s\S]*?\r?\n---[ \t]*(?=\r?\n|$)\r?\n?/;
-
-/** Where the text after a YAML frontmatter block at the start of `text` starts, or 0 */
-function bodyStart(text: string): number {
-  if (text.charCodeAt(0) !== 0x2D /* - */) return 0;
-  const match = FRONTMATTER_RE.exec(text);
-  return match ? match[0].length : 0;
-}
 
 /** Whether `c` is a character /\s/ matches */
 function isSpace(c: number): boolean {
@@ -65,7 +57,7 @@ function tally(text: string, from: number, to: number, t: Tally): void {
  */
 export function countWords(text: string): number {
   const t: Tally = { words: 0, inWord: false };
-  tally(text, bodyStart(text), text.length, t);
+  tally(text, frontmatterRange(text)?.bodyStart ?? 0, text.length, t);
   return t.words;
 }
 
@@ -178,7 +170,7 @@ function tallySpanText(state: SpanState, from: number, to: number, t: Tally): vo
  * line, which is a change there, is read here as code.
  */
 export function countAcceptedWords(text: string): number {
-  const from = bodyStart(text);
+  const from = frontmatterRange(text)?.bodyStart ?? 0;
   let body = from > 0 ? text.slice(from) : text;
   // Preprocessing reads \n line ends alone; a \r\n is as much a space
   body = normalizeNewlines(body);

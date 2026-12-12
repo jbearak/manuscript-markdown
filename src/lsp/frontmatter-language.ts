@@ -6,7 +6,7 @@
  * and typo detection. No LSP types — returns offsets; server converts.
  */
 
-import { SINGLE_VALUE_KEYS, blockListAfter, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter } from '../frontmatter';
+import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter } from '../frontmatter';
 import { MAX_TABLE_DIGITS } from '../table-number-format';
 import { getCslFieldInfo } from './csl-language';
 import { BUNDLED_STYLE_LABELS } from '../csl-loader';
@@ -461,10 +461,6 @@ function findStylesTypoSuggestions(unknownKey: string): string[] {
 // Frontmatter line scanner (offset-aware)
 // ---------------------------------------------------------------------------
 
-const FRONTMATTER_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)(?:([\s\S]*?)\r?\n)?---[ \t]*(?=\r?\n|$)/;
-// A block with a closing line, whatever its first line is
-const CLOSED_BLOCK_RE = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?=\r?\n|$)/;
-
 interface FmLine {
 	/** Raw key name (left of colon) */
 	key: string;
@@ -517,19 +513,15 @@ interface ParsedFrontmatter {
 }
 
 function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFrontmatter | undefined {
-	const fmMatch = FRONTMATTER_RE.exec(text);
+	const range = frontmatterRange(text);
 	// Before its closing line exists, a block being written can start with a
 	// blank line; once closed, one that does is a pair of horizontal rules
-	const unclosedMatch = allowUnclosed && !fmMatch && !CLOSED_BLOCK_RE.test(text) ? /^---[ \t]*\r?\n/.exec(text) : undefined;
-	if (!fmMatch && !unclosedMatch) return undefined;
-
-	const fmStart = 0;
-	const fmEnd = fmMatch ? fmMatch[0].length : text.length;
-	const firstNewline = text.indexOf('\n', fmStart);
-	if (firstNewline === -1) return undefined;
-	const bodyStart = firstNewline + 1;
-
-	const fmBody = fmMatch ? (fmMatch[1] ?? '') : text.slice(bodyStart);
+	if (!range && !allowUnclosed) return undefined;
+	const fmStart = range?.start ?? text.length - text.trimStart().length;
+	const fmEnd = range?.end ?? text.length;
+	if (!range && (!/^---[ \t]*\r?\n/.test(text.slice(fmStart)) || FRONTMATTER_CLOSING_RE.test(text.slice(fmStart + 3)))) return undefined;
+	const bodyStart = range?.yamlStart ?? text.indexOf('\n', fmStart) + 1;
+	const fmBody = range ? text.slice(bodyStart, range.closingStart).replace(/\r?\n$/, '') : text.slice(bodyStart);
 	const rawLines = fmBody.split('\n');
 	const lines: FmLine[] = [];
 
@@ -726,7 +718,7 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 		}
 	}
 
-	return { lines, fmStart, fmEnd, bodyStart, closed: !!fmMatch };
+	return { lines, fmStart, fmEnd, bodyStart, closed: !!range };
 }
 
 // ---------------------------------------------------------------------------

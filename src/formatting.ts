@@ -124,9 +124,10 @@ export function formatHeading(text: string, level: number): TextTransformation {
   const prefix = '#'.repeat(level) + ' ';
   
   const processedLines = lines.map(line => {
-    // Remove any existing heading indicators (one or more # followed by a space)
-    const lineWithoutHeading = line.replace(/^#+\s/, '');
-    return prefix + lineWithoutHeading;
+    // CommonMark §4.2. Only space, tab or a line end can follow an
+    // opening ATX marker. Keep the CR of a CRLF outside the replacement.
+    const marker = /^( {0,3})#{1,6}(?:[ \t]|(?=\r?$))/.exec(line);
+    return marker ? marker[1] + prefix + line.slice(marker[0].length) : prefix + line;
   });
   
   return {

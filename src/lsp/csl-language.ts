@@ -3,6 +3,8 @@
  * Follows the pattern of citekey-language.ts and comment-language.ts.
  */
 
+import { frontmatterRange } from '../frontmatter';
+
 export interface CslCompletionContext {
 	prefix: string;
 	valueStart: number;
@@ -19,37 +21,26 @@ export interface CslFieldInfo {
 	valueEnd: number;
 }
 
-const FRONTMATTER_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/;
-
 interface CslLineMatch {
 	lineStart: number;
 	trimmedLine: string;
 	cslPrefixLength: number;
-	fmStart: number;
-	fmEnd: number;
 }
 
 /**
  * Find the `csl:` line in YAML frontmatter and return its position info.
  */
 function findCslLine(text: string): CslLineMatch | undefined {
-	const fmMatch = FRONTMATTER_RE.exec(text);
-	if (!fmMatch) return undefined;
-
-	const fmStart = fmMatch.index;
-	const fmEnd = fmStart + fmMatch[0].length;
-	const firstNewline = text.indexOf('\n', fmStart);
-	if (firstNewline === -1) return undefined;
-	const bodyStart = firstNewline + 1;
-
-	const fmBody = fmMatch[1];
+	const range = frontmatterRange(text);
+	if (!range) return undefined;
+	const fmBody = text.slice(range.yamlStart, range.closingStart);
 	const lines = fmBody.split(/\n/);
-	let pos = bodyStart;
+	let pos = range.yamlStart;
 	for (const line of lines) {
 		const trimmedLine = line.endsWith('\r') ? line.slice(0, -1) : line;
 		const cslMatch = trimmedLine.match(/^csl:[ \t]*/);
 		if (cslMatch) {
-			return { lineStart: pos, trimmedLine, cslPrefixLength: cslMatch[0].length, fmStart, fmEnd };
+			return { lineStart: pos, trimmedLine, cslPrefixLength: cslMatch[0].length };
 		}
 		pos += line.length + 1;
 	}
@@ -84,8 +75,6 @@ export function shouldAutoTriggerSuggestFromChanges(changes: readonly SuggestTri
 export function getCslCompletionContext(text: string, offset: number): CslCompletionContext | undefined {
 	const cslLine = findCslLine(text);
 	if (!cslLine) return undefined;
-
-	if (offset < cslLine.fmStart || offset > cslLine.fmEnd) return undefined;
 
 	const lineEnd = cslLine.lineStart + cslLine.trimmedLine.length;
 	if (offset < cslLine.lineStart || offset > lineEnd) return undefined;

@@ -4917,8 +4917,11 @@ export function citationKeysAsExported(
     decimalMark: frontmatter.tableDecimalMark,
     digitGrouping: frontmatter.tableDigitGrouping,
   };
-  bodyForParsing = formatTableNumbers(preprocessGridTables(bodyForParsing), tableNumberFormat).output;
-  for (const [label, noteBody] of footnoteDefs) footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat).output);
+  const numbers = formatTableNumbers(preprocessGridTables(bodyForParsing), tableNumberFormat);
+  bodyForParsing = numbers.output;
+  for (const [label, noteBody] of footnoteDefs) {
+    footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numbers.linkDefinitions).output);
+  }
   const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false);
   const missingKeys = new Set<string>();
   for (const item of reachedIn(tokens)) {
@@ -5099,11 +5102,7 @@ export async function convertMdToDocx(
 	// A note's body from before number formatting, where it formatted any
 	const unformattedNotes = new Map<string, string>();
 	for (const [label, noteBody] of footnoteDefs) {
-		const noteNumberResult = formatTableNumbers(preprocessGridTables(noteBody), {
-			digits: frontmatter.tableDigits,
-			decimalMark: frontmatter.tableDecimalMark,
-			digitGrouping: frontmatter.tableDigitGrouping,
-		});
+		const noteNumberResult = formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numberResult.linkDefinitions);
 		if (noteNumberResult.output !== noteBody) unformattedNotes.set(label, noteBody);
 		footnoteDefs.set(label, noteNumberResult.output);
 		pushAll(parseWarnings, noteNumberResult.warnings);

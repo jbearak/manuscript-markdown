@@ -10,7 +10,7 @@ import {
 } from './zotero-link';
 import { parseBibtex } from './bibtex-parser';
 import { GROUP_URI_BASE as GROUP, zoteroItem as item } from './zotero-link.fixtures';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 
 /** The single decision for an entry, by citation key. */
@@ -810,6 +810,36 @@ describe('matching tiers', () => {
         'unmatched',
       ).reason,
     ).toBe('no-match');
+  });
+
+  it('keeps metadata matches in catalog order, counting a four-field match only once', () => {
+    const bib = '@article{k1,title={Study},author={Doe},journal={Science},year=2024}';
+    const exact = { title: 'Study', author: 'Doe', containerTitle: 'Science', year: '2024' };
+    const catalog = [
+      item('AAAAAAAA', { ...exact, year: '2023' }),
+      item('BBBBBBBB', { ...exact, author: undefined }),
+      item('CCCCCCCC', exact),
+      item('DDDDDDDD', { ...exact, title: 'Other' }),
+      item('EEEEEEEE', { ...exact, containerTitle: undefined }),
+    ];
+    const plan = createZoteroLinkPlan(bib, catalog);
+    const decision = decisionWithOutcome(plan.decisions, 'k1', 'ambiguous');
+    expect(decision.candidates.map(c => c.key)).toEqual(catalog.map(c => c.key));
+    const single = createZoteroLinkPlan(bib, [catalog[2]]);
+    expect(decisionWithOutcome(single.decisions, 'k1', 'update').evidence)
+      .toEqual(['title', 'author', 'container-title', 'year']);
+  });
+
+  it('avoids comparing every entry without identifiers to the entire library', () => {
+    const growth = growthOverSixteenfold(n => {
+      const catalog = Array.from({ length: n * 5 }, (_, i) => item(String(i).padStart(8, 'A'), {
+        title: 'Study' + i, author: 'Smith' + i, containerTitle: 'Journal', year: '2024',
+      }));
+      const bib = Array.from({ length: n }, (_, i) =>
+        '@article{key' + i + ',title={Study' + i + '},author={Smith' + i + ', Jane},journal={Journal},year=2024}\n').join('');
+      return fastestRun(() => expect(createZoteroLinkPlan(bib, catalog).summary.updatesByTier.metadata).toBe(n));
+    }, 160);
+    expect(growth).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('reports multiple three-field metadata matches as ambiguous', () => {
