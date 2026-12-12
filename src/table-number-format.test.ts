@@ -7,6 +7,34 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 
 describe('table number formatting', () => {
+  test('leaves numeric link destinations and reference labels intact', () => {
+    const table = '| A | B |\n| --- | --- |\n| [12](34) | [12][34] |\n| 1.5 | 2.45 |\n\n[34]: /report';
+    expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replace('2.45', '2.5'));
+  });
+
+  test('protects numeric shortcut links in the body and notes while formatting other bracketed numbers', async () => {
+    const table = '| A | B |\n| --- | --- |\n| [12](34) | [12][34] |\n| [34] | [56] |';
+    const markdown = '---\ntable-digits: 1\n---\n\n' + table + '\n\nText[^n]\n\n[^n]: '
+      + table.replaceAll('\n', '\n    ') + '\n\n[34]: /report';
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    expect(html.match(/href="\/report">34<\/a>/g)).toHaveLength(2);
+    expect(html.match(/\[56\.0\]/g)).toHaveLength(2);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    for (const part of ['document', 'footnotes']) {
+      const xml = await zip.file('word/' + part + '.xml')!.async('string');
+      expect(xml.match(/<w:hyperlink\b/g)).toHaveLength(3);
+      expect(xml).toContain('<w:t>34</w:t>');
+      expect(xml).toContain('<w:t>[56.0]</w:t>');
+    }
+  });
+
+  test('does not pad the fractional digits of a leading decimal comma as an integer', () => {
+    const table = '| A | B |\n| --- | --- |\n| ,25 | -,75 |\n| (,25) | 1,25 |';
+    expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replace('1,25', '1,3'));
+  });
+
   test('ignores numeric settings and raw cell values quoted in another attribute', () => {
     const table = '<table title="data-digits=0 example"><tr><td>2.75</td></tr></table>';
     expect(formatTableNumbers(table).output).toBe(table);

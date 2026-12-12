@@ -43,6 +43,8 @@ export interface MarkdownRegions {
 	/** With `includeTables`, each pipe table's lines, sorted, not merged
 	 *  with one it touches */
 	tableRegions: CodeRegion[];
+	/** With includeTables, link definitions found by the same block parse. */
+	linkDefinitions?: Record<string, unknown>;
 	/** With `inlineHtml`, the raw HTML in a paragraph's or a heading's text
 	 *  that markdown-it reads there whatever comes before it, sorted (see
 	 *  pushInlineHtml) */
@@ -422,7 +424,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 	// lineStarts counts the same way.
 	const normalizedBlockText = normalizeNewlines(text);
 	const contained = options?.html === 'all' && !exportQuotes && !!options.containedParagraphs;
-	const env: { quoteEnds?: number[]; lazyParagraphs?: Set<number> } = contained ? { lazyParagraphs: new Set() } : {};
+	const env: { quoteEnds?: number[]; lazyParagraphs?: Set<number>; references?: Record<string, unknown> } = contained ? { lazyParagraphs: new Set() } : {};
 	if (exportQuotes && normalizedBlockText.includes('>')) {
 		// Each line with text after a quote's line, or a line export keeps on
 		// its paragraph, that doesn't start as one, but one export keeps on it
@@ -518,6 +520,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 		itemClosedStarts,
 		// In the order of the tokens, which is the text's
 		tableRegions,
+		linkDefinitions: options?.includeTables ? env.references : undefined,
 		inlineHtmlRegions,
 		// In the order of the tokens, which is the text's
 		inlineBlocks,
