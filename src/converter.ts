@@ -2041,6 +2041,36 @@ function firstValue<T>(properties: (XmlNode[] | undefined)[], read: (properties:
 export interface CellPlace { row: number; rows: number; col: number; span: number; cols: number; look: TableLook }
 export interface TableLook { firstRow: boolean; lastRow: boolean; firstColumn: boolean; lastColumn: boolean; noHBand: boolean; noVBand: boolean }
 
+/** Word can wrap rows or cells in content controls or custom XML. Expose
+ *  them in document order before counting columns, reading styles or
+ *  converting the table. Stop at cells so a nested table stays in its cell. */
+function tableStructure(children: XmlNode[]): XmlNode[] {
+  function unwrap(nodes: XmlNode[]): XmlNode[] {
+    if (!nodes.some(n => n['w:sdt'] !== undefined || n['w:customXml'] !== undefined)) return nodes;
+    const result: XmlNode[] = [];
+    function visit(items: XmlNode[]) {
+      for (const item of items) {
+        if (item['w:sdt'] !== undefined) {
+          const content = asXmlNodes(item['w:sdt']).find(c => c['w:sdtContent'] !== undefined);
+          if (content) visit(asXmlNodes(content['w:sdtContent']));
+        } else if (item['w:customXml'] !== undefined) {
+          visit(asXmlNodes(item['w:customXml']));
+        } else if (item['w:customXmlPr'] === undefined) {
+          result.push(item);
+        }
+      }
+    }
+    visit(nodes);
+    return result;
+  }
+  return unwrap(children).map(node => {
+    if (node['w:tr'] === undefined) return node;
+    const row = asXmlNodes(node['w:tr']);
+    const cells = unwrap(row);
+    return cells === row ? node : { ...node, 'w:tr': cells };
+  });
+}
+
 /** How many grid columns a table has, from its tblGrid, or else its widest row */
 function tableColumnCount(tblChildren: XmlNode[]): number {
   const grid = tblChildren.find(c => c['w:tblGrid'] !== undefined);
@@ -3121,9 +3151,9 @@ function symbolCharacter(node: XmlNode): string | undefined {
   return symbolFontCharacter(getAttr(node, 'font'), getAttr(node, 'char'));
 }
 
-// A run's elements that are characters, which export writes back as them
+// Markdown keeps a positional tab's separation as an ordinary tab.
 const RUN_CHARACTERS: Record<string, string> = {
-  'w:tab': '\t', 'w:noBreakHyphen': '\u2011', 'w:softHyphen': '\u00AD',
+  'w:tab': '\t', 'w:ptab': '\t', 'w:noBreakHyphen': '\u2011', 'w:softHyphen': '\u00AD',
 };
 
 /**
@@ -3139,7 +3169,7 @@ const RUN_CHARACTERS: Record<string, string> = {
  * Word shows one choice of, this can't tell.
  */
 export const RUN_CONTENT: Record<string, string | null | 'object'> = {
-  ...RUN_CHARACTERS, 'w:ptab': '\t', 'w:br': '\n', 'w:cr': '\n',
+  ...RUN_CHARACTERS, 'w:br': '\n', 'w:cr': '\n',
   'w:fldChar': '', 'w:instrText': '', 'w:delInstrText': '', 'w:commentReference': '', 'w:annotationRef': '', 'w:lastRenderedPageBreak': '',
   'w:footnoteReference': null, 'w:endnoteReference': null, 'w:footnoteRef': null, 'w:endnoteRef': null, 'w:pgNum': null,
   'w:dayShort': null, 'w:dayLong': null, 'w:monthShort': null, 'w:monthLong': null, 'w:yearShort': null, 'w:yearLong': null,
@@ -3155,7 +3185,7 @@ export function runContentShows(tag: string): boolean {
   return content === null || content === 'object' || content !== undefined && /[^\s\u00AD]/.test(content);
 }
 
-/** A run's children with each w:tab, non-breaking hyphen, optional hyphen
+/** A run's children with each tab, non-breaking hyphen, optional hyphen
  *  or Symbol font character as the text of its character, and a carriage
  *  return as the line
  *  break it is. A w:tab outside a run, in w:tabs, is a tab stop, not text. */
@@ -6629,7 +6659,7 @@ function parseNoteBody(
         // --- Tables ---
         } else if (key === 'w:tbl' && context && !inTableCell) {
           const markBefore = trackedParaMark;
-          const tblChildren = asXmlNodes(node[key]);
+          const tblChildren = tableStructure(asXmlNodes(node[key]));
           const rawRows: Parameters<typeof computeRowspans>[0] = [];
           // Where each cell is, for its table style's parts
           const look = tableLook(tblChildren);
@@ -8643,7 +8673,7 @@ export async function extractDocumentContent(
           currentLink = prevLink;
         } else if (key === 'w:tbl' && !inTableCell) {
           const markBefore = trackedParaMark;
-          const tblChildren = asXmlNodes(node[key]);
+          const tblChildren = tableStructure(asXmlNodes(node[key]));
           const rawRows: Parameters<typeof computeRowspans>[0] = [];
           // Where each cell is, for its table style's parts
           const look = tableLook(tblChildren);
@@ -14935,7 +14965,7 @@ function renderTableOrFallback(
 }
 
 const PARAGRAPH_CONTENT_ELEMENTS = new Set([
-  'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', 'w:tab', 'w:br',
+  'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', 'w:tab', 'w:ptab', 'w:br',
   'w:footnoteReference', 'w:endnoteReference', 'w:fldChar', 'w:fldSimple',
 ]);
 const PARAGRAPH_TEXT_ELEMENTS = new Set(['w:t', 'w:delText', 'w:instrText']);
