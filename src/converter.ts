@@ -17,6 +17,7 @@ import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
+import { footnoteRefAt } from './inline-syntax';
 import { criticPayloadRanges } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
@@ -4074,6 +4075,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
 function htmlCellRun(text: string, fmt: RunFormatting, joins = false): string {
   let html = text.split('\\\n').map((line, k, lines) => line.replace(/[^ ]/g, (c, i: number) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
+      : c === '[' && footnoteRefAt(line, i) ? '&#91;' : c === '\\' && i === line.length - 1 ? '&#92;'
       : c === '{' ? '&#123;' : c === '}' ? '&#125;' : c === '~' ? '&#126;' : c === '`' ? '&#96;'
         : c === '=' && (fmt.highlight || line[i - 1] === '=' || line[i + 1] === '=' || k === 0 && i === 0 || k === lines.length - 1 && i === line.length - 1) ? '&#61;' : c,
   )).join('<br>');
@@ -13370,15 +13372,15 @@ function renderInlineRangeWithIds(
 
 /**
  * A cell paragraph's text items as the HTML of a <p>, or undefined if it
- * holds what a cell can't: a cell takes HTML formatting only (see HTML
- * Tables in the specification), so a comment, a tracked change, a
- * highlight, a citation, a note, math or an image would export as literal
+ * holds what a cell can't: a cell takes HTML formatting and note references
+ * (see HTML Tables in the specification), so a comment, a tracked change,
+ * a highlight, a citation, math or an image would export as literal
  * text. Whitespace HTML collapses or trims is written as references. An HTML
  * comment, which a cell hides, stays one.
  */
-function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
+function renderHtmlCellParagraph(items: ContentItem[], noteLabels?: Map<string, string>): string | undefined {
   type TextItem = Extract<ContentItem, { type: 'text' }>;
-  type TextPiece = { text: string; item: TextItem; html: string; raw?: boolean; br?: boolean };
+  type TextPiece = { text: string; item: TextItem; html: string; note?: boolean; raw?: boolean; br?: boolean };
   // The paragraph's text, with each line break as the item it's in, but
   // one in formatting Word shows on it, which goes in that as a piece of
   // its own (`br`, see showsOnBreak)
@@ -13398,6 +13400,13 @@ function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
       pieces.push({ text: '', item: { type: 'text', text: '', commentIds: item.commentIds, formatting: DEFAULT_FORMATTING }, html, raw: true });
       continue;
     }
+    if (item.type === 'footnote_ref' && !item.revision && !item.commentIds.size && !item.formatting?.highlight) {
+      // A reference counts as visible text for whitespace and belongs to
+      // its hyperlink, but its brackets must survive the escaping below.
+      const text = footnoteRefText(item, noteLabels);
+      pieces.push({ text, html: text, note: true, item: { ...item, type: 'text', text, formatting: DEFAULT_FORMATTING } });
+      continue;
+    }
     if (item.type !== 'text' || item.revision || item.commentIds.size > 0 || item.formatting.highlight) return undefined;
     item.text.split('\\\n').forEach((text, k) => {
       if (k > 0) pieces.push(showsOnBreak(item.formatting) ? { text: '', item, html: '<br>', br: true } : { lineBreak: item });
@@ -13414,7 +13423,7 @@ function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
     let at = 0;
     for (const piece of line) {
       const html = characters.slice(at, at += piece.text.length).join('');
-      if (!piece.raw) piece.html = html;
+      if (!piece.raw && !piece.note) piece.html = html;
     }
     k = end;
   }
@@ -13506,7 +13515,11 @@ function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
  *  substitution's sides there as they do the rest of its CriticMarkup. */
 function htmlLineCharacters(line: string, endsParagraph = false): string[] {
   const lead = /^[ \t\u00a0]*/.exec(line)![0].length;
+  // Word text like [^n] must stay text, even when it came from a <pre>.
+  // A literal backslash before a real reference must not escape it.
   const characters = line.split('').map((c, i) => c === '&' ? '&amp;'
+    : c === '[' && footnoteRefAt(line, i) ? '&#91;'
+    : c === '\\' && line.startsWith('[^', i + 1) ? '&#92;'
     : c === '<' ? (line.startsWith('<}', i + 1) || line[i - 1] === '<' && line[i + 1] === '}' ? c : '&lt;')
       : c === '>' ? (line[i - 1] === '~' || line[i - 1] === '{' && line[i + 1] === '>' || line.startsWith('{>', i - 2) ? c : '&gt;')
         : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
@@ -13613,7 +13626,7 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
             ? { ...item, formatting: { ...item.formatting, bold: false } }
             : item)
           : runs, true), false);
-        const html = renderHtmlCellParagraph(items);
+        const html = renderHtmlCellParagraph(items, renderOpts?.noteLabels);
         if (html !== undefined) {
           paragraphs.push(html);
           continue;
@@ -17187,7 +17200,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -17285,6 +17298,19 @@ function buildMarkdownOnce(
     ? new Set(writtenAt.flatMap((at, index) => at !== undefined && tables.has(at) ? [index] : []))
     : tables ?? undefined;
   const embedDirectiveMapping = settingsRead(options?.embedDirectiveMapping);
+  // Restoring the directive omits any note Word added to the embedded
+  // data. Keep its definition and tell the author which reference was lost.
+  const notes = options?.notes;
+  if (check && notes?.lostInEmbeds && embedDirectiveMapping) {
+    for (const index of embedDirectiveMapping.keys()) {
+      const table = tablesRead[Number(index)];
+      if (!table) continue;
+      for (const ref of noteReferences([{ type: 'table', rows: table.rows }])) {
+        const label = notes.assignedLabels.get(ref.noteKind + ':' + ref.noteId);
+        if (label) notes.lostInEmbeds.add(label);
+      }
+    }
+  }
   // How many tables the body and each note have with each first row and
   // text, which the HTML export wrote around one goes to no other while
   // it's there (see renderTableOrFallback), but one written as its embed
@@ -22034,6 +22060,7 @@ export async function convertDocx(
   // comments are on code
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
+  const lostInEmbeds = new Set<string>();
   let markdown = buildMarkdown(docContent, comments, {
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
@@ -22056,7 +22083,7 @@ export async function convertDocx(
     pipeTableMaxLineWidth: resolvedPipeTableMaxLineWidth,
     gridTableMaxLineWidth: resolvedGridTableMaxLineWidth,
     commentIdMapping,
-    notes: notesMap.size > 0 ? { map: notesMap, assignedLabels } : undefined,
+    notes: notesMap.size > 0 ? { map: notesMap, assignedLabels, lostInEmbeds } : undefined,
     codeBlockLangs: codeBlockLangMapping,
     noteCodeBlockStarts,
     blockquoteGaps: byReadGroup(blockquoteGapMapping, quoteGroups, 'between', derivedBlockquoteGaps) ?? derivedBlockquoteGaps,
@@ -22343,6 +22370,7 @@ export async function convertDocx(
   markdown = markdown.slice(0, end) + '\n';
 
   return { markdown, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+    ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
     ...[...inputs.comments.values()].some(comment => comment.markersBroken)

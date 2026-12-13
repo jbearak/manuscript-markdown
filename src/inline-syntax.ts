@@ -36,6 +36,15 @@ function idEnd(src: string, from: number, max: number): number {
   return end;
 }
 
+/** A note reference in Markdown or the source text of an HTML cell.
+ *  Stop at the first non-label character so a run of [^[^[^ takes linear time. */
+export function footnoteRefAt(src: string, start: number, max = src.length): { label: string; end: number } | undefined {
+  if (start + 2 >= max || !src.startsWith('[^', start)) return undefined;
+  const end = idEnd(src, start + 2, max);
+  if (end >= max || end === start + 2 || src[end] !== ']') return undefined;
+  return { label: src.slice(start + 2, end), end: end + 1 };
+}
+
 /** The CriticMarkup span, range marker or comment body with an ID at
  *  `start`, which ends by the state's posMax. A comment's closer is the
  *  <<} that matches its opener, past those of its replies. */

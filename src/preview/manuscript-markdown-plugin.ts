@@ -42,7 +42,7 @@ import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
-import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
+import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
 import { diagramFigure, diagramSize, sizedScale, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
 import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from '../mermaid/info';
@@ -2917,7 +2917,9 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions, state.src.length - body.length)
       : { output: rNotes.output, map: LineMap.identity() };
     const r1 = preprocessGridTablesWithMap(r0.output, env.gridSources);
-    const rNumber = formatTableNumbersWithMap(r1.output, {
+    // The language server needs source columns. Formatting a number in
+    // one HTML cell would shift every reference after it on that line.
+    const rNumber = env.manuscriptPart ? { output: r1.output, map: LineMap.identity() } : formatTableNumbersWithMap(r1.output, {
       digits: metadata.tableDigits,
       decimalMark: metadata.tableDecimalMark,
       digitGrouping: metadata.tableDigitGrouping,
@@ -3407,7 +3409,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   };
   md.renderer.rules.html_block = (tokens, idx) => {
     const token = tokens[idx];
-    const content = token.content || '';
+    const content = renderHtmlCellReferences(token);
     if (isGfmDisallowedRawHtml(content)) {
       return '<p>' + escapeHtmlText(content) + '</p>\n';
     }

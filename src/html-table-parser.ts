@@ -57,8 +57,9 @@ export function embedWhitespaceStyle(html: string): string {
 }
 
 export interface HtmlTableRun {
-  type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment'; // paragraph: the gap between two of a cell's <p>s
+  type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment' | 'footnote_ref'; // paragraph: the gap between two of a cell's <p>s
   text: string;
+  note?: { label: string; offset: number; inLink: boolean }; // offset in the original HTML block, before whitespace and entities change
   html?: string; // a text run's text as the HTML writes it, where a character reference makes the two differ, but for a <pre>'s
   bold?: boolean;
   italic?: boolean;
@@ -210,7 +211,7 @@ export function htmlTableEnd(html: string, start: number): number | undefined {
   return undefined;
 }
 
-interface HtmlElement { name: string; attrs: string; content: string; start: number; end: number }
+interface HtmlElement { name: string; attrs: string; content: string; start: number; from: number; end: number }
 
 /** Read one level of a flat table in order. Only tags that htmlPieceAt
  *  reads on their own can end an element, so a <td> in a comment, a
@@ -222,7 +223,7 @@ function htmlElements(html: string, name: RegExp, comments?: string[], implicitE
   const close = (to: number, end: number) => {
     if (!open) return;
     const { name, start, from } = open;
-    elements.push({ name, attrs: html.slice(start + 1 + name.length, from - 1), content: html.slice(from, to), start, end });
+    elements.push({ name, attrs: html.slice(start + 1 + name.length, from - 1), content: html.slice(from, to), start, from, end });
     open = undefined;
   };
   for (let at = 0; at < html.length;) {
@@ -251,7 +252,11 @@ function htmlElements(html: string, name: RegExp, comments?: string[], implicitE
   return elements;
 }
 
-export function extractHtmlTables(html: string): HtmlTableMeta[] {
+// Only manuscript source has notes. Readers of data and rendered HTML
+// (including the spreadsheet bundles) need no Markdown parser.
+type CellNoteReader = (text: string, start: number) => { label: string; end: number } | undefined;
+
+export function extractHtmlTables(html: string, readNote?: CellNoteReader): HtmlTableMeta[] {
   const tables: HtmlTableMeta[] = [];
   // Regex-based extraction intentionally does not support nested <table> blocks.
   // This parser targets simple manuscript tables (<table>/<tr>/<th>/<td>).
@@ -261,7 +266,10 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
   for (const table of htmlElements(html, /^<(table)(?=[\s/>])/i)) {
     const attrs = table.attrs;
     const comments: string[] = [];
-    const rows = extractHtmlTableRows(table.content, comments);
+    // A spreadsheet or other embed holds data, even when it looks like a note.
+    const embed = extractAttr(attrs, 'data-embed-idx')?.trim();
+    const embedIdx = embed && /^\d+$/.test(embed) && Number.isSafeInteger(Number(embed)) ? Number(embed) : undefined;
+    const rows = extractHtmlTableRows(table.content, comments, table.from, embedIdx === undefined ? readNote : undefined);
     // Invariant: only tables with rows are returned to callers, or with
     // comments that hide all of them, which a caller can't drop unseen.
     if (rows.length > 0 || comments.length > 0) {
@@ -277,8 +285,7 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
       const widths = attr('data-col-widths')?.trim();
       const parsed = widths && parseColWidthsAttr(widths);
       if (parsed) meta.colWidths = parsed;
-      const embed = attr('data-embed-idx')?.trim();
-      if (embed && /^\d+$/.test(embed) && Number.isSafeInteger(Number(embed))) meta.embedIdx = Number(embed);
+      if (embedIdx !== undefined) meta.embedIdx = embedIdx;
       const digits = parseTableDigits(attr('data-digits') ?? '');
       if (digits !== undefined) meta.digits = digits;
       const decimal = parseTableDecimalMark(attr('data-decimal-mark') ?? '');
@@ -291,7 +298,7 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
   return tables;
 }
 
-function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableRow[] {
+function extractHtmlTableRows(tableHtml: string, comments: string[], base: number, readNote?: CellNoteReader): HtmlTableRow[] {
   const rows: HtmlTableRow[] = [];
   let spanEnd = 0;
   // Where the table's <thead> groups are, whose rows are its header rows
@@ -300,7 +307,7 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
   // Similarly, nested <tr> structures are out of scope for this lightweight parser.
   // Not one in a comment, as for a table (see extractHtmlTables).
   for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments, NEXT_ROW)) {
-    const cells = extractHtmlTableCells(row.content, comments);
+    const cells = extractHtmlTableCells(row.content, comments, base + row.from, readNote);
     // A row with no cells of its own still counts toward a rowspan.
     // Dropping it would move the merge into the following row.
     if (cells.length > 0 || rows.length < spanEnd) {
@@ -329,7 +336,7 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
   return rows;
 }
 
-function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlTableCell & { isHeader: boolean }> {
+function extractHtmlTableCells(rowHtml: string, comments: string[], base: number, readNote?: CellNoteReader): Array<HtmlTableCell & { isHeader: boolean }> {
   const cells: Array<HtmlTableCell & { isHeader: boolean }> = [];
   // Nested table-cell tags are not supported; this matches flat <th>/<td> content only.
   // Not one in a comment, as for a table (see extractHtmlTables).
@@ -337,7 +344,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
     const isHeader = cell.name.toLowerCase() === 'th';
     const attrs = cell.attrs;
     const style = extractAttr(attrs, 'style');
-    const runs = parseHtmlCellRuns(cell.content, style === EMBED_WHITESPACE);
+    const runs = parseHtmlCellRuns(cell.content, style === EMBED_WHITESPACE, base + cell.from, readNote);
     const colspan = parseInt(extractAttr(attrs, 'colspan') ?? '', 10) || undefined;
     const rowspan = parseInt(extractAttr(attrs, 'rowspan') ?? '', 10) || undefined;
     const kind = parseHtmlTableCellSourceKind(extractAttr(attrs, 'data-mm-kind'));
@@ -418,7 +425,7 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
   return span && { opener: span[0], closer: span[1], type: span[2] };
 }
 
-export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): HtmlTableRun[] {
+export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base = 0, readNote?: CellNoteReader): HtmlTableRun[] {
   const runs: HtmlTableRun[] = [];
   // Count tags that give the same format, so </b> inside <strong>
   // leaves the rest of the strong text bold.
@@ -430,6 +437,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): Htm
   let superscript = 0;
   let subscript = 0;
   let href: string | undefined;
+  let inLink = false;
   // Whether the next text starts an <a>
   let linkStart = false;
 
@@ -482,7 +490,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): Htm
     ...(superscript ? { superscript: true } : {}),
     ...(subscript ? { subscript: true } : {}),
   });
-  const emitText = (rawText: string) => {
+  const emitText = (rawText: string, note?: HtmlTableRun['note']) => {
     if (pre) {
       emitPreformatted(rawText);
       return;
@@ -497,12 +505,30 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): Htm
     if (!text) return;
     startContent();
     pushRun({
-      type: 'text', text,
+      type: note ? 'footnote_ref' : 'text', text,
+      ...(note ? { note } : {}),
       ...formatting(),
       ...(href ? { href } : {}),
       ...(href && linkStart ? { linkStart: true as const } : {}),
     });
     linkStart = false;
+  };
+  // Read notes only in ordinary cell text, before decoding entities. Raw
+  // elements, comments and attributes never pass here. Split before trimming
+  // so the spaces on either side belong to their respective text runs.
+  const emitCellText = (from: number, end: number) => {
+    const text = cellHtml.slice(from, end);
+    let last = 0;
+    if (readNote && !code && !pre) {
+      for (let at = text.indexOf('[^'); at !== -1; at = text.indexOf('[^', at + 2)) {
+        const ref = readNote(text, at);
+        if (!ref) continue;
+        if (last < at) emitText(text.slice(last, at));
+        emitText(text.slice(at, ref.end), { label: ref.label, offset: base + from + at, inLink });
+        last = ref.end;
+      }
+    }
+    if (last < text.length) emitText(text.slice(last));
   };
   // A line break, in the formatting around it, as text, which Word shows on
   // it, as an underline, as export reads a line break in Markdown, and in an
@@ -543,7 +569,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): Htm
 
   while ((match = tagRegex.exec(cellHtml)) !== null) {
     // Emit any text before this tag
-    if (match.index > lastIndex) emitText(cellHtml.slice(lastIndex, match.index));
+    if (match.index > lastIndex) emitCellText(lastIndex, match.index);
     lastIndex = match.index + match[0].length;
     preStart = false;
 
@@ -580,6 +606,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): Htm
     } else if (tag === 'sub') {
       subscript = Math.max(0, subscript + change);
     } else if (tag === 'a') {
+      inLink = !isClose;
       if (!isClose) {
         href = linkHref(attrs);
         linkStart = true;
@@ -613,7 +640,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): Htm
   }
 
   // Emit any trailing text
-  if (lastIndex < cellHtml.length) emitText(cellHtml.slice(lastIndex));
+  if (lastIndex < cellHtml.length) emitCellText(lastIndex, cellHtml.length);
 
   // Trim leading/trailing whitespace from the run sequence. Runs hold the
   // source text until here, so whitespace written as a character reference,

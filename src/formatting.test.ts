@@ -1661,6 +1661,11 @@ describe('HTML table support for Expand/Compact Table', () => {
     }, [])),
   })));
 
+  it('keeps an HTML cell’s live note when converting to a pipe table', () => {
+    const html = '<table><tr><th>H</th></tr><tr><td>a[^n]</td></tr></table>';
+    expect(compactTable(html).newText).toBe('| H |\n| --- |\n| a[^n] |');
+  });
+
   it.each([
     ['a note reference', '&#91;^1] note', '| \\[^1] note |'],
     ['emphasis', '*a* _b_ **c** __d__ ~~s~~', '| \\*a\\* \\_b\\_ \\*\\*c\\*\\* \\_\\_d\\_\\_ \\~\\~s\\~\\~ |'],
