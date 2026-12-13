@@ -317,10 +317,15 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   if (/(?:^|\D),\d/.test(text)) return text;
   const tokens = [...text.matchAll(NUMERIC_TOKEN_RE)];
   if (tokens.length === 0) return text;
-	if (/^\s*\d+(?:\s*,\s*\d+){2,}\s*$/.test(text)) {
-		warnings.push('Ambiguous numeric table cell left unchanged: ' + text.trim());
-		return text;
-	}
+  // Don't round (1,2,3) as 1.2 followed by 3, or 1,23,456.80 as
+  // 1.23 followed by 456.80. A decimal point after regular thousands
+  // groups disambiguates 1,234,567.89. Start only at a digit run's start.
+  for (const run of text.matchAll(/(?<!\d)\d+(?:\s*,\s*[+-]?\d+){2,}/g)) {
+    const end = run.index + run[0].length;
+    if (/^[.·]\d/.test(text.slice(end, end + 2)) && /^\d{1,3}(?:,\d{3})+$/.test(run[0])) continue;
+    warnings.push('Ambiguous numeric table cell left unchanged: ' + text.trim());
+    return text;
+  }
   // A date can be parenthesized or one end of a range. Don't take
   // part of a decimal range or a pair of fractions (1/2-3/4) for one.
   if (/^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s*$/.test(text)
