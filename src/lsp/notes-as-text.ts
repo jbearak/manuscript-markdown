@@ -1,47 +1,55 @@
-// A note's definition's label, at the start of its line
-const NOTE_DEFINITION_RE = /^\[\^[a-zA-Z0-9_-]+\]:/;
+import { computeCodeRegions, computeLineStarts, computeMarkdownRegions, mergeRegions, type CodeRegion } from '../code-regions';
+import { extractFootnoteDefinitions } from '../md-to-docx-parse';
+import { normalizeNewlines } from '../newlines';
 
 /**
- * `text` with each note's definition text, as
- * export reads it (see extractFootnoteDefinitions in md-to-docx.ts): its
- * label, as `[^1]:`, and the note's indent of each line of it that starts
- * a block of it, after a blank line, as no-break spaces, which markdown-it
- * reads as text, not a link's definition or code, after the line's own
- * indent, as code's. Each line keeps its length.
+ * Read the blocks of each note from column zero, as export does. A fence
+ * can start on the definition line and ends at the latest with its note
+ * (CommonMark §§4.4–4.5). Mask code before replacing the label and indent
+ * with no-break spaces, which would make a fence ordinary paragraph text.
+ * Keep every line's length, including the CR of CRLF.
  */
-export function notesAsText(text: string): string {
+export function notesAsText(text: string, code?: CodeRegion[]): string {
 	if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) return text;
-	// Keep CRLF two characters wide for lookups in the original document.
 	const lines = text.replace(/\r(?!\n)/g, '\n').split('\n');
-	let inNote = false;
-	for (let i = 0; i < lines.length; i++) {
-		const definition = NOTE_DEFINITION_RE.exec(lines[i]);
-		if (definition) {
-			lines[i] = '\u00A0'.repeat(definition[0].length) + lines[i].slice(definition[0].length);
-			inNote = true;
-			continue;
-		}
-		if (!inNote) continue;
-		const indent = /^(?: {4}|\t)/.exec(lines[i]);
-		if (indent) {
-			// Its indent past the note's, as code's, then the note's
-			if (i > 0 && lines[i - 1].trim() === '') {
-				const rest = lines[i].slice(indent[0].length);
-				const own = /^[ \t]*/.exec(rest)![0];
-				lines[i] = own + '\u00A0'.repeat(indent[0].length) + rest.slice(own.length);
+	const offsets = code && computeLineStarts(text);
+	extractFootnoteDefinitions(normalizeNewlines(text), (label, body, first) => {
+		const blocks = /\n|^[ \t]|~~~|```/.test(body)
+			? computeMarkdownRegions(body, { inlineCode: false, html: 'all', exportQuotes: true }).blockCodeRegions
+			: [];
+		let block = 0;
+		let at = 0;
+		let line = first;
+		for (const row of body.split('\n')) {
+			while (block < blocks.length && blocks[block].end <= at) block++;
+			const source = lines[line];
+			if (block < blocks.length && blocks[block].start <= at) {
+				const width = source.length - (source.endsWith('\r') ? 1 : 0);
+				if (code && offsets && width) code.push({ start: offsets[line], end: offsets[line] + width });
+				lines[line] = ' '.repeat(width) + source.slice(width);
+			} else if (line === first) {
+				const length = label.length + 4; // [^label]:
+				lines[line] = '\u00A0'.repeat(length) + source.slice(length);
+			} else if (lines[line - 1].trim() === '') {
+				// Leave the line's own indentation before the note's.
+				const indent = /^(?: {4}|\t)/.exec(source);
+				if (indent) {
+					const rest = source.slice(indent[0].length);
+					const own = /^[ \t]*/.exec(rest)![0];
+					lines[line] = own + '\u00A0'.repeat(indent[0].length) + rest.slice(own.length);
+				}
 			}
-			continue;
+			at += row.length + 1;
+			line++;
 		}
-		// A blank line goes on in the note where an indented line is next
-		if (lines[i].trim() === '') {
-			let next = i + 1;
-			while (next < lines.length && lines[next].trim() === '') next++;
-			if (next < lines.length && /^(?: {4}|\t)/.test(lines[next])) {
-				i = next - 1;
-				continue;
-			}
-		}
-		inNote = false;
-	}
+	});
 	return lines.join('\n');
+}
+
+/** For completion, navigation and decorations. A note's four-space
+ * continuation indent alone doesn't make its prose code. */
+export function documentCodeRegions(text: string): CodeRegion[] {
+	const blocks: CodeRegion[] = [];
+	const regions = computeCodeRegions(notesAsText(text, blocks));
+	return blocks.length ? mergeRegions([...regions, ...blocks]) : regions;
 }

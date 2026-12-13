@@ -11,12 +11,12 @@
 // image's alt text, and a citation's brackets over lines are read as export
 // reads them.
 
-import { notesAsText } from './notes-as-text';
+import { documentCodeRegions, notesAsText } from './notes-as-text';
 import MarkdownIt from 'markdown-it';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import type Token from 'markdown-it/lib/token.mjs';
 import { deLazifyBlockquotesWithLines } from '../block-preprocess';
-import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
+import { computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
 import { maskFrontmatter } from '../frontmatter';
 import { CROSS_REF_AFTER_RE, crossRefLabel } from '../citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from '../math-delimiters';
@@ -46,7 +46,7 @@ export interface CrossRefUsage {
 /** `text` with its code and frontmatter as spaces, its offsets kept */
 function scannable(text: string): string {
 	const masked = maskFrontmatter(text);
-	const regions = computeCodeRegions(masked);
+	const regions = documentCodeRegions(masked);
 	if (regions.length === 0) return masked;
 	let out = '';
 	let at = 0;
@@ -546,7 +546,7 @@ export function getCrossRefCompletionContext(text: string, offset: number): Cros
 	if (!begun || text.charAt(replaceStart - 1) !== '@') return undefined;
 	const before = text.charAt(replaceStart - 2);
 	if (before !== '[' && CROSS_REF_AFTER_RE.test(before)) return undefined;
-	if (isInsideCodeRegion(replaceStart - 1, computeCodeRegions(text))) return undefined;
+	if (isInsideCodeRegion(replaceStart - 1, documentCodeRegions(text))) return undefined;
 	return { replaceStart, prefix };
 }
 

@@ -1,6 +1,8 @@
 import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { documentEmbeds } from '../embed-link-provider';
+import { extractFootnoteDefinitions } from '../md-to-docx-parse';
+import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES } from '../embed-preprocess';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
@@ -186,11 +188,18 @@ function publishDiagnostics(uri: string): void {
 	connection.sendDiagnostics({ uri, diagnostics: [...citekey, ...frontmatter, ...orientation, ...embed, ...tableNumbers, ...bibKeys, ...crossRefs] });
 }
 
+interface LocatedBibData extends ParsedBibData {
+	/** Keep the URI with its positions. A second lookup could select another editor. */
+	openUri?: string;
+}
+
 interface OpenDocBibCache {
 	version: number;
-	data: ParsedBibData;
+	data: LocatedBibData;
 }
-const openDocBibCache = new Map<string, OpenDocBibCache>();
+// The same file can have two open paths with independent unsaved edits
+// and identical version numbers. Cache the editor that supplied the text.
+const openDocBibCache = new WeakMap<TextDocument, OpenDocBibCache>();
 
 // canonical bib path → set of markdown doc URIs
 const bibReverseMap = new Map<string, Set<string>>();
@@ -773,7 +782,7 @@ connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promi
 		if (!bibData) {
 			continue;
 		}
-		const uri = (await findOpenDocumentForPath(documents, bibPath, open))?.uri ?? fsPathToUri(bibPath);
+		const uri = bibData.openUri ?? fsPathToUri(bibPath);
 		const doc = bibData.positions;
 		for (const match of findBibKeyMatches(bibData, params.query, MAX_WORKSPACE_SYMBOLS - symbols.length)) {
 			symbols.push(SymbolInformation.create(
@@ -899,7 +908,7 @@ function validateOrientationDirectives(doc: TextDocument): void {
 }
 
 function validateTableNumbers(doc: TextDocument): void {
-	const text = doc.getText();
+	const text = normalizeNewlines(doc.getText());
 	const { metadata } = parseFrontmatter(text);
 	const masked = maskFrontmatter(text);
 	const documentFormat = {
@@ -908,26 +917,42 @@ function validateTableNumbers(doc: TextDocument): void {
 		digitGrouping: metadata.tableDigitGrouping,
 	};
 	const documentFormatError = validateTableNumberFormat(documentFormat);
-	const directResult = formatTableNumbers(masked, documentFormat);
-	const gridInput = preprocessGridTablesWithSourceMap(masked);
-	const gridResult = formatTableNumbers(gridInput.output, documentFormat);
-	const gridWarnings = gridResult.warningDetails.flatMap(warning => {
-		const mapping = gridTableSourceAt(gridInput.sourceMap, warning.start, warning.end);
-		return mapping ? [{ message: warning.message, start: mapping.sourceStart, end: mapping.sourceEnd }] : [];
-	});
-	const seen = new Set<string>();
-	const diagnostics = [...directResult.warningDetails, ...gridWarnings].flatMap(warning => {
-		if (warning.message === documentFormatError) return [];
-		const key = warning.message + '\0' + warning.start + '\0' + warning.end;
-		if (seen.has(key)) return [];
-		seen.add(key);
-		return [{
-			severity: DiagnosticSeverity.Warning,
-			range: Range.create(doc.positionAt(warning.start), doc.positionAt(warning.end)),
-			message: warning.message,
-			source: 'manuscript-markdown',
-		}];
-	});
+	// As on export, a grid ends an adjacent pipe table and each note
+	// starts at column zero. Map warnings through both transformations.
+	const { cleaned, lines, definitions, starts } = extractFootnoteDefinitions(masked);
+	const written = masked.split('\n');
+	const diagnostics: Diagnostic[] = [];
+	const check = (part: string, original: (line: number) => number, links?: Record<string, unknown>) => {
+		const grid = preprocessGridTablesWithSourceMap(part);
+		const result = formatTableNumbers(grid.output, documentFormat, undefined, links);
+		if (!result.warningDetails.length) return result.linkDefinitions;
+
+		const rows = part.split('\n');
+		const source = TextDocument.create(doc.uri, 'markdown', doc.version, part);
+		const output = grid.sourceMap.length ? TextDocument.create(doc.uri, 'markdown', doc.version, grid.output) : source;
+		const position = (offset: number, inGrid: boolean) => {
+			const pos = (inGrid ? source : output).positionAt(offset);
+			const row = inGrid ? pos.line : grid.lines[pos.line];
+			const line = original(row);
+			// Restore the note label or continuation indent on this line.
+			return Position.create(line, written[line].length - rows[row].length + pos.character);
+		};
+		const seen = new Set<string>();
+		for (const { message, start, end } of result.warningDetails) {
+			if (message === documentFormatError) continue;
+			const key = message + '\0' + start + '\0' + end;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const table = gridTableSourceAt(grid.sourceMap, start, end);
+			const range = Range.create(position(table?.sourceStart ?? start, !!table), position(table?.sourceEnd ?? end, !!table));
+			diagnostics.push({ severity: DiagnosticSeverity.Warning, range, message, source: 'manuscript-markdown' });
+		}
+		return result.linkDefinitions;
+	};
+	const links = check(cleaned, line => lines[line]);
+	for (const [label, body] of definitions) {
+		if (/[|<]/.test(body)) check(body, line => starts.get(label)! + line, links);
+	}
 	tableNumberDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
@@ -1149,7 +1174,6 @@ function invalidateBibCache(uri: string): void {
 	if (fsPath) {
 		const key = canonicalizeFsPath(fsPath);
 		bibCache.delete(key);
-		openDocBibCache.delete(key);
 	}
 }
 
@@ -1257,16 +1281,16 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 	}
 }
 
-async function getBibDataForPath(bibPath: string, open?: OpenDocumentIndex): Promise<ParsedBibData | undefined> {
+async function getBibDataForPath(bibPath: string, open?: OpenDocumentIndex): Promise<LocatedBibData | undefined> {
 	const cacheKey = await canonicalizeFsPathAsync(bibPath);
 	const openDoc = await findOpenDocumentForPath(documents, bibPath, open);
 	if (openDoc) {
-		const cached = openDocBibCache.get(cacheKey);
+		const cached = openDocBibCache.get(openDoc);
 		if (cached && cached.version === openDoc.version) {
 			return cached.data;
 		}
-		const data = parseBibDataFromText(bibPath, openDoc.getText());
-		openDocBibCache.set(cacheKey, { version: openDoc.version, data });
+		const data = { ...parseBibDataFromText(bibPath, openDoc.getText()), openUri: openDoc.uri };
+		openDocBibCache.set(openDoc, { version: openDoc.version, data });
 		return data;
 	}
 
@@ -1295,7 +1319,7 @@ async function resolveSymbolAtPosition(uri: string, position: Position): Promise
 			return undefined;
 		}
 		const text = doc.getText();
-		const key = findCitekeyAtOffset(text, doc.offsetAt(position));
+		const key = findCitekeyAtOffset(doc, doc.offsetAt(position));
 		if (!key) {
 			return undefined;
 		}
@@ -1399,7 +1423,7 @@ async function getDefinitionLocationForKey(key: string, bibPath: string): Promis
 	if (startOffset === undefined) {
 		return undefined;
 	}
-	const bibUri = (await findOpenDocumentForPath(documents, bibPath))?.uri ?? fsPathToUri(bibPath);
+	const bibUri = bibData.openUri ?? fsPathToUri(bibPath);
 	const bibDoc = bibData.positions;
 	const start = bibDoc.positionAt(startOffset);
 	const end = bibDoc.positionAt(startOffset + key.length);
@@ -1410,7 +1434,9 @@ async function findReferencesForKey(key: string, targetBibPath: string): Promise
 	// The same-named manuscript is a candidate even when closed. Prefer the
 	// editor's copy, including an unsaved edit or a differently encoded URI.
 	const sameBase = targetBibPath.replace(/\.bib$/i, '.md');
-	const same = await findOpenDocumentForPath(documents, sameBase) ?? await getTextDocument(fsPathToUri(sameBase), 'markdown');
+	const openSame = await findOpenDocumentForPath(documents, sameBase);
+	const same = openSame ?? await getTextDocument(fsPathToUri(sameBase), 'markdown');
+	const fromDisk = !openSame && same && !documents.get(same.uri) ? same : undefined;
 	const candidates = new Set<TextDocument>();
 	if (same) candidates.add(same);
 	const target = await canonicalizeFsPathAsync(targetBibPath);
@@ -1435,9 +1461,10 @@ async function findReferencesForKey(key: string, targetBibPath: string): Promise
 			// that resolves wins over a same-name file even if both have this key.
 			const paired = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths);
 			const pairs = !!paired && await canonicalizeFsPathAsync(paired) === target;
+			if (documents.get(doc.uri) !== (doc === fromDisk ? undefined : doc)) break;
 			if (doc.version !== version) continue;
 			if (pairs) {
-				for (const usage of findUsagesForKey(text, key)) {
+				for (const usage of findUsagesForKey(doc === fromDisk ? text : doc, key)) {
 					locations.push(Location.create(doc.uri, Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))));
 				}
 			}

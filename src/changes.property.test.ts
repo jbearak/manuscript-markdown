@@ -2,6 +2,8 @@
 
 import { describe, test, expect } from 'bun:test';
 import fc from 'fast-check';
+import { extractAllDecorationRanges, dropRangesInCode } from './highlight-colors';
+import { documentCodeRegions } from './lsp/notes-as-text';
 import { changeCommands } from './changes';
 import { navigationMatches } from './navigation-matches';
 import { blankCodeRegions, computeCodeRegions, overlapsCodeRegion } from './code-regions';
@@ -108,4 +110,12 @@ describe('Property 6: Navigation cache correctness and idempotence', () => {
 			expect(open(after, uri + '/other', version + 1).matches()).toEqual(expected);
 		}));
 	});
+});
+
+test('navigates to and decorates changes in a note continuation outside its fenced example', () => {
+	const text = 'A[^n]\r\n\r\n[^n]: Example\r\n\r\n    ~~~\r\n    {++sample++}\r\n    ~~~\r\n\r\n    {++change++}';
+	expect(open(text).matches().map(r => text.slice(r.start.offset, r.end.offset))).toEqual(['{++change++}']);
+	const decorations = extractAllDecorationRanges(text, 'yellow');
+	dropRangesInCode(decorations, documentCodeRegions(text));
+	expect(decorations.additions.map(r => text.slice(r.start, r.end))).toEqual(['change']);
 });

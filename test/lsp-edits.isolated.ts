@@ -1,7 +1,7 @@
 // Run in its own process because Bun's module mocks affect subsequent suites.
 // Call the server's handlers directly so an edit can land at a specific await.
 import { test, expect, mock, afterAll } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -112,3 +112,46 @@ test('workspace symbols use an unsaved alias opened between bibliography lookups
 	expect(symbols.map((s: lsp.SymbolInformation) => s.name)).toEqual(['key', 'unsaved']);
 	expect(symbols[1].location.uri).toBe(alias);
 });
+
+test('two open paths to the same bibliography can have different edits at the same version', async () => {
+	if (process.platform === 'win32') return;
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const path = join(directory, 'source.bib');
+	const alias = join(directory, 'alias.bib');
+	writeFileSync(path, '@book{saved, title={Saved}}');
+	symlinkSync(path, alias);
+	const open = (file: string, key: string) => handlers.onDidOpenTextDocument({
+		textDocument: { uri: pathToFileURL(file).href, languageId: 'bibtex', version: 1, text: '@book{' + key + ', title={' + key + '}}' },
+	});
+	const hover = async (file: string) => (await handlers.onHover({
+		textDocument: { uri: pathToFileURL(file).href }, position: { line: 0, character: 7 },
+	})).contents.value;
+	open(path, 'original');
+	open(alias, 'alternate');
+	expect(await hover(path)).toContain('original');
+	expect(await hover(alias)).toContain('alternate');
+	expect(await hover(path)).toContain('original');
+	handlers.onShutdown();
+});
+
+for (const eol of ['\r\n', '\r']) {
+	test('number warnings point to each original table in notes and the body ' + JSON.stringify(eol), async () => {
+		const lines = [
+			'---', 'table-digits: 2', '---', '', 'Study[^a][^b]', '',
+			'[^a]: Example', '', '    ~~~', '    | V |', '    |---|', '    | 9,8,7 |', '    ~~~', '',
+			'    | V |', '    |---|', '    | 1,2,3 |',
+			'    +-------+', '    | Value |', '    +=======+', '    | 4,5,6 |', '    +-------+', '',
+			'[^b]: <table><tr><td>2,3,4</td></tr></table>', '',
+			'| Body |', '|---|', '| 7,8,9 |',
+		];
+		doc = TextDocument.create(uri, 'markdown', 10, lines.join(eol));
+		await server._runValidationPipeline(doc);
+		const warnings = sent.at(-1)!.diagnostics.filter(d => d.message.startsWith('Ambiguous numeric')).sort((a, b) => a.range.start.line - b.range.start.line);
+		expect(warnings.map(d => [d.message.slice(-5), doc.getText(d.range)])).toEqual([
+			['1,2,3', lines.slice(14, 17).join(eol).slice(4)],
+			['4,5,6', lines.slice(17, 22).join(eol).slice(4)],
+			['2,3,4', lines[23].slice(6)],
+			['7,8,9', lines.slice(25).join(eol)],
+		]);
+	});
+}
