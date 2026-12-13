@@ -911,6 +911,15 @@ describe('getAccessLinksForEntry', () => {
 });
 
 describe('findBibFieldLinkAtLine — url field', () => {
+	test('keeps a quoted search and a final brace group in the URL just as on the entry', () => {
+		const field = 'url = {https://example.org/search?q="study"&id={23}},';
+		const entry = parseBibDataFromText('/project/paper.bib', '@misc{k, ' + field + '}').entries.get('k')!;
+		const link = findBibFieldLinkAtLine(field);
+		expect(link?.value).toBe('https://example.org/search?q="study"&id={23}');
+		expect(getAccessLinksForEntry(entry)).toEqual([link!]);
+		expect(findBibFieldLinkAtLine('url = {https://example.org/{unfinished}')).toBeUndefined();
+	});
+
 	test('detects url with brace delimiters', () => {
 		const result = findBibFieldLinkAtLine('  url = {https://example.com/paper},');
 		expect(result).toBeDefined();
@@ -1052,6 +1061,19 @@ describe('parseFileFieldValue', () => {
 });
 
 describe('findBibFileFieldAtLine', () => {
+	test('keeps attachments after quoted titles and grouped characters in the file field', () => {
+		for (const field of [
+			'file = {Doe - "Study":docs/Study.pdf:PDF;Appendix:docs/Methods {2}.pdf:PDF},',
+			'file = "Doe - {"Study"}:docs/Study.pdf:PDF;Appendix:docs/Methods {2}.pdf:PDF",',
+		]) {
+			const entry = parseBibDataFromText('/project/paper.bib', '@misc{k, ' + field + '}').entries.get('k')!;
+			const files = findBibFileFieldAtLine(field);
+			expect(files?.map(f => f.filePath)).toEqual(['docs/Study.pdf', 'docs/Methods {2}.pdf']);
+			expect(files).toEqual(getFileEntriesForEntry(entry));
+		}
+		expect(findBibFileFieldAtLine('file = {Missing "end"')).toBeUndefined();
+	});
+
 	test('detects file field with brace delimiters', () => {
 		const result = findBibFileFieldAtLine('  file = {Paper.pdf:/path/to/paper.pdf:PDF},');
 		expect(result).toBeDefined();
