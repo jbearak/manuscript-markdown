@@ -11093,9 +11093,12 @@ function isSubstitutionItem(item: ContentItem | undefined): item is Substitution
   return !!item && (item.type === 'text' || item.type === 'citation' || item.type === 'math' || item.type === 'footnote_ref');
 }
 
-/** A note reference as Markdown, under the label import assigned its note. */
+/** A note reference as Markdown, under the label import assigned its note,
+ *  or, for a reference to no note, its Word ID with each character a label
+ *  can't hold (see footnoteRefAt) as _, so no markup or HTML comes of it,
+ *  in text or in an HTML cell */
 function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabels?: Map<string, string>): string {
-  return '[^' + (noteLabels?.get(item.noteKind + ':' + item.noteId) ?? item.noteId) + ']';
+  return '[^' + (noteLabels?.get(item.noteKind + ':' + item.noteId) ?? (item.noteId.replace(/[^a-zA-Z0-9_-]/g, '_') || '_')) + ']';
 }
 
 /** A citation as Markdown, its keys in brackets, as export reads it there

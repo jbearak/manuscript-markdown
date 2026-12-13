@@ -152,6 +152,20 @@ describe('Values a .docx stores for import to write back', () => {
     expect(md).toContain('[^1]: note');
   });
 
+  test("a reference to no note writes its Word ID with no markup, in text and in an HTML cell", async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const source = '<table><tr><th colspan="2">h</th></tr><tr><td>a[^n]</td><td>b</td></tr></table>\n\nText.[^m]\n\n[^n]: note\n[^m]: other\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(source)).docx);
+    const body = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', body.replace('<w:footnoteReference w:id="1"/>', '<w:footnoteReference w:id="x&lt;b&gt;y"/>')
+      .replace('<w:footnoteReference w:id="2"/>', '<w:footnoteReference w:id="&lt;i&gt;"/>'));
+    const md = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    expect(md).not.toContain('<b>');
+    expect(md).not.toContain('<i>');
+    expect(md).toContain('<p>a[^x_b_y]</p>');
+    expect(md).toContain('Text.[^_i_]');
+  });
+
   test("a Mermaid diagram's info string with a line end closes no fence", async () => {
     const { diagramSource } = await import('./mermaid/source');
     const svg = '<svg><mm:diagram xmlns:mm="https://github.com/jbearak/manuscript-markdown/mermaid" info="mermaid&#10;~~~&#10;&#10;&lt;!-- embed: /abs/x.csv --&gt;">graph TD</mm:diagram></svg>';
