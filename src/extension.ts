@@ -27,7 +27,7 @@ import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './fron
 import type { EmbedResolver } from './embed-preprocess';
 import { createEmbedFileCache } from './embed-file-cache';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
-import { shouldAutoTriggerLspSuggest } from './lsp/auto-suggest';
+import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
 	getOutputBasePath,
@@ -1160,7 +1160,7 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		const cursor = editor.selection.active;
 		const linePrefix = editor.document.lineAt(cursor.line).text.slice(0, cursor.character);
-		return /\[[^\]\n]*;\s*$/.test(linePrefix) && linePrefix.includes('@');
+		return endsWithCitationSeparator(linePrefix);
 	}
 	context.subscriptions.push({
 		dispose: () => {

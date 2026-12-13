@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { shouldAutoTriggerLspSuggest } from './auto-suggest';
-import { fastestRun } from '../test-timing';
+import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './auto-suggest';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 
 function shouldTrigger(
 	text: string,
@@ -233,4 +233,22 @@ describe('shouldAutoTriggerLspSuggest existing contexts', () => {
 		const offset = text.indexOf('ap') + 2;
 		expect(shouldTrigger(text, offset, 'p')).toBe(true);
 	});
+});
+
+describe('hiding suggestions at a citation separator', () => {
+	test('looks for the @ inside the open group', () => {
+		expect(endsWithCitationSeparator('See [@a;')).toBe(true);
+		expect(endsWithCitationSeparator('[see -@a, p. 7; @b;  ')).toBe(true);
+		expect(endsWithCitationSeparator('[@a] and [left; ')).toBe(false);
+		expect(endsWithCitationSeparator('[@a]; ')).toBe(false);
+		expect(endsWithCitationSeparator('[@a; @b')).toBe(false);
+	});
+
+	test('checks a space typed after unmatched brackets in linear time', () => {
+		const time = (n: number) => {
+			const line = '[@a '.repeat(n) + ' '.repeat(n);
+			return fastestRun(() => expect(endsWithCitationSeparator(line)).toBe(false));
+		};
+		expect(growthOverSixteenfold(time, 512)).toBeLessThan(GROWTH_LIMIT);
+	}, 20000);
 });
