@@ -714,3 +714,19 @@ describe('cross-references in linear time', () => {
     expect((await convertDocx(largeDocx)).markdown).toContain('See @fig-f199 and @fig-f0.');
   });
 });
+
+it('locates mixed citation groups across lone CR, LF and CRLF in the source', () => {
+  const groups = ['[@doe;\r@fig-a]', '[@doe;\n@fig-a]', '[@doe;\r\n@fig-a]'];
+  const text = groups.join(' and ') + ' then [@doe]';
+  expect(scanCrossRefs(text).map(ref => text.slice(ref.start, ref.end))).toEqual(groups);
+  expect(scanCitationUsages(text)).toEqual([{ key: 'doe', keyStart: text.length - 4, keyEnd: text.length - 1 }]);
+});
+
+it('does not search the rest of the paragraph again for each wrapped group', () => {
+  const time = (n: number) => {
+    const text = '[@doe;\r@fig-a] '.repeat(n);
+    scanCrossRefs(text);
+    return fastestRun(() => scanCrossRefs(text), 5);
+  };
+  expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+}, 30000);

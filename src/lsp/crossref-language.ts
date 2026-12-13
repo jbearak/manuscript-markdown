@@ -343,9 +343,10 @@ class SourceFinder {
 		if (!this.text.startsWith(lines[0], start)) return -1;
 		let at = start + lines[0].length;
 		for (let k = 1; k < lines.length; k++) {
-			if (this.text.charAt(at) === '\r') at++;
-			if (this.text.charAt(at) !== '\n') return -1;
-			at++;
+			// CommonMark §2.1: CR, LF and CRLF each end one line.
+			if (this.text.charAt(at) === '\r') at += this.text.charAt(at + 1) === '\n' ? 2 : 1;
+			else if (this.text.charAt(at) === '\n') at++;
+			else return -1;
 			while (/[ \t>]/.test(this.text.charAt(at))) at++;
 			const line = lines[k].replace(/^[ \t]+/, '');
 			if (!this.text.startsWith(line, at)) return -1;

@@ -1192,3 +1192,39 @@ describe('hover link injection', () => {
 		expect(escapeMarkdownLinks('**Bold** _it_')).toBe('**Bold** _it_');
 	});
 });
+
+describe('citation lookups outside literal text', () => {
+	test.each([
+		['backticks in separate paragraphs', 'Start ` here.\r\n\r\n[@real] and `[@code]`'],
+		['a comment before a following code example', '{>> ` <<} `\n\n`[@code]` and [@real]'],
+		['backticks in separate cells', 'A | B\n---|---\nx ` | [@real] `'],
+		['code containing an escaped pipe', 'A | B\n---|---\n`x \\| [@code]` | [@real]'],
+		['unmatched backticks in successive table rows', '| A |\n|---|\n| x ` |\n| [@real] ` |'],
+		['a link in a pipe cell', 'A | B\n---|---\n[follow @jane](url) | [@real]'],
+		['a comment quoting a citation', 'A {>>See [@draft] {>>or [@old]<<}<<} [@real]'],
+		['a comment with an unmatched backtick', 'A {#c>> ` <<} [@real] `'],
+		['a code span before a comment', 'A `{>> [@code]` [@real] {>> [@draft] <<}'],
+		['a quoted opener in an HTML block', '<pre>{>></pre>\n\n[@real] <<}'],
+		['an HTML comment in a pipe table', '| A | B |\n|---|---|\n| <!-- [@draft] --> | [@real] |'],
+		['a quoted HTML comment opener', 'See `<!--` [@real] -->'],
+		['an HTML comment quoting a backtick', 'See <!-- ` --> [@real] `'],
+		['an escaped comment opener', '\\{>> [@real] <<}'],
+		['a wrapped link', '[follow\r\n@jane](url) and [@real]'],
+		['an escaped prefix', '[see \\*also\\* @real]'],
+		['an HTML block', '<table><tr><td>[@literal]</td></tr></table>\n\n[@real]'],
+		['an HTML comment', 'See <!-- [@literal] --> [@real]'],
+		['an escaped bracket', '\\[@literal] and \\\\[@real]'],
+		['a nested citation after an escaped opener', '\\[@literal [@real]]'],
+		['a link', '[follow @jane](https://example.org) [@real]'],
+		['a reference link', '[follow @jane][site] [@real]\n\n[site]: https://example.org'],
+		['a shortcut link and its definition', '[follow @jane] [@real]\n\n[follow @jane]: https://example.org'],
+		['an emphasized prefix', '[*follow* @jane] [@real]'],
+		['a code prefix', '[`follow` @jane] [@real]'],
+		['frontmatter', '---\r\ntitle: "[@draft]"\r\n---\r\n[@real]'],
+		['a note after a paragraph break', 'Text[^1]\n\n[^1]: Source\n\n    [@real]'],
+	])('finds only the citation next to %s', (_name, text) => {
+		const keyStart = text.indexOf('real');
+		expect(scanCitationUsages(text)).toEqual([{ key: 'real', keyStart, keyEnd: keyStart + 4 }]);
+		expect(findCitekeyAtOffset(text, keyStart)).toBe('real');
+	});
+});
