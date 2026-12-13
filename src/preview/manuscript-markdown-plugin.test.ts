@@ -350,20 +350,11 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
       md.use(manuscriptMarkdownPlugin);
       const quotes = (n: number) => '> [!NOTE]\n> a\n> [!TIP]\n> b\n\n'.repeat(n);
       expect(md.render(quotes(3)).match(/class="markdown-alert markdown-alert-(?:note|tip)/g)).toHaveLength(6);
-      const time = (text: string) => {
-        const start = performance.now();
-        md.render(text);
-        return performance.now() - start;
+      const time = (n: number) => {
+        const text = quotes(n);
+        return fastestRun(() => md.render(text), 5);
       };
-      // The fastest of five runs of each, by turns
-      const [small, large] = [quotes(2000), quotes(8000)];
-      let smallTime = Infinity;
-      let largeTime = Infinity;
-      for (let k = 0; k < 5; k++) {
-        largeTime = Math.min(largeTime, time(large));
-        smallTime = Math.min(smallTime, time(small));
-      }
-      expect(largeTime / smallTime).toBeLessThan(8);
+      expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
     }, 60000);
   });
 
@@ -2950,9 +2941,7 @@ describe('text after a display equation\'s closing fence', () => {
       const text = input(n);
       return fastestRun(() => render(text));
     };
-    time(8000);
-    const small = time(8000);
-    expect(time(32000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -3324,9 +3313,7 @@ describe('Citations in the preview', () => {
         const text = input(n);
         return fastestRun(() => render(text));
       };
-      time(8000);
-      const small = time(8000);
-      expect(time(32000) / small).toBeLessThan(8);
+      expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
     }, 60000);
 
     it.each([
@@ -3362,9 +3349,7 @@ describe('CriticMarkup without its closers in the preview', () => {
       const text = input(n);
       return fastestRun(() => render(text));
     };
-    time(10000);
-    const small = time(10000);
-    expect(time(40000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('renders ==} repeated, highlights\' closers without their {==, in time linear in their number', () => {
@@ -3378,9 +3363,7 @@ describe('CriticMarkup without its closers in the preview', () => {
       const text = input(n);
       return fastestRun(() => render(text));
     };
-    time(1500);
-    const small = time(1500);
-    expect(time(6000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 375)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -4021,9 +4004,7 @@ describe('a paragraph mark a change tracks, in the resolved previews', () => {
       const text = 'w{--\n\n--}'.repeat(marks) + 'end';
       return fastestRun(() => render('none', text));
     };
-    time(8_000);
-    const small = time(8_000);
-    expect(time(32_000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('shows a comment on the change, or on text either side, once', () => {

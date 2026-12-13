@@ -11,7 +11,7 @@ import JSZip from 'jszip';
 import { convertMdToDocx, parseMd } from './md-to-docx';
 import { buildMarkdown, convertDocx, DEFAULT_FORMATTING, type ContentItem } from './converter';
 import { orderRPr } from './md-to-docx-citations';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 const bibtex = `@article{doe2020, author={Doe, Jane}, title={A study}, journal={J}, year={2020}}`;
 
@@ -237,8 +237,6 @@ describe('a format highlight\'s == right before a }', () => {
       const text = input(n);
       return fastestRun(() => parseMd(text));
     };
-    time(1500);
-    const small = time(1500);
-    expect(time(6000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 375)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });

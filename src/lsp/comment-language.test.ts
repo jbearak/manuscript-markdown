@@ -159,6 +159,15 @@ describe('findRangeTextForId', () => {
 });
 
 describe('hoverText', () => {
+	test('keeps escaped markers in note and comment text and strips real markup', () => {
+		expect(hoverText(String.raw`See \{>>sample<<} and \{#x}text\{/x} {>>hidden<<}`))
+			.toBe('See {>>sample<<} and {#x}text{/x}');
+		expect(hoverText(String.raw`\{++literal++} {++change++} \{--test--}`)).toBe('{++literal++} change {--test--}');
+		expect(hoverText('\\{#x>>literal<<} `\\{>>code<<}`')).toBe('{#x>>literal<<} `\\{>>code<<}`');
+		expect(hoverText(String.raw`{>>a \{>>nested<<} body<<} text`)).toBe('text');
+		expect(hoverText(String.raw`\\{>>real<<} and \\\{>>literal<<}`)).toBe(String.raw`\ and \{>>literal<<}`);
+	});
+
 	test('keeps code indented with a space and a tab', () => {
 		expect(hoverText('\n\n \t{++literal++}\n\n')).toBe('{++literal++}');
 	});
@@ -278,24 +287,20 @@ describe('comments without their closers', () => {
 
 	// Each comment's opener searched the rest of the text for its matching
 	// <<} again where none was, so a text of many took time in the square of
-	// their number. Each run reads its text 20 times, so the smaller one
-	// takes about 20 ms and the timer's noise on a slower runner doesn't
-	// decide the ratio. Longer texts don't do as well: the map of each
-	// comment's closer outgrows the processor's cache, which alone takes
-	// time faster than its size grows
+	// their number. Repeat each sample to reduce timer noise.
 	test.each([
 		['finds the comment at an offset', (text: string) => expect(findCommentIdAtOffset(text, 0)).toBeUndefined()],
 		['strips CriticMarkup', (text: string) => expect(stripCriticMarkup(text)).toBe(text.trim())],
 	])('%s in time linear in their number', (_name, read) => {
 		const time = (n: number) => {
 			const text = 'x {>> a {#a>> b '.repeat(n);
+			// A different text each time so the comment index has to be built.
+			let sample = 0;
 			return fastestRun(() => {
-				for (let k = 0; k < 20; k++) read(text);
+				for (let k = 0; k < 20; k++) read(text + sample++);
 			});
 		};
-		time(10000);
-		const small = time(10000);
-		expect(time(40000) / small).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
 	}, 60000);
 
 	test('unwraps the spans it did', () => {
@@ -315,9 +320,7 @@ describe('comments without their closers', () => {
 			const text = ('{++a++} '.repeat(500) + '{-- b ').repeat(n);
 			return fastestRun(() => expect(stripCriticMarkup(text)).toBe(text.replaceAll('{++a++}', 'a').trim()));
 		};
-		time(750);
-		const small = time(750);
-		expect(time(3000) / small).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 188)).toBeLessThan(GROWTH_LIMIT);
 	}, 60000);
 });
 
@@ -328,8 +331,7 @@ describe('stripCriticMarkup on many comments', () => {
 			const input = 'a{>>b<<}'.repeat(n);
 			return fastestRun(() => stripCriticMarkup(input), 5);
 		};
-		time(20000);
 		expect(stripCriticMarkup('a{>>b<<}'.repeat(3))).toBe('aaa');
-		expect(time(80000) / time(20000)).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
 	}, 30000);
 });

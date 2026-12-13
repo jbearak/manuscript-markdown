@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import { bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { parseAuthors } from './md-to-docx-citations';
 
 describe('BibTeX Parser', () => {
@@ -806,8 +806,7 @@ describe('BibTeX values as TeX', () => {
       const value = '{' + '{b} '.repeat(n) + '}';
       return fastestRun(() => read('note', value));
     };
-    time(160000);
-    expect(time(640000) / time(160000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 40000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // An accent's group a command could take as its argument read as the
@@ -1042,8 +1041,7 @@ describe('mergeBibtex', () => {
       const text = Array.from({ length: n }, (_, k) => '@book{d, note = {' + k + '}}\n% c' + k).join('\n') + '\n';
       return fastestRun(() => mergeBibtex(text, '@article{other,\n  title = {T}\n}'));
     };
-    time(4000);
-    expect(time(16000) / time(4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Which dropped an earlier copy of a repeated key, so the text on either
@@ -1092,8 +1090,7 @@ describe('mergeBibtex', () => {
       const text = Array.from({ length: n }, (_, k) => '@string{m' + k + ' = {x}}\n@article{e' + k + ', note = m' + k + '}').join('\n');
       return fastestRun(() => mergeBibtex(text, '@article{e0,\n  title = {T}\n}'));
     };
-    time(4000);
-    expect(time(16000) / time(4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Which read a field in a braced part of a concatenation, as the doi here,
@@ -1115,8 +1112,7 @@ describe('mergeBibtex', () => {
       const existing = '@article{k,\n' + body(n) + '\n}';
       return fastestRun(() => mergeBibtex(existing, '@article{k,\n  title = {T}\n}'));
     };
-    time(4000);
-    expect(time(16000) / time(4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('preserves existing-only entries verbatim', () => {
@@ -2451,9 +2447,7 @@ describe('BibTeX field reader', () => {
         for (let k = 0; k < 40; k++) parseBibtex(text);
       });
     };
-    time(1000);
-    const small = time(1000);
-    expect(time(4000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Each run of an identifier's characters is read once, from its start,
@@ -2469,9 +2463,7 @@ describe('BibTeX field reader', () => {
         for (let k = 0; k < 10; k++) fields(text);
       });
     };
-    time(4000);
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it.each([
@@ -2608,9 +2600,7 @@ describe('entry types', () => {
     };
     // At sizes where a run takes long enough that the timer's noise
     // doesn't decide the ratio, and a quadratic read still takes seconds
-    time(16000);
-    const small = time(16000);
-    expect(time(64000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

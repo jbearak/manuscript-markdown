@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
@@ -145,8 +146,7 @@ describe('treemaps: reading', () => {
         }
         return best;
       };
-      time(1000);
-      return [time(4000), time(16_000)];
+      return growthOverSixteenfold(time, 1000);
     };
     // Within the 50,000 characters a diagram may have
     for (const [make, run] of [
@@ -155,8 +155,7 @@ describe('treemaps: reading', () => {
       [(n: number) => 'treemap-beta\n"A' + ' '.repeat(n) + 'B": 1', (src: string) => parseTreemap(src)],
       [(n: number) => 'treemap-beta\n"' + 'A'.repeat(n) + '"\n  "B": 1', (src: string) => renderTreemap(parseTreemap(src))],
     ] as const) {
-      const [small, large] = growth(make, run);
-      expect(large).toBeLessThan(8 * small + 20);
+      expect(growth(make, run)).toBeLessThan(GROWTH_LIMIT);
     }
   }, 60000);
 

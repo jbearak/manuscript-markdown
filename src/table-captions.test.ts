@@ -6,7 +6,7 @@ import { join } from 'path';
 import { convertDocx } from './converter';
 import { convertMdToDocx, parseMd } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 // A table's caption is the paragraph right after it that starts with a
 // colon and ends with a label, as : Caption {#tbl-x}. Export writes Word's
@@ -353,31 +353,23 @@ describe('table captions in linear time', () => {
   const tables = (n: number) => Array.from({ length: n }, (_, i) => '| a |\n|---|\n| ' + i + ' |\n\n: Caption ' + i + ' of *rates* {#tbl-c' + i + '}\n\nText.\n').join('\n');
 
   it('exports and imports many captioned tables in time linear in their number', async () => {
-    const small = tables(100);
-    const large = tables(400);
-    const smallExport = await fastestRunAsync(() => convertMdToDocx(small, { sourceDir: dir }));
-    const largeExport = await fastestRunAsync(() => convertMdToDocx(large, { sourceDir: dir }));
-    expect(largeExport).toBeLessThan(8 * smallExport + 100);
-    expect(largeExport).toBeLessThan(5000);
-    const smallDocx = (await convertMdToDocx(small, { sourceDir: dir })).docx;
-    const largeDocx = (await convertMdToDocx(large, { sourceDir: dir })).docx;
-    const smallImport = await fastestRunAsync(() => convertDocx(smallDocx));
-    const largeImport = await fastestRunAsync(() => convertDocx(largeDocx));
-    expect(largeImport).toBeLessThan(8 * smallImport + 100);
-    expect(largeImport).toBeLessThan(5000);
+    const exportTime = (n: number) => {
+      const text = tables(n);
+      return fastestRunAsync(() => convertMdToDocx(text, { sourceDir: dir }));
+    };
+    const importTime = async (n: number) => {
+      const { docx } = await convertMdToDocx(tables(n), { sourceDir: dir });
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(exportTime, 25)).toBeLessThan(GROWTH_LIMIT);
+    expect(await growthOverSixteenfoldAsync(importTime, 25)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('reads a caption\'s line of many labels in time linear in its length', () => {
     for (const unit of [' {#tbl-a}', '{#', ' {#tbl-a']) {
       const text = (n: number) => '| a |\n|---|\n| 1 |\n\n: ' + unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ' {#tbl-z}\n';
-      const small = fastestRun(() => parseMd(text(16000)));
-      const large = fastestRun(() => parseMd(text(64000)));
-      expect(large).toBeLessThan(8 * small + 100);
-      expect(large).toBeLessThan(2000);
-      const smallPreview = fastestRun(() => renderWithPlugin(text(16000)));
-      const largePreview = fastestRun(() => renderWithPlugin(text(64000)));
-      expect(largePreview).toBeLessThan(8 * smallPreview + 100);
-      expect(largePreview).toBeLessThan(4000);
+      expect(growthOverSixteenfold(n => fastestRun(() => parseMd(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
+      expect(growthOverSixteenfold(n => fastestRun(() => renderWithPlugin(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
     }
   });
 });

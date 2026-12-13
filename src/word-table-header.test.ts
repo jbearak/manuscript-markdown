@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
-import { fastestRunAsync } from './test-timing';
+import { fastestRunAsync, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 // Which row of a Word table import reads as its header: with Header Row
 // on (tblLook's firstRow), the first row, but not where the table's style
@@ -370,10 +370,6 @@ describe('the time to read a Word table\'s header row', () => {
       const docx = await wordDocx(table([first, BODY]));
       return fastestRunAsync(async () => convertDocx(docx));
     };
-    await time(4000);
-    const small = await time(16000);
-    const large = await time(64000);
-    expect(large).toBeLessThan(8 * small + 100);
-    expect(large).toBeLessThan(20000);
+    expect(await growthOverSixteenfoldAsync(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 120000);
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import JSZip from 'jszip';
 import { convertDocx } from '../converter';
@@ -161,26 +162,17 @@ describe('kanban boards: reading', () => {
   it('reads metadata in time linear in its length', () => {
     const time = (n: number) => {
       const src = 'kanban\n  c\n    a@{ reviewer' + ' '.repeat(n) + 'note: proofread, ticket: ENG-42 }';
-      const t = performance.now();
-      expect(parseKanban(src).columns[0].tasks[0].ticket).toBe('ENG-42');
-      return performance.now() - t;
+      return fastestRun(() => expect(parseKanban(src).columns[0].tasks[0].ticket).toBe('ENG-42'));
     };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    // Four times the length: about four times the time where it's linear, sixteen where it's quadratic
-    expect(large).toBeLessThan(8 * small + 20);
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('reads long runs of line breaks in a label, and of blanks in the front matter, in time linear in them', () => {
-    const time = (n: number) => {
-      const t = performance.now();
+    const time = (n: number) => fastestRun(() => {
       expect(parseKanban('kanban\n  c\n    a[x' + '\n'.repeat(n) + 'y]').columns[0].tasks[0].label).toBe('x\n' + '\n'.repeat(n - 1) + 'y');
       expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth: 300' + ' '.repeat(n) + 'x').sectionWidth).toBe(200);
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    expect(large).toBeLessThan(8 * small + 20);
+    });
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('opens a quote in metadata only where a value starts, and reads escapes in double quotes', () => {
@@ -253,15 +245,11 @@ describe('kanban boards: reading', () => {
   });
 
   it('reads a long number in metadata, and a front matter value after long blanks, in time linear in them', () => {
-    const time = (n: number) => {
-      const t = performance.now();
+    const time = (n: number) => fastestRun(() => {
       expect(parseKanban('kanban\n  c\n    a@{ priority: ' + '0'.repeat(n) + '1, ticket: x }').columns[0].tasks[0].ticket).toBe('x');
       expect(parseKanban('kanban\n  c', 1, 'config:\n  kanban:\n    sectionWidth:' + ' '.repeat(n) + 'x\u2028y').sectionWidth).toBe(200);
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    expect(large).toBeLessThan(8 * small + 20);
+    });
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('reads a header with blanks before it', () => {

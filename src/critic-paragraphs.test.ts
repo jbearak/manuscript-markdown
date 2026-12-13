@@ -5,7 +5,7 @@ import { convertMdToDocx, parseMd } from './md-to-docx';
 import { convertDocx } from './converter';
 import { preprocessCriticMarkup } from './critic-markup';
 import { createMarkdownItWithPlugin, renderWithPlugin } from './test-helpers';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { xmlAttributeValue } from './xml-parser';
 
 const example = '{++This is a sentence.\n\nThis sentence is in another paragraph.\n++}';
@@ -529,10 +529,7 @@ describe('CriticMarkup\'s markers in a pipe table\'s cells', () => {
       const text = '| a | b |\n|---|---|\n' + '| {++ | x |\n'.repeat(rows) + '\nz ++}\n';
       return fastestRun(() => preprocessCriticMarkup(text), 5);
     };
-    // Sixteen times the rows: 16 times the time where it's linear, 256 where
-    // it's quadratic. A run of a few milliseconds is too short to tell a
-    // ratio of 4 from one of 8 on a busy machine, as CI's runners are
-    expect(time(160_000) / time(10_000)).toBeLessThan(64);
+    expect(growthOverSixteenfold(time, 10_000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('reads many comments with one in them in a table\'s cells before later closers in linear time', () => {
@@ -540,7 +537,7 @@ describe('CriticMarkup\'s markers in a pipe table\'s cells', () => {
       const text = '| a | b |\n|---|---|\n' + '| {>> {>>x<<} | y |\n'.repeat(rows) + '\n' + 'z <<}\n'.repeat(rows);
       return fastestRun(() => preprocessCriticMarkup(text));
     };
-    expect(time(16_000) / time(4_000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -647,7 +644,7 @@ describe('CriticMarkup\'s openers in raw HTML in a paragraph\'s text', () => {
       const text = 'z ' + '<span title="{++">x</span> <!-- {++ --> <a b="` <!-- {++\n'.repeat(lines) + '\n{++real++}\n';
       return fastestRun(() => preprocessCriticMarkup(text));
     };
-    expect(time(16_000) / time(4_000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -801,7 +798,7 @@ describe('CriticMarkup\'s openers in an equation, and the breaks no rule reads',
         + 'A $x^{++}$ B {--d--}\n\n'.repeat(count) + 'i ++}\n';
       return fastestRun(() => preprocessCriticMarkup(text));
     };
-    expect(time(16_000) / time(4_000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

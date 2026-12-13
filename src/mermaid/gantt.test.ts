@@ -270,16 +270,11 @@ describe('Gantt charts: reading', () => {
 
   it('reads front matter with long runs of blanks in linear time', () => {
     const body = 'section S\nA task :a1, 2014-01-01, 30d';
-    const time = (n: number) => {
-      const t = performance.now();
+    const time = (n: number) => fastestRun(() => {
       parse(body, 'config:\n  gantt:\n    displayMode:' + ' '.repeat(n) + 'x\u2028y');
       parse(body, 'title:' + ' '.repeat(n) + 'x\u2029y');
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    // Four times the length: about four times the time where it's linear
-    expect(large).toBeLessThan(8 * small + 20);
+    });
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
     expect(parse(body, 'config:\n  gantt:\n    displayMode:   compact   # yes').compact).toBe(true);
   }, 30000);
 

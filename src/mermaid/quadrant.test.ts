@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
@@ -182,15 +183,12 @@ describe('quadrant charts: reading', () => {
   it('reads a long run of blanks in time linear in it', () => {
     // Rules that start with blanks (` *x-axis *`, `\s*:\s*\[`) would each
     // scan the rest of the run from every blank in it
-    const time = (n: number) => {
-      const start = performance.now();
-      const r = renderMermaid('quadrantChart\n  x-axis A' + ' '.repeat(n) + 'B\n  P' + ' \t'.repeat(n / 2) + ': [0.5, 0.5]');
+    let sample = 0;
+    const time = (n: number) => fastestRun(() => {
+      const r = renderMermaid('quadrantChart\n  x-axis A' + ' '.repeat(n) + 'B\n  P' + ' \t'.repeat(n / 2) + ': [0.5, 0.5]' + ' '.repeat(sample++));
       expect(r.ok).toBe(true);
-      return performance.now() - start;
-    };
-    time(1000);
-    // Four times the blanks, about four times the time, not sixteen
-    expect(time(24000) / Math.max(1, time(6000))).toBeLessThan(8);
+    });
+    expect(growthOverSixteenfold(time, 1500)).toBeLessThan(GROWTH_LIMIT);
     expect(time(24000)).toBeLessThan(500);
   });
 

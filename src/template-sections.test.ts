@@ -9,7 +9,7 @@ import { join } from 'path';
 import { convertMdToDocx } from './md-to-docx';
 import { addTemplateSectionParts, type TemplateSections } from './template-sections';
 import { convertDocx } from './converter';
-import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import { listNumIds, withNumberingOverrides } from './md-to-docx-numbering';
 import { documentCompatibilityProblems } from './markup-compatibility-check';
 import { EXPORT_CONTEXT, EXPORT_NAMESPACES, MARKUP_COMPATIBILITY as MC_NAMESPACE, NO_COMPATIBILITY, buildOrdered, childrenOf as childNodesOf, compatibilityIn, contextIn, expandName, isElement, isNamed, isProcessedWrapper, nameOf, parseOrdered, resolvedNode, scopeIn, sectPrPropertyOf, type Compatibility, type Context, type Scope, type XmlNode } from './scoped-xml';
@@ -1904,9 +1904,7 @@ describe('a template\'s numbering', () => {
       const templateDocx = await linkedTemplate(count, k => k + 1);
       return fastestRunAsync(async () => expect((await convertMdToDocx('- a\n\n1. b', { templateDocx })).docx.length).toBeGreaterThan(0));
     };
-    await time(500);
-    const small = await time(2000);
-    expect(await time(8000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

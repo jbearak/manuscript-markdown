@@ -1,4 +1,4 @@
-import { mergeRegions } from '../code-regions';
+import { isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
 import { criticCloserSearch } from '../critic-markup';
 import { maskFrontmatter } from '../frontmatter';
 import { LruCache } from '../lru-cache';
@@ -87,18 +87,31 @@ export function hoverText(text: string): string {
 	if (!text.includes('{')) return text.trim();
 	// Code is literal (CommonMark §§4.4, 4.5, 6.1). Keep its place while
 	// removing markup that can span it, including whole comment bodies.
-	const code = mergeRegions(codeOutsideComments(text));
-	if (!code.length) return stripCriticMarkup(text);
+	// CommonMark §2.4. An odd backslash escapes a brace in prose.
+	// Inside a comment, export counts even a quoted reply opener when
+	// finding the comment's end. Leave those braces for stripCommentBlocks.
+	const escaped = text.includes('\\{');
+	const comments: CodeRegion[] = [];
+	const code = mergeRegions(codeOutsideComments(text, escaped ? (span, start) => {
+		if (span.kind === 'comment') comments.push({ start, end: span.end });
+	} : undefined));
+	if (!code.length && !escaped) return stripCriticMarkup(text);
 	const parts: string[] = [];
 	let from = 0;
-	// No CriticMarkup delimiter can consume the dot of an escaped NUL.
-	const prose = (end: number) => text.slice(from, end).replaceAll('\0', '\0.');
+	// Mask literal braces and NULs until markup has been stripped.
+	const prose = (end: number) => text.slice(from, end).replace(/\0|\\+\{?/g, (run, at: number) => {
+		if (run === '\0') return '\0.';
+		if (!run.endsWith('{') || isInsideCodeRegion(from + at, comments)) return run;
+		const count = run.length - 1;
+		return '\\'.repeat(Math.floor(count / 2)) + (count % 2 ? '\0b' : '{');
+	});
 	for (const [i, { start, end }] of code.entries()) {
 		parts.push(prose(start), '\0' + i + ':');
 		from = end;
 	}
 	parts.push(prose(text.length));
-	return stripCriticMarkup(parts.join('')).replace(/\0(?:\.|(\d+):)/g, (_, id: string | undefined) => {
+	return stripCriticMarkup(parts.join('')).replace(/\0(?:[.b]|(\d+):)/g, (marker, id: string | undefined) => {
+		if (marker === '\0b') return '{';
 		if (id === undefined) return '\0';
 		const { start, end } = code[Number(id)];
 		return text.slice(start, end);

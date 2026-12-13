@@ -225,8 +225,7 @@ describe('citation keys as export reads them', () => {
 			const input = text(n);
 			return fastestRun(() => scanCitationUsages(input), 5);
 		};
-		time(4000);
-		expect(time(16000) / time(4000)).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
 	}, 30000);
 
 	// A regex's [^\]]*@[^\]]* tried from each [ ran in cubic time here,
