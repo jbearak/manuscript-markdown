@@ -975,6 +975,16 @@ export class RunsAfter {
     return this.prefix[0] ?? this.index.text[this.from] ?? '';
   }
 
+  /** Whether nothing but spaces and tabs comes after, which the block's
+   *  end trims. Stops at the first other character, so it reads only the
+   *  spaces it's asked about */
+  get blank(): boolean {
+    if (!/^[ \t]*$/.test(this.prefix)) return false;
+    const { text } = this.index;
+    for (let i = this.from; i < text.length; i++) if (text[i] !== ' ' && text[i] !== '\t') return false;
+    return true;
+  }
+
   /** Whether an inline equation comes first, past empty runs, before which
    *  a letter or digit at the end of the run before goes as a reference
    *  (see textNextToMath) */
@@ -1296,7 +1306,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
       // and nothing after them, which the block's end trims, so that the
       // text reads back the same each time
       if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/)/.test(text.slice(i + 1, i + 3))
-        || /^[ \t]+$/.test(text.slice(i + 1)) && !after?.first.trim()) escaped.add(i);
+        || /^[ \t]+$/.test(text.slice(i + 1)) && (!after || after.blank)) escaped.add(i);
     } else if (c === '<') {
       // An HTML comment, which export hides, or an autolink
       COMMENT_OR_AUTOLINK_AT.lastIndex = i;

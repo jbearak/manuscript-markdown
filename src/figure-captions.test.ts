@@ -357,6 +357,15 @@ describe('figures\' round trips', () => {
     }
   });
 
+  it('leaves a brace that text after spaces follows, in the next run, as it is, each time', async () => {
+    for (const next of [run(' text', '<w:b/>'), run('  text'), run(' ', '<w:i/>') + run('x')]) {
+      const md = await imported(await wordDocx(picture() + caption(1, 'Lead', { after: run('{ ') + next })));
+      expect(md).not.toContain('\\{');
+      const once = (await trip(md)).replace('](media/media/', '](media/');
+      expect(once).toBe(md);
+    }
+  });
+
   it('reads a Word caption in any formatting, with Markdown\'s punctuation, as a figure, and back the same', async () => {
     const piece = fc.record({
       text: fc.stringMatching(/^[ab *_[\]`~=<>&$\\#{}!^.:|-]{1,5}$/),
