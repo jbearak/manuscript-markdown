@@ -129,6 +129,14 @@ describe('getCslCompletionContext', () => {
 	});
 });
 
+test('checks and completes a quoted style before trailing spaces at its actual offsets', () => {
+	const text = '---\r\ncsl: "apa"  \r\n---\r\n';
+	const start = text.indexOf('apa');
+	const bounds = { valueStart: start, valueEnd: start + 3 };
+	expect(getCslFieldInfo(text)).toEqual({ value: 'apa', ...bounds });
+	expect(getCslCompletionContext(text, start + 2)).toEqual({ prefix: 'ap', ...bounds });
+});
+
 describe('getCslFieldInfo', () => {
 	// /\s*$/ from each character of a run of spaces inside the value, on
 	// each edit, took 2.5 s on 80,000

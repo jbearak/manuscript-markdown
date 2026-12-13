@@ -162,7 +162,7 @@ function closingQuoteAt(text: string): number {
 }
 
 /** For a quote at `start` in text, the index of the quote that closes it, as closingQuoteAt has it */
-function closingQuoteFrom(text: string, start: number): number {
+export function closingQuoteFrom(text: string, start: number): number {
   const quote = text[start];
   for (let k = start + 1; k < text.length; k++) {
     if (quote === '"' && text[k] === '\\') k++;
