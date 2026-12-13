@@ -23,11 +23,11 @@ import {
   type CriticBreakKind,
 } from '../critic-markup';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign } from '../grid-table-preprocess';
-import { formatTableNumbersWithMap, preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
+import { preprocessEmbedsWithMap, formatTableNumbersWithMap, preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
-import { preprocessEmbedsWithMap, type EmbedResolver, type EmbedOptions } from '../embed-preprocess';
+import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
 import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
 import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatter';
 import { styleFence } from '../style-fence';
@@ -2871,7 +2871,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     state.src = normalizeNewlines(state.src);
     // Parse frontmatter to extract color scheme before preprocessing.
     // Priority: frontmatter > md.manuscriptColors (set by extension) > module-level default
-    const { metadata } = parseFrontmatter(state.src);
+    const { metadata, body } = parseFrontmatter(state.src);
     const defaultScheme = md.manuscriptColors ?? getDefaultColorScheme();
     const env = getPreviewEnvironment(state);
     env.calloutLabels = metadata.calloutLabels ?? true;
@@ -2895,7 +2895,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const embedResolver = md.manuscriptEmbedResolver;
     const embedOptions = md.manuscriptEmbedOptions;
     const r0 = (embedResolver && docPath)
-      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions)
+      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions, state.src.length - body.length)
       : { output: rNotes.output, map: LineMap.identity() };
     const r1 = preprocessGridTablesWithMap(r0.output);
     const rNumber = formatTableNumbersWithMap(r1.output, {

@@ -40,3 +40,11 @@ test('Find References uses the manuscript’s current bibliography before its sa
 		rmSync(directory, { recursive: true, force: true });
 	}
 }, 15000);
+
+test('server drops stale edits, links and diagnostics during file lookups', async () => {
+	const file = join(import.meta.dir, '../../test/lsp-edits.isolated.ts');
+	const proc = Bun.spawn([process.execPath, 'test', file], { stdout: 'pipe', stderr: 'pipe' });
+	const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+	if (code !== 0) console.error(err);
+	expect(code).toBe(0);
+}, 15000);

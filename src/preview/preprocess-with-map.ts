@@ -16,6 +16,25 @@ import { preprocessCriticMarkupWithLines } from '../critic-markup';
 import { formatTableNumbers, type TableNumberFormat } from '../table-number-format';
 import { lineCount, linesAfterEdits, sameLines, withEnd } from '../line-map';
 import { withNotesApart } from './preview-footnotes';
+import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked, type EmbedOptions, type EmbedResolver } from '../embed-preprocess';
+
+/** A fence or HTML block in the body can't hide another note's embeds.
+ * Keep the numbering and limits shared across all parts, as on export. */
+export function preprocessEmbedsWithMap(src: string, resolver: EmbedResolver, documentPath: string,
+  options?: EmbedOptions, bodyStart = 0): { output: string; map: LineMap } {
+  if (!src.includes('embed:')) return { output: src, map: LineMap.identity() };
+  const shared = { ...options, cellBudget: options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS } };
+  let index = 0;
+  return withNotesApart(src, (text, inNote) => {
+    const head = inNote ? '' : text.slice(0, bodyStart);
+    const part = preprocessEmbedsTracked(text.slice(head.length), resolver, documentPath, index, shared);
+    index += part.embedDirectives.length;
+    if (!head) return part;
+    const first = lineCount(head) - 1;
+    const lines = Array.from({ length: first }, (_, i) => i).concat(part.lines.map(i => first + i));
+    return { output: head + part.output, lines };
+  });
+}
 
 /** Preprocess grid tables and return the output with a line map. */
 export function preprocessGridTablesWithMap(src: string): { output: string; map: LineMap } {

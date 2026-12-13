@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
-import { preprocessEmbedsWithMap, type EmbedResolver } from './embed-preprocess';
+import type { EmbedResolver } from './embed-preprocess';
+import { preprocessEmbedsWithMap } from './preview/preprocess-with-map';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 /** In-memory resolver for testing. */

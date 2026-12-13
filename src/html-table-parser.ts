@@ -48,6 +48,14 @@ export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
 export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
 
+// Spreadsheet indentation and tabs belong to the data. Mark just the
+// cells that need them, so the preview and Word keep the same whitespace
+// without expanding every space in a shared string to a character reference.
+const EMBED_WHITESPACE = 'white-space: pre-wrap';
+export function embedWhitespaceStyle(html: string): string {
+  return /\t| {2}|^ | $| <br>|<br> /.test(html) ? ' style="' + EMBED_WHITESPACE + '"' : '';
+}
+
 export interface HtmlTableRun {
   type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment'; // paragraph: the gap between two of a cell's <p>s
   text: string;
@@ -328,7 +336,8 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
   for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments, NEXT_CELL)) {
     const isHeader = cell.name.toLowerCase() === 'th';
     const attrs = cell.attrs;
-    const runs = parseHtmlCellRuns(cell.content);
+    const style = extractAttr(attrs, 'style');
+    const runs = parseHtmlCellRuns(cell.content, style === EMBED_WHITESPACE);
     const colspan = parseInt(extractAttr(attrs, 'colspan') ?? '', 10) || undefined;
     const rowspan = parseInt(extractAttr(attrs, 'rowspan') ?? '', 10) || undefined;
     const kind = parseHtmlTableCellSourceKind(extractAttr(attrs, 'data-mm-kind'));
@@ -338,7 +347,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
     // A text-align style, as markdown-it writes one, or else an align
     // attribute, which the style overrides in HTML: the last declaration,
     // as CSS reads it, but an !important one over the others
-    const declarations = [...(extractAttr(attrs, 'style') ?? '').matchAll(/(?:^|;)\s*text-align\s*:\s*([^;!]*?)\s*(!\s*important\s*)?(?=;|$)/gi)];
+    const declarations = [...(style ?? '').matchAll(/(?:^|;)\s*text-align\s*:\s*([^;!]*?)\s*(!\s*important\s*)?(?=;|$)/gi)];
     const declaration = declarations.filter(d => d[2]).pop() ?? declarations.pop();
     const alignMatch = declaration
       ? /^(left|center|right)$/i.exec(declaration[1])
@@ -409,7 +418,7 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
   return span && { opener: span[0], closer: span[1], type: span[2] };
 }
 
-export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
+export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false): HtmlTableRun[] {
   const runs: HtmlTableRun[] = [];
   // Count tags that give the same format, so </b> inside <strong>
   // leaves the rest of the strong text bold.
@@ -439,7 +448,7 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
   let pre = false;
   let preStart = false;
   const preformatted = new Set<HtmlTableRun>();
-  const keepsWhitespace = (run: HtmlTableRun | undefined) => !!run && (!!run.code || preformatted.has(run));
+  const keepsWhitespace = (run: HtmlTableRun | undefined) => !!run && (preserveSpaces || !!run.code || preformatted.has(run));
   // The index of the last run that shows, before any comments after it,
   // which don't, kept as each run is added, as a cell can hold many comments
   let shown = -1;
@@ -478,11 +487,11 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
       emitPreformatted(rawText);
       return;
     }
-    let text = code ? rawText : collapseHtmlWhitespace(rawText);
+    let text = code || preserveSpaces ? rawText : collapseHtmlWhitespace(rawText);
     // Whitespace runs together with a space the text before ends with, as
     // HTML has it, past tags and comments, which show nothing
     const before = runs[shown];
-    if (!code && (paragraphClosed || atParagraphStart || before?.type === 'softbreak' || before?.type === 'text' && !keepsWhitespace(before) && before.text.endsWith(' '))) {
+    if (!code && !preserveSpaces && (paragraphClosed || atParagraphStart || before?.type === 'softbreak' || before?.type === 'text' && !keepsWhitespace(before) && before.text.endsWith(' '))) {
       text = text.replace(/^ /, '');
     }
     if (!text) return;

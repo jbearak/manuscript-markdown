@@ -1,5 +1,7 @@
-import { embedOptionStart, parseEmbedDirective } from './embed-preprocess';
-import { computeCodeRegions, overlapsCodeRegion } from './code-regions';
+import { embedOptionStart, embedReader, parseEmbedDirective, type EmbedDirective } from './embed-preprocess';
+import { maskFrontmatter } from './frontmatter';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { normalizeNewlines } from './newlines';
 
 // ---------------------------------------------------------------------------
 // Pure helper — testable without VS Code
@@ -82,73 +84,61 @@ function embedPathSpan(line: string): { text: string; start: number } | null {
   return { text: line.slice(bodyStart, end), start: bodyStart };
 }
 
-/**
- * Scan document text and return the location of each embed-directive file path.
- * Skips directives inside fenced code blocks / inline code spans.
- */
+interface DocumentEmbed {
+  directive: EmbedDirective;
+  line: number;
+  startCol: number;
+  source: string;
+}
+
+/** For links and diagnostics, read the body and each note separately as
+ * export does. Restore the label or indent removed from a note's line
+ * when locating the directive in the editor. */
+export function documentEmbeds(text: string): DocumentEmbed[] {
+  if (!text.includes('embed:')) return [];
+  const markdown = maskFrontmatter(normalizeNewlines(text));
+  const written = markdown.split('\n');
+  const { cleaned, lines, definitions, starts } = extractFootnoteDefinitions(markdown);
+  const embeds: DocumentEmbed[] = [];
+  const scan = (part: string, original: (index: number) => number) => {
+    if (!part.includes('embed:')) return;
+    const rows = part.split('\n');
+    const read = embedReader(rows);
+    rows.forEach((source, index) => {
+      const directive = read(index);
+      if (!directive) return;
+      const line = original(index);
+      embeds.push({ directive, line, source, startCol: written[line].length - source.length });
+    });
+  };
+  scan(cleaned, i => lines[i]);
+  for (const [label, body] of definitions) scan(body, i => starts.get(label)! + i);
+  return embeds.sort((a, b) => a.line - b.line);
+}
+
 export function findEmbedPathRanges(text: string): EmbedPathRange[] {
   const results: EmbedPathRange[] = [];
-  const codeRegions = computeCodeRegions(text);
-  const lines = text.split('\n');
-
-  let offset = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const lineEnd = offset + line.length;
-
-    if (!overlapsCodeRegion(offset, lineEnd, codeRegions)) {
-      const trimmed = line.trim();
-      const directive = parseEmbedDirective(trimmed);
-      if (directive) {
-        const span = embedPathSpan(line);
-        if (span) {
-          const pathText = span.text;
-          if (pathText) {
-            const startCol = span.start;
-            const endCol = startCol + pathText.length;
-            results.push({
-              path: directive.path,
-              sheet: directive.sheet,
-              line: i,
-              startCol,
-              endCol,
-            });
-          }
-        }
-      }
-    }
-
-    offset = lineEnd + 1; // +1 for newline
+  for (const { directive, line, source, startCol } of documentEmbeds(text)) {
+    const span = embedPathSpan(source);
+    if (!span?.text) continue;
+    const start = startCol + span.start;
+    results.push({ path: directive.path, sheet: directive.sheet, line, startCol: start, endCol: start + span.text.length });
   }
-
   return results;
 }
 
-/**
- * Scan document text and return source ranges for worksheet names in embed
- * directives. Only the value text is ranged, so quotes remain ordinary text.
- */
+/** The worksheet names without quotes, each at its own occurrence. */
 export function findEmbedSheetRanges(text: string): EmbedSheetRange[] {
   const results: EmbedSheetRange[] = [];
-  const codeRegions = computeCodeRegions(text);
-  const lines = text.split('\n');
-
-  let offset = 0;
-  for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
-    const line = lines[lineNumber];
-    const lineEnd = offset + line.length;
-
-    if (!overlapsCodeRegion(offset, lineEnd, codeRegions)) {
-      const sheets: Array<Pick<EmbedSheetRange, 'sheetName' | 'startCol' | 'endCol'>> = [];
-      const directive = parseEmbedDirective(line, sheets);
-      if (directive && /\.xlsx$/i.test(directive.path)) {
-        for (const sheet of sheets) results.push({ path: directive.path, line: lineNumber, ...sheet });
-      }
-    }
-
-    offset = lineEnd + 1;
+  for (const { directive, line, source, startCol } of documentEmbeds(text)) {
+    if (!/\.xlsx$/i.test(directive.path)) continue;
+    const sheets: Array<Pick<EmbedSheetRange, 'sheetName' | 'startCol' | 'endCol'>> = [];
+    parseEmbedDirective(source, sheets);
+    for (const sheet of sheets) results.push({
+      path: directive.path, line, sheetName: sheet.sheetName,
+      startCol: startCol + sheet.startCol, endCol: startCol + sheet.endCol,
+    });
   }
-
   return results;
 }
 

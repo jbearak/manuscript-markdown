@@ -30,4 +30,47 @@ describe('findOpenDocumentForPath', () => {
 		const other = pathToFileURL(path.resolve('/no-such-dir/refs/other.bib')).toString();
 		expect(await findOpenDocumentForPath(openDocuments([other, 'untitled:Untitled-1']), fsPath)).toBeUndefined();
 	});
+
+	test('uses the remaining alias when the indexed document closes', async () => {
+		const uri = pathToFileURL(fsPath).href;
+		const first = uri.replace('a:b', 'a%3Ab');
+		const second = uri.replace('a:b', '%61:b');
+		const documents = openDocuments([first, second]);
+		const index = {};
+		expect((await findOpenDocumentForPath(documents, fsPath, index))?.uri).toBe(first);
+		documents.all().shift();
+		expect((await findOpenDocumentForPath(documents, fsPath, index))?.uri).toBe(second);
+	});
+
+	test('prefers an exact URI opened while resolving aliases', async () => {
+		const uri = pathToFileURL(fsPath).href;
+		const documents = openDocuments([uri.replace('a:b', 'a%3Ab')]);
+		const index = { membershipVersion: 0 };
+		const lookup = findOpenDocumentForPath({
+			get: documents.get,
+			all() {
+				const snapshot = documents.all().slice();
+				queueMicrotask(() => {
+					documents.all().push({ uri });
+					index.membershipVersion++;
+				});
+				return snapshot;
+			},
+		}, fsPath, index);
+		expect((await lookup)?.uri).toBe(uri);
+	});
+});
+
+test('a workspace search checks each open path once, including alternate URI spellings', async () => {
+	const paths = Array.from({ length: 64 }, (_, i) => path.resolve('/no-such-dir/paper:' + i + '.bib'));
+	const uris = paths.map(file => pathToFileURL(file).href.replace('paper:', 'paper%3A'));
+	let reads = 0;
+	const docs = new Map(uris.map(uri => [uri, { get uri() { reads++; return uri; } }]));
+	const documents = { all: () => [...docs.values()], get: (uri: string) => docs.get(uri) };
+	const index = {};
+	for (const file of paths) {
+		expect(await findOpenDocumentForPath(documents, file, index)).toBe(docs.get(pathToFileURL(file).href.replace('paper:', 'paper%3A')));
+		expect(await findOpenDocumentForPath(documents, file + '.other', index)).toBeUndefined();
+	}
+	expect(reads).toBeLessThanOrEqual(2 * paths.length);
 });

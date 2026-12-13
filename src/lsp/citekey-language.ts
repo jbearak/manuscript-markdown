@@ -111,25 +111,57 @@ export function uriToFsPath(uri: string): string | undefined {
 export function fsPathToUri(fsPath: string): string {
 	return pathToFileURL(fsPath).toString();
 }
+
+/** Shared by all bibliography lookups in one workspace symbol request. */
+export interface OpenDocumentIndex {
+	/** Live count of opens and closes, including those during a path lookup. */
+	readonly membershipVersion?: number;
+	indexedVersion?: number;
+	byPath?: Map<string, string>;
+}
+
 /** The open document at `fsPath`, by its path and not its URI's text: the
  *  client's URI need not be the one fsPathToUri makes, as VS Code's
  *  `file:///c%3A/…` for `C:\…` on Windows, or `%3A` for a `:` in a name. */
 export async function findOpenDocumentForPath<T extends { uri: string }>(
 	documents: { get(uri: string): T | undefined; all(): T[] },
 	fsPath: string,
+	index?: OpenDocumentIndex,
 ): Promise<T | undefined> {
-	const exact = documents.get(fsPathToUri(fsPath));
-	if (exact) {
-		return exact;
-	}
-	const canonical = await canonicalizeFsPathAsync(fsPath);
-	for (const doc of documents.all()) {
-		const docPath = uriToFsPath(doc.uri);
-		if (docPath && (await canonicalizeFsPathAsync(docPath)) === canonical) {
-			return doc;
+	const exactUri = fsPathToUri(fsPath);
+	for (;;) {
+		const version = index?.membershipVersion;
+		const exact = documents.get(exactUri);
+		if (exact) return exact;
+		const canonical = await canonicalizeFsPathAsync(fsPath);
+		if (version !== index?.membershipVersion) continue;
+
+		// Exact URI wins, then the first alias in editor order. Keep just
+		// the URI so closing or reopening it can't return an old document.
+		if (index?.byPath && index.indexedVersion === version) {
+			const uri = index.byPath.get(canonical);
+			if (!uri) return undefined;
+			const doc = documents.get(uri);
+			if (doc) return doc;
+			// The indexed alias closed. Another alias may still be open.
 		}
+		const paths = new Map<string, string>();
+		for (const doc of documents.all()) {
+			const uri = doc.uri;
+			const docPath = uriToFsPath(uri);
+			if (!docPath) continue;
+			const key = await canonicalizeFsPathAsync(docPath);
+			if (!index && key === canonical) return doc;
+			if (index && !paths.has(key)) paths.set(key, uri);
+		}
+		if (!index) return undefined;
+		// Don't cache a snapshot that changed while resolving its paths.
+		if (version !== index.membershipVersion) continue;
+		index.indexedVersion = version;
+		index.byPath = paths;
+		const uri = paths.get(canonical);
+		return uri ? documents.get(uri) : undefined;
 	}
-	return undefined;
 }
 
 export function canonicalizeFsPath(fsPath: string): string {
