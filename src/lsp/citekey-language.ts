@@ -624,27 +624,27 @@ export function parseFileFieldValue(rawValue: string): BibFileEntry[] {
 		let filePath: string;
 		let fileType = '';
 
-		if (parts.length >= 3) {
+		const first = parts[0].trim();
+		// A drive's colon belongs to the path with or without a trailing
+		// file type. splitOnUnescaped has already decoded any escaped colon.
+		const drive = parts.length >= 2 && /^[A-Za-z]$/.test(first) && /^[/\\]/.test(parts[1]);
+		if (parts.length === 1 || (drive && parts.length === 2)) {
+			filePath = parts.join(':').trim();
+		} else if (parts.length >= 3) {
 			// Standard format: Description:Path:Type
 			// Path may contain colons (e.g. Windows drive letter), so join middle parts
-			const first = parts[0].trim();
 			fileType = parts[parts.length - 1].trim();
-			// Detect bare Windows drive letter: single letter followed by /path
-			if (first.length === 1 && /^[A-Za-z]$/.test(first) && parts.length >= 3
-				&& /^[/\\]/.test(parts[1])) {
+			if (drive) {
 				// No description — first part is the drive letter
 				filePath = parts.slice(0, -1).join(':').trim();
 			} else {
 				description = first;
 				filePath = parts.slice(1, -1).join(':').trim();
 			}
-		} else if (parts.length === 2) {
-			// Two parts: treat as Path:Type
-			filePath = parts[0].trim();
-			fileType = parts[1].trim();
 		} else {
-			// Single value: treat as just a path
-			filePath = trimmed;
+			// Two parts: treat as Path:Type
+			filePath = first;
+			fileType = parts[1].trim();
 		}
 
 		if (!filePath) continue;

@@ -2,13 +2,57 @@ import { describe, test, expect } from 'bun:test';
 import {
 	findCommentIdAtOffset,
 	findRangeTextForId,
+	hoverText,
 	stripCriticMarkup,
 } from './comment-language';
-import { fastestRun } from '../test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { findMatchingClose } from '../critic-markup';
 
 describe('findCommentIdAtOffset', () => {
+	test('ignores example markers and keeps original offsets and range text in a note', () => {
+		const text = [
+			'---', 'title: "{#a}title{/a}"', '---', '',
+			'Example: `{#a}sample{/a}{#a>>fake<<}` and \\{#a}escaped\\{/a}.', '',
+			'~~~', '{#a}code{/a}{#a>>example<<}', '~~~', '',
+			'Text[^1]', '', '[^1]: First paragraph.', '',
+			'    {#a}see `{/a}` here{/a} {#a>>question {>>reply<<} end<<}',
+		].join('\r\n');
+		expect(findCommentIdAtOffset(text, text.indexOf('fake'))).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('example'))).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('reply'))).toBe('a');
+		expect(findRangeTextForId(text, 'a')).toBe('see `{/a}` here');
+	});
+
+	test('ignores markers quoted in another comment and updates after an edit', () => {
+		const text = '{>>Use {#a}sample{/a} here<<} {#a}one {#b}two{/a} three{/b} {#a>>check<<}';
+		expect(findRangeTextForId(text, 'a')).toBe('one {#b}two');
+		expect(findRangeTextForId(text, 'b')).toBe('two{/a} three');
+		expect(findRangeTextForId(text.replace('one', 'first'), 'a')).toBe('first {#b}two');
+	});
+
+	test('looks up successive comment bodies and ranges across two open manuscripts', () => {
+		const time = (count: number) => {
+			const doc = (word: string) => Array.from({ length: count }, (_, i) =>
+				'{#' + i + '}' + word + '{/' + i + '} {#' + i + '>>Check source<<}').join('\n\n');
+			const docs = [doc('Result'), doc('Method')];
+			const offsets = [...docs[0].matchAll(/Check/g)].map(m => m.index);
+			for (const text of docs) findCommentIdAtOffset(text, offsets[0]);
+			let hits = 0;
+			const ms = fastestRun(() => {
+				hits = 0;
+				for (const [i, offset] of offsets.entries()) {
+					const text = docs[i % 2];
+					const id = findCommentIdAtOffset(text, offset);
+					if (id === String(i) && findRangeTextForId(text, id) === (i % 2 ? 'Method' : 'Result')) hits++;
+				}
+			});
+			expect(hits).toBe(count);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+	}, 30000);
+
 	test('returns id when cursor is inside a comment body', () => {
 		const text = 'Some text\n\n{#1>>alice: note<<}';
 		// Offset pointing to 'a' in 'alice'
@@ -97,6 +141,18 @@ describe('findRangeTextForId', () => {
 		const text = '{#outer}text {#inner}more text{/inner}{/outer}';
 		expect(findRangeTextForId(text, 'outer')).toBe('text {#inner}more text{/inner}');
 		expect(findRangeTextForId(text, 'inner')).toBe('more text');
+	});
+});
+
+describe('hoverText', () => {
+	test('keeps literal markup in code while unwrapping a change around it', () => {
+		const text = '{++see `{/a}` here++} and `{>>sample<<}` {>>real<<}';
+		expect(hoverText(text)).toBe('see `{/a}` here and `{>>sample<<}`');
+	});
+
+	test('keeps fenced examples and trims the result', () => {
+		expect(hoverText('~~~{>> ')).toBe('~~~{>>');
+		expect(hoverText('~~~\n{>>sample<<}\n~~~')).toBe('~~~\n{>>sample<<}\n~~~');
 	});
 });
 

@@ -362,6 +362,57 @@ describe('preprocessEmbeds', () => {
 // ---------------------------------------------------------------------------
 
 describe('preprocessEmbeds — .md embed formats', () => {
+  it('keeps a grid immediately before a pipe table in embeds, preview and Word', async () => {
+    const { parseMd } = await import('./md-to-docx');
+    const { renderWithPlugin } = await import('./test-helpers');
+    const source = '+-----+\n| foo |\n+-----+\n| A | B |\n|---|---|\n| 1 | 2 |';
+    const resolver = makeTestResolver({ '/doc/a.md': source });
+    const html = preprocessEmbeds('<!-- embed: a.md -->', resolver, '/doc/file.md');
+    expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
+    expect(html).toContain('<td>foo</td>');
+    expect(html).toContain('<td>2</td>');
+    expect(renderWithPlugin(source).match(/<table\b/g)).toHaveLength(2);
+    expect(parseMd(source).map(token => token.type)).toEqual(['table', 'table']);
+  });
+
+  it('uses each embedded file’s link definitions in pipe and grid tables', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const JSZip = (await import('jszip')).default;
+    const tables = '| Key |\n| --- |\n| [Data][src] |\n\n+-------------+\n| [Data][src] |\n+-------------+';
+    const embedResolver = makeTestResolver({
+      '/doc/a.md': tables + '\n\n[src]: https://example.org/refs',
+      '/doc/b.md': '[SRC]: https://example.org/other\n\n' + tables,
+    });
+    const documentPath = '/doc/file.md';
+    const source = '<!-- embed: a.md -->\n\n<!-- embed: b.md -->\n\nAfter.';
+    const html = preprocessEmbeds(source, embedResolver, documentPath);
+    for (const path of ['refs', 'other']) {
+      expect(html.split('<a href="https://example.org/' + path + '">Data</a>')).toHaveLength(3);
+    }
+    const { docx } = await convertMdToDocx(source, { embedResolver, documentPath });
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:hyperlink /g)).toHaveLength(4);
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    for (const path of ['refs', 'other']) expect(rels).toContain('Target="https://example.org/' + path + '"');
+    zip.file('word/document.xml', xml.replace('After.', 'Edited.'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'nodebuffer' }));
+    expect(back.markdown.trim()).toBe(source.replace('After.', 'Edited.'));
+  });
+
+  it('bounds repeated link destinations before rendering and leaves the allowance for later embeds', () => {
+    const resolver = makeTestResolver({
+      '/doc/a.md': '| Key |\n| --- |\n' + '| [src] |\n'.repeat(50) + '\n[src]: https://example.org/' + 'a'.repeat(1024),
+      '/doc/b.md': '+-------+\n| [src] |\n+-------+\n\n[src]: https://example.org/b',
+    });
+    const cellBudget = { left: 1000, text: 8192 };
+    const html = preprocessEmbeds('<!-- embed: a.md -->\n\n<!-- embed: b.md -->', resolver, '/doc/file.md', { cellBudget });
+    expect(html).toContain('Error: could not embed a.md');
+    expect(html).toContain('<a href="https://example.org/b">src</a>');
+    expect(cellBudget.text).toBe(8192 - 'https://example.org/b'.length);
+  });
+
   it('reports only the content outside embedded tables and their directives', () => {
     const tables = '<!-- table-digits: 2 -->\r\nName | Age\r\n--- | ---\r\nAlice | 30\r\n\r\n<TABLE><tr><td>End</td></tr></TABLE>';
     expect(hasNonTableEmbedContent(tables)).toBe(false);

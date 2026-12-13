@@ -1,6 +1,6 @@
 // Shared grid table preprocessing — used by both md-to-docx and the preview plugin.
 
-import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, type MarkdownRegions } from './code-regions';
+import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, type MarkdownRegions } from './code-regions';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;
@@ -192,6 +192,20 @@ export function preprocessGridTables(markdown: string): string {
   return preprocessGridTablesWithSourceMap(markdown).output;
 }
 
+/** The first line past a possible grid. A pipe table immediately below
+ *  its last border can look like more grid cells. Only split there when
+ *  the block parser found a table, so an unfinished row stays with its grid. */
+export function gridTableEnd(lines: string[], start: number, startsPipeTable: (line: number) => boolean): number {
+  let end = start + 1;
+  let pastBorder = end;
+  for (; end < lines.length; end++) {
+    const line = lines[end].trim();
+    if (GRID_TABLE_SEPARATOR_RE.test(line)) pastBorder = end + 1;
+    else if (!line.startsWith('|') || !line.endsWith('|')) break;
+  }
+  return pastBorder >= start + 3 && pastBorder < end && startsPipeTable(pastBorder) ? pastBorder : end;
+}
+
 /** Preprocess grid tables and retain placeholder-to-source ranges for diagnostics. */
 export function preprocessGridTablesWithSourceMap(markdown: string): GridTablePreprocessResult {
   const lines = markdown.split('\n');
@@ -212,26 +226,20 @@ export function preprocessGridTablesWithSourceMap(markdown: string): GridTablePr
   // ends the list, which goes on past the table in the Markdown, so the
   // table stays text where a block after it in the item would go on past
   // the list (see endsListInPlace)
-  let regions: MarkdownRegions | undefined;
+  let parsed: MarkdownRegions | undefined;
+  const regions = () => parsed ??= computeMarkdownRegions(markdown,
+    { inlineCode: false, html: 'all', includeLists: true, includeTables: true, exportQuotes: true });
   const inBlock = (start: number, end: number) => {
-    regions ??= computeMarkdownRegions(markdown, { inlineCode: false, html: 'all', includeLists: true, exportQuotes: true });
-    return isInsideCodeRegion(start, regions.codeRegions) || isInsideCodeRegion(start, regions.htmlRegions) || !endsListInPlace(start, end, regions);
+    const found = regions();
+    return isInsideCodeRegion(start, found.codeRegions) || isInsideCodeRegion(start, found.htmlRegions) || !endsListInPlace(start, end, found);
   };
 
   while (i < lines.length) {
     if (GRID_TABLE_SEPARATOR_RE.test(lines[i].trim()) && !/^(?: {4}|\t)/.test(lines[i])) {
       // Potential grid table start — collect all lines until we leave the table
-      const tableLines: string[] = [];
       const start = i;
-      while (i < lines.length) {
-        const trimmed = lines[i].trim();
-        if (GRID_TABLE_SEPARATOR_RE.test(trimmed) || (trimmed.startsWith('|') && trimmed.endsWith('|'))) {
-          tableLines.push(lines[i]);
-          i++;
-        } else {
-          break;
-        }
-      }
+      i = gridTableEnd(lines, start, line => regionAt(lineOffsets[line], regions().tableRegions)?.start === lineOffsets[line]);
+      const tableLines = lines.slice(start, i);
 
       // Validate: must start and end with separator, have at least 3 lines
       if (tableLines.length >= 3 && GRID_TABLE_SEPARATOR_RE.test(tableLines[tableLines.length - 1].trim())) {

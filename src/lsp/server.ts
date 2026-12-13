@@ -85,7 +85,7 @@ import { maxOf } from '../arrays';
 import {
 	findCommentIdAtOffset,
 	findRangeTextForId,
-	stripCriticMarkup,
+	hoverText,
 } from './comment-language';
 import { type Frontmatter, parseFrontmatter, maskFrontmatter } from '../frontmatter';
 import { formatTableNumbers, validateTableNumberFormat } from '../table-number-format';
@@ -614,7 +614,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 			const text = doc.getText();
 			const note = findNoteAt(text, doc.offsetAt(params.position));
 			const definition = note?.kind === 'reference' ? scanNoteDefinitions(text).get(note.label) : undefined;
-			const body = definition && stripCriticMarkup(definition.body).trim();
+			const body = definition && hoverText(definition.body);
 			if (note && body) {
 				return {
 					contents: { kind: MarkupKind.Markdown, value: escapeMarkdownLinks(body) },
@@ -686,7 +686,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 			if (commentId) {
 				const rangeText = findRangeTextForId(text, commentId);
 				if (rangeText) {
-					const stripped = stripCriticMarkup(rangeText);
+					const stripped = hoverText(rangeText);
 					if (stripped) {
 						return {
 							contents: {
@@ -1048,7 +1048,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 							diagnostics.push({
 								severity: DiagnosticSeverity.Information,
 								range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-								message: 'Embedded .md file contains non-table content (will be ignored)',
+								message: 'Embedded .md file contains non-table content. Only tables are displayed.',
 								source: 'manuscript-markdown',
 							});
 						}

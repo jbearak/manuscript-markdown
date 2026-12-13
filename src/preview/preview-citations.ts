@@ -221,7 +221,9 @@ function parsedBibliography(text: string): { entries: Map<string, BibtexEntry>; 
     let at = 0;
     // The ranges are in the text's order, so each line count goes on from the last
     for (const range of [...ranges].sort((a, b) => a.keyStart - b.keyStart)) {
-      for (; at < range.keyStart; at++) if (text.charCodeAt(at) === 10) line++;
+      for (; at < range.keyStart; at++) {
+        if (text[at] === '\n' || (text[at] === '\r' && text[at + 1] !== '\n')) line++;
+      }
       // The last, whose entry the parser keeps
       keyLines.set(range.key, line);
     }

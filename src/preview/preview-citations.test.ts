@@ -225,6 +225,12 @@ Note first[^a], then [@doe2019] and [@smith2020].
 });
 
 describe('preview citations', () => {
+  test('a popup links to the key’s line across CR, LF and CRLF in the bibliography', () => {
+    const bib = '@misc{a, title={One}}\r\n\r@misc{b, title={Two}}\n@misc{\rc, title={Three}}';
+    const html = render('[@a; @b; @c]', citationOptions(bib));
+    for (const line of [1, 3, 5]) expect(html).toContain('data-href="refs/paper%20refs.bib#L' + line + '"');
+  });
+
   test('a citation shows the engine\'s text, with a popup of its entry and a link to its line in the .bib file', () => {
     const html = render('See [@doe2019, p. 3].\n');
     expect(html).toContain('<span class="manuscript-markdown-citation" data-citekeys="doe2019">(Doe, 2019, p. 3)');
