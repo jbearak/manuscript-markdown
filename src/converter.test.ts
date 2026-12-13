@@ -10602,8 +10602,8 @@ describe('Word text that reads as Markdown', () => {
     'a ==== b',
     // A citation whose items export gives back otherwise
     '[@a; see_also_x]', '[@a;@b]',
-    // Export runs a prefix's spaces together, and keeps one locator and one
-    // - for each key
+    // Export runs a prefix's spaces together. The other two are plain Word
+    // text without a field or a missing-key note.
     '[@a; see  also @b]', '[@a, p. 1; @a, p. 2]', '[-@a; @a]', '[@a; see  also @b](b)',
     // One before a ( in brackets, whose ] closed the outer [ as a link's
     '[[@a,p. 2](https://e.com)]',
@@ -20183,7 +20183,7 @@ describe('Missing citation keys', () => {
   });
 
   test.each([
-    // As export writes a key cited again: its locator at its first item
+    // Previously exported forms with a locator at the first item
     'P [@a, p. 2; @a] Q',
     // And as it wrote one before, at each
     'P [@a, p. 2; @a, p. 2] Q',

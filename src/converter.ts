@@ -24,7 +24,6 @@ import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from '
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
-import { locatorsByItem } from './citation-engine';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
@@ -1202,10 +1201,8 @@ function hostsIn(markdown: string, text: string, own: RunFormatting, limit: numb
  *  `text` from the [ at `open` to the ] at `close`, where its items, as
  *  export writes a citation whose key is missing as its text, give that
  *  text back; undefined where they don't, as for [@a,p. 2]. Export runs a
- *  prefix's spaces together, and keeps one locator and one - for each key,
- *  the last, which it writes at the key's first item (at each, before), so
- *  [see  also @a] and [@a, p. 1; @a, p. 2] don't, nor does one with a line
- *  break in it. */
+ *  prefix's spaces together and writes each item's own locator and author
+ *  setting, so [see  also @a] doesn't, nor does one with a line break. */
 function citationKeyRanges(text: string, open: number, close: number): Array<[number, number]> | undefined {
   const inner = text.slice(open + 1, close);
   // A line break, which export would read as a backslash and a line's end,
@@ -1214,24 +1211,14 @@ function citationKeyRanges(text: string, open: number, close: number): Array<[nu
   // would read as a prefix's text
   if (/[\n\r]/.test(inner)) return undefined;
   const raw: Array<[number, number]> = [];
-  const locators = new Map<string, string>();
-  const suppressed = new Set<string>();
   // An item with nothing after its @ is none, so the text, which has it,
   // isn't the one written from the items
   const items = readCitationItems(inner).map(item => {
     if (item.markStart !== -1) raw.push([open + 1 + item.itemStart + item.markStart, open + 1 + item.itemEnd]);
-    if (item.locator !== undefined) locators.set(item.key, item.locator);
-    if (item.suppressed) suppressed.add(item.key);
-    return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key, locator: item.locator || undefined };
+    const prefix = item.prefix.replace(/\s+/g, ' ');
+    return (prefix ? prefix + ' ' : '') + (item.suppressed ? '-@' : '@') + item.key + (item.locator ? ', ' + item.locator : '');
   });
-  // Each key's locator at its first item, as export writes them (see
-  // locatorsByItem), or at each, as export wrote them before
-  const first = locatorsByItem(items.map(({ key }) => key), locators);
-  const atFirst = items.every(({ locator }, i) => locator === (first[i] || undefined));
-  const atEach = items.every(({ key, locator }) => locator === (locators.get(key) || undefined));
-  if (!atFirst && !atEach) return undefined;
-  return '[' + items.map(({ prefix, key, locator }) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
-    + (locator ? ', ' + locator : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
+  return items.join('; ') === inner ? raw : undefined;
 }
 
 /** Whether a key of the citation from the [ at `open` to the ] at `close`

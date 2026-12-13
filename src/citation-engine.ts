@@ -10,6 +10,7 @@ import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsTe
 import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
+import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
 import { isForeignNetworkPath } from './network-path';
 
@@ -611,25 +612,16 @@ function buildEngine(
 export function renderCitationText(
   engine: CiteprocEngine,
   keys: string[],
-  locators?: Map<string, string>,
-  suppressAuthorKeys?: Set<string>,
-  prefixes?: string[]
+  modifiers?: CitationModifiers[]
 ): string | undefined {
   if (!engine || !csl()) return undefined;
 
   // Like Pandoc, keep a cluster with prefixes in written order so a leading
   // "e.g.," stays in front; the field code sets properties.unsorted to match.
-  const sort = prefixes?.some(Boolean) ? engine.citation_sort : undefined;
+  const sort = modifiers?.some(m => m.prefix) ? engine.citation_sort : undefined;
   const sortTokens = sort?.tokens;
   try {
-    const itemLocators = locatorsByItem(keys, locators);
-    const rawList = keys.map((key, i) => {
-      const item: CiteprocCitationItem = { id: key };
-      if (suppressAuthorKeys?.has(key)) {
-        item['suppress-author'] = true;
-      }
-      return withAffixes(item, itemLocators[i], prefixes?.[i]);
-    });
+    const rawList = keys.map((id, i) => withAffixes({ id }, modifiers?.[i]));
 
     if (sort) sort.tokens = [];
     const html = engine.makeCitationCluster(rawList) as string;
@@ -720,33 +712,27 @@ export function oneLine(text: string): string {
   return text.split('\n').map(line => line.trim()).join(' ');
 }
 
-export function resolveVisibleText(
+function resolveVisibleText(
   keys: string[],
   entries: Map<string, BibtexEntry>,
-  locators: Map<string, string> | undefined,
   citeprocEngine: CiteprocEngine | undefined,
-  suppressAuthorKeys?: Set<string>,
-  prefixes?: string[]
+  modifiers?: CitationModifiers[]
 ): string {
   if (citeprocEngine) {
-    const rendered = renderCitationText(citeprocEngine, keys, locators, suppressAuthorKeys, prefixes);
+    const rendered = renderCitationText(citeprocEngine, keys, modifiers);
     if (rendered) return rendered;
   }
   // As HTML, as citeproc writes its text, which htmlToOoxmlRuns reads, so
   // the source's text shows as it is written there too
-  return escapeHtmlText(generateFallbackText(keys, entries, locators, suppressAuthorKeys, prefixes));
+  return escapeHtmlText(generateFallbackText(keys, entries, modifiers));
 }
 
-/** A citation as both readers read it (see readCitationItems): its keys in
- *  order, each key's locator, the keys written -@key, and each item's
- *  prefix, '' for none, where one has one. `text` is what's between its
+/** A citation as both readers read it. `text` is what's between its
  *  brackets, as written. */
 export interface CitationCluster {
   keys?: string[];
-  locators?: Map<string, string>;
   text: string;
-  suppressAuthorKeys?: Set<string>;
-  prefixes?: string[];
+  modifiers?: CitationModifiers[];
 }
 
 /** What a citation shows, in Word and in the preview: a field, as HTML, of
@@ -755,8 +741,8 @@ export interface CitationCluster {
 export interface CitationShown {
   /** The keys the bibliography has, in the citation's order, which the field cites */
   fieldKeys: string[];
-  /** Their prefixes, where the citation has any */
-  fieldPrefixes?: string[];
+  /** Each resolved item's prefix, locator and author setting, in field order */
+  fieldModifiers?: CitationModifiers[];
   /** The field's text, as HTML, where it cites any key */
   fieldHtml?: string;
   /** Its items as written, in brackets, which it shows past the document's
@@ -774,28 +760,26 @@ export interface CitationShown {
  *  fallback text without one */
 export function citationShown(cluster: CitationCluster, entries: Map<string, BibtexEntry>, engine?: CiteprocEngine, skipRendering = false): CitationShown {
   if (!cluster.keys || cluster.keys.length === 0) return { fieldKeys: [], missingText: '[' + cluster.text + ']', missingKeys: [] };
-  // Prefixes are per occurrence, not per key, so classify by position
+  // Classify by position so each key keeps its own modifiers.
   const keys = cluster.keys;
   const resolved: number[] = [];
   const missing: number[] = [];
   keys.forEach((key, i) => (entries.has(key) ? resolved : missing).push(i));
   const fieldKeys = resolved.map(i => keys[i]);
-  const fieldPrefixes = cluster.prefixes && resolved.map(i => cluster.prefixes![i]);
-  const shown: CitationShown = { fieldKeys, fieldPrefixes, missingKeys: missing.map(i => keys[i]) };
+  const fieldModifiers = cluster.modifiers && resolved.map(i => cluster.modifiers![i]);
+  const shown: CitationShown = { fieldKeys, fieldModifiers, missingKeys: missing.map(i => keys[i]) };
   // A key's and locator's line ends as spaces, as Word shows them and the
   // key's note writes it, where import, which reads a line end in Word's
   // text as one, wouldn't read [@a<line end>b] as a citation
-  const itemLocators = locatorsByItem(keys, cluster.locators);
   const asWritten = (items: number[]) => '[' + items.map(i => {
     const key = keys[i];
-    const prefix = cluster.prefixes?.[i];
-    const locator = itemLocators[i];
-    return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
+    const { prefix, locator, suppressed } = cluster.modifiers?.[i] ?? {};
+    return (prefix ? prefix + ' ' : '') + (suppressed ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
   }).join('; ') + ']';
   if (fieldKeys.length > 0) {
     // Once the budget is spent, keep the keys and missing items for
     // Word and the preview, without building a field only to discard it.
-    if (!skipRendering) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
+    if (!skipRendering) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, engine, fieldModifiers);
     shown.fieldAsWritten = () => asWritten(resolved);
   }
   if (missing.length > 0) {
@@ -1405,7 +1389,8 @@ export function parseAuthorName(author: string): CiteprocName {
  *  `prefix`, in the order Zotero writes them. A locator Pandoc reads no
  *  term for, as {A to B}, a page's, as citeproc and Zotero take one
  *  without a label. */
-export function withAffixes(item: CiteprocCitationItem, text: string | undefined, prefix: string | undefined): CiteprocCitationItem {
+export function withAffixes(item: CiteprocCitationItem, { locator: text, prefix, suppressed }: CitationModifiers = {}): CiteprocCitationItem {
+  if (suppressed) item['suppress-author'] = true;
   const { locator, label, suffix } = text ? readCitationLocator(text) : {};
   if (locator !== undefined) {
     item.locator = locator;
@@ -1414,20 +1399,6 @@ export function withAffixes(item: CiteprocCitationItem, text: string | undefined
   if (prefix) item.prefix = prefix;
   if (suffix !== undefined) item.suffix = suffix;
   return item;
-}
-
-/** Each item's locator, of `keys` in a citation: a key's, which a citation
- *  keeps one of, at its first item only. At each, a key cited again and
- *  again in one citation with one long locator wrote it again for each:
- *  42 KB of Markdown took 2 s and 1.5 GB. */
-export function locatorsByItem(keys: string[], locators: Map<string, string> | undefined): Array<string | undefined> {
-  if (!locators || locators.size === 0) return [];
-  const seen = new Set<string>();
-  return keys.map(key => {
-    if (seen.has(key)) return undefined;
-    seen.add(key);
-    return locators.get(key);
-  });
 }
 
 // Keep only the name fallback citations show, for the life of the entry.
@@ -1451,8 +1422,7 @@ function fallbackAuthor(entry: BibtexEntry): string | undefined {
   return name;
 }
 
-export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, locators?: Map<string, string>, suppressAuthorKeys?: Set<string>, prefixes?: string[]): string {
-  const itemLocators = locatorsByItem(keys, locators);
+export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, modifiers?: CitationModifiers[]): string {
   // Built no further than the citation text a document may show, past
   // which a caller shows the citation as written (see citationShownWithin):
   // a long institution of a key cited again in one citation repeated with
@@ -1472,14 +1442,13 @@ export function generateFallbackText(keys: string[], entries: Map<string, Bibtex
     if (!entry) return key;
 
     const year = entry.fields.get('year');
-    let text = suppressAuthorKeys?.has(key) ? '' : fallbackAuthor(entry) ?? (entry.fields.get('institution') || key);
+    const { prefix, locator, suppressed } = modifiers?.[i] ?? {};
+    let text = suppressed ? '' : fallbackAuthor(entry) ?? (entry.fields.get('institution') || key);
 
     if (year) text += (text ? ' ' : '') + year;
 
-    const locator = itemLocators[i];
     if (locator) text += ', ' + locator;
 
-    const prefix = prefixes?.[i];
     if (prefix) text = prefix + (text ? ' ' + text : '');
 
     return text;

@@ -1,5 +1,5 @@
 import { BibtexEntry } from './bibtex-parser';
-import { bibliographyShown, buildItemData, citationShown, citationShownWithin, locatorsByItem, mapBibtexTypeToCSL, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote, resolveVisibleText, withAffixes, withNamesAsRead, type CitationCluster, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
+import { bibliographyShown, buildItemData, citationShown, citationShownWithin, mapBibtexTypeToCSL, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote, withAffixes, withNamesAsRead, type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
 import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
@@ -304,26 +304,15 @@ export function citationItemDataBudget(): CitationItemDataBudget {
 }
 
 function buildCitationFieldCode(
-  keys: string[],
+  { fieldKeys: keys, fieldModifiers }: CitationShown,
   entries: Map<string, BibtexEntry>,
-  locators: Map<string, string> | undefined,
-  citeprocEngine: CiteprocEngine | undefined,
-  visibleTextOverride?: string,
+  visibleText: string,
   usedCitationIds?: Set<string>,
   itemIdMap?: Map<string, string | number>,
-  suppressAuthorKeys?: Set<string>,
-  prefixes?: string[],
   extraRPr?: string,
   itemDataBudget?: CitationItemDataBudget
 ): string {
-  // Resolve visible text first so we can populate properties (Defect 2)
-  // Note: visibleTextOverride bypasses suppressAuthorKeys processing — callers
-  // should not provide both, as the override text would include the author
-  // while the CSL item has suppress-author set to true.
-  const visibleText = visibleTextOverride ?? resolveVisibleText(keys, entries, locators, citeprocEngine, suppressAuthorKeys, prefixes);
-
   const citationItems: CiteprocCitationItem[] = [];
-  const itemLocators = locatorsByItem(keys, locators);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     const entry = entries.get(key);
@@ -361,9 +350,6 @@ function buildCitationFieldCode(
     }
 
     const citationItem: CiteprocCitationItem = { id: itemData.id, itemData };
-    if (suppressAuthorKeys?.has(key)) {
-      citationItem['suppress-author'] = true;
-    }
     if (entry.zoteroUri) {
       citationItem.uris = [entry.zoteroUri];
     } else {
@@ -372,7 +358,7 @@ function buildCitationFieldCode(
       // embedded/local URI shape to force graceful fallback to embedded itemData.
       citationItem.uris = ['http://zotero.org/users/local/embedded/items/' + key];
     }
-    citationItems.push(withAffixes(citationItem, itemLocators[i], prefixes?.[i]));
+    citationItems.push(withAffixes(citationItem, fieldModifiers?.[i]));
   }
 
   // Defect 3: key ordering — citationID, properties, citationItems, schema
@@ -418,7 +404,7 @@ export function generateCitation(
   const shown = textBudget ? citationShownWithin(engineShown, textBudget) : engineShown;
   // A field for the keys the bibliography has (works for both Zotero and non-Zotero entries)
   let xml = shown.fieldHtml === undefined ? ''
-    : buildCitationFieldCode(shown.fieldKeys, entries, run.locators, citeprocEngine, shown.fieldHtml, usedCitationIds, itemIdMap, run.suppressAuthorKeys, shown.fieldPrefixes, extraRPr, itemDataBudget);
+    : buildCitationFieldCode(shown, entries, shown.fieldHtml, usedCitationIds, itemIdMap, extraRPr, itemDataBudget);
   // The items it hasn't as text, as written, after a space where a field is before them
   if (shown.missingText !== undefined) {
     if (xml) xml += '<w:r>' + rPrOpen + '<w:t xml:space="preserve"> </w:t></w:r>';

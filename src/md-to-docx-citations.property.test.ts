@@ -29,8 +29,8 @@ describe('Property Tests: citation field code reconstruction', () => {
             zoteroUri: `http://zotero.org/users/123/items/${zoteroKey}`
           });
 
-          const locators = hasLocator ? new Map([[key, 'p. 20']]) : undefined;
-          const run = { keys: [key], locators, text: key };
+          const modifiers = hasLocator ? [{ locator: 'p. 20' }] : undefined;
+          const run = { keys: [key], modifiers, text: key };
 
           const result = generateCitation(run, entries, undefined, usedIds, itemIdMap);
 
@@ -86,8 +86,8 @@ describe('Property Tests: citation field code reconstruction', () => {
             // No zoteroKey or zoteroUri
           });
 
-          const locators = hasLocator ? new Map([[key, 'p. 20']]) : undefined;
-          const run = { keys: [key], locators, text: key };
+          const modifiers = hasLocator ? [{ locator: 'p. 20' }] : undefined;
+          const run = { keys: [key], modifiers, text: key };
 
           const result = generateCitation(run, entries, undefined, usedIds, itemIdMap);
 
