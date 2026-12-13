@@ -4075,7 +4075,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
 function htmlCellRun(text: string, fmt: RunFormatting, joins = false): string {
   let html = text.split('\\\n').map((line, k, lines) => line.replace(/[^ ]/g, (c, i: number) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
-      : c === '[' && footnoteRefAt(line, i) ? '&#91;' : c === '\\' && i === line.length - 1 ? '&#92;'
+      : c === '[' && footnoteRefAt(line, i) ? '&#91;'
       : c === '{' ? '&#123;' : c === '}' ? '&#125;' : c === '~' ? '&#126;' : c === '`' ? '&#96;'
         : c === '=' && (fmt.highlight || line[i - 1] === '=' || line[i + 1] === '=' || k === 0 && i === 0 || k === lines.length - 1 && i === line.length - 1) ? '&#61;' : c,
   )).join('<br>');
@@ -4118,7 +4118,9 @@ function keepHtmlCellSpaces(html: string): string {
       out += lineStart || afterSpace ? '&#32;' : ' ';
       afterSpace = true;
     } else {
-      out += token;
+      // A run ending in a backslash can meet a note in the next run.
+      // Only in text, leaving comments and attributes as written.
+      out += token.startsWith('<') ? token : token.replace(/\\(?=\[\^)/g, '&#92;');
       if (token === '<br>') lineStart = true;
       if (token === '<br>' || !/^<(?:!--|\/?[a-z]+[ >])/i.test(token)) afterSpace = false;
       if (token !== '<br>' && !/^<(?:!--|\/?[a-z]+[ >])/i.test(token)) lineStart = false;
