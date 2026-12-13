@@ -42,8 +42,7 @@ import {
 	VALID_COLOR_IDS,
 	HIGHLIGHT_DECORATION_COLORS,
 	CRITIC_COMMENT_DECORATION,
-	extractAllDecorationRanges,
-	dropRangesInCode,
+	editorDecorations,
 	setDefaultHighlightColor,
 	getDefaultHighlightColor,
 } from './highlight-colors';
@@ -562,7 +561,7 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
-	const { applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } = formattingCommands(vscode);
+	const { applyComment, applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } = formattingCommands(vscode);
 
 	// Register CriticMarkup annotation commands
 	context.subscriptions.push(
@@ -578,23 +577,19 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('manuscript-markdown.comment', () => {
 			const authorName = author.getFormattedAuthorName();
 			const useIds = vscode.workspace.getConfiguration('manuscriptMarkdown').get<boolean>('alwaysUseCommentIds', false);
-			if (useIds) {
-				return applyFormatting((text) => formatting.highlightAndCommentWithId(text, authorName));
-			} else {
-				return applyFormatting((text) => formatting.highlightAndComment(text, authorName));
-			}
+			return applyComment(useIds ? formatting.highlightAndCommentWithId : formatting.highlightAndComment, authorName);
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.substituteAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			return applyFormatting((text) => formatting.substituteAndComment(text, authorName));
+			return applyComment(formatting.substituteAndComment, authorName);
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.additionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			return applyFormatting((text) => formatting.additionAndComment(text, authorName));
+			return applyComment(formatting.additionAndComment, authorName);
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.deletionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			return applyFormatting((text) => formatting.deletionAndComment(text, authorName));
+			return applyComment(formatting.deletionAndComment, authorName);
 		})
 	);
 
@@ -1069,13 +1064,7 @@ export function activate(context: vscode.ExtensionContext) {
 		if (editor.document.languageId !== 'markdown') { return; }
 		const text = editor.document.getText();
 		const defaultColor = getDefaultHighlightColor();
-		const all = extractAllDecorationRanges(text, defaultColor);
-
-		// Filter out any decoration ranges that fall inside code regions (inline code
-		// spans or fenced code blocks). This is done at the call site so that
-		// extractAllDecorationRanges remains code-region-agnostic and preserves parity
-		// with the standalone extraction functions (extractHighlightRanges, etc.).
-		dropRangesInCode(all, documentCodeRegions(text));
+		const all = editorDecorations(text, defaultColor, documentCodeRegions(text));
 
 		// Clear all decoration types, then set those with ranges
 		for (const [key, decType] of decorationTypes) {

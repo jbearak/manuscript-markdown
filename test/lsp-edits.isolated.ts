@@ -280,3 +280,31 @@ test('the outline reuses completion details until the bibliography changes', asy
 		names.mockRestore();
 	}
 });
+
+test('a batch of watched bibliographies schedules one check for an unpaired manuscript', async () => {
+	const source = '---\nbibliography: new.bib\n---\n\nSee [@missing].';
+	doc = TextDocument.create(uri, 'markdown', 1, source);
+	await server._runValidationPipeline(doc);
+	const file = join(directory, 'new.bib');
+	writeFileSync(file, '@book{present}');
+	const changes = Array.from({ length: 64 }, (_, i) => ({
+		uri: pathToFileURL(i ? join(directory, i + '.bib') : file).href, type: lsp.FileChangeType.Created,
+	}));
+	// Resolve each path immediately so any per-file searches reach the
+	// manuscript before we check the read count.
+	const canonical = spyOn(citekeys, 'canonicalizeFsPathAsync').mockImplementation(async path => path);
+	const reads = spyOn(doc, 'getText');
+	try {
+		handlers.onDidChangeWatchedFiles({ changes });
+		await Promise.resolve();
+		expect(reads).not.toHaveBeenCalled();
+		expect(server._validationTimers.has(uri)).toBe(true);
+	} finally {
+		canonical.mockRestore();
+		reads.mockRestore();
+		handlers.onShutdown();
+	}
+	await server._runValidationPipeline(doc);
+	expect(server._getMarkdownUrisForBib(citekeys.canonicalizeFsPath(file)).has(uri)).toBe(true);
+	expect(sent.at(-1)!.diagnostics.map(d => doc.getText(d.range))).toEqual(['@missing']);
+});

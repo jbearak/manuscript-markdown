@@ -1,4 +1,5 @@
 import { describe, test, expect } from 'bun:test';
+import { renderWithPlugin } from './test-helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 import JSZip from 'jszip';
@@ -860,4 +861,30 @@ describe('Real-world multi-thread comment export (no duplicates, threaded replie
       expect(docXml).toContain('w:commentReference w:id="' + id + '"');
     }
   });
+});
+
+test('the first pipe ends the attribution even when a comment or reply quotes a table row', async () => {
+  const text = '{==estimate==}{>>@Sam | Compare Mean (SD) | Median {>>@Lee | Try n (%) | Total<<}<<}';
+  const { docx } = await convertMdToDocx(text);
+  const comments = await extractComments(docx);
+  expect(Array.from(comments.values(), c => [c.author, c.date, c.text])).toEqual([
+    ['Sam', '', 'Compare Mean (SD) | Median'],
+    ['Lee', '', 'Try n (%) | Total'],
+  ]);
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/comments.xml')!.async('string');
+  zip.file('word/comments.xml', xml.replace('Median', 'Range'));
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.markdown).toContain('@Sam | Compare Mean (SD) | Range');
+  expect(back.markdown).toContain('@Lee | Try n (%) | Total');
+});
+
+test('preview keeps a quoted ID body from supplying the comment on a range', () => {
+  const text = '{#a}Result{/a} {#a>>Verify<<} {>>Example {#a>>Other<<}<<}';
+  expect(renderWithPlugin(text)).toContain('data-comment="Verify">Result</span>');
+});
+
+test('preview attaches a reply to its ID range even with an empty parent', () => {
+  const text = '{#a}Result{/a} {#a>><<}{>>Verify<<}';
+  expect(renderWithPlugin(text)).toContain('data-comment="Verify">Result</span>');
 });

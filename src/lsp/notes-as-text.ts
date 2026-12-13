@@ -1,4 +1,4 @@
-import { computeCodeRegions, computeLineStarts, computeMarkdownRegions, mergeRegions, type CodeRegion } from '../code-regions';
+import { computeLineStarts, computeMarkdownRegions, mergeRegions, type CodeRegion } from '../code-regions';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines, splitLinesKeepingOffsets } from '../newlines';
 
@@ -56,6 +56,8 @@ export function notesAsText(text: string, { code, skipHtml }: { code?: CodeRegio
  * continuation indent alone doesn't make its prose code. */
 export function documentCodeRegions(text: string): CodeRegion[] {
 	const blocks: CodeRegion[] = [];
-	const regions = computeCodeRegions(notesAsText(text, { code: blocks }));
+	// As for citation scanning, inline code stays within a block or a
+	// pipe cell (CommonMark §§3.1, 6.1 and GFM §4.10).
+	const regions = computeMarkdownRegions(notesAsText(text, { code: blocks }), { inlineBlocks: 'separate' }).codeRegions;
 	return blocks.length ? mergeRegions([...regions, ...blocks]) : regions;
 }

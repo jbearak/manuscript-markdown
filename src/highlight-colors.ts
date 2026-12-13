@@ -1,5 +1,5 @@
 import { criticCloserSearch, type CriticCloserSearch } from './critic-markup';
-import { overlapsCodeRegion, type CodeRegion } from './code-regions';
+import { blankCodeRegions, overlapsCodeRegion, type CodeRegion } from './code-regions';
 import { isEscapedAt } from './math-delimiters';
 import { pushAll } from './arrays';
 
@@ -904,4 +904,12 @@ export function dropRangesInCode(all: AllDecorationRanges, codeRegions: readonly
     for (const range of ranges) if (keep(range)) ranges[kept++] = range;
     ranges.length = kept;
   }
+}
+
+export function editorDecorations(text: string, defaultColor: string, code: readonly CodeRegion[]): AllDecorationRanges {
+  // As in Next Change, a delimiter in an example must not consume the
+  // real closer after it. Keep the final overlap check for spans over code.
+  const all = extractAllDecorationRanges(blankCodeRegions(text, code), defaultColor);
+  dropRangesInCode(all, code);
+  return all;
 }

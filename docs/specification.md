@@ -611,6 +611,8 @@ The most common format — simple, compact tables using pipe delimiters with opt
 
 Pipe tables support column alignment via `:` in the separator row, which sets the alignment of the column's paragraphs in Word, but do not support multi-line cells, colspan, or rowspan. Tables support per-table font and column-width overrides via comment directives (`<!-- table-font-size: N -->`) and HTML data attributes (`data-font-size`, `data-font`); see [Table Font Configuration](#table-font-configuration).
 
+To type a pipe inside a cell, escape it as `\|` ([GFM §4.10](https://github.github.com/gfm/#example-200)). The comment commands do this for the author separator, as in `{==apple==}{>>@Sam \| Check the count<<}`.
+
 The line-width threshold for pipe tables is controlled by the `pipe-table-max-line-width` frontmatter field, the VS Code `pipeTableMaxLineWidth` setting, or the CLI `--pipe-table-max-line-width` flag.
 
 ### Grid Tables
@@ -628,7 +630,7 @@ Grid tables use [Pandoc grid table syntax](https://pandoc.org/MANUAL.html#extens
 +----------+----------+
 ```
 
-- Column boundaries are defined by `+` positions in the separator line, counted in display columns as Pandoc counts them: a wide character, such as a CJK one or an emoji, takes two, and a combining mark none. An emoji sequence takes what Pandoc pads it to: a skin tone or a variation selector-16 makes the emoji before it wide, and emoji joined by joiners count as the last of them, so 🏳‍🌈 takes two. A table whose `|` signs line up with the `+` signs by character count instead, as Expand Table pads one, is read that way, and a line that lines up neither way is cut at its edges and at the `|` nearest each `+` between
+- Column boundaries are defined by `+` positions in the separator line, counted in display columns as Pandoc counts them: a wide character, such as a CJK one or an emoji, takes two, and a combining mark none. An emoji sequence takes what Pandoc pads it to: a skin tone or a variation selector-16 makes the emoji before it wide, and emoji joined by joiners count as the last of them, so 🏳‍🌈 takes two. A table whose `|` signs line up with the `+` signs by character count instead, as Expand Table pads one, is read that way, and a line that lines up neither way is cut at its edges and at the `|` nearest each `+` between. When adding a comment shifts the dividers, the reader ignores pipes inside complete comments if the remaining pipes give exactly the expected number of columns
 - The `=` separator distinguishes header rows from body rows, so a table's header rows lead it, and a table without one has no header row. Export gives a table without one no header row in Word, and writes its first row like the rest. On DOCX import, a Word table with no header row, as one Word inserts, whose first row looks like the rest, is a grid table without a `=` separator (see [Format Selection on DOCX→MD Conversion](#format-selection-on-docxmd-conversion)), and a Word table with a header row after a body row is HTML, which keeps that row's header
 - A `:` at either end of a column's `=` in the header's separator sets its alignment, as in `+:===+===:+` (left, then right); a table without a header takes them in its top line
 - Multiple content lines between separators form a single logical row with multi-line cells. Blank lines at a cell's end pad it to its row's height, as Pandoc reads them, and aren't line breaks, though a `\` before them ends its line in one

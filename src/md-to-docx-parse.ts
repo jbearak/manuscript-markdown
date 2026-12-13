@@ -341,21 +341,23 @@ function pushManuscriptToken(state: StateInline, type: string, tag: string, nest
  * accepted so that hand-edited markdown still round-trips correctly.
  */
 function parseCommentContent(content: string): { author?: string; date?: string; text: string } {
-  if (content.startsWith('@')) {
-    // Try @Author (Date) | text  — \s* allows missing/extra whitespace. One
-    // space after | is the separator's; more whitespace, or a line's end, is
-    // the text's, whose first paragraph can be empty
-    const match = content.match(/^@(.+?)\s*\(([^)]+)\)\s*\| ?([\s\S]*)$/);
-    if (match) {
-      const author = match[1].trim();
-      const date = match[2].trim();
-      if (author) return { author, ...(date ? { date } : {}), text: match[3] };
-    }
-    // Try @Author | text
-    const simpleMatch = content.match(/^@([^|]+?)\s*\| ?([\s\S]*)$/);
-    if (simpleMatch) {
-      const author = simpleMatch[1].trim();
-      if (author) return { author, text: simpleMatch[2] };
+  // Only the header before the first pipe can hold a date. A reviewer
+  // can quote a table row such as "Mean (SD) | Median" in the body.
+  const pipe = content.startsWith('@') ? content.indexOf('|') : -1;
+  if (pipe > 1) {
+    const header = content.slice(1, pipe).trim();
+    if (header) {
+      // One space after the separator belongs to it. Further spaces and
+      // line breaks belong to the text, whose first paragraph can be empty.
+      const text = content.slice(pipe + (content[pipe + 1] === ' ' ? 2 : 1));
+      // Earlier parenthesized groups belong to the name.
+      const afterGroup = header.lastIndexOf(')', header.length - 2) + 1;
+      const open = header.endsWith(')') ? header.indexOf('(', afterGroup) : -1;
+      if (open > 0 && open < header.length - 2) {
+        const date = header.slice(open + 1, -1).trim();
+        return { author: header.slice(0, open).trimEnd(), ...(date ? { date } : {}), text };
+      }
+      return { author: header, text };
     }
   }
   // No @ prefix → entire content is comment text
