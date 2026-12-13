@@ -1354,11 +1354,7 @@ describe('BibLaTeX\'s pubstate as citeproc\'s status', () => {
       expect(buildItemData(entry).status!.startsWith('in press ' + NOCASE + 'a inpress</span> ' + String.raw`\emph{b inpress} in press`)).toBe(true);
       return fastestRun(() => buildItemData(entry));
     };
-    time(16000);
-    const small = time(16000);
-    const large = time(64000);
-    expect(large).toBeLessThan(8 * small + 100);
-    expect(large).toBeLessThan(2000);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it.each([
