@@ -48,9 +48,14 @@ describe('blankDirectives', () => {
       (n: number) => 'pie\n' + '%%{a}%%x\n'.repeat(Math.floor(n / 3)),
     ];
     for (const make of cases) {
-      // Vary trailing spaces so renderMermaid cannot reuse a drawing.
+      // Vary trailing spaces so renderMermaid cannot reuse a drawing. Each
+      // sample draws 8 times, as one drawing of the smaller text takes well
+      // under a millisecond, where a slower runner's timer noise decided
+      // the ratio. The larger text is near MAX_SOURCE_LENGTH, so no larger.
       let sample = 0;
-      const time = (n: number) => fastestRun(() => renderMermaid(make(n) + ' '.repeat(sample++)));
+      const time = (n: number) => fastestRun(() => {
+        for (let k = 0; k < 8; k++) renderMermaid(make(n) + ' '.repeat(sample++));
+      });
       expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
     }
   }, 30000);
