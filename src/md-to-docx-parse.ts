@@ -13,7 +13,7 @@ import { type FigureAttributes, attributeValue, tableCaptionSource } from './cap
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlPieceAt } from './html-table-parser';
-import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
+import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
@@ -1405,6 +1405,27 @@ export function compareNoteLabels(a: string, b: string): number {
   return !isNaN(na) && !isNaN(nb) ? na - nb : a.localeCompare(b, 'en');
 }
 
+/** Each multiline comment's last line by its first. The shared reader
+ *  gives disjoint spans in order, so count the lines as we go. */
+function commentLastLines(source: string, lines: string[]): Map<number, number> {
+  const ends = new Map<number, number>();
+  const state = { src: source, posMax: source.length };
+  let line = 0;
+  let next = lines[0].length + 1;
+  const lineAt = (offset: number) => {
+    while (next <= offset) next += lines[++line].length + 1;
+    return line;
+  };
+  for (const start of criticSpanStarts(source)) {
+    const span = criticSpanAt(state, start);
+    if (span?.kind !== 'comment') continue;
+    const first = lineAt(start);
+    const last = lineAt(span.contentEnd);
+    if (last > first) ends.set(first, last);
+  }
+  return ends;
+}
+
 /** Extract footnote definitions from the markdown source and return cleaned
  *  markdown, and for each of its lines, and one past the last, the line of
  *  the source it comes from (see line-map.ts), and the line each
@@ -1422,6 +1443,10 @@ export function extractFootnoteDefinitions(markdown: string, onDefinition?: (lab
   const keptLines: number[] = [];
   let currentLabel: string | undefined;
   let currentBody: string[] = [];
+  const firstDefinition = source.search(/^\[\^[a-zA-Z0-9_-]+\]:/m);
+  // Typically all the comments end before the notes, so no span scan.
+  const commentEnds = firstDefinition >= 0 && source.includes('<<}', firstDefinition) ? commentLastLines(source, lines) : undefined;
+  let commentEnd = -1;
   // The lines of fenced code and HTML blocks, their fences' too, as
   // markdown-it reads them, which hold no definition, as in <pre> or a
   // comment. Not a line like a fence that isn't one, as ```a`b, whose info
@@ -1430,7 +1455,7 @@ export function extractFootnoteDefinitions(markdown: string, onDefinition?: (lab
   // as parseMd reads it, whose line ends its placeholders hold, so <pre> in
   // a comment starts no block; `starts` has the line each parsed one starts.
   const literal = new Set<number>();
-  if (/^\[\^[a-zA-Z0-9_-]+\]:/m.test(source) && /^[ \t]*(?:`{3,}|~{3,}|<)/m.test(source)) {
+  if (firstDefinition >= 0 && /^[ \t]*(?:`{3,}|~{3,}|<)/m.test(source)) {
     const parsed = preprocessCriticMarkup(source, false);
     const starts = [0];
     for (const line of parsed.split('\n')) {
@@ -1478,15 +1503,9 @@ export function extractFootnoteDefinitions(markdown: string, onDefinition?: (lab
         continue;
       }
     }
-    if (literal.has(i)) {
-      finishDefinition();
-      cleanedLines.push(line);
-      keptLines.push(i);
-      continue;
-    }
     // Only LF ends a source line. A Unicode line or paragraph separator
     // in the note is text, and a plain dot would drop everything after it.
-    const defMatch = line.match(/^\[\^([a-zA-Z0-9_-]+)\]:[ \t]?(.*)/s);
+    const defMatch = i > commentEnd && !literal.has(i) && line.match(/^\[\^([a-zA-Z0-9_-]+)\]:[ \t]?(.*)/s);
     if (defMatch) {
       finishDefinition();
       currentLabel = defMatch[1];
@@ -1495,6 +1514,9 @@ export function extractFootnoteDefinitions(markdown: string, onDefinition?: (lab
       continue;
     }
     finishDefinition();
+    // Only a comment starting in the body can quote a definition.
+    // A marker inside a note must never swallow the next note.
+    commentEnd = commentEnds?.get(i) ?? commentEnd;
     cleanedLines.push(line);
     keptLines.push(i);
   }

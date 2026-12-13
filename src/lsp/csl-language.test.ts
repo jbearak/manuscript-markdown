@@ -4,6 +4,12 @@ import { isCslAvailable } from '../csl-loader';
 import { fastestRun } from '../test-timing';
 
 describe('getCslCompletionContext', () => {
+	test('keeps CSL offsets across mixed line endings', () => {
+		const text = '---\r\ntitle: Test\rcsl: apa\r---\rBody';
+		const valueStart = text.indexOf('apa');
+		expect(getCslCompletionContext(text, valueStart + 1)).toEqual({ prefix: 'a', valueStart, valueEnd: valueStart + 3 });
+	});
+
 	test('ignores a csl example after empty frontmatter', () => {
 		const text = '---\n---\nAn example\ncsl: literal\n---\nBody';
 		expect(getCslCompletionContext(text, text.indexOf('literal'))).toBeUndefined();

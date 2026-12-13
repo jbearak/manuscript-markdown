@@ -17,6 +17,24 @@ function listed(html: string): Array<[string, string]> {
 }
 
 describe('notes in the preview', () => {
+  test('a definition quoted in a comment stays in the comment through a Word edit', async () => {
+    const example = 'Please consider\n[^a]: Alternate text\nThanks';
+    const markdown = 'Study[^a]\n\n[^a]: Original text\n\n{>>' + example + '<<}';
+    const html = render(markdown);
+    expect(html).toContain('data-comment="' + example + '"');
+    expect(html).toContain('<p>Original text</p>');
+    const { docx } = await convertMdToDocx(markdown);
+    const zip = await JSZip.loadAsync(docx);
+    const notes = await zip.file('word/footnotes.xml')!.async('string');
+    expect(notes).toContain('Original text');
+    expect(notes).not.toContain('Alternate text');
+    zip.file('word/footnotes.xml', notes.replace('Original text', 'Revised text'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).toContain('{>>' + example + '<<}');
+    expect(back.markdown).toContain('[^a]: Revised text');
+    expect(render(back.markdown)).toContain('<p>Revised text</p>');
+  });
+
   test('keeps reference links local to each note through a Word edit', async () => {
     const markdown = [
       '[Body][local] and [Global][site]. A[^a] B[^b].',

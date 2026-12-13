@@ -79,7 +79,7 @@ import {
 	invalidateCanonicalCache,
 	parseBibDataFromText,
 	resolveBibliographyPathAsync,
-	scanCitationUsages,
+	documentCitations,
 	uriToFsPath,
 	escapeMarkdownLinks,
 	LruCache,
@@ -1226,7 +1226,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 	}
 
 	const diagnostics: Diagnostic[] = [];
-	for (const usage of scanCitationUsages(text)) {
+	for (const usage of documentCitations(doc)) {
 		if (!bibData.entries.has(usage.key)) {
 			diagnostics.push({
 				severity: DiagnosticSeverity.Warning,

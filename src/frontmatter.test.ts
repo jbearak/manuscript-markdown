@@ -29,10 +29,18 @@ describe('callout-labels frontmatter', () => {
 });
 
 describe('parseFrontmatter', () => {
+  it('reads mixed line endings without changing the body or its offsets', () => {
+    const head = '\uFEFF---\rtitle: Example\r\nbibliography: refs.bib\rauthor: Alice\n--- \r';
+    const body = 'Study [@key].\r\nContinuing.\r';
+    expect(parseFrontmatter(head + body)).toMatchObject({ metadata: { title: ['Example'], bibliography: 'refs.bib', author: 'Alice' }, body });
+    expect(maskFrontmatter(head + body)).toBe(head.replace(/[^\r\n]/g, ' ') + body);
+  });
+
   it.each([
     ['a rule', '---\n\nB.\n\n---\n\nC.'],
     ['a rule before spaces', '---\n  \nB.\n---\n\nC.'],
     ['a rule with CRLF line endings', '---\r\n\r\nB.\r\n---\r\n'],
+    ['a rule with mixed line endings', '---\r\n \rB.\n---\n'],
   ])('reads --- before a blank line as %s, not frontmatter', (_, markdown) => {
     // As Pandoc does
     expect(parseFrontmatter(markdown)).toEqual({ metadata: {}, body: markdown, fieldOrder: [] });

@@ -1,6 +1,7 @@
 export type NoteType = 'in-text' | 'footnotes' | 'endnotes';
 
 import { pushAll } from './arrays';
+import { normalizeNewlines } from './newlines';
 import {
   parseTableDigits,
   parseTableDecimalMark,
@@ -576,9 +577,10 @@ export interface CrossrefOptions {
  * Pandoc has it, --- before a blank line is a horizontal rule, as is ----.
  * Keep the frontmatter patterns elsewhere in step with this one.
  */
-export const FRONTMATTER_OPENING_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)/;
-/** The line that closes it, which can end in spaces too. */
-export const FRONTMATTER_CLOSING_RE = /\n---[ \t]*(?=\r?\n|$)/;
+export const FRONTMATTER_OPENING_RE = /^---[ \t]*(?:\r\n|[\r\n])(?![ \t]*[\r\n])/;
+/** Match only the last character of the preceding line ending, including
+ *  for CRLF, so the closing delimiter starts one past the match index. */
+export const FRONTMATTER_CLOSING_RE = /[\r\n]---[ \t]*(?=[\r\n]|$)/;
 
 /** Offsets in the original document, including any leading BOM or blank
  *  lines. Search from the opening line's newline so an empty block ends
@@ -593,7 +595,7 @@ export function frontmatterRange(markdown: string) {
   if (!close) return undefined;
   const closingStart = yamlStart + close.index;
   const end = closingStart + close[0].length - 1;
-  const bodyStart = end + (markdown.startsWith('\r\n', end) ? 2 : markdown.startsWith('\n', end) ? 1 : 0);
+  const bodyStart = end + (markdown.startsWith('\r\n', end) ? 2 : end < markdown.length ? 1 : 0);
   return { start, yamlStart, closingStart, end, bodyStart };
 }
 
@@ -656,7 +658,7 @@ export function parseFrontmatter(markdown: string): { metadata: Frontmatter; bod
   }
   const body = markdown.slice(range.bodyStart);
   const warnings: string[] = [];
-  const { metadata, fieldOrder } = readFrontmatterLines(markdown.slice(range.yamlStart, range.closingStart).trimEnd().split('\n'), warnings);
+  const { metadata, fieldOrder } = readFrontmatterLines(normalizeNewlines(markdown.slice(range.yamlStart, range.closingStart)).trimEnd().split('\n'), warnings);
 
   return warnings.length > 0 ? { metadata, body, fieldOrder, warnings } : { metadata, body, fieldOrder };
 }
@@ -1188,7 +1190,7 @@ function topLevelEntries(lines: readonly string[]): { key: string; yamlKey: stri
 export function frontmatterLayout(markdown: string): FrontmatterLayout | undefined {
   const range = frontmatterRange(markdown);
   if (!range) return undefined;
-  const lines = markdown.slice(range.yamlStart, range.closingStart - 1).split('\n');
+  const lines = normalizeNewlines(markdown.slice(range.yamlStart, range.closingStart)).slice(0, -1).split('\n');
   const entries = topLevelEntries(lines);
   if (!entries) return undefined;
   const layout: FrontmatterLayout = [];

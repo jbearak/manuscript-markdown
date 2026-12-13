@@ -225,7 +225,7 @@ function outsideLiterals(usages: CitekeyUsage[], literals: Array<[number, number
 }
 
 export function scanCitationUsages(text: string): CitekeyUsage[] {
-	const source = notesAsText(maskFrontmatter(text));
+	const source = notesAsText(maskFrontmatter(text), { skipHtml: true });
 	return outsideLiterals(scanBlankedCitationUsages(source), literalCitations(text));
 }
 
@@ -353,6 +353,12 @@ function citationsOf(source: string | TextDocument): Citations {
 export function findCitekeyAtOffset(source: string | TextDocument, offset: number): string | undefined {
 	if (offset < 0 || offset >= (typeof source === 'string' ? source : source.getText()).length) return undefined;
 	return keyAt(citationsOf(source).ordered, offset, true);
+}
+
+/** A bibliography edit changes which keys exist, but the positions to
+ * check stay the same until this manuscript changes. */
+export function documentCitations(doc: TextDocument): readonly CitekeyUsage[] {
+	return citationsOf(doc).ordered;
 }
 
 export function findUsagesForKey(source: string | TextDocument, key: string): CitekeyUsage[] {

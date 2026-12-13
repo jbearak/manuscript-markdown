@@ -18,6 +18,11 @@ function shouldTrigger(
 }
 
 describe('shouldAutoTriggerLspSuggest frontmatter policy', () => {
+	test('reads unfinished settings after a carriage return', () => {
+		expect(shouldTrigger('---\rfont: Georgia\rtab')).toBe(true);
+		expect(shouldTrigger('---\rProse\rtab')).toBe(false);
+	});
+
 	test('triggers on a new blank top-level frontmatter line', () => {
 		const text = '---\nfont: Georgia\n\n---\n';
 		const offset = text.indexOf('\n\n') + 1;

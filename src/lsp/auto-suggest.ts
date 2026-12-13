@@ -77,9 +77,8 @@ function assessUnfinishedFrontmatter(
 	hasTopLevelMapping: boolean;
 	hasBodyLikeContent: boolean;
 } {
-	const currentLineStart = text.lastIndexOf('\n', Math.max(bodyStart, offset - 1)) + 1;
-	const precedingLines = text.slice(bodyStart, currentLineStart).split(/\r?\n/);
-	const currentLine = text.slice(currentLineStart, offset);
+	const precedingLines = text.slice(bodyStart, offset).split(/\r\n?|\n/);
+	const currentLine = precedingLines.pop()!;
 	const mappingPattern = /^[A-Za-z0-9_-]+\s*:/;
 	const isTopLevelMapping = (line: string): boolean =>
 		!/^[ \t]/.test(line) && mappingPattern.test(line.trim());

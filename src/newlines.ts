@@ -11,3 +11,9 @@ const NEWLINES_RE = /\r\n?|\n/g;
 export function normalizeNewlines(text: string): string {
   return text.includes('\r') ? text.replace(NEWLINES_RE, '\n') : text;
 }
+
+/** Split at each line ending, keeping the CR of CRLF so a line's length
+ *  plus one still advances to the next line in the original source. */
+export function splitLinesKeepingOffsets(text: string): string[] {
+  return text.split(/\n|\r(?!\n)/);
+}

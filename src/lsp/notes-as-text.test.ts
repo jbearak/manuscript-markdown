@@ -16,6 +16,18 @@ test('reads blank lines before a note continuation in linear time', () => {
 }, 30000);
 
 for (const eol of ['\n', '\r\n', '\r']) {
+	test('references inside a note’s HTML blocks are literal ' + JSON.stringify(eol), () => {
+		const source = [
+			'Study[^a]', '',
+			'[^a]: <pre>', '    [@fake] @fig-fake [^b]', '    </pre>', '',
+			'\t<table><tr><td>[@fake] @fig-fake [^b]</td></tr></table>', '',
+			'    See [@real] @fig-real [^b].', '', '[^b]: Second.',
+		].join(eol);
+		expect(scanCitationUsages(source).map(u => u.keyStart)).toEqual([source.indexOf('real')]);
+		expect(scanCrossRefs(source).map(u => u.start)).toEqual([source.indexOf('@fig-real')]);
+		expect(scanNoteReferences(source).map(u => u.start)).toEqual([source.indexOf('[^a]'), source.indexOf('[^b].')]);
+	});
+
 	const text = [
 		'Study[^a]', '',
 		'[^a]: Example', '',

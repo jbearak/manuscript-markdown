@@ -4,6 +4,7 @@
  */
 
 import { frontmatterRange } from '../frontmatter';
+import { splitLinesKeepingOffsets } from '../newlines';
 
 export interface CslCompletionContext {
 	prefix: string;
@@ -34,7 +35,7 @@ function findCslLine(text: string): CslLineMatch | undefined {
 	const range = frontmatterRange(text);
 	if (!range) return undefined;
 	const fmBody = text.slice(range.yamlStart, range.closingStart);
-	const lines = fmBody.split(/\n/);
+	const lines = splitLinesKeepingOffsets(fmBody);
 	let pos = range.yamlStart;
 	for (const line of lines) {
 		const trimmedLine = line.endsWith('\r') ? line.slice(0, -1) : line;

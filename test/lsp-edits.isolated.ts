@@ -1,6 +1,7 @@
 // Run in its own process because Bun's module mocks affect subsequent suites.
 // Call the server's handlers directly so an edit can land at a specific await.
-import { test, expect, mock, afterAll } from 'bun:test';
+import { test, expect, mock, afterAll, spyOn } from 'bun:test';
+import * as notes from '../src/lsp/notes-as-text';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +70,29 @@ test('validation cannot pair the edited text with the previous bibliography', as
 	await pending;
 	expect(server._bibReverseMap.size).toBe(0);
 	expect(sent).toEqual([]);
+});
+
+test('bibliography changes reuse the manuscript scan but refresh the missing keys', async () => {
+	const file = join(directory, 'changing.bib');
+	const source = '---\nbibliography: changing.bib\n---\n\nSee [@first] and [@second].';
+	doc = TextDocument.create(uri, 'markdown', 1, source);
+	const missing = () => sent.at(-1)!.diagnostics.filter(d => d.message.startsWith('Citation key')).map(d => doc.getText(d.range));
+	writeFileSync(file, '@book{first}');
+	await server._runValidationPipeline(doc);
+	expect(missing()).toEqual(['@second']);
+	const scans = spyOn(notes, 'notesAsText');
+	try {
+		writeFileSync(file, '@book{second, title={Now present}}');
+		await server._runValidationPipeline(doc);
+		expect(missing()).toEqual(['@first']);
+		expect(scans).not.toHaveBeenCalled();
+		TextDocument.update(doc, [{ text: source.replace('first', 'edited') }], 2);
+		await server._runValidationPipeline(doc);
+		expect(missing()).toEqual(['@edited']);
+		expect(scans).toHaveBeenCalled();
+	} finally {
+		scans.mockRestore();
+	}
 });
 
 test('checks real embeds in notes and skips examples in HTML', async () => {

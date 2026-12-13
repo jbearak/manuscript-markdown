@@ -8,6 +8,7 @@
 
 import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter } from '../frontmatter';
 import { MAX_TABLE_DIGITS } from '../table-number-format';
+import { splitLinesKeepingOffsets } from '../newlines';
 import { getCslFieldInfo } from './csl-language';
 import { BUNDLED_STYLE_LABELS } from '../csl-loader';
 
@@ -519,17 +520,21 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 	if (!range && !allowUnclosed) return undefined;
 	const fmStart = range?.start ?? text.length - text.trimStart().length;
 	const fmEnd = range?.end ?? text.length;
-	if (!range && (!/^---[ \t]*\r?\n/.test(text.slice(fmStart)) || FRONTMATTER_CLOSING_RE.test(text.slice(fmStart + 3)))) return undefined;
-	const bodyStart = range?.yamlStart ?? text.indexOf('\n', fmStart) + 1;
-	const fmBody = range ? text.slice(bodyStart, range.closingStart).replace(/\r?\n$/, '') : text.slice(bodyStart);
-	const rawLines = fmBody.split('\n');
+	let bodyStart = range?.yamlStart;
+	if (bodyStart === undefined) {
+		const opening = /^---[ \t]*(?:\r\n|[\r\n])/.exec(text.slice(fmStart));
+		if (!opening || FRONTMATTER_CLOSING_RE.test(text.slice(fmStart + 3))) return undefined;
+		bodyStart = fmStart + opening[0].length;
+	}
+	const fmBody = range ? text.slice(bodyStart, range.closingStart).replace(/(?:\r\n|[\r\n])$/, '') : text.slice(bodyStart);
+	const rawLines = splitLinesKeepingOffsets(fmBody);
 	const lines: FmLine[] = [];
 
 	// Where each line starts, as a block list reads the lines after its key
 	const lineStarts: number[] = [];
 	for (let k = 0, at = bodyStart; k < rawLines.length; k++) {
 		lineStarts.push(at);
-		at += rawLines[k].length + 1; // +1 for \n
+		at += rawLines[k].length + 1;
 	}
 	let inStylesBlock = false;
 	let stylesNameIndent = -1;
@@ -988,13 +993,10 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 
 	// Offset is in frontmatter but not on any content line (blank line or delimiter)
 	// Find which line context we're in by checking proximity
-	const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
-	const lineEnd = text.indexOf('\n', offset);
-	const rawEnd = lineEnd === -1 ? text.length : lineEnd;
-	const actualEnd =
-		rawEnd > lineStart && text[rawEnd - 1] === '\r'
-			? rawEnd - 1
-			: rawEnd;
+	let lineStart = offset;
+	while (lineStart > 0 && !/[\r\n]/.test(text[lineStart - 1])) lineStart--;
+	let actualEnd = offset;
+	while (actualEnd < text.length && !/[\r\n]/.test(text[actualEnd])) actualEnd++;
 	const lineText = text.slice(lineStart, actualEnd);
 	const trimmed = lineText.trimStart();
 	const indent = lineText.length - trimmed.length;
