@@ -1,68 +1,60 @@
-import { computeLineStarts, computeMarkdownRegions, mergeRegions, type CodeRegion } from '../code-regions';
+import { computeLineStarts, computeMarkdownRegions, type CodeRegion } from '../code-regions';
 import { criticSpanAt, type CriticSpan } from '../inline-syntax';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
-import { normalizeNewlines, splitLinesKeepingOffsets } from '../newlines';
+import { normalizeNewlines } from '../newlines';
 
-/**
- * Read the blocks of each note from column zero, as export does. A fence
- * can start on the definition line and ends at the latest with its note
- * (CommonMark §§4.4–4.5). Mask code before replacing the label and indent
- * with no-break spaces, which would make a fence ordinary paragraph text.
- * For reference lookups, also mask HTML blocks (CommonMark §4.6).
- * The padding would turn a note's <pre> or table into inline Markdown.
- * Change navigation still needs to see HTML comments.
- * Keep every line's length, including the CR of CRLF.
- */
-export function notesAsText(text: string, { code, skipHtml }: { code?: CodeRegion[]; skipHtml?: boolean } = {}): string {
-	if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) return text;
-	const lines = splitLinesKeepingOffsets(text);
-	const offsets = code && computeLineStarts(text);
-	extractFootnoteDefinitions(normalizeNewlines(text), (label, body, first) => {
-		const regions = /\n|^[ \t]|~~~|```/.test(body) || (skipHtml && body.includes('<'))
-			? computeMarkdownRegions(body, { inlineCode: false, html: 'all', exportQuotes: true })
-			: undefined;
-		const blocks = skipHtml && regions?.htmlRegions.length
-			? mergeRegions([...regions.blockCodeRegions, ...regions.htmlRegions])
-			: regions?.blockCodeRegions ?? [];
-		let block = 0;
-		let at = 0;
-		let line = first;
-		for (const row of body.split('\n')) {
-			while (block < blocks.length && blocks[block].end <= at) block++;
-			const source = lines[line];
-			if (block < blocks.length && blocks[block].start <= at) {
-				const width = source.length - (source.endsWith('\r') ? 1 : 0);
-				if (code && offsets && width) code.push({ start: offsets[line], end: offsets[line] + width });
-				lines[line] = ' '.repeat(width) + source.slice(width);
-			} else if (line === first) {
-				const length = label.length + 4; // [^label]:
-				lines[line] = '\u00A0'.repeat(length) + source.slice(length);
-			} else if (lines[line - 1].trim() === '') {
-				// Leave the line's own indentation before the note's.
-				const indent = /^(?: {4}|\t)/.exec(source);
-				if (indent) {
-					const rest = source.slice(indent[0].length);
-					const own = /^[ \t]*/.exec(rest)![0];
-					lines[line] = own + '\u00A0'.repeat(indent[0].length) + rest.slice(own.length);
-				}
+type PartReader = (source: string, offset: (at: number) => number, inNote: boolean) => void;
+
+/** Read the body first (it supplies link definitions), then each note
+ * separately, including earlier copies of a repeated definition while
+ * editing. Map offsets back past CRLF and the label or continuation
+ * indent removed by export's reader (CommonMark §§2.1, 4.4–4.7, 6.1). */
+export function readDocumentParts(text: string, read: PartReader): void {
+	if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) return read(text, at => at, false);
+	const written = normalizeNewlines(text);
+	const notes: { body: string; first: number }[] = [];
+	const { cleaned, lines } = extractFootnoteDefinitions(written, (_, body, first) => notes.push({ body, first }));
+	if (!notes.length) return read(text, at => at, false);
+	const starts = computeLineStarts(text);
+	const rows = written.split('\n');
+	const part = (source: string, original: (line: number) => number, inNote: boolean) => {
+		const local = computeLineStarts(source);
+		read(source, at => {
+			let lo = 0, hi = local.length;
+			while (lo + 1 < hi) {
+				const mid = (lo + hi) >>> 1;
+				if (local[mid] <= at) lo = mid;
+				else hi = mid;
 			}
-			at += row.length + 1;
-			line++;
-		}
-	});
-	return lines.join('\n');
+			const line = original(lo);
+			const length = (local[lo + 1] ?? source.length + 1) - local[lo] - 1;
+			const indent = inNote ? rows[line].length - length : 0;
+			return starts[line] + indent + at - local[lo];
+		}, inNote);
+	};
+	part(cleaned, line => lines[line], false);
+	for (const { body, first } of notes) part(body, line => first + line, true);
+}
+
+// A note can override a document link. Never copy all of a manuscript's
+// definitions into every note (CommonMark §§4.7, 6.3).
+export function noteLinks(local?: Record<string, unknown>, document?: Record<string, unknown>) {
+	return document && local ? Object.setPrototypeOf(local, document) : local ?? document;
 }
 
 // Whichever opens first wins. A code span can quote comment markers, and
 // a complete comment (including its replies) can quote unmatched backticks.
 // Code stays within a block or pipe cell (CommonMark §§3.1, 6.1 and GFM §4.10).
-export function codeOutsideComments(src: string, visit?: (span: CriticSpan, at: number) => void): CodeRegion[] {
+export function codeOutsideComments(src: string, visit?: (span: CriticSpan, at: number) => void, inNote = false): CodeRegion[] {
+	// As export reads a note, a quote ends before an unmarked code
+	// block, and a fence inside HTML starts no code block.
+	const options = { inlineBlocks: 'separate', html: inNote ? 'all' : undefined, exportQuotes: inNote } as const;
 	if (!visit && (!src.includes('`') || !src.includes('<<}'))) {
-		return computeMarkdownRegions(src, { inlineBlocks: 'separate' }).codeRegions;
+		return computeMarkdownRegions(src, options).codeRegions;
 	}
 	const state = { src, posMax: src.length };
 	return computeMarkdownRegions(src, {
-		inlineBlocks: 'separate',
+		...options,
 		onInlineMarker(at) {
 			const span = criticSpanAt(state, at);
 			if (span) visit?.(span, at);
@@ -75,6 +67,23 @@ export function codeOutsideComments(src: string, visit?: (span: CriticSpan, at: 
  * continuation indent alone doesn't make its prose code. */
 export function documentCodeRegions(text: string): CodeRegion[] {
 	const blocks: CodeRegion[] = [];
-	const regions = codeOutsideComments(notesAsText(text, { code: blocks }));
-	return blocks.length ? mergeRegions([...regions, ...blocks]) : regions;
+	readDocumentParts(text, (source, offset, inNote) => {
+		if (inNote && !/[\n`]|^[ \t]|~~~/.test(source)) return;
+		for (const { start, end } of codeOutsideComments(source, undefined, inNote)) {
+			// Removing a definition can join two lines of one code span.
+			// Its source range must leave that definition editable.
+			let from = offset(start);
+			if (!inNote && source !== text) {
+				for (let i = start; i < end; i++) {
+					if (source[i] !== '\n') continue;
+					const before = offset(i), after = offset(i + 1);
+					if (after - before <= 2) continue; // LF or CRLF
+					blocks.push({ start: from, end: before });
+					from = after;
+				}
+			}
+			blocks.push({ start: from, end: offset(end) });
+		}
+	});
+	return blocks.sort((a, b) => a.start - b.start);
 }

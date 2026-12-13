@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
-import { notesAsText } from './notes-as-text';
+import { readDocumentParts } from './notes-as-text';
 import { findRangeTextForId, findCommentIdAtOffset } from './comment-language';
 import { getCompletionContextAtOffset, scanCitationUsages } from './citekey-language';
 import { getCrossRefCompletionContext, scanCrossRefs, scanNoteReferences } from './crossref-language';
@@ -9,8 +9,16 @@ test('reads blank lines before a note continuation in linear time', () => {
 	const time = (count: number) => {
 		const blanks = '\n'.repeat(count);
 		const text = '[^a]: note\n' + blanks + '    continued';
-		expect(notesAsText(text)).toBe('\u00A0'.repeat(5) + ' note\n' + blanks + '\u00A0'.repeat(4) + 'continued');
-		return fastestRun(() => notesAsText(text));
+		let note: string | undefined;
+		let at: number | undefined;
+		const time = fastestRun(() => readDocumentParts(text, (source, offset, inNote) => {
+			if (!inNote) return;
+			note = source;
+			at = offset(source.indexOf('continued'));
+		}));
+		expect(note).toBe('note\n' + blanks + 'continued');
+		expect(at).toBe(text.indexOf('continued'));
+		return time;
 	};
 	expect(growthOverSixteenfold(time, 1024)).toBeLessThan(GROWTH_LIMIT);
 }, 30000);
@@ -72,4 +80,69 @@ test('a code fence on the only line of a quoted note can have an info string', (
 test('the cursor just past a key still follows an @ inside unfinished code', () => {
 	const text = '~~~\n[@sample';
 	expect(getCompletionContextAtOffset(text, text.length)).toBeUndefined();
+});
+
+for (const eol of ['\n', '\r\n', '\r']) {
+	test('an inline code span cannot run into the next note ' + JSON.stringify(eol), () => {
+		const text = [
+			'A[^a][^b]', '',
+			'[^a]: Use a ` here. [@smith] @fig-map [^c] {#n}text{/n}{#n>>check<<}',
+			'[^b]: Use a ` here too. ``[@sample] @fig-code [^d]``',
+		].join(eol);
+		expect(scanCitationUsages(text).map(u => u.keyStart)).toEqual([text.indexOf('smith')]);
+		expect(scanCrossRefs(text).map(u => u.start)).toEqual([text.indexOf('@fig-map')]);
+		expect(scanNoteReferences(text).map(u => u.label)).toEqual(['a', 'b', 'c']);
+		expect(getCompletionContextAtOffset(text, text.indexOf('smith') + 2)?.prefix).toBe('sm');
+		expect(getCompletionContextAtOffset(text, text.indexOf('sample') + 2)).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('check'))).toBe('n');
+		expect(findRangeTextForId(text, 'n')).toBe('text');
+	});
+
+	test('a shortcut link is local to its note, with document definitions as fallback ' + JSON.stringify(eol), () => {
+		const text = [
+			'Body [see @local] and [^a][^b]', '', '[see @global]: https://global.example', '',
+			'[^a]: [see @local] and [see @global]. [@one] [see @fig-x]', '',
+			'    [see @local]: https://local.example', '\t[see @fig-x]: https://local.example/map', '',
+			'[^b]: [see @local] and [see @global].', '', '\t[@two]',
+		].join(eol);
+		expect(scanCrossRefs(text)).toEqual([]);
+		expect(scanCitationUsages(text).map(u => [u.key, u.keyStart])).toEqual([
+			['local', text.indexOf('local')], ['one', text.indexOf('one')],
+			['local', text.lastIndexOf('local')], ['two', text.indexOf('two')],
+		]);
+	});
+
+	test('references after an indented blank line and in a grid keep their source positions ' + JSON.stringify(eol), () => {
+		const text = [
+			'A[^a]', '', '[^a]: ~~~', '    @fig-code [^code]', '    ~~~', '    ',
+			'    See @fig-good [^good].', '', '    +---------------+---------------+',
+			'    | Region        | @fig-map [^c] |',
+			'\t| @tbl-x [^b]   | Total         |',
+			'    +---------------+---------------+', '', 'After @fig-end.',
+		].join(eol);
+		expect(scanCrossRefs(text).map(u => u.start)).toEqual(['@fig-good', '@fig-map', '@tbl-x', '@fig-end'].map(s => text.indexOf(s)));
+		expect(scanNoteReferences(text).map(u => u.start)).toEqual(['[^a]', '[^good]', '[^c]', '[^b]'].map(s => text.indexOf(s)));
+	});
+}
+
+test('a code span in the body skips the intervening definition when mapped to the editor', () => {
+	const text = 'Text `start\r\n[^a]: See [@real] and `[@example]`\r\nend [@code]`.';
+	const complete = (key: string) => getCompletionContextAtOffset(text, text.indexOf(key) + 2)?.prefix;
+	expect(complete('real')).toBe('re');
+	expect(complete('example')).toBeUndefined();
+	expect(complete('code')).toBeUndefined();
+});
+
+test('a quote ends before indented code and a fence in HTML leaves later note prose visible', () => {
+	const text = [
+		'A[^a][^b]', '', '[^a]: > Quote',
+		'        [@example] @fig-code {#q}code{/q}{#q>>wrong<<}', '',
+		'[^b]: <pre>', '    ~~~', '    </pre>', '    ',
+		'    [@real] @fig-real {#q}real{/q}{#q>>right<<}',
+	].join('\n');
+	expect(scanCitationUsages(text).map(u => u.key)).toEqual(['real']);
+	expect(scanCrossRefs(text).map(u => u.key)).toEqual(['fig-real']);
+	expect(getCompletionContextAtOffset(text, text.indexOf('example') + 2)).toBeUndefined();
+	expect(getCompletionContextAtOffset(text, text.indexOf('real') + 2)?.prefix).toBe('re');
+	expect(findRangeTextForId(text, 'q')).toBe('real');
 });
