@@ -3155,6 +3155,27 @@ describe('heading and title styles based on another style', () => {
     expect((await convertDocx(again)).markdown).toBe(markdown);
   });
 
+  it.each([
+    ['every line sets Georgia', ['Georgia']],
+    ['one line inherits the style', undefined],
+  ] as const)('title-font round-trips over a two-font Title style when %s', async (_name, expected) => {
+    const { convertDocx } = await import('./converter');
+    const template = await withStyles(['Title', '<w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Arial"/><w:sz w:val="56"/></w:rPr>']);
+    const zip = await JSZip.loadAsync((await convertMdToDocx('---\ntitle: [A, B]\ntitle-font: Georgia\n---\n\nText.\n')).docx);
+    zip.file('word/styles.xml', await stylesPart(template));
+    if (!expected) {
+      const xml = await zip.file('word/document.xml')!.async('string');
+      zip.file('word/document.xml', xml.replace(named('Georgia'), ''));
+    }
+    const original = await zip.generateAsync({ type: 'uint8array' });
+    const { markdown } = await convertDocx(original);
+    const { metadata } = parseFrontmatter(markdown);
+    expect(metadata.title).toEqual(['A', 'B']);
+    expect(metadata.titleFont).toEqual(expected);
+    const again = (await convertMdToDocx(markdown, { templateDocx: original })).docx;
+    expect((await convertDocx(again)).markdown).toBe(markdown);
+  });
+
   // Export gives code-font to code blocks and inline code alike (CodeBlock
   // and CodeChar), so import gives a code block's theme font, by its
   // typeface, only where inline code shows it too, and else none, as main,

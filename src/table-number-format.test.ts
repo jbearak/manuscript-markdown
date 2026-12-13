@@ -143,6 +143,15 @@ describe('table number formatting', () => {
     expect(formatTableNumbers(html, { digits: 1, decimalMark: 'midpoint' }).output).toContain('12\u00b73%');
   });
 
+  test('distinguishes score denominators and literal exponents from Excel fractions and numbers', () => {
+    const html = '<table><tr>'
+      + '<td data-mm-kind="number" data-mm-raw="12" data-mm-format="0&quot;/100&quot;">12/100</td>'
+      + '<td data-mm-kind="number" data-mm-raw="3" data-mm-format="0&quot;E+00&quot;">3E+00</td>'
+      + '<td data-mm-kind="number" data-mm-raw="0.5" data-mm-format="# ?/?;0&quot;/100&quot;">1/2</td>'
+      + '</tr></table>';
+    expect(formatTableNumbers(html, { digits: 2 }).output).toBe(html.replace('>1/2<', '>0.50<'));
+  });
+
   test('handles typed scientific values at zero digits', () => {
     const html = '<table><tr><td data-mm-kind="scientific" data-mm-raw="12345">1.23E+4</td></tr></table>';
     expect(formatTableNumbers(html, { digits: 0 }).output).toContain('1E+4');

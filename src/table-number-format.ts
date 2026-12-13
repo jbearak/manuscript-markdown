@@ -356,6 +356,18 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
   const plainDisplay = display;
   const allTokens = plainDisplay.match(TYPED_TOKEN_RE) ?? [];
   const sourceFormat = sourceMeta?.sourceFormat ?? '';
+  // A literal can look like part of a number: 0"/100" shows a score,
+  // not a fraction. Keep the display when we can't safely separate its
+  // digits from the value's (MS-OI29500 §2.1.712, numFmt).
+  const sourceLiterals: string[] = [];
+  if (/["\\]/.test(sourceFormat)) {
+    const active = selectExcelFormatSection(sourceFormat, rawNumber);
+    for (const match of active.matchAll(/"([^"]*)"|\\(.)/g)) {
+      const literal = match[1] ?? match[2];
+      if (/\d/.test(literal)) return display;
+      if (literal) sourceLiterals.push(literal);
+    }
+  }
   const shift = (kind === 'percent' ? 2 : 0) + excelScaleExponent(sourceFormat, rawNumber);
   // A sign before a currency symbol is outside the token we replace.
   const addMinus = rawNumber < 0 && !/^\s*[(−-]/.test(plainDisplay) && !/[-−]\s*$/.test(plainDisplay)
@@ -404,9 +416,6 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
 		const fractionRemainder = fraction ? plainDisplay.slice(0, fraction.index) + plainDisplay.slice((fraction.index ?? 0) + fraction[0].length) : '';
 		const displayedCurrency = kind === 'currency' ? plainDisplay.match(/\p{Sc}/u)?.[0] ?? plainDisplay.match(CURRENCY_CODE_RE)?.[0]
 			?? currencyAffixFromFormat(sourceMeta?.sourceFormat ?? '', rawNumber) : undefined;
-		const activeSourceFormat = selectExcelFormatSection(sourceMeta?.sourceFormat ?? '', rawNumber);
-		const sourceLiterals = [...activeSourceFormat.matchAll(/"([^"]*)"/g)].map(match => match[1]).filter(Boolean);
-		for (const escaped of activeSourceFormat.matchAll(/\\(.)/g)) sourceLiterals.push(escaped[1]);
 		let normalizedFractionRemainder = displayedCurrency ? fractionRemainder.replace(displayedCurrency, '') : fractionRemainder;
 		for (const literal of sourceLiterals) normalizedFractionRemainder = normalizedFractionRemainder.replace(literal, '');
 		const allowedFractionRemainder = ALLOWED_REMAINDER_RE.test(normalizedFractionRemainder.replace(/[ \u00a0\u202f]?%/, ''));

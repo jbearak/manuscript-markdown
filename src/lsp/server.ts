@@ -66,6 +66,7 @@ import {
 	findBibFileFieldAtLine,
 	findBibKeyAtOffset,
 	findOpenDocumentForPath,
+	MAX_LOOKUP_ATTEMPTS,
 	type OpenDocumentIndex,
 	findCitekeyAtOffset,
 	findRepeatedBibFields,
@@ -114,6 +115,9 @@ import {
 const connection = createConnection(ProposedFeatures.all);
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
 let openDocumentVersion = 0;
+const openDocuments: OpenDocumentIndex = {
+	get membershipVersion() { return openDocumentVersion; },
+};
 
 let workspaceRootPaths: string[] = [];
 
@@ -331,6 +335,8 @@ connection.onDidChangeConfiguration((params) => {
 
 documents.onDidOpen((event) => {
 	openDocumentVersion++;
+	const fsPath = uriToFsPath(event.document.uri);
+	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
 		validateBibKeys(event.document);
 	}
@@ -343,6 +349,7 @@ documents.onDidOpen((event) => {
 
 documents.onDidChangeContent((event) => {
 	if (isBibUri(event.document.uri)) {
+		openDocumentVersion++;
 		scheduleValidation(event.document.uri);
 		invalidateBibCache(event.document.uri);
 		const fsPath = uriToFsPath(event.document.uri);
@@ -361,6 +368,8 @@ documents.onDidChangeContent((event) => {
 
 documents.onDidClose((event) => {
 	openDocumentVersion++;
+	const fsPath = uriToFsPath(event.document.uri);
+	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
 		const pending = validationTimers.get(event.document.uri);
 		if (pending) {
@@ -370,7 +379,6 @@ documents.onDidClose((event) => {
 		bibKeyDiagnostics.delete(event.document.uri);
 		connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
 		invalidateBibCache(event.document.uri);
-		const fsPath = uriToFsPath(event.document.uri);
 		if (fsPath) {
 			revalidateMarkdownDocsForBib(fsPath).catch(e =>
 				connection.console.error(`revalidateMarkdownDocsForBib error: ${e instanceof Error ? e.message : String(e)}`)
@@ -409,6 +417,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 			cslChanged = true;
 		}
 	}
+	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
 	// documents to clear stale frontmatter diagnostics (e.g. "Bibliography
 	// file not found" or CSL warnings).
@@ -795,14 +804,11 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
 
 connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promise<SymbolInformation[]> => {
 	const symbols: SymbolInformation[] = [];
-	const open: OpenDocumentIndex = {
-		get membershipVersion() { return openDocumentVersion; },
-	};
 	for (const bibPath of await getWorkspaceSymbolBibPaths()) {
 		if (token.isCancellationRequested || symbols.length >= MAX_WORKSPACE_SYMBOLS) {
 			break;
 		}
-		const bibData = await getBibDataForPath(bibPath, open);
+		const bibData = await getBibDataForPath(bibPath);
 		if (!bibData) {
 			continue;
 		}
@@ -1305,35 +1311,44 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 	}
 }
 
-async function getBibDataForPath(bibPath: string, open?: OpenDocumentIndex): Promise<LocatedBibData | undefined> {
-	const cacheKey = await canonicalizeFsPathAsync(bibPath);
-	const openDoc = await findOpenDocumentForPath(documents, bibPath, open);
-	if (openDoc) {
-		const cached = openDocBibCache.get(openDoc);
-		if (cached && cached.version === openDoc.version) {
-			return cached.data;
+async function getBibDataForPath(bibPath: string): Promise<LocatedBibData | undefined> {
+	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
+		const version = openDocumentVersion;
+		const cacheKey = await canonicalizeFsPathAsync(bibPath);
+		const openDoc = await findOpenDocumentForPath(documents, bibPath, openDocuments);
+		if (version !== openDocumentVersion) continue;
+		if (openDoc) {
+			const cached = openDocBibCache.get(openDoc);
+			if (cached && cached.version === openDoc.version) {
+				return cached.data;
+			}
+			const data = { ...parseBibDataFromText(bibPath, openDoc.getText()), openUri: openDoc.uri };
+			openDocBibCache.set(openDoc, { version: openDoc.version, data });
+			return data;
 		}
-		const data = { ...parseBibDataFromText(bibPath, openDoc.getText()), openUri: openDoc.uri };
-		openDocBibCache.set(openDoc, { version: openDoc.version, data });
-		return data;
-	}
 
-	try {
-		const stat = await fsp.stat(bibPath);
-		// A frontmatter path can name /dev/zero or a FIFO, whose read never ends
-		if (!stat.isFile() || stat.size > MAX_BIBLIOGRAPHY_BYTES) return undefined;
-		const cached = bibCache.get(cacheKey);
-		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-			return cached;
+		try {
+			const stat = await fsp.stat(bibPath);
+			// An editor opened during stat takes precedence over the disk.
+			if (version !== openDocumentVersion) continue;
+			// A frontmatter path can name /dev/zero or a FIFO, whose read never ends
+			if (!stat.isFile() || stat.size > MAX_BIBLIOGRAPHY_BYTES) return undefined;
+			const cached = bibCache.get(cacheKey);
+			if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+				return cached;
+			}
+			// Read no further than the cap, as the file can grow after its stat
+			const bytes = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES);
+			const parsed = parseBibDataFromText(bibPath, bytes.toString('utf8'));
+			bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size, read: bytes.length });
+			return parsed;
+		} catch {
+			if (version !== openDocumentVersion) continue;
+			return undefined;
 		}
-		// Read no further than the cap, as the file can grow after its stat
-		const bytes = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES);
-		const parsed = parseBibDataFromText(bibPath, bytes.toString('utf8'));
-		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size, read: bytes.length });
-		return parsed;
-	} catch {
-		return undefined;
 	}
+	// No stable snapshot. A stale result could point into the wrong editor.
+	return undefined;
 }
 
 async function resolveSymbolAtPosition(uri: string, position: Position): Promise<ResolvedSymbol | undefined> {
@@ -1458,7 +1473,7 @@ async function findReferencesForKey(key: string, targetBibPath: string): Promise
 	// The same-named manuscript is a candidate even when closed. Prefer the
 	// editor's copy, including an unsaved edit or a differently encoded URI.
 	const sameBase = targetBibPath.replace(/\.bib$/i, '.md');
-	const openSame = await findOpenDocumentForPath(documents, sameBase);
+	const openSame = await findOpenDocumentForPath(documents, sameBase, openDocuments);
 	const same = openSame ?? await getTextDocument(fsPathToUri(sameBase), 'markdown');
 	const fromDisk = !openSame && same && !documents.get(same.uri) ? same : undefined;
 	const candidates = new Set<TextDocument>();

@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { findOpenDocumentForPath } from './citekey-language';
+import { canonicalCache, canonicalizeFsPathAsync, findOpenDocumentForPath, invalidateCanonicalCache } from './citekey-language';
 
 function openDocuments(uris: string[]) {
 	const docs = uris.map(uri => ({ uri }));
@@ -42,6 +42,21 @@ describe('findOpenDocumentForPath', () => {
 		expect((await findOpenDocumentForPath(documents, fsPath, index))?.uri).toBe(second);
 	});
 
+	test('stops rebuilding the alias index when open editors keep changing', async () => {
+		const alias = pathToFileURL(fsPath).href.replace('a:b', 'a%3Ab');
+		const documents = openDocuments([alias]);
+		const index = { membershipVersion: 0 };
+		const found = await findOpenDocumentForPath({
+			get: documents.get,
+			all() {
+				if (index.membershipVersion < 10) index.membershipVersion++;
+				return documents.all();
+			},
+		}, fsPath, index);
+		expect(found).toBeUndefined();
+		expect(index.membershipVersion).toBeLessThan(10);
+	});
+
 	test('prefers an exact URI opened while resolving aliases', async () => {
 		const uri = pathToFileURL(fsPath).href;
 		const documents = openDocuments([uri.replace('a:b', 'a%3Ab')]);
@@ -73,4 +88,12 @@ test('a workspace search checks each open path once, including alternate URI spe
 		expect(await findOpenDocumentForPath(documents, file + '.other', index)).toBeUndefined();
 	}
 	expect(reads).toBeLessThanOrEqual(2 * paths.length);
+});
+
+test('an invalidated path cannot be put back by a pending lookup', async () => {
+	const file = path.resolve('/no-such-dir/changing.bib');
+	const pending = canonicalizeFsPathAsync(file);
+	invalidateCanonicalCache(file);
+	await pending;
+	expect(canonicalCache.get(file)).toBeUndefined();
 });

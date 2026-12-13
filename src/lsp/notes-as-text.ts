@@ -1,4 +1,5 @@
 import { computeLineStarts, computeMarkdownRegions, mergeRegions, type CodeRegion } from '../code-regions';
+import { criticSpanAt, type CriticSpan } from '../inline-syntax';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines, splitLinesKeepingOffsets } from '../newlines';
 
@@ -52,12 +53,28 @@ export function notesAsText(text: string, { code, skipHtml }: { code?: CodeRegio
 	return lines.join('\n');
 }
 
+// Whichever opens first wins. A code span can quote comment markers, and
+// a complete comment (including its replies) can quote unmatched backticks.
+// Code stays within a block or pipe cell (CommonMark §§3.1, 6.1 and GFM §4.10).
+export function codeOutsideComments(src: string, visit?: (span: CriticSpan, at: number) => void): CodeRegion[] {
+	if (!visit && (!src.includes('`') || !src.includes('<<}'))) {
+		return computeMarkdownRegions(src, { inlineBlocks: 'separate' }).codeRegions;
+	}
+	const state = { src, posMax: src.length };
+	return computeMarkdownRegions(src, {
+		inlineBlocks: 'separate',
+		onInlineMarker(at) {
+			const span = criticSpanAt(state, at);
+			if (span) visit?.(span, at);
+			if (span?.kind === 'comment') return span.end;
+		},
+	}).codeRegions;
+}
+
 /** For completion, navigation and decorations. A note's four-space
  * continuation indent alone doesn't make its prose code. */
 export function documentCodeRegions(text: string): CodeRegion[] {
 	const blocks: CodeRegion[] = [];
-	// As for citation scanning, inline code stays within a block or a
-	// pipe cell (CommonMark §§3.1, 6.1 and GFM §4.10).
-	const regions = computeMarkdownRegions(notesAsText(text, { code: blocks }), { inlineBlocks: 'separate' }).codeRegions;
+	const regions = codeOutsideComments(notesAsText(text, { code: blocks }));
 	return blocks.length ? mergeRegions([...regions, ...blocks]) : regions;
 }

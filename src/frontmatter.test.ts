@@ -29,6 +29,27 @@ describe('callout-labels frontmatter', () => {
 });
 
 describe('parseFrontmatter', () => {
+  it('reads quoted font settings by level and keeps commas inside a font name', () => {
+    const text = [
+      '---',
+      'header-font: ["Times New Roman", \'Arial\']',
+      'header-font-size: ["17", \'13\']',
+      'header-font-style: ["italic", \'normal\']',
+      'title-font: [\'Arial\', "Example, Display"]',
+      'title-font-size: [\'18\', "16"]',
+      'title-font-style: [\'normal\', "bold"]',
+      '---',
+    ].join('\n');
+    const { metadata } = parseFrontmatter(text);
+    expect(metadata).toEqual({
+      headerFont: ['Times New Roman', 'Arial'], headerFontSize: [17, 13], headerFontStyle: ['italic', 'normal'],
+      titleFont: ['Arial', 'Example, Display'], titleFontSize: [18, 16], titleFontStyle: ['normal', 'bold'],
+    });
+    expect(parseFrontmatter(serializeFrontmatter(metadata)).metadata).toEqual(metadata);
+    const one = { headerFont: ['Example, Display'] };
+    expect(parseFrontmatter(serializeFrontmatter(one)).metadata).toEqual(one);
+  });
+
   it('reads mixed line endings without changing the body or its offsets', () => {
     const head = '\uFEFF---\rtitle: Example\r\nbibliography: refs.bib\rauthor: Alice\n--- \r';
     const body = 'Study [@key].\r\nContinuing.\r';

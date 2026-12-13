@@ -307,7 +307,8 @@ function readBlockLists(lines: string[], warnings: string[]): string[] {
     } else if (array) {
       // Its items, each as a value after the key is read, as the inline
       // array reads its own, without those that are empty
-      const values = texts.map(unquote).filter(value => value.length > 0);
+      const values = texts.map(text => key === 'header-font' || key === 'title-font'
+        ? writtenArrayItem(documentText(text)) : unquote(text)).filter(Boolean);
       read.push(values.length > 0 ? key + ': [' + values.join(', ') + ']' : key + ':');
     }
     pushAll(read, itemLines);
@@ -426,29 +427,42 @@ function writtenDocumentText(value: string): string {
   return /^["'\[]|["']$/.test(text) ? JSON.stringify(text) : value;
 }
 
-// Only unquoted brackets introduce a list, and a comma inside quotes
-// belongs to that title (YAML 1.2.2 §7.4.1). A bare title may contain
-// apostrophes, so look for an opening quote only at an item's start.
+// Only unquoted brackets introduce a title list. Bare commas belong to
+// the title, while font settings also accept bare comma-separated lists.
 function titleValues(lines: string[]): string[] {
   const first = lines[0];
   if (lines.length !== 1 || !first.startsWith('[') || !first.endsWith(']')) return lines.map(documentText);
-  const titles: string[] = [];
-  const inner = first.slice(1, -1);
+  return parseInlineArray(first);
+}
+
+/** YAML 1.2.2 §§7.3.1–2, 7.4.1. Quotes belong to an individual item
+ * and a comma inside them stays with it. A bare name can contain an
+ * apostrophe, so only look for quotes at the start of an item. */
+export function parseInlineArray(value: string): string[] {
+  const bracketed = value.startsWith('[') && value.endsWith(']');
+  const inner = bracketed ? value.slice(1, -1) : value;
+  const plain = () => inner.split(',').map(s => s.trim()).filter(Boolean);
+  if (!bracketed || !/["']/.test(inner)) return plain();
+  const items: string[] = [];
   for (let at = 0; at < inner.length;) {
     while (inner[at] === ' ' || inner[at] === '\t') at++;
     const quoted = inner[at] === '"' || inner[at] === "'";
     const close = quoted ? closingQuoteFrom(inner, at) : at;
-    if (close < 0) return parseInlineArray(first);
+    if (close < 0) return plain();
     const comma = inner.indexOf(',', close);
     const raw = inner.slice(at, comma < 0 ? inner.length : comma).trim();
-    if (raw) titles.push(quoted ? documentText(raw) : raw);
+    if (raw) items.push(quoted ? documentText(raw) : raw);
     if (comma < 0) break;
     at = comma + 1;
   }
-  return titles;
+  return items;
 }
 
-/** Parse a value that may be a YAML inline array `[v1, v2, ...]` or bare comma-separated values. */
+// Keep an ambiguous font name in a bracketed list even for one level.
+function writtenArrayItem(item: string | number): string {
+  return typeof item === 'string' && /[,"'\[\]\r\n]/.test(item) ? JSON.stringify(item) : String(item);
+}
+
 /** The most characters a font's name, or a caption's word or delimiter,
  *  may have; a longer value is ignored, as an invalid one is. Each is
  *  written at each use: a code font's name twice at each line of code, and
@@ -458,13 +472,6 @@ export const MAX_NAME_LENGTH = 64;
 
 function isBoundedName(value: string): boolean {
   return value.length <= MAX_NAME_LENGTH;
-}
-
-export function parseInlineArray(value: string): string[] {
-  let inner = value;
-  if (inner.startsWith('[') && inner.endsWith(']')) inner = inner.slice(1, -1);
-  if (!inner.includes(',')) return [inner.trim()].filter(s => s.length > 0);
-  return inner.split(',').map(s => s.trim()).filter(s => s.length > 0);
 }
 
 // Design rationale: A single combined header-font-style field was chosen over
@@ -1255,8 +1262,9 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   const lines: string[] = [];
   const emitArr = (key: string, arr: (string | number)[] | undefined) => {
     if (!arr || arr.length === 0) return;
-    if (arr.length === 1) lines.push(key + ': ' + arr[0]);
-    else lines.push(key + ': [' + arr.join(', ') + ']');
+    const items = arr.map(writtenArrayItem);
+    if (items.length === 1 && !items[0].startsWith('"')) lines.push(key + ': ' + items[0]);
+    else lines.push(key + ': [' + items.join(', ') + ']');
   };
 
   // Map from YAML key name to emission function

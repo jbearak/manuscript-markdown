@@ -66,6 +66,7 @@ function citationStart(line: string, start: number): number {
 export { LruCache } from '../lru-cache';
 
 export const canonicalCache = new LruCache<string, string>(256);
+let canonicalVersion = 0;
 
 
 export interface CitekeyUsage {
@@ -112,12 +113,15 @@ export function fsPathToUri(fsPath: string): string {
 	return pathToFileURL(fsPath).toString();
 }
 
-/** Shared by all bibliography lookups in one workspace symbol request. */
+/** Bound retries when edits keep invalidating a pending editor or disk lookup. */
+export const MAX_LOOKUP_ATTEMPTS = 3;
+
+/** Share even the first walk of the open editors across concurrent requests. */
 export interface OpenDocumentIndex {
-	/** Live count of opens and closes, including those during a path lookup. */
+	/** Changes when documents or their paths change, even during a lookup. */
 	readonly membershipVersion?: number;
 	indexedVersion?: number;
-	byPath?: Map<string, string>;
+	byPath?: Promise<Map<string, string>>;
 }
 
 /** The open document at `fsPath`, by its path and not its URI's text: the
@@ -126,42 +130,42 @@ export interface OpenDocumentIndex {
 export async function findOpenDocumentForPath<T extends { uri: string }>(
 	documents: { get(uri: string): T | undefined; all(): T[] },
 	fsPath: string,
-	index?: OpenDocumentIndex,
+	index: OpenDocumentIndex = {},
 ): Promise<T | undefined> {
 	const exactUri = fsPathToUri(fsPath);
-	for (;;) {
-		const version = index?.membershipVersion;
-		const exact = documents.get(exactUri);
-		if (exact) return exact;
-		const canonical = await canonicalizeFsPathAsync(fsPath);
-		if (version !== index?.membershipVersion) continue;
-
-		// Exact URI wins, then the first alias in editor order. Keep just
-		// the URI so closing or reopening it can't return an old document.
-		if (index?.byPath && index.indexedVersion === version) {
-			const uri = index.byPath.get(canonical);
-			if (!uri) return undefined;
-			const doc = documents.get(uri);
-			if (doc) return doc;
-			// The indexed alias closed. Another alias may still be open.
-		}
+	// Keep only URIs. The first alias in editor order wins unless the
+	// exact URI is open. Always get the current document from the server.
+	async function pathsOf(version: number | undefined) {
 		const paths = new Map<string, string>();
-		for (const doc of documents.all()) {
-			const uri = doc.uri;
+		for (const { uri } of documents.all()) {
 			const docPath = uriToFsPath(uri);
 			if (!docPath) continue;
 			const key = await canonicalizeFsPathAsync(docPath);
-			if (!index && key === canonical) return doc;
-			if (index && !paths.has(key)) paths.set(key, uri);
+			if (version !== index.membershipVersion) break;
+			if (!paths.has(key)) paths.set(key, uri);
 		}
-		if (!index) return undefined;
-		// Don't cache a snapshot that changed while resolving its paths.
-		if (version !== index.membershipVersion) continue;
-		index.indexedVersion = version;
-		index.byPath = paths;
-		const uri = paths.get(canonical);
-		return uri ? documents.get(uri) : undefined;
+		return paths;
 	}
+	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
+		const version = index.membershipVersion;
+		const exact = documents.get(exactUri);
+		if (exact) return exact;
+		const canonical = await canonicalizeFsPathAsync(fsPath);
+		if (version !== index.membershipVersion) continue;
+		if (!index.byPath || index.indexedVersion !== version) {
+			index.indexedVersion = version;
+			index.byPath = pathsOf(version);
+		}
+		const paths = await index.byPath;
+		if (version !== index.membershipVersion) continue;
+		const uri = paths.get(canonical);
+		if (!uri) return undefined;
+		const doc = documents.get(uri);
+		if (doc) return doc;
+		// A caller without a version can still close the first alias.
+		index.byPath = undefined;
+	}
+	return undefined;
 }
 
 export function canonicalizeFsPath(fsPath: string): string {
@@ -182,6 +186,7 @@ export async function canonicalizeFsPathAsync(fsPath: string): Promise<string> {
 	const resolvedPath = path.resolve(fsPath);
 	const cached = canonicalCache.get(resolvedPath);
 	if (cached !== undefined) return cached;
+	const version = canonicalVersion;
 	let value = resolvedPath;
 	try {
 		value = await realpathNativeAsync(value);
@@ -192,11 +197,14 @@ export async function canonicalizeFsPathAsync(fsPath: string): Promise<string> {
 	if (process.platform === 'win32' || process.platform === 'darwin') {
 		value = value.toLowerCase();
 	}
-	canonicalCache.set(resolvedPath, value);
+	// A watched change during realpath invalidates the open editor index.
+	// Its next build must not find the old path in this cache.
+	if (version === canonicalVersion) canonicalCache.set(resolvedPath, value);
 	return value;
 }
 
 export function invalidateCanonicalCache(fsPath: string): void {
+	canonicalVersion++;
 	canonicalCache.delete(path.resolve(fsPath));
 }
 

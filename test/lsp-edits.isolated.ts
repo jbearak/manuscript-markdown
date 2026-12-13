@@ -17,6 +17,8 @@ writeFileSync(join(directory, 'refs.bib'), '@book{key, title={One}}');
 const uri = pathToFileURL(join(directory, 'paper.md')).href;
 const text = '---\nbibliography: refs.bib\ncsl: ap\n---\n\nSee [@ke]';
 let doc: TextDocument;
+let editorScans = 0;
+const chapters = new Map<string, TextDocument>();
 const handlers: Record<string, Function> = {};
 const sent: lsp.PublishDiagnosticsParams[] = [];
 const connection = new Proxy({
@@ -34,8 +36,8 @@ mock.module('vscode-languageserver/node', () => ({
 	...lsp,
 	createConnection: () => connection,
 	TextDocuments: class extends lsp.TextDocuments<TextDocument> {
-		get(requested: string) { return requested === uri ? doc : super.get(requested); }
-		all() { return [doc, ...super.all()]; }
+		get(requested: string) { return requested === uri ? doc : chapters.get(requested) ?? super.get(requested); }
+		all() { editorScans++; return [doc, ...chapters.values(), ...super.all()]; }
 		get onDidChangeContent() {
 			return (listener: Function) => {
 				handlers.change = listener;
@@ -307,4 +309,115 @@ test('a batch of watched bibliographies schedules one check for an unpaired manu
 	await server._runValidationPipeline(doc);
 	expect(server._getMarkdownUrisForBib(citekeys.canonicalizeFsPath(file)).has(uri)).toBe(true);
 	expect(sent.at(-1)!.diagnostics.map(d => doc.getText(d.range))).toEqual(['@missing']);
+});
+
+test('concurrent chapter validations share one search for open bibliography aliases', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'chapters.bib');
+	writeFileSync(file, '@book{saved}');
+	const alias = pathToFileURL(file).href.replace('chapters.bib', '%63hapters.bib');
+	const source = '---\nbibliography: chapters.bib\n---\n\nSee [@saved] and [@edited].';
+	for (let i = 0; i < 24; i++) {
+		const uri = pathToFileURL(join(directory, 'chapter' + i + '.md')).href;
+		chapters.set(uri, TextDocument.create(uri, 'markdown', 1, source));
+	}
+	const validate = async (...missing: string[]) => {
+		sent.length = 0;
+		editorScans = 0;
+		await Promise.all([...chapters.values()].map(server._runValidationPipeline));
+		for (const [uri, chapter] of chapters) {
+			const messages = sent.findLast(event => event.uri === uri)!.diagnostics;
+			expect(messages.map(d => chapter.getText(d.range))).toEqual(missing);
+		}
+		expect(editorScans).toBeLessThanOrEqual(2);
+	};
+	try {
+		handlers.onDidChangeWatchedFiles({ changes: [{ uri: pathToFileURL(file).href, type: lsp.FileChangeType.Changed }] });
+		await validate('@edited');
+		handlers.onDidOpenTextDocument({ textDocument: { uri: alias, languageId: 'bibtex', version: 1, text: '@book{edited}' } });
+		await validate('@saved');
+		handlers.onDidChangeTextDocument({
+			textDocument: { uri: alias, version: 2 }, contentChanges: [{ text: '@book{other}' }],
+		});
+		await validate('@saved', '@edited');
+		handlers.onDidCloseTextDocument({ textDocument: { uri: alias } });
+		await validate('@edited');
+	} finally {
+		chapters.clear();
+		handlers.onShutdown();
+	}
+});
+
+test('a Markdown edit keeps a pending bibliography lookup while a bib edit restarts it', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'outline.bib');
+	writeFileSync(file, '@book{saved}');
+	const textDocument = { uri: pathToFileURL(file).href };
+	const bib = TextDocument.create(pathToFileURL(join(directory, 'editing.bib')).href, 'bibtex', 1, '');
+	const { promises } = await import('node:fs');
+	const stat = promises.stat;
+	const lookup = spyOn(promises, 'stat');
+	try {
+		for (const document of [doc, bib]) {
+			lookup.mockClear();
+			lookup.mockImplementationOnce(async path => {
+				const result = await stat(path);
+				TextDocument.update(document, [{ text: 'New' }], document.version + 1);
+				handlers.change({ document });
+				return result;
+			});
+			const outline = await handlers.onDocumentSymbol({ textDocument });
+			expect(outline.map((s: lsp.DocumentSymbol) => s.name)).toEqual(['saved']);
+			expect(lookup.mock.calls.filter(([path]) => path === file)).toHaveLength(document === doc ? 1 : 2);
+		}
+	} finally {
+		lookup.mockRestore();
+		handlers.onShutdown();
+	}
+});
+
+test('an outline stops retrying when the bibliography changes throughout the lookup', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'unstable.bib');
+	writeFileSync(file, '@book{saved}');
+	const textDocument = { uri: pathToFileURL(file).href };
+	const { promises } = await import('node:fs');
+	const stat = promises.stat;
+	let attempts = 0;
+	const lookup = spyOn(promises, 'stat').mockImplementation(async path => {
+		const result = await stat(path);
+		if (path === file && ++attempts <= 10) {
+			handlers.onDidChangeWatchedFiles({ changes: [{ uri: textDocument.uri, type: lsp.FileChangeType.Changed }] });
+		}
+		return result;
+	});
+	try {
+		expect(await handlers.onDocumentSymbol({ textDocument })).toEqual([]);
+		expect(attempts).toBeLessThan(10);
+	} finally {
+		lookup.mockRestore();
+		handlers.onShutdown();
+	}
+});
+
+test('a bibliography opened while checking the disk supplies the outline', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'opening.bib');
+	writeFileSync(file, '@book{saved}');
+	const bibUri = pathToFileURL(file).href;
+	const { promises } = await import('node:fs');
+	const stat = promises.stat;
+	const lookup = spyOn(promises, 'stat').mockImplementationOnce(async path => {
+		const result = await stat(path);
+		handlers.onDidOpenTextDocument({ textDocument: { uri: bibUri, languageId: 'bibtex', version: 1, text: '@book{edited}' } });
+		return result;
+	});
+	try {
+		const outline = await handlers.onDocumentSymbol({ textDocument: { uri: bibUri } });
+		expect(outline.map((s: lsp.DocumentSymbol) => s.name)).toEqual(['edited']);
+	} finally {
+		lookup.mockRestore();
+		handlers.onDidCloseTextDocument({ textDocument: { uri: bibUri } });
+		handlers.onShutdown();
+	}
 });

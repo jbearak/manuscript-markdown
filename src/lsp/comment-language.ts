@@ -1,9 +1,8 @@
-import { computeMarkdownRegions, mergeRegions } from '../code-regions';
+import { mergeRegions } from '../code-regions';
 import { criticCloserSearch } from '../critic-markup';
 import { maskFrontmatter } from '../frontmatter';
-import { criticSpanAt } from '../inline-syntax';
 import { LruCache } from '../lru-cache';
-import { notesAsText } from './notes-as-text';
+import { codeOutsideComments, notesAsText } from './notes-as-text';
 
 interface Comments {
 	bodies: Array<{ id: string; start: number; end: number }>;
@@ -14,34 +13,20 @@ interface Comments {
 // ranges. Editing changes the key. Switching manuscripts can reuse it.
 const recent = new LruCache<string, Comments>(4);
 
-// Whichever opens first wins. A code span can quote comment markers, and
-// a complete comment (including its replies) can quote unmatched backticks.
-function codeOutsideComments(src: string, comments?: Comments) {
-	const state = { src, posMax: src.length };
-	return computeMarkdownRegions(src, {
-		inlineBlocks: 'separate',
-		onInlineMarker(at) {
-			const span = criticSpanAt(state, at);
-			if (span?.kind === 'comment') {
-				if (span.id) comments?.bodies.push({ id: span.id, start: at, end: span.end });
-				return span.end;
-			}
-			if (!comments) return;
-			if (span?.kind === 'range_start') {
-				if (!comments.ranges.has(span.id)) comments.ranges.set(span.id, { start: span.end });
-			} else if (span?.kind === 'range_end') {
-				const range = comments.ranges.get(span.id);
-				if (range) range.end ??= at;
-			}
-		},
-	}).codeRegions;
-}
-
 function commentsOf(text: string): Comments {
 	const cached = recent.get(text);
 	if (cached) return cached;
 	const comments: Comments = { bodies: [], ranges: new Map() };
-	if (text.includes('{#')) codeOutsideComments(notesAsText(maskFrontmatter(text)), comments);
+	if (text.includes('{#')) codeOutsideComments(notesAsText(maskFrontmatter(text)), (span, at) => {
+		if (span.kind === 'comment' && span.id) {
+			comments.bodies.push({ id: span.id, start: at, end: span.end });
+		} else if (span.kind === 'range_start') {
+			if (!comments.ranges.has(span.id)) comments.ranges.set(span.id, { start: span.end });
+		} else if (span.kind === 'range_end') {
+			const range = comments.ranges.get(span.id);
+			if (range) range.end ??= at;
+		}
+	});
 	recent.set(text, comments);
 	return comments;
 }

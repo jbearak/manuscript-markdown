@@ -9,7 +9,7 @@ import { editorDecorations } from './highlight-colors';
 import { documentCodeRegions } from './lsp/notes-as-text';
 import { changeCommands } from './changes';
 import { navigationMatches } from './navigation-matches';
-import { blankCodeRegions, computeCodeRegions, overlapsCodeRegion } from './code-regions';
+import { blankCodeRegions, overlapsCodeRegion } from './code-regions';
 
 let comparisons = 0;
 class Position {
@@ -105,7 +105,7 @@ describe('Property 6: Navigation cache correctness and idempotence', () => {
 			document.text = after;
 			const second = matches();
 			expect(document.reads).toBe(2);
-			const code = computeCodeRegions(after);
+			const code = documentCodeRegions(after);
 			const expected = navigationMatches(combinedPattern, blankCodeRegions(after, code))
 				.filter(({ start, end }) => !overlapsCodeRegion(start, end, code))
 				.map(({ start, end }) => new Range(new Position(start), new Position(end)));
@@ -139,4 +139,16 @@ test('an opener in code cannot take the decoration of the real change', () => {
 	const decorations = editorDecorations(text, 'yellow', documentCodeRegions(text));
 	expect(decorations.additions.map(r => text.slice(r.start, r.end))).toEqual(['added']);
 	expect(decorations.additionDelimiters.map(r => r.start)).toEqual([text.lastIndexOf('{++'), text.indexOf('++}')]);
+});
+
+test('a reviewer quoting backticks cannot hide an intervening edit or reference', () => {
+	const first = '{>>Insert a ` here<<}';
+	const last = '{#b>>Or a ` here<<}';
+	const text = '`{>>example<<}` ' + first + ' {++term++} [@fig-abc] ' + last;
+	expect(open(text).matches().map(r => text.slice(r.start.offset, r.end.offset))).toEqual([first, '{++term++}', last]);
+	const decorations = editorDecorations(text, 'yellow', documentCodeRegions(text));
+	expect(decorations.additions.map(r => text.slice(r.start, r.end))).toEqual(['term']);
+	const offset = text.indexOf('@') + 5;
+	expect(getCompletionContextAtOffset(text, offset)?.prefix).toBe('fig-');
+	expect(getCrossRefCompletionContext(text, offset)?.prefix).toBe('fig-');
 });
