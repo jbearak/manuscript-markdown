@@ -22982,9 +22982,12 @@ describe('Markdown across Word runs', () => {
   });
 
   test.each([['[@a', 'b]'], ['[see ', 'x @a]'], ['https://', 'e']])('escapes runs of %j and struck %j in linear time', (text, struck) => {
-    const items = Array.from({ length: 32000 }, (_, k) => (
-      { type: 'text', text: k % 2 ? struck : text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, strikethrough: k % 2 === 1 } }));
-    expect(fastestRun(() => buildMarkdown(items as ContentItem[], new Map()))).toBeLessThan(3000);
+    const time = (n: number) => {
+      const items = Array.from({ length: n }, (_, k) => (
+        { type: 'text', text: k % 2 ? struck : text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, strikethrough: k % 2 === 1 } }));
+      return fastestRun(() => buildMarkdown(items as ContentItem[], new Map()));
+    };
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -24414,9 +24417,12 @@ describe('Links of more than one run', () => {
   test('merges the runs of a link in linear time', () => {
     // Each merge read whether the text so far ended with a line break,
     // which flattened it
-    const items: ContentItem[] = Array.from({ length: 48000 }, () => (
-      { type: 'text', text: 'a'.repeat(100), href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING }));
-    expect(fastestRun(() => buildMarkdown(items, new Map()))).toBeLessThan(3000);
+    const time = (n: number) => {
+      const items: ContentItem[] = Array.from({ length: n }, () => (
+        { type: 'text', text: 'a'.repeat(100), href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING }));
+      return fastestRun(() => buildMarkdown(items, new Map()));
+    };
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('keeps a soft line break in a link in the link', async () => {

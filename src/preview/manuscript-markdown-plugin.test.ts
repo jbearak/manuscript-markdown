@@ -3227,13 +3227,17 @@ describe('Citations in the preview', () => {
   });
 
   it('reads a long run of [ with no ] in linear time', () => {
-    // Each [ searched to the end of the text for its ]
-    const start = performance.now();
-    expect(withoutCitationMarkup(renderWithPlugin('[@a '.repeat(200000), 'github'))).toContain('[@a [@a');
-    // Some 450 ms here, over a second on a slower runner, and three
-    // seconds here searched again from each [
-    expect(performance.now() - start).toBeLessThan(3000);
-  });
+    // Each [ searched to the end for its ]. Give the openers a long
+    // common suffix so rescanning it dominates the cost of rendering.
+    const time = (n: number) => {
+      const input = '[@a '.repeat(n) + 'x'.repeat(24 * n);
+      let html = '';
+      const ms = fastestRun(() => { html = renderWithPlugin(input, 'github'); });
+      expect(withoutCitationMarkup(html)).toContain(input);
+      return ms;
+    };
+    expect(growthOverSixteenfold(time, 2048)).toBeLessThan(GROWTH_LIMIT);
+  }, 20000);
 
   it('writes ranges that all cross in HTML linear in their number', () => {
     // Each span another's end crossed closed and opened again: 1,000

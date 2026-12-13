@@ -6,9 +6,10 @@
  * and typo detection. No LSP types — returns offsets; server converts.
  */
 
-import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter, parseInlineArray } from '../frontmatter';
+import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, closingQuoteFrom, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter, parseInlineArray } from '../frontmatter';
 import { MAX_TABLE_DIGITS } from '../table-number-format';
 import { splitLinesKeepingOffsets } from '../newlines';
+import { valueBounds } from './frontmatter-value';
 import { getCslFieldInfo } from './csl-language';
 import { BUNDLED_STYLE_LABELS } from '../csl-loader';
 
@@ -583,20 +584,7 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 
 			// valueStart: offset of first non-space char after colon
 			const colonOffset = keyStart + colonIdx;
-			const afterColonStr = text.slice(colonOffset + 1, lineStart + line.length);
-			const leadingSpaces = afterColonStr.match(/^\s*/)?.[0].length ?? 0;
-			let valueStart = colonOffset + 1 + leadingSpaces;
-			let valueEnd = lineStart + line.length;
-			let valueQuote: '"' | "'" | undefined;
-
-			// Strip quotes from value range (not just the string)
-			const rawValueSlice = text.slice(valueStart, valueEnd);
-			if ((rawValueSlice.startsWith('"') && rawValueSlice.endsWith('"')) ||
-				(rawValueSlice.startsWith("'") && rawValueSlice.endsWith("'"))) {
-				valueQuote = rawValueSlice[0] as '"' | "'";
-				valueStart += 1;
-				valueEnd -= 1;
-			}
+			const { valueStart, valueEnd, valueQuote } = valueBounds(text, colonOffset + 1, lineStart + line.length);
 
 			// Track styles block
 			if (indent === 0) {
@@ -663,23 +651,13 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 					const dash = itemStart + rawLines[item.line].indexOf('-');
 					// To the line's end, as a value after a key, past spaces
 					// after a `-` with no text
-					let start = itemStart + item.start;
-					let end = itemStart + rawLines[item.line].replace(/\r$/, '').length;
-					let quote: '"' | "'" | undefined;
-					const written = text.slice(start, end);
-					if (written.length >= 2 && (written[0] === '"' || written[0] === "'") && written.endsWith(written[0])) {
-						quote = written[0] as '"' | "'";
-						start++;
-						end--;
-					}
+					const end = itemStart + rawLines[item.line].replace(/\r$/, '').length;
 					const itemLine: FmLine = {
 						key,
 						rawValue: item.mapping ? '' : item.text.replace(/^["']|["']$/g, ''),
 						keyStart: dash,
 						keyEnd: dash,
-						valueStart: start,
-						valueEnd: end,
-						valueQuote: quote,
+						...valueBounds(text, itemStart + item.start, end),
 						indent: dash - itemStart,
 						inStylesBlock: false,
 						listItem: true,
@@ -807,7 +785,12 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 		line: FmLine,
 	): { start: number; end: number; suppress?: boolean; prefix?: string; suffix?: string } => {
 		const def = line.inStylesBlock ? STYLES_SUB_MAP.get(line.key) : line.crossrefDepth ? undefined : lookupDef(line.key);
-		if (!def?.arrayField || offset < line.valueStart || offset > line.valueEnd) {
+		if (offset < line.valueStart || offset > line.valueEnd) {
+			return { start: line.valueStart, end: line.valueEnd, suppress: true };
+		}
+		// readBlockLists protects commas in a font name, but splits
+		// styles and sizes on commas even within a single list item.
+		if (!def?.arrayField || (line.listItem && def.kind === 'font')) {
 			return { start: line.valueStart, end: line.valueEnd };
 		}
 
@@ -823,42 +806,38 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 			return { start: line.valueStart, end: line.valueEnd, suppress: true };
 		}
 
-		const commas: number[] = [];
-		let quote: '"' | "'" | undefined;
-		let escaped = false;
-		for (let i = contentStart; i < contentEnd; i++) {
-			const char = value[i];
-			if (quote === '"') {
-				if (escaped) {
-					escaped = false;
-				} else if (char === '\\') {
-					escaped = true;
-				} else if (char === quote) {
-					quote = undefined;
+		// As in parseInlineArray (YAML 1.2.2 §§7.3–7.4), a quote
+		// opens only at an item's start. An apostrophe in a font name
+		// must not pull the next level into the replacement.
+		let start = contentStart;
+		let end = contentEnd;
+		while (start < contentEnd) {
+			let at = start;
+			while (value[at] === ' ' || value[at] === '\t') at++;
+			if (value[at] === '"' || value[at] === "'") {
+				const close = closingQuoteFrom(value, at);
+				if (close < 0) {
+					// Still typing the last name. Only a comma makes it
+					// unclear where the next level starts.
+					if (!value.includes(',', at)) break;
+					return { start: line.valueStart, end: line.valueEnd, suppress: true };
 				}
-				continue;
-			}
-			if (quote === "'") {
-				if (char === quote) {
-					if (value[i + 1] === quote) {
-						i++;
-					} else {
-						quote = undefined;
-					}
+				at = close + 1;
+				while (value[at] === ' ' || value[at] === '\t') at++;
+				// A following item's opening quote can look like our
+				// closing one. It isn't followed by a comma or the end.
+				if (at < contentEnd && value[at] !== ',') {
+					return { start: line.valueStart, end: line.valueEnd, suppress: true };
 				}
-				continue;
 			}
-			if (char === '"' || char === "'") {
-				quote = char;
-			} else if (char === ',') {
-				commas.push(i);
+			const comma = value.indexOf(',', at);
+			if (comma < 0 || comma >= contentEnd) break;
+			if (comma >= relativeOffset) {
+				end = comma;
+				break;
 			}
+			start = comma + 1;
 		}
-
-		const previousComma = [...commas].reverse().find(index => index < relativeOffset) ?? -1;
-		const nextComma = commas.find(index => index >= relativeOffset) ?? contentEnd;
-		const start = Math.max(previousComma + 1, contentStart);
-		const end = nextComma;
 		let itemStart = start;
 		let itemEnd = end;
 		while (itemStart < itemEnd && /\s/.test(value[itemStart])) itemStart++;
@@ -1009,27 +988,8 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 			keyCompletionPrefix: text.slice(offset, actualKeyStart),
 		}
 		: { keyStart: actualKeyStart };
-	const fallbackValueRange = (
-		actualKeyStart: number,
-		colonIdx: number,
-	): { valueStart: number; valueEnd: number; valueQuote?: '"' | "'" } => {
-		const colonOffset = actualKeyStart + colonIdx;
-		const afterColon = text.slice(colonOffset + 1, actualEnd);
-		const leadingSpaces = afterColon.match(/^\s*/)?.[0].length ?? 0;
-		let valueStart = colonOffset + 1 + leadingSpaces;
-		let valueEnd = actualEnd;
-		let valueQuote: '"' | "'" | undefined;
-		const rawValue = text.slice(valueStart, valueEnd);
-		if (
-			(rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-			(rawValue.startsWith("'") && rawValue.endsWith("'"))
-		) {
-			valueQuote = rawValue[0] as '"' | "'";
-			valueStart++;
-			valueEnd--;
-		}
-		return { valueStart, valueEnd, valueQuote };
-	};
+	const fallbackValueRange = (actualKeyStart: number, colonIdx: number) =>
+		valueBounds(text, actualKeyStart + colonIdx + 1, actualEnd);
 
 	// A line under `crossref:`, of its keys' indent or the first, which
 	// takes crossref's keys
@@ -1101,7 +1061,7 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 				};
 			}
 			return {
-				kind: 'styles-value', key,
+				kind: 'styles-value', key, suppressCompletions: offset > valueEnd,
 				keyStart, keyEnd: actualKeyStart + key.length,
 				valueStart, valueEnd, valueQuote, keyCompletionPrefix,
 				styleName, declaredKeys, inFrontmatter: true, frontmatterClosed: parsed.closed,
@@ -1138,7 +1098,7 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 			};
 		}
 		return {
-			kind: 'value', key,
+			kind: 'value', key, suppressCompletions: offset > valueEnd,
 			keyStart, keyEnd: actualKeyStart + key.length,
 			valueStart, valueEnd, valueQuote, keyCompletionPrefix,
 			declaredKeys, inFrontmatter: true, frontmatterClosed: parsed.closed,

@@ -540,6 +540,58 @@ describe('getFrontmatterCompletionItems', () => {
 		}
 	});
 
+	test('completing a font after an apostrophe keeps the other heading levels', () => {
+		const text = "---\r\nheader-font: [D'Nealian, Pal, 'Times, New Roman']\r\n---\r\n";
+		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+		const written = applyCompletion(text, loc, 'Palatino');
+		expect(written).toBe(text.replace('Pal', 'Palatino'));
+		expect(parseFrontmatter(written).metadata.headerFont).toEqual(["D'Nealian", 'Palatino', 'Times, New Roman']);
+	});
+
+	test('a block list font with a comma is one item', () => {
+		const text = '---\nheader-font:\n  - "Times, New Roman"\n  - Arial\n---\n';
+		const loc = getFrontmatterLocation(text, text.indexOf('Times') + 2);
+		expect(applyCompletion(text, loc, 'Georgia')).toBe(text.replace('Times, New Roman', 'Georgia'));
+
+		// readBlockLists quotes a font name, but still splits styles.
+		const styles = '---\nheader-font-style:\n  - bold, italic\n---\n';
+		const at = getFrontmatterLocation(styles, styles.indexOf('italic') + 2);
+		expect(applyCompletion(styles, at, 'normal')).toBe(styles.replace('italic', 'normal'));
+	});
+
+	test('an unfinished quote cannot make a completion erase the next font', () => {
+		for (const last of ['Arial', '"Arial"']) {
+			const text = '---\nheader-font: [Georgia, "Pal, ' + last + ']\n---\n';
+			const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+			expect(getFrontmatterCompletionItems(loc, 'darwin')).toEqual([]);
+		}
+		const text = '---\nheader-font: [Georgia, "Pal]\n---\n';
+		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+		expect(applyCompletion(text, loc, 'Palatino')).toBe(text.replace('"Pal', 'Palatino'));
+	});
+
+	test('keeps the quotes and trailing spaces of a font value', () => {
+		const text = '---\nfont: "Pal"  \n---\n';
+		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+		expect(applyCompletion(text, loc, 'Palatino')).toBe(text.replace('Pal', 'Palatino'));
+	});
+
+	test('offers no edit outside the quotes of a value', () => {
+		for (const line of ['font: "Georgia"  ', 'header-font: "[Georgia, Arial]"', 'styles:\n  Quote:\n    font: "Georgia"']) {
+			const text = '---\n' + line + '\n---\n';
+			const loc = getFrontmatterLocation(text, 4 + line.length);
+			expect(getFrontmatterCompletionItems(loc, 'darwin')).toEqual([]);
+		}
+	});
+
+	test('a single opening quote never inverts the completion range', () => {
+		const text = '---\nfont: "\n---\n';
+		const at = text.indexOf('"') + 1;
+		const loc = getFrontmatterLocation(text, at);
+		expect(loc.valueStart).toBeLessThanOrEqual(at);
+		expect(loc.valueEnd).toBeGreaterThanOrEqual(at);
+	});
+
 	test('array value completion replaces only the active item', () => {
 		const text = '---\nheader-font: [Georgia, Pal]\n---\n';
 		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 'Pal'.length);

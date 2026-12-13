@@ -656,14 +656,20 @@ describe('git graphs: as Mermaid reads and places them', () => {
     }
   });
 
-  it('places many tagged commits quickly, each settling in a few passes', () => {
+  it('settles each of many tagged commits in a few passes', () => {
     const src = 'gitGraph TB:\n' + Array.from({ length: 100 }, (_, n) => 'commit id:"' + n + '" tag:"release-candidate-' + n + '" tag:"staging-' + n + '" tag:"production-' + n + '"').join('\n');
-    renderMermaid(src);
-    const start = Date.now();
-    expect(error(src + '\n')).toBe('');
-    // About 20 ms locally, and about 340 ms before commits stopped moving by
-    // no more than rounding: room for a slower CI runner, still below that
-    expect(Date.now() - start).toBeLessThan(200);
+    // Each pass tests the gap against earlier outlines. A move by just
+    // rounding made the same tests repeat up to the 100-pass limit.
+    const gap = Object.getOwnPropertyDescriptor(G, 'gap')!;
+    let checks = 0;
+    try {
+      Object.defineProperty(G, 'gap', { get() { checks++; return gap.value; } });
+      expect(bullets(renderGitGraph(parseGitGraph(src)))).toHaveLength(100);
+    } finally {
+      Object.defineProperty(G, 'gap', gap);
+    }
+    expect(checks).toBeGreaterThan(0);
+    expect(checks).toBeLessThan(500_000);
   });
 
   it('moves a commit only where its marker stays clear of earlier ids and tags, and its own of earlier markers', () => {
