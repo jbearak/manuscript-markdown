@@ -570,6 +570,22 @@ describe('list markers from a Word template', () => {
     expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['3.', '3.5.', '3.6.', '4.', '4.1.']);
   });
 
+  it('draws legal numbering in decimal only on the template level that requests it', async () => {
+    const md = '1. Part\n   1. Clause\n2. Next\n   1. Last';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const numbering = (await zip.file('word/numbering.xml')!.async('string'))
+      .replace('<w:numFmt w:val="decimal"/>', '<w:numFmt w:val="upperRoman"/>')
+      .replace('<w:lvlText w:val="%2."/>', '<w:isLgl/><w:lvlText w:val="%1.%2."/>');
+    for (const enabled of [true, false]) {
+      const override = '<w:lvlOverride w:ilvl="1"><w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/>'
+        + (enabled ? '' : '<w:isLgl w:val="0"/>') + '</w:lvl></w:lvlOverride>';
+      zip.file('word/numbering.xml', numbering.replace('<w:abstractNumId w:val="1"/>', match => match + override));
+      const templateDocx = await zip.generateAsync({ type: 'uint8array' });
+      const [page] = await drawnText((await convertMdToDocx(md, { templateDocx })).docx);
+      expect(page.map(run => run.text).join('')).toBe(enabled ? 'I.Part1.1.ClauseII.Next2.1.Last' : 'I.PartI.a.ClauseII.NextII.a.Last');
+    }
+  });
+
   it('draws bullets defined through a numbering style', async () => {
     const style = '<w:style w:type="numbering" w:styleId="MyList"><w:name w:val="MyList"/>'
       + '<w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>';

@@ -5,7 +5,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { BibtexEntry, BibtexSourceRange, parseBibtexWithRaw, stripOuterBraces } from '../bibtex-parser';
+import { BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } from '../citation-syntax';
 import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
 import { commentEnds } from '../inline-html-comments';
@@ -630,10 +630,9 @@ export interface BibFieldLinkInvalid {
 
 export type BibFieldLink = BibFieldLinkValid | BibFieldLinkInvalid;
 
-// The value to the first } or ", which its caller trims: a lazy value
-// between runs of whitespace backtracked cubically on a line of spaces with
-// no } or " to end them, as a hover on it read
-const BIB_FIELD_LINK_RE = /^\s*(doi|isbn|issn|url)\s*=\s*[{"]([^}"]*)[}"]/i;
+// Only locate the opener here. The bibliography reader pairs it with
+// its own closer, past quotes in titles and braces in paths.
+const BIB_FIELD_LINK_RE = /^\s*(doi|isbn|issn|url)\s*=\s*[{"]/i;
 
 // DOIs: digits, letters, dots, slashes, hyphens, underscores, colons, semicolons, parens
 const VALID_DOI_RE = /^10\.\d{4,}[/.][A-Za-z0-9./_\-:;()]+$/;
@@ -654,7 +653,8 @@ export function escapeMarkdownLinks(text: string): string {
 
 export function buildBibFieldLink(fieldName: string, rawValue: string): BibFieldLink | undefined {
 	const name = fieldName.toLowerCase();
-	const value = rawValue.trim().replace(/^\{+|\}+$/g, '').trim();
+	const trimmed = rawValue.trim();
+	const value = trimmed.startsWith('{') ? stripWrappingBraces(trimmed) : trimmed;
 	if (!value) return undefined;
 
 	switch (name) {
@@ -707,7 +707,7 @@ export function findBibFieldLinkAtLine(lineText: string): BibFieldLink | undefin
 	if (!match) return undefined;
 
 	const fieldName = match[1].toLowerCase();
-	const value = match[2].trim();
+	const value = delimitedBibtexValue(lineText, match[0].length - 1);
 	if (!value) return undefined;
 
 	return buildBibFieldLink(fieldName, value);
@@ -722,8 +722,7 @@ export interface BibFileEntry {
 	fileName: string; // basename for display
 }
 
-// As BIB_FIELD_LINK_RE, the value untrimmed, which parseFileFieldValue trims
-const BIB_FILE_FIELD_RE = /^\s*file\s*=\s*[{"]([^}"]*)[}"]/i;
+const BIB_FILE_FIELD_RE = /^\s*file\s*=\s*[{"]/i;
 
 /**
  * Split a string on unescaped occurrences of `sep`.
@@ -802,7 +801,9 @@ export function parseFileFieldValue(rawValue: string): BibFileEntry[] {
 export function findBibFileFieldAtLine(lineText: string): BibFileEntry[] | undefined {
 	const match = BIB_FILE_FIELD_RE.exec(lineText);
 	if (!match) return undefined;
-	const entries = parseFileFieldValue(match[1]);
+	const value = delimitedBibtexValue(lineText, match[0].length - 1);
+	if (!value) return undefined;
+	const entries = parseFileFieldValue(value);
 	return entries.length > 0 ? entries : undefined;
 }
 

@@ -338,7 +338,7 @@ function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
 
 // --- Numbering ---
 
-interface Level { start: number; restart?: number; format: string; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
+interface Level { start: number; restart?: number; format: string; legal: boolean; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
 
 /** Whether `ilvl` is a list level Word has, 0 to 8: Numbering.next counts
  *  every level up to a paragraph's, and one of 3 × 10^8 took 7 s and 4 GB */
@@ -358,12 +358,14 @@ function readLevels(abstract: XmlNode): Map<string, Level> {
 // the override's level. Only startOverride changes it (see templateListLevels).
 function readLevel(lvl: XmlNode, base?: Level, override = false): Level {
   const suff = attr(child(lvl, 'suff'), 'val');
+  const legal = child(lvl, 'isLgl');
   return {
     start: base?.start ?? num(attr(child(lvl, 'start'), 'val')) ?? 0,
     // Word ignores lvlRestart in an override ([MS-OI29500] 2.1.282 b),
     // one that adds a level the abstract hasn't too
     restart: override ? base?.restart : num(attr(child(lvl, 'lvlRestart'), 'val')),
     format: attr(child(lvl, 'numFmt'), 'val') ?? base?.format ?? 'decimal',
+    legal: legal ? on(legal) : base?.legal ?? false,
     text: attr(child(lvl, 'lvlText'), 'val') ?? base?.text ?? '',
     jc: attr(child(lvl, 'lvlJc'), 'val') ?? base?.jc ?? 'left',
     pPr: child(lvl, 'pPr') ?? base?.pPr,
@@ -493,7 +495,12 @@ class Numbering {
       if (length > MAX_MARKER_LENGTH) return '';
       const l = Number(d) - 1;
       const referenced = this.level(numId, l);
-      const n = referenced ? formatNumber(count.current(numId, l) ?? referenced.start, referenced.format) : '1';
+      // ISO/IEC 29500-1 §17.9.4 and [MS-OI29500] §2.1.278. Legal
+      // numbering changes every number in this marker to decimal,
+      // except a suppressed number. Other markers keep their own format.
+      const format = referenced?.format ?? 'decimal';
+      const n = referenced ? formatNumber(count.current(numId, l) ?? referenced.start,
+        level.legal && format !== 'none' ? 'decimal' : format) : '1';
       length += n.length;
       return n;
     });

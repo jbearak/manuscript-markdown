@@ -707,6 +707,25 @@ describe('table number formatting', () => {
     expect(result.warnings).toHaveLength(1);
   });
 
+  test('keeps every member of a list and every digit of an unfamiliar grouping', async () => {
+    const values = ['(1,2,3)', '[1,2,3,4]', '(1,-2,3)', '(1.23,4,5)', '1,23,456.80', '-12,34,567.86', '1,23,45,678.90'];
+    const table = '| Group | Rate |\n|---|---|\n' + values.map(value => '| ' + value + ' | 3.75 |').join('\n');
+    const result = formatTableNumbers(table, { digits: 0 });
+    expect(result.output).toBe(table.replaceAll('3.75', '4'));
+    expect(result.warnings).toHaveLength(values.length);
+    const markdown = '---\ntable-digits: 0\n---\n\n' + table;
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    const back = await convertDocx((await convertMdToDocx(markdown)).docx);
+    for (const value of values) {
+      expect(html).toContain(value);
+      expect(back.markdown).toContain(value);
+    }
+    const valid = '| Value |\n|---|\n| 1,234,567.89 |\n| 1,25 (2,75) |\n| 1.21,2.34 |';
+    expect(formatTableNumbers(valid, { digits: 1 }).output)
+      .toBe('| Value |\n|---|\n| 1,234,567.9 |\n| 1,3 (2,8) |\n| 1.2,2.3 |');
+  });
+
 	test('leaves comma-separated lists unchanged and warns', () => {
 		const input = '| Values |\n| --- |\n| 1,2,3 |';
 		const result = formatTableNumbers(input, { digits: 2 });
