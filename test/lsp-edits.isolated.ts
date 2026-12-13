@@ -18,6 +18,7 @@ const handlers: Record<string, Function> = {};
 const sent: lsp.PublishDiagnosticsParams[] = [];
 const connection = new Proxy({
 	console,
+	sendRequest: async () => ['refs.bib', 'other.bib'].map(name => pathToFileURL(join(directory, name)).href),
 	sendDiagnostics: (params: lsp.PublishDiagnosticsParams) => sent.push(params),
 	listen() {},
 }, {
@@ -30,8 +31,8 @@ mock.module('vscode-languageserver/node', () => ({
 	...lsp,
 	createConnection: () => connection,
 	TextDocuments: class extends lsp.TextDocuments<TextDocument> {
-		get(requested: string) { return requested === uri ? doc : undefined; }
-		all() { return [doc]; }
+		get(requested: string) { return requested === uri ? doc : super.get(requested); }
+		all() { return [doc, ...super.all()]; }
 		get onDidChangeContent() {
 			return (listener: Function) => {
 				handlers.change = listener;
@@ -82,9 +83,32 @@ test('a new validation never publishes another source’s old ranges while check
 	await server._runValidationPipeline(doc);
 	expect(sent.at(-1)!.diagnostics.map(d => d.message)).toContain('File not found: missing.csv');
 	sent.length = 0;
-	edit();
+	TextDocument.update(doc, [{ text: 'Results\n\n<!-- embed: revised.csv -->' }], doc.version + 1);
 	handlers.change({ document: doc });
 	await server._runValidationPipeline(doc);
 	handlers.onShutdown();
-	expect(sent.flatMap(event => event.diagnostics)).toEqual([]);
+	const messages = sent.flatMap(event => event.diagnostics.map(d => d.message));
+	expect(messages).toContain('File not found: revised.csv');
+	expect(messages).not.toContain('File not found: missing.csv');
+});
+
+test('workspace symbols use an unsaved alias opened between bibliography lookups', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'other.bib');
+	writeFileSync(file, '@book{saved, title={Saved}}');
+	const alias = pathToFileURL(file).href.replace('other.bib', '%6Fther.bib');
+	let lookups = 0;
+	const symbols = await handlers.onWorkspaceSymbol({ query: '' }, {
+		// The server checks cancellation before each bibliography.
+		get isCancellationRequested() {
+			if (++lookups === 2) {
+				handlers.onDidOpenTextDocument({
+					textDocument: { uri: alias, languageId: 'bibtex', version: 1, text: '@book{unsaved, title={New}}' },
+				});
+			}
+			return false;
+		},
+	});
+	expect(symbols.map((s: lsp.SymbolInformation) => s.name)).toEqual(['key', 'unsaved']);
+	expect(symbols[1].location.uri).toBe(alias);
 });

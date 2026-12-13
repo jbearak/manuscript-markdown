@@ -110,6 +110,7 @@ import {
 
 const connection = createConnection(ProposedFeatures.all);
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
+let openDocumentVersion = 0;
 
 let workspaceRootPaths: string[] = [];
 
@@ -319,6 +320,7 @@ connection.onDidChangeConfiguration((params) => {
 });
 
 documents.onDidOpen((event) => {
+	openDocumentVersion++;
 	if (isBibUri(event.document.uri)) {
 		validateBibKeys(event.document);
 	}
@@ -348,6 +350,7 @@ documents.onDidChangeContent((event) => {
 });
 
 documents.onDidClose((event) => {
+	openDocumentVersion++;
 	if (isBibUri(event.document.uri)) {
 		const pending = validationTimers.get(event.document.uri);
 		if (pending) {
@@ -759,7 +762,9 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
 
 connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promise<SymbolInformation[]> => {
 	const symbols: SymbolInformation[] = [];
-	const open: OpenDocumentIndex = {};
+	const open: OpenDocumentIndex = {
+		get membershipVersion() { return openDocumentVersion; },
+	};
 	for (const bibPath of await getWorkspaceSymbolBibPaths()) {
 		if (token.isCancellationRequested || symbols.length >= MAX_WORKSPACE_SYMBOLS) {
 			break;
