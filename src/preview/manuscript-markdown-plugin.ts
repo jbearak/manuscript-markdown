@@ -40,7 +40,7 @@ import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
-import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE } from '../md-to-docx-parse';
+import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
@@ -366,11 +366,20 @@ function autolinkLiteralsRule(state: StateCore): void {
       let match: RegExpExecArray | null;
       while ((match = urlPattern.exec(child.content)) !== null) {
         const start = match.index;
-        let url = match[0];
-        while (/[).,!?;:]$/.test(url)) {
-          url = url.slice(0, -1);
+        // When linkify is off, keep the same balanced parentheses as
+        // export. Trim the sentence punctuation outside them.
+        let length = match[0].length;
+        let balance: number | undefined;
+        while (length > 0 && /[).,!?;:]/.test(match[0][length - 1])) {
+          if (match[0][length - 1] === ')') {
+            balance ??= urlParenthesisBalance(match[0]);
+            if (balance >= 0) break;
+            balance++;
+          }
+          length--;
         }
-        const end = start + url.length;
+        const url = match[0].slice(0, length);
+        const end = start + length;
         if (start > cursor) {
           const textBefore = new state.Token('text', '', 0);
           textBefore.content = child.content.slice(cursor, start);

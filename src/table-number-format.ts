@@ -1299,7 +1299,8 @@ function formatPipeRow(line: string, format: TableNumberFormat, warnings: string
   }).join('|');
 }
 
-function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings: string[]): string {
+function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings: string[],
+  definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
   const start = line.indexOf(GRID_TABLE_PLACEHOLDER_PREFIX);
   if (start < 0) return line;
   // Without the --> that ends it, found from the end, as /\s*-->\s*$/
@@ -1310,7 +1311,7 @@ function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings
   try {
     const data = decodeGridPlaceholder(encoded);
     if (!data) return line;
-    for (const row of data.rows) row.cells = row.cells.map(cell => formatMarkdownCell(cell, format, warnings));
+    for (const row of data.rows) row.cells = row.cells.map(cell => formatMarkdownCell(cell, format, warnings, definitions, documentDefinitions));
     return line.slice(0, start) + GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
   } catch {
     return line;
@@ -1463,7 +1464,7 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 		if (lines[i].includes(GRID_TABLE_PLACEHOLDER_PREFIX) && !lineIsEnclosedInert) {
 			const warningsBefore = warnings.length;
 			const tableStart = lineOffsets[i];
-			write(tableStart, tableStart + lines[i].length, formatGridPlaceholder(lines[i], pendingInvalid || error ? {} : format, warnings));
+			write(tableStart, tableStart + lines[i].length, formatGridPlaceholder(lines[i], pendingInvalid || error ? {} : format, warnings, linkDefinitions, documentDefinitions));
 			if (error) warningDetails.push({ message: error, start: tableStart, end: tableStart + lines[i].length });
 			recordWarnings(warningsBefore, tableStart, tableStart + lines[i].length);
 			pending = {};

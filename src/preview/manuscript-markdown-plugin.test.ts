@@ -819,6 +819,15 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
 });
 
 describe('GFM behavior in preview plugin', () => {
+  for (const linkify of [false, true]) {
+    it('keeps balanced URL parentheses and leaves surrounding punctuation outside with linkify ' + linkify, () => {
+      const md = new MarkdownIt({ html: true, linkify }).use(manuscriptMarkdownPlugin);
+      for (const url of ['https://example.org/wiki/Function_(mathematics)', 'https://example.org/wiki/Model_(test_(A))']) {
+        expect(md.render('(See ' + url + ').')).toContain('<a href="' + url + '">' + url + '</a>).');
+      }
+    });
+  }
+
   it('renders bare URLs as links', () => {
     const output = renderWithPlugin('See https://example.com now.');
     expect(output).toContain('<a href="https://example.com">https://example.com</a>');

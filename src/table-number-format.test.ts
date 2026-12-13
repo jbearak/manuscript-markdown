@@ -46,6 +46,28 @@ describe('table number formatting', () => {
     }
   });
 
+  test('keeps grid reference links in the body and a note when formatting numbers', async () => {
+    const grid = '+------+-------+----------------+\n| [34] | [56]  | [See][Report]  |\n+------+-------+----------------+';
+    const markdown = '---\ntable-digits: 1\n---\n\n' + grid + '\n\nText[^n].\n\n[^n]: '
+      + grid.replaceAll('\n', '\n    ') + '\n\n[34]: https://example.org/num\n[report]: https://example.org/report';
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    expect(html.match(/href="https:\/\/example.org\/num">34<\/a>/g)).toHaveLength(2);
+    expect(html.match(/\[56\.0\]/g)).toHaveLength(2);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    for (const part of ['document', 'footnotes']) {
+      const xml = await zip.file('word/' + part + '.xml')!.async('string');
+      expect(xml.match(/<w:hyperlink\b/g)).toHaveLength(2);
+      expect(xml).toContain('<w:t>[56.0]</w:t>');
+      if (part === 'document') zip.file('word/document.xml', xml.replace('>See<', '>Read<'));
+    }
+    const { markdown: edited } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(edited).toContain('[Read](https://example.org/report)');
+    expect(edited).toContain('[See](https://example.org/report)');
+    expect(edited.match(/\[34\]\(https:\/\/example.org\/num\)/g)).toHaveLength(2);
+  });
+
   test('does not pad the fractional digits of a leading decimal comma as an integer', () => {
     const table = '| A | B |\n| --- | --- |\n| ,25 | -,75 |\n| (,25) | 1,25 |';
     expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replace('1,25', '1,3'));

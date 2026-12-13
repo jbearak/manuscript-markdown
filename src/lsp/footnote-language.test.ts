@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
 const at = (text: string, needle: string, k = 0) => {
@@ -66,6 +67,33 @@ describe('notes in the LSP', () => {
 		expect(findNoteAt(text, at(text, '[^b]') + 4)!.label).toBe('b');
 	});
 
+	test('looks up successive hovers without walking the document for each', () => {
+		const time = (count: number) => {
+			const lines = Array.from({ length: count }, (_, i) => 'Text[^n' + i + '].');
+			const text = lines.join('\n\n') + '\n\n' + lines.map((_, i) => '[^n' + i + ']: Description.').join('\n');
+			const offsets = [...text.matchAll(/Text\[/g)].map(match => match.index + 6);
+			findNoteAt(text, offsets[0]);
+			let found = 0;
+			const ms = fastestRun(() => {
+				found = 0;
+				for (const offset of offsets) if (findNoteAt(text, offset)?.kind === 'reference') found++;
+			});
+			expect(found).toBe(count);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+	});
+
+	test('uses the last duplicate definition and refreshes positions after an edit', () => {
+		const text = 'A[^b][^a].\n\n[^b]: Old.\n[^a]: A.\n[^b]: New.';
+		expect(findNoteAt(text, text.lastIndexOf('[^b]'))?.kind).toBe('definition');
+		expect(findNoteAt(text, text.indexOf('[^a]:'))?.kind).toBe('definition');
+		expect(findNoteReferences(text, 'b')).toEqual([{ label: 'b', start: 1, end: 5 }]);
+		const edited = 'Edited ' + text;
+		expect(findNoteAt(edited, 1)).toBeUndefined();
+		expect(findNoteReferences(edited, 'b')).toEqual([{ label: 'b', start: 8, end: 12 }]);
+	});
+
 	test('an escaped bracket is no reference', () => {
 		const text = 'Not \\[^a] but [^a].\n\n[^a]: Note.';
 		expect(findNoteReferences(text, 'a').map(r => r.start)).toEqual([at(text, '[^a].')]);
@@ -93,5 +121,15 @@ describe('notes in other blocks', () => {
 		const expected = [at(text, '[^n] b'), at(text, '[^n].'), at(text, '[^n]\n'), at(text, '[^n] |'), at(text, '[^n] |', 1), at(text, '[^n]++'), at(text, '[^n]</span>')];
 		expect(found).toEqual(expected);
 		for (const start of found) expect(text.slice(start, start + 4)).toBe('[^n]');
+	});
+});
+
+describe('the notes of more than one open document', () => {
+	test('are read once each, though lookups alternate between them', () => {
+		const a = 'A[^1].\n\n[^1]: First.\n';
+		const b = 'B[^2].\n\n[^2]: Second.\n';
+		const first = scanNoteDefinitions(a);
+		scanNoteDefinitions(b);
+		expect(scanNoteDefinitions(a)).toBe(first);
 	});
 });
