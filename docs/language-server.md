@@ -11,6 +11,8 @@ In a markdown file, typing `[@` inside brackets triggers autocomplete from the p
 - **Detail**: author and year
 - **Documentation**: title
 
+For a large bibliography, the server sends up to 1,000 matching citation keys at a time. Keep typing the start of the key to narrow the list across the whole bibliography.
+
 A key no citation can cite, as one with a `;`, a `]` or a backtick, is left out (see [Diagnostics](#diagnostics)).
 
 The server reads a citation key from the `@` to the item's comma or end, so `[@smith.2020]` cites `smith.2020`. In `[text [@smith2020]]` it finds the citation inside the outer brackets. In a group spread over several lines it looks for keys on each line. This also lets it find a later citation while you are editing an unfinished one.

@@ -1113,3 +1113,17 @@ test('keeps dates with times, fractional seconds and time ranges beside rounded 
     expect(back.markdown).toContain(time);
   }
 });
+
+test('keeps dates in ranges and parentheses in the preview and through Word', async () => {
+  const dates = ['2024-12-24 – 2025-12-25', '4/1/2024–4/2/2024', '(12/24/2025)', '2025-11-10/2025-12-20'];
+  const table = '| When | Rate |\n|---|---|\n' + dates.map(date => '| ' + date + ' | 1.22–2.55 |').join('\n');
+  expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replaceAll('1.22–2.55', '1.2–2.6'));
+  const markdown = '---\ntable-digits: 1\n---\n\n' + table;
+  const { renderWithPlugin } = await import('./test-helpers');
+  const html = renderWithPlugin(markdown);
+  const back = await convertDocx((await convertMdToDocx(markdown)).docx);
+  for (const date of dates) {
+    expect(html).toContain(date);
+    expect(back.markdown).toContain(date);
+  }
+});

@@ -1894,3 +1894,22 @@ describe('one source cited twice in the same group', () => {
     expect((await convertDocx(docx)).markdown).toContain(text);
   });
 });
+
+it('keeps the Zotero item matched by a grouped family name after a Word locator edit', async () => {
+  const { createZoteroLinkPlan } = await import('./zotero-link');
+  const { zoteroItem } = await import('./zotero-link.fixtures');
+  const bib = '@book{study, author={Gabriel {García Márquez}}, title={Studies}, year={2020}}';
+  const other = zoteroItem('AAAAAAAA', { title: 'Studies', author: 'Márquez', year: '2020' });
+  const right = zoteroItem('BBBBBBBB', { title: 'Studies', author: 'García Márquez', year: '2020' });
+  const { updatedText } = createZoteroLinkPlan(bib, [other, right]);
+  const { docx } = await convertMdToDocx('See [@study, p. 2].', { bibtex: updatedText });
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  expect(extractCsl(xml).citationItems[0].uris).toEqual([right.uri]);
+  zip.file('word/document.xml', xml.replace('&quot;locator&quot;:&quot;2&quot;', '&quot;locator&quot;:&quot;7&quot;'));
+  const imported = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(imported.markdown).toContain('See [@study, p. 7].');
+  const entries = parseBibtex(imported.bibtex!);
+  expect([...entries.keys()]).toEqual(['study']);
+  expect(entries.get('study')!.zoteroUri).toBe(right.uri);
+});

@@ -29,6 +29,7 @@
  */
 
 import { pushAll } from './arrays';
+import { bibtexNameParts } from './citation-engine';
 import {
   parseBibtexWithRaw,
   findDuplicateBibtexKeys,
@@ -40,6 +41,7 @@ import {
   detectBibtexEol,
   unescapeBibtexPunctuation,
   stripWrappingBraces,
+  tiesAsSpaces,
   type BibtexSourceRange,
   type BibtexEntryFieldOccurrence,
   type BibtexEol,
@@ -793,13 +795,6 @@ function metadataSignature(values: {
   };
 }
 
-function beginsWithLowercaseBibtexLetter(word: string): boolean {
-  const visible = decodeTexCommands(word).replace(/[\\{}]/g, '');
-  if (visible.includes(UNKNOWN_TEX_COMMAND)) return false;
-  const firstLetter = visible.match(/\p{L}/u)?.[0];
-  return firstLetter !== undefined && /\p{Ll}/u.test(firstLetter);
-}
-
 function topLevelComma(value: string): number {
   let depth = 0;
   for (let i = 0; i < value.length; i++) {
@@ -831,7 +826,9 @@ function firstBibtexAuthor(value: string): string | undefined {
     }
   }
 
-  const first = value.slice(0, end).trim();
+  // A tie separates words but never authors. Keep the raw commands for
+  // the checks below, including an escaped tilde in an accent.
+  const first = tiesAsSpaces(value.slice(0, end), true).trim();
   if (!first) return undefined;
   // A literal organization's first word remains usable when an unknown command
   // occurs later, and comma form states the family name before any given-name
@@ -843,9 +840,10 @@ function firstBibtexAuthor(value: string): string | undefined {
   const comma = topLevelComma(first);
   if (comma !== -1) return first.slice(0, comma).trim() || undefined;
   if (decodeTexCommands(first).includes(UNKNOWN_TEX_COMMAND)) return undefined;
-  const words = first.split(/\s+/).filter(Boolean);
-  const particle = words.slice(0, -1).findIndex(beginsWithLowercaseBibtexLetter);
-  return (particle === -1 ? words.slice(-1) : words.slice(particle)).join(' ');
+  // Use export's word boundaries. The space in Gabriel {García Márquez}
+  // is inside one family name. Taking only Márquez can link another item.
+  const { von, last } = bibtexNameParts(first);
+  return von ? von + ' ' + last : last;
 }
 
 /** One unambiguous literal field occurrence.  Bare nonnumeric values name

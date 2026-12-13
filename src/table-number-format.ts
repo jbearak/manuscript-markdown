@@ -321,7 +321,10 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
 		warnings.push('Ambiguous numeric table cell left unchanged: ' + text.trim());
 		return text;
 	}
-  if (/^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s*$/.test(text)) return text;
+  // A date can be parenthesized or one end of a range. Don't take
+  // part of a decimal range or a pair of fractions (1/2-3/4) for one.
+  if (/^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s*$/.test(text)
+    || /(?<![\d.,·])\d{1,4}([/-])\d{1,2}\1\d{1,4}(?![\d.,·])/.test(text)) return text;
   // A time can be part of a timestamp or an interval, and elapsed hours
   // can exceed 99. Formatting its numbers would also pad the date.
   if (/\b\d+:\d{2}\b/.test(text)) return text;
