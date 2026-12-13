@@ -251,4 +251,13 @@ describe('hiding suggestions at a citation separator', () => {
 		};
 		expect(growthOverSixteenfold(time, 512)).toBeLessThan(GROWTH_LIMIT);
 	}, 20000);
+
+	test('checks a semicolon after unmatched brackets in linear time', () => {
+		// Ending in a separator, so the citation scan itself runs
+		const time = (n: number) => {
+			const line = '[@a '.repeat(n) + '; ';
+			return fastestRun(() => expect(endsWithCitationSeparator(line)).toBe(true));
+		};
+		expect(growthOverSixteenfold(time, 512)).toBeLessThan(GROWTH_LIMIT);
+	}, 20000);
 });
