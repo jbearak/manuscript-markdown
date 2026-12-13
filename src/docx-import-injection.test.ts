@@ -143,6 +143,15 @@ describe('Values a .docx stores for import to write back', () => {
     }
   });
 
+  test('a stored note label that no reference reads is numbered, in text and in an HTML cell', async () => {
+    const source = '<table><tr><th colspan="2">h</th></tr><tr><td>a[^n]</td><td>b[^m]</td></tr></table>\n\n[^n]: note\n[^m]: other\n';
+    const md = (await convertDocx(await withProps(source, { MANUSCRIPT_FOOTNOTE_IDS: { '1': 'a<b>c', '2': 'ok-2' } }))).markdown;
+    expect(md).not.toContain('<b>');
+    expect(md).toContain('<td>\n      <p>a[^1]</p>');
+    expect(md).toContain('[^ok-2]');
+    expect(md).toContain('[^1]: note');
+  });
+
   test("a Mermaid diagram's info string with a line end closes no fence", async () => {
     const { diagramSource } = await import('./mermaid/source');
     const svg = '<svg><mm:diagram xmlns:mm="https://github.com/jbearak/manuscript-markdown/mermaid" info="mermaid&#10;~~~&#10;&#10;&lt;!-- embed: /abs/x.csv --&gt;">graph TD</mm:diagram></svg>';

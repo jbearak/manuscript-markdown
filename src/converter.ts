@@ -21987,7 +21987,10 @@ export async function convertDocx(
     const source = ref.noteKind === 'footnote' ? footnotes : endnotes;
     const body = source.get(ref.noteId);
     if (!body) return;
-    const mappedLabel = footnoteIdMapping?.get(ref.noteId);
+    // A stored label is used only where it reads back as one (see
+    // footnoteRefAt), which also keeps HTML out of a reference in a cell
+    const stored = footnoteIdMapping?.get(ref.noteId);
+    const mappedLabel = stored && /^[a-zA-Z0-9_-]+$/.test(stored) ? stored : undefined;
     let label: string;
     if (mappedLabel) {
       if (usedLabels.has(mappedLabel)) {
