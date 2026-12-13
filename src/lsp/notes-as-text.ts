@@ -36,7 +36,10 @@ export function notesAsText(text: string): string {
 		if (lines[i].trim() === '') {
 			let next = i + 1;
 			while (next < lines.length && lines[next].trim() === '') next++;
-			if (next < lines.length && /^(?: {4}|\t)/.test(lines[next])) continue;
+			if (next < lines.length && /^(?: {4}|\t)/.test(lines[next])) {
+				i = next - 1;
+				continue;
+			}
 		}
 		inNote = false;
 	}

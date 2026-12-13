@@ -10,6 +10,20 @@ import fc from 'fast-check';
 import { findMatchingClose } from '../critic-markup';
 
 describe('findCommentIdAtOffset', () => {
+	test('does not pair backticks across comment bodies', () => {
+		const text = '{#a}one{/a} {#a>>Use ` here<<}\n{#b}two{/b} {#b>>Use ` here<<}';
+		expect(findCommentIdAtOffset(text, text.indexOf('Use'))).toBe('a');
+		expect(findCommentIdAtOffset(text, text.lastIndexOf('Use'))).toBe('b');
+		expect(findRangeTextForId(text, 'b')).toBe('two');
+	});
+
+	test('lets code opened outside a comment close inside an apparent comment', () => {
+		const text = '`{#a>>sample` {#b}two{/b} {#b>>real<<} <<}';
+		expect(findCommentIdAtOffset(text, text.indexOf('sample'))).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('real'))).toBe('b');
+		expect(findRangeTextForId(text, 'b')).toBe('two');
+	});
+
 	test('ignores example markers and keeps original offsets and range text in a note', () => {
 		const text = [
 			'---', 'title: "{#a}title{/a}"', '---', '',
@@ -145,6 +159,20 @@ describe('findRangeTextForId', () => {
 });
 
 describe('hoverText', () => {
+	test('keeps code indented with a space and a tab', () => {
+		expect(hoverText('\n\n \t{++literal++}\n\n')).toBe('{++literal++}');
+	});
+
+	test('removes a comment before pairing backticks in the following text', () => {
+		expect(hoverText('{>>comment `<<}tail`')).toBe('tail`');
+		expect(hoverText('{#a>>reply {>>`<<}<<}`{>>example<<}`')).toBe('`{>>example<<}`');
+	});
+
+	test('keeps a NUL beside a partial deletion closer distinct from code placeholders', () => {
+		const text = '{--\0-}999: `example`';
+		expect(hoverText(text)).toBe(text);
+	});
+
 	test('keeps literal markup in code while unwrapping a change around it', () => {
 		const text = '{++see `{/a}` here++} and `{>>sample<<}` {>>real<<}';
 		expect(hoverText(text)).toBe('see `{/a}` here and `{>>sample<<}`');

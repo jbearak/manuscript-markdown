@@ -969,6 +969,31 @@ describe('the text a document embeds', () => {
   const tables = (html: string) => html.match(/<table/g)?.length ?? 0;
   const refused = (html: string) => html.match(/embeds would write more than 64 million characters/g)?.length ?? 0;
 
+  it.each(['md', 'csv', 'tsv', 'xlsx', 'dta'] as const)('keeps only input charges for a .%s embed rejected by the cell limit', async ext => {
+    const { writeDta } = await import('@jbearak/dta-parser');
+    const files = {
+      md: '| Key |\n| --- |\n| [src] |\n\n[src]: https://example.org/a',
+      csv: 'a,b',
+      tsv: 'a\tb',
+      xlsx: shared(2, 5),
+      dta: writeDta({ variables: [{ name: 'region', type: 'str5', values: ['East'] }] }),
+    };
+    const last = 'z'.repeat(64);
+    const resolver = makeTestResolver({
+      '/doc/first.csv': 'ok',
+      ['/doc/large.' + ext]: files[ext],
+      '/doc/last.csv': last,
+    });
+    const doc = '<!-- embed: first.csv -->\n\n<!-- embed: large.' + ext + ' -->\n\n<!-- embed: last.csv -->';
+    const cellBudget = { left: 2, text: 66, input: 100_000 };
+    const out = preprocessEmbeds(doc, resolver, '/doc/paper.md', { cellBudget });
+    expect(out).toContain('cells and line breaks');
+    expect(out).toContain(last);
+    expect(cellBudget.left).toBe(0);
+    expect(cellBudget.text).toBe(0);
+    expect(cellBudget.input).toBeLessThan(100_000 - 66);
+  });
+
   it('refuses a workbook whose shared string fills more than 64 million characters', () => {
     // 2,100 cells of one 32,000-character string: 67 million
     const book = shared(2100, 32_000);

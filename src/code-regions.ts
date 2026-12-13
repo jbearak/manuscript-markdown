@@ -82,6 +82,9 @@ export interface MarkdownRegionOptions {
 	includeCode?: boolean;
 	/** With includeCode, inline code spans too: default true */
 	inlineCode?: boolean;
+	/** Called at each unescaped { outside code. Return the end of a comment
+	 *  to skip its backticks when looking for the next code opener. */
+	onInlineBrace?: (start: number) => number | undefined;
 	html?: 'all' | 'literal';
 	/** With `html`, whether export writes an HTML block of this text as it
 	 *  is (see exportsLiterally in html-blocks.ts), for literalHtmlRegions */
@@ -309,7 +312,7 @@ export function mergeRegions(regions: CodeRegion[]): CodeRegion[] {
  *  one of `walls`, sorted, as markdown-it reads no span past an HTML block's
  *  edge, though the number step reads one in an HTML table's cell, whose
  *  number it leaves as it is */
-function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], walls: readonly CodeRegion[] = []): CodeRegion[] {
+function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], walls: readonly CodeRegion[] = [], onInlineBrace?: MarkdownRegionOptions['onInlineBrace']): CodeRegion[] {
 	const regions: CodeRegion[] = [];
 	let blockIndex = 0;
 	let wallIndex = 0;
@@ -336,6 +339,10 @@ function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], wall
 		// backslashes are literal, so the closing scan below doesn't do this.
 		if (text[i] === '\\') {
 			i += 2;
+			continue;
+		}
+		if (onInlineBrace && text[i] === '{') {
+			i = onInlineBrace(i) ?? i + 1;
 			continue;
 		}
 		if (text[i] !== '`') {
@@ -506,7 +513,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 	const mergedBlockCodeRegions = includeCode ? mergeRegions(blockCodeRegions) : [];
 	const codeRegions = !includeCode ? []
 		: options?.inlineCode === false ? mergedBlockCodeRegions
-		: [...mergedBlockCodeRegions, ...computeInlineCodeRegions(text, mergedBlockCodeRegions, mergeRegions(htmlBlockRegions))]
+		: [...mergedBlockCodeRegions, ...computeInlineCodeRegions(text, mergedBlockCodeRegions, mergeRegions(htmlBlockRegions), options?.onInlineBrace)]
 			.sort((a, b) => a.start - b.start);
 	return {
 		codeRegions,

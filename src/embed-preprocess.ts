@@ -366,12 +366,15 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     const where = directive && (literal ??= literalLines(lines)).at(i);
     if (directive && (where === undefined || where === 'alone') && literal!.inPlace(i)) {
       embedDirectives.push(trimmed);
+      const textBefore = budget.text;
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
       const html = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget));
       const { output, cells } = tagEmbeddedTables(html, embedIdx++, directive.path);
       let expanded = output;
       if (cells > budget.left) {
+        // We read the file, but none of its rendered text enters the document.
+        budget.text = textBefore;
         expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks</strong></p>';
       } else {
         budget.left -= cells;
