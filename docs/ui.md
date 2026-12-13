@@ -79,6 +79,8 @@ The submenu has four groups separated by divider lines: a default-color Highligh
 >
 > **Compact Table** is the inverse of Expand Table: it strips padding whitespace from each cell and reduces the separator row to minimal `---` dashes (preserving alignment colons). Place your cursor anywhere in the table and run the command. Useful for keeping tables narrow in version-controlled files.
 
+If a data row has more cells than the header, both commands add empty headings for those cells when formatting the whole table. If your selection starts at the separator, the separator keeps the same number of columns as the header above it. The extra cells stay in the source. [GFM §4.10](https://github.github.com/gfm/#tables-extension-) explains which cells are displayed.
+
 #### Heading submenu
 
 | Item | Command |

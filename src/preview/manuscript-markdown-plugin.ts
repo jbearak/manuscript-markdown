@@ -23,7 +23,7 @@ import {
   type CriticBreakKind,
 } from '../critic-markup';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign } from '../grid-table-preprocess';
-import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
+import { formatTableNumbersWithMap, preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
@@ -33,7 +33,6 @@ import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatt
 import { styleFence } from '../style-fence';
 import { htmlBlockKind } from '../html-blocks';
 import { extractHtmlTables } from '../html-table-parser';
-import { formatTableNumbers } from '../table-number-format';
 import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
@@ -2899,12 +2898,11 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions)
       : { output: rNotes.output, map: LineMap.identity() };
     const r1 = preprocessGridTablesWithMap(r0.output);
-    const numberResult = formatTableNumbers(r1.output, {
+    const rNumber = formatTableNumbersWithMap(r1.output, {
       digits: metadata.tableDigits,
       decimalMark: metadata.tableDecimalMark,
       digitGrouping: metadata.tableDigitGrouping,
     });
-    const rNumber = { output: numberResult.output, map: LineMap.identity() };
     const r2 = wrapBareLatexEnvironmentsWithMap(rNumber.output);
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;

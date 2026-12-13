@@ -94,6 +94,28 @@ test('keeps blank lines around a selected table', async () => {
 });
 
 for (const format of [compactTable, reflowTable]) {
+  test(format.name + ' keeps a table when a data row is wider than its header', async () => {
+    const text = '| X | Y |\r\n|:---|---:|\r\n| 1 | 2 | 3 |\r\n| 4 | 5 |';
+    const editor = open(text, [[2]]);
+    await applyTableFormatting(format);
+    const result = editor.document.getText();
+    expect(parseMd(result)[0].type).toBe('table');
+    expect(renderWithPlugin(result)).toContain('<td>3</td>');
+    expect(result).toContain('\r\n');
+  });
+
+  test(format.name + ' keeps a separator as wide as the unselected header', async () => {
+    const header = '| X | Y |\n';
+    const text = header + '|:---|---:|\n| 1 | 2 | 3 |\n| 4 | 5 |';
+    const editor = open(text, [[header.length, text.length]]);
+    await applyTableFormatting(format);
+    const result = editor.document.getText();
+    expect(result).toStartWith(header);
+    expect(result).toContain('3');
+    expect(parseMd(result)[0].type).toBe('table');
+    expect(renderWithPlugin(result)).toEqual(renderWithPlugin(text));
+  });
+
   test.each([
     ['pipe', '| X |\n|---|\n| 12 |'],
     ['grid', '+---+\n| X |\n+===+\n| 1 |\n+---+'],

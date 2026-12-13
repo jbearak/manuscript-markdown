@@ -858,6 +858,8 @@ In Word, a note's text follows its mark and a space, as Word writes a note. Impo
 
 A note holds paragraphs, display equations, tables and code blocks. Export warns of each block a note can't hold: a list, quote or heading exports as the note's paragraphs, a horizontal rule or empty code block is dropped, and an orientation directive is ignored, as a note has no sections. An alert's text goes without its marker, and an empty list item, heading or alert is no paragraph.
 
+In the preview and on export, a [reference link](https://spec.commonmark.org/0.31.2/#reference-link) in a note uses the note's own definition first, then the document's. For example, two notes can each define `[source]` with a different URL. Neither definition applies to the main text or other notes.
+
 The `notes` frontmatter field controls whether footnotes or endnotes are generated in the DOCX output. Default is `footnotes`. Only `endnotes` needs to be specified explicitly:
 
 ```yaml

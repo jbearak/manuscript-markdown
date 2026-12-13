@@ -1,3 +1,6 @@
+import JSZip from 'jszip';
+import { convertDocx } from '../converter';
+import { convertMdToDocx } from '../md-to-docx';
 import { describe, expect, test } from 'bun:test';
 import { createMarkdownItWithPlugin } from '../test-helpers';
 import type { PreviewMarkup } from './manuscript-markdown-plugin';
@@ -14,6 +17,48 @@ function listed(html: string): Array<[string, string]> {
 }
 
 describe('notes in the preview', () => {
+  test('keeps reference links local to each note through a Word edit', async () => {
+    const markdown = [
+      '[Body][local] and [Global][site]. A[^a] B[^b].',
+      '[site]: https://body.net',
+      '[^a]: [Alpha][site] [First][local] ![pic][local]',
+      '    [site]: https://alpha.net\n    [local]: https://one.net',
+      '[^b]: [Beta][site] [Second][local]',
+      '    [local]: https://two.net',
+    ].join('\n\n');
+    const html = render(markdown.replaceAll('\n', '\r\n'));
+    expect(html).toContain('[Body][local] and <a href="https://body.net">Global</a>');
+    expect(html).toContain('<a href="https://alpha.net">Alpha</a> <a href="https://one.net">First</a>');
+    expect(html).toContain('<img src="https://one.net" alt="pic">');
+    expect(html).toContain('<a href="https://body.net">Beta</a> <a href="https://two.net">Second</a>');
+
+    const { docx } = await convertMdToDocx(markdown.replace(' ![pic][local]', ''));
+    const zip = await JSZip.loadAsync(docx);
+    const notes = await zip.file('word/footnotes.xml')!.async('string');
+    zip.file('word/footnotes.xml', notes.replace('Second', 'Revised'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).toContain('[Alpha](https://alpha.net) [First](https://one.net)');
+    expect(back.markdown).toContain('[Beta](https://body.net) [Revised](https://two.net)');
+  });
+
+  test('formats bracketed numbers only where the table’s own note or the body defines no link', () => {
+    const markdown = [
+      '---\ntable-digits: 1\n---',
+      'See A[^a] and B[^b].',
+      '| A | B |\n|---|---|\n| [12] | [34] |',
+      '[34]: https://global.net',
+      '[^a]: Data',
+      '    | A | B |\n    |---|---|\n    | [12] | [34] |',
+      '    [12]: https://local.net',
+      '[^b]: More',
+      '    | A | B |\n    |---|---|\n    | [12] | [34] |',
+    ].join('\n\n');
+    const html = render(markdown);
+    expect(html.match(/<td>\[12\.0\]<\/td>/g)).toHaveLength(2);
+    expect(html.match(/href="https:\/\/local.net">12/g)).toHaveLength(1);
+    expect(html.match(/href="https:\/\/global.net">34/g)).toHaveLength(3);
+  });
+
   test('keeps the text after Unicode separators in a note', () => {
     const note = 'First\u2028second\u2029third.';
     expect(render('Text[^n].\n\n[^n]: ' + note)).toContain('<p>' + note + '</p>');

@@ -856,7 +856,10 @@ export function compactTable(text: string, separatorIndex?: number): TextTransfo
 
     const formattedRows = rows.map(row => {
       if (row.isSeparator) {
-        const cells = Array.from({ length: columnCount }, (_, i) => {
+        // GFM §4.10 requires as many delimiters as header cells. If
+        // the selection starts here, the header can't grow with us.
+        const count = row === rows[0] ? row.cells.length : columnCount;
+        const cells = Array.from({ length: count }, (_, i) => {
           const a = alignments[i] || 'default';
           switch (a) {
             case 'left': return ':---';
@@ -899,13 +902,18 @@ export function reflowTable(text: string, separatorIndex?: number): TextTransfor
     const { rows, columnWidths, alignments } = parsed;
     if (!paddedTableFits(columnWidths, rows.length)) return { newText: text };
     
-    // Format each row
-    const formattedRows = rows.map(row => {
+    // Keep the header and delimiter row the same size (GFM §4.10).
+    // As in Compact Table, give extra data cells a blank heading, but
+    // only when the header is in the selection too.
+    const formattedRows = rows.map((row, i) => {
       if (row.isSeparator) {
-        return formatSeparatorRow(columnWidths, alignments);
-      } else {
-        return formatContentRow(row.cells, columnWidths);
+        return formatSeparatorRow(i === 0 ? columnWidths.slice(0, row.cells.length) : columnWidths, alignments);
       }
+      if (rows[i + 1]?.isSeparator && row.cells.length < columnWidths.length) {
+        const header = columnWidths.map((_, k) => row.cells[k] ?? '');
+        return formatContentRow(header, columnWidths);
+      }
+      return formatContentRow(row.cells, columnWidths);
     });
     
     return {
