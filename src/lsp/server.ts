@@ -1413,13 +1413,22 @@ async function findReferencesForKey(key: string, targetBibPath: string): Promise
 
 	const locations: Location[] = [];
 	for (const doc of candidates) {
-		const text = doc.getText();
-		// Use the same pairing as Go to Definition. An explicit bibliography
-		// that resolves wins over a same-name file even if both have this key.
-		const paired = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths);
-		if (!paired || await canonicalizeFsPathAsync(paired) !== target) continue;
-		for (const usage of findUsagesForKey(text, key)) {
-			locations.push(Location.create(doc.uri, Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))));
+		// An edit while pairing awaits changes the document in place, so its
+		// offsets would be the old text's: read it again, a few times at most
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const version = doc.version;
+			const text = doc.getText();
+			// Use the same pairing as Go to Definition. An explicit bibliography
+			// that resolves wins over a same-name file even if both have this key.
+			const paired = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths);
+			const pairs = !!paired && await canonicalizeFsPathAsync(paired) === target;
+			if (doc.version !== version) continue;
+			if (pairs) {
+				for (const usage of findUsagesForKey(text, key)) {
+					locations.push(Location.create(doc.uri, Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))));
+				}
+			}
+			break;
 		}
 	}
 	return locations;
