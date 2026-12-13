@@ -9,12 +9,12 @@
  */
 
 import { LineMap } from './line-map';
-import { preprocessGridTablesWithSourceMap } from '../grid-table-preprocess';
+import { preprocessGridTablesWithSourceMap, type GridSources } from '../grid-table-preprocess';
 import { wrapBareLatexEnvironmentsWithLines } from '../latex-env-preprocess';
 import { paragraphsExportEnds } from '../block-preprocess';
 import { preprocessCriticMarkupWithLines } from '../critic-markup';
 import { formatTableNumbers, type TableNumberFormat } from '../table-number-format';
-import { lineCount, linesAfterEdits, sameLines, withEnd } from '../line-map';
+import { lineCount, linesAfterEdits, sameLines } from '../line-map';
 import { withNotesApart } from './preview-footnotes';
 import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked, type EmbedOptions, type EmbedResolver } from '../embed-preprocess';
 
@@ -36,11 +36,13 @@ export function preprocessEmbedsWithMap(src: string, resolver: EmbedResolver, do
   });
 }
 
-/** Preprocess grid tables and return the output with a line map. */
-export function preprocessGridTablesWithMap(src: string): { output: string; map: LineMap } {
-  const { output, lines } = preprocessGridTablesWithSourceMap(src);
-  if (output === src) return { output, map: LineMap.identity() };
-  return { output, map: LineMap.fromLineMappings(withEnd(lines, lineCount(src))) };
+/** Export reads each note separately. An unclosed fence ends with its
+ * block (CommonMark §4.5), so it can't hide the following note's grid. */
+export function preprocessGridTablesWithMap(src: string, sources?: GridSources): { output: string; map: LineMap } {
+  if (!src.includes('+')) return { output: src, map: LineMap.identity() };
+  // The language server asks for cell positions with notes already
+  // folded into the body by notesAsText.
+  return withNotesApart(src, (text, inNote) => preprocessGridTablesWithSourceMap(text, inNote ? undefined : sources));
 }
 
 // A shortcut link like [12] is a number in another note or the body

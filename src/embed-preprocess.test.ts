@@ -362,6 +362,33 @@ describe('preprocessEmbeds', () => {
 // ---------------------------------------------------------------------------
 
 describe('preprocessEmbeds — .md embed formats', () => {
+  it('keeps the last table and its extra column when a grid separates two pipe tables', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const { renderWithPlugin } = await import('./test-helpers');
+    const JSZip = (await import('jszip')).default;
+    const source = '| A |\n|---|\n| 1 |\n+---+\n| B |\n+---+\n| C | D |\n|---|---|\n| 3 | 4 |';
+    const embedResolver = makeTestResolver({ '/doc/a.md': source });
+    const documentPath = '/doc/file.md';
+    const directive = '<!-- embed: a.md -->';
+    for (const html of [renderWithPlugin(source), preprocessEmbeds(directive, embedResolver, documentPath)]) {
+      expect(html.match(/<table\b/g)).toHaveLength(3);
+      expect(html).toContain('<td>4</td>');
+    }
+    for (const input of [source, directive]) {
+      const { docx } = await convertMdToDocx(input + '\n\nAfter.', { embedResolver, documentPath });
+      const zip = await JSZip.loadAsync(docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      expect(xml.match(/<w:tbl>/g)).toHaveLength(3);
+      expect(xml).toContain('>4</w:t>');
+      zip.file('word/document.xml', xml.replace('After.', 'Edited.'));
+      const back = await convertDocx(await zip.generateAsync({ type: 'nodebuffer' }));
+      expect(back.markdown).toContain('Edited.');
+      if (input === directive) expect(back.markdown.trim()).toBe(directive + '\n\nEdited.');
+      else expect(renderWithPlugin(back.markdown)).toContain('<td>4</td>');
+    }
+  });
+
   it('keeps a grid immediately before a pipe table in embeds, preview and Word', async () => {
     const { parseMd } = await import('./md-to-docx');
     const { renderWithPlugin } = await import('./test-helpers');

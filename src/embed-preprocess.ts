@@ -578,7 +578,8 @@ function resolveMd(data: Uint8Array, text: { left: number }): string {
 function literalLines(lines: string[], includeTables = false): LiteralLines {
   const text = lines.join('\n');
   const regions = computeMarkdownRegions(text,
-    { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, includeTables, exportQuotes: true });
+    { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, includeTables, exportQuotes: true,
+      gridBorder: includeTables ? GRID_TABLE_SEPARATOR_RE : undefined });
   const { blockCodeRegions, literalHtmlRegions } = regions;
   const starts = [0];
   for (const line of lines) starts.push(starts[starts.length - 1] + line.length + 1);

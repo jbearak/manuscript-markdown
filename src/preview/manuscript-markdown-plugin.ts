@@ -22,7 +22,7 @@ import {
   restoreCriticLineBreaks,
   type CriticBreakKind,
 } from '../critic-markup';
-import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign } from '../grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign, type GridSources } from '../grid-table-preprocess';
 import { preprocessEmbedsWithMap, formatTableNumbersWithMap, preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
@@ -94,6 +94,8 @@ interface PreviewEnvironment {
   colorScheme?: ColorScheme;
   currentDocument?: string | { fsPath?: unknown };
   lineMap?: LineMap;
+  /** Requested by the language server, which parses without embeds or moving notes. */
+  gridSources?: GridSources;
   manuscriptInlineSourceBase?: number;
   /** How many CriticMarkup bodies around the one being read (see addInlineContent) */
   manuscriptInlineDepth?: number;
@@ -2268,6 +2270,10 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
 
   const tableOpen = state.push('table_open', 'table', 1);
   tableOpen.map = [startLine, startLine + 1];
+  const env = state.env as PreviewEnvironment;
+  const top = env.lineMap?.remap(startLine) ?? startLine;
+  const sources = env.gridSources?.get(top);
+  let rowIndex = 0;
 
   // Only the rows above an = separator are headers, as in Word.
   for (const [group, tag] of [['thead', 'th'], ['tbody', 'td']] as const) {
@@ -2275,6 +2281,7 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
     if (!rows.length) continue;
     state.push(group + '_open', group, 1);
     for (const row of rows) {
+      const source = sources?.[rowIndex++];
       state.push('tr_open', 'tr', 1);
       for (const [ci, cellText] of row.cells.entries()) {
         const open = state.push(tag + '_open', tag, 1);
@@ -2283,6 +2290,9 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
         const inline = state.push('inline', '', 0);
         inline.content = cellText;
         if (cellText.includes('\n')) inline.meta = { gridCell: true };
+        if (source && (cellText.includes('@') || cellText.includes('[^'))) {
+          inline.meta = { ...inline.meta, gridSource: { line: top + source.line, columns: source.columns.map(line => line[ci]) } };
+        }
         inline.children = [];
         state.push(tag + '_close', tag, -1);
       }
@@ -2897,7 +2907,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const r0 = (embedResolver && docPath)
       ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions, state.src.length - body.length)
       : { output: rNotes.output, map: LineMap.identity() };
-    const r1 = preprocessGridTablesWithMap(r0.output);
+    const r1 = preprocessGridTablesWithMap(r0.output, env.gridSources);
     const rNumber = formatTableNumbersWithMap(r1.output, {
       digits: metadata.tableDigits,
       decimalMark: metadata.tableDecimalMark,

@@ -112,7 +112,7 @@ function parseOf(text: string): DocumentParse {
 	const quotes = deLazifyBlockquotesWithLines(notesAsText(normalizeNewlines(maskFrontmatter(text))));
 	const lineStarts = [0];
 	for (const end of text.matchAll(/\r\n?|\n/g)) lineStarts.push(end.index + end[0].length);
-	const parse = { tokens: parser.parse(quotes.output, {}), lines: quotes.lines, lineStarts };
+	const parse = { tokens: parser.parse(quotes.output, { gridSources: new Map() }), lines: quotes.lines, lineStarts };
 	lastParse = { text, parse };
 	return parse;
 }
@@ -216,6 +216,7 @@ interface InlineLines {
 	starts: number[];
 	shifts: Array<number | null | undefined>;
 	cellOffsets?: number[];
+	grid?: { line: number; columns: number[] };
 }
 
 /** A cross-reference the parser read, with its source as written and where
@@ -331,6 +332,12 @@ class SourceFinder {
 			if (lines.starts[mid] <= offset) low = mid;
 			else high = mid - 1;
 		}
+		if (lines.grid) {
+			const line = this.parse.lines[lines.grid.line + low];
+			const column = lines.grid.columns[low];
+			if (line === undefined || column === undefined) return undefined;
+			return this.parse.lineStarts[line] + column + offset - lines.starts[low];
+		}
 		if (lines.shifts[low] === undefined) lines.shifts[low] = this.shift(inline, lines, low);
 		const shift = lines.shifts[low];
 		return shift === null || shift === undefined ? undefined : shift + offset;
@@ -369,6 +376,14 @@ class SourceFinder {
 	/** Where `ref`, of inline token `inline`, whose text's lines are
 	 *  `lines`, is, from its start to its end */
 	find(ref: ParsedCrossRef, inline: Token, lines: InlineLines | undefined): [number, number] | undefined {
+		// Grid cells are parsed column by column. The next reference can
+		// be on an earlier source line. Never search ahead for a copy.
+		if (lines?.grid) {
+			if (ref.offset === undefined || !inline.content.startsWith(ref.source, ref.offset)) return undefined;
+			const start = this.mapped(inline, lines, ref.offset);
+			const last = this.mapped(inline, lines, ref.offset + ref.source.length - 1);
+			return start !== undefined && last !== undefined ? [start, last + 1] : undefined;
+		}
 		// A literal citation can itself contain an escaped cell pipe.
 		if (lines?.cellOffsets && ref.source.includes('|')) ref = { ...ref, source: ref.source.replace(/\|/g, '\\|') };
 		const [first, past] = lines ? documentLines(this.parse, lines.map) : [0, this.parse.lineStarts.length];
@@ -418,15 +433,16 @@ function locateParsed(text: string, pick: (children: Token[] | null) => ParsedCr
 			if (token.map) blockMap = token.map[1] - token.map[0] === 1 ? token.map : null;
 			continue;
 		}
-		const map = token.map ?? blockMap;
+		const grid: InlineLines['grid'] = token.meta?.gridSource;
+		const map: [number, number] | null = grid ? [grid.line, grid.line + grid.columns.length] : token.map ?? blockMap;
 		// Where each line of its text starts
-		const lines: InlineLines | undefined = map ? { map, starts: [0], shifts: [] } : undefined;
+		const lines: InlineLines | undefined = map ? { map, starts: [0], shifts: [], grid } : undefined;
 		if (lines) for (let at = token.content.indexOf('\n'); at !== -1; at = token.content.indexOf('\n', at + 1)) lines.starts.push(at + 1);
 		const refs = pick(token.children);
-		if (lines) finder.place(token, lines, refs.length > 0);
+		if (lines && !grid) finder.place(token, lines, refs.length > 0);
 		for (const ref of refs) {
 			// Else, of a token with no lines of its own, anywhere
-			const found = finder.find(ref, token, lines) ?? (!token.map && lines ? finder.find(ref, token, undefined) : undefined);
+			const found = finder.find(ref, token, lines) ?? (!token.map && lines && !grid ? finder.find(ref, token, undefined) : undefined);
 			if (found) located.push({ ref, start: found[0], end: found[1] });
 		}
 	}
