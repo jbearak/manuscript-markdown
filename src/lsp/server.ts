@@ -718,15 +718,7 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
 		return [];
 	}
 
-	// Always create TextDocument from bibData.text so positionAt() offsets
-	// match the same snapshot that bibData.entries and bibData.ranges
-	// operate on. Using documents.get(params.textDocument.uri) would risk a
-	// mismatch when the URI round-trip (uriToFsPath → fsPathToUri) differs
-	// from the original URI (e.g. drive-letter casing on Windows), since
-	// getBibDataForPath may have read from disk while the editor has unsaved edits.
-	const text = bibData.text;
-	const ranges = bibData.ranges;
-	const doc = TextDocument.create(params.textDocument.uri, 'bibtex', 0, text);
+	const { ranges, positions: doc } = bibData;
 	const symbols: DocumentSymbol[] = [];
 
 	for (const r of ranges) {
@@ -758,9 +750,7 @@ connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promi
 			continue;
 		}
 		const uri = (await findOpenDocumentForPath(documents, bibPath))?.uri ?? fsPathToUri(bibPath);
-		// Positions from bibData.text, the snapshot its offsets are into, as
-		// in onDocumentSymbol
-		const doc = TextDocument.create(uri, 'bibtex', 0, bibData.text);
+		const doc = bibData.positions;
 		for (const match of findBibKeyMatches(bibData, params.query, MAX_WORKSPACE_SYMBOLS - symbols.length)) {
 			symbols.push(SymbolInformation.create(
 				match.key,
@@ -1314,7 +1304,7 @@ async function resolveSymbolAtPosition(uri: string, position: Position): Promise
 		if (!bibData) {
 			return undefined;
 		}
-		const bibDoc = documents.get(uri) ?? TextDocument.create(uri, 'bibtex', 0, bibData.text);
+		const bibDoc = bibData.positions;
 		const key = findBibKeyAtOffset(bibData, bibDoc.offsetAt(position));
 		if (!key) {
 			return undefined;
@@ -1396,10 +1386,8 @@ async function getDefinitionLocationForKey(key: string, bibPath: string): Promis
 	if (startOffset === undefined) {
 		return undefined;
 	}
-	// Positions from bibData.text, the snapshot its offsets are into (an
-	// open document's, found by path, else the file's), as in onDocumentSymbol
 	const bibUri = (await findOpenDocumentForPath(documents, bibPath))?.uri ?? fsPathToUri(bibPath);
-	const bibDoc = TextDocument.create(bibUri, 'bibtex', 0, bibData.text);
+	const bibDoc = bibData.positions;
 	const start = bibDoc.positionAt(startOffset);
 	const end = bibDoc.positionAt(startOffset + key.length);
 	return Location.create(bibUri, Range.create(start, end));

@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parseMd } from '../md-to-docx';
-import { fastestRun } from '../test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import {
 	buildBibFieldLink,
 	escapeMarkdownLinks,
@@ -136,6 +136,48 @@ describe('citation keys as export reads them', () => {
 		expect(scanCitationUsages(text).map(usage => [usage.key, text.slice(usage.keyStart, usage.keyEnd)])).toEqual(keys.map(key => [key, key]));
 		const runs = parseMd(text).flatMap(token => token.runs ?? []).filter(item => item.type === 'citation');
 		expect(runs.flatMap(item => item.keys ?? [])).toEqual(exportKeys);
+	});
+
+	test('resolves complete keys across lines in diagnostics, hovers and references', () => {
+		const text = '> [@one;\r\n> see @smith.2020, p. 3;\r\n> -@été/21; @a+b] and [write to\r\n> me@example.org]';
+		const keys = ['one', 'smith.2020', 'été/21', 'a+b'];
+		expect(parseMd(text).flatMap(t => t.runs ?? []).flatMap(r => r.keys ?? [])).toEqual(keys);
+		expect(scanCitationUsages(text).map(u => u.key)).toEqual(keys);
+		for (const key of keys) {
+			const keyStart = text.indexOf(key);
+			expect(findCitekeyAtOffset(text, keyStart + key.length)).toBe(key);
+			expect(findUsagesForKey(text, key)).toEqual([{ key, keyStart, keyEnd: keyStart + key.length }]);
+		}
+		expect(findUsagesForKey(text, 'smith')).toEqual([]);
+	});
+
+	test('finds a key in the middle of a long wrapped citation, including after edits', () => {
+		const group = '[@first;\n' + '@previous2020; '.repeat(40) + '\n@middle;\n' + '@later2021; '.repeat(45) + '@last]';
+		const offset = group.indexOf('middle');
+		expect(findCitekeyAtOffset(group, offset)).toBe('middle');
+		expect(findCitekeyAtOffset(group.replace('middle', 'edited'), offset)).toBe('edited');
+		expect(findCitekeyAtOffset(group, offset)).toBe('middle');
+	});
+
+	test('looks up successive citations in two open manuscripts without rescanning each', () => {
+		const time = (n: number) => {
+			const body = Array.from({ length: n }, (_, i) => 'Text [@key' + i + '] and `code`.\n\n').join('');
+			const other = 'Other ' + body;
+			const offsets = [...body.matchAll(/@key/g)].map(m => m.index);
+			findCitekeyAtOffset(body, 0);
+			findCitekeyAtOffset(other, 0);
+			let found = 0;
+			const ms = fastestRun(() => {
+				found = 0;
+				for (const at of offsets) {
+					if (findCitekeyAtOffset(body, at)) found++;
+					if (findCitekeyAtOffset(other, at + 6)) found++;
+				}
+			});
+			expect(found).toBe(2 * n);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 64)).toBeLessThan(GROWTH_LIMIT);
 	});
 
 	test('finds the key of a citation in brackets after text at the cursor', () => {
@@ -470,12 +512,48 @@ describe('parseBibDataFromText / findBibKeyAtOffset', () => {
 		expect(parsed.ranges.every(r => !r.trusted)).toBe(true);
 	});
 
+	test('reuses line offsets for definitions until that bibliography changes', () => {
+		const text = '@book{old, title={Old}}\r\n@book{new, title={New}}';
+		const bib = parseBibDataFromText('test.bib', text);
+		const positions = bib.positions;
+		expect(positions.positionAt(bib.keyOffsets.get('new')!)).toEqual({ line: 1, character: 6 });
+		const other = parseBibDataFromText('other.bib', text);
+		expect(other.positions.offsetAt({ line: 1, character: 6 })).toBe(text.indexOf('new'));
+		expect(bib.positions).toBe(positions);
+		const edited = parseBibDataFromText('test.bib', '\n' + text);
+		expect(edited.positions.positionAt(edited.keyOffsets.get('new')!)).toEqual({ line: 2, character: 6 });
+	});
+
+	test('locates declaration keys without iterating over the bibliography per hover', () => {
+		const text = Array.from({ length: 1024 }, (_, i) => '@book{key' + i + ', title={T}}\n').join('');
+		const parsed = parseBibDataFromText('test.bib', text);
+		let reads = 0;
+		const ranges = parsed.ranges;
+		parsed.ranges = new Proxy(ranges, {
+			get(target, key, receiver) {
+				if (key !== 'length') reads++;
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		const offsets = parsed.keyOffsets;
+		parsed.keyOffsets[Symbol.iterator] = function* () {
+			for (const pair of offsets.entries()) {
+				reads++;
+				yield pair;
+			}
+		};
+		for (const range of ranges) expect(findBibKeyAtOffset(parsed, range.keyStart)).toBe(range.key);
+		expect(reads).toBeLessThan(16 * ranges.length);
+	});
+
 	test('keeps the first declaration when a key is repeated', () => {
 		const text = '@article{dup, doi = {10.1/a}}\n@article{dup, doi = {10.2/b}}\n';
 		const parsed = parseBibDataFromText('/tmp/test.bib', text);
 		expect(parsed.keyOffsets.get('dup')).toBe(text.indexOf('{dup') + 1);
 		// Both occurrences remain visible via ranges, even though entries collapses.
 		expect(parsed.ranges).toHaveLength(2);
+		expect(findBibKeyAtOffset(parsed, text.lastIndexOf('dup') + 3)).toBe('dup');
+		expect(findBibKeyAtOffset(parsed, text.indexOf('doi'))).toBeUndefined();
 	});
 });
 

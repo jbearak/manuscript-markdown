@@ -167,6 +167,34 @@ describe('preprocessEmbeds', () => {
     expect(xml).toMatch(/North &amp; West.*South.*East.*<\/w:tbl>/s);
   });
 
+  it.each(['xlsx', 'dta'])('keeps numeric-looking text and multiline labels in a formatted .%s embed', async ext => {
+    const { writeDta } = await import('@jbearak/dta-parser');
+    const { formatTableNumbers } = await import('./table-number-format');
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['group', 'id', 'value'], ['12\n34', '94501', 3.75]]), 'S');
+    const data = ext === 'xlsx' ? new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+      : writeDta({
+        valueLabels: { group: new Map([[1, '12\n34']]) },
+        variables: [
+          { name: 'group', type: 'byte', valueLabels: 'group', values: [1] },
+          { name: 'id', type: 'str5', values: ['94501'] },
+          { name: 'value', type: 'double', values: [3.75] },
+        ],
+      });
+    const md = '<!-- table-digits: 1 -->\n<!-- embed: data.' + ext + ' -->';
+    const embedResolver = makeTestResolver({ ['/doc/data.' + ext]: data });
+    const documentPath = '/doc/test.md';
+    const html = formatTableNumbers(preprocessEmbeds(md, embedResolver, documentPath)).output;
+    expect(html).toContain('>94501</td>');
+    expect(html).toContain('>12<br>34</td>');
+    expect(html).toContain('>3.8</td>');
+    const { docx } = await convertMdToDocx(md, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toMatch(/>12<.*<w:br\/>.*>34<.*>94501<.*>3\.8</s);
+  });
+
   it('limits line breaks across shared workbook strings without charging a refused table', () => {
     const wb = XLSX.utils.book_new();
     const values = Array.from({ length: 5 }, () => ['a' + '\n'.repeat(25000)]);

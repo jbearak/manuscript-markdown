@@ -447,6 +447,28 @@ describe('the LSP and cross-references', () => {
     expect(findCrossRefDefinition(doc, doc.indexOf('@fig-none') + 2)).toBeUndefined();
   });
 
+  it('uses the source line of a caption after CR as well as CRLF', () => {
+    const md = 'See @fig-a.\r\r![A](a.png){#fig-a}\r\n';
+    expect(findCrossRefProblems(md)).toEqual([]);
+    expect(findCrossRefDefinition(md, 5)?.start).toBe(md.lastIndexOf('fig-a'));
+  });
+
+  it('looks up successive definitions without walking the manuscript for each', () => {
+    const time = (n: number) => {
+      const md = Array.from({ length: n }, (_, i) => 'See @fig-' + i + '.\n\n![A](a.png){#fig-' + i + '}\n\n').join('');
+      const offsets = [...md.matchAll(/@fig-/g)].map(m => m.index);
+      findCrossRefDefinition(md, offsets[0]);
+      let found = 0;
+      const ms = fastestRun(() => {
+        found = 0;
+        for (const offset of offsets) if (findCrossRefDefinition(md, offset)) found++;
+      });
+      expect(found).toBe(n);
+      return ms;
+    };
+    expect(growthOverSixteenfold(time, 32)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   it('reads no citation key in a cross-reference, nor in brackets with one, wherever it is in them and over lines', () => {
     expect(scanCitationUsages('[@fig-map] [@smith; @tbl-x] [@jones]').map(usage => usage.key)).toEqual(['jones']);
     expect(getCompletionContextAtOffset('See @', 5)).toBeDefined();

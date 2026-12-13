@@ -19,6 +19,7 @@ import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion, mergeRe
 import { maskFrontmatter } from '../frontmatter';
 import { CROSS_REF_AFTER_RE, crossRefLabel } from '../citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from '../math-delimiters';
+import { LruCache } from '../lru-cache';
 import { normalizeNewlines } from '../newlines';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
 
@@ -214,14 +215,9 @@ export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
 	};
 	// The line each match is on, counted on from the last
 	let line = 0;
-	// The first line end not counted yet, kept, as a search for it from the
-	// line's start at each match went quadratic on a long line of them
-	let newline = scan.indexOf('\n');
+	const { lineStarts } = parseOf(text);
 	for (const match of scan.matchAll(LABEL_RE)) {
-		while (newline !== -1 && newline < match.index) {
-			line++;
-			newline = scan.indexOf('\n', newline + 1);
-		}
+		while (line + 1 < lineStarts.length && lineStarts[line + 1] <= match.index) line++;
 		const caption = captionAt(match[1], line);
 		if (!caption) continue;
 		if (of[of.length - 1] === caption) {
@@ -595,10 +591,35 @@ export function crossRefCompletions(text: string, context: CrossRefCompletionCon
 	return labels;
 }
 
+// Keep the positions for a few open documents, without retaining their
+// entire token trees. Only look up captions when a reference is selected.
+const recentReferences = new LruCache<string, {
+	usages: CrossRefUsage[];
+	definitions?: Map<string, CrossRefLabelDefinition>;
+}>(4);
+
 /** The label the cross-reference at `offset` refers to, where one is, and
  *  where its first figure or table gives it, or undefined */
 export function findCrossRefDefinition(text: string, offset: number): CrossRefLabelDefinition | undefined {
-	const usage = scanCrossRefs(text).find(found => found.form !== 'literal' && offset >= found.start && offset <= found.end);
-	if (!usage) return undefined;
-	return scanCrossRefLabels(text).find(definition => definition.label === usage.label);
+	let refs = recentReferences.get(text);
+	if (!refs) {
+		refs = { usages: scanCrossRefs(text).filter(usage => usage.form !== 'literal') };
+		recentReferences.set(text, refs);
+	}
+	const { usages } = refs;
+	let lo = 0, hi = usages.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (usages[mid].end < offset) lo = mid + 1;
+		else hi = mid;
+	}
+	const usage = usages[lo];
+	if (!usage || usage.start > offset) return undefined;
+	if (!refs.definitions) {
+		refs.definitions = new Map();
+		for (const def of scanCrossRefLabels(text)) {
+			if (!refs.definitions.has(def.label)) refs.definitions.set(def.label, def);
+		}
+	}
+	return refs.definitions.get(usage.label);
 }

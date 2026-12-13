@@ -1,6 +1,7 @@
 import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table-parser';
 import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
+import { citationTextParser } from './md-to-docx-parse';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { gridCellText, separatorAlign, type TableAlign } from './grid-table-preprocess';
 import { maxOf } from './arrays';
@@ -255,6 +256,33 @@ export function deletionAndComment(text: string, authorName?: string | null): Te
   };
 }
 
+// CommonMark §6.3 permits balanced brackets in link text. Escape just
+// the unmatched ones, and a final backslash that would escape the new ].
+// Walk inline tokens as markdown-it's parseLinkLabel does, so brackets
+// inside code, equations or escapes don't count.
+function linkSelection(text: string): string | undefined {
+  if (!/[\[\]]|\\$/.test(text)) return text;
+  const md = citationTextParser();
+  const state = new md.inline.State(text, md, {}, []);
+  const open: number[] = [];
+  const escape = new Set<number>();
+  while (state.pos < state.posMax) {
+    const at = state.pos;
+    md.inline.skipToken(state);
+    if (state.pos !== at + 1) {
+      // parseLinkLabel rejects a nested link, including a citation
+      // that consumes its own brackets. Leave the selection intact.
+      if (text[at] === '[') return undefined;
+      continue;
+    }
+    if (text[at] === '[') open.push(at);
+    else if (text[at] === ']' && open.pop() === undefined) escape.add(at);
+    else if (text[at] === '\\' && state.pos === text.length) escape.add(at);
+  }
+  for (const at of open) escape.add(at);
+  return text.replace(/[\[\]\\]/g, (ch, at) => escape.has(at) ? '\\' + ch : ch);
+}
+
 /**
  * Formats text as a markdown link
  * @param text - The text to use as link text (or URL if empty selection)
@@ -270,7 +298,9 @@ export function formatLink(text: string): TextTransformation {
   const url = /^https?:\/\//i.test(value);
   if (/\n[ \t\r]*\n/.test(value) || (url && /[\r\n]/.test(value))) return { newText: text };
   const start = text.length - text.trimStart().length;
-  const link = url ? inlineLinkMarkdown('', value) : inlineLinkMarkdown(value, '');
+  const label = url ? '' : linkSelection(value);
+  if (label === undefined) return { newText: text };
+  const link = inlineLinkMarkdown(label, url ? value : '');
   return {
     newText: text.slice(0, start) + link + text.slice(start + value.length),
     cursorOffset: start + (url ? 1 : link.length - 1),

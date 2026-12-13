@@ -290,7 +290,9 @@ interface FormattedCell {
 }
 
 function sourceAttrs(cell: FormattedCell): string {
-  if (cell.kind === 'text') return '';
+  // Strings such as postal codes must stay text even when they look
+  // numeric. Omit the extra attribute only where there's no digit to format.
+  if (cell.kind === 'text' && !/\d/.test(cell.html)) return '';
   let attrs = ' data-mm-kind="' + cell.kind + '"';
   if (cell.rawValue !== undefined) attrs += ' data-mm-raw="' + cell.rawValue + '"';
   if (cell.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(cell.sourceFormat) + '"';
