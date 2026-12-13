@@ -3786,6 +3786,13 @@ describe('Footnote parsing', () => {
 });
 
 describe('extractFootnoteDefinitions', () => {
+  it('keeps quoted definitions in ID comments and stops a note’s opener at its boundary', () => {
+    const body = 'See {#c}this{/c}[^a][^b].\n\n{#c>>Use\n[^a]: draft\n{>>Or\n[^b]: second draft<<}<<}';
+    const { cleaned, definitions } = extractFootnoteDefinitions(body + '\n\n[^a]: {>>open\n[^b]: Second <<}');
+    expect(cleaned).toBe(body + '\n');
+    expect([...definitions]).toEqual([['a', '{>>open'], ['b', 'Second <<}']]);
+  });
+
   it('exports all the text after Unicode separators in a footnote', async () => {
     const JSZip = (await import('jszip')).default;
     const note = 'First\u2028second\u2029third.';

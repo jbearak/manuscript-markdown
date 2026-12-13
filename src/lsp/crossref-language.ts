@@ -109,7 +109,7 @@ function parseOf(text: string): DocumentParse {
 		parser = md.use(manuscriptMarkdownPlugin);
 		parser.inline.ruler.before('emphasis', 'export_equation', equationRule);
 	}
-	const quotes = deLazifyBlockquotesWithLines(notesAsText(normalizeNewlines(maskFrontmatter(text))));
+	const quotes = deLazifyBlockquotesWithLines(notesAsText(normalizeNewlines(maskFrontmatter(text)), { skipHtml: true }));
 	const lineStarts = [0];
 	for (const end of text.matchAll(/\r\n?|\n/g)) lineStarts.push(end.index + end[0].length);
 	const parse = { tokens: parser.parse(quotes.output, { gridSources: new Map() }), lines: quotes.lines, lineStarts };

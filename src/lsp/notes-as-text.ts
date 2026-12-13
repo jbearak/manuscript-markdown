@@ -1,22 +1,28 @@
 import { computeCodeRegions, computeLineStarts, computeMarkdownRegions, mergeRegions, type CodeRegion } from '../code-regions';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
-import { normalizeNewlines } from '../newlines';
+import { normalizeNewlines, splitLinesKeepingOffsets } from '../newlines';
 
 /**
  * Read the blocks of each note from column zero, as export does. A fence
  * can start on the definition line and ends at the latest with its note
  * (CommonMark §§4.4–4.5). Mask code before replacing the label and indent
  * with no-break spaces, which would make a fence ordinary paragraph text.
+ * For reference lookups, also mask HTML blocks (CommonMark §4.6).
+ * The padding would turn a note's <pre> or table into inline Markdown.
+ * Change navigation still needs to see HTML comments.
  * Keep every line's length, including the CR of CRLF.
  */
-export function notesAsText(text: string, code?: CodeRegion[]): string {
+export function notesAsText(text: string, { code, skipHtml }: { code?: CodeRegion[]; skipHtml?: boolean } = {}): string {
 	if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) return text;
-	const lines = text.replace(/\r(?!\n)/g, '\n').split('\n');
+	const lines = splitLinesKeepingOffsets(text);
 	const offsets = code && computeLineStarts(text);
 	extractFootnoteDefinitions(normalizeNewlines(text), (label, body, first) => {
-		const blocks = /\n|^[ \t]|~~~|```/.test(body)
-			? computeMarkdownRegions(body, { inlineCode: false, html: 'all', exportQuotes: true }).blockCodeRegions
-			: [];
+		const regions = /\n|^[ \t]|~~~|```/.test(body) || (skipHtml && body.includes('<'))
+			? computeMarkdownRegions(body, { inlineCode: false, html: 'all', exportQuotes: true })
+			: undefined;
+		const blocks = skipHtml && regions?.htmlRegions.length
+			? mergeRegions([...regions.blockCodeRegions, ...regions.htmlRegions])
+			: regions?.blockCodeRegions ?? [];
 		let block = 0;
 		let at = 0;
 		let line = first;
@@ -50,6 +56,6 @@ export function notesAsText(text: string, code?: CodeRegion[]): string {
  * continuation indent alone doesn't make its prose code. */
 export function documentCodeRegions(text: string): CodeRegion[] {
 	const blocks: CodeRegion[] = [];
-	const regions = computeCodeRegions(notesAsText(text, blocks));
+	const regions = computeCodeRegions(notesAsText(text, { code: blocks }));
 	return blocks.length ? mergeRegions([...regions, ...blocks]) : regions;
 }

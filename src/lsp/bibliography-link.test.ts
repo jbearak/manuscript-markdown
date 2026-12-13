@@ -53,6 +53,7 @@ async function linkOf(marked: string, uri: string, roots: string[] = []) {
 describe('findBibliographyLink', () => {
 	test.each([
 		['bibliography:', '---\nbibliography: «refs.bib»\n---\n\nText [@a].\n', 'refs.bib'],
+		['mixed line endings', '---\r\ntitle: Test\rbibliography:\r  - "«refs.bib»"\n---\rBody', 'refs.bib'],
 		['bib:', '---\nbib: «refs.bib»\n---\n', 'refs.bib'],
 		['bibtex:', '---\nbibtex: «refs.bib»\n---\n', 'refs.bib'],
 		['a value in double quotes', '---\nbibliography: "«refs.bib»"\n---\n', 'refs.bib'],

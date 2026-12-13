@@ -14,6 +14,13 @@ import {
 import { ARRAY_KEYS, SINGLE_VALUE_KEYS, parseFrontmatter } from '../frontmatter';
 import { fastestRunAsync } from '../test-timing';
 
+test('a partial key after a carriage return only replaces its own line', () => {
+	const text = '---\r\ntitle: Stay\rtab\r---\rBody';
+	const at = text.indexOf('tab');
+	const location = getFrontmatterLocation(text, at + 3);
+	expect(location).toMatchObject({ kind: 'key', keyStart: at, keyEnd: at + 3, frontmatterClosed: true });
+});
+
 // ---------------------------------------------------------------------------
 // Schema completeness
 // ---------------------------------------------------------------------------
