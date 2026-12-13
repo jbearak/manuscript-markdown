@@ -1291,8 +1291,12 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
         if (equalsOpensHighlight(text, i, length, after)) for (let k = 0; k < length; k += 2) escaped.add(i + k);
       }
     } else if (c === '{') {
-      // CriticMarkup, or a comment's range
-      if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/)/.test(text.slice(i + 1, i + 3))) escaped.add(i);
+      // CriticMarkup, or a comment's range. At the end, where what comes
+      // next isn't known, it's escaped, and so where only spaces follow it
+      // and nothing after them, which the block's end trims, so that the
+      // text reads back the same each time
+      if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/)/.test(text.slice(i + 1, i + 3))
+        || /^[ \t]+$/.test(text.slice(i + 1)) && !after?.first.trim()) escaped.add(i);
     } else if (c === '<') {
       // An HTML comment, which export hides, or an autolink
       COMMENT_OR_AUTOLINK_AT.lastIndex = i;
