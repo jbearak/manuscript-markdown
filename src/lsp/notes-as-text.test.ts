@@ -146,3 +146,11 @@ test('a quote ends before indented code and a fence in HTML leaves later note pr
 	expect(getCompletionContextAtOffset(text, text.indexOf('real') + 2)?.prefix).toBe('re');
 	expect(findRangeTextForId(text, 'q')).toBe('real');
 });
+
+test('offers no completion in an indented code block a one-line note\'s list item holds', () => {
+	// CommonMark example 273: five spaces after the marker start indented code
+	const text = 'Body.[^a]\n\n[^a]: 1.     @fig-code\n';
+	expect(getCrossRefCompletionContext(text, text.indexOf('fig-code') + 4)).toBeUndefined();
+	const prose = 'Body.[^a]\n\n[^a]: 1. See @fig-real\n';
+	expect(getCrossRefCompletionContext(prose, prose.indexOf('fig-real') + 4)?.prefix).toBe('fig-');
+});

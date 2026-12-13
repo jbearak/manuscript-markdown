@@ -68,7 +68,10 @@ export function codeOutsideComments(src: string, visit?: (span: CriticSpan, at: 
 export function documentCodeRegions(text: string): CodeRegion[] {
 	const blocks: CodeRegion[] = [];
 	readDocumentParts(text, (source, offset, inNote) => {
-		if (inNote && !/[\n`]|^[ \t]|~~~/.test(source)) return;
+		// A one-line note of plain prose has no code. One whose container
+		// (a list item or quote) leads four more spaces or a tab can hold an
+		// indented code block (CommonMark example 273), so read that too.
+		if (inNote && !/[\n`\t]|^ | {4}|~~~/.test(source)) return;
 		for (const { start, end } of codeOutsideComments(source, undefined, inNote)) {
 			// Removing a definition can join two lines of one code span.
 			// Its source range must leave that definition editable.
