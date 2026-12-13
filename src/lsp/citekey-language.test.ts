@@ -914,6 +914,17 @@ describe('findBibFieldLinkAtLine — url field', () => {
 // --- File field tests ---
 
 describe('parseFileFieldValue', () => {
+	test('keeps a drive letter and unescapes colons in attachments without a type', () => {
+		const field = 'file = {C:\\Research\\paper.pdf;D\\:/Documents/notes.pdf;docs/title\\:part.pdf;paper.pdf:PDF}';
+		const entry = parseBibDataFromText('/project/paper.bib', '@misc{k, ' + field + '}').entries.get('k')!;
+		for (const files of [findBibFileFieldAtLine(field), getFileEntriesForEntry(entry)]) {
+			expect(files?.map(file => [file.filePath, file.fileType])).toEqual([
+				['C:\\Research\\paper.pdf', ''], ['D:/Documents/notes.pdf', ''],
+				['docs/title:part.pdf', ''], ['paper.pdf', 'PDF'],
+			]);
+		}
+	});
+
 	test('parses single file entry with standard format', () => {
 		const entries = parseFileFieldValue('Paper.pdf:/path/to/paper.pdf:PDF');
 		expect(entries).toHaveLength(1);

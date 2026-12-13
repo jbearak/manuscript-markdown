@@ -1,44 +1,67 @@
+import { computeMarkdownRegions, mergeRegions } from '../code-regions';
 import { criticCloserSearch } from '../critic-markup';
+import { maskFrontmatter } from '../frontmatter';
+import { criticSpanAt } from '../inline-syntax';
+import { LruCache } from '../lru-cache';
+import { notesAsText } from './notes-as-text';
 
-/**
- * If `offset` falls inside a `{#id>>...<<}` comment body, return the id.
- * Uses depth-aware matching to handle nested reply `{>>...<<}` blocks.
- */
-export function findCommentIdAtOffset(text: string, offset: number): string | undefined {
-	// Each comment's matching <<}, found for all at once, as each unclosed
-	// one searched the rest of the text
-	const closers = criticCloserSearch(text);
-	const openRe = /\{#([a-zA-Z0-9_-]+)>>/g;
-	let m: RegExpExecArray | null;
-	while ((m = openRe.exec(text)) !== null) {
-		const contentStart = m.index + m[0].length;
-		const closeIdx = closers.matching(contentStart);
-		if (closeIdx === -1) continue;
-		const endIdx = closeIdx + 3; // past <<}
-		if (offset >= m.index && offset < endIdx) {
-			return m[1];
-		}
-	}
-	return undefined;
+interface Comments {
+	bodies: Array<{ id: string; start: number; end: number }>;
+	ranges: Map<string, { start: number; end?: number }>;
 }
 
-/**
- * Find the text between `{#id}` and `{/id}` range markers for the given id.
- */
+// Keep positions, not copies of the text in potentially overlapping
+// ranges. Editing changes the key. Switching manuscripts can reuse it.
+const recent = new LruCache<string, Comments>(4);
+
+// Whichever opens first wins. A code span can quote comment markers, and
+// a complete comment (including its replies) can quote unmatched backticks.
+function codeOutsideComments(src: string, comments?: Comments) {
+	const state = { src, posMax: src.length };
+	return computeMarkdownRegions(src, {
+		onInlineBrace(at) {
+			const span = criticSpanAt(state, at);
+			if (span?.kind === 'comment') {
+				if (span.id) comments?.bodies.push({ id: span.id, start: at, end: span.end });
+				return span.end;
+			}
+			if (!comments) return;
+			if (span?.kind === 'range_start') {
+				if (!comments.ranges.has(span.id)) comments.ranges.set(span.id, { start: span.end });
+			} else if (span?.kind === 'range_end') {
+				const range = comments.ranges.get(span.id);
+				if (range) range.end ??= at;
+			}
+		},
+	}).codeRegions;
+}
+
+function commentsOf(text: string): Comments {
+	const cached = recent.get(text);
+	if (cached) return cached;
+	const comments: Comments = { bodies: [], ranges: new Map() };
+	if (text.includes('{#')) codeOutsideComments(notesAsText(maskFrontmatter(text)), comments);
+	recent.set(text, comments);
+	return comments;
+}
+
+/** The disjoint comment bodies are in source order, including their delimiters. */
+export function findCommentIdAtOffset(text: string, offset: number): string | undefined {
+	const { bodies } = commentsOf(text);
+	let lo = 0, hi = bodies.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (bodies[mid].end <= offset) lo = mid + 1;
+		else hi = mid;
+	}
+	const body = bodies[lo];
+	return body && body.start <= offset ? body.id : undefined;
+}
+
+/** The text from the first start marker to the first matching end after it. */
 export function findRangeTextForId(text: string, id: string): string | undefined {
-	// IDs are [a-zA-Z0-9_-]+ so no special regex escaping needed
-	const startRe = new RegExp(`\\{#${id}\\}`, 'g');
-	const endRe = new RegExp(`\\{/${id}\\}`, 'g');
-
-	const startMatch = startRe.exec(text);
-	if (!startMatch) return undefined;
-
-	const contentStart = startMatch.index + startMatch[0].length;
-	endRe.lastIndex = contentStart;
-	const endMatch = endRe.exec(text);
-	if (!endMatch) return undefined;
-
-	return text.slice(contentStart, endMatch.index);
+	const range = commentsOf(text).ranges.get(id);
+	return range?.end === undefined ? undefined : text.slice(range.start, range.end);
 }
 
 /**
@@ -63,6 +86,28 @@ function stripCommentBlocks(text: string): string {
 	}
 	kept.push(text.slice(from));
 	return kept.join('');
+}
+
+export function hoverText(text: string): string {
+	if (!text.includes('{')) return text.trim();
+	// Code is literal (CommonMark §§4.4, 4.5, 6.1). Keep its place while
+	// removing markup that can span it, including whole comment bodies.
+	const code = mergeRegions(codeOutsideComments(text));
+	if (!code.length) return stripCriticMarkup(text);
+	const parts: string[] = [];
+	let from = 0;
+	// No CriticMarkup delimiter can consume the dot of an escaped NUL.
+	const prose = (end: number) => text.slice(from, end).replaceAll('\0', '\0.');
+	for (const [i, { start, end }] of code.entries()) {
+		parts.push(prose(start), '\0' + i + ':');
+		from = end;
+	}
+	parts.push(prose(text.length));
+	return stripCriticMarkup(parts.join('')).replace(/\0(?:\.|(\d+):)/g, (_, id: string | undefined) => {
+		if (id === undefined) return '\0';
+		const { start, end } = code[Number(id)];
+		return text.slice(start, end);
+	}).trim();
 }
 
 /**

@@ -2,7 +2,7 @@ import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { LineMap } from './preview/line-map';
-import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
+import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
 import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
@@ -24,6 +24,19 @@ sharedMarkdownIt.core.ruler.push('embed_image_cells', state => {
     token.children = [source];
   }
 });
+
+interface TableEnvironment {
+  references?: Record<string, unknown>;
+  linkCharsLeft: number;
+}
+
+// One short reference can copy a long URL and title into every cell.
+// Charge those attributes before the renderer escapes and copies them.
+sharedMarkdownIt.renderer.rules.link_open = (tokens, idx, options, env: TableEnvironment, renderer) => {
+  for (const [, value] of tokens[idx].attrs ?? []) env.linkCharsLeft -= value.length;
+  if (env.linkCharsLeft < 0) throw new Error(TOO_MUCH_EMBED_TEXT);
+  return renderer.renderToken(tokens, idx, options);
+};
 
 // The .xlsx and .dta readers, with SheetJS and @jbearak/dta-parser, load the
 // first time a workbook or .dta file is embedded, not with the extension or
@@ -353,12 +366,15 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     const where = directive && (literal ??= literalLines(lines)).at(i);
     if (directive && (where === undefined || where === 'alone') && literal!.inPlace(i)) {
       embedDirectives.push(trimmed);
+      const textBefore = budget.text;
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
       const html = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget));
       const { output, cells } = tagEmbeddedTables(html, embedIdx++, directive.path);
       let expanded = output;
       if (cells > budget.left) {
+        // We read the file, but none of its rendered text enters the document.
+        budget.text = textBefore;
         expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks</strong></p>';
       } else {
         budget.left -= cells;
@@ -446,7 +462,7 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
       case '.xlsx':
         return resolveXlsx(data, directive, input, text);
       case '.md':
-        return resolveMd(data);
+        return resolveMd(data, text);
       case '.dta':
         return dtaParser().parseDta(data, directive, options?.maxDtaFileSize, text);
       default:
@@ -503,7 +519,7 @@ function resolveXlsx(data: Uint8Array, directive: EmbedDirective, input: { left:
  *
  * Returns a string of directive comments and HTML tables.
  */
-function resolveMd(data: Uint8Array): string {
+function resolveMd(data: Uint8Array, text: { left: number }): string {
   // Its line ends as markdown-it reads them, as \n, so each line splits
   // where markdown-it's would
   const content = normalizeNewlines(new TextDecoder().decode(data));
@@ -511,16 +527,19 @@ function resolveMd(data: Uint8Array): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const { blocks } = extractTableBlocks(content);
+  const { blocks, references } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
+  // CommonMark §§4.7 and 6.3. A definition anywhere in the embedded
+  // file can supply a cell's link, even after the last table.
+  const env: TableEnvironment = { references, linkCharsLeft: text.left };
   const outputParts: string[] = [];
   for (const block of blocks) {
     if (GRID_TABLE_SEPARATOR_RE.test(block.tableLines[0].trim()) && gridPaddingOutgrowsContent(block.tableLines)) {
       throw new Error('too many empty grid cells');
     }
-    const html = tableContentToHtml(block.tableLines.join('\n'));
+    const html = tableContentToHtml(block.tableLines.join('\n'), env);
     if (html) {
       // Only emit directives when the block produced a valid table
       if (block.directives.length > 0) {
@@ -530,6 +549,7 @@ function resolveMd(data: Uint8Array): string {
     }
   }
 
+  text.left = env.linkCharsLeft;
   return outputParts.join('\n\n');
 }
 
@@ -581,11 +601,17 @@ function literalLines(lines: string[], includeTables = false): LiteralLines {
     while (starts[line] < end) line++;
     return line;
   };
-  return { at, pipeTableEnd, pastHtmlTable, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
+  return { at, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
-interface LiteralLines { at: (line: number) => Literal; inPlace: (line: number) => boolean; pipeTableEnd: (line: number) => number; pastHtmlTable: (line: number) => number }
+interface LiteralLines {
+  references?: Record<string, unknown>;
+  at: (line: number) => Literal;
+  inPlace: (line: number) => boolean;
+  pipeTableEnd: (line: number) => number;
+  pastHtmlTable: (line: number) => number;
+}
 
 interface TableBlock {
   directives: string[];
@@ -595,7 +621,7 @@ interface TableBlock {
 /**
  * Scan markdown content and extract table blocks with their preceding directives.
  */
-function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean } {
+function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
   const lines = content.split('\n');
   const blocks: TableBlock[] = [];
   let pendingDirectives: string[] = [];
@@ -642,16 +668,9 @@ function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTabl
 
     // Grid table (starts with +---+)
     if (GRID_TABLE_SEPARATOR_RE.test(trimmed)) {
-      const tableLines: string[] = [];
-      while (i < lines.length) {
-        const t = lines[i].trim();
-        if (GRID_TABLE_SEPARATOR_RE.test(t) || (t.startsWith('|') && t.endsWith('|'))) {
-          tableLines.push(lines[i]);
-          i++;
-        } else {
-          break;
-        }
-      }
+      const start = i;
+      i = gridTableEnd(lines, start, line => literal.pipeTableEnd(line) > line);
+      const tableLines = lines.slice(start, i);
       if (tableLines.length >= 3) {
         blocks.push({ directives: pendingDirectives, tableLines });
         pendingDirectives = [];
@@ -675,7 +694,7 @@ function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTabl
     i++;
   }
 
-  return { blocks, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
+  return { blocks, references: literal.references, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
 }
 
 /** Use the same table boundaries for the editor's diagnostic and the embed. */
@@ -687,7 +706,7 @@ export function hasNonTableEmbedContent(content: string): boolean {
  * Convert table content (pipe, grid, or HTML) to an HTML <table> string.
  * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
  */
-function tableContentToHtml(tableContent: string): string | null {
+function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
   // If already HTML, return as-is
   if (TABLE_START.test(tableContent.trim())) {
     return tableContent.trim();
@@ -700,10 +719,10 @@ function tableContentToHtml(tableContent: string): string | null {
   const placeholderMatch = processed.match(new RegExp(GRID_TABLE_PLACEHOLDER_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([A-Za-z0-9+/=]+)\\s*-->'));
   // Decode the grid table data and render to HTML
   const data = placeholderMatch ? decodeGridPlaceholder(placeholderMatch[1]) : null;
-  if (data) return gridTableDataToHtml(data);
+  if (data) return gridTableDataToHtml(data, env);
 
   // Must be a pipe table — render via markdown-it
-  const html = sharedMarkdownIt.render(processed);
+  const html = sharedMarkdownIt.render(processed, env);
 
   // A cell's inline HTML may include </table> in a comment or a
   // quoted value, just as in an embedded HTML table.
@@ -715,7 +734,7 @@ function tableContentToHtml(tableContent: string): string | null {
 /**
  * Convert GridTableData to an HTML <table> string.
  */
-function gridTableDataToHtml(data: GridTableData): string {
+function gridTableDataToHtml(data: GridTableData, env: TableEnvironment): string {
   const alignAttr = (ci: number) => gridColumnAlign(data, ci) ? ' align="' + gridColumnAlign(data, ci) + '"' : '';
   const headerRows = data.rows.filter(r => r.header);
   const bodyRows = data.rows.filter(r => !r.header);
@@ -727,7 +746,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of headerRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = sharedMarkdownIt.renderInline(cell);
+        const formatted = sharedMarkdownIt.renderInline(cell, env);
         html += '<th' + alignAttr(ci) + '>' + formatted + '</th>';
       }
       html += '</tr>';
@@ -740,7 +759,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of bodyRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = sharedMarkdownIt.renderInline(cell);
+        const formatted = sharedMarkdownIt.renderInline(cell, env);
         html += '<td' + alignAttr(ci) + '>' + formatted + '</td>';
       }
       html += '</tr>';
