@@ -7,6 +7,7 @@ import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
+import { LruCache } from './lru-cache';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true });
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -350,6 +351,11 @@ export function embedReader(lines: string[]) {
   };
 }
 
+interface CachedWorkbook {
+  table: ReturnType<typeof import('./xlsx-parser').openXlsx>;
+  bytes: number;
+}
+
 /**
  * Preprocess embeds and track which directives were expanded.
  * Each expanded table gets a `data-embed-idx` attribute for round-trip tracking.
@@ -365,6 +371,10 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   let embedIdx = startIdx;
   const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
   const read = embedReader(lines);
+  // Only this synchronous pass shares workbooks. A new preview or export
+  // reads fresh files. SheetJS can take twenty times the inflated bytes,
+  // so keep at most 4 MiB of input here, even across many small ranges.
+  const workbooks: LruCache<string, CachedWorkbook> = new LruCache(8, book => book.bytes, 4 * 1_048_576);
   while (i < lines.length) {
     const directive = read(i);
     if (directive) {
@@ -373,7 +383,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       const textBefore = budget.text;
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
-      const html = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget));
+      const html = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget, workbooks));
       const { output, cells } = tagEmbeddedTables(html, embedIdx++, directive.path);
       let expanded = output;
       if (cells > budget.left) {
@@ -413,7 +423,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 
 const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
 
-function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options: EmbedOptions | undefined, budget: EmbedBudget): string {
+function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options: EmbedOptions | undefined, budget: EmbedBudget, workbooks: LruCache<string, CachedWorkbook>): string {
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
   // isForeignNetworkPath)
@@ -437,9 +447,13 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   // the largest .dta, where a setting allows a larger one
   const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (options?.maxDtaFileSize ?? 0)) };
   const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
-  let data: Uint8Array | null;
+  // Each range still pays the full input cost. If it doesn't fit, use
+  // the normal read to distinguish a file too large to read from one
+  // that runs out of space partway through inflation.
+  const cached = ext === '.xlsx' ? workbooks.get(absolutePath) : undefined;
+  let data: Uint8Array | CachedWorkbook | null;
   try {
-    data = resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
+    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 '
@@ -449,22 +463,27 @@ function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, docume
   if (!data) {
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file not found</strong></p>';
   }
-  // As a resolver that reads more than it's asked would
-  if (ext !== '.xlsx') {
-    if (data.byteLength > input.left) {
-      return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 ' + TOO_MUCH_EMBED_INPUT + '</strong></p>';
-    }
-    input.left -= data.byteLength;
-  }
 
   try {
+    if ('table' in data) {
+      input.left -= data.bytes;
+      return renderHtmlTable(data.table(directive), text);
+    }
+    if (ext !== '.xlsx') {
+      if (data.byteLength > input.left) throw new Error(TOO_MUCH_EMBED_INPUT);
+      input.left -= data.byteLength;
+    }
     switch (ext) {
       case '.csv':
         return resolveDelimited(data, ',', directive, text);
       case '.tsv':
         return resolveDelimited(data, '\t', directive, text);
-      case '.xlsx':
-        return resolveXlsx(data, directive, input, text);
+      case '.xlsx': {
+        const before = input.left;
+        const table = xlsxParser().openXlsx(data, input);
+        workbooks.set(absolutePath, { table, bytes: before - input.left });
+        return renderHtmlTable(table(directive), text);
+      }
       case '.md':
         return resolveMd(data, text);
       case '.dta':
@@ -503,16 +522,6 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   }
   const headerCount = directive.headers ?? 1;
   const meta = csvToHtmlTableMeta(rows, headerCount);
-  return renderHtmlTable(meta, text);
-}
-
-function resolveXlsx(data: Uint8Array, directive: EmbedDirective, input: { left: number }, text: { left: number }): string {
-  const meta = xlsxParser().parseXlsx(data, {
-    sheet: directive.sheet,
-    range: directive.range,
-    headers: directive.headers,
-    input,
-  });
   return renderHtmlTable(meta, text);
 }
 

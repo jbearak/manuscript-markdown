@@ -172,14 +172,26 @@ function classifyXlsxCellKind(cell: XLSX.CellObject, display: string, sourceForm
  * Merged cells produce colspan/rowspan on the top-left cell.
  */
 export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTableMeta {
-	const wb = readWorkbook(data, { cellNF: true, cellDates: false }, options?.input);
+  return openXlsx(data, options?.input)(options);
+}
+
+/** Read the workbook once. Each directive still chooses its own sheet,
+ * named range (in that sheet's scope), header rows and merge boundaries. */
+export function openXlsx(data: Uint8Array, input?: { left: number }) {
+  const wb = readWorkbook(data, { cellNF: true, cellDates: false }, input);
+  let names: ReturnType<typeof workbookNames> | undefined;
+  const index = () => names ??= workbookNames(wb);
+  return (options?: Omit<XlsxParseOptions, 'input'>) => workbookTable(wb, index, options);
+}
+
+function workbookTable(wb: XLSX.WorkBook, index: () => ReturnType<typeof workbookNames>, options?: XlsxParseOptions): HtmlTableMeta {
   const headerCount = options?.headers ?? 1;
 
   // --- Sheet resolution ---
   let ws = resolveSheet(wb, options?.sheet);
 
   // --- Range resolution (may switch ws if named range points to another sheet) ---
-  const rangeResult = resolveRange(wb, ws, options?.range, options?.sheet);
+  const rangeResult = resolveRange(wb, ws, index, options?.range, options?.sheet);
   const rangeRef = rangeResult.range;
   if (rangeResult.ws) ws = rangeResult.ws;
 
@@ -302,7 +314,7 @@ function namedSheet(wb: XLSX.WorkBook, sheet: string): XLSX.WorkSheet {
   return wb.Sheets[actual];
 }
 
-function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string, sheetName?: string): { range: string; ws?: XLSX.WorkSheet } {
+function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, index: () => ReturnType<typeof workbookNames>, range?: string, sheetName?: string): { range: string; ws?: XLSX.WorkSheet } {
   if (!range) {
     // Auto-detect bounding rectangle by scanning actual cell keys
     let minR = Infinity, maxR = -1, minC = Infinity, maxC = -1;
@@ -324,7 +336,7 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string, she
   }
 
   // Try as named range
-  const ref = workbookNames(wb).rangeRef(range, sheetName);
+  const ref = index().rangeRef(range, sheetName);
   if (ref) {
     // A quoted sheet name may contain ! and doubles its apostrophes.
     // Only an unqualified range uses the selected sheet. Falling back

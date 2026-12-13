@@ -938,6 +938,38 @@ describe('the cells a document embeds', () => {
     expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(2);
   });
 
+  it('reads each workbook once for successive ranges and refreshes both on the next render', () => {
+    const book = (label: string) => {
+      const wb = XLSX.utils.book_new();
+      for (const name of ['East', 'West']) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[label + name], ['total']]), name);
+      }
+      wb.Workbook = { Names: wb.SheetNames.map((name, Sheet) => ({ Name: 'Region', Sheet, Ref: name + '!A1' })) };
+      return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    };
+    const data = new Map<string, Uint8Array>();
+    let reads = 0;
+    const resolver: EmbedResolver = {
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+      readFile: path => { reads++; return data.get(path)!; },
+    };
+    const source = Array.from({ length: 64 }, (_, i) => [
+      '<!-- embed: a.xlsx sheet=' + (i % 2 ? 'West' : 'East') + ' range=Region -->',
+      '<!-- embed: b.xlsx sheet=2 range=A1:A2 headers=0 -->',
+    ]).flat().join('\n\n');
+    for (const version of ['old', 'new']) {
+      reads = 0;
+      for (const name of ['a', 'b']) data.set('/docs/' + name + '.xlsx', book(version + name));
+      const out = preprocessEmbeds(source, resolver, '/docs/paper.md');
+      expect(tables(out)).toBe(128);
+      expect(out.split(version + 'aEast')).toHaveLength(33);
+      expect(out.split(version + 'aWest')).toHaveLength(33);
+      expect(out.split(version + 'bWest')).toHaveLength(65);
+      expect(out.split('total')).toHaveLength(65);
+      expect(reads).toBe(2);
+    }
+  });
+
   it('counts a workbook\'s bytes as it inflates, at each range of one', () => {
     // A range of one cell charged one cell, so a document could read a
     // workbook that takes a second to inflate thousands of times
@@ -946,12 +978,13 @@ describe('the cells a document embeds', () => {
     const book = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }));
     const xlsx: EmbedResolver = { readFile: () => book, resolveRelative: (_base, rel) => '/docs/' + rel };
     const ranges = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.xlsx range=A1:A1 headers=0 -->').join('\n\n') + '\n';
-    // Room for it inflated once and a half, and many times its own size
+    // Room for two ranges including a cache hit, and many times the
+    // compressed size. A third range still has to fit inflated.
     const inflated = checkZipWithinBudgetSync(book, 128 * 1_048_576);
     expect(inflated).toBeGreaterThan(4 * book.byteLength);
-    const out = preprocessEmbeds(ranges(4), xlsx, '/docs/paper.md', { cellBudget: { left: 1000, input: 1.5 * inflated } });
-    expect(tables(out)).toBe(1);
-    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(3);
+    const out = preprocessEmbeds(ranges(4), xlsx, '/docs/paper.md', { cellBudget: { left: 1000, input: 2.5 * inflated } });
+    expect(tables(out)).toBe(2);
+    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(2);
   });
 
   it('refuses a cell of more line breaks than the cell limit, before splitting it', () => {
