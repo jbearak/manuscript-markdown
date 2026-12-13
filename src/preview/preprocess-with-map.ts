@@ -41,7 +41,7 @@ export function preprocessEmbedsWithMap(src: string, resolver: EmbedResolver, do
 export function preprocessGridTablesWithMap(src: string, sources?: GridSources): { output: string; map: LineMap } {
   if (!src.includes('+')) return { output: src, map: LineMap.identity() };
   // The language server asks for cell positions with notes already
-  // folded into the body by notesAsText.
+  // separated by readDocumentParts.
   return withNotesApart(src, (text, inNote) => preprocessGridTablesWithSourceMap(text, inNote ? undefined : sources));
 }
 

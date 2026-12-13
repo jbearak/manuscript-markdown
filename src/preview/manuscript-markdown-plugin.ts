@@ -96,6 +96,9 @@ interface PreviewEnvironment {
   lineMap?: LineMap;
   /** Requested by the language server, which parses without embeds or moving notes. */
   gridSources?: GridSources;
+  /** The language server has already extracted the notes. A definition
+   * inside a note is not another note. */
+  manuscriptPart?: 'body' | 'note';
   manuscriptInlineSourceBase?: number;
   /** How many CriticMarkup bodies around the one being read (see addInlineContent) */
   manuscriptInlineDepth?: number;
@@ -2907,7 +2910,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     // Notes' definitions go after the body first, as export takes them out
     // of it before anything else (see preview-footnotes.ts)
     (env as { manuscriptFootnotes?: FootnoteEnvironment }).manuscriptFootnotes = { endnotes: metadata.notes === 'endnotes' };
-    const rNotes = preprocessFootnotesWithMap(state.src);
+    const rNotes = env.manuscriptPart ? { output: state.src, map: LineMap.identity() } : preprocessFootnotesWithMap(state.src);
     const embedResolver = md.manuscriptEmbedResolver;
     const embedOptions = md.manuscriptEmbedOptions;
     const r0 = (embedResolver && docPath)

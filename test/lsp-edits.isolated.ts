@@ -2,6 +2,9 @@
 // Call the server's handlers directly so an edit can land at a specific await.
 import { test, expect, mock, afterAll, spyOn } from 'bun:test';
 import * as engine from '../src/citation-engine';
+import * as orientation from '../src/orientation-scan';
+import * as tables from '../src/table-number-format';
+import * as crossrefs from '../src/lsp/crossref-language';
 import * as notes from '../src/lsp/notes-as-text';
 import * as citekeys from '../src/lsp/citekey-language';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -84,7 +87,7 @@ test('bibliography changes reuse the manuscript scan but refresh the missing key
 	writeFileSync(file, '@book{first}');
 	await server._runValidationPipeline(doc);
 	expect(missing()).toEqual(['@second']);
-	const scans = spyOn(notes, 'notesAsText');
+	const scans = spyOn(notes, 'readDocumentParts');
 	try {
 		writeFileSync(file, '@book{second, title={Now present}}');
 		await server._runValidationPipeline(doc);
@@ -96,6 +99,46 @@ test('bibliography changes reuse the manuscript scan but refresh the missing key
 		expect(scans).toHaveBeenCalled();
 	} finally {
 		scans.mockRestore();
+	}
+});
+
+test('file changes refresh external checks without rescanning unchanged chapters', async () => {
+	const other = pathToFileURL(join(directory, 'other.md')).href;
+	const csv = join(directory, 'pending.csv');
+	const source = '---\nbibliography: refs.bib\n---\n\nSee [@key] and @fig-missing.\n\n<!-- embed: pending.csv -->';
+	doc = TextDocument.create(uri, 'markdown', 1, source);
+	const second = TextDocument.create(other, 'markdown', 1, source + '\n');
+	chapters.set(other, second);
+	const validate = async () => {
+		await server._runValidationPipeline(second);
+		await server._runValidationPipeline(doc);
+		return sent.at(-1)!.diagnostics.map(d => doc.getText(d.range));
+	};
+	const scans = [
+		spyOn(orientation, 'scanOrientationDirectives'), spyOn(tables, 'formatTableNumbers'), spyOn(crossrefs, 'findCrossRefProblems'),
+	];
+	try {
+		expect(await validate()).toEqual(['<!-- embed: pending.csv -->', '@fig-missing']);
+		const counts = () => scans.map(scan => scan.mock.calls.length);
+		const initial = counts();
+		writeFileSync(csv, 'A,B\n1,2');
+		const file = join(directory, 'refs.bib');
+		writeFileSync(file, '@book{new}');
+		handlers.onDidChangeWatchedFiles({ changes: [{ uri: pathToFileURL(file).href, type: lsp.FileChangeType.Changed }] });
+		handlers.onShutdown();
+		expect(await validate()).toEqual(['@key', '@fig-missing']);
+		expect(counts()).toEqual(initial);
+		edit();
+		expect(await validate()).toEqual([]);
+		expect(counts()).toEqual(initial.map(n => n + 1));
+		doc = TextDocument.create(uri, 'markdown', doc.version, 'See @tbl-new.');
+		expect(await validate()).toEqual(['@tbl-new']);
+		expect(counts()).toEqual(initial.map(n => n + 2));
+	} finally {
+		for (const scan of scans) scan.mockRestore();
+		writeFileSync(join(directory, 'refs.bib'), '@book{key, title={One}}');
+		chapters.delete(other);
+		handlers.onShutdown();
 	}
 });
 
@@ -419,5 +462,21 @@ test('a bibliography opened while checking the disk supplies the outline', async
 		lookup.mockRestore();
 		handlers.onDidCloseTextDocument({ textDocument: { uri: bibUri } });
 		handlers.onShutdown();
+	}
+});
+
+test('reference and note scans share each of two chapters’ parses until the text changes', () => {
+	const a = 'Chapter A @fig-a [^a].\n\n[^a]: Note.';
+	const b = 'Chapter B @fig-b [^b].\n\n[^b]: Another note.';
+	const scans = spyOn(notes, 'readDocumentParts');
+	try {
+		for (const source of [a, b]) expect(crossrefs.scanCrossRefs(source)).toHaveLength(1);
+		scans.mockClear();
+		for (const source of [a, b]) expect(crossrefs.scanNoteReferences(source)).toHaveLength(1);
+		expect(scans).not.toHaveBeenCalled();
+		expect(crossrefs.scanNoteReferences('New ' + a)[0].start).toBe(a.indexOf('[^a]') + 4);
+		expect(scans).toHaveBeenCalledTimes(1);
+	} finally {
+		scans.mockRestore();
 	}
 });

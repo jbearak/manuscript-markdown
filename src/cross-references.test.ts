@@ -767,3 +767,12 @@ describe('references in grid cells', () => {
     expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
+
+it('a labeled image in a note is no target for a figure reference', async () => {
+  const md = 'See @fig-map[^a].\n\n[^a]: ![Map](map.png){#fig-map}';
+  expect((await exported(md)).warnings.some(w => w.includes('Cross-reference @fig-map has no figure'))).toBe(true);
+  expect(findCrossRefDefinition(md, md.indexOf('@fig-map'))).toBeUndefined();
+  expect(findCrossRefProblems(md).map(p => p.start)).toEqual([md.indexOf('@fig-map')]);
+  const withFigure = md + '\n\n![Body map](other.png){#fig-map}';
+  expect(findCrossRefDefinition(withFigure, md.indexOf('@fig-map'))?.start).toBe(withFigure.lastIndexOf('fig-map'));
+});

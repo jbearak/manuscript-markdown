@@ -2,7 +2,7 @@ import { mergeRegions } from '../code-regions';
 import { criticCloserSearch } from '../critic-markup';
 import { maskFrontmatter } from '../frontmatter';
 import { LruCache } from '../lru-cache';
-import { codeOutsideComments, notesAsText } from './notes-as-text';
+import { codeOutsideComments, readDocumentParts } from './notes-as-text';
 
 interface Comments {
 	bodies: Array<{ id: string; start: number; end: number }>;
@@ -17,16 +17,25 @@ function commentsOf(text: string): Comments {
 	const cached = recent.get(text);
 	if (cached) return cached;
 	const comments: Comments = { bodies: [], ranges: new Map() };
-	if (text.includes('{#')) codeOutsideComments(notesAsText(maskFrontmatter(text)), (span, at) => {
-		if (span.kind === 'comment' && span.id) {
-			comments.bodies.push({ id: span.id, start: at, end: span.end });
-		} else if (span.kind === 'range_start') {
-			if (!comments.ranges.has(span.id)) comments.ranges.set(span.id, { start: span.end });
-		} else if (span.kind === 'range_end') {
-			const range = comments.ranges.get(span.id);
-			if (range) range.end ??= at;
-		}
+	// Read code spans in each note separately, then pair the markers
+	// in source order (the reader visits the body before the notes).
+	const markers: { kind: string; id: string; start: number; end: number }[] = [];
+	if (text.includes('{#')) readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
+		if (!source.includes('{#') && !source.includes('{/')) return;
+		codeOutsideComments(source, (span, at) => {
+			if ('id' in span && span.id) markers.push({ kind: span.kind, id: span.id, start: offset(at), end: offset(span.end) });
+		}, inNote);
 	});
+	for (const { kind, id, start, end } of markers.sort((a, b) => a.start - b.start)) {
+		if (kind === 'comment') {
+			comments.bodies.push({ id, start, end });
+		} else if (kind === 'range_start') {
+			if (!comments.ranges.has(id)) comments.ranges.set(id, { start: end });
+		} else {
+			const range = comments.ranges.get(id);
+			if (range) range.end ??= start;
+		}
+	}
 	recent.set(text, comments);
 	return comments;
 }

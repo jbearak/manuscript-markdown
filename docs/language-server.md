@@ -53,6 +53,8 @@ The server reads a document's cross-references to its figures and tables as expo
 
 The server reads a document's notes as export does: each definition, as `[^1]: text`, by export's own reader, and each reference, as `[^1]`, by the preview's parse of the document, so none in code, HTML or an equation, and the references in notes' text too.
 
+The server reads each note separately. A backtick in one note cannot start a code span that ends in another. A note can use its own link definitions and those in the body. A label on an image inside a note does not define a figure, just as in Word export.
+
 - **Go to Definition** (Cmd-click, or F12): from a reference, to its note's definition. From a definition's label, VS Code shows the note's references instead.
 - **Find References**: from a reference or a definition's label, the note's references, with its definition where VS Code asks for it.
 - **Hover**: over a reference, the note's text, CriticMarkup tags stripped.

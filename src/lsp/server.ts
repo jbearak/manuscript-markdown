@@ -149,13 +149,20 @@ const MAX_BIB_CACHE_ENTRIES = 256;
 
 const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data => data.read, MAX_BIB_CACHE_BYTES);
 
+// A bibliography or CSL notification rechecks every manuscript. These
+// three checks depend only on its text. An edit changes the version and
+// reopening the same URI creates a different TextDocument.
+const textDiagnostics = new WeakMap<TextDocument, {
+	version: number;
+	orientation: Diagnostic[];
+	tableNumbers: Diagnostic[];
+	crossRefs: Diagnostic[];
+}>();
+
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
 const frontmatterDiagnostics = new Map<string, Diagnostic[]>();
-const orientationDiagnostics = new Map<string, Diagnostic[]>();
 const embedDiagnostics = new Map<string, Diagnostic[]>();
-const tableNumberDiagnostics = new Map<string, Diagnostic[]>();
-const crossRefDiagnostics = new Map<string, Diagnostic[]>();
 // For a .bib document, its keys no citation can cite
 const bibKeyDiagnostics = new Map<string, Diagnostic[]>();
 
@@ -171,25 +178,25 @@ function changedSince(doc: TextDocument, version: number): boolean {
 	return doc.version !== version || documents.get(doc.uri) !== doc;
 }
 
-// Each validator publishes the combined list. Drop every previous range
-// on edit so the first one to finish cannot republish the others' old ones.
+// Each validator publishes the combined list. Clear the file-dependent
+// results on edit. publishDiagnostics checks the version for the others.
 function clearMarkdownDiagnostics(uri: string): void {
 	citekeyDiagnostics.delete(uri);
 	frontmatterDiagnostics.delete(uri);
-	orientationDiagnostics.delete(uri);
 	embedDiagnostics.delete(uri);
-	crossRefDiagnostics.delete(uri);
-	tableNumberDiagnostics.delete(uri);
 }
 
 function publishDiagnostics(uri: string): void {
 	const citekey = citekeyDiagnostics.get(uri) ?? [];
 	const frontmatter = frontmatterDiagnostics.get(uri) ?? [];
-	const orientation = orientationDiagnostics.get(uri) ?? [];
+	const doc = documents.get(uri);
+	const cached = doc && textDiagnostics.get(doc);
+	const current = cached && cached.version === doc?.version ? cached : undefined;
+	const orientation = current?.orientation ?? [];
 	const embed = embedDiagnostics.get(uri) ?? [];
-	const tableNumbers = tableNumberDiagnostics.get(uri) ?? [];
+	const tableNumbers = current?.tableNumbers ?? [];
 	const bibKeys = bibKeyDiagnostics.get(uri) ?? [];
-	const crossRefs = crossRefDiagnostics.get(uri) ?? [];
+	const crossRefs = current?.crossRefs ?? [];
 	connection.sendDiagnostics({ uri, diagnostics: [...citekey, ...frontmatter, ...orientation, ...embed, ...tableNumbers, ...bibKeys, ...crossRefs] });
 }
 
@@ -243,9 +250,15 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 		if (changedSince(doc, version)) return;
 		await validateFrontmatterDiags(doc);
 		if (changedSince(doc, version)) return;
-		validateOrientationDirectives(doc);
-		validateTableNumbers(doc);
-		validateCrossRefs(doc);
+		if (textDiagnostics.get(doc)?.version !== version) {
+			textDiagnostics.set(doc, {
+				version,
+				orientation: validateOrientationDirectives(doc),
+				tableNumbers: validateTableNumbers(doc),
+				crossRefs: validateCrossRefs(doc),
+			});
+			publishDiagnostics(doc.uri);
+		}
 		await validateEmbedDirectives(doc);
 	} catch (error) {
 		connection.console.error(
@@ -894,7 +907,7 @@ async function getCachedCslStyleNames(): Promise<string[]> {
 	return names;
 }
 
-function validateOrientationDirectives(doc: TextDocument): void {
+function validateOrientationDirectives(doc: TextDocument): Diagnostic[] {
 	const text = maskFrontmatter(doc.getText());
 	const findings = scanOrientationDirectives(text);
 	const diagnostics: Diagnostic[] = [];
@@ -933,11 +946,10 @@ function validateOrientationDirectives(doc: TextDocument): void {
 		});
 	}
 
-	orientationDiagnostics.set(doc.uri, diagnostics);
-	publishDiagnostics(doc.uri);
+	return diagnostics;
 }
 
-function validateTableNumbers(doc: TextDocument): void {
+function validateTableNumbers(doc: TextDocument): Diagnostic[] {
 	const text = normalizeNewlines(doc.getText());
 	const { metadata } = parseFrontmatter(text);
 	const masked = maskFrontmatter(text);
@@ -983,8 +995,7 @@ function validateTableNumbers(doc: TextDocument): void {
 	for (const [label, body] of definitions) {
 		if (/[|<]/.test(body)) check(body, line => starts.get(label)! + line, links);
 	}
-	tableNumberDiagnostics.set(doc.uri, diagnostics);
-	publishDiagnostics(doc.uri);
+	return diagnostics;
 }
 
 async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
@@ -1232,14 +1243,13 @@ function validateBibKeys(doc: TextDocument): void {
 }
 
 /** The diagnostics of the document's cross-references (see findCrossRefProblems) */
-function validateCrossRefs(doc: TextDocument): void {
-	crossRefDiagnostics.set(doc.uri, findCrossRefProblems(doc.getText()).map(problem => ({
+function validateCrossRefs(doc: TextDocument): Diagnostic[] {
+	return findCrossRefProblems(doc.getText()).map(problem => ({
 		severity: DiagnosticSeverity.Warning,
 		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),
 		message: problem.message,
 		source: 'manuscript-markdown',
-	})));
-	publishDiagnostics(doc.uri);
+	}));
 }
 
 async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Promise<void> {

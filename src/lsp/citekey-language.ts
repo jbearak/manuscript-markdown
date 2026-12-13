@@ -12,7 +12,7 @@ import { commentEnds } from '../inline-html-comments';
 import { citationSpanAt, criticSpanAt } from '../inline-syntax';
 import { isEscapedAt } from '../math-delimiters';
 import { citationTextParser } from '../md-to-docx-parse';
-import { documentCodeRegions, notesAsText } from './notes-as-text';
+import { documentCodeRegions, noteLinks, readDocumentParts } from './notes-as-text';
 import { Frontmatter, maskFrontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
 import { scanCrossRefs } from './crossref-language';
 import { isForeignNetworkPath } from '../network-path';
@@ -233,11 +233,22 @@ function outsideLiterals(usages: CitekeyUsage[], literals: Array<[number, number
 }
 
 export function scanCitationUsages(text: string): CitekeyUsage[] {
-	const source = notesAsText(maskFrontmatter(text), { skipHtml: true });
-	return outsideLiterals(scanBlankedCitationUsages(source), literalCitations(text));
+	if (!text.includes('@')) return [];
+	const usages: CitekeyUsage[] = [];
+	let documentLinks: Record<string, unknown> | undefined;
+	readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
+		if (inNote && !source.includes('@')) return;
+		const { regions, scanText } = citationRegions(source, inNote);
+		if (!inNote) documentLinks = regions.linkDefinitions;
+		else regions.linkDefinitions = noteLinks(regions.linkDefinitions, documentLinks);
+		for (const { key, keyStart, keyEnd } of scanBlankedCitationUsages(source, regions, scanText)) {
+			usages.push({ key, keyStart: offset(keyStart), keyEnd: offset(keyEnd) });
+		}
+	});
+	return outsideLiterals(usages.sort((a, b) => a.keyStart - b.keyStart), literalCitations(text));
 }
 
-function citationRegions(source: string) {
+function citationRegions(source: string, inNote: boolean) {
 	// A comment can quote backticks, and code can quote comment openers.
 	// Only the first opener counts. Inline HTML comments stop at block
 	// boundaries (CommonMark §§4.6, 6.6).
@@ -245,7 +256,7 @@ function citationRegions(source: string) {
 	const inline = { src: source, posMax: source.length };
 	let ends: Int32Array | undefined;
 	const regions = computeMarkdownRegions(source, {
-		includeTables: true, inlineBlocks: 'separate', html: 'all',
+		includeTables: true, inlineBlocks: 'separate', html: 'all', exportQuotes: inNote,
 		onInlineMarker(start, block) {
 			if (!block) return;
 			let end: number;
@@ -273,8 +284,7 @@ function citationRegions(source: string) {
  * line in that case. Read each line's items as export does, including
  * punctuation and non-ASCII letters, with offsets in the original text.
  */
-function scanBlankedCitationUsages(source: string): CitekeyUsage[] {
-	const { regions, scanText } = citationRegions(source);
+function scanBlankedCitationUsages(source: string, regions: ReturnType<typeof computeMarkdownRegions>, scanText: string): CitekeyUsage[] {
 	const md = citationTextParser();
 	const state = new md.inline.State(source, md, { references: regions.linkDefinitions }, []);
 	const usages: CitekeyUsage[] = [];
