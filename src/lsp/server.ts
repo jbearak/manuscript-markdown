@@ -39,7 +39,8 @@ import {
 	WorkspaceSymbolParams,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw, splitAuthorString, tiesAsSpaces } from '../bibtex-parser';
+import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
+import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext } from './crossref-language';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
@@ -427,6 +428,37 @@ connection.onShutdown(() => {
 	validationTimers.clear();
 });
 
+// A parsed bibliography has its own entry map, shared across lookups
+// until an edit, close or reopen. Build the prefix index only on demand.
+// Locale order can put unrelated keys between two matches, so search in
+// lowercase code unit order and sort only the returned items for display.
+const completionIndexes = new WeakMap<ParsedBibData['entries'], { lower: string; entry: BibtexEntry }[]>();
+const MAX_CITATION_COMPLETIONS = 1000;
+
+function citationCompletions(entries: ParsedBibData['entries'], prefix: string) {
+	let index = completionIndexes.get(entries);
+	if (!index) {
+		index = [];
+		for (const entry of entries.values()) {
+			if (isCitableKey(entry.key)) index.push({ lower: entry.key.toLowerCase(), entry });
+		}
+		index.sort((a, b) => a.lower < b.lower ? -1 : a.lower > b.lower ? 1 : 0);
+		completionIndexes.set(entries, index);
+	}
+	let lo = 0, hi = index.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (index[mid].lower < prefix) lo = mid + 1;
+		else hi = mid;
+	}
+	const matches: BibtexEntry[] = [];
+	while (lo < index.length && index[lo].lower.startsWith(prefix) && matches.length < MAX_CITATION_COMPLETIONS) {
+		matches.push(index[lo++].entry);
+	}
+	const more = lo < index.length && index[lo].lower.startsWith(prefix);
+	return { matches: matches.sort((a, b) => a.key.localeCompare(b.key)), more };
+}
+
 connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem[] | CompletionList> => {
 	const doc = await getTextDocument(params.textDocument.uri, 'markdown');
 	if (!doc || !isMarkdownUri(doc.uri, doc.languageId)) {
@@ -497,17 +529,10 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 
 	const prefix = completionContext.prefix.toLowerCase();
 	const replaceRange = Range.create(doc.positionAt(completionContext.replaceStart), params.position);
-	const sortedEntries = [...bibData.entries.values()].sort((a, b) => a.key.localeCompare(b.key));
+	const { matches, more } = citationCompletions(bibData.entries, prefix);
 	const items: CompletionItem[] = labelItems;
 
-	for (const entry of sortedEntries) {
-		if (prefix && !entry.key.toLowerCase().startsWith(prefix)) {
-			continue;
-		}
-		// A key no citation can cite, which the .bib file reports
-		if (!isCitableKey(entry.key)) {
-			continue;
-		}
+	for (const entry of matches) {
 		items.push({
 			label: entry.key,
 			kind: CompletionItemKind.Reference,
@@ -523,7 +548,8 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 		});
 	}
 
-	return items;
+	// Ask again as the prefix grows, including for keys beyond this list.
+	return more ? { isIncomplete: true, items } : items;
 });
 
 connection.onDefinition(async (params: DefinitionParams): Promise<Location | null> => {
@@ -1501,22 +1527,19 @@ function getLocationPathKey(uri: string): string {
 	return canonicalizeFsPath(fsPath);
 }
 
+// Outlines, workspace symbols and completions all show the same credit.
+// An entry belongs to a single immutable parse of its bibliography.
+const entryDetails = new WeakMap<BibtexEntry, string>();
+
 function getEntryDetail(entry: BibtexEntry): string | undefined {
-	const author = entry.fields.get('author');
-	const institution = bibtexFieldAsPlainText(entry, 'institution');
+	const cached = entryDetails.get(entry);
+	if (cached !== undefined) return cached;
+	const names = entry.fields.get('author') && joinAuthorNames(parseBibAuthorNames(entry));
+	const displayName = names || bibtexFieldAsPlainText(entry, 'institution');
 	const year = entry.fields.get('year');
-	const formatted = author ? formatBibAuthorsPlain(author) : undefined;
-	const displayName = formatted || institution;
-	if (displayName && year) {
-		return `${displayName} (${year})`;
-	}
-	if (displayName) {
-		return displayName;
-	}
-	if (year) {
-		return year;
-	}
-	return undefined;
+	const detail = displayName && year ? displayName + ' (' + year + ')' : displayName || year;
+	if (detail) entryDetails.set(entry, detail);
+	return detail || undefined;
 }
 
 function getEntryDocumentation(entry: BibtexEntry): string | undefined {
@@ -1532,12 +1555,13 @@ function getEntryDocumentation(entry: BibtexEntry): string | undefined {
 	return parts.join('\n\n');
 }
 
-/** Split BibTeX author string, as the export splits it, and flip each
- *  "Last, First" to "First Last". */
-function parseBibAuthorNames(raw: string): string[] {
-	return splitAuthorString(raw).map(name => tiesAsSpaces(name, true)).map(a => {
-		const parts = a.split(',').map(p => p.trim());
-		return parts.length >= 2 ? `${parts[1]} ${parts[0]}` : a.trim();
+// The same names as Word and preview. A comma inside a group is part of
+// the name, and in “Family, Jr., Given” the given name follows the suffix.
+function parseBibAuthorNames(entry: BibtexEntry): string[] {
+	return entryNames(entry, 'author').map(name => {
+		if (name.literal !== undefined) return name.literal;
+		const full = [name.given, name['dropping-particle'], name.family].filter(Boolean).join(' ');
+		return name.suffix ? full + ', ' + name.suffix : full;
 	});
 }
 
@@ -1547,15 +1571,10 @@ function joinAuthorNames(names: string[]): string {
 	return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
 }
 
-/** Plain-text author string for completion detail. */
-function formatBibAuthorsPlain(raw: string): string {
-	return joinAuthorNames(parseBibAuthorNames(raw));
-}
-
 /** Markdown author string with first author bold, for hover. */
-function formatBibAuthors(raw: string): string {
-	const names = parseBibAuthorNames(raw).map(escapeMarkdownLinks);
-	if (names.length === 0) return escapeMarkdownLinks(raw);
+function formatBibAuthors(entry: BibtexEntry): string {
+	const names = parseBibAuthorNames(entry).map(escapeMarkdownLinks);
+	if (names.length === 0) return '';
 	names[0] = `**${names[0]}**`;
 	return joinAuthorNames(names);
 }
@@ -1570,7 +1589,7 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 	const institution = institutionText && escapeMarkdownLinks(institutionText);
 	const yearText = entry.fields.get('year');
 	const year = yearText && escapeMarkdownLinks(yearText);
-	const formattedAuthors = author ? formatBibAuthors(author) : undefined;
+	const formattedAuthors = author ? formatBibAuthors(entry) : undefined;
 	const displayName = formattedAuthors || institution;
 	if (displayName && year) {
 		lines.push(`${displayName} (${year})`);

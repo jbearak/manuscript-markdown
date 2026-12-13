@@ -1,7 +1,9 @@
 // Run in its own process because Bun's module mocks affect subsequent suites.
 // Call the server's handlers directly so an edit can land at a specific await.
 import { test, expect, mock, afterAll, spyOn } from 'bun:test';
+import * as engine from '../src/citation-engine';
 import * as notes from '../src/lsp/notes-as-text';
+import * as citekeys from '../src/lsp/citekey-language';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -179,3 +181,102 @@ for (const eol of ['\r\n', '\r']) {
 		]);
 	});
 }
+
+async function complete(file: string, prefix: string) {
+	const source = '---\nbibliography: ' + file + '\n---\n\nSee [@' + prefix;
+	doc = TextDocument.create(uri, 'markdown', 1, source);
+	return handlers.onCompletion({ textDocument: { uri }, position: doc.positionAt(source.length) });
+}
+
+test('completions, outlines and hovers keep grouped organizations, particles, suffixes and given names', async () => {
+	const file = 'authors.bib';
+	const path = join(directory, file);
+	writeFileSync(path, '@book{team, author={{Health, Science and Care} and van Doe, Jr., John~Paul}, year={2020}}');
+	const [item] = await complete(file, 'tea');
+	const detail = 'Health, Science and Care and John Paul van Doe, Jr. (2020)';
+	expect(item.detail).toBe(detail);
+	const textDocument = { uri: pathToFileURL(path).href };
+	expect((await handlers.onDocumentSymbol({ textDocument }))[0].detail).toBe(detail);
+	const hover = await handlers.onHover({ textDocument, position: { line: 0, character: 7 } });
+	expect(hover.contents.value).toContain('**Health, Science and Care** and John Paul van Doe, Jr. (2020)');
+});
+
+test('large completion lists narrow to keys past the first page, including unsaved edits and a reopened file', async () => {
+	const file = 'large.bib';
+	const path = join(directory, file);
+	const source = Array.from({ length: 1000 }, (_, i) => '@book{a' + i + '}').join('\n');
+	writeFileSync(path, source + '\n@book{zSaved}');
+	const all = await complete(file, '');
+	expect(all.isIncomplete).toBe(true);
+	expect(all.items).toHaveLength(1000);
+	const keys = async () => (await complete(file, 'z')).map((item: lsp.CompletionItem) => item.label);
+	expect(await keys()).toEqual(['zSaved']);
+	const uri = pathToFileURL(path).href;
+	const open = (key: string) => handlers.onDidOpenTextDocument({
+		textDocument: { uri, languageId: 'bibtex', version: 1, text: '@book{' + key + '}' },
+	});
+	open('Znew');
+	expect(await keys()).toEqual(['Znew']);
+	handlers.onDidChangeTextDocument({
+		textDocument: { uri, version: 2 }, contentChanges: [{ text: '@book{zEdit}' }],
+	});
+	expect(await keys()).toEqual(['zEdit']);
+	handlers.onDidCloseTextDocument({ textDocument: { uri } });
+	expect(await keys()).toEqual(['zSaved']);
+	open('zReopened');
+	expect(await keys()).toEqual(['zReopened']);
+	handlers.onShutdown();
+});
+
+test('narrow completions reuse both open bibliographies without rescanning their keys', async () => {
+	const parse = citekeys.parseBibDataFromText;
+	let reads = 0;
+	const spy = spyOn(citekeys, 'parseBibDataFromText').mockImplementation((path, text) => {
+		const data = parse(path, text);
+		for (const [key, entry] of data.entries) {
+			Object.defineProperty(entry, 'key', { get() { reads++; return key; } });
+		}
+		return data;
+	});
+	try {
+		const files = ['alpha.bib', 'beta.bib'];
+		for (const file of files) {
+			const path = join(directory, file);
+			writeFileSync(path, '');
+			const text = Array.from({ length: 512 }, (_, i) => '@book{Key' + i + '-' + file + '}').join('\n');
+			handlers.onDidOpenTextDocument({ textDocument: { uri: pathToFileURL(path).href, version: 1, languageId: 'bibtex', text } });
+			await complete(file, 'key0-');
+		}
+		expect(reads).toBeGreaterThan(0);
+		reads = 0;
+		for (let i = 1; i <= 64; i++) {
+			const file = files[i % 2];
+			const [item] = await complete(file, 'key' + i + '-');
+			expect(item.textEdit.newText).toBe('Key' + i + '-' + file);
+		}
+		expect(reads).toBeLessThan(64 * 32);
+	} finally {
+		spy.mockRestore();
+		handlers.onShutdown();
+	}
+});
+
+test('the outline reuses completion details until the bibliography changes', async () => {
+	const file = 'details.bib';
+	const path = join(directory, file);
+	writeFileSync(path, '@book{team, author={{Research \\textasciitilde{} Development}}}');
+	const textDocument = { uri: pathToFileURL(path).href };
+	const names = spyOn(engine, 'entryNames');
+	try {
+		const [item] = await complete(file, 'te');
+		const detail = async () => (await handlers.onDocumentSymbol({ textDocument }))[0].detail;
+		expect(await detail()).toBe(item.detail);
+		expect(names).toHaveBeenCalledTimes(1);
+		expect(item.detail).toBe('Research ~ Development');
+		writeFileSync(path, '@book{team, author={New, Jane}}');
+		expect(await detail()).toBe('Jane New');
+		expect(names).toHaveBeenCalledTimes(2);
+	} finally {
+		names.mockRestore();
+	}
+});

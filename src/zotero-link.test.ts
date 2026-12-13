@@ -1328,3 +1328,19 @@ describe('summary', () => {
     expect(plan.changed).toBe(false);
   });
 });
+
+describe('family names in metadata matches', () => {
+  for (const [written, family, other] of [
+    ['Gabriel {García Márquez}', 'García Márquez', 'Márquez'],
+    ['Jane~Doe', 'Doe', 'Janedoe'],
+    ['van~der Berg, Jane', 'van der Berg', 'Vander'],
+    ['{World~Health Organization}', 'World Health Organization', 'Worldhealth'],
+  ]) {
+    it('matches ' + written + ' to ' + family + ' when the year and title agree with both records', () => {
+      const bib = '@book{study, author={' + written + '}, title={Studies}, year={2020}}';
+      const plan = createZoteroLinkPlan(bib, [other, family].map((author, k) =>
+        item(k ? 'BBBBBBBB' : 'AAAAAAAA', { author, title: 'Studies', year: '2020' })));
+      expect(decisionWithOutcome(plan.decisions, 'study', 'update').target.key).toBe('BBBBBBBB');
+    });
+  }
+});
