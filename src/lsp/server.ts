@@ -66,6 +66,7 @@ import {
 	findBibFileFieldAtLine,
 	findBibKeyAtOffset,
 	findOpenDocumentForPath,
+	MAX_LOOKUP_ATTEMPTS,
 	type OpenDocumentIndex,
 	findCitekeyAtOffset,
 	findRepeatedBibFields,
@@ -347,8 +348,8 @@ documents.onDidOpen((event) => {
 });
 
 documents.onDidChangeContent((event) => {
-	openDocumentVersion++;
 	if (isBibUri(event.document.uri)) {
+		openDocumentVersion++;
 		scheduleValidation(event.document.uri);
 		invalidateBibCache(event.document.uri);
 		const fsPath = uriToFsPath(event.document.uri);
@@ -1311,7 +1312,7 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 }
 
 async function getBibDataForPath(bibPath: string): Promise<LocatedBibData | undefined> {
-	for (;;) {
+	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
 		const version = openDocumentVersion;
 		const cacheKey = await canonicalizeFsPathAsync(bibPath);
 		const openDoc = await findOpenDocumentForPath(documents, bibPath, openDocuments);
@@ -1346,6 +1347,8 @@ async function getBibDataForPath(bibPath: string): Promise<LocatedBibData | unde
 			return undefined;
 		}
 	}
+	// No stable snapshot. A stale result could point into the wrong editor.
+	return undefined;
 }
 
 async function resolveSymbolAtPosition(uri: string, position: Position): Promise<ResolvedSymbol | undefined> {

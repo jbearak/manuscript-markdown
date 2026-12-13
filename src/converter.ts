@@ -21081,11 +21081,13 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
     const tStyles: string[] = [];
     const tFonts: string[] = [];
     const tSizes: number[] = [];
+    let usesStyleFont = !opts?.titleParagraphs?.length;
     let previous: string | undefined;
     let own: ReturnType<typeof titleOwnProperties> | undefined;
     for (const paragraph of opts?.titleParagraphs ?? []) {
       if (paragraph !== previous) own = titleOwnProperties(paragraph);
       tStyles.push(paragraph === previous ? tStyles[tStyles.length - 1] : inheritedStyle('Title', own));
+      if (own?.font === undefined) usesStyleFont = true;
       tFonts.push(own?.font ?? styleFont);
       tSizes.push(own?.sizeHp || styleSize);
       previous = paragraph;
@@ -21098,9 +21100,11 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
     // As for headings, leave theme fonts alone unless a named font
     // requires filling the other slots. A template may set two Latin fonts.
     const named = inheritedFont('Title', result.font !== undefined);
-    // Never repeat an oversized style name once per title line.
-    if (styleFont.length <= MAX_NAME_LENGTH && oneLatinFont('Title')
-      && (tFonts.some(f => f !== styleFont) || named && named !== unsetFont)) {
+    // A split or oversized style font can't fill a slot, but a direct
+    // font on every line overrides both Latin slots of the style.
+    const usableStyleFont = styleFont.length <= MAX_NAME_LENGTH && oneLatinFont('Title');
+    const needsFont = tFonts.some(f => f !== styleFont) || (named && named !== unsetFont);
+    if (usableStyleFont ? needsFont : !usesStyleFont) {
       result.titleFont = trimTrailing(tFonts);
     }
     if (tSizes.some(size => size !== exportedSizeHp(56) || size !== styleSize)) {

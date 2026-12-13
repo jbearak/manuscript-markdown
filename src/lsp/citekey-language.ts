@@ -113,6 +113,9 @@ export function fsPathToUri(fsPath: string): string {
 	return pathToFileURL(fsPath).toString();
 }
 
+/** Bound retries when edits keep invalidating a pending editor or disk lookup. */
+export const MAX_LOOKUP_ATTEMPTS = 3;
+
 /** Share even the first walk of the open editors across concurrent requests. */
 export interface OpenDocumentIndex {
 	/** Changes when documents or their paths change, even during a lookup. */
@@ -143,7 +146,7 @@ export async function findOpenDocumentForPath<T extends { uri: string }>(
 		}
 		return paths;
 	}
-	for (;;) {
+	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
 		const version = index.membershipVersion;
 		const exact = documents.get(exactUri);
 		if (exact) return exact;
@@ -162,6 +165,7 @@ export async function findOpenDocumentForPath<T extends { uri: string }>(
 		// A caller without a version can still close the first alias.
 		index.byPath = undefined;
 	}
+	return undefined;
 }
 
 export function canonicalizeFsPath(fsPath: string): string {

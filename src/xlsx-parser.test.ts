@@ -411,6 +411,17 @@ describe('parseXlsx', () => {
     expect(html).not.toContain('data-mm-raw="2"');
   });
 
+  it('keeps a decimal-looking Excel label when rounding a real number to zero digits', () => {
+    const ws = XLSX.utils.aoa_to_sheet([[2, 1.5]]);
+    ws.A1.z = '[<5]"1.5";0';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Stats');
+    const bytes = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const html = renderHtmlTable(parseXlsx(bytes, { headers: 0 }));
+    const output = formatTableNumbers(html, { digits: 0 }).output;
+    expect([...output.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(m => m[1])).toEqual(['1.5', '2']);
+  });
+
   it('classifies boolean and scientific cells', () => {
     const ws = XLSX.utils.aoa_to_sheet([['Flag', 'Value'], [true, 12345]]);
     ws.B2.z = '0.00E+00';

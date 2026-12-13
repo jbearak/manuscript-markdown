@@ -42,6 +42,21 @@ describe('findOpenDocumentForPath', () => {
 		expect((await findOpenDocumentForPath(documents, fsPath, index))?.uri).toBe(second);
 	});
 
+	test('stops rebuilding the alias index when open editors keep changing', async () => {
+		const alias = pathToFileURL(fsPath).href.replace('a:b', 'a%3Ab');
+		const documents = openDocuments([alias]);
+		const index = { membershipVersion: 0 };
+		const found = await findOpenDocumentForPath({
+			get: documents.get,
+			all() {
+				if (index.membershipVersion < 10) index.membershipVersion++;
+				return documents.all();
+			},
+		}, fsPath, index);
+		expect(found).toBeUndefined();
+		expect(index.membershipVersion).toBeLessThan(10);
+	});
+
 	test('prefers an exact URI opened while resolving aliases', async () => {
 		const uri = pathToFileURL(fsPath).href;
 		const documents = openDocuments([uri.replace('a:b', 'a%3Ab')]);

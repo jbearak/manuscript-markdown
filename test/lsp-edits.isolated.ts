@@ -348,6 +348,58 @@ test('concurrent chapter validations share one search for open bibliography alia
 	}
 });
 
+test('a Markdown edit keeps a pending bibliography lookup while a bib edit restarts it', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'outline.bib');
+	writeFileSync(file, '@book{saved}');
+	const textDocument = { uri: pathToFileURL(file).href };
+	const bib = TextDocument.create(pathToFileURL(join(directory, 'editing.bib')).href, 'bibtex', 1, '');
+	const { promises } = await import('node:fs');
+	const stat = promises.stat;
+	const lookup = spyOn(promises, 'stat');
+	try {
+		for (const document of [doc, bib]) {
+			lookup.mockClear();
+			lookup.mockImplementationOnce(async path => {
+				const result = await stat(path);
+				TextDocument.update(document, [{ text: 'New' }], document.version + 1);
+				handlers.change({ document });
+				return result;
+			});
+			const outline = await handlers.onDocumentSymbol({ textDocument });
+			expect(outline.map((s: lsp.DocumentSymbol) => s.name)).toEqual(['saved']);
+			expect(lookup.mock.calls.filter(([path]) => path === file)).toHaveLength(document === doc ? 1 : 2);
+		}
+	} finally {
+		lookup.mockRestore();
+		handlers.onShutdown();
+	}
+});
+
+test('an outline stops retrying when the bibliography changes throughout the lookup', async () => {
+	doc = TextDocument.create(uri, 'markdown', 1, '');
+	const file = join(directory, 'unstable.bib');
+	writeFileSync(file, '@book{saved}');
+	const textDocument = { uri: pathToFileURL(file).href };
+	const { promises } = await import('node:fs');
+	const stat = promises.stat;
+	let attempts = 0;
+	const lookup = spyOn(promises, 'stat').mockImplementation(async path => {
+		const result = await stat(path);
+		if (path === file && ++attempts <= 10) {
+			handlers.onDidChangeWatchedFiles({ changes: [{ uri: textDocument.uri, type: lsp.FileChangeType.Changed }] });
+		}
+		return result;
+	});
+	try {
+		expect(await handlers.onDocumentSymbol({ textDocument })).toEqual([]);
+		expect(attempts).toBeLessThan(10);
+	} finally {
+		lookup.mockRestore();
+		handlers.onShutdown();
+	}
+});
+
 test('a bibliography opened while checking the disk supplies the outline', async () => {
 	doc = TextDocument.create(uri, 'markdown', 1, '');
 	const file = join(directory, 'opening.bib');
