@@ -49,10 +49,8 @@ export interface MarkdownRegions {
 	 *  that markdown-it reads there whatever comes before it, sorted (see
 	 *  pushInlineHtml) */
 	inlineHtmlRegions: CodeRegion[];
-	/** With `inlineBlocks`, the lines of each paragraph's, heading's and
-	 *  table row's text, which markdown-it's inline parse reads on its own,
-	 *  from the start of the first to the start of the line after the last,
-	 *  sorted */
+	/** With `inlineBlocks`, each paragraph's and heading's lines in order.
+	 *  With 'separate', each pipe table cell too, without its dividers. */
 	inlineBlocks: CodeRegion[];
 	/** With `containedParagraphs`, each paragraph in a list item or a quote
 	 *  whose text holds a \begin{, sorted */
@@ -82,9 +80,10 @@ export interface MarkdownRegionOptions {
 	includeCode?: boolean;
 	/** With includeCode, inline code spans too: default true */
 	inlineCode?: boolean;
-	/** Called at each unescaped { outside code. Return the end of a comment
-	 *  to skip its backticks when looking for the next code opener. */
-	onInlineBrace?: (start: number) => number | undefined;
+	/** Called at each unescaped { or < outside code. Return the end of a comment
+	 *  to skip its backticks when looking for the next code opener.
+	 *  With inlineBlocks, pass the enclosing block. */
+	onInlineMarker?: (start: number, block?: CodeRegion) => number | undefined;
 	html?: 'all' | 'literal';
 	/** With `html`, whether export writes an HTML block of this text as it
 	 *  is (see exportsLiterally in html-blocks.ts), for literalHtmlRegions */
@@ -93,8 +92,9 @@ export interface MarkdownRegionOptions {
 	includeTables?: boolean;
 	/** With `html`, inlineHtmlRegions */
 	inlineHtml?: boolean;
-	/** With it, inlineBlocks */
-	inlineBlocks?: boolean;
+	/** With 'separate', also limit inline code to each block and each
+	 *  pipe table cell, as markdown-it parses them (CommonMark §§3.1, 6.1). */
+	inlineBlocks?: boolean | 'separate';
 	/** With `html` 'all', containedParagraphs */
 	containedParagraphs?: boolean;
 	/** With `html`, read a quote as ending before a line with text that
@@ -312,7 +312,7 @@ export function mergeRegions(regions: CodeRegion[]): CodeRegion[] {
  *  one of `walls`, sorted, as markdown-it reads no span past an HTML block's
  *  edge, though the number step reads one in an HTML table's cell, whose
  *  number it leaves as it is */
-function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], walls: readonly CodeRegion[] = [], onInlineBrace?: MarkdownRegionOptions['onInlineBrace']): CodeRegion[] {
+function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], walls: readonly CodeRegion[] = [], onInlineMarker?: (start: number) => number | undefined): CodeRegion[] {
 	const regions: CodeRegion[] = [];
 	let blockIndex = 0;
 	let wallIndex = 0;
@@ -341,8 +341,8 @@ function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], wall
 			i += 2;
 			continue;
 		}
-		if (onInlineBrace && text[i] === '{') {
-			i = onInlineBrace(i) ?? i + 1;
+		if (onInlineMarker && (text[i] === '{' || text[i] === '<')) {
+			i = onInlineMarker(i) ?? i + 1;
 			continue;
 		}
 		if (text[i] !== '`') {
@@ -480,6 +480,19 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 			});
 		}
 		if (!token.map) continue;
+		if (options?.inlineBlocks === 'separate' && token.type === 'tr_open') {
+			// Table inline tokens have no map. Use the row's, splitting on
+			// the same pipes as markdown-it's escapedSplit (GFM §4.10).
+			let start = lineStarts[token.map[0]];
+			const end = lineStarts[token.map[1]] ?? text.length;
+			for (let i = start; i < end; i++) {
+				if (text[i] === '|' && text[i - 1] !== '\\') {
+					if (i > start) inlineBlocks.push({ start, end: i });
+					start = i + 1;
+				}
+			}
+			if (end > start) inlineBlocks.push({ start, end });
+		}
 		if (options?.inlineBlocks && token.type === 'inline' && lineStarts[token.map[0]] !== inlineBlocks[inlineBlocks.length - 1]?.start) {
 			inlineBlocks.push({ start: lineStarts[token.map[0]] ?? text.length, end: lineStarts[token.map[1]] ?? text.length });
 		}
@@ -511,9 +524,12 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 	}
 
 	const mergedBlockCodeRegions = includeCode ? mergeRegions(blockCodeRegions) : [];
+	const marker = options?.onInlineMarker;
+	const atMarker = marker && ((at: number) => marker(at, regionAt(at, inlineBlocks)));
+	const walls = options?.inlineBlocks === 'separate' ? inlineBlocks : mergeRegions(htmlBlockRegions);
 	const codeRegions = !includeCode ? []
 		: options?.inlineCode === false ? mergedBlockCodeRegions
-		: [...mergedBlockCodeRegions, ...computeInlineCodeRegions(text, mergedBlockCodeRegions, mergeRegions(htmlBlockRegions), options?.onInlineBrace)]
+		: [...mergedBlockCodeRegions, ...computeInlineCodeRegions(text, mergedBlockCodeRegions, walls, atMarker)]
 			.sort((a, b) => a.start - b.start);
 	return {
 		codeRegions,

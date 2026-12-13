@@ -7,7 +7,7 @@ import type { Scene } from './mermaid/scene';
 import type { DiagramSize } from './mermaid/cell-options';
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
-import { type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
+import { type CitationModifiers, type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
@@ -180,9 +180,7 @@ export interface MdRun {
   consecutiveReplies?: true; // comment_body_with_id: its replies follow it, as in {#1>>a<<}{>>b<<}
   // Citation specific
   keys?: string[];          // citation keys for [@key1; @key2]
-  locators?: Map<string, string>; // key -> locator for [@key, p. 20]
-  suppressAuthorKeys?: Set<string>; // per-key suppress-author: Set of keys with [-@key] form
-  prefixes?: string[];      // Pandoc prefix per item for [e.g., @key], aligned with keys ('' = none)
+  modifiers?: CitationModifiers[]; // aligned with keys
   // Cross-reference specific: text of a cross-reference's Markdown, as @fig-map, which a caption's REF field shows (see crossRefXml)
   crossRef?: { key: string; form: CrossRefSource['form'] };
   // Math specific
@@ -323,9 +321,7 @@ interface ManuscriptToken extends Token {
   commentId?: string;
   color?: string;
   keys?: string[];
-  locators?: Map<string, string>;
-  suppressAuthorKeys?: Set<string>;
-  prefixes?: string[];
+  modifiers?: CitationModifiers[];
   display?: boolean;
   footnoteLabel?: string;
   criticMathParts?: CriticMathPart[];
@@ -946,9 +942,7 @@ function citationRule(state: StateInline, silent: boolean): boolean {
     // As the preview reads it (see readCitationCluster)
     const cluster = readCitationCluster(state, rawContent);
     token.keys = cluster.keys;
-    token.locators = cluster.locators;
-    token.suppressAuthorKeys = cluster.suppressAuthorKeys;
-    token.prefixes = cluster.prefixes;
+    token.modifiers = cluster.modifiers;
   }
 
   state.pos = endPos + 1;
@@ -3946,9 +3940,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           type: 'citation',
           text: token.content,
           keys: token.keys,
-          locators: token.locators,
-          suppressAuthorKeys: token.suppressAuthorKeys || undefined,
-          prefixes: token.prefixes,
+          modifiers: token.modifiers,
           ...formatStack,
           href: currentHref
         });

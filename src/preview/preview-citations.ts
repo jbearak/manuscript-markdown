@@ -183,7 +183,7 @@ export function previewCitationPrescans(): number {
 
 /** What tells one citation's field from another's */
 function clusterKey(cluster: CitationCluster): string {
-  return JSON.stringify([cluster.keys, cluster.locators && [...cluster.locators], cluster.suppressAuthorKeys && [...cluster.suppressAuthorKeys], cluster.prefixes]);
+  return JSON.stringify([cluster.keys, cluster.modifiers]);
 }
 
 function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {

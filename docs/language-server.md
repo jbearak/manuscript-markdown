@@ -13,7 +13,9 @@ In a markdown file, typing `[@` inside brackets triggers autocomplete from the p
 
 A key no citation can cite, as one with a `;`, a `]` or a backtick, is left out (see [Diagnostics](#diagnostics)).
 
-The server reads a citation's keys as Word export does: each key is the text after its `@` to the item's comma, so `[@smith.2020]` is the key `smith.2020`. It finds the `[` a citation starts at as export does too, so in `[text [@smith2020]]` the citation is the inner brackets. Brackets over more than one line, which export can read as more than one block, are read as before: each `@` starts a key of letters, digits, `_`, `:` and `-`.
+The server reads a citation key from the `@` to the item's comma or end, so `[@smith.2020]` cites `smith.2020`. In `[text [@smith2020]]` it finds the citation inside the outer brackets. In a group spread over several lines it looks for keys on each line. This also lets it find a later citation while you are editing an unfinished one.
+
+Diagnostics, hovers and navigation skip examples in code, comments and frontmatter. In `[follow @jane](https://example.org)`, the name is part of a link. In `[see @jane]`, it is a citation.
 
 A key that starts with `fig-` or `tbl-` is a cross-reference's, not a citation's, so the server reads no citation in brackets with one where a citation reads a key, as in `[@smith, see @fig-map]` or over lines, as export reads them (see [Cross-References](#cross-references)).
 

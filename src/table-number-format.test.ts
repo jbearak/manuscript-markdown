@@ -430,6 +430,14 @@ describe('table number formatting', () => {
 			+ '</tr></table>');
 	});
 
+	test('finds a table after a style block even when lowercasing the prose changes its length', () => {
+		const prose = 'İstanbul, İzmir, İzmit, İnegöl.\n\n'.repeat(3);
+		const before = prose + '<style>td { color: navy }</STYLE>\n\n';
+		const table = '<table><tr><td>12.34</td><td>55.55</td></tr></table>';
+		expect(formatTableNumbers(before + table, { digits: 1 }).output)
+			.toBe(before + '<table><tr><td>12.3</td><td>55.6</td></tr></table>');
+	});
+
 	test('does not parse table markup inside raw-text HTML elements', () => {
 		const html = '<table><tr><td><script>const x="<table><tr><td>1.2345</td></tr></table>";</script>12.34</td></tr></table>';
 		const output = formatTableNumbers(html, { digits: 1 }).output;

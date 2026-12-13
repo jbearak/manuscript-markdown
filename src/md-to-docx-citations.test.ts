@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
+import { convertDocx } from './converter';
 import { generateCitation, orderPPr, orderRPr, generateCitationId, generateMathXml, escapeXml, generateMissingKeysXml, htmlToOoxmlRuns, generateFallbackText, bibliographyEntryAsShown, buildItemData, createCiteprocEngine, renderBibliography, renderCitationText, textElements } from './md-to-docx-citations';
 import { BibtexEntry, parseBibtex, serializeBibtex } from './bibtex-parser';
 import { parseMd, convertMdToDocx, type MdRun } from './md-to-docx';
@@ -128,9 +129,7 @@ describe('generateCitation', () => {
 
     const usedIds = new Set<string>();
     const itemIdMap = new Map<string, string | number>();
-    const locators = new Map<string, string>();
-    locators.set('smith2020', 'p. 20');
-    const run = { keys: ['smith2020'], locators, text: 'smith2020, p. 20' };
+    const run = { keys: ['smith2020'], modifiers: [{ locator: 'p. 20' }], text: 'smith2020, p. 20' };
     const result = generateCitation(run, entries, undefined, usedIds, itemIdMap);
 
     expect(result.xml).toContain('&quot;locator&quot;:&quot;20&quot;');
@@ -148,7 +147,7 @@ describe('generateCitation', () => {
       key: 'smith2020',
       fields: new Map([['author', 'Smith, John'], ['year', '2020']]),
     }]]);
-    const run = { keys: ['smith2020'], locators: new Map([['smith2020', locator]]), text: 'smith2020, ' + locator };
+    const run = { keys: ['smith2020'], modifiers: [{ locator }], text: 'smith2020, ' + locator };
     const result = generateCitation(run, entries, undefined, new Set<string>(), new Map<string, string | number>());
     expect(result.xml).toContain('&quot;locator&quot;:&quot;2\\n0&quot;');
     expect(result.xml).toContain('&quot;label&quot;:&quot;page&quot;');
@@ -156,7 +155,6 @@ describe('generateCitation', () => {
 
   it('keeps the label of a page locator over a line break once', async () => {
     const { convertMdToDocx } = await import('./md-to-docx');
-    const { convertDocx } = await import('./converter');
     const bibtex = '@article{smith2020,\n  author = {Smith, Jane},\n  title = {T},\n  journal = {J},\n  year = {2020},\n}';
     const md = 'A [@smith2020, p. 1\n2] b.';
     const markdown = (await convertDocx((await convertMdToDocx(md, { bibtex })).docx)).markdown;
@@ -685,7 +683,7 @@ describe('per-item suppress-author', () => {
     const run = {
       keys: ['smith2020', 'doe2021'],
       text: '-@smith2020; doe2021',
-      suppressAuthorKeys: new Set(['smith2020']),
+      modifiers: [{ suppressed: true }, {}],
     };
     const result = generateCitation(run, entries, undefined, usedIds, itemIdMap);
     const csl = extractCsl(result.xml);
@@ -701,7 +699,7 @@ describe('per-item suppress-author', () => {
     const run = {
       keys: ['smith2020', 'doe2021'],
       text: 'smith2020; -@doe2021',
-      suppressAuthorKeys: new Set(['doe2021']),
+      modifiers: [{}, { suppressed: true }],
     };
     const result = generateCitation(run, entries, undefined, usedIds, itemIdMap);
     const csl = extractCsl(result.xml);
@@ -730,8 +728,7 @@ describe('per-item suppress-author', () => {
     const result = generateFallbackText(
       ['smith2020', 'doe2021'],
       entries,
-      undefined,
-      new Set(['smith2020'])
+      [{ suppressed: true }, {}]
     );
     // smith2020 is suppressed → year only; doe2021 is not → "Doe 2021"
     expect(result).toBe('(2020; Doe 2021)');
@@ -742,8 +739,7 @@ describe('per-item suppress-author', () => {
     const result = generateFallbackText(
       ['smith2020', 'doe2021'],
       entries,
-      undefined,
-      new Set(['doe2021'])
+      [{}, { suppressed: true }]
     );
     // smith2020 normal → "Smith 2020"; doe2021 suppressed → year only
     expect(result).toBe('(Smith 2020; 2021)');
@@ -761,28 +757,28 @@ describe('parseMd per-item suppress-author', () => {
     return undefined;
   }
 
-  it('[-@smith; @jones] produces suppressAuthorKeys with smith only', () => {
+  it('[-@smith; @jones] suppresses smith only', () => {
     const tokens = parseMd('[-@smith2020; @doe2021]');
     const run = findCitationRun(tokens);
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020', 'doe2021']);
-    expect(run!.suppressAuthorKeys).toEqual(new Set(['smith2020']));
+    expect(run!.modifiers?.map(m => m.suppressed)).toEqual([true, false]);
   });
 
-  it('[@smith; -@jones] produces suppressAuthorKeys with jones only', () => {
+  it('[@smith; -@jones] suppresses jones only', () => {
     const tokens = parseMd('[@smith2020; -@doe2021]');
     const run = findCitationRun(tokens);
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020', 'doe2021']);
-    expect(run!.suppressAuthorKeys).toEqual(new Set(['doe2021']));
+    expect(run!.modifiers?.map(m => m.suppressed)).toEqual([false, true]);
   });
 
-  it('[@smith; @jones] produces no suppressAuthorKeys', () => {
+  it('[@smith; @jones] suppresses neither author', () => {
     const tokens = parseMd('[@smith2020; @doe2021]');
     const run = findCitationRun(tokens);
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020', 'doe2021']);
-    expect(run!.suppressAuthorKeys).toBeUndefined();
+    expect(run!.modifiers).toBeUndefined();
   });
 
   it('[-@smith] single suppress still works', () => {
@@ -790,15 +786,15 @@ describe('parseMd per-item suppress-author', () => {
     const run = findCitationRun(tokens);
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020']);
-    expect(run!.suppressAuthorKeys).toEqual(new Set(['smith2020']));
+    expect(run!.modifiers?.map(m => m.suppressed)).toEqual([true]);
   });
 
-  it('[@smith] single normal has no suppressAuthorKeys', () => {
+  it('[@smith] single normal keeps the author', () => {
     const tokens = parseMd('[@smith2020]');
     const run = findCitationRun(tokens);
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020']);
-    expect(run!.suppressAuthorKeys).toBeUndefined();
+    expect(run!.modifiers).toBeUndefined();
   });
 
   it('[-@smith; -@jones] all suppressed', () => {
@@ -806,7 +802,7 @@ describe('parseMd per-item suppress-author', () => {
     const run = findCitationRun(tokens);
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020', 'doe2021']);
-    expect(run!.suppressAuthorKeys).toEqual(new Set(['smith2020', 'doe2021']));
+    expect(run!.modifiers?.map(m => m.suppressed)).toEqual([true, true]);
   });
 });
 describe('citation prefixes', () => {
@@ -831,21 +827,21 @@ describe('citation prefixes', () => {
     const run = findCitationRun(parseMd('[e.g., @smith2020; @doe2021]'));
     expect(run).toBeDefined();
     expect(run!.keys).toEqual(['smith2020', 'doe2021']);
-    expect(run!.prefixes).toEqual(['e.g.,', '']);
+    expect(run!.modifiers?.map(m => m.prefix)).toEqual(['e.g.,', '']);
     expect(run!.text).toBe('e.g., @smith2020; @doe2021');
   });
 
   it('parses per-item prefixes alongside locators and suppress-author', () => {
     const run = findCitationRun(parseMd('[see @smith2020, p. 4; see also -@doe2021]'));
     expect(run!.keys).toEqual(['smith2020', 'doe2021']);
-    expect(run!.prefixes).toEqual(['see', 'see also']);
-    expect(run!.locators!.get('smith2020')).toBe('p. 4');
-    expect(run!.suppressAuthorKeys).toEqual(new Set(['doe2021']));
+    expect(run!.modifiers?.map(m => m.prefix)).toEqual(['see', 'see also']);
+    expect(run!.modifiers![0].locator).toBe('p. 4');
+    expect(run!.modifiers?.map(m => m.suppressed)).toEqual([false, true]);
   });
 
   it('leaves unprefixed citations without prefixes', () => {
     const run = findCitationRun(parseMd('[@smith2020; @doe2021]'));
-    expect(run!.prefixes).toBeUndefined();
+    expect(run!.modifiers?.map(m => m.prefix)).toBeUndefined();
   });
 
   it.each([
@@ -875,7 +871,7 @@ describe('citation prefixes', () => {
   ])('accepts punctuation that is not formatting: %s', (md, prefix) => {
     const run = findCitationRun(parseMd(md));
     expect(run!.keys).toEqual(['smith2020']);
-    expect(run!.prefixes).toEqual([prefix]);
+    expect(run!.modifiers?.map(m => m.prefix)).toEqual([prefix]);
   });
 
   it.each([
@@ -934,7 +930,7 @@ describe('citation prefixes', () => {
   it('treats the key as opaque, so underscores in it are not emphasis', () => {
     const run = findCitationRun(parseMd('[see @_smith2020_]'));
     expect(run!.keys).toEqual(['_smith2020_']);
-    expect(run!.prefixes).toEqual(['see']);
+    expect(run!.modifiers?.map(m => m.prefix)).toEqual(['see']);
   });
 
   it('rejects an explicit autolink in the prefix', () => {
@@ -949,13 +945,13 @@ describe('citation prefixes', () => {
   it('accepts a non-ASCII key after a prefix', () => {
     const run = findCitationRun(parseMd('[see @Öztürk2020]'));
     expect(run!.keys).toEqual(['Öztürk2020']);
-    expect(run!.prefixes).toEqual(['see']);
+    expect(run!.modifiers?.map(m => m.prefix)).toEqual(['see']);
   });
 
   it('keeps distinct prefixes when a cluster repeats a key', () => {
     const run = findCitationRun(parseMd('[see @smith2020; compare @smith2020]'));
     expect(run!.keys).toEqual(['smith2020', 'smith2020']);
-    expect(run!.prefixes).toEqual(['see', 'compare']);
+    expect(run!.modifiers?.map(m => m.prefix)).toEqual(['see', 'compare']);
 
     const csl = extractCsl(generateCitation(run!, makeEntries(), undefined, new Set(), new Map()).xml);
     expect(csl.citationItems.map((item: { prefix?: string }) => item.prefix)).toEqual(['see', 'compare']);
@@ -973,11 +969,11 @@ describe('citation prefixes', () => {
   it('starts the citation at an inner bracket rather than swallowing it as prefix', () => {
     const run = findCitationRun(parseMd('[aside [@smith2020]'));
     expect(run!.keys).toEqual(['smith2020']);
-    expect(run!.prefixes).toBeUndefined();
+    expect(run!.modifiers?.map(m => m.prefix)).toBeUndefined();
   });
 
   it('writes the prefix to the Zotero citation item and keeps the cluster unsorted', () => {
-    const run = { keys: ['smith2020', 'doe2021'], text: 'e.g., @smith2020; @doe2021', prefixes: ['e.g.,', ''] };
+    const run = { keys: ['smith2020', 'doe2021'], text: 'e.g., @smith2020; @doe2021', modifiers: [{ prefix: 'e.g.,' }, {}] };
     const csl = extractCsl(generateCitation(run, makeEntries(), undefined, new Set(), new Map()).xml);
     expect(csl.citationItems[0].prefix).toBe('e.g.,');
     expect(csl.citationItems[1].prefix).toBeUndefined();
@@ -992,15 +988,15 @@ describe('citation prefixes', () => {
   });
 
   it('keeps the prefix in plain text for missing keys', () => {
-    const run = { keys: ['john'], text: 'TODO ask @john', prefixes: ['TODO ask'] };
+    const run = { keys: ['john'], text: 'TODO ask @john', modifiers: [{ prefix: 'TODO ask' }] };
     const result = generateCitation(run, makeEntries());
     expect(result.xml).toContain('[TODO ask @john]');
     expect(result.missingKeys).toEqual(['john']);
   });
 
   it('fallback text: prefix precedes the author, or the year when suppressed', () => {
-    const prefixes = ['e.g.,', 'cf.'];
-    expect(generateFallbackText(['smith2020', 'doe2021'], makeEntries(), undefined, new Set(['doe2021']), prefixes))
+    const modifiers = [{ prefix: 'e.g.,' }, { prefix: 'cf.', suppressed: true }];
+    expect(generateFallbackText(['smith2020', 'doe2021'], makeEntries(), modifiers))
       .toBe('(e.g., Smith 2020; cf. 2021)');
   });
 });
@@ -1543,7 +1539,7 @@ describe('BibTeX names with groups', () => {
       return fastestRun(() => {
         const entries = parseBibtex(source);
         let last = '';
-        for (let i = 0; i < n; i++) last = generateFallbackText(['k'], entries, undefined, undefined, ['p' + i]);
+        for (let i = 0; i < n; i++) last = generateFallbackText(['k'], entries, [{ prefix: 'p' + i }]);
         expect(last).toBe('(p' + (n - 1) + ' Doe 2000)');
       });
     };
@@ -1855,5 +1851,46 @@ describe('a name list ending and others', () => {
   it('keeps the name others in the item a Zotero field holds', async () => {
     const { xml } = await exported('chicago-author-date', book('Doe, Jane and others'));
     expect(extractCsl(xml).citationItems[0].itemData.author).toEqual([{ family: 'Doe', given: 'Jane' }, { family: 'others' }]);
+  });
+});
+
+describe('one source cited twice in the same group', () => {
+  const bibtex = '@book{a, author={Doe, Jane}, year={2020}, title={A Book}, zotero-uri={http://zotero.org/users/123/items/ABCDEFGH}}';
+  const markdown = '[see @a, p. 1; @missing; compare -@a, chap. 2, emphasis added]';
+
+  it('keeps each item with its own page, prefix and author setting after filtering missing keys', () => {
+    const run = parseMd(markdown)[0].runs[0];
+    const csl = extractCsl(generateCitation(run, parseBibtex(bibtex)).xml);
+    expect(csl.properties.plainCitation).toBe('(see Doe 2020, p. 1; compare 2020, chap. 2, emphasis added)');
+    expect(csl.citationItems[0]).toMatchObject({ label: 'page', locator: '1', prefix: 'see' });
+    expect(csl.citationItems[0]['suppress-author']).toBeUndefined();
+    expect(csl.citationItems[1]).toMatchObject({ label: 'chapter', locator: '2', prefix: 'compare', 'suppress-author': true });
+  });
+
+  it('keeps the written items when the citation text budget runs out', () => {
+    const run = parseMd(markdown)[0].runs[0];
+    const csl = extractCsl(generateCitation(run, parseBibtex(bibtex), undefined, undefined, undefined, undefined, undefined, undefined, { left: 0 }).xml);
+    expect(csl.properties.plainCitation).toBe(markdown.replace('@missing; ', ''));
+  });
+
+  it('imports a Word edit to just the second locator under the same Zotero key', async () => {
+    const text = 'See [@a, p. 1; -@a, p. 2].';
+    const { docx } = await convertMdToDocx(text, { bibtex });
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const { citationItems } = extractCsl(xml);
+    expect(citationItems[0].uris).toEqual(['http://zotero.org/users/123/items/ABCDEFGH']);
+    expect(citationItems[1].id).toBe(citationItems[0].id);
+    expect(citationItems[1].uris).toEqual(citationItems[0].uris);
+    zip.file('word/document.xml', xml.replace('&quot;locator&quot;:&quot;2&quot;', '&quot;locator&quot;:&quot;7&quot;'));
+    const imported = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(imported.markdown).toContain('See [@a, p. 1; -@a, p. 7].');
+    expect([...parseBibtex(imported.bibtex!).keys()]).toEqual(['a']);
+  });
+
+  it('keeps different locators and author settings in the text of a missing citation', async () => {
+    const text = 'See [@a; -@a, p. 2; @a, p. 3].';
+    const { docx } = await convertMdToDocx(text);
+    expect((await convertDocx(docx)).markdown).toContain(text);
   });
 });

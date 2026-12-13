@@ -685,21 +685,21 @@ describe('guards: citations main wrote as these already', () => {
     const bib = '@book{roe2019,\n  author = {Roe' + pua + ', Rick},\n  title = {A Book},\n  publisher = {Pub},\n  year = {2019}\n}\n';
     const puaEngine = createCiteprocEngine(parseBibtex(bib), STYLE)!;
     expect(renderCitationText(puaEngine, ['roe2019'])).toBe('(Roe' + pua + ' 2019)');
-    expect(renderCitationText(puaEngine, ['roe2019'], new Map([['roe2019', 'p. 2, see ' + pua]]))).toBe('(Roe' + pua + ' 2019, 2, see ' + pua + ')');
+    expect(renderCitationText(puaEngine, ['roe2019'], [{ locator: 'p. 2, see ' + pua }])).toBe('(Roe' + pua + ' 2019, 2, see ' + pua + ')');
     // Where the suffix's markup is then citeproc's, as Zotero shows it
-    expect(renderCitationText(puaEngine, ['roe2019'], new Map([['roe2019', 'p. 2, <i>sic</i>']]))).toBe('(Roe' + pua + ' 2019, 2, <i>sic</i>)');
+    expect(renderCitationText(puaEngine, ['roe2019'], [{ locator: 'p. 2, <i>sic</i>' }])).toBe('(Roe' + pua + ' 2019, 2, <i>sic</i>)');
     const plain = createCiteprocEngine(parseBibtex(BIB), STYLE)!;
-    expect(renderCitationText(plain, ['roe2019'], new Map([['roe2019', 'p. 2, <i>sic</i>']]))).toBe('(Roe 2019, 2, &#60;i&#62;sic&#60;/i&#62;)');
+    expect(renderCitationText(plain, ['roe2019'], [{ locator: 'p. 2, <i>sic</i>' }])).toBe('(Roe 2019, 2, &#60;i&#62;sic&#60;/i&#62;)');
   });
 
   it('shows the locator\'s text as written without a style', () => {
     const entries = parseBibtex(BIB);
-    const locators = new Map([['doe2020', 'chap. 2, emphasis added']]);
-    expect(generateFallbackText(['doe2020'], entries, locators)).toBe('(Doe 2020, chap. 2, emphasis added)');
+    const modifiers = [{ locator: 'chap. 2, emphasis added' }];
+    expect(generateFallbackText(['doe2020'], entries, modifiers)).toBe('(Doe 2020, chap. 2, emphasis added)');
   });
 
   it('writes a missing key\'s citation as its text', () => {
-    const result = generateCitation({ keys: ['nokey'], locators: new Map([['nokey', 'chap. 2, emphasis added']]), text: '@nokey, chap. 2, emphasis added' }, parseBibtex(BIB));
+    const result = generateCitation({ keys: ['nokey'], modifiers: [{ locator: 'chap. 2, emphasis added' }], text: '@nokey, chap. 2, emphasis added' }, parseBibtex(BIB));
     expect(result.xml).toContain('[@nokey, chap. 2, emphasis added]');
   });
 

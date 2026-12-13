@@ -7,8 +7,13 @@ import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { BibtexEntry, BibtexSourceRange, parseBibtexWithRaw, stripOuterBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } from '../citation-syntax';
-import { blankCodeRegions, computeCodeRegions, isInsideCodeRegion } from '../code-regions';
-import { Frontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
+import { blankCodeRegions, computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
+import { commentEnds } from '../inline-html-comments';
+import { citationSpanAt, criticSpanAt } from '../inline-syntax';
+import { isEscapedAt } from '../math-delimiters';
+import { citationTextParser } from '../md-to-docx-parse';
+import { notesAsText } from './notes-as-text';
+import { Frontmatter, maskFrontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
 import { scanCrossRefs } from './crossref-language';
 import { isForeignNetworkPath } from '../network-path';
 
@@ -20,7 +25,7 @@ import { isForeignNetworkPath } from '../network-path';
 
 const realpathNativeAsync = promisify(fs.realpath.native);
 
-/** The next match at or after `from` of /\[[^\]]*@[^\]]*]/: a [, the
+/** The next match at or after `from` of /\[[^\]]*@[^\]]*]/: an unescaped [, the
  *  first ] after it, and an @ between them, as [start, end) or undefined.
  *  A linear scan, as that regex, tried from each [, took cubic time on a
  *  run of [@ with no ]. Where a [ has no @ before its ], no [ before that ]
@@ -29,6 +34,11 @@ function nextCitationSegment(text: string, from: number): [number, number] | und
 	let open = text.indexOf('[', from);
 	let at = -2;
 	while (open !== -1) {
+		// CommonMark §2.4. An escaped opener can't claim a later citation.
+		if (isEscapedAt(text, open)) {
+			open = text.indexOf('[', open + 1);
+			continue;
+		}
 		const close = text.indexOf(']', open + 1);
 		if (close === -1) return undefined;
 		// The first @ after this [, looked up again only once it's behind
@@ -183,10 +193,38 @@ function outsideLiterals(usages: CitekeyUsage[], literals: Array<[number, number
 }
 
 export function scanCitationUsages(text: string): CitekeyUsage[] {
-	// Neutralize code regions so the bracket regex can't start matching from
-	// inside a code span (e.g. `[ ` [@a] — the `[` inside backticks must not
-	// anchor a bracket group that extends past the code span).
-	return outsideLiterals(scanBlankedCitationUsages(blankCodeRegions(text, computeCodeRegions(text))), literalCitations(text));
+	const source = notesAsText(maskFrontmatter(text));
+	return outsideLiterals(scanBlankedCitationUsages(source), literalCitations(text));
+}
+
+function citationRegions(source: string) {
+	// A comment can quote backticks, and code can quote comment openers.
+	// Only the first opener counts. Inline HTML comments stop at block
+	// boundaries (CommonMark §§4.6, 6.6).
+	const comments: CodeRegion[] = [];
+	const inline = { src: source, posMax: source.length };
+	let ends: Int32Array | undefined;
+	const regions = computeMarkdownRegions(source, {
+		includeTables: true, inlineBlocks: 'separate', html: 'all',
+		onInlineMarker(start, block) {
+			if (!block) return;
+			let end: number;
+			if (source[start] === '{') {
+				const span = criticSpanAt(inline, start);
+				if (span?.kind !== 'comment') return;
+				end = span.end;
+			} else {
+				if (!source.startsWith('<!--', start) || source.startsWith('<!-->', start) || source.startsWith('<!--->', start)) return;
+				const close = (ends ??= commentEnds(source))[start + 4];
+				if (close < 0 || close + 3 > block.end) return;
+				end = close + 3;
+			}
+			comments.push({ start, end });
+			return end;
+		},
+	});
+	const scanText = blankCodeRegions(source, [...regions.codeRegions, ...regions.htmlRegions, ...comments]);
+	return { regions, scanText };
 }
 
 /**
@@ -195,10 +233,26 @@ export function scanCitationUsages(text: string): CitekeyUsage[] {
  * line in that case. Read each line's items as export does, including
  * punctuation and non-ASCII letters, with offsets in the original text.
  */
-function scanBlankedCitationUsages(scanText: string): CitekeyUsage[] {
+function scanBlankedCitationUsages(source: string): CitekeyUsage[] {
+	const { regions, scanText } = citationRegions(source);
+	const md = citationTextParser();
+	const state = new md.inline.State(source, md, { references: regions.linkDefinitions }, []);
 	const usages: CitekeyUsage[] = [];
 	for (let found = nextCitationSegment(scanText, 0); found; found = nextCitationSegment(scanText, found[1])) {
 		const inner = scanText.slice(found[0] + 1, found[1] - 1);
+		const open = found[0] + citationStart(inner, 0);
+		const block = regionAt(open, regions.inlineBlocks);
+		// A link definition has no inline block of its own (CommonMark §4.7),
+		// so its own items aren't citations, but a bracket left open in it
+		// can run into a later block's: read on line by line, keeping only
+		// the items in an inline block.
+		// Ask export about a complete prefixed group, using its original
+		// text so a code span in the prefix still counts as formatting.
+		// Preserve the line-by-line recovery below across block boundaries.
+		if (block && found[1] <= block.end) {
+			if (isEscapedAt(source, open)) continue;
+			if (!/^-?@/.test(source.slice(open + 1, open + 3)) && citationSpanAt(state, open, false, true) !== found[1] - 1) continue;
+		}
 		let offset = found[0] + 1;
 		for (const line of inner.split(/[\r\n]/)) {
 			const start = offset;
@@ -212,6 +266,7 @@ function scanBlankedCitationUsages(scanText: string): CitekeyUsage[] {
 			for (const item of items) {
 				if (item.markStart === -1 || !item.key) continue;
 				const keyStart = start + from + item.itemStart + item.keyStart;
+				if (!block && !regionAt(keyStart, regions.inlineBlocks)) continue;
 				usages.push({ key: item.key, keyStart, keyEnd: keyStart + item.key.length });
 			}
 		}

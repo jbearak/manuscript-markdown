@@ -298,8 +298,8 @@ describe('renderCitationText', () => {
     const entries = parseBibtex(SAMPLE_BIBTEX);
     const engine = createCiteprocEngine(entries, 'apa');
 
-    const locators = new Map([['smith2020effects', 'p. 15']]);
-    const text = renderCitationText(engine, ['smith2020effects'], locators);
+    const modifiers = [{ locator: 'p. 15' }];
+    const text = renderCitationText(engine, ['smith2020effects'], modifiers);
     expect(text).toBeDefined();
     expect(text).toContain('15');
   });
@@ -309,7 +309,7 @@ describe('renderCitationText', () => {
     const engine = createCiteprocEngine(entries, 'apa');
     const keys = ['smith2020effects', 'jones2019urban'];
 
-    const prefixed = renderCitationText(engine, keys, undefined, undefined, ['e.g.,', '']);
+    const prefixed = renderCitationText(engine, keys, [{ prefix: 'e.g.,' }, {}]);
     expect(prefixed).toBe('(e.g., Smith, 2020; Jones &#38; Lee, 2019)');
     // The engine's own sort is restored for later clusters.
     expect(renderCitationText(engine, keys)).toBe('(Jones &#38; Lee, 2019; Smith, 2020)');
@@ -378,7 +378,6 @@ describe('generateCitation with citeproc', () => {
 
     const run = {
       keys: ['smith2020effects'],
-      locators: new Map<string, string>(),
       text: 'smith2020effects',
     };
 
@@ -395,7 +394,6 @@ describe('generateCitation with citeproc', () => {
 
     const run = {
       keys: ['smith2020effects'],
-      locators: new Map<string, string>(),
       text: 'smith2020effects',
     };
 

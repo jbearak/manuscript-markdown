@@ -750,7 +750,7 @@ describe('citation text budget', () => {
     popups.text.left = 0;
     const renderCluster = spyOn(citations.engine!, 'makeCitationCluster');
     try {
-      const cluster = { keys: ['doe2019', 'missing'], text: '', locators: new Map([['doe2019', 'p. 2']]) };
+      const cluster = { keys: ['doe2019', 'missing'], text: '', modifiers: [{ locator: 'p. 2' }, {}] };
       expect(citationHtml(cluster, citations, popups)).toContain('>[@doe2019, p. 2] [@missing]<');
       expect(renderCluster).not.toHaveBeenCalled();
       expect(citationHtml(cluster, citations)).toContain('Doe, 2019');
@@ -766,7 +766,7 @@ describe('citation text budget', () => {
     const citations = previewCitations('[@doe2019]', DOC_PATH, citationOptions());
     const renderCluster = spyOn(citations.engine!, 'makeCitationCluster').mockReturnValue('x'.repeat(MAX_DOCUMENT_CITATION_TEXT / 2));
     try {
-      const cite = (page: string) => citations.shown({ keys: ['doe2019'], text: '', locators: new Map([['doe2019', page]]) });
+      const cite = (page: string) => citations.shown({ keys: ['doe2019'], text: '', modifiers: [{ locator: page }] });
       cite('1');
       cite('2');
       cite('2');
@@ -798,7 +798,7 @@ describe('citation text budget', () => {
 });
 
 describe('a key cited again in one citation', () => {
-  test('takes its locator at its first item only, in export and the preview, as it was written again at each', async () => {
+  test('writes a long locator only where given, in export and the preview', async () => {
     const locator = 'p. ' + '1'.repeat(10_000);
     const markdown = '[@smith2020, ' + locator + '; ' + Array(200).fill('@smith2020').join('; ') + ']\n';
     const html = render(markdown);
@@ -807,4 +807,14 @@ describe('a key cited again in one citation', () => {
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     expect(xml.length).toBeLessThan(200_000);
   });
+});
+
+test('preview and Word distinguish the pages of a repeated citation in successive groups', async () => {
+  const markdown = 'See [@doe2019, p. 1; -@doe2019, p. 2].\n\nSee [@doe2019, p. 3; -@doe2019, p. 2].';
+  const preview = previewParts(render(markdown));
+  expect(preview.paragraphs).toEqual((await wordParts(markdown)).paragraphs);
+  expect(preview.paragraphs[0]).toContain('p. 1');
+  expect(preview.paragraphs[0]).toContain('p. 2');
+  expect(preview.paragraphs[1]).toContain('p. 3');
+  expect(preview.paragraphs[1]).toContain('p. 2');
 });
