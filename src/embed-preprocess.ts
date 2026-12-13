@@ -1,7 +1,6 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
-import { LineMap } from './preview/line-map';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
 import { realpathSync } from 'fs';
@@ -220,8 +219,8 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
     for (const row of headerRows) {
       html += '<tr>';
       for (const cell of row.cells) {
-        const attrs = cellAttrs(cell);
-        html += '<th' + attrs + '>' + renderRuns(cell.runs, countBreaks) + '</th>';
+        const content = renderRuns(cell.runs, countBreaks);
+        html += '<th' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</th>';
       }
       html += '</tr>';
     }
@@ -233,8 +232,8 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
     for (const row of bodyRows) {
       html += '<tr>';
       for (const cell of row.cells) {
-        const attrs = cellAttrs(cell);
-        html += '<td' + attrs + '>' + renderRuns(cell.runs, countBreaks) + '</td>';
+        const content = renderRuns(cell.runs, countBreaks);
+        html += '<td' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</td>';
       }
       html += '</tr>';
     }
@@ -337,6 +336,20 @@ function tagEmbeddedTables(html: string, index: number, path: string): { output:
   return { output: output + html.slice(from), cells };
 }
 
+/** Read only directives export expands. A standalone comment can be an
+ * embed, one in a code or HTML block cannot (CommonMark §§4.4–4.6).
+ * In a list the expansion must leave the following blocks in place. */
+export function embedReader(lines: string[]) {
+  let literal: LiteralLines | undefined;
+  return (line: number) => {
+    const directive = parseEmbedDirective(lines[line]);
+    if (!directive) return null;
+    literal ??= literalLines(lines);
+    const where = literal.at(line);
+    return (where === undefined || where === 'alone') && literal.inPlace(line) ? directive : null;
+  };
+}
+
 /**
  * Preprocess embeds and track which directives were expanded.
  * Each expanded table gets a `data-embed-idx` attribute for round-trip tracking.
@@ -351,20 +364,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   let i = 0;
   let embedIdx = startIdx;
   const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
-  // The code blocks markdown-it reads and the HTML blocks export writes as
-  // text, whose lines hold no directive, found once, at the first line that
-  // reads as one (see literalLines)
-  let literal: LiteralLines | undefined;
-
+  const read = embedReader(lines);
   while (i < lines.length) {
-    // Check for embed directive
-    const trimmed = lines[i].trim();
-    const directive = parseEmbedDirective(trimmed);
-    // A directive is an HTML block of its own, which export would write as
-    // a comment. Not one in a list item an embed would end before a block
-    // that only the item's end closes, which would go on past it
-    const where = directive && (literal ??= literalLines(lines)).at(i);
-    if (directive && (where === undefined || where === 'alone') && literal!.inPlace(i)) {
+    const directive = read(i);
+    if (directive) {
+      const trimmed = lines[i].trim();
       embedDirectives.push(trimmed);
       const textBefore = budget.text;
       // A file's line ends as markdown-it reads them, as \n, as the document
@@ -769,23 +773,4 @@ function gridTableDataToHtml(data: GridTableData, env: TableEnvironment): string
 
   html += '</table>';
   return html;
-}
-
-// ---------------------------------------------------------------------------
-// WithMap variant for preview scroll sync
-// ---------------------------------------------------------------------------
-
-/**
- * Preprocess embeds and return a LineMap tracking the line expansion.
- * Use the source lines export tracks as it expands the embeds. Adjacent
- * tables need separate anchors even when no unchanged line separates them.
- */
-export function preprocessEmbedsWithMap(
-  src: string,
-  resolver: EmbedResolver,
-  documentPath: string,
-  options?: EmbedOptions,
-): { output: string; map: LineMap } {
-  const { output, lines } = preprocessEmbedsTracked(src, resolver, documentPath, 0, options);
-  return { output, map: LineMap.fromLineMappings(lines) };
 }

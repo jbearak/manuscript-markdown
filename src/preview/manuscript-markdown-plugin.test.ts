@@ -4120,3 +4120,22 @@ describe('comment text budget', () => {
     }
   });
 });
+
+it('reads embeds in each note independently of frontmatter and an unfinished body fence', () => {
+  const text = [
+    '---', 'title: |', '  <!-- embed: example.csv -->', '---', '',
+    'See[^a] and [^b].', '',
+    '[^a]: <!-- embed: first.csv -->', '',
+    '[^b]: Second', '', '    <!-- embed: next.csv -->', '',
+    '~~~', 'draft',
+  ].join('\r\n');
+  const resolver = makeEmbedResolver({
+    '/doc/example.csv': 'Example', '/doc/first.csv': 'First', '/doc/next.csv': 'Next',
+  });
+  const html = renderWithEmbedSetup(text, resolver, undefined, '/doc/a.md');
+  expect(html).not.toContain('<th>Example</th>');
+  expect(html).toContain('data-line="7"><table data-embed-idx="0"');
+  expect(html).toContain('data-line="11"><table data-embed-idx="1"');
+  expect(html).toContain('<th>First</th>');
+  expect(html).toContain('<th>Next</th>');
+});

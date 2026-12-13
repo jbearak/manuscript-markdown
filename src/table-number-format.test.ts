@@ -1091,3 +1091,18 @@ describe('a pipe table as markdown-it reads it', () => {
   });
 });
 
+
+test('keeps dates with times, fractional seconds and time ranges beside rounded results', async () => {
+  const times = ['2025-12-26 12:30', '12/24/2025 10:20:15', '12:30–13:30', '12:30:42.25'];
+  const table = '| When | Rate |\r\n|---|---|\r\n' + times.map(t => '| ' + t + ' | 1.22 |').join('\r\n');
+  const { output } = formatTableNumbers(table, { digits: 1 });
+  expect(output).toBe(table.replaceAll('1.22', '1.2'));
+  const markdown = '---\ntable-digits: 1\n---\n\n' + table;
+  const { renderWithPlugin } = await import('./test-helpers');
+  const html = renderWithPlugin(markdown);
+  const back = await convertDocx((await convertMdToDocx(markdown)).docx);
+  for (const time of times) {
+    expect(html).toContain(time);
+    expect(back.markdown).toContain(time);
+  }
+});

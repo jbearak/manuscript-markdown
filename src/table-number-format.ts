@@ -322,7 +322,9 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
 		return text;
 	}
   if (/^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s*$/.test(text)) return text;
-  if (/^\s*\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:\s*[AP]M)?\s*$/i.test(text)) return text;
+  // A clock time can be part of a timestamp or an interval. Formatting
+  // its individual numbers would also pad the year, month and day.
+  if (/\b\d{1,2}:\d{2}\b/.test(text)) return text;
   const remainder = text.replace(NUMERIC_TOKEN_RE, '');
   if (!ALLOWED_REMAINDER_RE.test(remainder)) return text;
   let output = '';

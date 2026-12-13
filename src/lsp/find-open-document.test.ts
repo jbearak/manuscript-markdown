@@ -31,3 +31,17 @@ describe('findOpenDocumentForPath', () => {
 		expect(await findOpenDocumentForPath(openDocuments([other, 'untitled:Untitled-1']), fsPath)).toBeUndefined();
 	});
 });
+
+test('a workspace search checks each open path once, including alternate URI spellings', async () => {
+	const paths = Array.from({ length: 64 }, (_, i) => path.resolve('/no-such-dir/paper:' + i + '.bib'));
+	const uris = paths.map(file => pathToFileURL(file).href.replace('paper:', 'paper%3A'));
+	let reads = 0;
+	const docs = new Map(uris.map(uri => [uri, { get uri() { reads++; return uri; } }]));
+	const documents = { all: () => [...docs.values()], get: (uri: string) => docs.get(uri) };
+	const index = {};
+	for (const file of paths) {
+		expect(await findOpenDocumentForPath(documents, file, index)).toBe(docs.get(pathToFileURL(file).href.replace('paper:', 'paper%3A')));
+		expect(await findOpenDocumentForPath(documents, file + '.other', index)).toBeUndefined();
+	}
+	expect(reads).toBeLessThanOrEqual(2 * paths.length);
+});

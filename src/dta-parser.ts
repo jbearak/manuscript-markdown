@@ -11,7 +11,7 @@ import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
 import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
-import { embedLineBreaks, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
@@ -106,7 +106,7 @@ export function parseDta(
     for (const row of headerRows) {
       parts.push('<tr>');
       for (const cell of row) {
-        parts.push('<th' + sourceAttrs(cell) + '>' + cell.html + '</th>');
+        parts.push('<th' + sourceAttrs(cell) + embedWhitespaceStyle(cell.html) + '>' + cell.html + '</th>');
       }
       parts.push('</tr>');
     }
@@ -118,7 +118,7 @@ export function parseDta(
     for (const row of bodyRows) {
       parts.push('<tr>');
       for (const cell of row) {
-        parts.push('<td' + sourceAttrs(cell) + '>' + cell.html + '</td>');
+        parts.push('<td' + sourceAttrs(cell) + embedWhitespaceStyle(cell.html) + '>' + cell.html + '</td>');
       }
       parts.push('</tr>');
     }

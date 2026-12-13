@@ -1089,3 +1089,31 @@ describe('worksheet selectors', () => {
       .toEqual({ path: 'a.xlsx', sheet: 'OBrien', range: 'B2:B2', headers: 0 });
   });
 });
+
+it('keeps indentation, repeated spaces and tabs in embedded data, including after line breaks', async () => {
+  const { writeDta } = await import('@jbearak/dta-parser');
+  const { convertMdToDocx } = await import('./md-to-docx');
+  const JSZip = (await import('jszip')).default;
+  const text = '  East  branch \n South\tA & B ';
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Group'], [text]]), 'Data');
+  const embedResolver = makeTestResolver({
+    '/doc/data.csv': 'Group\n"' + text + '"',
+    '/doc/data.tsv': 'Group\n"' + text + '"',
+    '/doc/data.xlsx': new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })),
+    '/doc/data.dta': writeDta({ variables: [{ name: 'Group', type: 'strL', values: [text] }] }),
+  });
+  const documentPath = '/doc/file.md';
+  const markdown = 'Before\n\n' + ['csv', 'tsv', 'xlsx', 'dta'].map(ext => '<!-- embed: data.' + ext + ' -->').join('\n\n');
+  const { docx } = await convertMdToDocx(markdown, { embedResolver, documentPath });
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  for (const part of ['>  East  branch </w:t>', '> South</w:t>', '<w:tab/>', '>A &amp; B </w:t>']) {
+    expect(xml.split(part)).toHaveLength(5);
+  }
+  expect(preprocessEmbeds(markdown, embedResolver, documentPath).match(/white-space: pre-wrap/g)).toHaveLength(4);
+  zip.file('word/document.xml', xml.replace('Before', 'Edited'));
+  const { convertDocx } = await import('./converter');
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.markdown.trim()).toBe(markdown.replace('Before', 'Edited'));
+});

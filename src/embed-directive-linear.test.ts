@@ -34,11 +34,17 @@ describe('embed directives read in linear time', () => {
   test('findEmbedPathRanges places the path as the regex did', () => {
     fc.assert(fc.property(line, l => {
       const ranges = findEmbedPathRanges(l);
+      // The regex compares a single line. A lone CR splits two lines,
+      // as LF does (CommonMark §2.1).
+      if (l.includes('\r')) {
+        expect(ranges).toEqual(findEmbedPathRanges(l.replaceAll('\r', '\n')));
+        return;
+      }
       if (!parseEmbedDirective(l.trim())) { expect(ranges).toEqual([]); return; }
       // Not where the regex, failing at the directive's start, would match
       // from a second <!-- in its path, which the scan doesn't try
       if (l.indexOf('<!--', 1) >= 0) return;
-      // Nor in code, which it skips (as a tab after a \r starts)
+      // Nor in code, which it skips
       if (computeCodeRegions(l).length > 0) return;
       const m = l.match(OLD_PATH_RE);
       const pathText = m ? (m[1] ?? m[2] ?? m[3]) : undefined;
