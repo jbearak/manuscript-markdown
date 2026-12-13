@@ -1,5 +1,6 @@
 import type * as vscode from 'vscode';
-import { blankCodeRegions, computeCodeRegions, overlapsCodeRegion } from './code-regions';
+import { documentCodeRegions } from './lsp/notes-as-text';
+import { blankCodeRegions, overlapsCodeRegion } from './code-regions';
 import { navigationMatches } from './navigation-matches';
 
 // Combined pattern for all Manuscript Markdown syntax in a single regex
@@ -52,7 +53,7 @@ export function changeCommands({ window, Range, Selection }: Pick<typeof vscode,
 		if (cached?.version === document.version) return cached.ranges;
 
 		const text = document.getText();
-		const codeRegions = computeCodeRegions(text);
+		const codeRegions = documentCodeRegions(text);
 		// Filtering only after the scan let an opener in a code example
 		// consume a real change's closer and hide both from navigation.
 		const source = blankCodeRegions(text, codeRegions);

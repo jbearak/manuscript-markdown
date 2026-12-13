@@ -48,7 +48,7 @@ import {
 	getDefaultHighlightColor,
 } from './highlight-colors';
 import { setDefaultColorScheme } from './alert-colors';
-import { computeCodeRegions } from './code-regions';
+import { documentCodeRegions } from './lsp/notes-as-text';
 import {
 	resolveBibliographyWritePathForOutput,
 	resolveDocumentBibliography,
@@ -1075,7 +1075,7 @@ export function activate(context: vscode.ExtensionContext) {
 		// spans or fenced code blocks). This is done at the call site so that
 		// extractAllDecorationRanges remains code-region-agnostic and preserves parity
 		// with the standalone extraction functions (extractHighlightRanges, etc.).
-		dropRangesInCode(all, computeCodeRegions(text));
+		dropRangesInCode(all, documentCodeRegions(text));
 
 		// Clear all decoration types, then set those with ranges
 		for (const [key, decType] of decorationTypes) {

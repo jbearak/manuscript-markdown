@@ -1,3 +1,4 @@
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -1255,4 +1256,28 @@ describe('a bracket left open in a link definition', () => {
 		const text = '[site]: /url "see [@draft"\n[@real]\n';
 		expect(scanCitationUsages(text).map(usage => usage.key)).toEqual(['real']);
 	});
+});
+
+test('successive bibliography keys reuse every open chapter, until edited or reopened', () => {
+	const body = Array.from({ length: 128 }, (_, i) => 'See [@key' + i + '].\n\n').join('');
+	let reads = 0;
+	const chapters = Array.from({ length: 6 }, (_, i) => {
+		const doc = TextDocument.create('file:///' + i + '.md', 'markdown', 1, '# Chapter ' + i + '\n\n' + body);
+		return new Proxy(doc, {
+			get(target, prop) {
+				if (prop === 'getText') return () => { reads++; return target.getText(); };
+				return Reflect.get(target, prop);
+			},
+		});
+	});
+	for (let i = 0; i < 128; i++) {
+		for (const doc of chapters) expect(findUsagesForKey(doc, 'key' + i)).toHaveLength(1);
+	}
+	expect(reads).toBe(chapters.length);
+	const first = chapters[0];
+	TextDocument.update(first, [{ text: '[@new]' }], 2);
+	expect(findUsagesForKey(first, 'key0')).toEqual([]);
+	expect(findUsagesForKey(first, 'new')[0].keyStart).toBe(2);
+	const reopened = TextDocument.create(first.uri, 'markdown', 2, 'After [@new]');
+	expect(findUsagesForKey(reopened, 'new')[0].keyStart).toBe(8);
 });

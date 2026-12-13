@@ -7,12 +7,12 @@ import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { BibtexEntry, BibtexSourceRange, parseBibtexWithRaw, stripOuterBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } from '../citation-syntax';
-import { blankCodeRegions, computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
+import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
 import { commentEnds } from '../inline-html-comments';
 import { citationSpanAt, criticSpanAt } from '../inline-syntax';
 import { isEscapedAt } from '../math-delimiters';
 import { citationTextParser } from '../md-to-docx-parse';
-import { notesAsText } from './notes-as-text';
+import { documentCodeRegions, notesAsText } from './notes-as-text';
 import { Frontmatter, maskFrontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
 import { scanCrossRefs } from './crossref-language';
 import { isForeignNetworkPath } from '../network-path';
@@ -328,22 +328,35 @@ interface Citations {
 
 const recentCitations = new LruCache<string, Citations>(4);
 
-function citationsOf(text: string): Citations {
-	let citations = recentCitations.get(text);
+// Find References visits every chapter sharing the bibliography in the
+// same order on each search. Once that exceeds the recent-text cache,
+// every lookup evicts the next one. Keep an open chapter's positions for
+// its own lifetime. Reopening the same URI creates a new TextDocument.
+const openCitations = new WeakMap<TextDocument, { version: number; citations: Citations }>();
+
+function citationsOf(source: string | TextDocument): Citations {
+	if (typeof source !== 'string') {
+		const cached = openCitations.get(source);
+		if (cached?.version === source.version) return cached.citations;
+		const citations = { ordered: scanCitationUsages(source.getText()) };
+		openCitations.set(source, { version: source.version, citations });
+		return citations;
+	}
+	let citations = recentCitations.get(source);
 	if (!citations) {
-		citations = { ordered: scanCitationUsages(text) };
-		recentCitations.set(text, citations);
+		citations = { ordered: scanCitationUsages(source) };
+		recentCitations.set(source, citations);
 	}
 	return citations;
 }
 
-export function findCitekeyAtOffset(text: string, offset: number): string | undefined {
-	if (offset < 0 || offset >= text.length) return undefined;
-	return keyAt(citationsOf(text).ordered, offset, true);
+export function findCitekeyAtOffset(source: string | TextDocument, offset: number): string | undefined {
+	if (offset < 0 || offset >= (typeof source === 'string' ? source : source.getText()).length) return undefined;
+	return keyAt(citationsOf(source).ordered, offset, true);
 }
 
-export function findUsagesForKey(text: string, key: string): CitekeyUsage[] {
-	const citations = citationsOf(text);
+export function findUsagesForKey(source: string | TextDocument, key: string): CitekeyUsage[] {
+	const citations = citationsOf(source);
 	if (!citations.byKey) {
 		citations.byKey = new Map();
 		for (const usage of citations.ordered) {
@@ -371,7 +384,7 @@ export function getCompletionContextAtOffset(text: string, offset: number): Comp
 	}
 	// After the @, which most offsets have none at: the code regions are
 	// read from the whole text, and the editor asks at each character typed
-	if (isInsideCodeRegion(offset, computeCodeRegions(text))) {
+	if (isInsideCodeRegion(atOffset, documentCodeRegions(text))) {
 		return undefined;
 	}
 	if (!isInsideCitationSegmentAtOffset(text, atOffset) && !isBareCitationContext(text, atOffset)) {

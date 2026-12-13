@@ -1408,8 +1408,10 @@ export function compareNoteLabels(a: string, b: string): number {
 /** Extract footnote definitions from the markdown source and return cleaned
  *  markdown, and for each of its lines, and one past the last, the line of
  *  the source it comes from (see line-map.ts), and the line each
- *  definition starts on, whose body's lines follow it, one for each */
-export function extractFootnoteDefinitions(markdown: string): { cleaned: string; definitions: Map<string, string>; lines: LineMap; starts: Map<string, number> } {
+ *  definition starts on, whose body's lines follow it, one for each.
+ *  The editor needs each occurrence, even before another definition of
+ *  the same label replaces it in the map. */
+export function extractFootnoteDefinitions(markdown: string, onDefinition?: (label: string, body: string, line: number) => void): { cleaned: string; definitions: Map<string, string>; lines: LineMap; starts: Map<string, number> } {
   const definitions = new Map<string, string>();
   const starts = new Map<string, number>();
   // Its line ends are \n alone (see normalizeNewlines), as convertMdToDocx
@@ -1444,7 +1446,9 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
 
   function finishDefinition() {
     if (currentLabel !== undefined) {
-      definitions.set(currentLabel, currentBody.join('\n'));
+      const body = currentBody.join('\n');
+      definitions.set(currentLabel, body);
+      onDefinition?.(currentLabel, body, starts.get(currentLabel)!);
       currentLabel = undefined;
       currentBody = [];
     }
