@@ -1523,12 +1523,18 @@ function associateCommentsRule(state: StateCore): void {
   for (const blockToken of state.tokens) {
     if (blockToken.type !== 'inline' || !blockToken.children) continue;
     const children = blockToken.children;
-    children.forEach((child, at) => {
-      if (child.type === 'manuscript_markdown_comment_open' && child.meta?.id && child.meta?.commentText) {
-        const { texts } = repliesAfter(children, matchingCommentClose(children, at));
-        commentIdMap.set(child.meta.id, [child.meta.commentText, ...texts].join('\n'));
-      }
-    });
+    for (let at = 0; at < children.length; at++) {
+      const child = children[at];
+      if (child.type !== 'manuscript_markdown_comment_open') continue;
+      // A body quoted inside another comment is its text, even if its
+      // ID also occurs in the manuscript. Skip the whole comment.
+      at = matchingCommentClose(children, at);
+      if (!child.meta?.id) continue;
+      const { texts, end } = repliesAfter(children, at);
+      const thread = [child.meta.commentText, ...texts].filter(Boolean).join('\n');
+      if (thread) commentIdMap.set(child.meta.id, thread);
+      at = end;
+    }
   }
 
   // Pass 2: Pair range markers with matching comments into ranges. An end
@@ -1593,17 +1599,17 @@ function associateCommentsRule(state: StateCore): void {
 
         const closeIdx = matchingCommentClose(children, i);
 
-        // Empty comment — remove silently
-        if (commentText.length === 0) {
-          i = closeIdx + 1;
-          continue;
-        }
-
         // ID-based comment — already handled by Pass 2, just remove tokens,
         // and those of the replies right after it, which Pass 1 gave its ID
         if (commentId) {
           i = repliesAfter(children, closeIdx).end + 1;
           replyTo = undefined;
+          continue;
+        }
+
+        // Empty comment — remove silently
+        if (commentText.length === 0) {
+          i = closeIdx + 1;
           continue;
         }
 

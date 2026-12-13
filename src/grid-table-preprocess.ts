@@ -1,6 +1,7 @@
 // Shared grid table preprocessing — used by both md-to-docx and the preview plugin.
 
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, type MarkdownRegions } from './code-regions';
+import { criticSpanAt } from './inline-syntax';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;
@@ -339,7 +340,26 @@ function gridLine(line: string, boundaries: number[]): GridLine {
     offset += ch.length;
   }
   const at = (columns: Map<number, number>) => boundaries.map(b => columns.get(b) ?? -1);
-  return { chars, columns, pipes, display: at(display), index: at(index) };
+  const result = { chars, columns, pipes, display: at(display), index: at(index) };
+  // Adding a comment can move the next divider past its border's +.
+  // Keep aligned rows as written. On a shifted row, prefer the pipes
+  // outside complete comments when they account for every divider.
+  if (pipes.length > boundaries.length && line.includes('>>') && !fitsLine(result, result.display) && !fitsLine(result, result.index)) {
+    const state = { src: line, posMax: line.length };
+    const inside = new Set<number>();
+    computeMarkdownRegions(line, {
+      onInlineMarker(start) {
+        const span = criticSpanAt(state, start);
+        if (span?.kind !== 'comment') return;
+        for (let i = span.contentStart; i < span.contentEnd; i++) {
+          if (line[i] === '|') inside.add(index.get(i)!);
+        }
+        return span.end;
+      },
+    });
+    if (pipes.length - inside.size === boundaries.length) result.pipes = pipes.filter(pipe => !inside.has(pipe.k));
+  }
+  return result;
 }
 
 /** Both edges must be the outer pipes. A pipe inside the last cell can

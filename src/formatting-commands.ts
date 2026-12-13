@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { documentTables, tableSeparatorIndex, wrapCodeBlock, type TextTransformation } from './formatting';
+import { documentTables, firstTableInRange, tableSeparatorIndex, wrapCodeBlock, type TextTransformation } from './formatting';
 import { MAX_PADDED_TABLE_CHARS } from './converter';
 
 type Formatter = (text: string, range: vscode.Range, document: vscode.TextDocument) => TextTransformation;
@@ -73,6 +73,22 @@ export function formattingCommands({ window, EndOfLine, Range, Selection }: Pick
 		));
 	}
 
+	function applyComment(format: (text: string, author: string | null, pipeCell: boolean) => TextTransformation, author: string | null) {
+		// All selections use the same original document. A comment follows
+		// the selection, so its separator goes on the selection's last line.
+		let tables: ReturnType<typeof documentTables> | undefined;
+		return applyFormatting((text, range, doc) => {
+			if (!author) return format(text, author, false);
+			if (!tables) {
+				const source = doc.getText();
+				tables = source.includes('|') ? documentTables(source.split(/\r\n?|\n/)) : [];
+			}
+			const line = range.end.line;
+			const table = firstTableInRange(tables, line, line);
+			return format(text, author, !!table && table.separator !== line);
+		});
+	}
+
 	function applyCodeBlockFormatting(): Promise<void> {
 		return applyFormatting((text, range, doc) => {
 			// Keep both fences on lines of their own, including when the
@@ -124,5 +140,5 @@ export function formattingCommands({ window, EndOfLine, Range, Selection }: Pick
 		}, lines);
 	}
 
-	return { applyFormatting, applyCodeBlockFormatting, applyLineBasedFormatting, applyTableFormatting };
+	return { applyComment, applyFormatting, applyCodeBlockFormatting, applyLineBasedFormatting, applyTableFormatting };
 }

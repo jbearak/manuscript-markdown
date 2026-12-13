@@ -19,6 +19,7 @@ const recent = new LruCache<string, Comments>(4);
 function codeOutsideComments(src: string, comments?: Comments) {
 	const state = { src, posMax: src.length };
 	return computeMarkdownRegions(src, {
+		inlineBlocks: 'separate',
 		onInlineMarker(at) {
 			const span = criticSpanAt(state, at);
 			if (span?.kind === 'comment') {

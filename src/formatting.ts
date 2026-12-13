@@ -1,11 +1,12 @@
 import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table-parser';
 import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
-import { citationTextParser } from './md-to-docx-parse';
+import { citationTextParser, extractFootnoteDefinitions } from './md-to-docx-parse';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { gridCellText, separatorAlign, type TableAlign } from './grid-table-preprocess';
+import { gridCellText, preprocessGridTablesWithSourceMap, separatorAlign, type TableAlign } from './grid-table-preprocess';
 import { maxOf } from './arrays';
-import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
+import { preprocessCriticMarkupWithLines } from './critic-markup';
+import { maskFrontmatter } from './frontmatter';
 import { hasNonXmlCharacter } from './xml-parser';
 
 export interface TextTransformation {
@@ -17,9 +18,13 @@ export function wrapColoredHighlight(text: string, color: string): TextTransform
   return { newText: '==' + text + '=={' + color + '}' };
 }
 
-function buildCommentAuthorPrefix(authorName?: string | null): string {
+function buildCommentAuthorPrefix(authorName?: string | null, pipeCell = false): string {
   const trimmed = authorName?.trim();
-  return trimmed ? '@' + trimmed + ' | ' : '';
+  if (!trimmed) return '';
+  const prefix = '@' + trimmed + ' | ';
+  // GFM §4.10, example 200. Escape only the inserted pipes. The
+  // selection can already contain escaped pipes of its own.
+  return pipeCell ? prefix.replaceAll('|', '\\|') : prefix;
 }
 
 /**
@@ -143,9 +148,9 @@ export function formatHeading(text: string, level: number): TextTransformation {
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with highlight and comment, cursor positioned in comment
  */
-export function highlightAndComment(text: string, authorName?: string | null): TextTransformation {
+export function highlightAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const highlighted = `{==${text}==}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = highlighted + `{>>${authorPrefix}<<}`;
   const cursorOffset = highlighted.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -164,14 +169,14 @@ let lastCommentId = 0;
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with ID-based comment syntax, cursor positioned in comment
  */
-export function highlightAndCommentWithId(text: string, authorName?: string | null): TextTransformation {
+export function highlightAndCommentWithId(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   // One command can create several comments in the same millisecond.
   // Word export writes only one body per ID.
   lastCommentId = Math.max(Date.now(), lastCommentId + 1);
   const id = lastCommentId.toString(36);
   const rangeStart = `{#${id}}`;
   const rangeEnd = `{/${id}}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const commentBody = `{#${id}>>${authorPrefix}<<}`;
   const withComment = rangeStart + text + rangeEnd + commentBody;
   const cursorOffset = rangeStart.length + text.length + rangeEnd.length + `{#${id}>>`.length + authorPrefix.length;
@@ -208,9 +213,9 @@ export function formatBoldItalic(text: string): TextTransformation {
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with substitution and comment, cursor positioned in comment
  */
-export function substituteAndComment(text: string, authorName?: string | null): TextTransformation {
+export function substituteAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const substitution = `{~~${text}~>~~}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = substitution + `{>>${authorPrefix}<<}`;
   const cursorOffset = substitution.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -226,9 +231,9 @@ export function substituteAndComment(text: string, authorName?: string | null): 
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with addition and comment, cursor positioned in comment
  */
-export function additionAndComment(text: string, authorName?: string | null): TextTransformation {
+export function additionAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const addition = `{++${text}++}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = addition + `{>>${authorPrefix}<<}`;
   const cursorOffset = addition.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -244,9 +249,9 @@ export function additionAndComment(text: string, authorName?: string | null): Te
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with deletion and comment, cursor positioned in comment
  */
-export function deletionAndComment(text: string, authorName?: string | null): TextTransformation {
+export function deletionAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const deletion = `{--${text}--}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = deletion + `{>>${authorPrefix}<<}`;
   const cursorOffset = deletion.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -442,26 +447,56 @@ export interface TableLines {
   end: number;
 }
 
-/**
- * Where a document's `lines` hold tables, as markdown-it reads them after
- * CriticMarkup's preprocessing, as the preview and export do. Its
- * placeholders hold a span's line ends, so a table's sample in a comment
- * starts no table; `starts` has the source's line each parsed one starts.
- */
+/** Locate pipe tables in the body and in each note, where the continuation
+ * indent belongs to the note. Map rows back through grid and CriticMarkup
+ * preprocessing so a quoted example or an adjacent grid isn't a pipe cell. */
 export function documentTables(lines: string[]): TableLines[] {
-  const parsed = preprocessCriticMarkup(lines.join('\n'), false);
-  const starts = [0];
-  for (const line of parsed.split('\n')) {
-    starts.push(starts[starts.length - 1] + line.split(LINE_PLACEHOLDER).length + 2 * (line.split(PARA_PLACEHOLDER).length - 1));
-  }
   const tables: TableLines[] = [];
-  for (const token of tableBlockParser.parse(parsed, {})) {
-    // The delimiter row comes right after the header
-    if (token.type === 'table_open' && token.map) {
-      tables.push({ start: starts[token.map[0]], separator: starts[token.map[0] + 1], end: starts[token.map[1]] });
+  function collect(text: string, sourceLine: (line: number) => number) {
+    if (!text.includes('|')) return;
+    const grid = text.includes('+') ? preprocessGridTablesWithSourceMap(text) : undefined;
+    const parsed = preprocessCriticMarkupWithLines(grid?.output ?? text, false);
+    const original = (line: number) => sourceLine(grid ? grid.lines[parsed.lines[line]] : parsed.lines[line]);
+    for (const token of tableBlockParser.parse(parsed.output, {})) {
+      if (token.type !== 'table_open' || !token.map) continue;
+      const [first, past] = token.map;
+      const separator = original(first + 1);
+      // A note definition can come between two rows. Its lines aren't
+      // in the table, even when removing them joins the rows.
+      let start = original(first);
+      let end = start + 1;
+      for (let i = first + 1; i < past; i++) {
+        const row = original(i);
+        if (row > end) {
+          tables.push({ start, separator, end });
+          start = row;
+        }
+        end = row + 1;
+      }
+      tables.push({ start, separator, end });
     }
   }
-  return tables;
+  const source = maskFrontmatter(lines.join('\n'));
+  if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(source)) {
+    collect(source, line => line);
+    return tables;
+  }
+  const body = extractFootnoteDefinitions(source, (_label, note, first) => collect(note, line => first + line));
+  collect(body.cleaned, line => body.lines[line]);
+  return tables.sort((a, b) => a.start - b.start);
+}
+
+export function firstTableInRange(tables: TableLines[], start: number, end: number): TableLines | undefined {
+  // documentTables returns disjoint ranges in source order. Each cursor
+  // needs only the first table ending after its selection starts.
+  let lo = 0, hi = tables.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (tables[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const table = tables[lo];
+  return table && table.start <= end ? table : undefined;
 }
 
 /**
@@ -475,16 +510,8 @@ export function documentTables(lines: string[]): TableLines[] {
  * code block's, aren't taken for its header.
  */
 export function tableSeparatorIndex(tables: TableLines[], lines: string[], start: number, end: number): number | undefined {
-  // documentTables returns disjoint ranges in source order. Each cursor
-  // needs only the first table ending after its selection starts.
-  let lo = 0, hi = tables.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (tables[mid].end <= start) lo = mid + 1;
-    else hi = mid;
-  }
-  const table = tables[lo];
-  if (!table || table.start > end) return undefined;
+  const table = firstTableInRange(tables, start, end);
+  if (!table) return undefined;
   if (table.separator < start || table.separator > end) return -1;
   let index = 0;
   for (let i = start; i < table.separator; i++) if (lines[i].trim().length > 0) index++;

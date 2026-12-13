@@ -400,12 +400,10 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 			}
 			invalidateBibCache(change.uri);
 			const fsPath = uriToFsPath(change.uri);
-			if (fsPath) {
-				invalidateCanonicalCache(fsPath);
-				revalidateMarkdownDocsForBib(fsPath).catch(e =>
-					connection.console.error(`revalidateMarkdownDocsForBib error: ${e instanceof Error ? e.message : String(e)}`)
-				);
-			}
+			// The debounced pass below checks every open manuscript, including
+			// those whose bibliography has just appeared. Doing that search
+			// here too read each unpaired manuscript once per changed file.
+			if (fsPath) invalidateCanonicalCache(fsPath);
 		}
 		if (change.uri.toLowerCase().endsWith('.csl')) {
 			cslChanged = true;

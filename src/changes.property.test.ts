@@ -2,7 +2,10 @@
 
 import { describe, test, expect } from 'bun:test';
 import fc from 'fast-check';
-import { extractAllDecorationRanges, dropRangesInCode } from './highlight-colors';
+import { findRangeTextForId } from './lsp/comment-language';
+import { getCompletionContextAtOffset } from './lsp/citekey-language';
+import { getCrossRefCompletionContext } from './lsp/crossref-language';
+import { editorDecorations } from './highlight-colors';
 import { documentCodeRegions } from './lsp/notes-as-text';
 import { changeCommands } from './changes';
 import { navigationMatches } from './navigation-matches';
@@ -115,7 +118,25 @@ describe('Property 6: Navigation cache correctness and idempotence', () => {
 test('navigates to and decorates changes in a note continuation outside its fenced example', () => {
 	const text = 'A[^n]\r\n\r\n[^n]: Example\r\n\r\n    ~~~\r\n    {++sample++}\r\n    ~~~\r\n\r\n    {++change++}';
 	expect(open(text).matches().map(r => text.slice(r.start.offset, r.end.offset))).toEqual(['{++change++}']);
-	const decorations = extractAllDecorationRanges(text, 'yellow');
-	dropRangesInCode(decorations, documentCodeRegions(text));
+	const decorations = editorDecorations(text, 'yellow', documentCodeRegions(text));
 	expect(decorations.additions.map(r => text.slice(r.start, r.end))).toEqual(['change']);
+});
+
+test.each([
+	'Type ` here.\n\n{#a}text{/a}{#a>>Check<<} {++added++} [@fig-abc]\n\nUse ` now.',
+	'| A | B | C |\r\n|---|---|---|\r\n| ` | {#a}text{/a}{#a>>Check<<} {++added++} [@fig-abc] | ` |',
+])('separate backticks leave the intervening change, hover and completion visible in %s', text => {
+	const { matches } = open(text);
+	expect(matches().map(r => text.slice(r.start.offset, r.end.offset))).toContain('{++added++}');
+	expect(findRangeTextForId(text, 'a')).toBe('text');
+	const offset = text.indexOf('@') + 5;
+	expect(getCompletionContextAtOffset(text, offset)?.prefix).toBe('fig-');
+	expect(getCrossRefCompletionContext(text, offset)?.prefix).toBe('fig-');
+});
+
+test('an opener in code cannot take the decoration of the real change', () => {
+	const text = 'Try `{++` here. Then {++added++}';
+	const decorations = editorDecorations(text, 'yellow', documentCodeRegions(text));
+	expect(decorations.additions.map(r => text.slice(r.start, r.end))).toEqual(['added']);
+	expect(decorations.additionDelimiters.map(r => r.start)).toEqual([text.lastIndexOf('{++'), text.indexOf('++}')]);
 });

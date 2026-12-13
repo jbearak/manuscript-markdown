@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { formattingCommands } from './formatting-commands';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { compactTable, formatLink, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
+import JSZip from 'jszip';
+import { additionAndComment, deletionAndComment, substituteAndComment, compactTable, formatLink, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
 import { convertMdToDocx, parseMd } from './md-to-docx';
-import { extractComments } from './converter';
+import { convertDocx, extractComments } from './converter';
 import { renderWithPlugin } from './test-helpers';
 
 class Position {
@@ -16,7 +17,7 @@ class Range {
 }
 
 const window: { activeTextEditor?: unknown } = {};
-const { applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } =
+const { applyComment, applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } =
   formattingCommands({ window, Range, Selection: Range, EndOfLine: { LF: 1, CRLF: 2 } } as never);
 
 // Use the language server's UTF-16 positions and simultaneous edits. As in
@@ -221,4 +222,69 @@ test.each([
 
 test.each(['a [link](url)', 'a citation [@ref]'])('Link leaves %s intact where the outer link would fail', text => {
   expect(formatLink(text).newText).toBe(text);
+});
+
+for (const command of [highlightAndComment, highlightAndCommentWithId, additionAndComment, deletionAndComment, substituteAndComment]) {
+  test(command.name + ' keeps the adjacent table cell and the reviewer in Word and preview', async () => {
+    const source = 'Fruit | Count\r\n--- | ---\r\napple | 75\r\n\r\nProse';
+    const apple = source.indexOf('apple');
+    const editor = open(source, [[apple, apple + 5], [source.indexOf('Prose'), source.length]]);
+    await applyComment(command, 'Sam (2024-01-15 14:30)');
+    const result = editor.document.getText();
+    const [cell, prose] = editor.cursors();
+    expect(result.slice(0, cell)).toEndWith(' \\| ');
+    expect(result.slice(0, prose)).toEndWith(' | ');
+    expect(result.slice(prose)).toBe('<<}');
+    expect(result.slice(cell, cell + 3)).toBe('<<}');
+    const written = result.slice(0, cell) + 'Verify' + result.slice(cell);
+    const html = renderWithPlugin(written);
+    expect(html).toContain('<td>75</td>');
+    expect(html).toContain('data-comment="@Sam (2024-01-15 14:30) | Verify"');
+    const { docx } = await convertMdToDocx(written);
+    expect(Array.from((await extractComments(docx)).values()).some(c => c.author === 'Sam' && c.text === 'Verify')).toBe(true);
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('>75</w:t>');
+    zip.file('word/document.xml', xml.replace('>75</w:t>', '>80</w:t>'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(renderWithPlugin(back.markdown)).toContain('<td>80</td>');
+    expect(back.markdown).toContain('Verify');
+  });
+}
+
+test('commenting on a header and a note table keeps both tables intact', async () => {
+  const text = '| Fruit | Count |\n|---|---|\n| apple | 75 |\n\nSee[^n].\n\n[^n]: Extra\n\n    | Fruit | Count |\n    |---|---|\n    | pear | 90 |';
+  const editor = open(text, [[2, 7], [text.indexOf('pear'), text.indexOf('pear') + 4]]);
+  await applyComment(highlightAndComment, 'Sam');
+  const html = renderWithPlugin(editor.document.getText().replaceAll('<<}', 'Verify<<}'));
+  expect(html).toContain('<td>75</td>');
+  expect(html).toContain('<td>90</td>');
+  expect(html.match(/data-comment="@Sam \| Verify"/g)).toHaveLength(2);
+});
+
+for (const format of [compactTable, reflowTable]) {
+  test(format.name + ' keeps a row of dashes selected in a note table', async () => {
+    const text = 'Body[^a]\n\n[^a]: Note\n\n    | Heading |\n    |---|\n    | :-: |\n    | hello |';
+    const editor = open(text, [[text.indexOf(':-:'), text.length]]);
+    await applyTableFormatting(format);
+    expect(renderWithPlugin(editor.document.getText())).toContain('<td>:-:</td>');
+  });
+}
+
+test('an attribution in a grid cell stays with its comment after the line grows', async () => {
+  const source = '+-------+-------+\n| Fruit | Count |\n+=======+=======+\n| 🍎    | 75    |\n+-------+-------+';
+  const at = source.indexOf('🍎');
+  const editor = open(source, [[at, at + 2]]);
+  await applyComment(highlightAndCommentWithId, 'Sam');
+  const written = editor.document.getText().replace('<<}', 'Verify<<}');
+  expect(renderWithPlugin(written)).toContain('<td>75</td>');
+  const { docx } = await convertMdToDocx(written);
+  expect(Array.from((await extractComments(docx)).values(), c => [c.author, c.text])).toEqual([['Sam', 'Verify']]);
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  expect(xml).toContain('>75</w:t>');
+  zip.file('word/document.xml', xml.replace('>75</w:t>', '>80</w:t>'));
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(renderWithPlugin(back.markdown)).toContain('<td>80</td>');
+  expect(back.markdown).toContain('Verify');
 });
