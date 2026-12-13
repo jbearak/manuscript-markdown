@@ -575,7 +575,6 @@ function scanHtmlSource(html: string, stats?: TableNumberFormatScanStats): { tok
 	}
 	const tokens: HtmlSourceToken[] = [];
 	const inertRegions: SourceRange[] = [];
-	const lowerHtml = html.toLowerCase();
 	let cursor = 0;
 	let rawTextName: string | undefined;
 	let rawTextStart: number | undefined;
@@ -587,12 +586,12 @@ function scanHtmlSource(html: string, stats?: TableNumberFormatScanStats): { tok
 				inertRegions.push({ start: rawTextStart ?? cursor, end: html.length });
 				break;
 			}
-			let closeStart = lowerHtml.indexOf('</' + rawTextName, cursor);
-			while (closeStart >= 0) {
-				const boundary = lowerHtml[closeStart + rawTextName.length + 2] ?? '';
-				if (!boundary || /[\s/>]/.test(boundary)) break;
-				closeStart = lowerHtml.indexOf('</' + rawTextName, closeStart + rawTextName.length + 2);
-			}
+			// HTML §13.1.2: tag names ignore ASCII case. Search the source
+			// itself, since lowercasing İ adds a character and shifts offsets.
+			// rawTextName holds only letters, digits, colons and hyphens.
+			const close = new RegExp('</' + rawTextName + '(?=[\\s/>]|$)', 'ig');
+			close.lastIndex = cursor;
+			const closeStart = close.exec(html)?.index ?? -1;
 			if (closeStart < 0) {
 				tokens.push({ raw: html.slice(cursor), tag: false, start: cursor, end: html.length });
 				inertRegions.push({ start: rawTextStart ?? cursor, end: html.length });
