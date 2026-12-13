@@ -7,7 +7,7 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import { createCiteprocEngine, generateCitation, generateFallbackText, renderCitationText } from './md-to-docx-citations';
 import { parseBibtex } from './bibtex-parser';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 describe('readCitationLocator, as Pandoc reads the text after a key', () => {
   // Pandoc 3.12's readings (pandoc --citeproc with a style that prints the
@@ -188,10 +188,7 @@ describe('readCitationLocator, as Pandoc reads the text after a key', () => {
     expect(fastestRun(() => citationLocatorText('1-'.repeat(40000) + '1', 'chapter', ', x'.repeat(40000)))).toBeLessThan(2000);
   }, 60000);
 
-  // A run of one character, at 16,000 and at 64,000, in several places,
-  // read and written: linear work takes 4 times as long at 64,000, where a
-  // scan that read a run of spaces or backslashes again from each of its
-  // characters took 16 times as long, and seconds
+  // Searching from each space or backslash used to rescan the rest of the run.
   it.each([' ', '1', ',', '-', '{', '}', '{}', 'i', 'M', '\\', '<sup>', '<i>1</i>'])('reads and writes a long run of %j in linear time', run => {
     const places = [(text: string) => text, (text: string) => 'p. ' + text, (text: string) => '1' + text + '2', (text: string) => '{p. 1' + text + '}'];
     const works = [
@@ -202,10 +199,11 @@ describe('readCitationLocator, as Pandoc reads the text after a key', () => {
     ];
     for (const place of places) {
       for (const work of works) {
-        const [small, large] = [16000, 64000].map(length => place(run.repeat(length / run.length)));
-        const [smallTime, largeTime] = [fastestRun(() => work(small)), fastestRun(() => work(large))];
-        expect(largeTime).toBeLessThan(2000);
-        expect(largeTime).toBeLessThan(8 * smallTime + 100);
+        const time = (n: number) => {
+          const input = place(run.repeat(n / run.length));
+          return fastestRun(() => work(input));
+        };
+        expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
       }
     }
   }, 120000);

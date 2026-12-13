@@ -4161,7 +4161,7 @@ describe('Comments across paragraphs', () => {
 
   test('writes a table with a comment over the cells of each of many rows in linear time', () => {
     // Each cell went through every comment's range, those that had ended
-    // too. Four times the rows take about four times as long, not sixteen.
+    // too.
     const time = (rows: number) => {
       const cell = (text: string, ids: string[]) => ({ paragraphs: [[{ type: 'text' as const, text, commentIds: new Set(ids), formatting: DEFAULT_FORMATTING }]] });
       const comments = new Map<string, Comment>();
@@ -4173,8 +4173,7 @@ describe('Comments across paragraphs', () => {
       const content: ContentItem[] = [{ type: 'table', rows: tableRows }];
       return fastestRun(() => expect(buildMarkdown(content, comments).split('\n').slice(2, 4)).toEqual(['| {#1}a0 | b0{/1} |', '| {#2}a1 | b1{/2} |']));
     };
-    time(1000);
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -5207,13 +5206,9 @@ describe('A Word comment on an HTML comment', () => {
         { type: 'html_comment', text: '<!-- a -->', commentIds: new Set(['c1']) } as ContentItem,
         ...Array.from({ length: n }, (_, k): ContentItem => ({ type: 'text', text: 'a ', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, bold: k % 2 === 1 } })),
       ];
-      const start = performance.now();
-      expect(buildMarkdown(items, new Map([['c1', comment]]))).toStartWith('{#1}<!-- a -->{/1}');
-      return performance.now() - start;
+      return fastestRun(() => expect(buildMarkdown(items, new Map([['c1', comment]]))).toStartWith('{#1}<!-- a -->{/1}'));
     };
-    time(5000);
-    const small = Math.min(time(10000), time(10000));
-    expect(Math.min(time(40000), time(40000)) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test('checks paragraphs whose comments\' ranges link each to the next in linear time', async () => {
@@ -5243,24 +5238,15 @@ describe('A Word comment on an HTML comment', () => {
         'word/comments.xml': '<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' + notes + '</w:comments>',
       });
     };
-    const [small, large] = [await chain(150), await chain(600)];
     let markdown = '';
-    const time = async (docx: Uint8Array) => {
-      const start = performance.now();
-      markdown = (await convertDocx(docx)).markdown;
-      return performance.now() - start;
+    const time = async (n: number) => {
+      const docx = await chain(n);
+      return fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
     };
-    // The fastest of three runs of each, by turns
-    let smallTime = Infinity;
-    let largeTime = Infinity;
-    for (let k = 0; k < 3; k++) {
-      smallTime = Math.min(smallTime, await time(small));
-      largeTime = Math.min(largeTime, await time(large));
-    }
+    expect(await growthOverSixteenfoldAsync(time, 40)).toBeLessThan(GROWTH_LIMIT);
     // No range is in ID syntax, as each paragraph took the one before out
     expect(markdown).toContain('x<!-- a -->{>>');
     expect(markdown).not.toMatch(/\{#\d+\}<!--/);
-    expect(largeTime / smallTime).toBeLessThan(8);
   }, 60000);
 
   test('keeps an image Word put a comment on after a comment with no --> in a run of its own', async () => {
@@ -6433,7 +6419,7 @@ describe('Emphasis between runs', () => {
       }
       return fastest;
     };
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test.each(['*', '_'])('writes a hidden comment with lines of %s before many spaces in time linear in their number', mark => {
@@ -6450,7 +6436,7 @@ describe('Emphasis between runs', () => {
       }
       return fastest;
     };
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('property: adjacent runs read back with their formatting', () => {
@@ -6584,7 +6570,7 @@ describe('Comments in emphasis', () => {
       }
       return fastest;
     };
-    expect(time(16000) / time(4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -8667,23 +8653,14 @@ describe('Bare links', () => {
     // linkify-it searched what was left of it after each link from its
     // start, for an email address and a scheme, so four times the links
     // took about fourteen times as long
-    const [small, large] = [(await convertMdToDocx(make(3000))).docx, (await convertMdToDocx(make(12000))).docx];
     let markdown = '';
-    const time = async (docx: Uint8Array) => {
-      const start = performance.now();
-      markdown = (await convertDocx(docx)).markdown;
-      return performance.now() - start;
+    const time = async (n: number) => {
+      const docx = (await convertMdToDocx(make(n))).docx;
+      return fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
     };
-    // The fastest of three runs of each, by turns
-    let smallTime = Infinity;
-    let largeTime = Infinity;
-    for (let k = 0; k < 3; k++) {
-      smallTime = Math.min(smallTime, await time(small));
-      largeTime = Math.min(largeTime, await time(large));
-    }
+    expect(await growthOverSixteenfoldAsync(time, 750)).toBeLessThan(GROWTH_LIMIT);
     // Compared whole, as a diff of it would be long
     expect(markdown === make(12000)).toBe(true);
-    expect(largeTime / smallTime).toBeLessThan(8);
   }, 120000);
 });
 
@@ -8833,8 +8810,7 @@ describe('A page or column break Word puts in a paragraph', () => {
 
   // Many paragraphs, each with a comment on breaks alone at its end. An
   // earlier draft looked for the comment's other items in all the
-  // document's before each break. Four times the paragraphs take about
-  // four times as long, not sixteen
+  // document's before each break.
   test('reads many paragraphs with a comment on breaks alone in linear time', async () => {
     const time = async (paragraphs: number) => {
       const md = Array.from({ length: paragraphs }, (_, i) => 'p' + i + ' {==x==}{>>c<<}').join('\n\n') + '\n';
@@ -8844,9 +8820,7 @@ describe('A page or column break Word puts in a paragraph', () => {
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return await fastestRunAsync(async () => convertDocx(docx));
     };
-    await time(500);
-    const small = await time(2000);
-    expect(await time(8000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Between the halves of a hidden comment Word split, where readHiddenText
@@ -10929,18 +10903,15 @@ describe('Word text that reads as Markdown', () => {
     const time = (n: number) => {
       return fastestRun(() => buildMarkdown([{ type: 'text', text: '[@a'.repeat(n) + ']', commentIds: new Set(), formatting: DEFAULT_FORMATTING }], new Map()));
     };
-    const small = time(5000);
-    expect(time(20000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('reads the keys of deleted text of many [ in linear time', () => {
-    // Four times the text takes about four times as long, not sixteen
     const time = (n: number) => {
       const revision = { type: 'deletion' as const, author: 'A', date: '' };
       return fastestRun(() => buildMarkdown([{ type: 'text', text: '['.repeat(n) + '@a]', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision }], new Map()));
     };
-    const small = time(20000);
-    expect(time(80000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('writes a Word comment with a long indent on a line in linear time', () => {
@@ -10950,8 +10921,7 @@ describe('Word text that reads as Markdown', () => {
       const comments = new Map([['1', { author: 'A', text: 'note\n' + ' '.repeat(n) + 'x', date: '' }]]);
       return fastestRun(() => buildMarkdown([{ type: 'text', text: 'anchor', commentIds: new Set(['1']), formatting: DEFAULT_FORMATTING }], comments));
     };
-    const small = time(16000);
-    expect(time(64000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test.each([
@@ -11016,17 +10986,14 @@ describe('Word text that reads as Markdown', () => {
 
   test('writes a paragraph of many links in linear time', () => {
     // Each run read whether the Markdown before it ended a line, which
-    // copied it, as it ended with a link's concatenated syntax. Eight times
-    // the links take about eight times as long, not sixty-four, however
-    // fast the machine is.
+    // copied it, as it ended with a link's concatenated syntax.
     const time = (links: number) => {
       const items = Array.from({ length: links }, (_, k) => [
         { type: 'text', text: 't' + k, href: 'https://e.com/' + k, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING } },
         { type: 'text', text: ' ', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING } }]).flat();
       return fastestRun(() => buildMarkdown(items as ContentItem[], new Map()));
     };
-    const small = time(10000);
-    expect(time(80000) / small).toBeLessThan(16);
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('escapes many paragraphs in linear time', () => {
@@ -11141,16 +11108,13 @@ describe('Word text that reads as Markdown', () => {
   });
 
   test('reads a long comment body for == once over the many paragraphs of its range', () => {
-    // Each paragraph the range ended in would read the body. Four times the
-    // paragraphs and body take about four times as long, not sixteen,
-    // however fast the machine is.
+    // Each paragraph the range ended in would read the body.
     const time = (n: number) => {
       const body = 'c'.repeat(40 * n) + '==';
       const items = Array.from({ length: n }, () => [{ type: 'para' }, { type: 'text', text: 'a==b', commentIds: new Set(['0']), formatting: DEFAULT_FORMATTING }]).flat();
       return fastestRun(() => expect(buildMarkdown(items as ContentItem[], new Map([['0', { author: 'A', text: body, date: '' }]]))).toEndWith('a\\==b{/1}\n{#1>>@A | ' + body + '<<}'));
     };
-    const small = time(10000);
-    expect(time(40000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   const fence = '$' + '$';
@@ -11199,16 +11163,13 @@ describe('Word text that reads as Markdown', () => {
 
   test('escapes a paragraph with many display equations in linear time', () => {
     // The runs before each equation would read the paragraph from it to its
-    // end for ==, and the runs after it read it from its start. Four times
-    // the equations take about four times as long, not sixteen, however
-    // fast the machine is.
+    // end for ==, and the runs after it read it from its start.
     const time = (n: number) => {
       const run = (text: string) => ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING });
       const items = [...Array.from({ length: n }, () => [run('a==b'), { type: 'math', latex: 'x', display: true, inParagraph: true, commentIds: new Set() }]).flat(), run('c==d')];
       return fastestRun(() => expect(buildMarkdown(items as ContentItem[], new Map())).toStartWith('a\\==b\n' + fence + '\nx\n' + fence + 'a\\==b\n'));
     };
-    const small = time(5000);
-    expect(time(20000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('escapes bold text with math in it for the syntax in its paragraph alone', async () => {
@@ -11255,15 +11216,12 @@ describe('Word text that reads as Markdown', () => {
   }, 30000);
 
   test('reads a long run of citations for tags in linear time', () => {
-    // Each citation's search for a < read the run to its end. Four times
-    // the citations take about four times as long, not sixteen, however
-    // fast the machine is.
+    // Each citation's search for a < read the run to its end.
     const time = (n: number) => {
       const text = '[@a] '.repeat(n);
       return fastestRun(() => expect(buildMarkdown([{ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING }], new Map(), { citationKeys: new Set(['a']) })).toBe(text.trimEnd()));
     };
-    const small = time(50000);
-    expect(time(200000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 12500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('escapes a long run of [ in linear time', () => {
@@ -13324,8 +13282,7 @@ describe('HTML around a table in its block', () => {
     ['that leaves HTML, with [s and no ] on each line', true, (i: number) => 'line ' + i + ' [a [b [c [d'],
   ])('writes many lines of HTML after a table %s in linear time', async (_name, tracked, line) => {
     // Each line's escape indexed all the lines after it, even for a table
-    // that kept the HTML. Four times the lines take about four times as
-    // long, not sixteen, however fast the machine is.
+    // that kept the HTML.
     const time = async (lines: number) => {
       const md = '<div>\n<table><tr><td>XX</td><td>b</td></tr></table>\n' + Array.from({ length: lines }, (_, i) => line(i)).join('\n') + '\n</div>\n';
       const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
@@ -13334,9 +13291,7 @@ describe('HTML around a table in its block', () => {
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return await fastestRunAsync(async () => convertDocx(docx));
     };
-    await time(500);
-    const small = await time(2000);
-    expect(await time(8000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('puts the HTML around many tables back in linear time', async () => {
@@ -13354,8 +13309,7 @@ describe('HTML around a table in its block', () => {
       }
       return fastestRun(() => expect(buildMarkdown(content, new Map(), { tableHtmlAroundMapping: around, tableFormatMapping: formats }).match(/<div>/g)?.length).toBe(count));
     };
-    time(1000);
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('puts the HTML around many tables alike back in linear time', async () => {
@@ -13372,8 +13326,7 @@ describe('HTML around a table in its block', () => {
       }
       return fastestRun(() => expect(buildMarkdown(content, new Map(), { tableHtmlAroundMapping: around, tableFormatMapping: formats }).match(/<div>/g)?.length).toBe(count));
     };
-    time(1000);
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('warns of no HTML kept around a table in a list item, which is dropped', async () => {
@@ -15618,13 +15571,9 @@ describe('Line ends of raw HTML in Word', () => {
     expect(strip((await convertDocx(await docxOf(4))).markdown)).toBe('A.\n\n<span\ntitle="a">**<span\ntitle="a">**<span\ntitle="a">**<span\ntitle="a">**\n\nB.\n');
     const time = async (n: number) => {
       const docx = await docxOf(n);
-      const start = performance.now();
-      await extractDocumentContent(docx, [], new Map());
-      return performance.now() - start;
+      return fastestRunAsync(() => extractDocumentContent(docx, [], new Map()));
     };
-    await time(4000);
-    const small = Math.min(await time(4000), await time(4000));
-    expect(Math.min(await time(32000), await time(32000)) / small).toBeLessThan(16);
+    expect(await growthOverSixteenfoldAsync(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Whose line end after the backslash, which the text box's paragraph read
@@ -15696,15 +15645,13 @@ describe('Line ends of raw HTML in Word', () => {
         { type: 'text', text: '\\\n', commentIds: new Set(), formatting: DEFAULT_FORMATTING },
         { type: 'text', text: '<span>x</span>'.repeat(n), commentIds: new Set(), formatting: DEFAULT_FORMATTING },
       ];
-      const start = performance.now();
-      const markdown = buildMarkdown(items, new Map());
-      expect(markdown.slice(0, 19)).toBe('- A\\\n<span>x</span>');
-      expect(markdown.trimEnd().endsWith('<span>x</span>'.repeat(4))).toBe(true);
-      return performance.now() - start;
+      return fastestRun(() => {
+        const markdown = buildMarkdown(items, new Map());
+        expect(markdown.slice(0, 19)).toBe('- A\\\n<span>x</span>');
+        expect(markdown.trimEnd().endsWith('<span>x</span>'.repeat(4))).toBe(true);
+      });
     };
-    time(8000);
-    const small = Math.min(time(8000), time(8000));
-    expect(Math.min(time(64000), time(64000)) / small).toBeLessThan(16);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test.each([
@@ -16768,9 +16715,7 @@ describe('An alert whose first paragraph holds spaces or tabs alone', () => {
         for (let k = 0; k < 3; k++) parseMd(md);
       });
     };
-    time(500);
-    const small = time(500);
-    expect(time(2000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('keeps a no-break space on the marker\'s line, which import keeps', async () => {
@@ -17179,9 +17124,14 @@ describe('a line of display math that would start a Markdown block', () => {
       zip.file('word/document.xml', xml.replace(/<m:eqArr>[\s\S]*<\/m:eqArr>/, () => '<m:eqArr>' + Array.from({ length: n }, () => row.replace(/w:id="\d+"/g, () => 'w:id="' + id++ + '"')).join('') + '</m:eqArr>'));
       return zip.generateAsync({ type: 'uint8array' });
     };
-    const [small, large] = [await withRows(8000), await withRows(32000)];
-    expect((await convertDocx(small)).markdown.split('x &= {++a++} {++b++} {++c++}')).toHaveLength(8001);
-    expect(await fastestRunAsync(() => convertDocx(large)) / await fastestRunAsync(() => convertDocx(small))).toBeLessThan(8);
+    const time = async (n: number) => {
+      const docx = await withRows(n);
+      let markdown = '';
+      const ms = await fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
+      expect(markdown.split('x &= {++a++} {++b++} {++c++}')).toHaveLength(n + 1);
+      return ms;
+    };
+    expect(await growthOverSixteenfoldAsync(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 120_000);
 
   // Rows of an equation from Word that start as Markdown blocks do, among
@@ -17668,8 +17618,7 @@ describe('A highlight on inline math', () => {
       ];
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test.each([
@@ -17688,8 +17637,7 @@ describe('A highlight on inline math', () => {
       ];
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -19612,10 +19560,6 @@ describe('Track changes (CriticMarkup)', () => {
     test('writes many tracked marks in linear time', () => {
       // Each read the content on its sides through all the others, moved
       // all the content after it, and read all the Markdown before it.
-      // Eight times the marks take about eight times as long, not
-      // sixty-four, however fast the machine is, where a bound on the time
-      // failed on slower runners. The fastest of three runs, which a pause
-      // for garbage collection doesn't slow.
       const revision = { type: 'deletion' as const, author: 'A', date: '' };
       const contentOf = (marks: number) => {
         const content: ContentItem[] = [];
@@ -19636,14 +19580,12 @@ describe('Track changes (CriticMarkup)', () => {
         return fastest;
       };
       expect(buildMarkdown(contentOf(3), new Map())).toStartWith('a0{--\n\n--}a1{--\n\n--}a2');
-      const large = time(64000);
-      expect(large / time(8000)).toBeLessThan(24);
+      expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
     }, 30000);
 
     test('escapes the lines of a deletion of many paragraphs in linear time', () => {
       // Each line after a tracked break in the deletion's one run was read
-      // to the run's end. Eight times the paragraphs take about eight times
-      // as long, not sixty-four, however fast the machine is.
+      // to the run's end.
       const revision = { type: 'deletion' as const, author: 'A', date: '' };
       const time = (paragraphs: number) => {
         const content: ContentItem[] = [];
@@ -19653,8 +19595,7 @@ describe('Track changes (CriticMarkup)', () => {
         }
         return fastestRun(() => buildMarkdown(content, new Map()));
       };
-      const small = time(4000);
-      expect(time(32000) / small).toBeLessThan(16);
+      expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
     }, 30000);
 
     test.each([
@@ -20700,9 +20641,6 @@ describe('Tracked formatting changes', () => {
     }
   });
 
-  // Records with a run each, and a section break's in a paragraph each, at
-  // 16,000 and at 64,000, and as many in text boxes, or after the last
-  // paragraph's properties: linear work takes 4 times as long at 64,000
   test.each([
     ['runs', (n: number) => ('<w:p>' + run('<w:b/>' + record('rPrChange', 'A', '<w:rPr/>'), 'a') + '</w:p>').repeat(n)],
     ['section breaks', (n: number) => ('<w:p><w:pPr><w:sectPr>' + record('sectPrChange', 'A', '<w:sectPr/>') + '</w:sectPr></w:pPr></w:p>').repeat(n)],
@@ -20710,10 +20648,11 @@ describe('Tracked formatting changes', () => {
     ['the last section', (n: number) => '<w:sectPr>' + record('sectPrChange', 'A', '<w:sectPr/>').repeat(n) + '</w:sectPr>'],
     ['an unclosed comment', (n: number) => '<!-- ' + '<w:rPrChange>'.repeat(n)],
   ])('counts many in %s in linear time', (_, body) => {
-    const [small, large] = [16000, 64000].map(n => wrapDocumentXml(body(n)));
-    const [smallTime, largeTime] = [fastestRun(() => trackedFormatChanges(small)), fastestRun(() => trackedFormatChanges(large))];
-    expect(largeTime).toBeLessThan(2000);
-    expect(largeTime).toBeLessThan(8 * smallTime + 100);
+    const time = (n: number) => {
+      const input = wrapDocumentXml(body(n));
+      return fastestRun(() => trackedFormatChanges(input));
+    };
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -24659,8 +24598,7 @@ describe('Links of more than one run', () => {
   });
 
   test('writes many pieces of deleted code in a link before an insertion in it in linear time', () => {
-    // Each start in the pieces built the substitution's sides again. Twice
-    // the pieces take about twice as long, not four times.
+    // Each start in the pieces built the substitution's sides again.
     const time = (n: number) => {
       const item = (text: string, type: 'addition' | 'deletion', code: boolean) => ({
         type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, code }, href: 'https://e.com', link: 1,
@@ -24675,14 +24613,12 @@ describe('Links of more than one run', () => {
       }
       return best;
     };
-    const small = time(2000);
-    expect(time(4000) / small).toBeLessThan(3);
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test('tries a substitution in a link from later deletions of many runs with a ~> in linear time', () => {
     // Each start past a run with a ~ built the deletions' side again,
-    // though a ~> later in it kept each from holding. Twice the runs take
-    // about twice as long, not four times.
+    // though a ~> later in it kept each from holding.
     const time = (n: number) => {
       const item = (text: string, type: 'addition' | 'deletion', formatting: Partial<RunFormatting>) => ({
         type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, href: 'https://e.com', link: 1,
@@ -24700,8 +24636,7 @@ describe('Links of more than one run', () => {
       }
       return best;
     };
-    const small = time(500);
-    expect(time(1000) / small).toBeLessThan(3);
+    expect(growthOverSixteenfold(time, 62)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test('keeps a link whole before a line that would start a note, whose [ is escaped', async () => {
@@ -25419,13 +25354,11 @@ describe('HTML comments between Word runs', () => {
     // Each read back, and written again as main writes it
     ['such a comment before a directive', () => paragraphItems('Source\\\n', '<!-- a\n\nb --><!-- indent -->')],
   ])('writes many paragraphs of %s in linear time', (_name, paragraph) => {
-    // Four times the paragraphs take about four times as long, not sixteen
     const time = (n: number) => {
       const items = Array.from({ length: n }, paragraph).flat();
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(800);
-    expect(time(3200) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test.each([
@@ -25436,8 +25369,7 @@ describe('HTML comments between Word runs', () => {
       const items = paragraph(n);
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test.each([
@@ -25563,8 +25495,7 @@ describe('HTML comments between Word runs', () => {
       const items = paragraph(n);
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(16000);
-    expect(time(64000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test('writes many paragraphs of a Word line break in a comment\'s hidden run in linear time', () => {
@@ -25572,8 +25503,7 @@ describe('HTML comments between Word runs', () => {
       const items = Array.from({ length: n }, () => paragraphItems('a', '<!-- x -->\n', 'b')).flat();
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(800);
-    expect(time(3200) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test.each([
@@ -26066,9 +25996,7 @@ describe('Documents of many styles', () => {
       (count: number) => each(count, k => '<w:style w:type="paragraph" w:customStyle="1" w:styleId="MsCustomS' + k + '"><w:name w:val="Custom: s' + k + '"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style>'),
       (xml: string) => xml],
   ] as Array<[string, string, (count: number) => string, (xml: string, count: number) => string]>)('imports a document of many %s in linear time', async (_name, md, styles, edit) => {
-    await timed(md, 250, styles, edit);
-    const small = await timed(md, 1000, styles, edit);
-    expect(await timed(md, 4000, styles, edit) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(n => timed(md, n, styles, edit), 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -26375,7 +26303,7 @@ describe('a citation right after a hidden HTML comment', () => {
       const items = make(n);
       return fastestRun(() => buildMarkdown(items, new Map()), 5);
     };
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

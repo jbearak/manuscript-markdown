@@ -922,9 +922,7 @@ describe('citation prefixes', () => {
       const text = input(n);
       return fastestRun(() => parseMd(text));
     };
-    time(8000);
-    const small = time(8000);
-    expect(time(32000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('treats the key as opaque, so underscores in it are not emphasis', () => {

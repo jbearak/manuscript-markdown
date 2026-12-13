@@ -7,7 +7,7 @@ import { join } from 'path';
 import { buildMarkdown, convertDocx, DEFAULT_FORMATTING } from './converter';
 import { convertMdToDocx, parseMd } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 // A figure is an image alone in its paragraph with a label after it, as
 // ![Caption](map.png){#fig-map}. Export writes Word's caption for it, and
@@ -429,27 +429,22 @@ describe('figures in linear time', () => {
   const figures = (n: number) => Array.from({ length: n }, (_, i) => '![Caption ' + i + ' of *rates*](map.png){#fig-c' + i + '}\n\nText.\n').join('\n');
 
   it('exports and imports many figures in time linear in their number', async () => {
-    const small = figures(100);
-    const large = figures(400);
-    const smallExport = await fastestRunAsync(() => convertMdToDocx(small, { sourceDir: dir }));
-    const largeExport = await fastestRunAsync(() => convertMdToDocx(large, { sourceDir: dir }));
-    expect(largeExport).toBeLessThan(8 * smallExport + 100);
-    expect(largeExport).toBeLessThan(5000);
-    const smallDocx = (await convertMdToDocx(small, { sourceDir: dir })).docx;
-    const largeDocx = (await convertMdToDocx(large, { sourceDir: dir })).docx;
-    const smallImport = await fastestRunAsync(() => convertDocx(smallDocx));
-    const largeImport = await fastestRunAsync(() => convertDocx(largeDocx));
-    expect(largeImport).toBeLessThan(8 * smallImport + 100);
-    expect(largeImport).toBeLessThan(5000);
+    const exportTime = (n: number) => {
+      const text = figures(n);
+      return fastestRunAsync(() => convertMdToDocx(text, { sourceDir: dir }));
+    };
+    const importTime = async (n: number) => {
+      const { docx } = await convertMdToDocx(figures(n), { sourceDir: dir });
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(exportTime, 25)).toBeLessThan(GROWTH_LIMIT);
+    expect(await growthOverSixteenfoldAsync(importTime, 25)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('reads images with labels that never close in time linear in their length', () => {
     for (const unit of ['![a](b){#fig-a ', '![a](b){#fig-a fig-alt="', '![a](b){#fig-a {']) {
       const text = (n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
-      const small = fastestRun(() => parseMd(text(16000)));
-      const large = fastestRun(() => parseMd(text(64000)));
-      expect(large).toBeLessThan(8 * small + 100);
-      expect(large).toBeLessThan(2000);
+      expect(growthOverSixteenfold(n => fastestRun(() => parseMd(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
     }
   });
 });

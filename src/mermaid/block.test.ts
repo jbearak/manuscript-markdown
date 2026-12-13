@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { maxOf } from '../arrays';
 import { MAX_BLOCK_CELLS, MAX_BLOCK_DEPTH, parseBlockDiagram, type BlockDiagram } from './block-parse';
@@ -276,9 +277,7 @@ describe('block diagrams: errors', () => {
       for (let k = 0; k < 5; k++) { const t = performance.now(); parseBlockDiagram(s); min = Math.min(min, performance.now() - t); }
       return min;
     };
-    best(1500);
-    // Four times the lines in under eight times the time; the square would be sixteen
-    expect(best(1500) / best(375)).toBeLessThan(8);
+    expect(growthOverSixteenfold(best, 94)).toBeLessThan(GROWTH_LIMIT);
   });
 
   it('never throws on any text', () => {

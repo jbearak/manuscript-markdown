@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
@@ -147,10 +148,7 @@ describe('Ishikawa diagrams: reading', () => {
       }
       return best;
     };
-    time(1000);
-    // Within the 50,000 characters a diagram may have
-    const small = time(4000), large = time(16_000);
-    expect(large).toBeLessThan(8 * small + 5);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('drops many named directives on one line in linear time', () => {
@@ -164,10 +162,7 @@ describe('Ishikawa diagrams: reading', () => {
       }
       return best;
     };
-    time(500);
-    // Within the 50,000 characters a diagram may have
-    const small = time(1500), large = time(6000);
-    expect(large).toBeLessThan(8 * small + 5);
+    expect(growthOverSixteenfold(time, 375)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('reads entity codes and <br> in a label', () => {

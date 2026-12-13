@@ -10,7 +10,7 @@ import { citationEnd, crossRefAt, isCitableKey, isCrossRefKey } from './citation
 import { convertDocx } from './converter';
 import { convertMdToDocx, createMarkdownIt, parseMd, type MdRun } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanCrossRefs, scanNoteReferences } from './lsp/crossref-language';
 import { findCitekeyAtOffset, findUsagesForKey, getCompletionContextAtOffset, scanCitationUsages } from './lsp/citekey-language';
 
@@ -634,23 +634,13 @@ describe('the grammar and cross-references', () => {
 
 describe('cross-references in linear time', () => {
   it('reads many references, and brackets with one, in time linear in their length', () => {
-    // A space more or less each time, so the language server's parse of
-    // the last text it read is no help
+    // Vary the text on every call to miss the language server's parse cache.
     let runs = 0;
     for (const unit of ['@fig-a ', '[@fig-a ', '[@a [@fig-a', '[@fig-a', '[see @fig-a ', '@fig-a-', '$ @fig-a', '[@fig-a;\n', '> @fig-a\n', '| @fig-a | `@fig-a` @fig-a |\n', '[^a]: @fig-a\n\n    @fig-b\n\n']) {
-      const text = (n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ']\n' + ' '.repeat(runs++ % 2);
-      const small = fastestRun(() => parseMd(text(16000)));
-      const large = fastestRun(() => parseMd(text(64000)));
-      expect(large).toBeLessThan(8 * small + 100);
-      expect(large).toBeLessThan(4000);
-      const smallPreview = fastestRun(() => renderWithPlugin(text(16000)));
-      const largePreview = fastestRun(() => renderWithPlugin(text(64000)));
-      expect(largePreview).toBeLessThan(8 * smallPreview + 100);
-      expect(largePreview).toBeLessThan(6000);
-      const smallLsp = fastestRun(() => findCrossRefProblems(text(16000)));
-      const largeLsp = fastestRun(() => findCrossRefProblems(text(64000)));
-      expect(largeLsp).toBeLessThan(8 * smallLsp + 100);
-      expect(largeLsp).toBeLessThan(2000);
+      const text = (n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ']\n' + ' '.repeat(runs++);
+      expect(growthOverSixteenfold(n => fastestRun(() => parseMd(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
+      expect(growthOverSixteenfold(n => fastestRun(() => renderWithPlugin(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
+      expect(growthOverSixteenfold(n => fastestRun(() => findCrossRefProblems(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
     }
     // Each preview render also reads the document as export does, for its
     // citations' order (see citationKeysAsExported), which a slow runner
@@ -683,35 +673,52 @@ describe('cross-references in linear time', () => {
     expect(problems.map(problem => problem.message)).toEqual(['No figure or table is labeled {#fig-a}, so Word gets @fig-a as text.']);
   }, 120000);
 
+  it('respects intervening closing brackets when searching in either direction', () => {
+    const state = { src: '[@a] [@b [@c] [@d', md: createMarkdownIt(), env: {} };
+    for (const at of [14, 9, 5, 0, 5, 9, 14, 0]) {
+      expect(citationEnd(state, at)).toBe(state.src.indexOf(']', at));
+    }
+    state.src = '[@changed]';
+    expect(citationEnd(state, 0)).toBe(9);
+  });
+
   it('finds a citation\'s end in a run of brackets in time linear in its length', () => {
     const md = createMarkdownIt();
+    // Word import also searches from right to left. A search from each
+    // opener to the same closing bracket rereads the growing suffix.
     for (const unit of ['[@a ', '[@fig-a ', '[@a @fig-b ']) {
-      const ends = (n: number) => {
-        const state = { src: unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ']', md, env: {} };
-        for (let at = state.src.length - 1; at >= 0; at--) if (state.src[at] === '[') { citationEnd(state, at); crossRefAt(state, at); }
+      const time = (count: number) => {
+        const src = unit.repeat(count) + ']';
+        return fastestRun(() => {
+          const state = { src, md, env: {} };
+          let found = 0;
+          for (let at = src.length - 1; at >= 0; at--) {
+            if (src[at] !== '[') continue;
+            const citation = citationEnd(state, at);
+            const reference = crossRefAt(state, at);
+            if (unit === '[@a ' ? citation === src.length - 1 && !reference : citation === -1 && reference?.end === src.length) found++;
+          }
+          expect(found).toBe(count);
+        });
       };
-      const small = fastestRun(() => ends(16000));
-      const large = fastestRun(() => ends(64000));
-      expect(large).toBeLessThan(8 * small + 100);
-      expect(large).toBeLessThan(2000);
+      expect(growthOverSixteenfold(time, 4096)).toBeLessThan(GROWTH_LIMIT);
     }
   });
 
   it('exports and imports many references in time linear in their number', async () => {
     const doc = (n: number) => Array.from({ length: n }, (_, i) => 'See @fig-f' + i + ' and @fig-f' + (n - 1 - i) + '.\n\n![F](map.png){#fig-f' + i + '}\n').join('\n');
-    const small = doc(50);
-    const large = doc(200);
-    const smallExport = await fastestRunAsync(() => convertMdToDocx(small, { sourceDir: dir }));
-    const largeExport = await fastestRunAsync(() => convertMdToDocx(large, { sourceDir: dir }));
-    expect(largeExport).toBeLessThan(8 * smallExport + 100);
-    expect(largeExport).toBeLessThan(6000);
-    const smallDocx = (await convertMdToDocx(small, { sourceDir: dir })).docx;
-    const largeDocx = (await convertMdToDocx(large, { sourceDir: dir })).docx;
-    const smallImport = await fastestRunAsync(() => convertDocx(smallDocx));
-    const largeImport = await fastestRunAsync(() => convertDocx(largeDocx));
-    expect(largeImport).toBeLessThan(8 * smallImport + 100);
-    expect(largeImport).toBeLessThan(6000);
-    expect((await convertDocx(largeDocx)).markdown).toContain('See @fig-f199 and @fig-f0.');
+    const exportTime = (n: number) => {
+      const text = doc(n);
+      return fastestRunAsync(() => convertMdToDocx(text, { sourceDir: dir }));
+    };
+    const importTime = async (n: number) => {
+      const { docx } = await convertMdToDocx(doc(n), { sourceDir: dir });
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(exportTime, 13)).toBeLessThan(GROWTH_LIMIT);
+    expect(await growthOverSixteenfoldAsync(importTime, 13)).toBeLessThan(GROWTH_LIMIT);
+    const { docx } = await convertMdToDocx(doc(200), { sourceDir: dir });
+    expect((await convertDocx(docx)).markdown).toContain('See @fig-f199 and @fig-f0.');
   });
 });
 

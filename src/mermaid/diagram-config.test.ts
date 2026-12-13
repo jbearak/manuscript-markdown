@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import { build } from 'esbuild';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diagramConfig } from './diagram-config';
 import { renderMermaid } from './index';
-
-/** How long `run` takes, in ms, once warmed up */
-const timed = (run: () => void) => { const t = performance.now(); run(); return performance.now() - t; };
 
 describe('diagram config', () => {
   it('reads front matter that is a flow map from its start', () => {
@@ -49,9 +47,7 @@ describe('diagram config', () => {
       diagramConfig('radar', Array.from({ length: n }, (_, i) => 'k' + i + ': {a: 1}').join('\n') + '\nconfig: {radar: {width: 271}}', 'radar-beta');
       diagramConfig('radar', '{' + Array.from({ length: n }, (_, i) => 'k' + i + ': [1]').join(', ') + '}', 'radar-beta');
     };
-    timed(many(200));
-    const small = timed(many(1000)), large = timed(many(4000));
-    expect(large).toBeLessThan(8 * small + 20);
+    expect(growthOverSixteenfold(n => fastestRun(many(n)), 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('ends front matter only at a fence as indented as its opening, not one inside a block scalar', () => {
@@ -96,18 +92,14 @@ describe('diagram config', () => {
 
   it('reads past unclosed flow collections in linear time', () => {
     const run = (n: number) => () => { diagramConfig('radar', 'k: {\n'.repeat(n) + 'config:\n  radar:\n    width: 1', 'radar-beta'); diagramConfig('radar', 'k: [\n'.repeat(n), 'radar-beta'); };
-    timed(run(500));
-    const small = timed(run(2000)), large = timed(run(8000));
-    expect(large).toBeLessThan(8 * small + 20);
+    expect(growthOverSixteenfold(n => fastestRun(run(n)), 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('reads an init directive after a bare opening, as Mermaid does', () => {
     expect(diagramConfig('radar', undefined, 'radar-beta\n%%{\n%%{init: {"radar": {"width": 333}}}%%').settings.get('width')).toBe('333');
     // Many bare openings, in linear time
     const run = (n: number) => () => diagramConfig('radar', undefined, 'radar-beta\n' + '%%{\n'.repeat(n) + '%%{init: {"radar": {"width": 333}}}%%');
-    timed(run(500));
-    const small = timed(run(3000)), large = timed(run(12_000));
-    expect(large).toBeLessThan(8 * small + 20);
+    expect(growthOverSixteenfold(n => fastestRun(run(n)), 750)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('reads front matter whose fences are indented, without their indent, as Mermaid does', () => {
@@ -118,10 +110,9 @@ describe('diagram config', () => {
   });
 
   it('ends a directive before the header in linear time, however its line goes on', () => {
-    const run = (n: number) => () => renderMermaid('%%{init: {}' + '}%%%%'.repeat(n) + '\u2028x\nradar-beta\n  axis a');
-    timed(run(500));
-    const small = timed(run(2000)), large = timed(run(8000));
-    expect(large).toBeLessThan(8 * small + 20);
+    let sample = 0;
+    const run = (n: number) => () => renderMermaid('%%{init: {}' + '}%%%%'.repeat(n) + '\u2028x\nradar-beta\n  axis a' + ' '.repeat(sample++));
+    expect(growthOverSixteenfold(n => fastestRun(run(n)), 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Under Node, the extension's runtime, whose stack is smaller than Bun's
@@ -145,9 +136,6 @@ describe('diagram config', () => {
     const run = (n: number) => () => {
       for (const fm of ['config: {radar: {width' + ' '.repeat(n) + '}}', 'config: {radar: {width' + ' '.repeat(n) + ': 3}}', '{config: {radar: {width' + ' '.repeat(n) + '}}}']) diagramConfig('radar', fm, 'radar-beta');
     };
-    timed(run(1000));
-    const small = timed(run(12_000)), large = timed(run(48_000));
-    // Four times the length: about four times the time where it's linear
-    expect(large).toBeLessThan(8 * small + 20);
+    expect(growthOverSixteenfold(n => fastestRun(run(n)), 3000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });

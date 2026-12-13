@@ -11,7 +11,7 @@ import {
   type FontOverrides,
 } from './md-to-docx';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
-import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import { orderPPr } from './md-to-docx-citations';
 import { extractHtmlTables } from './html-table-parser';
 
@@ -3236,9 +3236,7 @@ describe('heading and title styles based on another style', () => {
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return fastestRunAsync(async () => expect(parseFrontmatter((await convertDocx(docx)).markdown).metadata.font).toBe('Georgia'));
     };
-    await time(250);
-    const small = await time(1000);
-    expect(await time(4000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Each style along a heading's w:basedOn is found from the styles read
@@ -3266,9 +3264,7 @@ describe('heading and title styles based on another style', () => {
       }
       return fastestRunAsync(async () => expect(extractStyleBlock(await stylesPart((await convertMdToDocx(md, { templateDocx })).docx), 'Heading2')).toContain('<w:sz w:val="24"/>'));
     };
-    await time(250);
-    const small = await time(1000);
-    expect(await time(4000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Export's font is the Latin text's, w:ascii and w:hAnsi, in place of a

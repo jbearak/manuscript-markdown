@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { renderMermaid } from './index';
 import { textWidth, wrapLabel, wrapText } from './text-metrics';
@@ -41,9 +42,7 @@ describe('wrapText', () => {
       }
       return best;
     };
-    time(1000);
-    const small = time(5000), large = time(20_000);
-    expect(large).toBeLessThan(8 * small + 10);
+    expect(growthOverSixteenfold(time, 1250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

@@ -338,8 +338,6 @@ describe('Openers at a line\'s end in a quote', () => {
       const text = input(n);
       return fastestRun(() => preprocessCriticMarkup(text));
     };
-    time(2000);
-    const small = time(2000);
-    expect(time(8000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });

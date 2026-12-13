@@ -202,14 +202,26 @@ function holdsCrossRefKey(state: Pick<StateInline, 'src'>, start: number, end: n
 // The ] the last search found, for each state searched. It's the first ]
 // for any [ from where that search started up to it, so a run of [ with no
 // ] after them, or one far after, is searched once, not again from each [
-const closes = new WeakMap<object, { from: number; close: number }>();
+const closes = new WeakMap<object, { src: string; from: number; close: number }>();
 
 /** The first ] after `start` in `state`'s text, or -1 */
 function closeAfter(state: Pick<StateInline, 'src'>, start: number): number {
+  const { src } = state;
   const known = closes.get(state);
-  if (known && known.from <= start && (known.close === -1 || start < known.close)) return known.close;
-  const close = state.src.indexOf(']', start + 1);
-  closes.set(state, { from: start, close });
+  if (known && known.src === src) {
+    if (start < known.from) {
+      // Extend the searched interval to the left. Stop at the previous
+      // opener, whose first closing bracket we already know.
+      for (let i = start + 1; i < known.from; i++) {
+        if (src[i] === ']') { known.close = i; break; }
+      }
+      known.from = start;
+      return known.close;
+    }
+    if (known.close === -1 || start < known.close) return known.close;
+  }
+  const close = src.indexOf(']', start + 1);
+  closes.set(state, { src, from: start, close });
   return close;
 }
 

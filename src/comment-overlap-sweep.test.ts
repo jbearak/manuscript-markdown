@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
 import { type CommentRange, type ContentItem, globallyOverlappingComments, hasOverlappingComments, overlappingCommentRanges } from './converter';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 // Import writes a comment in ID syntax where its range overlaps another's,
 // in a paragraph or anywhere in the document (see hasOverlappingComments
@@ -114,24 +114,20 @@ describe('Comments whose ranges overlap', () => {
   // `n` runs, each with a comment of its own, of which no two overlap, so
   // the search for a pair that does reads them all
   const runs = (n: number) => Array.from({ length: n }, (_, k) => run(['c' + k]));
-  // Four times as many take about four times as long, not sixteen
   const growth = (work: (items: ContentItem[]) => unknown) => {
     const time = (items: ContentItem[]) => fastestRun(() => {
       for (let k = 0; k < 5; k++) work(items);
     });
-    const small = runs(4000);
-    const large = runs(16000);
-    time(small);
-    return time(large) / time(small);
+    return growthOverSixteenfold(n => time(runs(n)), 1000);
   };
 
   it('in a paragraph of many comments are found in time n log n', () => {
     expect(hasOverlappingComments(runs(3))).toBe(false);
-    expect(growth(hasOverlappingComments)).toBeLessThan(8);
+    expect(growth(hasOverlappingComments)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('in a document of many comments are found in time n log n', () => {
     expect(globallyOverlappingComments(runs(3)).size).toBe(0);
-    expect(growth(globallyOverlappingComments)).toBeLessThan(8);
+    expect(growth(globallyOverlappingComments)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });

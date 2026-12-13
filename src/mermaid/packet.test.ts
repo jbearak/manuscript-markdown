@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
@@ -344,8 +345,7 @@ describe('packet diagrams: drawing', () => {
         }
         return best;
       };
-      time(500);
-      return [time(4000), time(16_000)];
+      return growthOverSixteenfold(time, 1000);
     };
     // Within the 50,000 characters a diagram may have
     for (const [make, fm] of [
@@ -355,8 +355,7 @@ describe('packet diagrams: drawing', () => {
       // A label on one line of a box 1,024 bits wide
       [(n: number) => 'packet\n0-1023: "' + 'a '.repeat(n / 2) + '"', 'config:\n  packet:\n    bitsPerRow: 1024\n    bitWidth: 200'],
     ] as const) {
-      const [small, large] = growth(make, fm);
-      expect(large).toBeLessThan(8 * small + 20);
+      expect(growth(make, fm)).toBeLessThan(GROWTH_LIMIT);
     }
   }, 60000);
 

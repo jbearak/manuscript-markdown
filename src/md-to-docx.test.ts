@@ -4411,8 +4411,7 @@ describe('List blockquote round-trip', () => {
       const md = ('> a\\\nb\n' + '-'.repeat(n) + 'x\n\n').repeat(2000);
       return fastestRun(() => preprocessBlocks(md));
     };
-    const small = time(500);
-    expect(time(2000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 120_000);
 
   // A line markdown-it reads as a table's header row or a setext heading's
@@ -4781,9 +4780,7 @@ describe('Quote lines in code and HTML blocks', () => {
       const text = md(n);
       return fastestRun(() => parseMd(text));
     };
-    time(4000);
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -4806,9 +4803,7 @@ describe('CriticMarkup without its closers in export in time linear in the text'
       const text = input(n);
       return fastestRun(() => read(text));
     };
-    time(20000);
-    const small = time(20000);
-    expect(time(80000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('reads {== repeated, critic highlights\' openers without their ==}, in a paragraph', () => {
@@ -4823,9 +4818,7 @@ describe('CriticMarkup without its closers in export in time linear in the text'
       const text = input(n);
       return fastestRun(() => parseMd(text));
     };
-    time(1200);
-    const small = time(1200);
-    expect(time(4800) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 300)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -5172,9 +5165,7 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
         formatTableNumbers(preprocessBlocks(text).output);
       });
     };
-    time(4000);
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -7695,23 +7686,6 @@ describe('Line breaks in an HTML table\'s cell', () => {
 });
 
 describe('Comments a paragraph reads inline', () => {
-  // The fastest of five runs of each, by turns, which a pause for garbage
-  // collection slows neither more than the other, and the large's time over
-  // the small's
-  const growth = (small: () => unknown, large: () => unknown) => {
-    const time = (work: () => unknown) => {
-      const start = performance.now();
-      work();
-      return performance.now() - start;
-    };
-    let smallTime = Infinity;
-    let largeTime = Infinity;
-    for (let k = 0; k < 5; k++) {
-      largeTime = Math.min(largeTime, time(large));
-      smallTime = Math.min(smallTime, time(small));
-    }
-    return largeTime / smallTime;
-  };
   it.each(['<br>', ' <br> <br>'])('reads a long comment before %s in linear time', (breaks) => {
     // As import writes one a line break ends, whose block the regex that
     // found the comments at its start read many times slower past some
@@ -7723,7 +7697,7 @@ describe('Comments a paragraph reads inline', () => {
       for (let k = 0; k < 20; k++) parseMd('<!-- ' + 'a'.repeat(n) + ' -->' + breaks + '\n');
     };
     expect(parseMd('<!-- a -->' + breaks + '\n')[0].runs?.map(run => run.type)).toContain('hardbreak');
-    expect(growth(read(40000), read(160000))).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(read(n), 5), 10000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   // Under Node, the extension's runtime, from a bundle for it, as
@@ -7781,14 +7755,13 @@ describe('Comments a paragraph reads inline', () => {
 
   it('reads a hidden run of many comments in linear time', async () => {
     // Taking each comment out of all the run's text in turn took time in
-    // the square of their number. Four times the comments take about four
-    // times as long, not sixteen.
+    // the square of their number.
     const { readsCommentsInline } = await import('./md-to-docx');
     const run = (n: number) => {
       const text = payload(n);
       return () => readsCommentsInline('&#32;' + text, [text]);
     };
-    expect(growth(run(4000), run(16000))).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(run(n), 5), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('finds the text outside the comments of a hidden run of many in linear time', async () => {
@@ -7799,7 +7772,7 @@ describe('Comments a paragraph reads inline', () => {
       const text = payload(n);
       return () => outsideComments(text);
     };
-    expect(growth(run(4000), run(16000))).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(run(n), 5), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -7823,19 +7796,7 @@ describe('Links linkify finds in long text', () => {
     // the paragraph. Four times the addresses took about eleven times as long.
     const read = (n: number) => () => parseMd('a@b.com '.repeat(n) + 'x\n');
     expect(read(5)()[0].runs.filter(run => run.href === 'mailto:a@b.com')).toHaveLength(5);
-    const time = (work: () => unknown) => {
-      const start = performance.now();
-      work();
-      return performance.now() - start;
-    };
-    // The fastest of five runs of each, by turns
-    let small = Infinity;
-    let large = Infinity;
-    for (let k = 0; k < 5; k++) {
-      large = Math.min(large, time(read(8000)));
-      small = Math.min(small, time(read(2000)));
-    }
-    expect(large / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(read(n), 5), 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -7997,15 +7958,8 @@ describe('Character references in HTML', () => {
 describe('Blank lines before list items', () => {
   it('records the items of a long loose list in linear time', async () => {
     // Each item copied the places of all those before it, which took time
-    // in the square of their number. Four times the items take about four
-    // times as long, not sixteen. A list of tens of thousands took under a
-    // millisecond, where the timer's and the JIT's noise decided the ratio,
-    // so each run records a short list many times. 10,000 lists of 100 took
-    // about 2 ms, where CI's noise or a garbage collection still decided it
-    // (a ratio of 10 on CI, about 4 locally), so 200,000 lists of 50, over
-    // 20 ms, against 200,000 of 200. Copying the places on each record
-    // still fails in seconds by the ratio (about 13), where longer lists
-    // would take it past the timeout.
+    // in the square of their number. Repeat each short list to keep
+    // the timing above the resolution of the clock.
     const { recordListBlankLine } = await import('./md-to-docx');
     const record = (n: number) => {
       const blankLines = new Map<number, number[]>();
@@ -8016,25 +7970,17 @@ describe('Blank lines before list items', () => {
       for (let k = 0; k < 200000; k++) record(n);
     });
     expect(record(3).get(0)).toEqual([1, 2, 3]);
-    time(50);
-    const small = time(50);
-    expect(time(200) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 12)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
 describe('Export of many hidden paragraphs, comment bodies and comments', () => {
   // Word's document of Markdown, from a copy of its tokens for each run,
   // parsed before, as generateDocumentXml changes the tokens it gets, as
-  // the id it reserves for a highlight's comment. Four times as many take
-  // about four times as long, not sixteen.
+  // the id it reserves for a highlight's comment.
   const time = (md: string) => {
     const copies = Array.from({ length: 3 }, () => parseMd(md));
     return fastestRun(() => generateDocumentXml(copies.pop()!, makeState()), copies.length);
-  };
-  const growth = (md: (n: number) => string, n: number) => {
-    time(md(n));
-    const small = time(md(n));
-    return time(md(4 * n)) / small;
   };
 
   it('writes a long run of hidden paragraphs in linear time', () => {
@@ -8044,7 +7990,7 @@ describe('Export of many hidden paragraphs, comment bodies and comments', () => 
     const md = (n: number) => '<!-- c -->\n'.repeat(n) + '\np\n';
     const xml = generateDocumentXml(parseMd(md(3)), makeState());
     expect(xml.match(/<w:spacing w:after="0" w:line="1" w:lineRule="exact"\/><w:rPr><w:vanish\/>/g)).toHaveLength(3);
-    expect(growth(md, 20000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => time(md(n)), 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Comment `k`'s range, over a word, and its body
@@ -8061,7 +8007,7 @@ describe('Export of many hidden paragraphs, comment bodies and comments', () => 
     const xml = generateDocumentXml(parseMd(md(3)), state);
     expect(xml.match(/<w:pStyle w:val="GitHubBlockquote"\/>/g)).toHaveLength(1);
     expect(state.comments.map(comment => comment.text)).toEqual(['note 0', 'note 1', 'note 2']);
-    expect(growth(md, 4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => time(md(n)), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('puts comment bodies in a quote before a paragraph of more runs than a call takes arguments', () => {
@@ -8086,7 +8032,7 @@ describe('Export of many hidden paragraphs, comment bodies and comments', () => 
     const xml = generateDocumentXml(parseMd(md(2)), state);
     expect(state.comments.map(comment => [comment.id, comment.text])).toEqual([[0, 'note 0'], [1, 'reply 0'], [2, 'note 1'], [3, 'reply 1']]);
     expect(xml.match(/<w:commentRangeStart w:id="(\d+)"\/>/g)).toEqual(['0', '1', '2', '3'].map(id => '<w:commentRangeStart w:id="' + id + '"/>'));
-    expect(growth(md, 4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => time(md(n)), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

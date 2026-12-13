@@ -10,7 +10,7 @@ import { convertDocx, extractDocumentContent } from './converter';
 import { styleFence } from './style-fence';
 import { customOwnStyle, templateWithFontOverrides, withStylesOnce } from './md-to-docx-styles';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 const twoStyles = '---\nstyles:\n  box:\n    font-style: italic\n  note:\n    font-style: bold\n---\n\n';
 
@@ -493,12 +493,14 @@ describe('Custom Styles — Round-Trip', () => {
   });
 
   it('parses many indent directives before a style block on one line in linear time', () => {
-    // Four times as many take about four times as long, not sixteen. The
-    // scan for each directive's paragraph parsed the block's text again,
+    // The scan for each directive's paragraph parsed the block's text again,
     // and read each directive after it
     const md = (n: number) => '<!-- indent -->\n'.repeat(n) + '<!-- style: box -->' + '**b** '.repeat(n) + '<!-- /style -->\n';
-    const [small, large] = [md(1000), md(4000)];
-    expect(fastestRun(() => parseMd(large)) / fastestRun(() => parseMd(small))).toBeLessThan(8);
+    const time = (n: number) => {
+      const text = md(n);
+      return fastestRun(() => parseMd(text));
+    };
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('single style wrapping one paragraph', async () => {
@@ -1389,13 +1391,15 @@ describe('Custom Styles — List items', () => {
   });
 
   it('parses style blocks in many list items in linear time', () => {
-    // Four times as many take about four times as long, not sixteen. The
-    // search of the source for each fence in an item, for the comments
+    // The search of the source for each fence in an item, for the comments
     // after it, started at the first line, and each fence took the list's
     // lines as its own, which the spacing of quotes compared in full for each
     const md = (n: number) => Array.from({ length: n }, (_, k) => '- i' + k + '\n\n  <!-- style: box -->\n  p' + k + '\n  <!-- /style -->\n').join('\n');
-    const [small, large] = [md(2000), md(8000)];
-    expect(fastestRun(() => parseMd(large)) / fastestRun(() => parseMd(small))).toBeLessThan(8);
+    const time = (n: number) => {
+      const text = md(n);
+      return fastestRun(() => parseMd(text));
+    };
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('drops a one-line style block in a list item, with a warning', async () => {
@@ -1962,10 +1966,12 @@ describe('Custom Styles — Blocks Word can\'t style', () => {
   });
 
   it('finds the quotes last of what import writes of the body in linear time', () => {
-    // Four times as many take about four times as long, not sixteen
     const md = (n: number) => Array.from({ length: n }, (_, k) => 'x {#c' + k + '}a{/c' + k + '}\n\n<!-- style: box -->\n> q\n<!-- /style -->\n\n{#c' + k + '>>@A | b<<}\n').join('\n') + '\n[l]: http://x.org\n';
-    const [small, large] = [md(1000), md(4000)];
-    expect(fastestRun(() => parseMd(large)) / fastestRun(() => parseMd(small))).toBeLessThan(8);
+    const time = (n: number) => {
+      const text = md(n);
+      return fastestRun(() => parseMd(text));
+    };
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it.each([
@@ -2169,22 +2175,25 @@ describe('Custom Styles — Blocks Word can\'t style', () => {
   });
 
   it('imports many style blocks with no blank line around their fences in linear time', async () => {
-    // Four times as many take about four times as long, not sixteen. The
-    // check for an HTML block before each fence read the output back to its
+    // The check for an HTML block before each fence read the output back to its
     // start, where no blank line parts the blocks
     const md = (n: number) => '<!-- style: box -->\np\n<!-- /style -->\n<!-- style: note -->\nq\n<!-- /style -->\n'.repeat(n);
-    const [small, large] = await Promise.all([md(250), md(1000)].map(async text => (await convertMdToDocx(twoStyles + text)).docx));
-    expect(await fastestRunAsync(() => convertDocx(large)) / await fastestRunAsync(() => convertDocx(small))).toBeLessThan(8);
+    const time = async (n: number) => {
+      const { docx } = await convertMdToDocx(twoStyles + md(n));
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(time, 62)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it.each([
     ['in a block', (n: number) => '<!-- style: box -->\n\np\n\n' + '```\na\n```\n\n> q\n\n'.repeat(n) + 'q\n\n<!-- /style -->\n'],
     ['in blocks and out', (n: number) => '<!-- style: box -->\n\np\n\n```\na\n```\n\n<!-- /style -->\n\n> q\n\n'.repeat(n)],
   ])('imports many such blocks %s in linear time', async (_name, md) => {
-    // Four times as many take about four times as long, not sixteen: import
-    // reads each run of them once
-    const [small, large] = await Promise.all([md(500), md(2000)].map(async text => (await convertMdToDocx(twoStyles + text)).docx));
-    expect(await fastestRunAsync(() => convertDocx(large)) / await fastestRunAsync(() => convertDocx(small))).toBeLessThan(8);
+    const time = async (n: number) => {
+      const { docx } = await convertMdToDocx(twoStyles + md(n));
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
