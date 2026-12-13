@@ -187,3 +187,18 @@ describe('notes in the preview', () => {
     expect(lines).toEqual([4, 11, 6, 9]);
   });
 });
+
+test('a fence in the body or one note leaves a grid in another note as a table, as Word does', async () => {
+  const grid = '[^b]: +-----+\n    | abc |\n    +-----+';
+  for (const markdown of [
+    'See B[^b].\n\n' + grid + '\n\n```\nexample',
+    'See A[^a] and B[^b].\n\n[^a]: ```\n    example\n\n' + grid,
+  ]) {
+    const { docx } = await convertMdToDocx(markdown);
+    const notes = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
+    expect(notes).toMatch(/<w:tbl>[\s\S]*?>abc<\/w:t>[\s\S]*?<\/w:tbl>/);
+    const html = render(markdown);
+    expect(html).toContain('<code>example');
+    expect(html).toContain('<td>abc</td>');
+  }
+});

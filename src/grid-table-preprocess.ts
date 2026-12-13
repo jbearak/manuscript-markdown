@@ -144,6 +144,15 @@ export interface GridTableSourceMapEntry {
   sourceEnd: number;
 }
 
+/** A grid row's first line relative to the top border, and the UTF-16
+ * column where each cell's text starts on each line. Only the language
+ * server needs these, keyed by the top border's line. */
+export interface GridRowSource {
+  line: number;
+  columns: number[][];
+}
+export type GridSources = Map<number, GridRowSource[]>;
+
 /** The entry of `sourceMap` whose placeholder holds `start` to `end` in
  *  the output, found by bisection: its entries are in order and apart, one
  *  placeholder line each, so a long document's many tables' warnings
@@ -169,9 +178,13 @@ function withoutTrailingBlanks(text: string): string {
   return text.slice(0, end);
 }
 
-/** Only spaces and tabs pad a grid cell. Other spaces belong to its text. */
-export function gridCellText(text: string, first = true): string {
-  return withoutTrailingBlanks(text.replace(first ? /^[ \t]+/ : /^[ \t]/, ''));
+/** Only spaces and tabs pad a grid cell. Keep all but one leading
+ * space or tab on continuation lines, where a comment can use them.
+ * When tracking positions, record the start after removing padding. */
+export function gridCellText(text: string, first = true, starts?: number[], column = 0): string {
+  const unpadded = text.replace(first ? /^[ \t]+/ : /^[ \t]/, '');
+  starts?.push(column + text.length - unpadded.length);
+  return withoutTrailingBlanks(unpadded);
 }
 
 export interface GridTablePreprocessResult {
@@ -207,7 +220,7 @@ export function gridTableEnd(lines: string[], start: number, startsPipeTable: (l
 }
 
 /** Preprocess grid tables and retain placeholder-to-source ranges for diagnostics. */
-export function preprocessGridTablesWithSourceMap(markdown: string): GridTablePreprocessResult {
+export function preprocessGridTablesWithSourceMap(markdown: string, sources?: GridSources): GridTablePreprocessResult {
   const lines = markdown.split('\n');
   const lineOffsets: number[] = [];
   let inputOffset = 0;
@@ -228,7 +241,7 @@ export function preprocessGridTablesWithSourceMap(markdown: string): GridTablePr
   // the list (see endsListInPlace)
   let parsed: MarkdownRegions | undefined;
   const regions = () => parsed ??= computeMarkdownRegions(markdown,
-    { inlineCode: false, html: 'all', includeLists: true, includeTables: true, exportQuotes: true });
+    { inlineCode: false, html: 'all', includeLists: true, includeTables: true, exportQuotes: true, gridBorder: GRID_TABLE_SEPARATOR_RE });
   const inBlock = (start: number, end: number) => {
     const found = regions();
     return isInsideCodeRegion(start, found.codeRegions) || isInsideCodeRegion(start, found.htmlRegions) || !endsListInPlace(start, end, found);
@@ -243,8 +256,10 @@ export function preprocessGridTablesWithSourceMap(markdown: string): GridTablePr
 
       // Validate: must start and end with separator, have at least 3 lines
       if (tableLines.length >= 3 && GRID_TABLE_SEPARATOR_RE.test(tableLines[tableLines.length - 1].trim())) {
-        const parsed = parseGridTable(tableLines);
+        const rows: GridRowSource[] | undefined = sources && [];
+        const parsed = parseGridTable(tableLines, rows);
         if (parsed && parsed.rows.length > 0 && !inBlock(lineOffsets[start], lineOffsets[i - 1] + lines[i - 1].length)) {
+          if (rows) sources?.set(start, rows);
           const json = JSON.stringify(parsed);
           // Base64-encode to prevent cell content containing '-->' from
           // breaking the HTML comment wrapper.
@@ -353,8 +368,15 @@ function fitsLine(line: GridLine, cuts: number[]): boolean {
  * else characters, as a table was read before display columns were. Import
  * checks that a table it writes reads back so (see readGridTableCells).
  */
-function gridLineCells(line: GridLine, boundaries: number[], layout?: 'display' | 'characters'): string[] {
+function gridLineCells(line: GridLine, boundaries: number[], first: boolean, layout?: 'display' | 'characters', starts?: number[]): string[] {
   const { chars, columns, pipes } = line;
+  // The cuts are code point indices. Count UTF-16 offsets once, even
+  // where a wide character or an extra pipe changes which cuts win.
+  let counted = 0, offset = 0;
+  const cell = (start: number, end: number) => {
+    if (starts) while (counted < start) offset += chars[counted++].length;
+    return gridCellText(chars.slice(start, end).join(''), first, starts, offset);
+  };
   const padded = (cuts: number[]) => cuts.filter(k => (k === 0 || /[ \t]/.test(chars[k - 1]))
     && (k === chars.length - 1 || /[ \t]/.test(chars[k + 1]))).length;
   let cuts = line.display;
@@ -387,10 +409,10 @@ function gridLineCells(line: GridLine, boundaries: number[], layout?: 'display' 
       while (k < chars.length && columns[k] <= b) k++;
       const start = k;
       while (k < chars.length && columns[k] < boundaries[c + 1]) k++;
-      return chars.slice(start, k).join('');
+      return cell(start, k);
     });
   }
-  return boundaries.slice(0, -1).map((_b, c) => chars.slice(cuts[c] + 1, cuts[c + 1]).join(''));
+  return boundaries.slice(0, -1).map((_b, c) => cell(cuts[c] + 1, cuts[c + 1]));
 }
 
 /** The text of each cell of each row of the grid table `lines`, as export
@@ -419,7 +441,7 @@ export function gridPaddingOutgrowsContent(lines: string[], numCols = lines[0].s
  * Parse a block of grid table lines into structured data.
  * Returns null if the lines don't form a valid grid table.
  */
-function parseGridTable(lines: string[]): GridTableData | null {
+function parseGridTable(lines: string[], sources?: GridRowSource[]): GridTableData | null {
   // Find column boundaries from the first separator line.
   // Compute leading indent so we offset boundary indices when slicing
   // content from untrimmed lines.
@@ -462,21 +484,15 @@ function parseGridTable(lines: string[]): GridTableData | null {
       // This separator ends the current row
       if (currentContent.length > 0) {
         const layout = byCharacters > byDisplay ? 'characters' : byDisplay > byCharacters ? 'display' : undefined;
-        const lineCells = currentContent.map(line => gridLineCells(line, boundaries, layout));
+        const columns = sources && currentContent.map((): number[] => []);
+        const lineCells = currentContent.map((line, k) => gridLineCells(line, boundaries, k === 0, layout, columns?.[k]));
+        if (columns) sources?.push({ line: li - currentContent.length, columns });
         const cells: string[] = [];
         for (let col = 0; col < numCols; col++) {
-          // Each line without its padding: the spaces and tabs at its end,
-          // and the space or tab at its start, as Pandoc reads a cell, and
-          // at the cell's start, all of them. The rest, at the start of a
-          // line after the first, a paragraph's text after a line end drops,
-          // as Markdown reads it, but a comment, or other text Markdown keeps
-          // raw, keeps, as in a paragraph
-          const cellLines = lineCells.map((cells, k) => gridCellText(cells[col], k === 0));
-
           // Blank lines at a cell's end pad it to its row's height, as Pandoc
           // reads them, and aren't line breaks, but a backslash before them
           // ends its line in one
-          const text = cellLines.join('\n');
+          const text = lineCells.map(cells => cells[col]).join('\n');
           const trimmed = text.replace(/\n+$/, '');
           cells.push(trimmed !== text && /(?<!\\)(?:\\\\)*\\$/.test(trimmed) ? trimmed + '\n' : trimmed);
         }

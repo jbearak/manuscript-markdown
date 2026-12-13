@@ -730,3 +730,40 @@ it('does not search the rest of the paragraph again for each wrapped group', () 
   };
   expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
 }, 30000);
+
+describe('references in grid cells', () => {
+  const border = '+--------------------------+--------------------------+';
+  const line = (a: string, b: string) => '| ' + a.padEnd(24) + ' | ' + b.padEnd(24) + ' |';
+
+  it('locates references by cell even when the right reference comes first in the source', () => {
+    const md = [
+      '> Quote', 'Body', '', border,
+      line('Region', '@fig-map [^b]'),
+      line('🌍 @tbl-x [^a]', 'Total'),
+      border, '', '[^a]: Source', '[^b]: Second',
+    ].join('\r\n');
+    expect(scanCrossRefs(md).map(ref => ref.start)).toEqual([md.indexOf('@fig-map'), md.indexOf('@tbl-x')]);
+    expect(scanNoteReferences(md).map(ref => ref.start)).toEqual([md.indexOf('[^b]'), md.indexOf('[^a]')]);
+  });
+
+  it('skips identical text in an earlier image, a definition and an equation in the same grid', () => {
+    const md = [
+      '![See @fig-map](a.png)', '', '[^a]: Source', '', border,
+      line('$@fig-map$ and `[^a]`', '🌍 | @fig-map [^a]'),
+      border,
+    ].join('\n');
+    expect(scanCrossRefs(md).map(ref => ref.start)).toEqual([md.lastIndexOf('@fig-map')]);
+    expect(scanNoteReferences(md).map(ref => ref.start)).toEqual([md.lastIndexOf('[^a]')]);
+  });
+
+  it('does not search the rest of the manuscript for each right-hand reference', () => {
+    const time = (n: number) => {
+      const text = [border, ...Array.from({ length: n }, (_, k) => [
+        line('Region', '@fig-b' + k), line('@fig-a' + k, 'Total'), border,
+      ].join('\n'))].join('\n');
+      scanCrossRefs(text);
+      return fastestRun(() => scanCrossRefs(text));
+    };
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+});

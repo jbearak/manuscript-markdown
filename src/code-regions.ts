@@ -90,6 +90,8 @@ export interface MarkdownRegionOptions {
 	literalHtml?: (content: string) => boolean;
 	includeLists?: boolean;
 	includeTables?: boolean;
+	/** While locating grids, stop a pipe table before a grid border. */
+	gridBorder?: RegExp;
 	/** With `html`, inlineHtmlRegions */
 	inlineHtml?: boolean;
 	/** With 'separate', also limit inline code to each block and each
@@ -128,6 +130,14 @@ htmlBlockParser.block.ruler.at('paragraph', (state, startLine, endLine, silent) 
 /** The same, but for a quote, which ends at each of its env's `quoteEnds`,
  *  sorted, a line markdown-it would read as going on it (see exportQuotes) */
 const exportBlockParser = new MarkdownIt({ html: true });
+// markdown-it tests the blockquote terminators in table rows too (GFM
+// §4.10). Otherwise one pipe table can consume a whole grid and the pipe
+// table after it before the grid reader can check where that one starts.
+exportBlockParser.block.ruler.before('table', 'grid_border', (state, line, _end, silent) => {
+	const border: RegExp | undefined = state.env.gridBorder;
+	return !!border && silent && (state.parentType as string) === 'table'
+		&& border.test(state.src.slice(state.bMarks[line], state.eMarks[line]).trim());
+}, { alt: ['blockquote'] });
 exportBlockParser.block.ruler.at('blockquote', (state, startLine, endLine, silent) => {
 	const ends: number[] | undefined = state.env.quoteEnds;
 	if (!silent && ends && ends.length > 0) {
@@ -431,7 +441,8 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 	// lineStarts counts the same way.
 	const normalizedBlockText = normalizeNewlines(text);
 	const contained = options?.html === 'all' && !exportQuotes && !!options.containedParagraphs;
-	const env: { quoteEnds?: number[]; lazyParagraphs?: Set<number>; references?: Record<string, unknown> } = contained ? { lazyParagraphs: new Set() } : {};
+	const env: { quoteEnds?: number[]; lazyParagraphs?: Set<number>; references?: Record<string, unknown>; gridBorder?: RegExp } = contained ? { lazyParagraphs: new Set() } : {};
+	if (options?.gridBorder) env.gridBorder = options.gridBorder;
 	if (exportQuotes && normalizedBlockText.includes('>')) {
 		// Each line with text after a quote's line, or a line export keeps on
 		// its paragraph, that doesn't start as one, but one export keeps on it
