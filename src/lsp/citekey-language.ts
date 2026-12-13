@@ -242,12 +242,14 @@ function scanBlankedCitationUsages(source: string): CitekeyUsage[] {
 		const inner = scanText.slice(found[0] + 1, found[1] - 1);
 		const open = found[0] + citationStart(inner, 0);
 		const block = regionAt(open, regions.inlineBlocks);
-		// A link definition has no inline block of its own (CommonMark §4.7).
-		if (!block) continue;
+		// A link definition has no inline block of its own (CommonMark §4.7),
+		// so its own items aren't citations, but a bracket left open in it
+		// can run into a later block's: read on line by line, keeping only
+		// the items in an inline block.
 		// Ask export about a complete prefixed group, using its original
 		// text so a code span in the prefix still counts as formatting.
 		// Preserve the line-by-line recovery below across block boundaries.
-		if (found[1] <= block.end) {
+		if (block && found[1] <= block.end) {
 			if (isEscapedAt(source, open)) continue;
 			if (!/^-?@/.test(source.slice(open + 1, open + 3)) && citationSpanAt(state, open, false, true) !== found[1] - 1) continue;
 		}
@@ -264,6 +266,7 @@ function scanBlankedCitationUsages(source: string): CitekeyUsage[] {
 			for (const item of items) {
 				if (item.markStart === -1 || !item.key) continue;
 				const keyStart = start + from + item.itemStart + item.keyStart;
+				if (!block && !regionAt(keyStart, regions.inlineBlocks)) continue;
 				usages.push({ key: item.key, keyStart, keyEnd: keyStart + item.key.length });
 			}
 		}

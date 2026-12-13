@@ -1228,3 +1228,10 @@ describe('citation lookups outside literal text', () => {
 		expect(findCitekeyAtOffset(text, keyStart)).toBe('real');
 	});
 });
+
+describe('a bracket left open in a link definition', () => {
+	test('leaves the definition\'s own items out and finds a later citation', () => {
+		const text = '[site]: /url "see [@draft"\n[@real]\n';
+		expect(scanCitationUsages(text).map(usage => usage.key)).toEqual(['real']);
+	});
+});
