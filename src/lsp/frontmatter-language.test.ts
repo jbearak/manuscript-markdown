@@ -856,6 +856,13 @@ const stubCallbacks: FrontmatterValidationCallbacks = {
 };
 
 describe('validateFrontmatter', () => {
+	test('validates quoted font sizes and styles as export reads them', async () => {
+		const text = '---\nheader-font-size: ["17", \'13\']\ntitle-font-style: [\'italic\', "normal"]\n---\n';
+		expect(await validateFrontmatter(text, stubCallbacks)).toEqual([]);
+		const wrong = text.replace('normal', 'unknown');
+		expect((await validateFrontmatter(wrong, stubCallbacks)).map(d => d.message)).toEqual([expect.stringContaining('`unknown`')]);
+	});
+
 	test('valid frontmatter produces no diagnostics', async () => {
 		const text = '---\nfont: Georgia\nfont-size: 12\nbreaks: true\ncallout-labels: false\n---\n';
 		const diags = await validateFrontmatter(text, stubCallbacks);

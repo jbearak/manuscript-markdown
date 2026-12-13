@@ -6,7 +6,7 @@ import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
-import { FRONTMATTER_OPENING_RE, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
+import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
@@ -20945,7 +20945,7 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
    * writes a title's font style so (see generateDocumentXml in md-to-docx.ts),
    * on and off, as the Title style's may differ.
    */
-  function titleOwnProperties(paragraph: string): { rPr: string; pPr: string } {
+  function titleOwnProperties(paragraph: string) {
     // As Word shows it
     const live = withoutFormatChanges(paragraph);
     // Its pPr's but its mark's rPr
@@ -20961,16 +20961,31 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
       if (xmlStartTag(run.content, 'w:t')) shownRuns.push(run.content);
       else if (xmlStartTag(run.content, 'w:delText')) deletedRuns.push(run.content);
     }
-    const runs = shownRuns.length > 0 ? shownRuns : deletedRuns;
+    const runs = (shownRuns.length > 0 ? shownRuns : deletedRuns).map(run => xmlElement(run, 'w:rPr')?.content ?? '');
+    // A title line takes one font and size. Direct formatting overrides
+    // the shared Title style (ECMA-376 Part 1 §§17.7.8, 17.3.2.26, 17.3.2.38).
+    // Only use a property all its text runs set alike, as export does.
+    function uniform<T>(read: (properties: string) => T | undefined): T | undefined {
+      if (!runs.length) return undefined;
+      const first = read(runs[0]);
+      return first !== undefined && runs.every((run, i) => !i || read(run) === first) ? first : undefined;
+    }
+    const font = uniform(properties => {
+      const tag = xmlStartTag(properties, 'w:rFonts')?.tag;
+      if (!tag) return undefined;
+      const [ascii, hAnsi] = latinFonts(tag);
+      return ascii && ascii === hAnsi && ascii.length <= MAX_NAME_LENGTH && extractFont(tag) === ascii ? ascii : undefined;
+    });
+    const sizeHp = uniform(extractSizeHp);
     const rPr = FONT_STYLE_TOGGLES.map(tag => {
       const on = runs.map(run => {
-        const found = xmlStartTag(xmlElement(run, 'w:rPr')?.content ?? '', tag)?.tag;
+        const found = xmlStartTag(run, tag)?.tag;
         return found === undefined ? undefined : extractStyle(found.replace(/\s*\/?>$/, '/>')) !== 'normal';
       });
       if (on.length === 0 || on.some(value => value === undefined || value !== on[0])) return '';
       return on[0] ? '<' + tag + '/>' : tag === 'w:u' ? '<w:u w:val="none"/>' : '<' + tag + ' w:val="0"/>';
     }).join('');
-    return { rPr, pPr };
+    return { rPr, pPr, font, sizeHp };
   }
 
   // Extract Normal (body) font for comparison
@@ -21059,22 +21074,38 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
   // Title extraction
   const titleRpr = getStyleRPr('Title');
   if (titleRpr !== null) {
-    // With a body font, which export gives a title without one, the font it
-    // shows, a theme font too
-    const tFont = inheritedFont('Title', result.font !== undefined);
-    if (tFont && tFont !== unsetFont && oneLatinFont('Title')) result.titleFont = [tFont];
-    const tSizeHp = inheritedSizeHp('Title');
-    if (tSizeHp !== undefined && tSizeHp !== exportedSizeHp(56)) result.titleFontSize = [tSizeHp / 2];
+    const styleFont = inheritedFont('Title', true) ?? unsetFont;
+    const styleSize = inheritedSizeHp('Title') ?? exportedSizeHp(56);
     // Each line of a multiline title has the same paragraph XML. Read
-    // its runs once, keeping a style for every line for the next title's
-    // position in title-font-style.
+    // its runs once, keeping a slot for every line in each setting.
     const tStyles: string[] = [];
+    const tFonts: string[] = [];
+    const tSizes: number[] = [];
     let previous: string | undefined;
+    let own: ReturnType<typeof titleOwnProperties> | undefined;
     for (const paragraph of opts?.titleParagraphs ?? []) {
-      tStyles.push(paragraph === previous ? tStyles[tStyles.length - 1] : inheritedStyle('Title', titleOwnProperties(paragraph)));
+      if (paragraph !== previous) own = titleOwnProperties(paragraph);
+      tStyles.push(paragraph === previous ? tStyles[tStyles.length - 1] : inheritedStyle('Title', own));
+      tFonts.push(own?.font ?? styleFont);
+      tSizes.push(own?.sizeHp || styleSize);
       previous = paragraph;
     }
-    if (!tStyles.length) tStyles.push(inheritedStyle('Title'));
+    if (!tStyles.length) {
+      tStyles.push(inheritedStyle('Title'));
+      tFonts.push(styleFont);
+      tSizes.push(styleSize);
+    }
+    // As for headings, leave theme fonts alone unless a named font
+    // requires filling the other slots. A template may set two Latin fonts.
+    const named = inheritedFont('Title', result.font !== undefined);
+    // Never repeat an oversized style name once per title line.
+    if (styleFont.length <= MAX_NAME_LENGTH && oneLatinFont('Title')
+      && (tFonts.some(f => f !== styleFont) || named && named !== unsetFont)) {
+      result.titleFont = trimTrailing(tFonts);
+    }
+    if (tSizes.some(size => size !== exportedSizeHp(56) || size !== styleSize)) {
+      result.titleFontSize = trimTrailing(tSizes).map(size => size / 2);
+    }
     if (tStyles.some(style => style !== 'normal')) result.titleFontStyle = trimTrailing(tStyles);
   }
 

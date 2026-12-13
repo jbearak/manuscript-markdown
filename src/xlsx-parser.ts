@@ -125,7 +125,7 @@ function isDateFormat(format: string): boolean {
   return spreadsheetFormatApi.is_date?.(format) ?? false;
 }
 
-function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | undefined): HtmlTableCellSource['kind'] {
+function classifyXlsxCellKind(cell: XLSX.CellObject, display: string, sourceFormat: string | undefined): HtmlTableCellSource['kind'] {
   if (cell.t === 'b') return 'boolean';
 
   const activeFormat = sourceFormat && typeof cell.v === 'number'
@@ -135,6 +135,13 @@ function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | unde
   let semanticFormat = stripExcelFormatLiterals(semanticSourceFormat);
   let semanticValue = typeof cell.v === 'number' ? cell.v : 1;
   const activeIsDate = Boolean(activeFormat && isDateFormat(activeFormat));
+
+  // A format can show just a label, as [<5]"<5";0 does for 2. Any
+  // digits then belong to the label. Check before inheriting a zero
+  // section's semantics, but keep accounting dashes eligible for rounding.
+  // MS-OI29500 §2.1.712 (ISO/IEC 29500-1 §18.8.30, numFmt).
+  if (cell.t === 'n' && activeFormat && !activeIsDate && /\d/.test(display)
+    && !/[0#?]|General/i.test(semanticFormat.replace(/\[\$[^\]]*\]/g, ''))) return 'text';
 
   // A placeholder-only zero section retains the positive section's semantics.
   if (cell.v === 0 && !activeIsDate && !/[0#?]/.test(semanticFormat) && sourceFormat) {
@@ -244,11 +251,11 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
 
       if (cell) {
         const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
-        const kind = classifyXlsxCellKind(cell, sourceFormat);
+        const kind = classifyXlsxCellKind(cell, text, sourceFormat);
         tableCell.source = {
           kind,
           display: text,
-          ...(typeof cell.v === 'number' && kind !== 'date' && kind !== 'identifier' ? { rawValue: cell.v } : {}),
+          ...(typeof cell.v === 'number' && kind !== 'date' && kind !== 'identifier' && kind !== 'text' ? { rawValue: cell.v } : {}),
           ...(sourceFormat ? { sourceFormat } : {}),
         };
       }

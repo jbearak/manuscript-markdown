@@ -169,7 +169,7 @@ Use the three numeric directives independently or together:
 
 An omitted directive inherits its document-wide frontmatter value. Setting a per-table directive to `source` cancels that inherited setting and preserves the source display for that property. Decimal and grouping settings cannot use the same character.
 
-Excel cells use their displayed value and number format; Stata cells use their display format. Percent, currency, and scientific notation are retained. Value labels, missing values, dates, Booleans, and identifiers are not reformatted as ordinary numbers. CSV, TSV, and Markdown cells are reformatted only when the entire cell is unambiguously numeric or statistical.
+Excel cells use their displayed value and number format. If the active Excel format includes literal digits, the cell keeps its original display. This preserves labels such as `<5` and scores such as `12/100`. Stata cells use their display format. Percent, currency, and scientific notation are retained. Value labels, missing values, dates, Booleans, and identifiers are not reformatted as ordinary numbers. CSV, TSV, and Markdown cells are reformatted only when the entire cell is unambiguously numeric or statistical.
 
 ### Document-wide defaults
 

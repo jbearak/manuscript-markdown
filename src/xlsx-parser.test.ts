@@ -395,6 +395,22 @@ describe('parseXlsx', () => {
     expect(displayed(2)).toEqual(['0.50', '-$123.00', '14.50%', '1.23E+3']);
   });
 
+  it('keeps literal thresholds and group labels when rounding neighboring Excel values', () => {
+    const ws = XLSX.utils.aoa_to_sheet([[2, 0.0007, 0, 12.345, 1.234]]);
+    ws.A1.z = ws.D1.z = '[<5]"<5";0';
+    ws.B1.z = '[<0.01]"p<0.01";0.00';
+    ws.C1.z = '0;-0;"Group 1"';
+    ws.E1.z = 'General';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Stats');
+    const bytes = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const html = renderHtmlTable(parseXlsx(bytes, { headers: 0 }));
+    const output = formatTableNumbers(html, { digits: 2, decimalMark: 'comma' }).output;
+    expect([...output.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(m => m[1]))
+      .toEqual(['&lt;5', 'p&lt;0.01', 'Group 1', '12,35', '1,23']);
+    expect(html).not.toContain('data-mm-raw="2"');
+  });
+
   it('classifies boolean and scientific cells', () => {
     const ws = XLSX.utils.aoa_to_sheet([['Flag', 'Value'], [true, 12345]]);
     ws.B2.z = '0.00E+00';

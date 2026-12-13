@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { findOpenDocumentForPath } from './citekey-language';
+import { canonicalCache, canonicalizeFsPathAsync, findOpenDocumentForPath, invalidateCanonicalCache } from './citekey-language';
 
 function openDocuments(uris: string[]) {
 	const docs = uris.map(uri => ({ uri }));
@@ -73,4 +73,12 @@ test('a workspace search checks each open path once, including alternate URI spe
 		expect(await findOpenDocumentForPath(documents, file + '.other', index)).toBeUndefined();
 	}
 	expect(reads).toBeLessThanOrEqual(2 * paths.length);
+});
+
+test('an invalidated path cannot be put back by a pending lookup', async () => {
+	const file = path.resolve('/no-such-dir/changing.bib');
+	const pending = canonicalizeFsPathAsync(file);
+	invalidateCanonicalCache(file);
+	await pending;
+	expect(canonicalCache.get(file)).toBeUndefined();
 });

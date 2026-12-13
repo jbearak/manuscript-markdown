@@ -6,7 +6,7 @@
  * and typo detection. No LSP types — returns offsets; server converts.
  */
 
-import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter } from '../frontmatter';
+import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter, parseInlineArray } from '../frontmatter';
 import { MAX_TABLE_DIGITS } from '../table-number-format';
 import { splitLinesKeepingOffsets } from '../newlines';
 import { getCslFieldInfo } from './csl-language';
@@ -1723,7 +1723,7 @@ function validateValue(def: FieldDef, line: FmLine): FrontmatterDiagnostic | und
 
 		case 'number': {
 			if (def.arrayField) {
-				const parts = value.startsWith('[') ? value.slice(1, value.endsWith(']') ? -1 : undefined).split(',') : value.split(',');
+				const parts = parseInlineArray(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
 				if (parts.some(p => p.trim() !== '' && (!isFinite(parseFloat(p.trim())) || parseFloat(p.trim()) < 0))) {
 					return { message: 'Expected non-negative numbers.', severity: 'error', start: line.valueStart, end: line.valueEnd };
 				}
@@ -1763,7 +1763,7 @@ function validateValue(def: FieldDef, line: FmLine): FrontmatterDiagnostic | und
 		case 'font-style': {
 			if (def.arrayField) {
 				// Validate each element of inline array
-				const parts = value.startsWith('[') ? value.slice(1, value.endsWith(']') ? -1 : undefined).split(',') : value.split(',');
+				const parts = parseInlineArray(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
 				for (const part of parts) {
 					const trimmed = part.trim();
 					if (trimmed && !normalizeFontStyle(trimmed)) {
