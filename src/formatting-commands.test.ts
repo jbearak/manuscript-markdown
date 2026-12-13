@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { formattingCommands } from './formatting-commands';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { compactTable, formatLink, highlightAndComment, highlightAndCommentWithId, reflowTable, wrapCodeBlock, wrapLinesNumbered, wrapInlineCode } from './formatting';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx, parseMd } from './md-to-docx';
 import { extractComments } from './converter';
 import { renderWithPlugin } from './test-helpers';
 
@@ -179,4 +179,24 @@ test('Link preserves a selected paragraph break', () => {
 test('Link leaves a URL and a following paragraph out of a single destination', () => {
   const selection = 'https://e.org/x\n\nNext paragraph.';
   expect(formatLink(selection).newText).toBe(selection);
+});
+
+test.each([
+  ['Dose [mg', 'Dose [mg'],
+  ['P] < 5', 'P] &lt; 5'],
+  ['C:\\', 'C:\\'],
+  ['[balanced] and `a]b` [x', '[balanced] and <code>a]b</code> [x'],
+  ['\\[escaped] and **bold**', '[escaped] and <strong>bold</strong>'],
+])('Link includes the whole selection %s', async (selection, label) => {
+  const editor = open(selection, [[0, selection.length]]);
+  await applyFormatting(formatLink);
+  const link = editor.document.getText();
+  expect(editor.cursors()).toEqual([link.length - 1]);
+  const markdown = link.replace('()', '(site)');
+  expect(renderWithPlugin(markdown)).toContain('<a href="site">' + label + '</a>');
+  expect(parseMd(markdown)[0].runs?.every(run => run.href === 'site')).toBe(true);
+});
+
+test.each(['a [link](url)', 'a citation [@ref]'])('Link leaves %s intact where the outer link would fail', text => {
+  expect(formatLink(text).newText).toBe(text);
 });

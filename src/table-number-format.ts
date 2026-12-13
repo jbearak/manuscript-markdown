@@ -345,7 +345,6 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
 function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
   const raw = sourceMeta?.rawValue;
   const kind = sourceMeta?.kind;
-  if (kind && !['number', 'percent', 'scientific', 'currency'].includes(kind)) return display;
   if (raw === undefined || !kind) return formatTextCell(display, format, warnings);
   const rawNumber = raw;
   if (!Number.isFinite(rawNumber)) return display;
@@ -1173,6 +1172,9 @@ function formatSingleIndexedTable(table: IndexedHtmlTable, source: string, baseF
 		const cell = table.cells[cellIndex];
 		const cellOpening = index.tokens[cell.openTokenIndex];
 		const cellSource = parseHtmlCellSource(source.slice(cellOpening.start, cellOpening.end));
+		// The source type applies to the whole cell. A line break in a
+		// label or text field doesn't turn either line into a number.
+		if (cellSource && !['number', 'percent', 'scientific', 'currency'].includes(cellSource.kind)) continue;
 		const segments = htmlVisibleSegments(source, index, table, cell, codeRegions);
 		for (let segmentIndex = segments.length - 1; segmentIndex >= 0; segmentIndex--) {
 			const segment = segments[segmentIndex];
