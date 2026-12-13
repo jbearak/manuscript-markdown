@@ -66,9 +66,7 @@ The LSP resolves which `.bib` file a markdown document is paired with using two 
 1. **Frontmatter `bibliography` field** (aliases: `bib`, `bibtex`) — e.g. `bibliography: refs/library.bib`. Relative paths resolve from the `.md` file directory, then workspace root. `/`-prefixed paths resolve from workspace root, then as absolute OS paths. The `.bib` extension is added automatically if omitted.
 2. **Same-basename fallback** — `paper.md` pairs with `paper.bib` in the same directory.
 
-When finding references from a `.bib` file, paired markdown files are discovered via:
-1. Same-basename `.md` file on disk
-2. Open editor documents whose frontmatter `bibliography` resolves to the `.bib`
+Find References checks the same-named manuscript on disk and paired manuscripts open in the editor. It uses the current editor text, including unsaved changes. If `paper.md` names an existing `library.bib`, its citations are excluded from the results for `paper.bib`, even when both bibliographies contain the same key.
 
 No workspace directory tree scanning is performed. (Go to Symbol in Workspace gets the workspace's `.bib` files from VS Code's file search, not by scanning.)
 

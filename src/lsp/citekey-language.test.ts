@@ -159,6 +159,27 @@ describe('citation keys as export reads them', () => {
 		expect(findCitekeyAtOffset(group, offset)).toBe('middle');
 	});
 
+	test('finds references for successive keys across two manuscripts without rescanning either', () => {
+		const time = (n: number) => {
+			const body = Array.from({ length: n }, (_, i) => 'See [@key' + i + '].\n\n').join('');
+			const other = 'Other ' + body;
+			let found = 0;
+			const ms = fastestRun(() => {
+				found = 0;
+				for (let i = 0; i < n; i++) {
+					found += findUsagesForKey(body, 'key' + i).length;
+					found += findUsagesForKey(other, 'key' + i).length;
+				}
+			});
+			expect(found).toBe(2 * n);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 32)).toBeLessThan(GROWTH_LIMIT);
+		const before = '[@a; @b; @a]';
+		expect(findUsagesForKey(before, 'a').map(u => u.keyStart)).toEqual([2, 10]);
+		expect(findUsagesForKey(before.replace('@a', '@c'), 'a').map(u => u.keyStart)).toEqual([10]);
+	});
+
 	test('looks up successive citations in two open manuscripts without rescanning each', () => {
 		const time = (n: number) => {
 			const body = Array.from({ length: n }, (_, i) => 'Text [@key' + i + '] and `code`.\n\n').join('');

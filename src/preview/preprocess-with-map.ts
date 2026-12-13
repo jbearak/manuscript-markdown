@@ -13,7 +13,8 @@ import { preprocessGridTablesWithSourceMap } from '../grid-table-preprocess';
 import { wrapBareLatexEnvironmentsWithLines } from '../latex-env-preprocess';
 import { paragraphsExportEnds } from '../block-preprocess';
 import { preprocessCriticMarkupWithLines } from '../critic-markup';
-import { lineCount, withEnd } from '../line-map';
+import { formatTableNumbers, type TableNumberFormat } from '../table-number-format';
+import { lineCount, linesAfterEdits, sameLines, withEnd } from '../line-map';
 import { withNotesApart } from './preview-footnotes';
 
 /** Preprocess grid tables and return the output with a line map. */
@@ -21,6 +22,20 @@ export function preprocessGridTablesWithMap(src: string): { output: string; map:
   const { output, lines } = preprocessGridTablesWithSourceMap(src);
   if (output === src) return { output, map: LineMap.identity() };
   return { output, map: LineMap.fromLineMappings(withEnd(lines, lineCount(src))) };
+}
+
+// A shortcut link like [12] is a number in another note or the body
+// unless it is defined there too. Use export's scopes before rounding.
+export function formatTableNumbersWithMap(src: string, format: TableNumberFormat): { output: string; map: LineMap } {
+  if (!/[|<]/.test(src)) return { output: src, map: LineMap.identity() };
+  let documentLinks: Record<string, unknown> | undefined;
+  return withNotesApart(src, (text, inNote) => {
+    if (inNote && !/[|<]/.test(text)) return { output: text, lines: sameLines(lineCount(text)) };
+    const result = formatTableNumbers(text, format, undefined, documentLinks);
+    if (!inNote) documentLinks = result.linkDefinitions;
+    const lines = result.edits.length ? linesAfterEdits(text, result.edits) : sameLines(lineCount(text));
+    return { output: result.output, lines };
+  });
 }
 
 /** Preprocess bare LaTeX environments and return the output with a line

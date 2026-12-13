@@ -1393,56 +1393,35 @@ async function getDefinitionLocationForKey(key: string, bibPath: string): Promis
 	return Location.create(bibUri, Range.create(start, end));
 }
 
-async function findPairedMarkdownUris(bibPath: string): Promise<string[]> {
-  const urisByCanonicalPath = new Map<string, string>();
-
-  // 1. Same-basename: paper.bib → paper.md
-  const dir = path.dirname(bibPath);
-  const base = path.basename(bibPath, path.extname(bibPath));
-  const sameBaseMd = path.join(dir, base + '.md');
-  try {
-    await fsp.stat(sameBaseMd);
-    const canonical = await canonicalizeFsPathAsync(sameBaseMd);
-    urisByCanonicalPath.set(canonical, fsPathToUri(sameBaseMd));
-  } catch { /* file doesn't exist */ }
-
-  // 2. Open docs from reverse map
-  const bibCanonical = await canonicalizeFsPathAsync(bibPath);
-  for (const docUri of getMarkdownUrisForBib(bibCanonical)) {
-    const fsPath = uriToFsPath(docUri);
-    if (fsPath) {
-      const canonical = await canonicalizeFsPathAsync(fsPath);
-      if (!urisByCanonicalPath.has(canonical)) {
-        urisByCanonicalPath.set(canonical, docUri);
-      }
-    }
-  }
-
-  return [...urisByCanonicalPath.values()];
-}
-
-
 async function findReferencesForKey(key: string, targetBibPath: string): Promise<Location[]> {
-	const markdownUris = await findPairedMarkdownUris(targetBibPath);
-	const locations: Location[] = [];
-
-	for (const uri of markdownUris) {
-		const doc = await getTextDocument(uri, 'markdown');
-		if (!doc) {
-			continue;
-		}
-		const text = doc.getText();
-
-		for (const usage of findUsagesForKey(text, key)) {
-			locations.push(
-				Location.create(
-					uri,
-					Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))
-				)
-			);
-		}
+	// The same-named manuscript is a candidate even when closed. Prefer the
+	// editor's copy, including an unsaved edit or a differently encoded URI.
+	const sameBase = targetBibPath.replace(/\.bib$/i, '.md');
+	const same = await findOpenDocumentForPath(documents, sameBase) ?? await getTextDocument(fsPathToUri(sameBase), 'markdown');
+	const candidates = new Set<TextDocument>();
+	if (same) candidates.add(same);
+	const target = await canonicalizeFsPathAsync(targetBibPath);
+	for (const uri of getMarkdownUrisForBib(target)) {
+		const doc = documents.get(uri);
+		if (doc) candidates.add(doc);
+	}
+	// A change of bibliography can precede the debounced reverse-map update.
+	for (const uri of validationTimers.keys()) {
+		const doc = documents.get(uri);
+		if (doc && isMarkdownUri(uri, doc.languageId)) candidates.add(doc);
 	}
 
+	const locations: Location[] = [];
+	for (const doc of candidates) {
+		const text = doc.getText();
+		// Use the same pairing as Go to Definition. An explicit bibliography
+		// that resolves wins over a same-name file even if both have this key.
+		const paired = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths);
+		if (!paired || await canonicalizeFsPathAsync(paired) !== target) continue;
+		for (const usage of findUsagesForKey(text, key)) {
+			locations.push(Location.create(doc.uri, Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))));
+		}
+	}
 	return locations;
 }
 

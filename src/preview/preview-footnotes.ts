@@ -132,7 +132,16 @@ function footnoteDefinitionRule(state: StateBlock, startLine: number, endLine: n
   open.meta = { label };
   open.map = [startLine, next];
   open.block = true;
-  state.md.block.tokenize(state, startLine + 1, next);
+  // As on export, each note has its own link definitions. Collect them
+  // before looking up the document's, so a note can override a label.
+  const documentLinks = state.env.references;
+  state.env.references = undefined;
+  try {
+    state.md.block.tokenize(state, startLine + 1, next);
+    open.meta.links = state.env.references;
+  } finally {
+    state.env.references = documentLinks;
+  }
   state.push('manuscript_footnote_close', '', -1).block = true;
   state.line = next;
   return true;
@@ -269,6 +278,26 @@ export function footnotesPlugin(md: MarkdownIt, afterResolution: string): void {
     const noteLine = state.src.slice(0, at + 1).split('\n').length - 1;
     state.md.block.tokenize(blocks, 0, noteLine);
     state.md.block.tokenize(blocks, noteLine, blocks.lineMax);
+  });
+  // markdown-it's inline rule with the note's definitions in scope for
+  // its text, images and table cells (CommonMark §§4.7, 6.3–4). Inherit
+  // the body's definitions without copying all of them for every note.
+  md.core.ruler.at('inline', (state: StateCore) => {
+    const documentLinks = state.env.references;
+    try {
+      for (const token of state.tokens) {
+        if (token.type === 'manuscript_footnote_open' && token.meta.links) {
+          const links = token.meta.links;
+          state.env.references = documentLinks ? Object.setPrototypeOf(links, documentLinks) : links;
+        } else if (token.type === 'manuscript_footnote_close') {
+          state.env.references = documentLinks;
+        } else if (token.type === 'inline') {
+          state.md.inline.parse(token.content, state.md, state.env, token.children!);
+        }
+      }
+    } finally {
+      state.env.references = documentLinks;
+    }
   });
   md.core.ruler.after(afterResolution, 'manuscript_footnotes', footnotesRule);
 

@@ -274,10 +274,6 @@ function scanBlankedCitationUsages(source: string): CitekeyUsage[] {
 	return usages;
 }
 
-export function findUsagesForKey(text: string, key: string): CitekeyUsage[] {
-	return scanCitationUsages(text).filter(usage => usage.key === key);
-}
-
 // Both the citation scanner and the BibTeX reader give disjoint keys in
 // source order. Include the cursor just past a key, and its @ in Markdown.
 function keyAt(ranges: readonly CitekeyUsage[], offset: number, includeMark: boolean): string | undefined {
@@ -291,18 +287,40 @@ function keyAt(ranges: readonly CitekeyUsage[], offset: number, includeMark: boo
 	return range && offset >= range.keyStart - (includeMark ? 1 : 0) ? range.key : undefined;
 }
 
-// Reuse the same positions for successive hovers and definition requests,
-// including switches between open manuscripts. An edit changes the key.
-const recentCitations = new LruCache<string, CitekeyUsage[]>(4);
+// Share the scan between hovers, definitions and Find References, including
+// switches between open manuscripts. An edit changes the key.
+interface Citations {
+	ordered: CitekeyUsage[];
+	byKey?: Map<string, CitekeyUsage[]>;
+}
+
+const recentCitations = new LruCache<string, Citations>(4);
+
+function citationsOf(text: string): Citations {
+	let citations = recentCitations.get(text);
+	if (!citations) {
+		citations = { ordered: scanCitationUsages(text) };
+		recentCitations.set(text, citations);
+	}
+	return citations;
+}
 
 export function findCitekeyAtOffset(text: string, offset: number): string | undefined {
 	if (offset < 0 || offset >= text.length) return undefined;
-	let usages = recentCitations.get(text);
-	if (!usages) {
-		usages = scanCitationUsages(text);
-		recentCitations.set(text, usages);
+	return keyAt(citationsOf(text).ordered, offset, true);
+}
+
+export function findUsagesForKey(text: string, key: string): CitekeyUsage[] {
+	const citations = citationsOf(text);
+	if (!citations.byKey) {
+		citations.byKey = new Map();
+		for (const usage of citations.ordered) {
+			const group = citations.byKey.get(usage.key);
+			if (group) group.push(usage);
+			else citations.byKey.set(usage.key, [usage]);
+		}
 	}
-	return keyAt(usages, offset, true);
+	return citations.byKey.get(key) ?? [];
 }
 
 export function getCompletionContextAtOffset(text: string, offset: number): CompletionContextAtOffset | undefined {
