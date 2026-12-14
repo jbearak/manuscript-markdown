@@ -280,8 +280,10 @@ export function restoreMarkdownSections(
     }
     if (metadata.parentPaths && item.type === 'html_comment') {
       const directive = storedEmbedDirective(item.text.trim());
-      if (directive && isMarkdownEmbed(directive) && directive.path.startsWith(folder + '/')) {
-        change(item, 'text', withEmbedPath(item.text, directive.path.slice(folder.length + 1)));
+      if (directive && isMarkdownEmbed(directive)) {
+        const path = directive.path.startsWith(folder + '/')
+          ? directive.path.slice(folder.length + 1) : inSection(folder, directive.path, false);
+        change(item, 'text', withEmbedPath(item.text, path));
       }
     }
     const caption = item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined;

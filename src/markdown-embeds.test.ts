@@ -279,6 +279,28 @@ describe('section boundaries', () => {
     expect(restored.markdownFiles?.get('parts/a.md')).toBe(section.replace('![Map][m]\n\n[m]: map.png', '![Map](map.png)'));
   });
 
+  test('moving unresolved includes and pictures in Word keeps them relative to their original folder', async () => {
+    const parent = '<!-- include: parts/a.md -->\n\n<!-- include: other/sub/b.md -->\n';
+    const files = {
+      'parts/a.md': 'First.\n\n<!-- include: missing.md -->\n\n![Pic](missing.png "Photo")\n\n<img src="missing.jpg">\n',
+      'other/sub/b.md': 'Second.\n',
+    };
+    const zip = await JSZip.loadAsync((await manuscript(files).export(parent)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const paragraphs = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!;
+    const moved = paragraphs.filter(p => p.includes('missing.')).join('');
+    const rest = xml.replace(moved, '');
+    const at = rest.indexOf('</w:p>', rest.indexOf('Second.')) + 6;
+    zip.file('word/document.xml', rest.slice(0, at) + moved + rest.slice(at));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const file = back.markdownFiles?.get('other/sub/b.md');
+    expect(file).toContain('<!-- include: ../../parts/missing.md -->');
+    expect(file).toContain('![Pic](../../parts/missing.png "Photo")');
+    expect(file).toContain('<img src="../../parts/missing.jpg">');
+    expect(manuscript({ ...Object.fromEntries(back.markdownFiles!), 'parts/missing.md': 'Now available.' }).preview(back.markdown))
+      .toContain('Now available.');
+  });
+
   test.each(['++', '--'])('a tracked %s paragraph break stays in the section that ends with it', async sign => {
     const parent = '<!-- include: parts/a.md -->\n\n<!-- include: b.md -->\n';
     const files = { 'parts/a.md': '[Methods](../notes/n.md)\n', 'b.md': '{' + sign + 'Final words.\n\n' + sign + '}\n' };
@@ -335,7 +357,7 @@ describe('section boundaries', () => {
 
   test('a change across files tracks the prose and keeps headings, references, notes and embedded tables intact', async () => {
     const parent = '[g]: guide.md\n\n{++Before.\n\n<!-- include: parts/a.md -->\n\nAfter.++}\n';
-    const section = '# Results\n\nSee [Guide][g] and [local][l].[^1]\n\n<!-- embed: data.csv -->\n\n[l]: guide.md\n\n[^1]: Note text.\n';
+    const section = '# Results #\n\nSee [Guide][g] and [local][l].[^1]\n\n<!-- embed: data.csv -->\n\n[l]: guide.md\n\n[^1]: Note text.\n';
     const doc = manuscript({ 'parts/a.md': section, 'parts/data.csv': 'Patients\n42\n' });
     const { docx } = await doc.export(parent);
     const zip = await JSZip.loadAsync(docx);

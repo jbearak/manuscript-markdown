@@ -230,9 +230,11 @@ export function imageWithFolder(source: string, folder: string, remove = false):
   }
   const prefix = folder.split('/').map(encodeURIComponent).join('/').replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16)) + '/';
   const path = source.slice(at);
-  if (remove) return path.startsWith(prefix) ? source.slice(0, at) + path.slice(prefix.length) : source;
+  if (remove && path.startsWith(prefix)) return source.slice(0, at) + path.slice(prefix.length);
   if (/^(?:[a-z][a-z0-9+.-]*:|[\\/#?)>])/i.test(path)) return source;
-  return source.slice(0, at) + prefix + path;
+  // Word moved this picture to a different section. Reach the parent
+  // from its new folder without rewriting the URL, title or attributes.
+  return source.slice(0, at) + (remove ? '../'.repeat(folder.split('/').length) : prefix) + path;
 }
 
 /** An image's Markdown: as written, or for a reference, inline, with its

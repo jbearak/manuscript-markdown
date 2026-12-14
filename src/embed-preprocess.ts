@@ -495,7 +495,10 @@ function sectionProse(text: string, indent: string): Array<{ from: number; to: n
     const left = original[first].lastIndexOf(token.content.split('\n', 1)[0]);
     if (left < 0) continue;
     const last = after - 1;
-    parts.push({ from: starts[first] + left, to: starts[last] + original[last].trimEnd().length });
+    // An ATX heading can end with closing hashes outside its inline text.
+    const from = starts[first] + left;
+    const to = first === last ? from + token.content.length : starts[last] + original[last].trimEnd().length;
+    parts.push({ from, to });
   }
   return parts;
 }
