@@ -55,22 +55,7 @@
 
   const tooltip = document.createElement('div');
   tooltip.className = 'manuscript-markdown-tooltip';
-  tooltip.style.cssText = [
-    'display: none',
-    'position: fixed',
-    'z-index: 10000',
-    'max-width: 400px',
-    'padding: 6px 10px',
-    'border-radius: 4px',
-    'font-size: 13px',
-    'line-height: 1.4',
-    'white-space: pre-wrap',
-    'word-wrap: break-word',
-    'background: var(--vscode-editorHoverWidget-background, #2d2d30)',
-    'color: var(--vscode-editorHoverWidget-foreground, #cccccc)',
-    'border: 1px solid var(--vscode-editorHoverWidget-border, #454545)',
-    'box-shadow: 0 2px 8px rgba(0,0,0,0.2)',
-  ].join(';');
+  tooltip.style.display = 'none';
   var commentHover = trackHover(tooltip);
 
   /** Collect data-comment values from the element and all ancestors (innermost first) */
@@ -108,24 +93,12 @@
     // commented highlight around its reference on the way to the note.
     if (!commentHover.show(target)) return;
     tooltip.textContent = collectComments(target).join('\n\u2500\u2500\u2500\n');
-
-    // Position near the element
+    // A long highlight can fill the view, leaving neither end in reach.
     var rect = target.getBoundingClientRect();
-    var tooltipRect = tooltip.getBoundingClientRect();
-    var left = rect.left;
-    var top = rect.bottom + 4;
-
-    // Keep within viewport
-    if (left + tooltipRect.width > window.innerWidth) {
-      left = window.innerWidth - tooltipRect.width - 8;
+    if (rect.height > window.innerHeight / 2) {
+      rect = { left: e.clientX, top: e.clientY, bottom: e.clientY };
     }
-    if (left < 4) left = 4;
-    if (top + tooltipRect.height > window.innerHeight) {
-      top = rect.top - tooltipRect.height - 4;
-    }
-
-    tooltip.style.left = left + 'px';
-    tooltip.style.top = top + 'px';
+    positionPopup(tooltip, rect);
   });
 
   // A citation's popup: its keys' bibliography entries, each with a link to
@@ -185,27 +158,31 @@
       withIds[d].setAttribute('data-reference-id', withIds[d].id);
       withIds[d].removeAttribute('id');
     }
-    // Measured at the left edge, where nothing narrows it, not where it was
-    citationPopup.style.left = '0';
-    citationPopup.style.maxHeight = '';
-    var rect = citation.getBoundingClientRect();
-    var popupRect = citationPopup.getBoundingClientRect();
+    positionPopup(citationPopup, citation.getBoundingClientRect());
+  }
+
+  function positionPopup(popup, rect) {
+    // Measure each new hover at its full width, clear of the previous
+    // hover's height limit, and start at the first line.
+    popup.style.left = '0';
+    popup.style.maxHeight = '';
+    popup.scrollTop = 0;
+    var popupRect = popup.getBoundingClientRect();
     var left = rect.left;
     if (left + popupRect.width > window.innerWidth) left = window.innerWidth - popupRect.width - 8;
     if (left < 4) left = 4;
-    // Below the citation, or above where only there it fits; where it fits
-    // on neither side, as a long note, on the side with more room, no
-    // taller than that room, scrolling, so the citation stays in view
+    // Prefer below, then above. If neither fits, scroll on the side
+    // with more room so the annotated text stays in view.
     var below = window.innerHeight - rect.bottom - 8;
     var above = rect.top - 8;
     var height = popupRect.height;
     if (height > below && height > above) {
       height = Math.max(below, above);
-      citationPopup.style.maxHeight = height + 'px';
+      popup.style.maxHeight = height + 'px';
     }
     var top = height <= below ? rect.bottom + 4 : Math.max(4, rect.top - height - 4);
-    citationPopup.style.left = left + 'px';
-    citationPopup.style.top = top + 'px';
+    popup.style.left = left + 'px';
+    popup.style.top = top + 'px';
   }
 
   document.addEventListener('mouseover', function (e) {
