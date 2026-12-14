@@ -3,6 +3,7 @@ import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DO
 import { isForeignNetworkPath } from './network-path';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
+import type Token from 'markdown-it/lib/token.mjs';
 import { createHash } from 'crypto';
 import { realpathSync } from 'fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
@@ -10,7 +11,8 @@ import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
 import { criticSpanStarts } from './critic-markup';
 import { criticSpanAt } from './inline-syntax';
-import { closingBlockAtEnd, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
+import { tableCaptionSource } from './captions';
+import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
@@ -206,6 +208,20 @@ export function storedEmbedDirective(text: string): EmbedDirective | null {
   if (/[\r\n]/.test(text)) return null;
   const piece = htmlPieceAt(text, 0);
   return piece.kind === 'comment' && !piece.rest && piece.end === text.length ? parseEmbedDirective(text) : null;
+}
+
+/** Keep the directive's spelling and options. A new folder may require
+ * quotes, for example when it contains a space followed by key=value. */
+export function withEmbedPath(comment: string, path: string): string {
+  const old = parseEmbedDirective(comment)!.path;
+  if (old === path) return comment;
+  const at = comment.indexOf(old, comment.indexOf(':') + 1);
+  const before = comment.slice(0, at), after = comment.slice(at + old.length);
+  const result = before + path + after;
+  if (parseEmbedDirective(result)?.path === path) return result;
+  const quoted = /["']$/.test(before);
+  const quote = path.includes('"') ? "'" : '"';
+  return (quoted ? before.slice(0, -1) : before) + quote + path + quote + (quoted ? after.slice(1) : after);
 }
 
 // ---------------------------------------------------------------------------
@@ -437,9 +453,9 @@ export const MAX_MARKDOWN_EMBEDS = 4096;
 export interface MarkdownEmbeds {
   parentNotes: string[];
   sections: { id: string; directive: string; notes: string[]; inNote?: string }[];
-  /** Table paths from the parent, by embed occurrence, for inline recovery
-   * even if Word removed a file boundary. Empty means no change of base. */
-  tablePaths?: string[];
+  /** With this property, hidden unresolved sources use the parent's
+   * folder. The tables' targets, by occurrence, share that base. */
+  parentPaths?: { tables: string[] };
   /** Visible text of the generated references, to recognize an unlinked Word field. */
   bibliographyHash?: string;
   /** File boundaries that fall between a table and its caption. */
@@ -457,23 +473,51 @@ export function sectionMarker(id: string, end = false): string {
   return '<!-- ' + (end ? '/' : '') + 'mm-section-' + id + ' -->';
 }
 
+interface FileBoundary { line: number; indent: string }
+
+/** Parts of an included block that can carry inline changes. Leave
+ * list and heading markers in place. Wrapping a whole section in {++ ++}
+ * would turn its tables into text and put the closer inside a note. */
+function sectionProse(text: string, indent: string): Array<{ from: number; to: number }> {
+  if (!text.trim()) return [];
+  const original = text.split('\n');
+  const lines = original.map(line => indent && line.startsWith(indent) ? line.slice(indent.length) : line);
+  if (text.includes('[^')) extractFootnoteDefinitions(lines.join('\n'), (_label, body, line) => {
+    lines.fill('', line, line + lineCount(body));
+  });
+  const starts = computeLineStarts(text);
+  const tokens: Token[] = [];
+  sharedMarkdownIt.block.parse(lines.join('\n'), sharedMarkdownIt, {}, tokens);
+  const parts = [];
+  for (const token of tokens) {
+    if (token.type !== 'inline' || !token.map || !token.content || tableCaptionSource(token.content)) continue;
+    const [first, after] = token.map;
+    const left = original[first].lastIndexOf(token.content.split('\n', 1)[0]);
+    if (left < 0) continue;
+    const last = after - 1;
+    parts.push({ from: starts[first] + left, to: starts[last] + original[last].trimEnd().length });
+  }
+  return parts;
+}
+
 /** Keep a change spanning an include on the corresponding text in each
  * file. A boundary is between lines in preview and a hidden line of its
  * own in Word. Joining that line into the revision would print its ID.
  * Keep all line ends for preview scroll sync and file-relative links. */
-function changesAcrossSections(src: string, lines: string[], boundaries: number[], tracked: boolean): string {
+function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
   if (!boundaries.length || !src.includes('{')) return src;
   const state = { src: maskFrontmatter(src), posMax: src.length };
   const starts = criticSpanStarts(state.src);
   if (!starts.length) return src;
   let line = 0, offset = 0;
-  const cuts = boundaries.map(i => {
+  const cuts = boundaries.map(({ line: i, indent }) => {
     while (line < i) offset += lines[line++].length + 1;
-    return { start: offset, end: offset + (tracked ? lines[i].length : 0) };
+    return { indent, start: offset, end: offset + (tracked ? lines[i].length : 0) };
   });
   let next = 0, copied = 0;
   const output: string[] = [];
   let comment = 0;
+  let usedIds: Set<string> | undefined;
   for (const start of starts) {
     const span = criticSpanAt(state, start);
     if (!span || !('contentStart' in span) || start < copied) continue;
@@ -481,19 +525,25 @@ function changesAcrossSections(src: string, lines: string[], boundaries: number[
     if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
 
     const parts: { from: number; to: number }[] = [];
-    let from = span.contentStart;
-    const part = (end: number) => {
+    let from = span.contentStart, indent = '';
+    const collect = (end: number) => {
       const text = src.slice(from, end);
-      const trimmed = text.trim();
-      if (!trimmed) return;
-      const at = from + text.length - text.trimStart().length;
-      parts.push({ from: from === span.contentStart ? from : at, to: end === span.contentEnd ? end : at + trimmed.length });
+      const prose = sectionProse(text, indent);
+      for (const part of prose) {
+        // Keep spaces at the author's original opener and closer inside
+        // the change, as in "a{++ word++}".
+        parts.push({
+          from: from === span.contentStart && part === prose[0] && !text.slice(0, part.from).trim() ? from : from + part.from,
+          to: end === span.contentEnd && part === prose[prose.length - 1] && !text.slice(part.to).trim() ? end : from + part.to,
+        });
+      }
     };
     while (next < cuts.length && cuts[next].start < span.contentEnd) {
-      part(cuts[next].start);
+      collect(cuts[next].start);
+      indent = cuts[next].indent;
       from = cuts[next++].end;
     }
-    part(span.contentEnd);
+    collect(span.contentEnd);
     output.push(src.slice(copied, start));
     copied = span.contentStart;
     // A comment on a highlight has a single range across all its files.
@@ -501,7 +551,14 @@ function changesAcrossSections(src: string, lines: string[], boundaries: number[
     const body = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
     let id: string | undefined;
     if (body && body.kind === 'comment' && !body.id) {
-      do { id = String(++comment); } while (src.includes('{#' + id + '}') || src.includes('{#' + id + '>>') || src.includes('{/' + id + '}'));
+      if (!usedIds) {
+        usedIds = new Set();
+        for (let at = src.indexOf('{'); at >= 0; at = src.indexOf('{', at + 1)) {
+          const marker = criticSpanAt(state, at);
+          if (marker && 'id' in marker && marker.id) usedIds.add(marker.id);
+        }
+      }
+      do { id = String(++comment); } while (usedIds.has(id));
     }
     for (const piece of parts) {
       output.push(src.slice(copied, piece.from));
@@ -540,7 +597,7 @@ function fileIdentity(path: string): string | undefined {
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
   const sourceLines: number[] = [];
-  const boundaries: number[] = [];
+  const boundaries: FileBoundary[] = [];
   const folderOf = (file: string) => relative(dirname(documentPath), dirname(file)).split(sep).join('/');
   const push = (line: string, from: number, folder?: string) => {
     if (folder) (folders ??= new Map()).set(result.length, folder);
@@ -604,12 +661,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       if ('markdown' in loaded) {
         const { absolutePath, identity, markdown: child } = loaded;
         const begin = result.length;
-        boundaries.push(begin);
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
+        boundaries.push({ line: begin, indent: inNote ? continuation : '' });
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
-          metadata ??= { parentNotes, sections: [], tablePaths };
+          metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
           metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote });
           push(continuation + sectionMarker(id), from);
           push('', from);
@@ -618,7 +675,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         append(child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote });
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
-        boundaries.push(result.length);
+        boundaries.push({ line: result.length, indent: inNote ? continuation : '' });
         if (id) push(continuation + sectionMarker(id, true), from);
         if (startCol) result[begin] = prefix + result[begin].slice(continuation.length);
       } else {
@@ -627,10 +684,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           if (full) warnings.push(loaded.error);
           // Preserve a missing section as a hidden directive. An error
           // message should never become a new section file on import.
-          expanded = full && options?.trackMarkdown ? comment : errorHtml(loaded.error);
+          expanded = full && options?.trackMarkdown
+            ? folder && !isAbsolute(directive.path) ? withEmbedPath(comment, folder + '/' + directive.path) : comment
+            : errorHtml(loaded.error);
         } else {
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
-          if (options?.trackMarkdown) tablePaths[index] = folder && !isAbsolute(directive.path)
+          if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
           const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
           if (cells > budget.left) {

@@ -229,7 +229,7 @@ describe('section boundaries', () => {
     const doc = manuscript({ '../parts/results.md': '<!-- embed: n.csv -->', '../parts/n.csv': 'N\n42' });
     const zip = await JSZip.loadAsync((await doc.export('<!-- include: ../parts/results.md -->')).docx);
     const props = await zip.file('docProps/custom.xml')!.async('string');
-    zip.file('docProps/custom.xml', props.replace('"tablePaths"', '"oldProperty"'));
+    zip.file('docProps/custom.xml', props.replace('"parentPaths"', '"oldProperty"'));
     const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
     expect(back.markdown).toContain('42');
     expect(back.markdown).not.toContain('embed:');
@@ -247,6 +247,36 @@ describe('section boundaries', () => {
     expect(back.markdown).toContain('[Study](my%20parts/source.md)');
     expect(back.markdown).toContain('[Caption](my%20parts/info.md)');
     expect(back.markdown).toContain('<!-- embed: "my parts/counts.csv" headers=1 -->');
+  });
+
+  test('moving a Word table between sections keeps its CSV, even if both folders have a counts.csv', async () => {
+    const parent = '<!-- include: first/report.md -->\n\n<!-- include: second/intro.md -->\n';
+    const files = {
+      'first/report.md': 'First section.\n\n<!-- embed: counts.csv -->\n', 'first/counts.csv': 'Patients\n42\n',
+      'second/intro.md': 'Other section.\n', 'second/counts.csv': 'Patients\n7\n',
+    };
+    const zip = await JSZip.loadAsync((await manuscript(files).export(parent)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const table = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    const moved = xml.replace(table, '');
+    const at = moved.indexOf('</w:p>', moved.indexOf('Other section.')) + 6;
+    zip.file('word/document.xml', moved.slice(0, at) + table + moved.slice(at));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdownFiles?.get('second/intro.md')).toContain('<!-- embed: ../first/counts.csv -->');
+    expect(manuscript({ ...files, ...Object.fromEntries(back.markdownFiles!) }).preview(back.markdown)).toContain('<td>42</td>');
+  });
+
+  test('an unresolved include or picture recovered inline cannot pick up the parent’s unrelated files', async () => {
+    const section = '<!-- include: missing.md -->\n\n![Pic](photo.png "Photo")\n\n<img src="image.png">\n\n![Map][m]\n\n[m]: map.png\n';
+    const doc = manuscript({ '../parts/a.md': section, 'missing.md': 'Wrong paper.' });
+    const back = await convertDocx((await doc.export('<!-- include: ../parts/a.md -->')).docx);
+    expect(back.markdown).toContain('<!-- include: ../parts/missing.md -->');
+    const html = doc.preview(back.markdown);
+    expect(html).not.toContain('Wrong paper.');
+    for (const name of ['photo', 'image', 'map']) expect(html).toContain('src="../parts/' + name + '.png"');
+    const local = manuscript({ 'parts/a.md': section });
+    const restored = await convertDocx((await local.export('<!-- include: parts/a.md -->')).docx);
+    expect(restored.markdownFiles?.get('parts/a.md')).toBe(section.replace('![Map][m]\n\n[m]: map.png', '![Map](map.png)'));
   });
 
   test.each(['++', '--'])('a tracked %s paragraph break stays in the section that ends with it', async sign => {
@@ -301,6 +331,32 @@ describe('section boundaries', () => {
     expect(back.markdown).toContain(include);
     const html = manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown);
     expect(html).toContain('data-comment="Check">Observations.');
+  });
+
+  test('a change across files tracks the prose and keeps headings, references, notes and embedded tables intact', async () => {
+    const parent = '[g]: guide.md\n\n{++Before.\n\n<!-- include: parts/a.md -->\n\nAfter.++}\n';
+    const section = '# Results\n\nSee [Guide][g] and [local][l].[^1]\n\n<!-- embed: data.csv -->\n\n[l]: guide.md\n\n[^1]: Note text.\n';
+    const doc = manuscript({ 'parts/a.md': section, 'parts/data.csv': 'Patients\n42\n' });
+    const { docx } = await doc.export(parent);
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:tbl>');
+    expect(xml).not.toContain('&lt;table data-embed-idx');
+    const back = await convertDocx(docx);
+    expect(back.warnings).toEqual([]);
+    const file = back.markdownFiles?.get('parts/a.md');
+    expect(file).toContain('# {++Results++}');
+    expect(file).toContain('[Guide](../guide.md) and [local](guide.md)');
+    expect(file).toContain('<!-- embed: data.csv -->');
+    expect(file).toContain('[^1]: Note text.');
+    const next = manuscript({ ...Object.fromEntries(back.markdownFiles!), 'parts/data.csv': 'Patients\n42\n' });
+    for (const html of [doc.preview(parent), next.preview(back.markdown)]) {
+      expect(html).toContain('<h1><ins');
+      expect(html).toContain('href="guide.md">Guide</a>');
+      expect(html).toContain('href="parts/guide.md">local</a>');
+      expect(html).toContain('<td>42</td>');
+      expect(html).toContain('Note text.');
+    }
   });
 
   test.each(['[^a]: ', '[^a]: Before.\n\n    '])('imports a section inside a note after %j', async prefix => {
@@ -454,6 +510,18 @@ test('an alternate filename never combines two distinct files with the same cont
   const back = await convertDocx((await doc.export(parent)).docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'intro.md' });
   expect(back.markdown).toBe(parent.replace('intro.md', 'intro.imported-2.md'));
   expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'Same.\n', 'intro.imported.md': 'Same.\n' });
+});
+
+test('a repeated file shares one portable name and reports the conflict only once', async () => {
+  const doc = manuscript({ 'parts\\a.md': 'Text.\n' });
+  const parent = '<!-- include: parts\\a.md -->\n\n<!-- embed: parts\\a.md -->\n';
+  const { docx } = await doc.export(parent);
+  const back = await convertDocx(docx);
+  expect(back.markdown).toBe(parent.replaceAll('\\', '/'));
+  expect(back.markdownFiles?.get('parts/a.md')).toBe('Text.\n');
+  const conflict = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'parts/a.md' });
+  expect(conflict.warnings).toHaveLength(1);
+  expect(conflict.markdownFiles?.size).toBe(1);
 });
 
 test('a failed parent write reports the section files already saved', async () => {
@@ -643,6 +711,12 @@ test('duplicate note labels warn and the winning definition stays with the file 
   const back = await convertDocx(docx);
   expect(back.markdown).toBe(parent);
   expect(back.markdownFiles?.get('child.md')).toBe('Child.[^1]\n');
+});
+
+test('export warns about different comment bodies with the same ID across files', async () => {
+  const doc = manuscript({ 'a.md': '{#1}First{/1}.{#1>>One<<}\n', 'b.md': '{#1}Second{/1}.{#1>>Two<<}\n' });
+  const { warnings } = await doc.export('<!-- include: a.md -->\n\n<!-- include: b.md -->');
+  expect(warnings.join(' ')).toContain('comment ID 1');
 });
 
 test('a file included in a note resolves its own links and still reads as a note if properties are lost', async () => {

@@ -30,7 +30,7 @@ import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
-import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable } from './markdown-embed-import';
+import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -17280,7 +17280,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -17348,7 +17348,7 @@ function buildMarkdownOnce(
   // alert's label go by them (see startCommentsAfterAlertLabels)
   const noteScopes = new Map([...options?.notes?.map ?? []].map(([key, entry]) => [entry, key]));
   const tablesRead = [['', joinedContent] as const, ...noteEntries.map(entry => [noteScopes.get(entry) ?? '', entry.body] as const)]
-    .flatMap(([scope, items]) => items.flatMap(item => item.type === 'table' ? [{ scope, rows: item.rows }] : []));
+    .flatMap(([scope, items]) => items.flatMap(item => item.type === 'table' ? [{ scope, rows: item.rows, item }] : []));
   // The settings export wrote for each table by the index it wrote it at,
   // as its format and font, by the index it's rendered at, which differs
   // where Word added or deleted a table before it: the settings of the one
@@ -17377,7 +17377,18 @@ function buildMarkdownOnce(
   const indicesRead = (tables: Set<number> | null | undefined): Set<number> | undefined => tables && writtenAt
     ? new Set(writtenAt.flatMap((at, index) => at !== undefined && tables.has(at) ? [index] : []))
     : tables ?? undefined;
-  const embedDirectiveMapping = settingsRead(options?.embedDirectiveMapping);
+  let embedDirectiveMapping = settingsRead(options?.embedDirectiveMapping);
+  // Word may have moved a table into another file. Match it to its
+  // original occurrence before choosing a path from its new location.
+  if (options?.sectionTable && embedDirectiveMapping) {
+    const mapped = new Map<string, string>();
+    for (const [index, raw] of embedDirectiveMapping) {
+      const table = tablesRead[Number(index)];
+      const directive = table && options.sectionTable(table.item, raw);
+      if (directive) mapped.set(index, directive);
+    }
+    embedDirectiveMapping = mapped;
+  }
   // Restoring the directive omits any note Word added to the embedded
   // data. Keep its definition and tell the author which reference was lost.
   const notes = options?.notes;
@@ -22208,12 +22219,12 @@ export async function convertDocx(
     htmlCommentAfterGaps: htmlCommentAfterGapMapping,
     sentinelGaps: sentinelGapMapping,
   };
-  const render = (mapping: Map<string, string> | null) => {
+  const render = (sectionTable?: SectionTable) => {
     lostInEmbeds.clear();
-    return restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping: mapping }), crossRefPlaceholders);
+    return restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable }), crossRefPlaceholders);
   };
-  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, embedDirectiveMapping, options?.markdownFileAvailable, captionsRead.rebaseCaption);
-  let markdown = restored?.markdown ?? render(embedDirectiveMapping);
+  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
+  let markdown = restored?.markdown ?? render();
 
   // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
   // from a line not indented, as in a note, or in an HTML block, as the

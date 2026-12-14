@@ -3544,10 +3544,14 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
 
 /** The IDs of the comments' bodies, `{#id>>...<<}`, in `tokens`, in their
  *  table cells and revisions' and highlights' text too, added to `ids` */
-function commentBodyIdsIn(tokens: MdToken[], ids = new Set<string>()): Set<string> {
+function commentBodyIdsIn(tokens: MdToken[], ids = new Set<string>(), duplicates?: Set<string>): Set<string> {
   const collect = (runs: MdRun[] = []) => {
     for (const run of runs) {
-      if (run.type === 'comment_body_with_id') ids.add(run.commentId || '');
+      if (run.type === 'comment_body_with_id') {
+        const id = run.commentId || '';
+        if (ids.has(id)) duplicates?.add(id);
+        ids.add(id);
+      }
       collect(run.innerRuns);
       collect(run.oldRuns);
       collect(run.newRuns);
@@ -5507,8 +5511,12 @@ export async function convertMdToDocx(
       }
     }
   }
-  const commentBodyIds = commentBodyIdsIn(tokens);
-  for (const { tokens: noteBody } of parsedNotes.values()) commentBodyIdsIn(noteBody, commentBodyIds);
+  const duplicateIds = manuscript ? new Set<string>() : undefined;
+  const commentBodyIds = commentBodyIdsIn(tokens, new Set(), duplicateIds);
+  for (const { tokens: noteBody } of parsedNotes.values()) commentBodyIdsIn(noteBody, commentBodyIds, duplicateIds);
+  for (const id of duplicateIds ?? []) {
+    state.warnings.push('More than one comment uses comment ID ' + id + '. Give each comment a distinct ID across the paper to keep both in Word.');
+  }
   state.commentBodyIds = commentBodyIds;
 
   // A body whose range is in a note waits for the notes' ranges, which

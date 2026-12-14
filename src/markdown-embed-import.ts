@@ -5,13 +5,14 @@ import { dirname, join, posix, relative, resolve, sep } from 'path';
 import { lstatSync, mkdirSync, writeFileSync } from 'fs';
 import { readlink, realpath } from 'fs/promises';
 import { canonicalPath } from './bibliography-paths';
-import { MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, type MarkdownEmbeds } from './embed-preprocess';
+import { MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
 import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
 import { tableCaptionSource } from './captions';
 
 export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
+export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
   markdown: string;
@@ -133,29 +134,20 @@ function asFile(lines: string[]): string {
 interface Marker { index: number; close: boolean; beforeCaption?: boolean }
 interface Note { label: string; body: ContentItem[] }
 
-/** Keep the spelling, quoting and options of the original directive. */
-function withPath(directive: string, relative: string): string {
-  const path = parseEmbedDirective(directive)!.path;
-  const at = directive.indexOf(path, directive.indexOf(':') + 1);
-  return directive.slice(0, at) + relative + directive.slice(at + path.length);
-}
-
 // Each table in a multi-table embed has the same occurrence number. Word
 // can reorder or remove them, so use that number rather than table order.
-function inlineTables(mapping: Map<string, string>, paths?: string[]): Map<string, string> {
-  const result = new Map<string, string>();
-  if (!Array.isArray(paths)) return result;
-  for (const [key, raw] of mapping) {
-    const tab = raw.indexOf('\t');
-    const path = tab < 0 ? undefined : paths[Number(raw.slice(0, tab))];
-    if (path === '') result.set(key, raw);
-    else if (typeof path === 'string') {
-      const comment = withPath(raw.slice(tab + 1), path);
-      const parsed = storedEmbedDirective(comment);
-      if (parsed?.path === path && !isMarkdownEmbed(parsed)) result.set(key, raw.slice(0, tab + 1) + comment);
-    }
-  }
-  return result;
+function tableInFolder(raw: string, folder: string, paths?: string[]): string | undefined {
+  const tab = raw.indexOf('\t');
+  if (tab < 0 || !Array.isArray(paths)) return;
+  const target = paths[Number(raw.slice(0, tab))];
+  if (typeof target !== 'string') return;
+  if (!target) return raw; // absolute
+  const source = raw.slice(tab + 1);
+  const original = parseEmbedDirective(source)!.path;
+  const path = posix.join(folder, original) === target ? original : inSection(folder, target, false);
+  const comment = withEmbedPath(source, path);
+  const parsed = storedEmbedDirective(comment);
+  if (parsed?.path === path && !isMarkdownEmbed(parsed)) return raw.slice(0, tab + 1) + comment;
 }
 
 /** Find the file each pair of hidden comments surrounds before rendering
@@ -163,7 +155,7 @@ function inlineTables(mapping: Map<string, string>, paths?: string[]): Map<strin
  * without escaping, width attributes or the punctuation of a table. */
 export function restoreMarkdownSections(
   metadata: MarkdownEmbeds | null | undefined, content: ContentItem[], notes: ReadonlyMap<string, Note>,
-  render: (tables: Map<string, string> | null) => string, tables: Map<string, string> | null,
+  render: (sectionTable?: SectionTable) => string,
   available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void,
 ): Restored | undefined {
   // Some editors and document-inspection tools strip custom properties
@@ -173,13 +165,20 @@ export function restoreMarkdownSections(
     if (!marked(content) && ![...notes.values()].some(note => marked(note.body))) return;
   }
   const markers = new Map<string, Marker>();
+  const tableFolders = new Map<ContentItem, string>();
+  const paths = metadata?.parentPaths?.tables;
+  let keptTable = false;
+  const tableDirective: SectionTable = (item, raw) => {
+    const directive = tableInFolder(raw, tableFolders.get(item) ?? '.', paths);
+    if (!directive) keptTable = true;
+    return directive;
+  };
+  const tableWarning = 'Some embedded tables have no reliable source path. The imported manuscript keeps their Word contents.';
   const combined = (reason: string): Restored => {
-    const inline = tables && inlineTables(tables, metadata?.tablePaths);
+    tableFolders.clear();
+    keptTable = false;
     const warnings = [reason + ' The imported manuscript keeps the sections inline.'];
-    if (inline && inline.size !== tables?.size) {
-      warnings.push('Some embedded tables have no reliable source path. The imported manuscript keeps their Word contents.');
-    }
-    const markdown = render(inline).split('\n').flatMap(line => {
+    const markdown = render(tableDirective).split('\n').flatMap(line => {
       // A note's opening marker can share its line with the label.
       const label = /^\[\^[\w-]+\]:/.exec(line)?.[0] ?? '';
       if (SECTION_MARKER.test(line.slice(label.length).trim())) return label ? [label] : [];
@@ -189,6 +188,7 @@ export function restoreMarkdownSections(
       const text = line.replace(inlineMarker, (raw, marker) => markers.has(marker) ? '' : raw);
       return text ? [text] : [];
     }).join('\n');
+    if (keptTable) warnings.push(tableWarning);
     return { markdown, warnings };
   };
   if (!metadata) return combined('The Markdown section information could not be read.');
@@ -208,13 +208,14 @@ export function restoreMarkdownSections(
   const links = new Map<ContentItem, string>();
   function collect(item: ContentItem, folder: string, index: number) {
     if (item.type === 'table') {
+      tableFolders.set(item, folder);
       if (item.caption) links.set(item, folder);
       for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) {
         for (const child of para) collect(child, folder, index);
       }
       return;
     }
-    if (folder !== '.' && (item.type === 'image' || 'href' in item && item.href)) links.set(item, folder);
+    if (folder !== '.' && (item.type === 'image' || item.type === 'html_comment' || 'href' in item && item.href)) links.set(item, folder);
     if (item.type === 'footnote_ref') {
       // A new Word note belongs with its first reference. Existing notes
       // stay in the file that defined them, even if referenced elsewhere.
@@ -264,17 +265,24 @@ export function restoreMarkdownSections(
   // A destination can turn out to be unavailable only after rendering,
   // when we know which repeated sections require separate names.
   const undo: Array<() => void> = [];
+  function change<T, K extends keyof T>(item: T, key: K, value: T[K]) {
+    const original = item[key];
+    if (value === original) return;
+    undo.push(() => { item[key] = original; });
+    item[key] = value;
+  }
   for (const [item, folder] of links) {
     if (folder === '.') continue;
-    if ('href' in item && item.href) {
-      const href = item.href;
-      undo.push(() => { item.href = href; });
-      item.href = inSection(folder, href, true);
+    if ('href' in item && item.href) change(item, 'href', inSection(folder, item.href, true));
+    if (item.type === 'image' && item.src) change(item, 'src', inSection(folder, item.src, false));
+    if (metadata.parentPaths && item.type === 'image' && item.markdown) {
+      change(item, 'markdown', imageWithFolder(item.markdown, folder, true));
     }
-    if (item.type === 'image' && item.src) {
-      const src = item.src;
-      undo.push(() => { item.src = src; });
-      item.src = inSection(folder, src, false);
+    if (metadata.parentPaths && item.type === 'html_comment') {
+      const directive = storedEmbedDirective(item.text.trim());
+      if (directive && isMarkdownEmbed(directive) && directive.path.startsWith(folder + '/')) {
+        change(item, 'text', withEmbedPath(item.text, directive.path.slice(folder.length + 1)));
+      }
     }
     const caption = item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined;
     if (caption) {
@@ -284,8 +292,11 @@ export function restoreMarkdownSections(
     if (item.type === 'image' || item.type === 'table') rebaseCaption?.(item, folder);
   }
 
-  const restored = splitSections(render(tables), metadata, markers, files, available);
-  if (restored) return restored;
+  const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
+  if (restored) {
+    if (keptTable) restored.warnings.push(tableWarning);
+    return restored;
+  }
   for (const restore of undo) restore();
   return combined(missing);
 }
@@ -346,18 +357,15 @@ function splitSections(
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
       file = frame.file.slice(0, -3) + '.imported' + (occurrence > 1 ? '-' + occurrence : '') + '.md';
     }
+    if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     files.set(file, body);
     names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.
     // Only the outermost directive goes back into that indented body.
     const indent = parent.prefix ? '' : frame.prefix;
-    if (file !== frame.file) {
-      warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
-      const relative = posix.relative(posix.dirname(parent.file), file);
-      parent.lines.push(indent + withPath(directive, relative));
-    } else {
-      parent.lines.push(indent + directive);
-    }
+    const relative = file === frame.file ? parseEmbedDirective(directive)!.path.replace(/\\/g, '/')
+      : posix.relative(posix.dirname(parent.file), file);
+    parent.lines.push(indent + withEmbedPath(directive, relative));
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
   return { markdown: root.join('\n'), markdownFiles: files, bibliographyHash: metadata.bibliographyHash, warnings };

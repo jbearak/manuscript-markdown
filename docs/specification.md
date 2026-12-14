@@ -563,7 +563,9 @@ Place a directive on its own line where the section belongs. `include:` and `emb
 <!-- embed: "parts/study results.md" -->
 ```
 
-A `.md` directive inserts the file’s body as Markdown. Preview, Word export and PDF export read the assembled document using only the parent’s YAML frontmatter. Headings keep their levels. Citations, notes, captions, cross-references, comments and tracked changes work across the assembled paper. Use distinct labels for distinct notes and captions. If two files define the same note label, export warns and uses the last definition in the paper.
+A `.md` directive inserts the file’s body as Markdown. Preview, Word export and PDF export read the assembled document using only the parent’s YAML frontmatter. Headings keep their levels. Citations, notes, captions, cross-references, comments and tracked changes work across the assembled paper.
+
+Use distinct note labels, caption labels and comment IDs across files. Export warns if two files define the same note label or comment ID. Only the last note definition is used. Give the comments separate IDs before sharing the paper so Word keeps both.
 
 Paths are relative to the file containing the directive. Sections may include other Markdown files and data tables. A directive in frontmatter, a code example or a literal HTML block stays inactive. The preview reports missing files and circular includes at the directive. Export warns and keeps the unresolved directive for import. Nesting is limited to 32 levels and a manuscript may include up to 4,096 Markdown sections.
 
@@ -571,7 +573,9 @@ All included files share the document’s limits of 64 million characters and 20
 
 Word import restores the parent directives and writes the edited sections separately, keeping existing files. Import warns and keeps the manuscript together in one file if the section markers are incomplete, a path leads outside the output folder, or a file or directory name starts with a dot. See [Writing a paper in separate files](guides/research-paper.md#writing-a-paper-in-separate-files) for an example.
 
-When a tracked change spans an include, each file receives the part of the change that belongs to it. A comment can still cover the entire selection. If import keeps the sections inline, it adjusts embedded table paths to the parent’s folder. If the Word file lacks the original path information, import warns and keeps the table’s Word contents.
+When a tracked change spans an include, each file receives the change to its own prose. Tables, code blocks and note definitions keep their structure outside the inline change. A comment can cover the entire selection.
+
+If you move an embedded table to another section in Word, import adjusts its path to keep the same data source. It does the same when recovering sections inline. If the Word file lacks the original path information needed for inline recovery, import warns and keeps the table’s Word contents.
 
 **Migrating existing table embeds.** Older releases extracted only the tables from `.md` files. To keep that behavior in an existing Markdown manuscript, add `tables-only=true` to those directives. Import adds the option automatically for old Word table embeds.
 

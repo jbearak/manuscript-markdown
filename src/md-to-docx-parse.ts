@@ -12,7 +12,7 @@ import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
-import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlPieceAt } from './html-table-parser';
+import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
@@ -195,6 +195,7 @@ export interface MdRun {
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
   imageSource?: string | ((folder?: string) => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
+  imageFolder?: string;
   diagram?: { svg: string; scene: Scene; size?: DiagramSize }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
@@ -207,7 +208,31 @@ export interface MdRun {
  *  each use of a reference image holds its definition's URL and title, so
  *  making it at each, before export knows it needs it, took gigabytes */
 export function imageSourceText(run: MdRun): string | undefined {
-  return typeof run.imageSource === 'function' ? run.imageSource() : run.imageSource;
+  const text = typeof run.imageSource === 'function' ? run.imageSource() : run.imageSource;
+  return text && run.imageFolder ? imageWithFolder(text, run.imageFolder) : text;
+}
+
+/** A missing picture stays relative to the parent if import has to
+ * keep the section inline. Remove only the folder prefix on a successful
+ * split, preserving the original URL spelling, title and attributes. */
+export function imageWithFolder(source: string, folder: string, remove = false): string {
+  let at: number;
+  if (source.startsWith('<')) {
+    const src = htmlAttribute(source, 'src');
+    if (!src) return source;
+    const leading = /^[^=]*=\s*["']?/.exec(source.slice(src.start, src.end));
+    if (!leading) return source;
+    at = src.start + leading[0].length;
+  } else {
+    const end = imageLabelEnd(source);
+    if (end < 0 || source[end + 1] !== '(') return source;
+    at = end + 2 + /^\s*<?/.exec(source.slice(end + 2))![0].length;
+  }
+  const prefix = folder.split('/').map(encodeURIComponent).join('/').replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16)) + '/';
+  const path = source.slice(at);
+  if (remove) return path.startsWith(prefix) ? source.slice(0, at) + path.slice(prefix.length) : source;
+  if (/^(?:[a-z][a-z0-9+.-]*:|[\\/#?)>])/i.test(path)) return source;
+  return source.slice(0, at) + prefix + path;
 }
 
 /** An image's Markdown: as written, or for a reference, inline, with its
@@ -322,6 +347,7 @@ type CriticTokenType = 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_high
 
 interface ManuscriptToken extends Token {
   criticType?: CriticTokenType;
+  references?: Record<string, unknown>;
   oldText?: string;
   newText?: string;
   author?: string;
@@ -462,6 +488,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     token.markup = state.src.slice(start, span.contentStart);
     token.content = content;
     token.criticType = type;
+    token.references = state.env.references;
 
     if (span.kind === 'substitution') {
       const sepPos = content.indexOf('~>');
@@ -1386,10 +1413,10 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
 }
 
 /** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
-function parseCriticInnerRuns(content: string): MdRun[] {
+function parseCriticInnerRuns(content: string, references?: Record<string, unknown>): MdRun[] {
   if (!content) return [];
   const md = getCriticInnerMarkdownIt();
-  const tokens = md.parseInline(content, {});
+  const tokens = md.parseInline(content, { references });
   return normalizeCriticInnerRuns(convertInlineTokens(tokens));
 }
 
@@ -3906,8 +3933,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
             type: 'critic_sub',
             text: oldText,
             newText,
-            oldRuns: parseCriticInnerRuns(oldText),
-            newRuns: parseCriticInnerRuns(newText),
+            oldRuns: parseCriticInnerRuns(oldText, token.references),
+            newRuns: parseCriticInnerRuns(newText, token.references),
             ...formatStack,
             href: currentHref
           });
@@ -3954,7 +3981,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           runs.push({
             type: criticType,
             text,
-            innerRuns: parseCriticInnerRuns(text),
+            innerRuns: parseCriticInnerRuns(text, token.references),
             author: token.author,
             date: token.date,
             highlight: innerHighlight,
