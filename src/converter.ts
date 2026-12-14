@@ -28,7 +28,7 @@ import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
-import { isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
+import { bibliographyHash, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { prepareMarkdownImport, SECTION_MARKER, type MarkdownFileAvailable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
@@ -9412,6 +9412,24 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
   return item?.type === 'para' && isPlainEmptyParagraph({ ...item, emptyParagraphCount: 0 }) && !item.horizontalRule
     && item.taskLevel === undefined && item.unnumberedListLevel === undefined && !item.alertType && !item.isBlockquoteSpacer
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
+}
+
+/** A parent may end with a real Sources section. Only discard an unlinked
+ *  bibliography when all the text after its heading matches what export
+ *  generated, with no intervening section markers, comments or edits. */
+function hasGeneratedSources(content: ContentItem[], hash: string | undefined): boolean {
+  if (!hash) return false;
+  const entries: string[] = [];
+  for (let i = content.length - 1; i >= 0; i--) {
+    const item = content[i];
+    if (item.type === 'text' && !item.revision && !item.commentIds.size && !item.href && !item.crossRef) continue;
+    if (item.type !== 'para') return false;
+    const text = authoredParagraphText(content, i, undefined);
+    if (SOURCES_HEADING_RE.test(text)) return bibliographyHash(entries.reverse().join('')) === hash;
+    if (!isPlainParaItem(item)) return false;
+    entries.push(text);
+  }
+  return false;
 }
 
 /** Whether a figure's caption can go on `item`, a picture alone in its
@@ -22193,7 +22211,7 @@ export async function convertDocx(
   // HTML around a table is, or in a fenced block, as a diagram's node is.
   // Only the parent's tail can be the bibliography. Keep all the text
   // when damaged markers or unsafe paths forced an inline recovery.
-  if (!zoteroBiblData && (!restored || restored.markdownFiles) && markdown.includes('Sources')) {
+  if (!zoteroBiblData && markdown.includes('Sources') && (!restored || hasGeneratedSources(docContent, restored.bibliographyHash))) {
     const lines = markdown.split('\n');
     // The parent can still have note definitions after the bibliography,
     // including a directive for the file that holds a note's text.
@@ -22201,7 +22219,7 @@ export async function convertDocx(
     if (restored) {
       if (notesMap.size) extractFootnoteDefinitions(markdown, (_label, _body, line) => { end = Math.min(end, line); });
       for (let k = end - 1; k >= 0; k--) {
-        if (parseEmbedDirective(lines[k])) { start = k + 1; break; }
+        if (SOURCES_HEADING_RE.test(lines[k])) { start = k; break; }
       }
     }
     let inHtml: Set<number> | undefined;

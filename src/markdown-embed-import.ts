@@ -15,6 +15,7 @@ export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 
 interface Restored {
   markdown: string;
+  bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
   warnings: string[];
@@ -295,7 +296,7 @@ function splitSections(
     }
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, bibliographyHash: metadata.bibliographyHash, warnings };
 }
 
 /** The CLI and VS Code both choose names before replacing the parent.

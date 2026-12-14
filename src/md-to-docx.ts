@@ -22,7 +22,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { HAS_EMBED, preprocessEmbedsTracked, sectionMarker } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -408,9 +408,9 @@ function wordTableTexts(xml: string): string[][] {
     .map(cell => wordText(cell[1])));
 }
 
-/** The text of the runs in `xml`, as import reads it, but for a field's and
- *  hidden text, as a comment's */
-function wordText(xml: string): string {
+/** The visible text of the runs. Field results count only when matching
+ *  a generated bibliography that Word has converted to ordinary text. */
+function wordText(xml: string, includeFieldResults = false): string {
   let text = '';
   let fields = 0;
   for (const run of xml.matchAll(/<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g)) {
@@ -418,7 +418,7 @@ function wordText(xml: string): string {
     const fieldChar = /<w:fldChar\s[^>]*w:fldCharType="(begin|end)"/.exec(run[1])?.[1];
     if (fieldChar === 'begin') fields++;
     else if (fieldChar === 'end') fields = Math.max(0, fields - 1);
-    else if (fields === 0 && !run[1].includes('<w:vanish/>')) {
+    else if ((fields === 0 || includeFieldResults) && !run[1].includes('<w:vanish/>')) {
       for (const piece of run[1].matchAll(/<w:(t|delText)(?:\s[^>]*)?>([^<]*)<\/w:\1>|<w:(tab|noBreakHyphen|softHyphen)\/>/g)) {
         text += piece[3] ? { tab: '\t', noBreakHyphen: '\u2011', softHyphen: '\u00AD' }[piece[3]] : decodeXmlText(piece[2]).replace(/\r\n?|\n/g, ' ');
       }
@@ -696,6 +696,7 @@ export interface DocxGenState {
   listByStyle?: (styleId: string | undefined) => ListMeta | UnnumberedListParagraph | undefined; // the list a template's style numbers its paragraphs in, by style ID, where its styles number any (see styleListMeta)
   embedDirectiveMap: Map<number, string>; // table index → original embed directive text
   embedDirectives: string[]; // ordered list of embed directive texts from preprocessing
+  markdownEmbeds?: MarkdownEmbeds;
 }
 
 function recordTableMetadata(token: MdToken, state: DocxGenState): void {
@@ -4667,6 +4668,10 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
   if (citeprocEngine && (state.citedKeys.size > 0 || options?.zoteroBiblData)
     || hasBiblMarker && !body.endsWith(BIBL_PLACEHOLDER)) {
     biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles, state.warnings);
+    if (state.markdownEmbeds) {
+      const text = wordText(biblXml, true);
+      if (text) state.markdownEmbeds.bibliographyHash = bibliographyHash(text);
+    }
   }
   // An empty field is one hidden paragraph, which Word shows nothing of
   const biblShows = biblXml !== '' && !biblXml.startsWith('<w:p>' + HIDDEN_PARAGRAPH_PPR) || state.missingKeys.size > 0;
@@ -5414,6 +5419,7 @@ export async function convertMdToDocx(
     listByStyle: templateStyles ? await styleListMeta(ensureManuscriptStyles(templateStyles), templateNumbering) : undefined,
     embedDirectiveMap: new Map(),
     embedDirectives,
+    markdownEmbeds: manuscript,
   };
 
   // Compute indent mode: when line-spacing is non-single, auto-enable first-line indent
@@ -5946,7 +5952,7 @@ export async function convertMdToDocx(
       // section markers in a note we didn't write.
       const sections = manuscript.sections.filter(section => !section.inNote || madeNotes.has(section.inNote));
       const beforeCaptions = [...markers].filter(([, marker]) => marker.beforeCaption).map(([text]) => text);
-      if (sections.length) pushAll(customProps, chunkCustomProps('MANUSCRIPT_MARKDOWN_EMBEDS_', JSON.stringify({ parentNotes: manuscript.parentNotes, sections, beforeCaptions })));
+      if (sections.length) pushAll(customProps, chunkCustomProps('MANUSCRIPT_MARKDOWN_EMBEDS_', JSON.stringify({ ...manuscript, sections, beforeCaptions })));
     }
     pushAll(customProps, landscapeTableProps(state.landscapeTables));
     pushAll(customProps, portraitTableProps(state.portraitTables));

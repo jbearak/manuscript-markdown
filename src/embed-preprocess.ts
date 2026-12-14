@@ -3,6 +3,7 @@ import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DO
 import { isForeignNetworkPath } from './network-path';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
+import { createHash } from 'crypto';
 import { realpathSync } from 'fs';
 import { dirname, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
@@ -434,8 +435,14 @@ export const MAX_MARKDOWN_EMBEDS = 4096;
 export interface MarkdownEmbeds {
   parentNotes: string[];
   sections: { id: string; directive: string; notes: string[]; inNote?: string }[];
+  /** Visible text of the generated references, to recognize an unlinked Word field. */
+  bibliographyHash?: string;
   /** File boundaries that fall between a table and its caption. */
   beforeCaptions?: string[];
+}
+
+export function bibliographyHash(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
 }
 
 /** Export already carries standalone HTML comments through Word in

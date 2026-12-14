@@ -280,15 +280,35 @@ test('older Word documents retain their table-only semantics on import', async (
   expect(back.markdownFiles).toBeUndefined();
 });
 
-test('only a trailing Sources bibliography in the parent is removed after separating the sections', async () => {
-  const section = '# Sources\n\nSurvey design.\n';
+test.each(['', '---\nbibliography: paper.bib\n---\n\n'])('a genuine Sources section can end the parent with settings %j', async settings => {
+  const parent = settings + '<!-- include: part.md -->\n\n# Sources\n\nInterview records.\n';
+  const doc = manuscript({ 'part.md': 'Introduction.\n' });
+  const back = await convertDocx((await doc.export(parent)).docx);
+  expect(back.markdown).toBe(parent);
+});
+
+test.each(['', 'bibliography-hanging-indent: false\n'])('only an unlinked generated bibliography is removed with settings %j', async setting => {
+  const section = '# Sources\n\nSurvey design [@doe].\n';
   const doc = manuscript({ 'part.md': section, 'note.md': 'Important note.\n' });
-  const parent = '# Sources\n\nField records.[^a]\n\n<!-- include: part.md -->\n';
+  const parent = '---\nbibliography: paper.bib\n' + setting + '---\n\n# Sources\n\nField records.[^a]\n\n<!-- include: part.md -->\n';
   const note = '\n[^a]: <!-- include: note.md -->\n';
-  const back = await convertDocx((await doc.export(parent + '\n# Sources\n\nDoe, J. 2020.\n' + note)).docx);
+  const zip = await JSZip.loadAsync((await doc.export(parent + '\n# Sources\n' + note)).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  // Word's Unlink Field leaves the displayed bibliography paragraphs.
+  const begin = xml.lastIndexOf('<w:p ', xml.indexOf('ZOTERO_BIBL'));
+  const entries = xml.indexOf('</w:p>', begin) + 6;
+  const end = xml.indexOf('w:fldCharType="end"', entries);
+  const unlinked = xml.slice(0, begin) + xml.slice(entries, xml.lastIndexOf('<w:p ', end)) + xml.slice(xml.indexOf('</w:p>', end) + 6);
+  expect(unlinked).toContain('>Evidence</w:t>');
+  expect(unlinked).not.toContain('ZOTERO_BIBL');
+  zip.file('word/document.xml', unlinked);
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
   expect(back.markdown).toBe(parent + note);
   expect(back.markdownFiles?.get('part.md')).toBe(section);
   expect(back.markdownFiles?.get('note.md')).toBe('Important note.\n');
+  zip.file('word/document.xml', unlinked.replace('>Evidence</w:t>', '>Edited entry</w:t>'));
+  const edited = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(edited.markdown).toContain('Edited entry');
 });
 
 test('a missing bibliography warning identifies the fallback file the caller read', async () => {
