@@ -96,6 +96,53 @@ describe('notes in the preview', () => {
     expect(html).toContain('id="mm-fnref-z-2" data-footnote="mm-fn-z"><a href="#mm-fn-z">1</a>');
   });
 
+  test('numbers HTML cell references with those around the table, in Word and the preview', async () => {
+    const md = 'Before[^z].\n\n<table><tr><th colspan="2">Group[^b]</th></tr>\n'
+      + '<tr><td><p>a<b>[^c]</b></p></td><td><a href="u">b[^b]</a></td></tr></table>\n\nAfter[^a].\n\n'
+      + '[^a]: Last.\n[^b]: Header.\n[^c]: Cell.\n[^z]: First.';
+    const html = render(md);
+    expect(listed(html)).toEqual([['1', 'z'], ['2', 'b'], ['3', 'c'], ['4', 'a']]);
+    expect(html).toContain('href="#mm-fn-b">2</a></sup></th>');
+    expect(html).toContain('href="#mm-fn-c">3</a></sup></b>');
+    expect(html).toContain('id="mm-fnref-b-2" data-footnote="mm-fn-b">2</sup></a>');
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    const body = await zip.file('word/document.xml')!.async('string');
+    expect([...body.matchAll(/<w:footnoteReference w:id="(\d+)"/g)].map(m => m[1])).toEqual(['1', '2', '3', '4']);
+    const notes = await zip.file('word/footnotes.xml')!.async('string');
+    expect(notes).toMatch(/<w:footnote w:id="2">[^]*?Header\.[^]*?<w:footnote w:id="3">[^]*?Cell\./);
+  });
+
+  test('only unescaped notes in HTML cell text are live, even after Word import', async () => {
+    const literal = '<code>[^x]</code><pre>[^x]</pre><!-- [^x] -->\\[^x] &#91;^x] [^x&#93;';
+    const md = '<table><tr><td colspan="2" title="> [^x]">' + literal + ' live[^x]</td></tr></table>\n\n[^x]: Real.';
+    const html = render(md);
+    expect(html).toContain(literal + ' live<sup');
+    expect(html).toContain('title="> [^x]"');
+    expect(html).toContain('data-references="mm-fnref-x-1"');
+    const { docx } = await convertMdToDocx(md);
+    const zip = await JSZip.loadAsync(docx);
+    const body = await zip.file('word/document.xml')!.async('string');
+    expect(body).toContain('<w:footnoteReference w:id="1"/>');
+    expect(body).not.toContain('NOTEREF');
+    const back = render((await convertDocx(docx)).markdown);
+    expect(back).toContain('live<sup');
+    expect(back).toContain('data-references="mm-fnref-x-1"');
+  });
+
+  test('numbers endnotes across a cell and a table in a note, keeping a backslash before a real note', async () => {
+    const md = '---\nnotes: endnotes\n---\n\n<table><tr><td>&#92;[^a]</td></tr></table>\n\nAfter[^b].\n\n'
+      + '[^a]: <table><tr><td>Nested[^c]</td></tr></table>\n[^b]: Two.\n[^c]: Three.';
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    for (const source of [md, (await convertDocx(docx)).markdown]) {
+      const html = render(source);
+      expect(html).toContain('&#92;<sup');
+      expect(listed(html)).toEqual([['i', 'a'], ['ii', 'b'], ['iii', 'c']]);
+    }
+  });
+
   test('a note with several references lists each to go back to', () => {
     const html = render('A[^n] b[^n] c[^n].\n\n[^n]: Note.\n');
     expect(html).toContain('href="#mm-fnref-n-1" data-references="mm-fnref-n-1 mm-fnref-n-2 mm-fnref-n-3" title="Back to one of its 3 references"');

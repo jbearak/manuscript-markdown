@@ -160,6 +160,15 @@ describe('findRangeTextForId', () => {
 
 describe('hoverText', () => {
 	test('keeps escaped markers in note and comment text and strips real markup', () => {
+		expect(hoverText('\\{x\\} and `\\{x\\}`')).toBe('{x} and `\\{x\\}`');
+		expect(hoverText(String.raw`\} \\} \\\}`)).toBe(String.raw`} \} \}`);
+		for (const marker of ['++', '--', '~~', '==']) {
+			const open = '{' + marker;
+			expect(hoverText(open + 'a' + marker + '\\}b' + marker + '}')).toBe('a' + marker + '}b');
+			expect(hoverText(open + 'a' + marker + '\\}')).toBe(open + 'a' + marker + '}');
+		}
+		expect(hoverText('{>>a <<\\} still hidden<<} text\\}')).toBe('text}');
+		expect(hoverText('{>>unclosed<<\\}')).toBe('{>>unclosed<<}');
 		expect(hoverText(String.raw`See \{>>sample<<} and \{#x}text\{/x} {>>hidden<<}`))
 			.toBe('See {>>sample<<} and {#x}text{/x}');
 		expect(hoverText(String.raw`\{++literal++} {++change++} \{--test--}`)).toBe('{++literal++} change {--test--}');

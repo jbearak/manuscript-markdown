@@ -84,13 +84,13 @@ function stripCommentBlocks(text: string): string {
 }
 
 export function hoverText(text: string): string {
-	if (!text.includes('{')) return text.trim();
+	if (!text.includes('{') && !text.includes('\\}')) return text.trim();
 	// Code is literal (CommonMark §§4.4, 4.5, 6.1). Keep its place while
 	// removing markup that can span it, including whole comment bodies.
 	// CommonMark §2.4. An odd backslash escapes a brace in prose.
 	// Inside a comment, export counts even a quoted reply opener when
 	// finding the comment's end. Leave those braces for stripCommentBlocks.
-	const escaped = text.includes('\\{');
+	const escaped = text.includes('\\{') || text.includes('\\}');
 	const comments: CodeRegion[] = [];
 	const code = mergeRegions(codeOutsideComments(text, escaped ? (span, start) => {
 		if (span.kind === 'comment') comments.push({ start, end: span.end });
@@ -99,19 +99,21 @@ export function hoverText(text: string): string {
 	const parts: string[] = [];
 	let from = 0;
 	// Mask literal braces and NULs until markup has been stripped.
-	const prose = (end: number) => text.slice(from, end).replace(/\0|\\+\{?/g, (run, at: number) => {
+	const prose = (end: number) => text.slice(from, end).replace(/\0|\\+[{}]?/g, (run, at: number) => {
 		if (run === '\0') return '\0.';
-		if (!run.endsWith('{') || isInsideCodeRegion(from + at, comments)) return run;
+		const brace = run.at(-1);
+		if ((brace !== '{' && brace !== '}') || isInsideCodeRegion(from + at, comments)) return run;
 		const count = run.length - 1;
-		return '\\'.repeat(Math.floor(count / 2)) + (count % 2 ? '\0b' : '{');
+		return '\\'.repeat(Math.floor(count / 2)) + (count % 2 ? (brace === '{' ? '\0o' : '\0c') : brace);
 	});
 	for (const [i, { start, end }] of code.entries()) {
 		parts.push(prose(start), '\0' + i + ':');
 		from = end;
 	}
 	parts.push(prose(text.length));
-	return stripCriticMarkup(parts.join('')).replace(/\0(?:[.b]|(\d+):)/g, (marker, id: string | undefined) => {
-		if (marker === '\0b') return '{';
+	return stripCriticMarkup(parts.join('')).replace(/\0(?:[.oc]|(\d+):)/g, (marker, id: string | undefined) => {
+		if (marker === '\0o') return '{';
+		if (marker === '\0c') return '}';
 		if (id === undefined) return '\0';
 		const { start, end } = code[Number(id)];
 		return text.slice(start, end);

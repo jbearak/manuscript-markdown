@@ -8,7 +8,7 @@ import type { DiagramSize } from './mermaid/cell-options';
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
 import { type CitationModifiers, type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
-import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
+import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
@@ -19,7 +19,7 @@ import MarkdownIt from 'markdown-it';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
@@ -248,6 +248,12 @@ function writtenImageAttributes(pieces: Array<[string, string]> | undefined, mat
   return written;
 }
 
+/** HTML cells share the inline note reader. Unlike Markdown text, their
+ *  backslashes have not been consumed by markdown-it's escape rule. */
+export function htmlTablesWithNotes(html: string) {
+  return extractHtmlTables(html, (text, at) => isEscapedAt(text, at) ? undefined : footnoteRefAt(text, at));
+}
+
 function mapHtmlTableRunToMdRun(run: HtmlTableRun): MdRun {
   if (run.type === 'paragraph') {
     return { type: 'hardbreak', text: '\n', cellParagraphBreak: true };
@@ -257,7 +263,8 @@ function mapHtmlTableRunToMdRun(run: HtmlTableRun): MdRun {
   }
   return {
     // A line break in the formatting around it, as text
-    ...(run.type === 'softbreak' ? { type: 'hardbreak' as const, text: '\n' } : { type: 'text' as const, text: run.text }),
+    ...(run.note ? { type: 'footnote_ref' as const, text: '', footnoteLabel: run.note.label }
+      : run.type === 'softbreak' ? { type: 'hardbreak' as const, text: '\n' } : { type: 'text' as const, text: run.text }),
     ...(run.bold ? { bold: true } : {}),
     ...(run.italic ? { italic: true } : {}),
     ...(run.underline ? { underline: true } : {}),
@@ -508,24 +515,12 @@ function coloredHighlightRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
-const NOTE_LABEL_CHAR_RE = /^[a-zA-Z0-9_-]$/;
-
 /** A note's reference, [^label], as export reads it, which the preview's
  *  own rule is too (see preview-footnotes.ts) */
 export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
-  const max = state.posMax;
-  const src = state.src;
-
-  if (start + 2 >= max || src.charAt(start) !== '[' || src.charAt(start + 1) !== '^') return false;
-
-  // Find the closing ], reading no further than a label's characters go,
-  // as a scan to the line's end for each [^ was quadratic in [^[^[^...
-  let end = start + 2;
-  while (end < max && NOTE_LABEL_CHAR_RE.test(src.charAt(end))) end++;
-  if (end >= max || end === start + 2 || src.charAt(end) !== ']') return false;
-
-  const label = src.slice(start + 2, end);
+  const ref = footnoteRefAt(state.src, start, state.posMax);
+  if (!ref) return false;
 
   // No colon check needed here — start-of-line definitions are already
   // stripped by extractFootnoteDefinitions() before parseMd() is called.
@@ -542,10 +537,10 @@ export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
     return true;
   }
   const token = pushManuscriptToken(state, 'footnote_ref', '', 0);
-  token.footnoteLabel = label;
+  token.footnoteLabel = ref.label;
   // An image's alt text, which joins its tokens' content, keeps it as written
-  token.content = src.slice(start, end + 1);
-  state.pos = end + 1;
+  token.content = state.src.slice(start, ref.end);
+  state.pos = ref.end;
   return true;
 }
 
@@ -3580,7 +3575,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         } else {
           // A table whose rows are all in comments, which nothing of shows,
           // is HTML around a table that shows, as the rest of the block is
-          const allTables = extractHtmlTables(htmlContent);
+          const allTables = htmlTablesWithNotes(htmlContent);
           const htmlTables = allTables.filter(meta => meta.rows.length > 0);
           // A <pre> or the like before the first table, which only its end
           // ends, that goes on past it holds the tables after too, which

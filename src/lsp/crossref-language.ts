@@ -453,7 +453,7 @@ function locatePart(parse: DocumentParse, pick: (children: Token[] | null) => Pa
 	// rows have none, nor the table's lines, which a grid table's aren't.
 	let blockMap: [number, number] | null = null;
 	for (const token of parse.tokens) {
-		if (token.type !== 'inline') {
+		if (token.type !== 'inline' && !(token.type === 'html_block' && token.children)) {
 			if (token.map) blockMap = token.map[1] - token.map[0] === 1 ? token.map : null;
 			continue;
 		}
@@ -515,8 +515,8 @@ export interface NoteReference {
 
 /** The document's notes' references, in order, as export reads them (see
  *  footnoteRefRule in md-to-docx-parse.ts), in its text and its notes', as
- *  the preview's parser reads them (see parseOf), so none in code, HTML or
- *  an equation, and not a note's definition's label */
+ *  the preview's parser reads them (see parseOf), including HTML cell text, outside
+ *  code and equations, and excluding a note's definition's label */
 export function scanNoteReferences(text: string): NoteReference[] {
 	if (!text.includes('[^')) return [];
 	return locateParsed(text, children => parsedNoteRefs(children, []))

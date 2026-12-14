@@ -94,6 +94,19 @@ describe('notes in the LSP', () => {
 		expect(findNoteReferences(edited, 'b')).toEqual([{ label: 'b', start: 8, end: 12 }]);
 	});
 
+	test('locates only live HTML cell labels, past identical literals and CRLF line ends', () => {
+		const text = '<table data-digits="2" title="[^n]">\r\n<tr><td>1</td><td title="> [^n]"><code>[^n]</code>\\[^n]<!-- [^n] -->'
+			+ 'A[^n]</td><td>B[^n]</td></tr>\r\n</table>\r\n\r\n[^n]: Note.';
+		const starts = [at(text, 'A[^n]') + 1, at(text, 'B[^n]') + 1];
+		expect(findNoteReferences(text, 'n').map(ref => ref.start)).toEqual(starts);
+		for (const start of starts) {
+			const note = findNoteAt(text, start + 2)!;
+			expect(note).toEqual({ label: 'n', start, end: start + 4, kind: 'reference' });
+			expect(scanNoteDefinitions(text).get(note.label)?.body).toBe('Note.');
+		}
+		expect(findNoteAt(text, at(text, '[^n]') + 2)).toBeUndefined();
+	});
+
 	test('an escaped bracket is no reference', () => {
 		const text = 'Not \\[^a] but [^a].\n\n[^a]: Note.';
 		expect(findNoteReferences(text, 'a').map(r => r.start)).toEqual([at(text, '[^a].')]);

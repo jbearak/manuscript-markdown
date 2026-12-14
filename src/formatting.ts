@@ -1,7 +1,7 @@
-import { extractHtmlTables, htmlPieceAt, type HtmlTableCell } from './html-table-parser';
+import { htmlPieceAt, type HtmlTableCell } from './html-table-parser';
 import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
-import { citationTextParser, extractFootnoteDefinitions } from './md-to-docx-parse';
+import { citationTextParser, extractFootnoteDefinitions, htmlTablesWithNotes } from './md-to-docx-parse';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { gridCellText, preprocessGridTablesWithSourceMap, separatorAlign, type TableAlign } from './grid-table-preprocess';
 import { maxOf } from './arrays';
@@ -763,6 +763,8 @@ function htmlCellAsWord(cell: HtmlTableCell, links: { count: number }): TableCel
       para.push({ type: 'text', text: '\\\n', commentIds: new Set(), formatting, ...linked });
     } else if (run.type === 'html_comment') {
       para.push({ type: 'html_comment', text: run.text, commentIds: new Set() });
+    } else if (run.note) {
+      para.push({ type: 'footnote_ref', noteKind: 'footnote', noteId: run.note.label, commentIds: new Set(), ...linked });
     } else if (run.type === 'text' && !/[\r\n]/.test(run.text)) {
       para.push({ type: 'text', text: run.text, commentIds: new Set(), formatting, ...linked });
     } else return undefined;
@@ -784,7 +786,7 @@ function holdsCaptionOrImage(html: string): boolean {
 function convertHtmlTable(text: string, pad: boolean): string | null {
   const trimmed = text.trim();
   if (!/^<table\b[\s\S]*<\/table>$/i.test(trimmed)) return null;
-  const tables = extractHtmlTables(trimmed);
+  const tables = htmlTablesWithNotes(trimmed);
   // Subtle bug guard: mixed text/table selections must remain unchanged, as
   // one with a comment after the table that a </table> in it ends. So must
   // a table with a comment between its rows or cells, which a pipe
