@@ -28,7 +28,10 @@ import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
-import { parseEmbedDirective } from './embed-preprocess';
+import { bibliographyHash, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { prepareMarkdownImport, SECTION_MARKER, type MarkdownFileAvailable } from './markdown-embed-import';
+import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
 import { cellParagraphMarkAt, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
@@ -2297,6 +2300,8 @@ export interface ZoteroBiblData {
 
 export interface ConvertResult {
   markdown: string;
+  /** Included Markdown sections by relative path from the parent .md. */
+  markdownFiles?: Map<string, string>;
   bibtex: string;
   zoteroPrefs?: ZoteroDocPrefs;
   zoteroBiblData?: ZoteroBiblData;
@@ -5021,15 +5026,6 @@ function commentSafe(value: string): boolean {
   return !/--!?>/.test(value);
 }
 
-/** Whether `comment` is one HTML comment, whole, as the browser reads it,
- *  which ends one at --!> too */
-const isOneComment = (comment: string) => {
-  const piece = htmlPieceAt(comment, 0);
-  return piece.kind === 'comment' && !piece.rest && piece.end === comment.length;
-};
-
-
-
 export async function extractTableDigitsMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
   return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGITS'), commentSafe);
 }
@@ -5083,10 +5079,20 @@ export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Pr
   // Each one embed directive, as export wrote it (after its occurrence's
   // number and a tab), which import writes as the table's Markdown: nothing
   // after it, which would be Markdown of the .docx's own
-  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES'), raw => {
-    const directive = raw.slice(raw.indexOf('\t') + 1).trim();
-    return parseEmbedDirective(directive) !== null && isOneComment(directive);
-  });
+  const mapping = await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES');
+  if (!mapping) return null;
+  for (const [index, raw] of mapping) {
+    const start = raw.indexOf('\t') + 1;
+    const text = raw.slice(start).trim();
+    const directive = storedEmbedDirective(text);
+    if (!directive) mapping.delete(index);
+    else if (isMarkdownEmbed(directive)) {
+      // This older property only ever describes tables. Before whole
+      // sections were supported, .md implied tables-only.
+      mapping.set(index, raw.slice(0, start) + text.slice(0, -3).trimEnd() + ' tables-only=true -->');
+    }
+  }
+  return mapping.size ? mapping : null;
 }
 
 export async function extractDefaultTableColWidths(data: Uint8Array | JSZip): Promise<string | null> {
@@ -6480,7 +6486,10 @@ function parseNoteBody(
     skippedSelfRef = true;
     // A page break before it, which writes no line there, is no text (see
     // dropUnshownPageBreaks, which moves the boundary back past it)
-    if (target === content && content.every(item => item.type === 'text' && (item.text === '' || PAGE_BREAKS.has(item)))) afterMark = content.length;
+    // A section's hidden paragraphs can precede the first visible run.
+    if (target === content && content.every((item, i) =>
+      item.type === 'text' && (item.text === '' || PAGE_BREAKS.has(item))
+      || isSectionMarker(item) || item.type === 'para' && isSectionMarker(content[i - 1]))) afterMark = content.length;
   };
 
   // Field-tracking state (only used when context is provided)
@@ -9405,6 +9414,24 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
 }
 
+/** A parent may end with a real Sources section. Only discard an unlinked
+ *  bibliography when all the text after its heading matches what export
+ *  generated, with no intervening section markers, comments or edits. */
+function hasGeneratedSources(content: ContentItem[], hash: string | undefined): boolean {
+  if (!hash) return false;
+  const entries: string[] = [];
+  for (let i = content.length - 1; i >= 0; i--) {
+    const item = content[i];
+    if (item.type === 'text' && !item.revision && !item.commentIds.size && !item.href && !item.crossRef) continue;
+    if (item.type !== 'para') return false;
+    const text = authoredParagraphText(content, i, undefined);
+    if (SOURCES_HEADING_RE.test(text)) return bibliographyHash(entries.reverse().join('')) === hash;
+    if (!isPlainParaItem(item)) return false;
+    entries.push(text);
+  }
+  return false;
+}
+
 /** Whether a figure's caption can go on `item`, a picture alone in its
  *  paragraph: one Word got from Markdown's syntax, in no link, comment or
  *  tracked change */
@@ -9565,7 +9592,10 @@ function readCaptions(
   stored: { figureLocation?: CaptionLocation; tableLocation?: CaptionLocation; delim?: string },
   titles: { figure: string; table: string },
   tablesInStyleBlocks?: (removed: ReadonlySet<ContentItem>) => ReadonlySet<ContentItem>,
-): { figure?: CaptionsRead; table?: CaptionsRead; targets?: Map<string, CrossRefTarget>; labels?: Set<string> } {
+): {
+  figure?: CaptionsRead; table?: CaptionsRead; targets?: Map<string, CrossRefTarget>; labels?: Set<string>;
+  rebaseCaption?: (item: ContentItem, folder: string) => void;
+} {
   if (!captionParagraphs || captionParagraphs.size === 0) return {};
   const storedSeparator = stored.delim !== undefined ? captionSeparator(stored.delim, true) : undefined;
   type Kind = 'figure' | 'table';
@@ -9792,18 +9822,22 @@ function readCaptions(
   // And the labels of all, with a bookmark or none, which Word's text as
   // @fig-map would refer to once written (see knownCrossRefLabels)
   const labels = new Set<string>();
-  const target = (candidate: Candidate, label: string) => {
+  // Keep linked runs after removing the caption paragraphs. Only once
+  // all file boundaries are checked do we know the caption's destination.
+  const linkedCaptions = new Map<ContentItem, ContentItem[]>();
+  const target = (candidate: Candidate, label: string, item: ContentItem) => {
+    if (candidate.caption.some(run => run.type === 'text' && run.href)) linkedCaptions.set(item, candidate.caption);
     labels.add(label);
     for (const name of candidate.paragraph.bookmarks) targets.set(name.toLowerCase(), { label, shown: candidate.paragraph.before + candidate.paragraph.result });
   };
   figures.forEach(({ candidate, image, caption, readAlt }, n) => {
     // A diagram's alt text its fence's fig-alt, as written
     image.figure = { label: labelOf(candidate, n, 'fig'), caption, ...(!image.diagram && image.alt && isCaptionText(image.alt) && image.alt !== readAlt ? { alt: image.alt } : {}) };
-    target(candidate, image.figure.label);
+    target(candidate, image.figure.label, image);
   });
   tablesRead.forEach(({ candidate, table: item, caption }, n) => {
     item.caption = { label: labelOf(candidate, n, 'tbl'), caption };
-    target(candidate, item.caption.label);
+    target(candidate, item.caption.label, item);
   });
   const removed = [...figures, ...tablesRead].map(({ candidate }) => candidate).sort((a, b) => b.start - a.start);
   for (const candidate of removed) {
@@ -9815,7 +9849,14 @@ function readCaptions(
     if (!seriesRead) return undefined;
     return { title: seriesRead.candidates[0].title, ...(seriesRead.delim !== undefined ? { titleDelim: seriesRead.delim } : {}), location: seriesRead.location };
   };
-  return { figure: readOf('figure'), table: readOf('table'), targets, labels };
+  const rebaseCaption = (item: ContentItem, folder: string) => {
+    const runs = linkedCaptions.get(item);
+    if (!runs) return;
+    for (const run of runs) if (run.type === 'text' && run.href) run.href = inSection(folder, run.href, true);
+    if (item.type === 'image' && item.figure) item.figure.caption = captionMarkdown(runs) ?? item.figure.caption;
+    if (item.type === 'table' && item.caption) item.caption.caption = buildMarkdown(runs, new Map()).replace(/\n+$/, '');
+  };
+  return { figure: readOf('figure'), table: readOf('table'), targets, labels, rebaseCaption };
 }
 
 /** A REF field, as walk reads one (see refFieldOf): the bookmark it goes
@@ -14455,7 +14496,8 @@ function buildTableDirectivePrefix(
   return { fontPrefix, commentUnsafeFont };
 }
 
-const STRUCTURAL_SENTINEL_RE = /^<!--\s*(?:\/?(?:landscape|portrait|references|bibliography|style)\b.*?)\s*-->$/i;
+// Never move a table's formatting across the start or end of an included file.
+const STRUCTURAL_SENTINEL_RE = /^<!--\s*(?:\/?(?:landscape|portrait|references|bibliography|style|mm-section)\b.*?)\s*-->$/i;
 const HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
 
 /**
@@ -15130,6 +15172,16 @@ function isStructuralBoundaryItem(item: ContentItem): boolean {
     || item.type === 'bibliography_marker'
     || item.type === 'custom_style_open'
     || item.type === 'custom_style_close';
+}
+
+function isSectionMarker(item: ContentItem | undefined): boolean {
+  return item?.type === 'html_comment' && SECTION_MARKER.test(item.text.trim());
+}
+
+// File boundaries go away when the parent is expanded again. They
+// cannot close the list that a following paragraph continues.
+function sectionMarkerParagraph(items: ContentItem[], i: number): boolean {
+  return isSectionMarker(items[i + 1]) && isMarkdownBlockEdge(items[i + 2]);
 }
 
 /** Whether buildMarkdown writes a list's indent directive before `item`:
@@ -16269,6 +16321,7 @@ function annotateStructuralParagraphMetadata(content: ContentItem[], blockquoteP
     const item = content[i];
 
     if (item.type === 'para') {
+      if (sectionMarkerParagraph(content, i)) continue;
       if (item.isBlockquoteSpacer) {
         currentBlockquoteGroupIndex = undefined;
         lastBlockquoteLevel = undefined;
@@ -18601,9 +18654,10 @@ function buildMarkdownOnce(
       // Markdown carries a top-level list on across blank lines, so where
       // Word starts one over, a comment keeps the two apart, or the indent
       // directive written before the item (see listBlockStart), but for a
-      // fence right before the item, which does
+      // fence right before the item, which does. File markers disappear
+      // on the next export, so a restart across files needs the comment too.
       const carriesOn = item.listMeta?.level === 0 && topOrderedNext !== undefined && listContentEnd !== undefined
-        && output.slice(listContentEnd).every(part => !part.trim()) && !afterSentinel;
+        && output.slice(listContentEnd).every(part => !part.trim() || SECTION_MARKER.test(part.trim())) && !afterSentinel;
       if (orderedItem && carriesOn && (orderedItem.restarts || (orderedItem.isNew && orderedItem.number !== topOrderedNext))) {
         while (output.length > 0 && !output[output.length - 1].trim()) output.pop();
         if (output.length > 0) output[output.length - 1] = output[output.length - 1].replace(/\n+$/, '');
@@ -18813,6 +18867,10 @@ function buildMarkdownOnce(
         }
       }
 
+      if (sectionMarkerParagraph(mergedContent, i)) {
+        i++;
+        continue;
+      }
       prevItemWasListQuote = !!item.blockquoteLevel && !!item.listContinuation;
       lastListType = isCurrentList
         ? item.listMeta!.type
@@ -21653,7 +21711,7 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 export async function convertDocx(
   data: Uint8Array,
   format: CitationKeyFormat = 'authorYearTitle',
-  options?: { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string },
+  options?: { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable },
 ): Promise<ConvertResult> {
   const zip = await loadZip(data);
   const {
@@ -21714,6 +21772,7 @@ export async function convertDocx(
     storedListItemIndentOverrides,
     storedListBlankLines,
     embedDirectiveMapping,
+    markdownEmbeds,
     defaultTableDigits,
     defaultTableDecimalMark,
     defaultTableDigitGrouping,
@@ -21776,6 +21835,7 @@ export async function convertDocx(
     storedListItemIndentOverrides: extractListItemIndentOverrides(zip),
     storedListBlankLines: extractListBlankLines(zip),
     embedDirectiveMapping: extractEmbedDirectiveMapping(zip),
+    markdownEmbeds: extractChunkedCustomProp(zip, 'MANUSCRIPT_MARKDOWN_EMBEDS_'),
     defaultTableDigits: extractDefaultTableDigits(zip),
     defaultTableDecimalMark: extractDefaultTableDecimalMark(zip),
     defaultTableDigitGrouping: extractDefaultTableDigitGrouping(zip),
@@ -22083,6 +22143,7 @@ export async function convertDocx(
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
   const lostInEmbeds = new Set<string>();
+  const restoreSections = prepareMarkdownImport(markdownEmbeds, docContent, notesMap, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = buildMarkdown(docContent, comments, {
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
@@ -22142,11 +22203,25 @@ export async function convertDocx(
   });
   markdown = restoreCrossRefs(markdown, crossRefPlaceholders);
 
+  const restored = restoreSections?.(markdown);
+  if (restored) markdown = restored.markdown;
+
   // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
   // from a line not indented, as in a note, or in an HTML block, as the
-  // HTML around a table is, or in a fenced block, as a diagram's node is
-  if (!zoteroBiblData) {
+  // HTML around a table is, or in a fenced block, as a diagram's node is.
+  // Only the parent's tail can be the bibliography. Keep all the text
+  // when damaged markers or unsafe paths forced an inline recovery.
+  if (!zoteroBiblData && markdown.includes('Sources') && (!restored || hasGeneratedSources(docContent, restored.bibliographyHash))) {
     const lines = markdown.split('\n');
+    // The parent can still have note definitions after the bibliography,
+    // including a directive for the file that holds a note's text.
+    let start = 0, end = lines.length;
+    if (restored) {
+      if (notesMap.size) extractFootnoteDefinitions(markdown, (_label, _body, line) => { end = Math.min(end, line); });
+      for (let k = end - 1; k >= 0; k--) {
+        if (SOURCES_HEADING_RE.test(lines[k])) { start = k; break; }
+      }
+    }
     let inHtml: Set<number> | undefined;
     const inFence = new Set<number>();
     for (let k = 0, fence: string | undefined; k < lines.length; k++) {
@@ -22156,10 +22231,10 @@ export async function convertDocx(
         if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[k].trim() === m[1]) fence = undefined;
       } else if (m) { fence = m[1]; inFence.add(k); }
     }
-    const sourcesIdx = lines.findIndex((l, k) => SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
+    const sourcesIdx = lines.findIndex((l, k) => k >= start && k < end && SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
       .flatMap(block => Array.from({ length: block.end - block.start }, (_, n) => block.start + n)))).has(k));
     if (sourcesIdx >= 0) {
-      markdown = lines.slice(0, sourcesIdx).join('\n');
+      markdown = lines.slice(0, sourcesIdx).concat(lines.slice(end)).join('\n');
     }
   }
 
@@ -22391,7 +22466,7 @@ export async function convertDocx(
   while (end > 0 && markdown[end - 1] === '\n') end--;
   markdown = markdown.slice(0, end) + '\n';
 
-  return { markdown, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],

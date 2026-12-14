@@ -28,6 +28,7 @@ import { holdsLatexComment, trackedEquationLatex } from './md-to-docx-citations'
 import { holdsRawHtmlLineEnd } from './md-to-docx-styles';
 import { imageAltMarkdown } from './converter';
 import { imagePathsWithSpaces } from './image-paths';
+import { imageUrlAsWritten, sectionReferenceLinks, wordSectionPaths, type SectionFolders } from './markdown-embed-paths';
 import { linearInlineComments } from './inline-html-comments';
 import { normalizeNewlines } from './newlines';
 import { MAX_NAME_LENGTH, parseColWidths } from './frontmatter';
@@ -87,9 +88,11 @@ export interface MdToken {
   blankLinesBefore?: number;     // for HTML comments: blank lines before this token in source
   blankLinesAfter?: number;      // for HTML comments: blank lines after this token in source
   htmlCommentIndex?: number;     // sequential index of HTML comment paragraphs
+  sectionMarker?: { beforeCaption?: true }; // inserted after Markdown parsing, never a list break
   runs: MdRun[];            // inline content
   rows?: MdTableRow[];      // for tables
   language?: string;        // for code blocks
+  sectionFolder?: string;   // for a diagram's caption, parsed after the fence
   sourceFormat?: TableFormat; // original table format for round-trip
   pipeAligned?: boolean;      // pipe table was column-aligned (padded) in source
   tableFontSize?: number;   // per-table font size override (pt)
@@ -191,7 +194,7 @@ export interface MdRun {
   imageWidth?: number;
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
-  imageSource?: string | (() => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
+  imageSource?: string | ((folder?: string) => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
   diagram?: { svg: string; scene: Scene; size?: DiagramSize }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
@@ -211,8 +214,8 @@ export function imageSourceText(run: MdRun): string | undefined {
  *  destination as markdown-it encoded it, and its alt text as import
  *  writes Word's, which reads back as it; and its attributes, `attrs`, as
  *  written (see writtenImageAttributes) */
-function imageMarkdownSource(token: ManuscriptToken, alt: string, attrs: string | undefined): string {
-  const src = token.attrGet?.('src') || '';
+function imageMarkdownSource(token: ManuscriptToken, alt: string, attrs: string | undefined, folder = ''): string {
+  const src = imageUrlAsWritten(token.attrGet?.('src') || '', folder);
   const title = token.attrGet?.('title');
   // With the line breaks of CriticMarkup in it, which the source slice
   // has as the placeholders preprocessCriticMarkup wrote
@@ -778,7 +781,7 @@ export function directiveRest(comment: string): string | undefined {
 // directive, valid or not: a section's (see ORIENTATION_OPEN_RE and
 // orientation-scan.ts), a style block's fence (style-fence.ts), a table's,
 // an embed (parseEmbedDirective in embed-preprocess.ts), references or an indent
-const DIRECTIVE_START_RE = /<!--\s*(?:\/?(?:landscape|portrait|style)|table-|embed:|references|bibliography|indent|no-indent)/i;
+const DIRECTIVE_START_RE = /<!--\s*(?:\/?(?:landscape|portrait|style)|table-|embed:|include:|references|bibliography|indent|no-indent)/i;
 
 /** Whether Markdown `text` holds, anywhere, a comment that starts as a
  *  directive does, which export may read as one where the comment is a
@@ -1135,6 +1138,7 @@ export function createMarkdownIt(): MarkdownIt {
   // Its linkify rule's search, in pieces (see LINKIFY_PIECE)
   md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
+  md.use(sectionReferenceLinks);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
@@ -2502,9 +2506,11 @@ function markWrappedLatexBlocks(tokens: Token[], text: string, lineCount: number
  *  mermaid/cell-options.ts), and import reads a Word caption back as:
  *  undefined where it doesn't read so, as with a line end or a ] alone.
  *  `linkDefinitions` are the document's, which its reference links use. */
-export function figureImageRun(caption: string, label: string, linkDefinitions?: Record<string, unknown>): MdRun | undefined {
+export function figureImageRun(caption: string, label: string, linkDefinitions?: Record<string, unknown>, folder?: string): MdRun | undefined {
   if (/[\r\n]/.test(caption)) return undefined;
-  const tokens = parseMd('![' + caption + '](x.png){#' + label + '}', undefined, false, undefined, linkDefinitions);
+  const text = '![' + caption + '](x.png){#' + label + '}';
+  const source = folder ? { text, lines: [0, 1], folders: new Map([[0, folder]]) } : undefined;
+  const tokens = parseMd(text, undefined, false, source, linkDefinitions);
   const run = tokens.length === 1 && tokens[0].type === 'paragraph' && tokens[0].runs.length === 1 ? tokens[0].runs[0] : undefined;
   return run?.type === 'image' && run.figure ? run : undefined;
 }
@@ -2592,7 +2598,7 @@ function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
  * `linkDefinitions` are the document's, which a note body parsed on its own
  * resolves its reference links and images with, after its own definitions.
  */
-export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0): MdToken[] {
+export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0): MdToken[] {
   // Each line end as markdown-it reads it, a \r alone too, so the steps
   // before it, and the lines quotes' and comments' spacing reads, split
   // lines where its token maps do (see newlines.ts): the source's, where
@@ -2608,13 +2614,32 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   const blocks = preprocessBlocks(markdown, inNote);
   const { deLazified, output: wrapped } = blocks;
   const critic = preprocessCriticMarkupWithLines(wrapped);
-  const processed = critic.output;
-  const env: { references?: Record<string, unknown>; documentLinkDefinitions?: Record<string, unknown> } =
-    linkDefinitions ? { documentLinkDefinitions: linkDefinitions } : {};
+  // File boundaries belong to Word, not Markdown. Let markdown-it see
+  // blank lines here so an ordered list continues across files and a
+  // caption after an include still attaches to the table it labels.
+  const processedLines = critic.output.split('\n');
+  const markers: MdToken[] = [];
+  if (source?.markers?.size) {
+    for (let line = 0; line < processedLines.length; line++) {
+      const text = processedLines[line];
+      const sectionMarker = source.markers.get(text);
+      if (!sectionMarker) continue;
+      markers.push({ type: 'paragraph', runs: [{ type: 'html_comment', text }], sourceRange: [line, line + 1], sectionMarker });
+      processedLines[line] = '';
+    }
+  }
+  const processed = markers.length ? processedLines.join('\n') : critic.output;
+  // Each parsed line's source supplies the folder for links, and the
+  // blank lines around comments and quotes.
+  const markdownLines = throughLines(critic.lines, withEnd(blocks.lines, markdown.split('\n').length));
+  const toSource = source ? throughLines(markdownLines, source.lines) : markdownLines;
+  const folders = source?.folders;
+  const sectionFolderAt = folders ? (line: number) => folders.get(toSource[line]) : undefined;
+  const env: { references?: Record<string, unknown>; documentLinkDefinitions?: Record<string, unknown>; sectionFolderAt?: typeof sectionFolderAt } =
+    { documentLinkDefinitions: linkDefinitions, sectionFolderAt };
   const tokens = md.parse(processed, env);
   if (wrapped !== deLazified) markWrappedLatexBlocks(tokens, deLazified, processed.split('\n').length, blocks.containers);
 
-  const processedLines = processed.split('\n');
   // Number formatting can widen a table's cells past their padding, so
   // whether a table's columns line up reads its lines from before it,
   // `unformatted`, which differ from these in cell text alone
@@ -2631,12 +2656,19 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     return runs;
   };
   let result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, gridCell, 0, 0, warnings, sourceLines)));
+  if (markers.length) {
+    // Use the parsed blocks' own source lines, including those of list
+    // items, and retain the original blank lines for comment spacing.
+    const marked: MdToken[] = [];
+    let next = 0;
+    for (const block of result) {
+      while (next < markers.length && block.sourceRange && markers[next].sourceRange![0] < block.sourceRange[0]) marked.push(markers[next++]);
+      marked.push(block);
+    }
+    while (next < markers.length) marked.push(markers[next++]);
+    result = marked;
+  }
   annotateBlockquoteBoundaries(result);
-  // For each line markdown-it read, the line of the source it comes from,
-  // the source's where there is one, and the source's lines, which quotes'
-  // and comments' spacing reads the blank lines around them in
-  const markdownLines = throughLines(critic.lines, withEnd(blocks.lines, markdown.split('\n').length));
-  const toSource = source ? throughLines(markdownLines, source.lines) : markdownLines;
   const spacingLines = (source?.text ?? markdown).split('\n');
   annotateBlockquoteSpacing(result, toSource, spacingLines, processedLines);
 
@@ -2839,6 +2871,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   }
 
   applyCustomStyleSentinels(result, warnings, env.references);
+  if (sectionFolderAt || linkDefinitions) wordSectionPaths(result, sectionFolderAt ?? (() => undefined));
   if (!inNote) attachTableCaptions(result, processedLines);
   annotateBlankAlertLeads(result);
 
@@ -2989,6 +3022,7 @@ export function applyCustomStyleSentinels(tokens: MdToken[], warnings?: string[]
 
       const contentToken: MdToken = {
         ...inline.content,
+        sourceRange: tokens[i].sourceRange,
         // An indent directive's before the block (see parseMd)
         ...(tokens[i].indentOverride ? { indentOverride: tokens[i].indentOverride } : {}),
       };
@@ -4077,7 +4111,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           imageSyntax: 'md',
           // A reference's made when asked for, as each use of it holds its
           // definition's URL and title, escaped (see imageSourceText)
-          imageSource: token.meta?.source !== undefined ? imageMarkdownSource(token, alt, writtenAttrs) : () => imageMarkdownSource(token, alt, writtenAttrs),
+          imageSource: token.meta?.source !== undefined ? imageMarkdownSource(token, alt, writtenAttrs) : folder => imageMarkdownSource(token, alt, writtenAttrs, folder),
           href: currentHref,
           ...(figure ? { figure: { attributes: figure, captionRuns: processInlineChildren(textJoined(token.children ?? [])) } } : {}),
         });
@@ -4808,7 +4842,9 @@ function attachTableCaptions(tokens: MdToken[], lines: readonly string[]): void 
   for (const token of tokens) {
     if (token.customStyleOpen) styled = true;
     else if (token.customStyleClose) styled = false;
-    const table = tokens[kept - 1];
+    let previous = kept - 1;
+    if (token.captionOfTable) while (tokens[previous]?.sectionMarker) previous--;
+    const table = tokens[previous];
     // Its runs as they were read, where nothing split it, as at a paragraph
     // break in a tracked change
     const caption = token.captionOfTable;
@@ -4816,6 +4852,9 @@ function attachTableCaptions(tokens: MdToken[], lines: readonly string[]): void 
       && token.runs[0]?.type === 'text' && token.runs[0].text.startsWith(':');
     if (caption && whole && !styled && table?.type === 'table' && !table.listContinuation && table.embedIdx === undefined && !table.tableCaption && adjoins(table, token)) {
       table.tableCaption = caption;
+      // Word keeps the caption with its table. Import puts any intervening
+      // section boundaries back before the edited caption.
+      for (let i = previous + 1; i < kept; i++) tokens[i].sectionMarker!.beforeCaption = true;
       continue;
     }
     tokens[kept++] = token;

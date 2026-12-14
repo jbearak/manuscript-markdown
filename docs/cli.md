@@ -33,6 +33,8 @@ manuscript-markdown paper.docx
 
 Produces `paper.md` and `paper.bib` (if citations are present).
 
+For a [multi-file paper](guides/research-paper.md#writing-a-paper-in-separate-files), run the CLI on the parent Markdown file to export the whole paper. Import restores the directives and prints the path of each section it writes. Use `--output` to choose the parent file in an empty folder to keep the original section names. Even with `--force`, import protects existing sections by choosing names such as `intro.imported.md` and updating the new parent to match.
+
 Each warning goes to stderr, as for the tracked formatting changes import accepts, which Markdown has no syntax for (see [DOCX Converter](converter.md)).
 
 ### Markdown to DOCX
@@ -61,7 +63,7 @@ Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
 | `--to <format>` | MD→DOCX | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
-| `--force` | both | Overwrite existing output files | `false` |
+| `--force` | both | Overwrite the main output and companion bibliography. Section files are protected. | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | MD→DOCX | BibTeX file path | auto-detect |
 | `--template <path>` | MD→DOCX | Template DOCX for styling | auto-reuse existing `.docx` |

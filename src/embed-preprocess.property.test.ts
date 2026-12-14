@@ -226,10 +226,10 @@ describe('Feature: embedded-tables, Property 5: missing files produce error plac
 });
 
 // ---------------------------------------------------------------------------
-// Property 6: .md embeds always produce HTML tables regardless of source format.
+// Property 6: tables-only .md embeds always produce HTML tables regardless of source format.
 // ---------------------------------------------------------------------------
 
-describe('Feature: embedded-tables, Property 6: .md embeds produce HTML tables', () => {
+describe('Feature: embedded-tables, Property 6: tables-only .md embeds produce HTML tables', () => {
   // Generator: pipe table with random column count and row count
   const wordArb = fc.array(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz0123456789'.split('')), { minLength: 1, maxLength: 10 }).map(a => a.join(''));
   const pipeTableArb = fc.integer({ min: 1, max: 4 }).chain(numCols => {
@@ -249,7 +249,7 @@ describe('Feature: embedded-tables, Property 6: .md embeds produce HTML tables',
           readFile() { return new TextEncoder().encode(tableContent); },
           resolveRelative(_base: string, rel: string) { return '/' + rel; },
         };
-        const result = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+        const result = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
         expect(result).toContain('<table');
         expect(result).toContain('</table>');
         expect(result).toContain('data-embed-idx=');
@@ -279,7 +279,7 @@ describe('Feature: embedded-tables, Property 6: .md embeds produce HTML tables',
           readFile() { return new TextEncoder().encode(tableContent); },
           resolveRelative(_base: string, rel: string) { return '/' + rel; },
         };
-        const result = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+        const result = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
         expect(result).toContain('<table');
         expect(result).toContain('</table>');
         expect(result).toContain('data-embed-idx=');

@@ -19,13 +19,14 @@ import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
-import { convertMdToDocx, hasCitations } from './md-to-docx';
+import { convertMdToDocx } from './md-to-docx';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
 import type { EmbedResolver } from './embed-preprocess';
 import { createEmbedFileCache } from './embed-file-cache';
+import { markdownFileOutput } from './markdown-embed-import';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
@@ -147,7 +148,9 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by both the preview plugin and md-to-docx conversion.
-const embedFiles = createEmbedFileCache();
+const embedFiles = createEmbedFileCache({
+	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
+});
 const embedResolver: EmbedResolver = embedFiles.resolver;
 function getConfiguredPreviewMarkup(): PreviewMarkup {
 	return parsePreviewMarkup(vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('previewMarkup'));
@@ -749,7 +752,10 @@ export function activate(context: vscode.ExtensionContext) {
 						existingBibPath = existingBibUri.fsPath;
 					}
 				}
+				let mdUri = existingMdUri;
+				let sections = markdownFileOutput(mdUri.fsPath);
 				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
+					markdownFileAvailable: sections.available,
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
 					existingBibtex: bibtex,
@@ -758,7 +764,6 @@ export function activate(context: vscode.ExtensionContext) {
 					gridTableMaxLineWidthDefault: gridTableMaxLineWidth,
 				});
 				let result = await convert(existingBibtex);
-				let mdUri = vscode.Uri.file(basePath + '.md');
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
 					? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
@@ -846,6 +851,14 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				}
 
+				// A different parent can free a path that forced an inline
+				// import, and files may have appeared while the dialog was open.
+				sections = markdownFileOutput(mdUri.fsPath);
+				if (writeThrough && result.markdownFiles) {
+					for (const [target, isLink] of targets) {
+						if (isLink) await sections.reserveLinkTarget(target.fsPath);
+					}
+				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
 				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
@@ -855,23 +868,25 @@ export function activate(context: vscode.ExtensionContext) {
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
+				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && result.markdownFiles)) {
+					result = await convert(existingBibtex);
 				}
 
-				if (unlinkBeforeWrite) {
-					// Only unlink files that are actually symlinks; non-symlink files
-					// (e.g. when scenario === 'both' but only one is a symlink) are
-					// left in place and overwritten normally.
-					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
-					// Not where converting again left no bibliography to write
-					if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
-				}
+				await sections.write(result.markdownFiles, async () => {
+					if (unlinkBeforeWrite) {
+						// Replace only the links the dialog named. A second
+						// conversion may have left no bibliography to write.
+						if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
+						if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
+					}
 
-				const mdData = new TextEncoder().encode(result.markdown);
-				if (writeThrough) {
-					await writeFileThroughSymlink(mdUri, mdData);
-				} else {
-					await vscode.workspace.fs.writeFile(mdUri, mdData);
-				}
+					const mdData = new TextEncoder().encode(result.markdown);
+					if (writeThrough) {
+						await writeFileThroughSymlink(mdUri, mdData);
+					} else {
+						await vscode.workspace.fs.writeFile(mdUri, mdData);
+					}
+				});
 				if (result.bibtex) {
 					const bibData = new TextEncoder().encode(result.bibtex);
 					if (writeThrough) {
@@ -1222,14 +1237,28 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
-	// Refresh the preview when a program writes a file it shows: an embed's,
-	// which it reads from disk (and reads again, once out of the cache), or a
-	// Markdown file's. Not for a Markdown file open in VS Code that no
-	// preview has read, or tried to read, as an embed: the preview shows the open document's
-	// text, which VS Code reads again itself when the file changes, so a
-	// refresh, which renders the whole preview again, would only repeat each
-	// save of the document, as auto save does while one types.
-	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
+	// A locked preview of the parent should follow edits to an included
+	// file even before save. Collapse a burst of keystrokes into one render.
+	let sectionRefresh: ReturnType<typeof setTimeout> | undefined;
+	const refreshSection = (document: vscode.TextDocument) => {
+		if (!/\.md$/i.test(document.uri.fsPath) || !embedFiles.hasRead(document.uri.fsPath)) return;
+		if (sectionRefresh) clearTimeout(sectionRefresh);
+		sectionRefresh = setTimeout(() => {
+			sectionRefresh = undefined;
+			void vscode.commands.executeCommand('markdown.preview.refresh');
+		}, 200);
+	};
+	context.subscriptions.push(
+		vscode.workspace.onDidChangeTextDocument(e => {
+			if (e.contentChanges.length) refreshSection(e.document);
+		}),
+		vscode.workspace.onDidCloseTextDocument(refreshSection),
+		{ dispose: () => { if (sectionRefresh) clearTimeout(sectionRefresh); } },
+	);
+
+	// VS Code already refreshes a preview when its own open document
+	// changes. Refresh other previews when a file they include changes.
+	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
 		const embedded = embedFiles.invalidate(uri.fsPath);
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
@@ -1461,6 +1490,7 @@ async function stopLanguageClient(): Promise<void> {
 }
 
 interface MdExportInput {
+	bibliographyFallback?: string | null;
 	markdown: string;
 	basePath: string;
 	sourceUri: vscode.Uri;
@@ -1678,18 +1708,10 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 	if (resolved) {
 		bibtex = readDocumentFile(resolved.path);
 	}
-	// A missing *configured* bibliography is worth a warning, but only when
-	// the document actually cites anything; the frontmatter-less fallback
-	// missing is the ordinary no-bibliography case and stays silent.
-	if (metadata.bibliography && resolved?.source !== 'configured' && hasCitations(markdown)) {
-		vscode.window.showWarningMessage(
-			resolved
-				? `Bibliography "${metadata.bibliography}" not found; using ${path.basename(basePath)}.bib`
-				: `Bibliography "${metadata.bibliography}" not found and no default .bib file exists`
-		);
-	}
-
-	return { markdown, basePath, sourceUri, bibtex };
+	// Only the assembled manuscript can say whether it cites anything.
+	const bibliographyFallback = metadata.bibliography && resolved?.source !== 'configured'
+		? (resolved ? path.basename(resolved.path) : null) : undefined;
+	return { markdown, basePath, sourceUri, bibtex, bibliographyFallback };
 }
 
 interface DocxOutputCandidate {
@@ -1829,13 +1851,14 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	const maxDtaFileSize = config.get<number>('embedDtaMaxFileSize', 10_485_760);
 	const result = await convertMdToDocx(input.markdown, {
 		bibtex: input.bibtex,
+		bibliographyFallback: input.bibliographyFallback,
 		authorName: authorName ?? undefined,
 		templateDocx,
 		cslCacheDir,
 		sourceDir,
 		blockquoteStyle,
 		colors,
-		documentPath: input.basePath + '.md',
+		documentPath: input.sourceUri.fsPath,
 		embedResolver,
 		maxDtaFileSize,
 		onStyleNotFound: async (styleName: string) => {

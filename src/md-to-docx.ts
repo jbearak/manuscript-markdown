@@ -4,7 +4,8 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { resolve } from 'path';
+import { dirname, resolve } from 'path';
+import type { SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
@@ -21,7 +22,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -407,9 +408,9 @@ function wordTableTexts(xml: string): string[][] {
     .map(cell => wordText(cell[1])));
 }
 
-/** The text of the runs in `xml`, as import reads it, but for a field's and
- *  hidden text, as a comment's */
-function wordText(xml: string): string {
+/** The visible text of the runs. Field results count only when matching
+ *  a generated bibliography that Word has converted to ordinary text. */
+function wordText(xml: string, includeFieldResults = false): string {
   let text = '';
   let fields = 0;
   for (const run of xml.matchAll(/<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g)) {
@@ -417,7 +418,7 @@ function wordText(xml: string): string {
     const fieldChar = /<w:fldChar\s[^>]*w:fldCharType="(begin|end)"/.exec(run[1])?.[1];
     if (fieldChar === 'begin') fields++;
     else if (fieldChar === 'end') fields = Math.max(0, fields - 1);
-    else if (fields === 0 && !run[1].includes('<w:vanish/>')) {
+    else if ((fields === 0 || includeFieldResults) && !run[1].includes('<w:vanish/>')) {
       for (const piece of run[1].matchAll(/<w:(t|delText)(?:\s[^>]*)?>([^<]*)<\/w:\1>|<w:(tab|noBreakHyphen|softHyphen)\/>/g)) {
         text += piece[3] ? { tab: '\t', noBreakHyphen: '\u2011', softHyphen: '\u00AD' }[piece[3]] : decodeXmlText(piece[2]).replace(/\r\n?|\n/g, ' ');
       }
@@ -507,6 +508,9 @@ async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateP
 
 export interface MdToDocxOptions {
   bibtex?: string;
+  /** When a configured bibliography was missing, the fallback filename
+   * read by the caller, or null when there was no fallback either. */
+  bibliographyFallback?: string | null;
   authorName?: string;
   templateDocx?: Uint8Array;
   zoteroBiblData?: ZoteroBiblData;
@@ -692,6 +696,7 @@ export interface DocxGenState {
   listByStyle?: (styleId: string | undefined) => ListMeta | UnnumberedListParagraph | undefined; // the list a template's style numbers its paragraphs in, by style ID, where its styles number any (see styleListMeta)
   embedDirectiveMap: Map<number, string>; // table index → original embed directive text
   embedDirectives: string[]; // ordered list of embed directive texts from preprocessing
+  markdownEmbeds?: MarkdownEmbeds;
 }
 
 function recordTableMetadata(token: MdToken, state: DocxGenState): void {
@@ -1870,7 +1875,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
     // A figure, where its options give it a figure's label, its caption
     // read as an image's alt text, as import reads Word's back
     const figure = diagramFigure(code);
-    const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label, linkDefinitionsOf.get(tokens))?.figure : undefined;
+    const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label, linkDefinitionsOf.get(tokens), token.sectionFolder)?.figure : undefined;
     if (figure.label !== undefined && !captioned) warnings.push('The Mermaid diagram labeled ' + figure.label + ' gets no caption: its fig-cap reads as no image\'s alt text, as with a line break or a ] alone.');
     else if (figure.label === undefined && figure.caption !== undefined) warnings.push('A Mermaid diagram\'s fig-cap is a caption only with a figure\'s label, as %%| label: fig-flow, so Word gets none.');
     const { invalid, ...size } = diagramSize(code);
@@ -2007,9 +2012,10 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     return generateUnembeddedImageRun(run, state, deleted);
   }
   // Resolve file path
-  const absPath = options?.sourceDir ? resolve(options.sourceDir, src) : resolve(src);
+  const sourceDir = options?.sourceDir ?? (options?.documentPath && dirname(options.documentPath));
+  const absPath = sourceDir ? resolve(sourceDir, src) : resolve(src);
   // Not a picture on another machine, whose read would connect to it
-  if (isForeignNetworkPath(absPath, options?.sourceDir)) {
+  if (isForeignNetworkPath(absPath, sourceDir)) {
     state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
     return generateUnembeddedImageRun(run, state, deleted);
   }
@@ -4406,7 +4412,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       }
     }
     // Reset active list start override when leaving a list context
-    if (token.type !== 'list_item' && !token.listContinuation) {
+    if (token.type !== 'list_item' && !token.listContinuation && !token.sectionMarker) {
       state.activeListStartOverrides.clear();
       state.listItemNumbers = [];
     }
@@ -4662,6 +4668,10 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
   if (citeprocEngine && (state.citedKeys.size > 0 || options?.zoteroBiblData)
     || hasBiblMarker && !body.endsWith(BIBL_PLACEHOLDER)) {
     biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles, state.warnings);
+    if (state.markdownEmbeds) {
+      const text = wordText(biblXml, true);
+      if (text) state.markdownEmbeds.bibliographyHash = bibliographyHash(text);
+    }
   }
   // An empty field is one hidden paragraph, which Word shows nothing of
   const biblShows = biblXml !== '' && !biblXml.startsWith('<w:p>' + HIDDEN_PARAGRAPH_PPR) || state.missingKeys.size > 0;
@@ -4774,9 +4784,8 @@ function tokensCite(tokens: MdToken[]): boolean {
  * in a CriticMarkup span that holds an HTML block, which export joins into
  * a paragraph, and not where it reads none, as in code, in an HTML block it
  * writes as text, in an HTML table's cell or in a CriticMarkup comment.
- * Not in an embedded file, which this has no
- * resolver for, nor one only number formatting could change, which formats
- * no citation. A deleted citation counts, as the Markdown holds it.
+ * The caller supplies the assembled source so citations in included
+ * sections count too. A deleted citation counts, as the Markdown holds it.
  */
 export function hasCitations(source: string): boolean {
   // Every citation holds an @
@@ -4918,7 +4927,7 @@ export function citationKeysAsExported(
   const notes = missingKeyNoteLines(body);
   const bodyStripped = notes ? body.split('\n').filter((_line, k) => !notes.has(k)).join('\n') : body;
   const { cleaned, definitions: footnoteDefs } = extractFootnoteDefinitions(bodyStripped);
-  // An embed, which export writes as a table in HTML, holds no citation it reads
+  // Whole Markdown sections have already been inserted into source.
   let bodyForParsing = cleaned;
   const tableNumberFormat: TableNumberFormat = {
     digits: frontmatter.tableDigits,
@@ -5011,7 +5020,19 @@ export async function convertMdToDocx(
 ): Promise<MdToDocxResult> {
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
-  const written = normalizeNewlines(source);
+  const normalized = normalizeNewlines(source);
+  // Read the assembled paper once, before collecting notes, citations,
+  // captions or section fences. Only the parent contributes frontmatter.
+  const embeds = options?.embedResolver && options.documentPath && HAS_EMBED.test(normalized)
+    ? preprocessEmbedsTracked(normalized, options.embedResolver, options.documentPath, 0, { maxDtaFileSize: options.maxDtaFileSize, trackMarkdown: true })
+    : undefined;
+  const written = embeds?.output ?? normalized;
+  const manuscript = embeds?.markdownEmbeds;
+  const markers = new Map<string, { beforeCaption?: true }>();
+  for (const { id } of manuscript?.sections ?? []) {
+    markers.set(sectionMarker(id), {});
+    markers.set(sectionMarker(id, true), {});
+  }
   // A section left open at the document's end ends there: export reads the
   // document as if a closing fence ended it, after a blank line, so that
   // each step reads what the section ends with as it reads it before that
@@ -5052,7 +5073,7 @@ export async function convertMdToDocx(
   // For each line of the body as it goes to parseMd, and one past the last,
   // the line of the Markdown it comes from (see line-map.ts), after the
   // frontmatter, without the notes' lines, the notes' definitions, and the
-  // lines embeds and grid tables wrote in place of others. Quote spacing
+  // lines grid tables wrote in place of others. Quote spacing
   // reads the blank lines around each quote there.
   const frontmatterLines = lineCount(markdown.slice(0, markdown.length - body.length)) - 1;
   let bodyLines: LineMap = sameLines(lineCount(body)).map(line => line + frontmatterLines);
@@ -5066,28 +5087,12 @@ export async function convertMdToDocx(
   if (trailingBlankLines) bodyLines = throughLines(linesAfterEdits(joinedBody, [{ start: trailingBlankLines.index, end: joinedBody.length, text: '\n' }]), bodyLines);
 
   // Extract footnote definitions before markdown parsing
-  const { cleaned: bodyWithoutFootnotes, definitions: footnoteDefs, lines: withoutFootnotesLines } = extractFootnoteDefinitions(bodyStripped);
+  const { cleaned: bodyWithoutFootnotes, definitions: footnoteDefs, lines: withoutFootnotesLines, starts: noteStarts } = extractFootnoteDefinitions(bodyStripped);
+  const withNotes = bodyLines;
   bodyLines = throughLines(withoutFootnotesLines, bodyLines);
-  const parseWarnings: string[] = [];
-  // Preprocess embeds before tokenization so embedded files resolve to HTML tables.
-  let embedDirectives: string[] = [];
+  const parseWarnings: string[] = embeds?.warnings ?? [];
+  const embedDirectives = embeds?.embedDirectives ?? [];
   let bodyForParsing = bodyWithoutFootnotes;
-  if (options?.embedResolver && options?.documentPath) {
-    // One budget of cells for the body's embeds and the notes'
-    const embedOpts = { ...(options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : {}), cellBudget: { left: MAX_DOCUMENT_EMBED_CELLS } };
-    const embedResult = preprocessEmbedsTracked(bodyWithoutFootnotes, options.embedResolver, options.documentPath, 0, embedOpts);
-    bodyForParsing = embedResult.output;
-    embedDirectives = embedResult.embedDirectives;
-    bodyLines = throughLines(embedResult.lines, bodyLines);
-    // Also expand embeds inside footnote/endnote definitions
-    for (const [label, noteBody] of footnoteDefs) {
-      const noteResult = preprocessEmbedsTracked(noteBody, options.embedResolver, options.documentPath, embedDirectives.length, embedOpts);
-      if (noteResult.output !== noteBody) {
-        footnoteDefs.set(label, noteResult.output);
-        pushAll(embedDirectives, noteResult.embedDirectives);
-      }
-    }
-  }
 
   // Numeric table formatting runs on the shared HTML/pipe/grid representation so
   // preview and DOCX export apply exactly the same transformations.
@@ -5107,14 +5112,29 @@ export async function convertMdToDocx(
   if (numberResult.edits.length > 0) bodyLines = throughLines(linesAfterEdits(bodyForParsing, numberResult.edits), bodyLines);
   bodyForParsing = numberResult.output;
   pushAll(parseWarnings, numberResult.warnings);
-	// A note's body from before number formatting, where it formatted any
-	const unformattedNotes = new Map<string, string>();
-	for (const [label, noteBody] of footnoteDefs) {
-		const noteNumberResult = formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numberResult.linkDefinitions);
-		if (noteNumberResult.output !== noteBody) unformattedNotes.set(label, noteBody);
-		footnoteDefs.set(label, noteNumberResult.output);
-		pushAll(parseWarnings, noteNumberResult.warnings);
-	}
+  // A note can itself include a section. Keep the folder of each line,
+  // including when a table before it takes up fewer lines after formatting.
+  const noteSources = new Map<string, { text: string; lines: LineMap; folders: SectionFolders; markers: typeof markers }>();
+  const unformattedNotes = new Map<string, string>();
+  for (const [label, noteBody] of footnoteDefs) {
+    const grid = preprocessGridTablesWithSourceMap(noteBody);
+    const formatted = formatTableNumbers(grid.output, tableNumberFormat, undefined, numberResult.linkDefinitions);
+    if (formatted.output !== noteBody) unformattedNotes.set(label, noteBody);
+    if (manuscript) {
+      const start = noteStarts.get(label)!;
+      const folders: SectionFolders = new Map();
+      const count = lineCount(noteBody);
+      for (let line = 0; line < count; line++) {
+        const folder = embeds?.folders?.get(withNotes[start + line]);
+        if (folder) folders.set(line, folder);
+      }
+      let lines = withEnd(grid.lines, count);
+      if (formatted.edits.length) lines = throughLines(linesAfterEdits(grid.output, formatted.edits), lines);
+      noteSources.set(label, { text: noteBody, lines, folders, markers });
+    }
+    footnoteDefs.set(label, formatted.output);
+    pushAll(parseWarnings, formatted.warnings);
+  }
   // The line the body starts on, after the frontmatter and the blank lines
   // after it, which frontmatterBlankLines holds. The masked frontmatter's
   // lines read as blank, which a comment or fence that starts the body
@@ -5123,7 +5143,7 @@ export async function convertMdToDocx(
   const bodyStartLine = hadFrontmatter
     ? (markdown.slice(0, markdown.length - body.length) + (body.match(/^\n*/) ?? [''])[0]).split('\n').length - 1
     : 0;
-  const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written) },
+  const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
   promoteMermaidDiagrams(tokens, parseWarnings, frontmatter.diagramFont);
 
@@ -5147,6 +5167,12 @@ export async function convertMdToDocx(
   let citeprocEngine: CiteprocEngine | undefined;
   // What the frontmatter's reading leaves out first, as of a block list's
   const earlyWarnings: string[] = [...frontmatterWarnings ?? [], ...parseWarnings];
+  if (options?.bibliographyFallback !== undefined && frontmatter.bibliography && hasCitations(written)) {
+    const fallback = options.bibliographyFallback
+      ? '. Using ' + options.bibliographyFallback
+      : ' and no default .bib file exists';
+    earlyWarnings.push('Bibliography "' + frontmatter.bibliography + '" not found' + fallback);
+  }
 
   // Detect custom style name collisions (e.g. 'my-heading' and 'my_heading' both → MsCustomMyHeading)
   if (frontmatter.styles && Object.keys(frontmatter.styles).length > 1) {
@@ -5393,6 +5419,7 @@ export async function convertMdToDocx(
     listByStyle: templateStyles ? await styleListMeta(ensureManuscriptStyles(templateStyles), templateNumbering) : undefined,
     embedDirectiveMap: new Map(),
     embedDirectives,
+    markdownEmbeds: manuscript,
   };
 
   // Compute indent mode: when line-spacing is non-single, auto-enable first-line indent
@@ -5467,7 +5494,7 @@ export async function convertMdToDocx(
   for (let k = 0; k < noteQueue.length; k++) {
     const label = noteQueue[k];
     const warnings: string[] = [];
-    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, undefined, linkDefinitionsOf.get(tokens),
+    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, noteSources.get(label), linkDefinitionsOf.get(tokens),
       unformattedNotes.get(label), true);
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
@@ -5553,6 +5580,12 @@ export async function convertMdToDocx(
       // Handle custom style sentinels inside footnotes
       if (t.customStyleOpen) { state.activeCustomStyle = t.customStyleOpen; continue; }
       if (t.customStyleClose) { state.activeCustomStyle = undefined; continue; }
+      // Collapse file boundaries as in the body. The note's number goes
+      // on the first visible paragraph, even through nested includes.
+      if (t.sectionMarker) {
+        bodyXml += generateParagraph(t, state, options, bibEntries, citeprocEngine);
+        continue;
+      }
       // As in the body, a paragraph of comment bodies only registers them. A
       // note writes a quote as plain paragraphs, so a quoted one does too.
       if ((t.type === 'paragraph' || t.type === 'blockquote') && holdsOnlyCommentBodies(t)) {
@@ -5617,10 +5650,7 @@ export async function convertMdToDocx(
     }
     state.activeCustomStyle = savedCustomStyle;
     if (state.codeBlockIndex > firstCodeBlock) state.noteCodeBlockStarts.set(tableScope, firstCodeBlock);
-    if (noteTokens.length === 0 || isFirstContent) {
-      // No content tokens (empty body or all sentinels) — emit self-ref paragraph
-      if (!bodyXml) bodyXml = '<w:p>' + paragraphPPr + selfRefRun + '</w:p>';
-    }
+    if (isFirstContent) bodyXml = '<w:p>' + paragraphPPr + selfRefRun + '</w:p>' + bodyXml;
     const entry = { id: noteId, bodyXml };
     state.footnoteEntries.push(entry);
     if (!marked) unmarkedNotes.push({ label, noteId, entry, selfRefRun });
@@ -5917,6 +5947,13 @@ export async function convertMdToDocx(
       customProps.push({ name: 'MANUSCRIPT_DEFAULT_TABLE_COL_WIDTHS', value: defaultColWidthsStr! });
     }
     pushAll(customProps, embedDirectiveProps(state.embedDirectiveMap));
+    if (manuscript) {
+      // Word contains only referenced notes. Never ask import to find
+      // section markers in a note we didn't write.
+      const sections = manuscript.sections.filter(section => !section.inNote || madeNotes.has(section.inNote));
+      const beforeCaptions = [...markers].filter(([, marker]) => marker.beforeCaption).map(([text]) => text);
+      if (sections.length) pushAll(customProps, chunkCustomProps('MANUSCRIPT_MARKDOWN_EMBEDS_', JSON.stringify({ ...manuscript, sections, beforeCaptions })));
+    }
     pushAll(customProps, landscapeTableProps(state.landscapeTables));
     pushAll(customProps, portraitTableProps(state.portraitTables));
     pushAll(customProps, portraitBreakProps(state.portraitBreakOrdinals));

@@ -372,12 +372,18 @@ function extractHtmlTableCells(rowHtml: string, comments: string[], base: number
 }
 
 export function extractAttr(attrs: string, name: string): string | undefined {
+  return htmlAttribute(attrs, name)?.value;
+}
+
+/** The whole named attribute and its decoded value. The preview replaces
+ * it when a section's link or image needs a different relative path. */
+export function htmlAttribute(attrs: string, name: string): { value: string; start: number; end: number } | undefined {
   // Attribute by attribute, so a name is a whole one, not the end of
   // another's, as data-align's, nor in another's value
   for (const match of attrs.matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
     if (match[1].toLowerCase() !== name.toLowerCase()) continue;
     const value = match[2] ?? match[3] ?? match[4];
-    return value === undefined ? undefined : decodeHtmlAttribute(value);
+    return value === undefined ? undefined : { value: decodeHtmlAttribute(value), start: match.index, end: match.index + match[0].length };
   }
   return undefined;
 }

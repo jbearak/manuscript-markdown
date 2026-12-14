@@ -70,6 +70,7 @@ manuscript-markdown paper.md      # Markdown → DOCX
 
 - **Rich Text Support**: Markdown formatting toolbar for bold, italic, lists, headings, code, links, and tables
 - **Preview**: Real-time syntax highlighting and Markdown preview rendering, with Word's markup views: All Markup, Simple Markup, No Markup (every change accepted) and Original (every change rejected)
+- **Multi-file papers** — [Include Markdown sections](docs/guides/research-paper.md#writing-a-paper-in-separate-files) with `<!-- include: intro.md -->`. Preview and export use only the parent’s YAML. Word import saves edited sections in separate files without overwriting existing ones.
 - **Embedded Tables**: Embed tables from external .csv, .tsv, .xlsx, .dta, and .md files with a [single directive](docs/embedded-tables.md)
 
 ### Document Conversion

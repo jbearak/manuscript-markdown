@@ -1,11 +1,11 @@
 import { promises as fsp } from 'fs';
 import * as path from 'path';
-import { documentEmbeds } from '../embed-link-provider';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
-import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES } from '../embed-preprocess';
+import { documentEmbeds, HAS_EMBED, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
+import { createEmbedFileCache } from '../embed-file-cache';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import { readRegularFileSync } from '../regular-file';
@@ -43,7 +43,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
 import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
-import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext } from './crossref-language';
+import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels } from './crossref-language';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
 // --- Implementation notes ---
@@ -150,9 +150,8 @@ const MAX_BIB_CACHE_ENTRIES = 256;
 
 const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data => data.read, MAX_BIB_CACHE_BYTES);
 
-// A bibliography or CSL notification rechecks every manuscript. These
-// three checks depend only on its text. An edit changes the version and
-// reopening the same URI creates a different TextDocument.
+// A bibliography or CSL notification rechecks every manuscript. Reuse
+// these checks until the document or one of its sections changes.
 const textDiagnostics = new WeakMap<TextDocument, {
 	version: number;
 	orientation: Diagnostic[];
@@ -252,6 +251,7 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 		await validateFrontmatterDiags(doc);
 		if (changedSince(doc, version)) return;
 		if (textDiagnostics.get(doc)?.version !== version) {
+			updatePaperLabels(doc, text);
 			textDiagnostics.set(doc, {
 				version,
 				orientation: validateOrientationDirectives(doc),
@@ -376,6 +376,7 @@ documents.onDidChangeContent((event) => {
 	}
 	if (isMarkdownUri(event.document.uri, event.document.languageId)) {
 		clearMarkdownDiagnostics(event.document.uri);
+		sectionChanged(event.document.uri);
 		scheduleValidation(event.document.uri);
 	}
 });
@@ -407,6 +408,8 @@ documents.onDidClose((event) => {
 		}
 		removeBibReverseMapEntry(event.document.uri);
 		clearMarkdownDiagnostics(event.document.uri);
+		updatePaperLabels(event.document);
+		sectionChanged(event.document.uri);
 		connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
 	}
 });
@@ -415,6 +418,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 	let cslChanged = false;
 	let bibChanged = false;
 	for (const change of params.changes) {
+		if (isMarkdownUri(change.uri)) sectionChanged(change.uri);
 		if (isBibUri(change.uri)) {
 			bibChanged = true;
 			if (change.type !== FileChangeType.Changed) {
@@ -522,7 +526,7 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 	// can start a cross-reference, with the citation keys where one can
 	// start a citation too
 	const crossRefContext = getCrossRefCompletionContext(text, offset);
-	const labelItems: CompletionItem[] = crossRefContext ? crossRefCompletions(text, crossRefContext).map(label => ({
+	const labelItems: CompletionItem[] = crossRefContext ? crossRefCompletions(text, crossRefContext, paperLabels(doc)).map(label => ({
 		label,
 		kind: CompletionItemKind.Reference,
 		detail: /^[Ff]/.test(label) ? 'Figure' : 'Table',
@@ -1117,9 +1121,9 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 					}
 				}
 
-				// For .md files, check for non-table content
+				// Whole sections keep the prose around tables.
 				let content: string | undefined;
-				if (readable && ext === '.md' && stat.size <= input.left) {
+				if (readable && ext === '.md' && directive.tablesOnly && stat.size <= input.left) {
 					// Read no further than is left, as the file can grow after its stat
 					try {
 						const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
@@ -1133,7 +1137,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 					diagnostics.push({
 						severity: DiagnosticSeverity.Information,
 						range,
-						message: 'Embedded .md file contains non-table content. Only tables are displayed.',
+						message: 'This tables-only embed omits non-table content. Remove tables-only=true to include the whole file.',
 						source: 'manuscript-markdown',
 					});
 				}
@@ -1243,9 +1247,59 @@ function validateBibKeys(doc: TextDocument): void {
 	publishDiagnostics(doc.uri);
 }
 
+// A paper is in scope while its parent is open. Share the label names,
+// but keep diagnostics and completion edits in each file's own offsets.
+const papers = new Map<TextDocument, { files: Set<string>; labels: Set<string> }>();
+
+function paperLabels(doc: TextDocument): Set<string> | undefined {
+	const file = uriToFsPath(doc.uri);
+	let labels: Set<string> | undefined;
+	for (const [parent, paper] of papers) {
+		if (parent !== doc && (!file || !paper.files.has(file))) continue;
+		labels = labels ? new Set([...labels, ...paper.labels]) : paper.labels;
+	}
+	return labels;
+}
+
+function sectionChanged(uri: string): void {
+	const file = uriToFsPath(uri);
+	if (!file) return;
+	for (const [parent, paper] of papers) {
+		if (!paper.files.has(file)) continue;
+		textDiagnostics.delete(parent);
+		scheduleValidation(parent.uri);
+	}
+}
+
+function updatePaperLabels(doc: TextDocument, text?: string): void {
+	const old = papers.get(doc);
+	papers.delete(doc);
+	const parent = uriToFsPath(doc.uri);
+	const files = new Set<string>();
+	if (parent && text && HAS_EMBED.test(text)) {
+		const { resolver } = createEmbedFileCache({ openMarkdown: file => {
+			files.add(file);
+			return documents.get(fsPathToUri(file))?.getText();
+		} });
+		const paper = preprocessEmbeds(text, resolver, parent, { markdownOnly: true });
+		if (files.size) papers.set(doc, { files, labels: new Set(scanCrossRefLabels(paper).map(d => d.label)) });
+	}
+	// A sibling's label can change, or the parent can stop including this
+	// section. Refresh open sections without scheduling another tree read.
+	if (!old && !files.size) return;
+	for (const child of documents.all()) {
+		const path = uriToFsPath(child.uri);
+		if (!path || !(old?.files.has(path) || files.has(path))) continue;
+		const cached = textDiagnostics.get(child);
+		if (cached?.version !== child.version) continue;
+		cached.crossRefs = validateCrossRefs(child);
+		publishDiagnostics(child.uri);
+	}
+}
+
 /** The diagnostics of the document's cross-references (see findCrossRefProblems) */
 function validateCrossRefs(doc: TextDocument): Diagnostic[] {
-	return findCrossRefProblems(doc.getText()).map(problem => ({
+	return findCrossRefProblems(doc.getText(), paperLabels(doc)).map(problem => ({
 		severity: DiagnosticSeverity.Warning,
 		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),
 		message: problem.message,

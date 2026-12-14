@@ -127,6 +127,22 @@ function makeTestResolver(files: Record<string, string | Uint8Array>): EmbedReso
 }
 
 describe('preprocessEmbeds', () => {
+  it('counts the lines and text of nested sections in the same budget as tables', () => {
+    const parent = '<!-- include: intro.md -->\n\n<!-- embed: last.csv -->';
+    const first = 'Intro.\n\n<!-- embed: part.md -->';
+    const resolver = makeTestResolver({
+      '/doc/intro.md': first, '/doc/part.md': 'This\nwill\nnot fit.', '/doc/last.csv': 'End.',
+    });
+    const cellBudget = { left: 3, text: 100 };
+    const output = preprocessEmbeds(parent, resolver, '/doc/paper.md', { cellBudget });
+    expect(output).toContain('Intro.');
+    expect(output).toContain('could not embed part.md');
+    expect(output).toContain('cells and line breaks');
+    expect(output).toContain('End.');
+    expect(cellBudget.left).toBe(0);
+    expect(cellBudget.text).toBe(100 - first.length - 'End.'.length);
+  });
+
   it('reads no file of a format none reads, nor one larger than its limit', () => {
     const asked: Array<[string, number | undefined]> = [];
     const resolver: EmbedResolver = {
@@ -237,7 +253,7 @@ describe('preprocessEmbeds', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': 'Some text\n\n<table><tr><th>A</th></tr><tr><td>1</td></tr></table>\n\nMore text',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('<table');
@@ -250,7 +266,7 @@ describe('preprocessEmbeds', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<!-- table-font-size: 9 -->\n\n<table><tr><th>A</th></tr><tr><td>1</td></tr></table>',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('table-font-size: 9');
@@ -361,7 +377,7 @@ describe('preprocessEmbeds', () => {
 // .md embeds — pipe, grid, and HTML table formats
 // ---------------------------------------------------------------------------
 
-describe('preprocessEmbeds — .md embed formats', () => {
+describe('preprocessEmbeds — tables-only .md embed formats', () => {
   it('keeps the last table and its extra column when a grid separates two pipe tables', async () => {
     const { convertMdToDocx } = await import('./md-to-docx');
     const { convertDocx } = await import('./converter');
@@ -370,7 +386,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const source = '| A |\n|---|\n| 1 |\n+---+\n| B |\n+---+\n| C | D |\n|---|---|\n| 3 | 4 |';
     const embedResolver = makeTestResolver({ '/doc/a.md': source });
     const documentPath = '/doc/file.md';
-    const directive = '<!-- embed: a.md -->';
+    const directive = '<!-- embed: a.md tables-only=true -->';
     for (const html of [renderWithPlugin(source), preprocessEmbeds(directive, embedResolver, documentPath)]) {
       expect(html.match(/<table\b/g)).toHaveLength(3);
       expect(html).toContain('<td>4</td>');
@@ -394,7 +410,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const { renderWithPlugin } = await import('./test-helpers');
     const source = '+-----+\n| foo |\n+-----+\n| A | B |\n|---|---|\n| 1 | 2 |';
     const resolver = makeTestResolver({ '/doc/a.md': source });
-    const html = preprocessEmbeds('<!-- embed: a.md -->', resolver, '/doc/file.md');
+    const html = preprocessEmbeds('<!-- embed: a.md tables-only=true -->', resolver, '/doc/file.md');
     expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
     expect(html).toContain('<td>foo</td>');
     expect(html).toContain('<td>2</td>');
@@ -412,7 +428,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
       '/doc/b.md': '[SRC]: https://example.org/other\n\n' + tables,
     });
     const documentPath = '/doc/file.md';
-    const source = '<!-- embed: a.md -->\n\n<!-- embed: b.md -->\n\nAfter.';
+    const source = '<!-- embed: a.md tables-only=true -->\n\n<!-- embed: b.md tables-only=true -->\n\nAfter.';
     const html = preprocessEmbeds(source, embedResolver, documentPath);
     for (const path of ['refs', 'other']) {
       expect(html.split('<a href="https://example.org/' + path + '">Data</a>')).toHaveLength(3);
@@ -434,7 +450,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
       '/doc/b.md': '+-------+\n| [src] |\n+-------+\n\n[src]: https://example.org/b',
     });
     const cellBudget = { left: 1000, text: 8192 };
-    const html = preprocessEmbeds('<!-- embed: a.md -->\n\n<!-- embed: b.md -->', resolver, '/doc/file.md', { cellBudget });
+    const html = preprocessEmbeds('<!-- embed: a.md tables-only=true -->\n\n<!-- embed: b.md tables-only=true -->', resolver, '/doc/file.md', { cellBudget });
     expect(html).toContain('Error: could not embed a.md');
     expect(html).toContain('<a href="https://example.org/b">src</a>');
     expect(cellBudget.text).toBe(8192 - 'https://example.org/b'.length);
@@ -451,7 +467,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': 'A | B\n--- | ---\n1 | 2\n+---+---+\n| C | D |\n+===+===+\n| 3 | 4 |\n+---+---+',
     });
-    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    const html = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
     expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
     expect(html).toContain('<th>C</th>');
     expect(html).not.toContain('+---');
@@ -461,7 +477,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': 'Intro.\n\n<!-- table-font-size: 10 -->\n\nName | Age\n--- | ---\nAlice | 30\n\n| Name | Age |\n|---|---|\nBob | 25\n| Eve | 40 |\n\nAfter.',
     });
-    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    const html = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
     expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
     expect(html).toContain('<!-- table-font-size: 10 -->');
     for (const name of ['Alice', 'Bob', 'Eve']) expect(html).toContain('<td>' + name + '</td>');
@@ -479,7 +495,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
   ])('ends an embedded HTML table at its closing tag in %s', table => {
     const source = table + '\n\nSkip this.\n\nName | Age\n---|---\nAlice | 30\n\n';
     const resolver = makeTestResolver({ '/doc/table.md': source });
-    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    const html = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
     expect(html).toContain('First</td></tr>');
     expect(html).toContain('<td>Alice</td>');
     expect(html).not.toContain('Skip this.');
@@ -491,7 +507,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<TABLE class="data">\n\n<TR><TD>First</TD></TR>\n</Table>\n\nSkip this.\n\n<table><tr><td>Second</td></tr></TABLE>\n\nSkip that.',
     });
-    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    const html = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
     expect(html.match(/data-embed-idx="0"/g)).toHaveLength(2);
     expect(html).toContain('First');
     expect(html).toContain('Second');
@@ -504,7 +520,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const embedResolver = makeTestResolver({
       '/doc/table.md': '|Key|Reading|\n|---|---|\n|A|2 ' + markup + ' kg|\n|B|3 kg|',
     });
-    const directive = '<!-- embed: table.md -->';
+    const directive = '<!-- embed: table.md tables-only=true -->';
     const documentPath = '/doc/file.md';
     const html = preprocessEmbeds(directive, embedResolver, documentPath);
     expect(html).toContain(markup + ' kg</td>');
@@ -518,7 +534,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
   it('tags only real tables in an embed and counts only real cells and breaks', () => {
     const cell = '<td title="Use <table> here">One<!-- <table><tr><td><br></td></tr></table> --></td>';
     const resolver = makeTestResolver({ '/doc/table.md': '<TABLE><tr>' + cell + '</tr></TABLE>' });
-    const embed = (left: number) => preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md', { cellBudget: { left } });
+    const embed = (left: number) => preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md', { cellBudget: { left } });
     expect(embed(10)).toContain(cell);
     expect(embed(1)).toBe('<TABLE data-embed-idx="0"><tr>' + cell + '</tr></TABLE>');
   });
@@ -530,7 +546,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const embedResolver = makeTestResolver({
       '/doc/table.md': 'Name | Age\n--- | ---\nAlice | 30\n\n<TABLE>\n<TR><TD>First cell</TD></TR>\n</Table>',
     });
-    const directive = '<!-- embed: table.md -->';
+    const directive = '<!-- embed: table.md tables-only=true -->';
     const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath: '/doc/file.md' });
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     expect(xml.match(/<w:tbl>/g)).toHaveLength(2);
@@ -543,14 +559,14 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const border = '+---'.repeat(1100) + '+';
     const grid = [border, ...Array(1100).fill('| a |'), border].join('\n');
     const resolver = makeTestResolver({ '/doc/table.md': grid });
-    expect(preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md')).toContain('too many empty grid cells');
+    expect(preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md')).toContain('too many empty grid cells');
   });
 
   it('converts an embedded pipe table to HTML', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '| Name | Age |\n|------|-----|\n| Alice | 30 |\n| Bob | 25 |',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('<table');
@@ -565,7 +581,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const JSZip = (await import('jszip')).default;
     const source = '| Chart | Value |\n| --- | --- |\n| ![North](north.png) | **12** |';
     const embedResolver = makeTestResolver({ '/doc/table.md': source });
-    const directive = '<!-- embed: table.md -->';
+    const directive = '<!-- embed: table.md tables-only=true -->';
     const documentPath = '/doc/file.md';
     const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
@@ -580,7 +596,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const source = ['+-------------+', '| *Area*      |', '+=============+',
       '| **North**\\  |', '| A &amp; B   |', '| [map](m)    |', '+-------------+', '| ![A](a.png) |', '+-------------+'].join('\n');
     const embedResolver = makeTestResolver({ '/doc/table.md': source });
-    const directive = '<!-- embed: table.md -->';
+    const directive = '<!-- embed: table.md tables-only=true -->';
     const documentPath = '/doc/file.md';
     const html = preprocessEmbeds(directive, embedResolver, documentPath);
     expect(html).toContain('<th><em>Area</em></th>');
@@ -598,7 +614,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '+------+-----+\n| Name | Age |\n+======+=====+\n| Alice| 30  |\n+------+-----+',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('<table');
@@ -613,7 +629,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '+------+-----+\n| Name | Age |\n+:=====+====:+\n| Alice| 30  |\n+------+-----+',
     });
-    const result = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    const result = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
     expect(result).toContain('<th align="left">');
     expect(result).toContain('<td align="right">');
     expect(result).toContain('Alice');
@@ -623,7 +639,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<table><tr><th>X</th><th>Y</th></tr><tr><td>1</td><td>2</td></tr></table>',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('<table');
@@ -636,7 +652,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<!-- table-font-size: 10 -->\n<!-- table-orientation: landscape -->\n\n| A | B |\n|---|---|\n| 1 | 2 |',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('table-font-size: 10');
@@ -649,7 +665,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<!-- table-font: Arial -->\n\n+---+---+\n| a | b |\n+===+===+\n| 1 | 2 |\n+---+---+',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('table-font: Arial');
@@ -660,7 +676,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '# Heading\n\nSome paragraph text.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nMore text after.',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('<table');
@@ -673,7 +689,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '<!-- table-font-size: 9 -->\n\nJust a paragraph, no table.\n\n| A | B |\n|---|---|\n| 1 | 2 |',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     // The directive before the paragraph should be discarded
@@ -687,7 +703,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '| A | B |\n|---|---|\n| 1 | 2 |\n\n| C | D |\n|---|---|\n| 3 | 4 |',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     // Both tables should be present as HTML
@@ -699,7 +715,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '+--------+--------+\n| Header | Header |\n+========+========+\n| line1  | x      |\n| line2  |        |\n+--------+--------+',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('<table');
@@ -713,7 +729,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/notatble.md': '# Just a heading\n\nSome text.\n',
     });
-    const input = 'Before\n<!-- embed: notatble.md -->\nAfter';
+    const input = 'Before\n<!-- embed: notatble.md tables-only=true -->\nAfter';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     // No table content, so the embed produces nothing meaningful
@@ -726,7 +742,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '| A | B |\n|---|---|\n| 1 | 2 |',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('data-embed-idx="0"');
@@ -736,7 +752,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '+---+---+\n| a | b |\n+===+===+\n| 1 | 2 |\n+---+---+',
     });
-    const input = '<!-- embed: table.md -->';
+    const input = '<!-- embed: table.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('data-embed-idx="0"');
@@ -748,7 +764,7 @@ describe('preprocessEmbeds — .md embed formats', () => {
       '/doc/b.md': '| A | B |\n|---|---|\n| 3 | 4 |',
       '/doc/c.md': '+---+---+\n| p | q |\n+===+===+\n| 5 | 6 |\n+---+---+',
     });
-    const input = '<!-- embed: a.csv -->\n\n<!-- embed: b.md -->\n\n<!-- embed: c.md -->';
+    const input = '<!-- embed: a.csv -->\n\n<!-- embed: b.md tables-only=true -->\n\n<!-- embed: c.md tables-only=true -->';
     const result = preprocessEmbeds(input, resolver, '/doc/file.md');
 
     expect(result).toContain('data-embed-idx="0"');
@@ -777,7 +793,7 @@ describe('preprocessEmbeds — code fences in HTML blocks and list items', () =>
 
   it.each(fences)('embeds a table of a Markdown file after a code fence %s', (_name, before) => {
     const resolver = makeTestResolver({ '/doc/table.md': before + '| A |\n|---|\n| 1 |\n' });
-    expect(preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md')).toContain('<table');
+    expect(preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md')).toContain('<table');
   });
 
   it.each([
@@ -798,7 +814,7 @@ describe('preprocessEmbeds — code fences in HTML blocks and list items', () =>
   it('embeds a directive after a comment of its own, and a table in an embedded file after a <pre>, but none in it', () => {
     const resolver = makeTestResolver({ '/doc/data.csv': 'A\n1', '/doc/table.md': '<pre>\n| A |\n|---|\n| 1 |\n</pre>\n\n| B |\n|---|\n| 2 |\n' });
     expect(preprocessEmbeds('<!-- a -->\n<!-- embed: data.csv -->\n', resolver, '/doc/file.md')).toContain('<table');
-    const table = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    const table = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md');
     expect(table).toContain('B');
     expect(table).not.toContain('A');
   });
@@ -807,7 +823,7 @@ describe('preprocessEmbeds — code fences in HTML blocks and list items', () =>
     const resolver = makeTestResolver({ '/doc/data.csv': 'A\n1', '/doc/table.md': '```\n| A |\n|---|\n| 1 |\n```\n\n    | B |\n    |---|\n    | 2 |\n' });
     const input = '```\n<!-- embed: data.csv -->\n```\n\n    <!-- embed: data.csv -->\n';
     expect(preprocessEmbeds(input, resolver, '/doc/file.md')).toBe(input);
-    expect(preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md')).toBe('');
+    expect(preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolver, '/doc/file.md')).toBe('');
   });
 });
 
@@ -897,7 +913,7 @@ describe('the cells a document embeds', () => {
       readFile: () => new TextEncoder().encode('<table>\n<TR><TD>a</TD><Th>b</Th></TR>\n</table>\n'),
       resolveRelative: (_base, rel) => '/docs/' + rel,
     };
-    const out = preprocessEmbeds('<!-- embed: t.md -->\n\n<!-- embed: t.md -->\n', md, '/docs/paper.md', { cellBudget: { left: 3 } });
+    const out = preprocessEmbeds('<!-- embed: t.md tables-only=true -->\n\n<!-- embed: t.md tables-only=true -->\n', md, '/docs/paper.md', { cellBudget: { left: 3 } });
     expect(refused(out)).toBe(1);
   });
 
@@ -1044,7 +1060,7 @@ describe('the text a document embeds', () => {
       ['/doc/large.' + ext]: files[ext],
       '/doc/last.csv': last,
     });
-    const doc = '<!-- embed: first.csv -->\n\n<!-- embed: large.' + ext + ' -->\n\n<!-- embed: last.csv -->';
+    const doc = '<!-- embed: first.csv -->\n\n<!-- embed: large.' + ext + (ext === 'md' ? ' tables-only=true' : '') + ' -->\n\n<!-- embed: last.csv -->';
     const cellBudget = { left: 2, text: 66, input: 100_000 };
     const out = preprocessEmbeds(doc, resolver, '/doc/paper.md', { cellBudget });
     expect(out).toContain('cells and line breaks');

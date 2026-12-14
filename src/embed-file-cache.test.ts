@@ -10,7 +10,7 @@ describe('the embed file cache', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
     try {
       for (const name of ['a', 'b', 'c']) writeFileSync(join(dir, name + '.csv'), name.repeat(400));
-      const files = createEmbedFileCache(1000);
+      const files = createEmbedFileCache({ maxBytes: 1000 });
       const read = (name: string) => files.resolver.readFile(join(dir, name + '.csv'));
       const first = read('a');
       const b = read('b');
@@ -30,7 +30,7 @@ describe('the embed file cache', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
     try {
       writeFileSync(join(dir, 'big.csv'), 'x'.repeat(2000));
-      const files = createEmbedFileCache(1000);
+      const files = createEmbedFileCache({ maxBytes: 1000 });
       writeFileSync(join(dir, 'a.csv'), 'a');
       const a = files.resolver.readFile(join(dir, 'a.csv'));
       const big = files.resolver.readFile(join(dir, 'big.csv'));
@@ -47,7 +47,7 @@ describe('the embed file cache', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
     try {
       for (const name of ['a', 'b']) writeFileSync(join(dir, name + '.csv'), name.repeat(800));
-      const files = createEmbedFileCache(1000);
+      const files = createEmbedFileCache({ maxBytes: 1000 });
       files.resolver.readFile(join(dir, 'a.csv'));
       files.resolver.readFile(join(dir, 'b.csv'));
       expect(files.invalidate(join(dir, 'a.csv'))).toBe(true);
@@ -61,7 +61,7 @@ describe('the embed file cache', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
     try {
       writeFileSync(join(dir, 'a.csv'), 'a'.repeat(500));
-      const files = createEmbedFileCache(1000);
+      const files = createEmbedFileCache({ maxBytes: 1000 });
       const a = files.resolver.readFile(join(dir, 'a.csv'));
       expect(() => files.resolver.readFile(join(dir, 'a.csv'), 100)).toThrow();
       expect(files.resolver.readFile(join(dir, 'a.csv'))).toBe(a);
@@ -71,11 +71,35 @@ describe('the embed file cache', () => {
   });
 
   it('remembers at most its misses', () => {
-    const files = createEmbedFileCache(1000, 2);
+    const files = createEmbedFileCache({ maxMisses: 2 });
     for (const name of ['x', 'y', 'z']) files.resolver.readFile('/nonexistent/' + name + '.csv');
     // Past its misses, any path may be an embed it read, so each is one
     expect(files.invalidate('/nonexistent/x.csv')).toBe(true);
     expect(files.invalidate('/nonexistent/never.csv')).toBe(true);
-    expect(createEmbedFileCache(1000, 2).invalidate('/nonexistent/never.csv')).toBe(false);
+    expect(createEmbedFileCache({ maxMisses: 2 }).invalidate('/nonexistent/never.csv')).toBe(false);
   });
+});
+
+it('reads unsaved Markdown for preview and export without caching a discarded edit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mm-embed-edits-'));
+  try {
+    const child = join(dir, 'section.md');
+    writeFileSync(child, 'Saved.');
+    let draft: string | undefined;
+    const files = createEmbedFileCache({ openMarkdown: path => path === child ? draft : undefined });
+    const read = () => new TextDecoder().decode(files.resolver.readFile(child)!);
+    expect(files.hasRead(child)).toBe(false);
+    expect(read()).toBe('Saved.');
+    expect(files.hasRead(child)).toBe(true);
+    draft = 'Edited.';
+    expect(read()).toBe('Edited.');
+    draft = '';
+    expect(read()).toBe('');
+    draft = 'ééé';
+    expect(() => files.resolver.readFile(child, 4)).toThrow();
+    draft = undefined;
+    expect(read()).toBe('Saved.');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

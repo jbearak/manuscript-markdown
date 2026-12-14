@@ -9,6 +9,8 @@ const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
 export interface EmbedFileCache {
 	resolver: EmbedResolver;
+	/** Whether a change in an open editor can affect an embedded file. */
+	hasRead(absolutePath: string): boolean;
 	/** Forget `absolutePath`, as it changed: whether a preview read it, or
 	 *  tried to, as an embed, cached or not, as one the cache dropped for room
 	 *  is an embed all the same; and any path once it has read more than
@@ -23,7 +25,15 @@ export interface EmbedFileCache {
  * every document previewed would otherwise stay in memory for the session,
  * as only a change to one removes it.
  */
-export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_000): EmbedFileCache {
+export function createEmbedFileCache({
+	maxBytes = 256 * 1_048_576,
+	maxMisses = 10_000,
+	openMarkdown,
+}: {
+	maxBytes?: number;
+	maxMisses?: number;
+	openMarkdown?: (absolutePath: string) => string | undefined;
+} = {}): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
 	// The paths read, in the order last read, at most maxMisses of them, and
@@ -55,6 +65,15 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 			if (read.size > maxMisses) {
 				read.delete(read.values().next().value!);
 				forgot = true;
+			}
+			// Unsaved text belongs to the editor. Never cache it as file
+			// content, so discarding the edits reveals the disk copy.
+			const text = openMarkdown && /\.md$/i.test(absolutePath) ? openMarkdown(absolutePath) : undefined;
+			if (text !== undefined) {
+				if (Buffer.byteLength(text) > maxFileBytes) {
+					throw Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG' });
+				}
+				return Buffer.from(text);
 			}
 			try {
 				const now = Date.now();
@@ -94,6 +113,7 @@ export function createEmbedFileCache(maxBytes = 256 * 1_048_576, maxMisses = 10_
 	};
 	return {
 		resolver,
+		hasRead: absolutePath => forgot || read.has(absolutePath),
 		invalidate(absolutePath: string): boolean {
 			const missed = misses.delete(absolutePath);
 			const cached = uncache(absolutePath);

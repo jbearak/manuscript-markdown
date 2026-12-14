@@ -667,6 +667,31 @@ function htmlBlockEnd(content: string): RegExp | undefined {
 	return HTML_BLOCK_ENDS.find(([start]) => start.test(opener))?.[1];
 }
 
+/** A .md section ends the blocks open at its end, just as the end
+ * of a file does. A blank line closes most, but a top-level code fence,
+ * comment or raw HTML block could otherwise swallow the next section. */
+export function closingBlockAtEnd(text: string): string | undefined {
+	if (!/^ {0,3}(?:\x60{3}|~{3}|<)/m.test(text)) return;
+	const tokens: Token[] = [];
+	htmlBlockParser.block.parse(text, htmlBlockParser, {}, tokens);
+	const last = tokens.at(-1);
+	if (!last?.map || last.level !== 0) return;
+	if (last.type === 'fence') {
+		// The opening line and every line of content, with no closing line.
+		const count = last.content ? last.content.split('\n').length - Number(last.content.endsWith('\n')) : 0;
+		if (last.map[1] - last.map[0] === count + 1) return last.markup;
+	}
+	if (last.type !== 'html_block') return;
+	const end = htmlBlockEnd(last.content);
+	if (!end || end.test(last.content)) return;
+	const open = last.content.trimStart();
+	const name = /^<(script|pre|style|textarea)/i.exec(open)?.[1];
+	if (name) return '</' + name + '>';
+	if (open.startsWith('<!--')) return '-->';
+	if (open.startsWith('<?')) return '?>';
+	return open.startsWith('<![CDATA[') ? ']]>' : '>';
+}
+
 /** Whether the end of the list item a fence or an HTML block `token` is in
  *  closes it, not the block's own end, of `lines`: a fence without its
  *  closing line, an HTML block that only its end ends, as a <pre>, without

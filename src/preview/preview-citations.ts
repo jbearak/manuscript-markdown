@@ -248,7 +248,7 @@ export function previewCitations(
 ): PreviewCitations {
   // Every citation, and every note of a missing key, holds an @: a
   // document with none has nothing to show, and the preview reads it no
-  // further. An embed, a table in HTML, holds none export reads.
+  // further. Embedded Markdown is already part of the source.
   const none = (noteLines: Set<number>): PreviewCitations =>
     ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
   if (!source.includes('@')) return none(new Set());

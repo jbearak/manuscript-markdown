@@ -534,7 +534,7 @@ export interface CrossRefProblem {
 /** The cross-references' problems: a reference to a label no figure or
  *  table has, a label more than one has after the first, and a citation's
  *  brackets with a cross-reference among other text */
-export function findCrossRefProblems(text: string): CrossRefProblem[] {
+export function findCrossRefProblems(text: string, paperLabels?: ReadonlySet<string>): CrossRefProblem[] {
 	const problems: CrossRefProblem[] = [];
 	const labels = new Set<string>();
 	for (const { label, start, end } of scanCrossRefLabels(text)) {
@@ -544,7 +544,7 @@ export function findCrossRefProblems(text: string): CrossRefProblem[] {
 	for (const usage of scanCrossRefs(text)) {
 		if (usage.form === 'literal') {
 			problems.push({ start: usage.start, end: usage.end, message: 'A cross-reference in a citation\'s brackets with other text, as [-@fig-x], [see @fig-x] or [@fig-a; @fig-b], is text in Word: write @fig-x or [@fig-x] alone.' });
-		} else if (!labels.has(usage.label)) {
+		} else if (!labels.has(usage.label) && !paperLabels?.has(usage.label)) {
 			problems.push({ start: usage.start, end: usage.end, message: 'No figure or table is labeled {#' + usage.label + '}, so Word gets @' + usage.key + ' as text.' });
 		}
 	}
@@ -576,16 +576,18 @@ export function getCrossRefCompletionContext(text: string, offset: number): Cros
 
 /** The labels a completion at `context` offers, each once, in order, as
  *  written there: `Fig-` or `Tbl-` after a capital */
-export function crossRefCompletions(text: string, context: CrossRefCompletionContext): string[] {
+export function crossRefCompletions(text: string, context: CrossRefCompletionContext, paperLabels?: ReadonlySet<string>): string[] {
 	const seen = new Set<string>();
 	const lowerPrefix = crossRefLabel(context.prefix);
 	const capital = context.prefix !== lowerPrefix;
 	const labels: string[] = [];
-	for (const { label } of scanCrossRefLabels(text)) {
-		if (seen.has(label) || !label.startsWith(lowerPrefix)) continue;
+	const offer = (label: string) => {
+		if (seen.has(label) || !label.startsWith(lowerPrefix)) return;
 		seen.add(label);
 		labels.push(capital ? label.charAt(0).toUpperCase() + label.slice(1) : label);
-	}
+	};
+	for (const { label } of scanCrossRefLabels(text)) offer(label);
+	paperLabels?.forEach(offer);
 	return labels;
 }
 

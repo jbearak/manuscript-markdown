@@ -100,10 +100,10 @@ describe('Line ends as markdown-it reads them', () => {
       resolveRelative: (_document: string, path: string) => '/doc/' + path,
       readFile: (path: string) => path === '/doc/table.md' ? new TextEncoder().encode(text) : null,
     });
-    const lf = preprocessEmbeds('<!-- embed: table.md -->', resolverOf(file), '/doc/file.md');
+    const lf = preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolverOf(file), '/doc/file.md');
     expect(lf).toContain('<table');
     for (const eol of LINE_ENDS) {
-      expect(preprocessEmbeds('<!-- embed: table.md -->', resolverOf(withLineEnds(file, eol)), '/doc/file.md')).toBe(lf);
+      expect(preprocessEmbeds('<!-- embed: table.md tables-only=true -->', resolverOf(withLineEnds(file, eol)), '/doc/file.md')).toBe(lf);
     }
   });
 
