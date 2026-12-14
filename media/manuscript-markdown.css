@@ -95,28 +95,38 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-citation-popup {
   display: none;
 }
+.manuscript-markdown-tooltip,
 .manuscript-markdown-citation-hover {
   position: fixed;
-  z-index: 10001;
-  max-width: min(520px, calc(100vw - 16px));
-  /* A long note scrolls, in a popup no taller than a few paragraphs, and
-     its scrolling stops at its end rather than going on to the page, which
-     would close it; the script lowers the height where the view has less
-     room (its max-height counting the border, as the script measures) */
+  /* Keep scrolling inside long threads and notes. Scrolling the page
+     closes the popup. The script can lower this limit to fit the space
+     beside the text, measuring the whole box including the border. */
   box-sizing: border-box;
   max-height: min(60vh, 30em);
   overflow: auto;
   overscroll-behavior: contain;
   padding: 6px 10px;
   border-radius: 4px;
-  /* Smaller than the text it describes, as 10pt is to 12pt; it sits in
-     <body>, so 1em is the preview's text size */
-  font-size: calc(1em * 10 / 12);
   line-height: 1.4;
   background: var(--vscode-editorHoverWidget-background, #2d2d30);
   color: var(--vscode-editorHoverWidget-foreground, #cccccc);
   border: 1px solid var(--vscode-editorHoverWidget-border, #454545);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+.manuscript-markdown-tooltip {
+  z-index: 10000;
+  /* 400px of text plus the padding and border */
+  max-width: min(422px, calc(100vw - 16px));
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.manuscript-markdown-citation-hover {
+  z-index: 10001;
+  max-width: min(520px, calc(100vw - 16px));
+  /* Smaller than the text it describes, as 10pt is to 12pt; it sits in
+     <body>, so 1em is the preview's text size */
+  font-size: calc(1em * 10 / 12);
 }
 .manuscript-markdown-citation-item {
   display: block;

@@ -121,6 +121,49 @@ describe('preview hover script', () => {
     expect(p.popup()).toBeUndefined();
     expect(p.tooltip()).toBeUndefined();
   });
+
+  test.each([
+    ['note', NOTES, '#mm-fnref-a-1', '.manuscript-markdown-citation-hover', 280, 16],
+    ['comment', '<mark data-comment="Thread">text</mark>', 'mark', '.manuscript-markdown-tooltip', 280, 16],
+    ['comment on a full page of text', '<mark data-comment="Thread">text</mark>', 'mark', '.manuscript-markdown-tooltip', -100, 900],
+  ])('a tall %s scrolls on the side with more room', (_kind, body, anchor, selector, top, height) => {
+    const p = page(body);
+    const box = (top: number, height: number) => ({ top, bottom: top + height, left: 100, right: 120, width: 20, height });
+    const target = p.document.querySelector(anchor)!;
+    const popup = p.document.querySelector(selector) as HTMLElement;
+    Object.assign(target, { getBoundingClientRect: () => box(top, height) });
+    Object.assign(popup, { getBoundingClientRect: () => box(0, 500) });
+    // Linkedom sets the view's size on globalThis.
+    const view = p.window as unknown as { innerHeight: number; innerWidth: number };
+    const was = { innerHeight: view.innerHeight, innerWidth: view.innerWidth };
+    try {
+      Object.assign(view, { innerHeight: 600, innerWidth: 1000 });
+      target.dispatchEvent(Object.assign(new p.window.Event('mouseover', { bubbles: true }), { clientX: 110, clientY: 296 }));
+    } finally {
+      Object.assign(view, was);
+    }
+    // 296px below the text (600 - 296 - 8), or below the pointer where
+    // the highlight extends past both edges of the view.
+    expect(popup.style.maxHeight).toBe('296px');
+    expect(popup.style.top).toBe('300px');
+  });
+
+  test('scrolling a comment keeps its place until a different thread opens', () => {
+    const p = page('<mark id="a" data-comment="First">one</mark> <mark id="b" data-comment="Second">two</mark>');
+    const tooltip = p.document.querySelector('.manuscript-markdown-tooltip') as HTMLElement;
+    p.hover('#a');
+    p.move('#a', '.manuscript-markdown-tooltip');
+    tooltip.scrollTop = 100;
+    tooltip.dispatchEvent(new p.window.Event('scroll', { bubbles: true }));
+    expect(p.tooltip()).toBe('First');
+    p.move('.manuscript-markdown-tooltip', '#a');
+    expect(tooltip.scrollTop).toBe(100);
+    p.move('#a', '#b');
+    expect(p.tooltip()).toBe('Second');
+    expect(tooltip.scrollTop).toBe(0);
+    p.window.dispatchEvent(new p.window.Event('scroll'));
+    expect(p.tooltip()).toBeUndefined();
+  });
 });
 
 describe('preview note script', () => {
@@ -129,26 +172,6 @@ describe('preview note script', () => {
     p.hover('#mm-fnref-a-2');
     expect(p.popup()).toBe('The note on both.');
     expect(p.document.querySelectorAll('[id="mm-fn-a"]').length).toBe(1);
-  });
-
-  test('a note too tall for either side of its reference scrolls on the side with more room, clear of the reference', () => {
-    const p = page(NOTES);
-    // A view 600px tall, a reference at 280-296, a note 500px tall (linkedom
-    // sets the view's size on globalThis, put back after)
-    const view = p.window as unknown as { innerHeight: number; innerWidth: number };
-    const was = { innerHeight: view.innerHeight, innerWidth: view.innerWidth };
-    view.innerHeight = 600;
-    view.innerWidth = 1000;
-    const box = (top: number, height: number) => ({ top, bottom: top + height, left: 100, right: 120, width: 20, height });
-    (p.document.querySelector('#mm-fnref-a-1') as unknown as { getBoundingClientRect: () => object }).getBoundingClientRect = () => box(280, 16);
-    const popup = p.document.querySelector('.manuscript-markdown-citation-hover') as HTMLElement;
-    (popup as unknown as { getBoundingClientRect: () => object }).getBoundingClientRect = () => box(0, 500);
-    p.hover('#mm-fnref-a-1');
-    // 296px below (600 - 296 - 8) against 272px above (280 - 8)
-    view.innerHeight = was.innerHeight;
-    view.innerWidth = was.innerWidth;
-    expect(popup.style.maxHeight).toBe('296px');
-    expect(popup.style.top).toBe('300px');
   });
 
   test('a click on a reference goes to its note', () => {
