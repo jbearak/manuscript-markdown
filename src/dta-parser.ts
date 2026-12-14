@@ -11,7 +11,7 @@ import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
 import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
-import { MAX_EMBED_CELLS } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
@@ -32,11 +32,16 @@ function escapeHtml(text: string): string {
  *   headers param)
  * @param maxFileSize - Maximum allowed file size in bytes
  *   (default 10 MB)
+ * @param text - Characters of cell text the document's embeds may still
+ *   write, charged as each cell is formatted: a value label is stored once
+ *   but written in each cell that holds its value (see
+ *   MAX_DOCUMENT_EMBED_TEXT)
  */
 export function parseDta(
   data: Uint8Array,
   directive: EmbedDirective,
-  maxFileSize: number = DEFAULT_MAX_DTA_FILE_SIZE
+  maxFileSize: number = DEFAULT_MAX_DTA_FILE_SIZE,
+  text?: { left: number }
 ): string {
   if (data.byteLength > maxFileSize) {
     const limitMb = (maxFileSize / 1_048_576).toFixed(1);
@@ -49,6 +54,17 @@ export function parseDta(
 
   // --- Determine header and body rows ---
   const headerCount = directive.headers;
+  // Charged once the table is built, so one refused leaves the rest
+  const countBreaks = embedLineBreaks();
+  let written = 0;
+  const format = (cell: Cell, c: number): FormattedCell => {
+    const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
+    written += formatted.chars + (formatted.sourceFormat?.length ?? 0);
+    if (text && written > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+    countBreaks(formatted.html);
+    formatted.html = formatted.html.replace(/\r\n?|\n/g, '<br>');
+    return formatted;
+  };
 
   let headerRows: FormattedCell[][];
   let bodyStartIdx: number;
@@ -59,17 +75,17 @@ export function parseDta(
     const limit = Math.min(headerCount, rows.length);
     for (let r = 0; r < limit; r++) {
       headerRows.push(
-        rows[r].map((cell, c) =>
-          formatCell(cell, variables[c], valueLabelTables[c])
-        )
+        rows[r].map(format)
       );
     }
     bodyStartIdx = headerCount;
   } else {
-    // Default: variable names as header
+    // Default: variable names as header, charged as cells are
     headerRows = [
-      variables.map(v => ({ html: escapeHtml(v.name), kind: 'text' }))
+      variables.map(v => ({ html: escapeHtml(v.name), chars: v.name.length, kind: 'text' }))
     ];
+    for (const cell of headerRows[0]) written += cell.chars;
+    if (text && written > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
     bodyStartIdx = 0;
   }
 
@@ -77,9 +93,7 @@ export function parseDta(
   const bodyRows: FormattedCell[][] = [];
   for (let r = bodyStartIdx; r < rows.length; r++) {
     bodyRows.push(
-      rows[r].map((cell, c) =>
-        formatCell(cell, variables[c], valueLabelTables[c])
-      )
+      rows[r].map(format)
     );
   }
 
@@ -92,7 +106,7 @@ export function parseDta(
     for (const row of headerRows) {
       parts.push('<tr>');
       for (const cell of row) {
-        parts.push('<th' + sourceAttrs(cell) + '>' + cell.html + '</th>');
+        parts.push('<th' + sourceAttrs(cell) + embedWhitespaceStyle(cell.html) + '>' + cell.html + '</th>');
       }
       parts.push('</tr>');
     }
@@ -104,7 +118,7 @@ export function parseDta(
     for (const row of bodyRows) {
       parts.push('<tr>');
       for (const cell of row) {
-        parts.push('<td' + sourceAttrs(cell) + '>' + cell.html + '</td>');
+        parts.push('<td' + sourceAttrs(cell) + embedWhitespaceStyle(cell.html) + '>' + cell.html + '</td>');
       }
       parts.push('</tr>');
     }
@@ -112,6 +126,7 @@ export function parseDta(
   }
 
   parts.push('</table>');
+  if (text) text.left -= written;
   return parts.join('');
 }
 
@@ -267,13 +282,17 @@ function readTable(data: Uint8Array): DtaTable {
 
 interface FormattedCell {
   html: string;
+  /** Its text's length before escaping, which the document's limit counts */
+  chars: number;
   kind: 'text' | 'number' | 'scientific' | 'date' | 'time' | 'label' | 'missing';
   rawValue?: number;
   sourceFormat?: string;
 }
 
 function sourceAttrs(cell: FormattedCell): string {
-  if (cell.kind === 'text') return '';
+  // Strings such as postal codes must stay text even when they look
+  // numeric. Omit the extra attribute only where there's no digit to format.
+  if (cell.kind === 'text' && !/\d/.test(cell.html)) return '';
   let attrs = ' data-mm-kind="' + cell.kind + '"';
   if (cell.rawValue !== undefined) attrs += ' data-mm-raw="' + cell.rawValue + '"';
   if (cell.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(cell.sourceFormat) + '"';
@@ -288,14 +307,14 @@ function formatCell(
   // Missing values (formatValue shows the label of a labelled one)
   if (isMissing(cell)) {
     const display = formatValue(cell, variable.format, labelTable);
-    return { html: '<span class="mm-missing-value">' + escapeHtml(display) + '</span>', kind: 'missing' };
+    return { html: '<span class="mm-missing-value">' + escapeHtml(display) + '</span>', chars: display.length, kind: 'missing' };
   }
 
   // Value label lookup (numeric values only)
   if (typeof cell === 'number' && labelTable) {
     const label = labelTable.get(cell);
     if (label !== undefined) {
-      return { html: escapeHtml(label), kind: 'label' };
+      return { html: escapeHtml(label), chars: label.length, kind: 'label' };
     }
   }
 
@@ -306,6 +325,7 @@ function formatCell(
       : /e/i.test(variable.format) ? 'scientific' : 'number';
     return {
       html: escapeHtml(display),
+      chars: display.length,
       kind,
       ...(kind === 'number' || kind === 'scientific' ? { rawValue: cell } : {}),
       sourceFormat: variable.format,
@@ -314,7 +334,7 @@ function formatCell(
 
   // String values; formatValue describes a binary strL by its length
   const text = typeof cell === 'string' ? cell : formatValue(cell, variable.format);
-  return { html: escapeHtml(text), kind: 'text' };
+  return { html: escapeHtml(text), chars: text.length, kind: 'text' };
 }
 
 // -----------------------------------------------------------

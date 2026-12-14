@@ -33,10 +33,11 @@ import {
   type DocxGenState
 } from './md-to-docx';
 import { type GfmAlertType } from './gfm';
-import { getDisplayWidth } from './grid-table-preprocess';
+import { applySectionAndBibliographyDirectives } from './md-to-docx-parse';
+import { getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
 import { parseFrontmatter, serializeFrontmatter, parseColWidths, expandColWidths, colWidthsToPct } from './frontmatter';
 import { alertColorsByScheme, setDefaultColorScheme, getDefaultColorScheme, GITHUB_ALERT_COLORS, GUTTMACHER_ALERT_COLORS } from './alert-colors';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { splitCriticMarkupInMath } from './critic-math';
 
 function makeState(): DocxGenState {
@@ -72,6 +73,7 @@ function makeState(): DocxGenState {
     blockquoteAlertMarkerInlineByGroup: new Map(),
     imageRelationships: new Map(),
     imageMediaPaths: new Map(),
+    imageFailures: new Map(),
     imageBinaries: new Map(),
     imageFormats: new Map(),
     noteImageFormats: new Map(),
@@ -197,6 +199,23 @@ describe('generateRPr', () => {
 });
 
 describe('GFM support in Markdown→DOCX parser', () => {
+  it('keeps the closing parentheses of a nested URL through a Word edit', async () => {
+    const { convertDocx } = await import('./converter');
+    const { linkifyMatches } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const url = 'https://example.org/wiki/Model_(test_(A))';
+    const text = '(See ' + url + ').';
+    const { docx } = await convertMdToDocx(text);
+    const zip = await JSZip.loadAsync(docx);
+    expect(await zip.file('word/_rels/document.xml.rels')!.async('string')).toContain('Target="' + url + '"');
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('See', 'Compare'));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(parseMd(markdown)[0].runs.filter(run => run.href).map(run => run.href)).toEqual([url]);
+    for (const size of [4, 256]) {
+      expect(linkifyMatches(text, size)[0]).toMatchObject({ index: 5, lastIndex: 5 + url.length, url, text: url, raw: url });
+    }
+  });
+
   it('parses bare URLs as links (autolink literals)', () => {
     const tokens = parseMd('Visit https://example.com for docs.');
     const hrefRun = tokens[0].runs.find(run => run.href === 'https://example.com');
@@ -255,6 +274,21 @@ describe('GFM support in Markdown→DOCX parser', () => {
 
   it('reads alerts\' markers that start a quote\'s lines', () => {
     expect(parseMd('> [!NOTE]\n> b\n> [!TIP]\n> c').map(t => t.alertType)).toEqual(['note', 'tip']);
+  });
+
+  it('splits a long run of adjacent alerts in linear time with each alert on its own lines', () => {
+    expect(parseMd('> a\n> [!NOTE] b\n> c\n> [!TIP] d').map(t => [t.alertType, t.sourceRange]))
+      .toEqual([[undefined, [0, 1]], ['note', [1, 3]], ['tip', [3, 4]]]);
+    const time = (n: number) => {
+      const text = '> [!NOTE] a\n'.repeat(n);
+      return fastestRun(() => expect(parseMd(text)).toHaveLength(n));
+    };
+    expect(growthOverSixteenfold(time, 625)).toBeLessThan(GROWTH_LIMIT);
+  });
+
+  it('keeps marker text in a heading and list items inside a quote', () => {
+    const tokens = parseMd('> # [!NOTE] heading\n>\n> - [!TIP] a\n> - [!TIP] b');
+    expect(tokens.map(t => t.runs.map(r => r.text).join(''))).toEqual(['[!NOTE] heading', '[!TIP] a', '[!TIP] b']);
   });
 
   it('does not promote nested sublist paragraph to parent list item', () => {
@@ -459,6 +493,18 @@ describe('GFM support in Markdown→DOCX parser', () => {
 });
 
 describe('parseMd HTML tables', () => {
+  it.each([
+    ['whitespace before >', '<table><tr><th>Name</TH ><th>Age</th></tr\t><tr><td>Ann</td ><td>30</td></tr></table >'],
+    ['optional cell ends', '<table><tr><th>Name</th><th>Age</th></tr><tr><td>Ann<td>30</tr></table>'],
+    ['optional row and group ends', '<table><thead><tr><th>Name<th>Age<tbody><tr><td>Ann<td>30</table>'],
+    ['a quoted tag and a comment', '<table><tr><th>Name<th>Age<tr><td title="<td>">Ann<!-- <tr> --><td>30</table>'],
+  ])('keeps rows and cells separate with %s', (_name, markdown) => {
+    const table = parseMd(markdown).find(t => t.type === 'table');
+    expect(table?.rows?.map(row => row.cells.map(cell => cell.runs.filter(r => r.type === 'text').map(r => r.text).join(''))))
+      .toEqual([['Name', 'Age'], ['Ann', '30']]);
+    expect(table?.rows?.map(row => row.header)).toEqual([true, false]);
+  });
+
   it('parses HTML table blocks into table tokens', () => {
     const markdown = '<table><tr><th>H1</th><th>H2</th></tr><tr><td>A</td><td>B</td></tr></table>';
     const tokens = parseMd(markdown);
@@ -674,6 +720,13 @@ describe('parseMd table-col-widths directive', () => {
 });
 
 describe('parseMd grid tables', () => {
+  it('resolves grid links and images using the document definitions', () => {
+    const grid = '+--------------+-------------+\n| [See][data]  | ![Map][img] |\n+--------------+-------------+';
+    const table = parseMd(grid + '\n\n[data]: /report\n[img]: map.png')[0];
+    expect(table.rows![0].cells[0].runs[0]).toMatchObject({ text: 'See', href: '/report' });
+    expect(table.rows![0].cells[1].runs[0]).toMatchObject({ type: 'image', imageSrc: 'map.png' });
+  });
+
   it('parses a grid table with header', () => {
     const markdown = [
       '+------+------+',
@@ -810,6 +863,29 @@ describe('parseMd grid tables', () => {
     // The | nearest the last + was in the cell's text, before the line's edge
     const table = parseMd('+-----+\n| a|     |\n+-----+').find(t => t.type === 'table');
     expect(table?.rows?.map(row => row.cells.map(cell => cell.runs.map(run => run.text).join('')))).toEqual([['a|']]);
+  });
+
+  it('keeps the rest of the last grid cell when a pipe in code lines up with the last +', () => {
+    const grid = '+---+---+\n| a | `x|y` |\n+---+---+';
+    const table = parseMd(grid).find(t => t.type === 'table');
+    expect(table?.rows?.[0].cells[1].runs[0]).toMatchObject({ text: 'x|y', code: true });
+  });
+
+  it.each(['missing', 'extra'])('reads a grid line with %s pipes in linear time', kind => {
+    const time = (n: number) => {
+      const border = '+---'.repeat(n) + '+';
+      const row = '| a '.repeat(n - 1) + (kind === 'missing' ? '    |' : '  | ' + '|a'.repeat(n) + '|');
+      const lines = [border, row, border];
+      expect(readGridTableCells(lines)?.[0].length).toBe(n);
+      return fastestRun(() => readGridTableCells(lines));
+    };
+    expect(growthOverSixteenfold(time, 512)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('leaves a grid as written if a wide border would create millions of empty cell lines', () => {
+    const border = '+---'.repeat(1100) + '+';
+    const grid = [border, ...Array(1100).fill('| a |'), border].join('\n');
+    expect(preprocessGridTables(grid) === grid).toBe(true);
   });
 
   it('reads a grid table with no padding, as Compact Table wrote one', () => {
@@ -1277,6 +1353,19 @@ describe('generateParagraph', () => {
       + '</w:hyperlink><w:r><w:t xml:space="preserve"> d</w:t></w:r></w:p>');
   });
 
+  it('renumbers the hyperlink but keeps relationship IDs in the text as written', async () => {
+    const example = 'r:id="rId77" r:embed="rId88" r:link="rId99"';
+    const { docx } = await convertMdToDocx('`' + example + '` [site](https://e.com)');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    const id = /Id="(rId\d+)"[^>]*Target="https:\/\/e\.com"/.exec(rels)?.[1];
+    expect(id).toBeDefined();
+    expect(xml).toContain('<w:hyperlink r:id="' + id + '">');
+    expect(xml).toContain('<w:t>' + example + '</w:t>');
+  });
+
   it.each([
     ['two links to one place', '<a href="https://e.com">a</a><a href="https://e.com">b</a>', 2],
     ['a link with formatting', '<a href="https://e.com">a <b>b</b></a>', 1],
@@ -1359,6 +1448,16 @@ describe('generateParagraph', () => {
 });
 
 describe('table grid size', () => {
+  test('ends a rowspan on a short row even with empty columns before the merge', () => {
+    const [table] = parseMd('<table><tr><td>A</td><td>B</td><td rowspan="2">C</td></tr>'
+      + '<tr><td>D</td></tr><tr><td>E</td><td>F</td><td>G</td></tr></table>');
+    const xml = generateTable(table, makeState());
+    expect(xml.match(/<w:gridCol /g)).toHaveLength(3);
+    expect(xml.match(/<w:tc>/g)).toHaveLength(9);
+    expect(xml.split('<w:tr>')[2]).toContain('<w:vMerge/>');
+    expect(xml.split('<w:tr>')[3]).toContain('<w:t>G</w:t>');
+  });
+
   // Export pads each row with an empty cell per grid column it doesn't
   // fill: a 2 KB table whose one cell spanned 100,000 columns took 18 s and
   // 9 GB, and short rows under one wide row do the same
@@ -2396,6 +2495,20 @@ console.log('code');
     expect(document).toContain('<w:tbl>');
     expect(document).toContain('Col');
     expect(document).toContain('Val');
+  });
+
+  it('keeps a row covered by a merged cell so the next row starts in the first column', async () => {
+    const markdown = '<table><tr><td colspan="2" rowspan="2">Group</td></tr><tr></tr><tr><td>A</td><td>B</td></tr></table>';
+    const { docx } = await convertMdToDocx(markdown);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:gridCol /g)).toHaveLength(2);
+    const rows = xml.split('<w:tr>').slice(1);
+    expect(rows).toHaveLength(3);
+    expect(rows[1]).toContain('<w:vMerge/>');
+    expect(rows[2]).not.toContain('<w:vMerge/>');
+    expect(rows[2]).toContain('<w:t>A</w:t>');
+    expect(rows[2]).toContain('<w:t>B</w:t>');
   });
 
   it('exports HTML tables with colspan/rowspan to correct OOXML', async () => {
@@ -3638,6 +3751,13 @@ describe('Citations inside CriticMarkup', () => {
 });
 
 describe('Footnote parsing', () => {
+  it('reads a line of unclosed [^ in linear time', () => {
+    // Each [^ scanned to the line's end for its ], so 60 KB took 4 s
+    const start = performance.now();
+    expect(parseMd('[^a'.repeat(100_000) + ' [^b]\n')[0].runs.filter(run => run.type === 'footnote_ref')).toHaveLength(1);
+    expect(performance.now() - start).toBeLessThan(3000);
+  }, 30000);
+
   it('parseMd produces footnote_ref runs for [^1]', () => {
     const tokens = parseMd('Hello[^1] world');
     const runs = tokens.flatMap(t => t.runs);
@@ -3666,6 +3786,21 @@ describe('Footnote parsing', () => {
 });
 
 describe('extractFootnoteDefinitions', () => {
+  it('keeps quoted definitions in ID comments and stops a note’s opener at its boundary', () => {
+    const body = 'See {#c}this{/c}[^a][^b].\n\n{#c>>Use\n[^a]: draft\n{>>Or\n[^b]: second draft<<}<<}';
+    const { cleaned, definitions } = extractFootnoteDefinitions(body + '\n\n[^a]: {>>open\n[^b]: Second <<}');
+    expect(cleaned).toBe(body + '\n');
+    expect([...definitions]).toEqual([['a', '{>>open'], ['b', 'Second <<}']]);
+  });
+
+  it('exports all the text after Unicode separators in a footnote', async () => {
+    const JSZip = (await import('jszip')).default;
+    const note = 'First\u2028second\u2029third.';
+    const { docx } = await convertMdToDocx('Text[^n].\n\n[^n]: ' + note);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
+    expect(xml).toContain(note);
+  });
+
   it('extracts single-line definition', () => {
     const input = 'Body text.\n\n[^1]: This is a footnote.';
     const { cleaned, definitions } = extractFootnoteDefinitions(input);
@@ -3892,6 +4027,39 @@ describe('Full MD→DOCX footnote generation', () => {
     const md = 'Text[^1] without definition.';
     const { warnings } = await convertMdToDocx(md);
     expect(warnings.some(w => w.includes('[^1]') && w.includes('no matching definition'))).toBe(true);
+  });
+
+  for (const kind of ['footnote', 'endnote']) {
+    it('keeps a missing ' + kind + ' as text without numbering it, even inside a note', async () => {
+      const JSZip = (await import('jszip')).default;
+      const { convertDocx } = await import('./converter');
+      const head = kind === 'endnote' ? '---\nnotes: endnotes\n---\n\n' : '';
+      const { docx, warnings } = await convertMdToDocx(head + 'A[^draft] B[^ok] C[^ok].\n\n[^ok]: Good[^draft].');
+      expect(warnings.filter(w => w.includes('[^draft]'))).toHaveLength(1);
+      const zip = await JSZip.loadAsync(docx);
+      const body = await zip.file('word/document.xml')!.async('string');
+      const part = 'word/' + kind + 's.xml';
+      const notes = await zip.file(part)!.async('string');
+      expect(body).toContain('<w:t>[^draft]</w:t>');
+      expect(body.match(/<w:(?:footnote|endnote)Reference\b[^>]*>/g)).toEqual(['<w:' + kind + 'Reference w:id="1"/>']);
+      expect(body).toContain('<w:t>' + (kind === 'endnote' ? 'i' : '1') + '</w:t>');
+      expect(notes).toContain('<w:t>[^draft]</w:t>');
+      expect(notes).not.toContain('NOTEREF');
+      zip.file(part, notes.replace('Good', 'Edited'));
+      const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+      expect(markdown).toContain('B[^ok] C[^ok].');
+      expect(markdown).toContain('[^ok]: Edited');
+      expect(markdown.match(/\[\^draft\]/g)).toHaveLength(2);
+    });
+  }
+
+  it('writes an undefined reference in deleted text without making a notes part', async () => {
+    const { docx, warnings } = await convertMdToDocx('{--See[^missing].--}');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    expect(warnings).toContain('Footnote reference [^missing] has no matching definition.');
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('<w:delText>[^missing]</w:delText>');
+    expect(zip.file('word/footnotes.xml')).toBeNull();
   });
 
   it('warns for orphaned footnote definition', async () => {
@@ -4243,8 +4411,7 @@ describe('List blockquote round-trip', () => {
       const md = ('> a\\\nb\n' + '-'.repeat(n) + 'x\n\n').repeat(2000);
       return fastestRun(() => preprocessBlocks(md));
     };
-    const small = time(500);
-    expect(time(2000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 120_000);
 
   // A line markdown-it reads as a table's header row or a setext heading's
@@ -4613,9 +4780,7 @@ describe('Quote lines in code and HTML blocks', () => {
       const text = md(n);
       return fastestRun(() => parseMd(text));
     };
-    time(4000);
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -4638,9 +4803,7 @@ describe('CriticMarkup without its closers in export in time linear in the text'
       const text = input(n);
       return fastestRun(() => read(text));
     };
-    time(20000);
-    const small = time(20000);
-    expect(time(80000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('reads {== repeated, critic highlights\' openers without their ==}, in a paragraph', () => {
@@ -4655,9 +4818,7 @@ describe('CriticMarkup without its closers in export in time linear in the text'
       const text = input(n);
       return fastestRun(() => parseMd(text));
     };
-    time(1200);
-    const small = time(1200);
-    expect(time(4800) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 300)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -5004,9 +5165,7 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
         formatTableNumbers(preprocessBlocks(text).output);
       });
     };
-    time(4000);
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -5928,6 +6087,18 @@ describe('alert-colors module', () => {
 
 describe('landscape sections', () => {
   describe('parseMd', () => {
+    it.each(['landscape', 'references'])('handles repeated %s markers in linear time', name => {
+      const time = (n: number) => {
+        const marker: MdToken = { type: 'paragraph', runs: [{ type: 'html_comment', text: '<!-- ' + name + ' -->' }] };
+        return fastestRun(() => {
+          const tokens = Array<MdToken>(n).fill(marker);
+          const result = applySectionAndBibliographyDirectives(tokens, false);
+          expect(result).toHaveLength(name === 'landscape' ? 2 * n : 1);
+        });
+      };
+      expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
+    });
+
     it('converts <!-- landscape --> / <!-- /landscape --> to sentinel tokens', () => {
       const md = '<!-- landscape -->\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<!-- /landscape -->';
       const tokens = parseMd(md);
@@ -7515,23 +7686,6 @@ describe('Line breaks in an HTML table\'s cell', () => {
 });
 
 describe('Comments a paragraph reads inline', () => {
-  // The fastest of five runs of each, by turns, which a pause for garbage
-  // collection slows neither more than the other, and the large's time over
-  // the small's
-  const growth = (small: () => unknown, large: () => unknown) => {
-    const time = (work: () => unknown) => {
-      const start = performance.now();
-      work();
-      return performance.now() - start;
-    };
-    let smallTime = Infinity;
-    let largeTime = Infinity;
-    for (let k = 0; k < 5; k++) {
-      largeTime = Math.min(largeTime, time(large));
-      smallTime = Math.min(smallTime, time(small));
-    }
-    return largeTime / smallTime;
-  };
   it.each(['<br>', ' <br> <br>'])('reads a long comment before %s in linear time', (breaks) => {
     // As import writes one a line break ends, whose block the regex that
     // found the comments at its start read many times slower past some
@@ -7543,7 +7697,7 @@ describe('Comments a paragraph reads inline', () => {
       for (let k = 0; k < 20; k++) parseMd('<!-- ' + 'a'.repeat(n) + ' -->' + breaks + '\n');
     };
     expect(parseMd('<!-- a -->' + breaks + '\n')[0].runs?.map(run => run.type)).toContain('hardbreak');
-    expect(growth(read(40000), read(160000))).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(read(n), 5), 10000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   // Under Node, the extension's runtime, from a bundle for it, as
@@ -7601,14 +7755,13 @@ describe('Comments a paragraph reads inline', () => {
 
   it('reads a hidden run of many comments in linear time', async () => {
     // Taking each comment out of all the run's text in turn took time in
-    // the square of their number. Four times the comments take about four
-    // times as long, not sixteen.
+    // the square of their number.
     const { readsCommentsInline } = await import('./md-to-docx');
     const run = (n: number) => {
       const text = payload(n);
       return () => readsCommentsInline('&#32;' + text, [text]);
     };
-    expect(growth(run(4000), run(16000))).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(run(n), 5), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('finds the text outside the comments of a hidden run of many in linear time', async () => {
@@ -7619,7 +7772,7 @@ describe('Comments a paragraph reads inline', () => {
       const text = payload(n);
       return () => outsideComments(text);
     };
-    expect(growth(run(4000), run(16000))).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(run(n), 5), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -7643,19 +7796,7 @@ describe('Links linkify finds in long text', () => {
     // the paragraph. Four times the addresses took about eleven times as long.
     const read = (n: number) => () => parseMd('a@b.com '.repeat(n) + 'x\n');
     expect(read(5)()[0].runs.filter(run => run.href === 'mailto:a@b.com')).toHaveLength(5);
-    const time = (work: () => unknown) => {
-      const start = performance.now();
-      work();
-      return performance.now() - start;
-    };
-    // The fastest of five runs of each, by turns
-    let small = Infinity;
-    let large = Infinity;
-    for (let k = 0; k < 5; k++) {
-      large = Math.min(large, time(read(8000)));
-      small = Math.min(small, time(read(2000)));
-    }
-    expect(large / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => fastestRun(read(n), 5), 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -7817,15 +7958,8 @@ describe('Character references in HTML', () => {
 describe('Blank lines before list items', () => {
   it('records the items of a long loose list in linear time', async () => {
     // Each item copied the places of all those before it, which took time
-    // in the square of their number. Four times the items take about four
-    // times as long, not sixteen. A list of tens of thousands took under a
-    // millisecond, where the timer's and the JIT's noise decided the ratio,
-    // so each run records a short list many times. 10,000 lists of 100 took
-    // about 2 ms, where CI's noise or a garbage collection still decided it
-    // (a ratio of 10 on CI, about 4 locally), so 200,000 lists of 50, over
-    // 20 ms, against 200,000 of 200. Copying the places on each record
-    // still fails in seconds by the ratio (about 13), where longer lists
-    // would take it past the timeout.
+    // in the square of their number. Repeat each short list to keep
+    // the timing above the resolution of the clock.
     const { recordListBlankLine } = await import('./md-to-docx');
     const record = (n: number) => {
       const blankLines = new Map<number, number[]>();
@@ -7836,25 +7970,17 @@ describe('Blank lines before list items', () => {
       for (let k = 0; k < 200000; k++) record(n);
     });
     expect(record(3).get(0)).toEqual([1, 2, 3]);
-    time(50);
-    const small = time(50);
-    expect(time(200) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 12)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
 describe('Export of many hidden paragraphs, comment bodies and comments', () => {
   // Word's document of Markdown, from a copy of its tokens for each run,
   // parsed before, as generateDocumentXml changes the tokens it gets, as
-  // the id it reserves for a highlight's comment. Four times as many take
-  // about four times as long, not sixteen.
+  // the id it reserves for a highlight's comment.
   const time = (md: string) => {
     const copies = Array.from({ length: 3 }, () => parseMd(md));
     return fastestRun(() => generateDocumentXml(copies.pop()!, makeState()), copies.length);
-  };
-  const growth = (md: (n: number) => string, n: number) => {
-    time(md(n));
-    const small = time(md(n));
-    return time(md(4 * n)) / small;
   };
 
   it('writes a long run of hidden paragraphs in linear time', () => {
@@ -7864,7 +7990,7 @@ describe('Export of many hidden paragraphs, comment bodies and comments', () => 
     const md = (n: number) => '<!-- c -->\n'.repeat(n) + '\np\n';
     const xml = generateDocumentXml(parseMd(md(3)), makeState());
     expect(xml.match(/<w:spacing w:after="0" w:line="1" w:lineRule="exact"\/><w:rPr><w:vanish\/>/g)).toHaveLength(3);
-    expect(growth(md, 20000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => time(md(n)), 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Comment `k`'s range, over a word, and its body
@@ -7881,7 +8007,7 @@ describe('Export of many hidden paragraphs, comment bodies and comments', () => 
     const xml = generateDocumentXml(parseMd(md(3)), state);
     expect(xml.match(/<w:pStyle w:val="GitHubBlockquote"\/>/g)).toHaveLength(1);
     expect(state.comments.map(comment => comment.text)).toEqual(['note 0', 'note 1', 'note 2']);
-    expect(growth(md, 4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => time(md(n)), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('puts comment bodies in a quote before a paragraph of more runs than a call takes arguments', () => {
@@ -7906,7 +8032,7 @@ describe('Export of many hidden paragraphs, comment bodies and comments', () => 
     const xml = generateDocumentXml(parseMd(md(2)), state);
     expect(state.comments.map(comment => [comment.id, comment.text])).toEqual([[0, 'note 0'], [1, 'reply 0'], [2, 'note 1'], [3, 'reply 1']]);
     expect(xml.match(/<w:commentRangeStart w:id="(\d+)"\/>/g)).toEqual(['0', '1', '2', '3'].map(id => '<w:commentRangeStart w:id="' + id + '"/>'));
-    expect(growth(md, 4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(n => time(md(n)), 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 

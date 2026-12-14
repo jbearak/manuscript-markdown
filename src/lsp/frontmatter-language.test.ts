@@ -14,6 +14,13 @@ import {
 import { ARRAY_KEYS, SINGLE_VALUE_KEYS, parseFrontmatter } from '../frontmatter';
 import { fastestRunAsync } from '../test-timing';
 
+test('a partial key after a carriage return only replaces its own line', () => {
+	const text = '---\r\ntitle: Stay\rtab\r---\rBody';
+	const at = text.indexOf('tab');
+	const location = getFrontmatterLocation(text, at + 3);
+	expect(location).toMatchObject({ kind: 'key', keyStart: at, keyEnd: at + 3, frontmatterClosed: true });
+});
+
 // ---------------------------------------------------------------------------
 // Schema completeness
 // ---------------------------------------------------------------------------
@@ -98,6 +105,18 @@ describe('damerauLevenshtein', () => {
 	test('completely different strings', () => {
 		expect(damerauLevenshtein('abc', 'xyz')).toBe(3);
 	});
+
+	test('more than a maximum, as one past it, from the lengths alone', () => {
+		expect(damerauLevenshtein('abcdef', 'ab', 2)).toBe(3);
+		expect(damerauLevenshtein('fnot', 'font', 2)).toBe(1);
+	});
+
+	test('a key of megabytes suggests nothing, quickly', () => {
+		// Its matrix, for each of the schema's keys, took 2 GB for a key of 2 MB
+		const start = performance.now();
+		expect(findTypoSuggestions('a'.repeat(2_000_000))).toEqual([]);
+		expect(performance.now() - start).toBeLessThan(1000);
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -156,6 +175,19 @@ describe('findTypoSuggestions', () => {
 // ---------------------------------------------------------------------------
 
 describe('getFrontmatterLocation', () => {
+	test('keeps body text after empty frontmatter out of settings completions', () => {
+		const text = '---\n---\nAn example\ncsl: literal\n---\nBody';
+		expect(getFrontmatterLocation(text, text.indexOf('literal')).kind).toBe('outside');
+	});
+
+	test('keeps setting offsets after a BOM and blank line', () => {
+		const text = '\uFEFF\r\n---\r\ntitle: Draft\r\ncsl: apa\r\n---\r\nBody';
+		const valueStart = text.indexOf('apa');
+		expect(getFrontmatterLocation(text, valueStart + 1)).toMatchObject({
+			kind: 'value', key: 'csl', valueStart, valueEnd: valueStart + 3,
+		});
+	});
+
 	test('returns outside when no frontmatter', () => {
 		const text = 'Just a document.';
 		const loc = getFrontmatterLocation(text, 5);
@@ -508,6 +540,58 @@ describe('getFrontmatterCompletionItems', () => {
 		}
 	});
 
+	test('completing a font after an apostrophe keeps the other heading levels', () => {
+		const text = "---\r\nheader-font: [D'Nealian, Pal, 'Times, New Roman']\r\n---\r\n";
+		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+		const written = applyCompletion(text, loc, 'Palatino');
+		expect(written).toBe(text.replace('Pal', 'Palatino'));
+		expect(parseFrontmatter(written).metadata.headerFont).toEqual(["D'Nealian", 'Palatino', 'Times, New Roman']);
+	});
+
+	test('a block list font with a comma is one item', () => {
+		const text = '---\nheader-font:\n  - "Times, New Roman"\n  - Arial\n---\n';
+		const loc = getFrontmatterLocation(text, text.indexOf('Times') + 2);
+		expect(applyCompletion(text, loc, 'Georgia')).toBe(text.replace('Times, New Roman', 'Georgia'));
+
+		// readBlockLists quotes a font name, but still splits styles.
+		const styles = '---\nheader-font-style:\n  - bold, italic\n---\n';
+		const at = getFrontmatterLocation(styles, styles.indexOf('italic') + 2);
+		expect(applyCompletion(styles, at, 'normal')).toBe(styles.replace('italic', 'normal'));
+	});
+
+	test('an unfinished quote cannot make a completion erase the next font', () => {
+		for (const last of ['Arial', '"Arial"']) {
+			const text = '---\nheader-font: [Georgia, "Pal, ' + last + ']\n---\n';
+			const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+			expect(getFrontmatterCompletionItems(loc, 'darwin')).toEqual([]);
+		}
+		const text = '---\nheader-font: [Georgia, "Pal]\n---\n';
+		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+		expect(applyCompletion(text, loc, 'Palatino')).toBe(text.replace('"Pal', 'Palatino'));
+	});
+
+	test('keeps the quotes and trailing spaces of a font value', () => {
+		const text = '---\nfont: "Pal"  \n---\n';
+		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 3);
+		expect(applyCompletion(text, loc, 'Palatino')).toBe(text.replace('Pal', 'Palatino'));
+	});
+
+	test('offers no edit outside the quotes of a value', () => {
+		for (const line of ['font: "Georgia"  ', 'header-font: "[Georgia, Arial]"', 'styles:\n  Quote:\n    font: "Georgia"']) {
+			const text = '---\n' + line + '\n---\n';
+			const loc = getFrontmatterLocation(text, 4 + line.length);
+			expect(getFrontmatterCompletionItems(loc, 'darwin')).toEqual([]);
+		}
+	});
+
+	test('a single opening quote never inverts the completion range', () => {
+		const text = '---\nfont: "\n---\n';
+		const at = text.indexOf('"') + 1;
+		const loc = getFrontmatterLocation(text, at);
+		expect(loc.valueStart).toBeLessThanOrEqual(at);
+		expect(loc.valueEnd).toBeGreaterThanOrEqual(at);
+	});
+
 	test('array value completion replaces only the active item', () => {
 		const text = '---\nheader-font: [Georgia, Pal]\n---\n';
 		const loc = getFrontmatterLocation(text, text.indexOf('Pal') + 'Pal'.length);
@@ -824,6 +908,13 @@ const stubCallbacks: FrontmatterValidationCallbacks = {
 };
 
 describe('validateFrontmatter', () => {
+	test('validates quoted font sizes and styles as export reads them', async () => {
+		const text = '---\nheader-font-size: ["17", \'13\']\ntitle-font-style: [\'italic\', "normal"]\n---\n';
+		expect(await validateFrontmatter(text, stubCallbacks)).toEqual([]);
+		const wrong = text.replace('normal', 'unknown');
+		expect((await validateFrontmatter(wrong, stubCallbacks)).map(d => d.message)).toEqual([expect.stringContaining('`unknown`')]);
+	});
+
 	test('valid frontmatter produces no diagnostics', async () => {
 		const text = '---\nfont: Georgia\nfont-size: 12\nbreaks: true\ncallout-labels: false\n---\n';
 		const diags = await validateFrontmatter(text, stubCallbacks);

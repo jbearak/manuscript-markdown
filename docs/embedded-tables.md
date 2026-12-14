@@ -55,9 +55,9 @@ Embed a sheet (or part of a sheet) from an Excel workbook:
 <!-- embed: data/budget.xlsx sheet=2 range=Q1Results -->
 ```
 
-- **Sheet selection**: by name or 1-based index. If omitted, uses the first sheet.
-- **Range**: a cell reference like `A1:D10`, or a named range defined in the workbook. If omitted, the bounding rectangle of all non-empty cells is used.
-- **Merged cells**: preserved as `colspan`/`rowspan` in the output.
+- Select a **sheet** by name or 1-based index. A positive integer written in digits selects by position, so `sheet=1` selects the first sheet and `sheet=1.0` selects the sheet named `1.0`. Sheet and range names are case-insensitive. Omitting `sheet` selects the first sheet.
+- **Range** accepts a cell reference like `A1:D10` or a named range. A name defined on the selected sheet takes precedence over a workbook-wide name. Names local to other sheets do not apply. Column letters can be lowercase, and either corner can come first. For example, `d10:a1` selects the same cells as `A1:D10`. If omitted, the bounding rectangle of all non-empty cells is used.
+- **Merged cells** keep their `colspan` and `rowspan` within the selected range. If the top-left cell of a merge falls outside the range, the selected part stays blank so the remaining columns line up.
 - **Number formats**: displayed values and Excel number-format semantics are preserved.
 
 ### Markdown
@@ -68,7 +68,9 @@ Embed tables from another markdown file:
 <!-- embed: shared/standard-table.md -->
 ```
 
-Only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. Non-table content is silently ignored, with an informational diagnostic in the editor. Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables.
+Only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. A link in a pipe or grid cell can use a reference definition anywhere in the embedded file ([CommonMark §4.7](https://spec.commonmark.org/0.31.2/#link-reference-definitions)). Only the tables appear in the document. The editor reports other content, including reference definitions, as information. Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables. If a pipe or grid cell contains a Markdown image, the preview and Word export show the cell’s Markdown, including the alt text and image path. Word export cannot place images in embedded HTML tables.
+
+Each use of a Markdown link in an embedded table counts its destination and title toward the document’s limit of 64 million characters of embedded text.
 
 ### Stata dataset (.dta)
 
@@ -167,7 +169,7 @@ Use the three numeric directives independently or together:
 
 An omitted directive inherits its document-wide frontmatter value. Setting a per-table directive to `source` cancels that inherited setting and preserves the source display for that property. Decimal and grouping settings cannot use the same character.
 
-Excel cells use their displayed value and number format; Stata cells use their display format. Percent, currency, and scientific notation are retained. Value labels, missing values, dates, Booleans, and identifiers are not reformatted as ordinary numbers. CSV, TSV, and Markdown cells are reformatted only when the entire cell is unambiguously numeric or statistical.
+Excel cells use their displayed value and number format. If the active Excel format includes literal digits, the cell keeps its original display. This preserves labels such as `<5` and scores such as `12/100`. Stata cells use their display format. Percent, currency, and scientific notation are retained. Value labels, missing values, dates, Booleans, and identifiers are not reformatted as ordinary numbers. CSV, TSV, and Markdown cells are reformatted only when the entire cell is unambiguously numeric or statistical.
 
 ### Document-wide defaults
 
@@ -279,3 +281,4 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Embedded .md has non-table content | Info | `non-table content in <path> was ignored` |
 | .dta file exceeds size limit | Error | `.dta file exceeds maximum size (<limit>)` |
 | Unsupported .dta format version | Error | `unsupported .dta format` |
+| The document's embeds hold more than 200,000 cells in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells` |

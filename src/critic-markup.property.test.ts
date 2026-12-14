@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import { preprocessCriticMarkup, PARA_PLACEHOLDER, LINE_PLACEHOLDER, findMatchingClose, criticCloserSearch, criticPayloadRanges } from './critic-markup';
 import { computeCodeRegions, isInsideCodeRegion } from './code-regions';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 function isEscapedAt(content: string, offset: number): boolean {
   let backslashes = 0;
@@ -306,9 +306,9 @@ describe('CriticMarkup closers', () => {
       const text = input(n);
       return fastestRun(() => read(text));
     };
-    time(20000);
-    const small = time(20000);
-    expect(time(80000) / small).toBeLessThan(8);
+    // Growth over sixteenfold input (see test-timing.ts), which leaves
+    // CI's slower runners room that a fourfold ratio under 8 didn't
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -338,8 +338,6 @@ describe('Openers at a line\'s end in a quote', () => {
       const text = input(n);
       return fastestRun(() => preprocessCriticMarkup(text));
     };
-    time(2000);
-    const small = time(2000);
-    expect(time(8000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });

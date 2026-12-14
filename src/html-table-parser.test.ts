@@ -3,6 +3,27 @@ import { extractHtmlTables } from './html-table-parser';
 import { fastestRun } from './test-timing';
 
 describe('HTML table metadata', () => {
+  test('links a cell\'s text by an <a>\'s own href, of a scheme a Markdown link may have', () => {
+    const hrefs = (a: string) => extractHtmlTables('<table><tr><td>' + a + 'x</a></td></tr></table>')[0].rows[0].cells[0].runs.map(run => run.href);
+    expect(hrefs('<a data-href="https://e.com/">')).toEqual([undefined]);
+    expect(hrefs('<a title="x" href=\'https://e.com/\'>')).toEqual(['https://e.com/']);
+    expect(hrefs('<a href=https://e.com/>')).toEqual(['https://e.com/']);
+    expect(hrefs('<a href=https://e.com/?a=1&amp;b=2>')).toEqual(['https://e.com/?a=1&b=2']);
+    expect(hrefs('<a title=a=href=https://other.test/ href="https://good.test/">')).toEqual(['https://good.test/']);
+    expect(hrefs('<a href="java&#x09;script:alert(1)">')).toEqual([undefined]);
+    expect(hrefs('<a href=" FILE:///etc/passwd">')).toEqual([undefined]);
+  });
+
+  test('reads table settings only from their own attributes', () => {
+    const [table] = extractHtmlTables('<table title="data-embed-idx=0 data-orientation=landscape data-font-size=24"'
+      + ' other-data-font="Unused" data-font="O&amp;B" data-digits="&#50;"><tr><td>2.75</td></tr></table>');
+    expect(table.embedIdx).toBeUndefined();
+    expect(table.orientation).toBeUndefined();
+    expect(table.fontSize).toBeUndefined();
+    expect(table.font).toBe('O&B');
+    expect(table.digits).toBe(2);
+  });
+
   test('parses shared numeric attributes', () => {
     const [table] = extractHtmlTables('<table data-digits="2" data-decimal-mark="midpoint" data-digit-grouping="thin-space"><tr><td>1</td></tr></table>');
     expect(table).toMatchObject({
@@ -23,6 +44,18 @@ describe('HTML table metadata', () => {
 
 describe('HTML table cell paragraphs', () => {
   const runs = (cell: string) => extractHtmlTables('<table><tr><td>' + cell + '</td></tr></table>')[0].rows[0].cells[0].runs;
+
+  test.each([
+    ['strong', 'b', 'bold'], ['em', 'i', 'italic'], ['u', 'u', 'underline'],
+    ['s', 'del', 'strikethrough'], ['code', 'code', 'code'],
+    ['sub', 'sub', 'subscript'], ['sup', 'sup', 'superscript'],
+  ])('keeps the outer <%s> format after the nested <%s> closes', (outer, inner, format) => {
+    const cell = '<' + outer + '>A<' + inner + '>B</' + inner + '>C</' + outer + '>D';
+    expect(runs(cell)).toEqual([
+      ...['A', 'B', 'C'].map(text => ({ type: 'text', text, [format]: true })),
+      { type: 'text', text: 'D' },
+    ]);
+  });
 
   test('separates a cell\'s paragraphs with a paragraph run, apart from its line breaks', () => {
     // Each </p> was one break, and the whitespace between paragraphs a space
@@ -297,3 +330,17 @@ describe('HTML table cell alignment', () => {
   });
 });
 
+
+describe('a row a merge covers', () => {
+  test('stays a header row between header rows, and a body row after them', () => {
+    const [table] = extractHtmlTables('<table><tr><th rowspan="2">Group</th></tr><tr></tr><tr><th>Detail</th></tr>'
+      + '<tr><td rowspan="2">1</td></tr><tr></tr><tr><td>2</td></tr></table>');
+    expect(table.rows.map(row => row.header)).toEqual([true, true, true, false, false, false]);
+  });
+
+  test('stays a header row at the end of a <thead>, and a body row in a <tbody>', () => {
+    const [table] = extractHtmlTables('<table><thead><tr><th rowspan="2">Group</th></tr><tr></tr></thead>'
+      + '<tbody><tr><td rowspan="2">Data</td></tr><tr></tr></tbody></table>');
+    expect(table.rows.map(row => row.header)).toEqual([true, true, false, false]);
+  });
+});

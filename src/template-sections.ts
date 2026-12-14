@@ -71,6 +71,7 @@
 //   DOCPROPERTY field's property goes with them (see customProperties).
 //   The core and app properties, as Title or Company, stay export's.
 
+import { readsAsText } from './zip-budget';
 import type JSZip from 'jszip';
 import { escapeXmlAttribute, xmlAttributeValue, xmlBuilder, xmlParser, xmlTextValue } from './xml-parser';
 import { withXmlAttribute, xmlAttribute, xmlInteger, xmlLastMatch, xmlOn, xmlStartTags, xmlTwips } from './xml-elements';
@@ -104,8 +105,11 @@ interface TemplatePart {
 interface Rels {
   data: Uint8Array;
   relationships: Relationship[];
-  /** Their new IDs, where they aren't rId1 to rIdN already (see sequentialIds) */
+  /** Their new IDs, where they aren't rId1 to rIdN already (see sequentialIds),
+   *  and '' for each the part names that was left out (see relsOf) */
   ids?: Map<string, string>;
+  /** Whether some were left out */
+  dropped: boolean;
 }
 
 export interface TemplateRelationship {
@@ -241,8 +245,18 @@ function relationshipsOf(source: string, xml: string | undefined): Relationship[
 async function relsOf(zip: JSZip, path: string): Promise<Rels | undefined> {
   const data = await zip.file(relsPathOf(path))?.async('uint8array');
   if (!data) return undefined;
-  const relationships = relationshipsOf(path, decodeXml(data));
-  return { data, relationships, ids: sequentialIds(relationships) };
+  const all = relationshipsOf(path, decodeXml(data));
+  // None to a resource outside the package but a hyperlink, which is only
+  // followed when clicked: the template is the .docx beside the Markdown
+  // too, from whoever sent it, whose header's linked image, as a tracking
+  // pixel or a UNC path, Word would fetch on opening each export. What
+  // names one, as a blip's r:link, goes too (see withRelationshipIds)
+  const relationships = all.filter(r => !r.external || r.type.endsWith('/relationships/hyperlink'));
+  if (relationships.length === all.length) return { data, relationships, ids: sequentialIds(relationships), dropped: false };
+  const ids = sequentialIds(relationships) ?? new Map(relationships.map(r => [r.id, r.id]));
+  const kept = new Set(relationships);
+  for (const r of all) if (!kept.has(r)) ids.set(r.id, '');
+  return { data, relationships, ids, dropped: true };
 }
 
 /** The path of the part that a part's relationship of a type names, as
@@ -304,6 +318,8 @@ export function withRelationshipIds(xml: string, ids: Map<string, string> | unde
       const id = ids.get(xmlAttributeValue(double ?? single!));
       const namesOne = prefix !== undefined && (relationshipPrefixes.has(prefix) || officePrefixes.has(prefix) && name === 'relid');
       if (id === undefined || !namesOne) return attribute;
+      // One left out, whose reference goes with it
+      if (id === '') return '';
       const quote = double === undefined ? "'" : '"';
       return space + prefix + ':' + name + equals + quote + id + quote;
     }));
@@ -617,7 +633,8 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
       numberingOnly,
     };
     result.parts.set(path, part);
-    if (/\.xml$/i.test(path) || /xml$/.test(part.contentType ?? '')) {
+    // None the budget counted as binary (see readsAsText), whatever its type
+    if (readsAsText(path) && (/\.xml$/i.test(path) || /xml$/.test(part.contentType ?? ''))) {
       part.xml = decodeXml(part.data);
       if (!numberingOnly) {
         // Each numId by its value, as import reads it (see xmlInteger), so
@@ -652,7 +669,9 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
     const ids = new Map<string, string>();
     const idFor = async (templateId: string | undefined, type?: string): Promise<string | undefined> => {
       const relationship = templateId === undefined ? undefined : documentRels.get(templateId);
-      if (!relationship || relationship.path !== undefined && !zip.file(relationship.path)) return undefined;
+      // Nor one outside the package, which no header, footer or printer
+      // settings the sections name is
+      if (!relationship || relationship.external || relationship.path !== undefined && !zip.file(relationship.path)) return undefined;
       if (type && !relationship.type.endsWith('/' + type)) return undefined;
       if (ids.has(relationship.id)) return ids.get(relationship.id);
       if (relationship.path) await take(relationship.path);
@@ -797,19 +816,40 @@ export function addTemplateSectionParts(
   templateNumbering: boolean,
 ): { relationships: TemplateRelationship[]; defaults: Map<string, string>; overrides: Map<string, string> } {
   const paths = new Map<string, string>();
-  const taken = (path: string) => zip.file(path) !== null || [...paths.values()].includes(path);
+  // The paths given, in a set, and the number each name's search goes on
+  // from, as a template can hold thousands of parts, each of which looked
+  // through all those given before it, and from its own number up
+  const given = new Set<string>();
+  const next = new Map<string, number>();
+  const taken = (path: string) => zip.file(path) !== null || given.has(path);
   const parts = [...sections.parts].filter(([, part]) => templateNumbering || !part.numberingOnly);
   for (const [path] of parts) {
     let free = path;
-    const m = /^(.*?)(\d*)(\.[^./]*)?$/.exec(path)!;
-    for (let n = m[2] ? parseInt(m[2], 10) : 1; taken(free); n++) free = m[1] + n + (m[3] ?? '');
+    if (taken(free)) {
+      // Its name as stem, number and extension, the extension its last
+      // segment's from its last dot, read from the end, as a regex tried
+      // from each digit of a long run of them took quadratic time
+      const dot = path.lastIndexOf('.');
+      const end = dot > path.lastIndexOf('/') ? dot : path.length;
+      let start = end;
+      while (start > 0 && path.charCodeAt(start - 1) >= 48 && path.charCodeAt(start - 1) <= 57) start--;
+      const stem = path.slice(0, start), digits = path.slice(start, end), ext = path.slice(end);
+      const name = stem + '\0' + ext;
+      // Not from a number past those counting up by one reaches, where n++
+      // would leave n as it is
+      const own = digits ? parseInt(digits, 10) : 1;
+      let n = Math.max(own < 2 ** 52 ? own : 1, next.get(name) ?? 0);
+      for (; taken(free = stem + n + ext); n++);
+      next.set(name, n + 1);
+    }
     paths.set(path, free);
+    given.add(free);
   }
   /** A part's relationships, at its path in the export, their targets the
    *  parts' there, and their IDs, if `ids` gives new ones, in its order */
   const addRels = (target: string, rels: Rels, ids: Map<string, string> | undefined) => {
     const moved = (r: Relationship) => r.path === undefined || !paths.has(r.path) || paths.get(r.path) === r.path ? undefined : paths.get(r.path);
-    if (!ids && !rels.relationships.some(moved)) {
+    if (!ids && !rels.dropped && !rels.relationships.some(moved)) {
       zip.file(relsPathOf(target), rels.data);
       return;
     }

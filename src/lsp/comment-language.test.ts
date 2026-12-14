@@ -2,13 +2,71 @@ import { describe, test, expect } from 'bun:test';
 import {
 	findCommentIdAtOffset,
 	findRangeTextForId,
+	hoverText,
 	stripCriticMarkup,
 } from './comment-language';
-import { fastestRun } from '../test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { findMatchingClose } from '../critic-markup';
 
 describe('findCommentIdAtOffset', () => {
+	test('does not pair backticks across comment bodies', () => {
+		const text = '{#a}one{/a} {#a>>Use ` here<<}\n{#b}two{/b} {#b>>Use ` here<<}';
+		expect(findCommentIdAtOffset(text, text.indexOf('Use'))).toBe('a');
+		expect(findCommentIdAtOffset(text, text.lastIndexOf('Use'))).toBe('b');
+		expect(findRangeTextForId(text, 'b')).toBe('two');
+	});
+
+	test('lets code opened outside a comment close inside an apparent comment', () => {
+		const text = '`{#a>>sample` {#b}two{/b} {#b>>real<<} <<}';
+		expect(findCommentIdAtOffset(text, text.indexOf('sample'))).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('real'))).toBe('b');
+		expect(findRangeTextForId(text, 'b')).toBe('two');
+	});
+
+	test('ignores example markers and keeps original offsets and range text in a note', () => {
+		const text = [
+			'---', 'title: "{#a}title{/a}"', '---', '',
+			'Example: `{#a}sample{/a}{#a>>fake<<}` and \\{#a}escaped\\{/a}.', '',
+			'~~~', '{#a}code{/a}{#a>>example<<}', '~~~', '',
+			'Text[^1]', '', '[^1]: First paragraph.', '',
+			'    {#a}see `{/a}` here{/a} {#a>>question {>>reply<<} end<<}',
+		].join('\r\n');
+		expect(findCommentIdAtOffset(text, text.indexOf('fake'))).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('example'))).toBeUndefined();
+		expect(findCommentIdAtOffset(text, text.indexOf('reply'))).toBe('a');
+		expect(findRangeTextForId(text, 'a')).toBe('see `{/a}` here');
+	});
+
+	test('ignores markers quoted in another comment and updates after an edit', () => {
+		const text = '{>>Use {#a}sample{/a} here<<} {#a}one {#b}two{/a} three{/b} {#a>>check<<}';
+		expect(findRangeTextForId(text, 'a')).toBe('one {#b}two');
+		expect(findRangeTextForId(text, 'b')).toBe('two{/a} three');
+		expect(findRangeTextForId(text.replace('one', 'first'), 'a')).toBe('first {#b}two');
+	});
+
+	test('looks up successive comment bodies and ranges across two open manuscripts', () => {
+		const time = (count: number) => {
+			const doc = (word: string) => Array.from({ length: count }, (_, i) =>
+				'{#' + i + '}' + word + '{/' + i + '} {#' + i + '>>Check source<<}').join('\n\n');
+			const docs = [doc('Result'), doc('Method')];
+			const offsets = [...docs[0].matchAll(/Check/g)].map(m => m.index);
+			for (const text of docs) findCommentIdAtOffset(text, offsets[0]);
+			let hits = 0;
+			const ms = fastestRun(() => {
+				hits = 0;
+				for (const [i, offset] of offsets.entries()) {
+					const text = docs[i % 2];
+					const id = findCommentIdAtOffset(text, offset);
+					if (id === String(i) && findRangeTextForId(text, id) === (i % 2 ? 'Method' : 'Result')) hits++;
+				}
+			});
+			expect(hits).toBe(count);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+	}, 30000);
+
 	test('returns id when cursor is inside a comment body', () => {
 		const text = 'Some text\n\n{#1>>alice: note<<}';
 		// Offset pointing to 'a' in 'alice'
@@ -97,6 +155,50 @@ describe('findRangeTextForId', () => {
 		const text = '{#outer}text {#inner}more text{/inner}{/outer}';
 		expect(findRangeTextForId(text, 'outer')).toBe('text {#inner}more text{/inner}');
 		expect(findRangeTextForId(text, 'inner')).toBe('more text');
+	});
+});
+
+describe('hoverText', () => {
+	test('keeps escaped markers in note and comment text and strips real markup', () => {
+		expect(hoverText('\\{x\\} and `\\{x\\}`')).toBe('{x} and `\\{x\\}`');
+		expect(hoverText(String.raw`\} \\} \\\}`)).toBe(String.raw`} \} \}`);
+		for (const marker of ['++', '--', '~~', '==']) {
+			const open = '{' + marker;
+			expect(hoverText(open + 'a' + marker + '\\}b' + marker + '}')).toBe('a' + marker + '}b');
+			expect(hoverText(open + 'a' + marker + '\\}')).toBe(open + 'a' + marker + '}');
+		}
+		expect(hoverText('{>>a <<\\} still hidden<<} text\\}')).toBe('text}');
+		expect(hoverText('{>>unclosed<<\\}')).toBe('{>>unclosed<<}');
+		expect(hoverText(String.raw`See \{>>sample<<} and \{#x}text\{/x} {>>hidden<<}`))
+			.toBe('See {>>sample<<} and {#x}text{/x}');
+		expect(hoverText(String.raw`\{++literal++} {++change++} \{--test--}`)).toBe('{++literal++} change {--test--}');
+		expect(hoverText('\\{#x>>literal<<} `\\{>>code<<}`')).toBe('{#x>>literal<<} `\\{>>code<<}`');
+		expect(hoverText(String.raw`{>>a \{>>nested<<} body<<} text`)).toBe('text');
+		expect(hoverText(String.raw`\\{>>real<<} and \\\{>>literal<<}`)).toBe(String.raw`\ and \{>>literal<<}`);
+	});
+
+	test('keeps code indented with a space and a tab', () => {
+		expect(hoverText('\n\n \t{++literal++}\n\n')).toBe('{++literal++}');
+	});
+
+	test('removes a comment before pairing backticks in the following text', () => {
+		expect(hoverText('{>>comment `<<}tail`')).toBe('tail`');
+		expect(hoverText('{#a>>reply {>>`<<}<<}`{>>example<<}`')).toBe('`{>>example<<}`');
+	});
+
+	test('keeps a NUL beside a partial deletion closer distinct from code placeholders', () => {
+		const text = '{--\0-}999: `example`';
+		expect(hoverText(text)).toBe(text);
+	});
+
+	test('keeps literal markup in code while unwrapping a change around it', () => {
+		const text = '{++see `{/a}` here++} and `{>>sample<<}` {>>real<<}';
+		expect(hoverText(text)).toBe('see `{/a}` here and `{>>sample<<}`');
+	});
+
+	test('keeps fenced examples and trims the result', () => {
+		expect(hoverText('~~~{>> ')).toBe('~~~{>>');
+		expect(hoverText('~~~\n{>>sample<<}\n~~~')).toBe('~~~\n{>>sample<<}\n~~~');
 	});
 });
 
@@ -194,24 +296,20 @@ describe('comments without their closers', () => {
 
 	// Each comment's opener searched the rest of the text for its matching
 	// <<} again where none was, so a text of many took time in the square of
-	// their number. Each run reads its text 20 times, so the smaller one
-	// takes about 20 ms and the timer's noise on a slower runner doesn't
-	// decide the ratio. Longer texts don't do as well: the map of each
-	// comment's closer outgrows the processor's cache, which alone takes
-	// time faster than its size grows
+	// their number. Repeat each sample to reduce timer noise.
 	test.each([
 		['finds the comment at an offset', (text: string) => expect(findCommentIdAtOffset(text, 0)).toBeUndefined()],
 		['strips CriticMarkup', (text: string) => expect(stripCriticMarkup(text)).toBe(text.trim())],
 	])('%s in time linear in their number', (_name, read) => {
 		const time = (n: number) => {
 			const text = 'x {>> a {#a>> b '.repeat(n);
+			// A different text each time so the comment index has to be built.
+			let sample = 0;
 			return fastestRun(() => {
-				for (let k = 0; k < 20; k++) read(text);
+				for (let k = 0; k < 20; k++) read(text + sample++);
 			});
 		};
-		time(10000);
-		const small = time(10000);
-		expect(time(40000) / small).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
 	}, 60000);
 
 	test('unwraps the spans it did', () => {
@@ -231,8 +329,18 @@ describe('comments without their closers', () => {
 			const text = ('{++a++} '.repeat(500) + '{-- b ').repeat(n);
 			return fastestRun(() => expect(stripCriticMarkup(text)).toBe(text.replaceAll('{++a++}', 'a').trim()));
 		};
-		time(750);
-		const small = time(750);
-		expect(time(3000) / small).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 188)).toBeLessThan(GROWTH_LIMIT);
 	}, 60000);
+});
+
+describe('stripCriticMarkup on many comments', () => {
+	// Each comment was cut out of the whole text, which made it again
+	test('takes out many comments in linear time', () => {
+		const time = (n: number) => {
+			const input = 'a{>>b<<}'.repeat(n);
+			return fastestRun(() => stripCriticMarkup(input), 5);
+		};
+		expect(stripCriticMarkup('a{>>b<<}'.repeat(3))).toBe('aaa');
+		expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
+	}, 30000);
 });

@@ -1,6 +1,14 @@
 import { join, isAbsolute, dirname, relative, resolve, basename, sep } from 'path';
 import { realpath, lstat } from 'fs/promises';
 import { normalizeBibPath } from './frontmatter';
+import { isForeignNetworkPath } from './network-path';
+
+/** The most bytes of a .bib file read for a document, which names its own:
+ *  by the preview and the language server as it's opened, and by export
+ *  and import, which refuse a larger one. Parsed, a .bib takes some 40
+ *  times its size in memory, and a document names its own. Far more than
+ *  a library of tens of thousands of entries has */
+export const MAX_BIBLIOGRAPHY_BYTES = 64 * 1_048_576;
 
 export function bibliographyCandidatePaths(
   bibliography: string,
@@ -8,16 +16,14 @@ export function bibliographyCandidatePaths(
   workspaceRoot?: string,
 ): string[] {
   const bibFile = normalizeBibPath(bibliography);
-  if (isAbsolute(bibFile)) {
-    return [bibFile];
-  }
-
-  const candidates = [join(mdDir, bibFile)];
-  if (workspaceRoot) {
+  const candidates = isAbsolute(bibFile) ? [bibFile] : [join(mdDir, bibFile)];
+  if (!isAbsolute(bibFile) && workspaceRoot) {
     const workspacePath = join(workspaceRoot, bibFile);
     if (!candidates.includes(workspacePath)) candidates.push(workspacePath);
   }
-  return candidates;
+  // None on another machine, which even a check that it exists would
+  // connect to (see isForeignNetworkPath), as the preview reads none
+  return candidates.filter(c => !isForeignNetworkPath(c, mdDir));
 }
 
 export async function resolveExistingBibliographyPath(
@@ -141,4 +147,25 @@ export async function canonicalPath(target: string): Promise<string | undefined>
     const real = await canonicalPath(parent);
     return real === undefined ? undefined : join(real, basename(full));
   }
+}
+
+/** Whether import may merge the bibliography it read at `sourcePath` into
+ *  the one it writes at `destinationPath`. One read from inside `dirs` (the
+ *  document's folder and the workspace) may go anywhere; one read outside
+ *  them, through a symlink beside the .docx or a path the .md beside it
+ *  names, only into that same file, as written anywhere else (a regular
+ *  file in place of the link, which `replacesLink` says, a new name, or
+ *  where the .docx puts its bibliography) the merge would copy whatever
+ *  that file holds, verbatim, into the folder the documents came in */
+export async function mayMergeExistingBibliography(
+  sourcePath: string,
+  destinationPath: string,
+  replacesLink: boolean,
+  dirs: readonly string[],
+): Promise<boolean> {
+  const source = await canonicalPath(sourcePath);
+  if (source === undefined) return false;
+  const realDirs = (await Promise.all(dirs.map(d => canonicalPath(d)))).filter((d): d is string => d !== undefined);
+  if (isPathInsideAny(source, realDirs)) return true;
+  return !replacesLink && await canonicalPath(destinationPath) === source;
 }

@@ -22,31 +22,30 @@ import {
   restoreCriticLineBreaks,
   type CriticBreakKind,
 } from '../critic-markup';
-import { GRID_TABLE_PLACEHOLDER_PREFIX, gridColumnAlign } from '../grid-table-preprocess';
-import { preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign, type GridSources } from '../grid-table-preprocess';
+import { preprocessEmbedsWithMap, formatTableNumbersWithMap, preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
-import { preprocessEmbedsWithMap, type EmbedResolver, type EmbedOptions } from '../embed-preprocess';
-import { isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
+import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
+import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
 import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatter';
 import { styleFence } from '../style-fence';
 import { htmlBlockKind } from '../html-blocks';
 import { extractHtmlTables } from '../html-table-parser';
-import { formatTableNumbers } from '../table-number-format';
 import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
-import { bibliographyHtml, citationHtml, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
+import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
-import { REFERENCES_RE } from '../md-to-docx-parse';
+import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
-import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap } from './preview-footnotes';
+import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
 import { diagramFigure, diagramSize, sizedScale, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
-import { isMermaidInfo } from '../mermaid/info';
+import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from '../mermaid/info';
 
 export interface ManuscriptMarkdownIt extends MarkdownIt {
   manuscriptColors?: ColorScheme;
@@ -95,7 +94,14 @@ interface PreviewEnvironment {
   colorScheme?: ColorScheme;
   currentDocument?: string | { fsPath?: unknown };
   lineMap?: LineMap;
+  /** Requested by the language server, which parses without embeds or moving notes. */
+  gridSources?: GridSources;
+  /** The language server has already extracted the notes. A definition
+   * inside a note is not another note. */
+  manuscriptPart?: 'body' | 'note';
   manuscriptInlineSourceBase?: number;
+  /** How many CriticMarkup bodies around the one being read (see addInlineContent) */
+  manuscriptInlineDepth?: number;
   /** The document's citations, as export shows them (see preview-citations.ts) */
   citations?: PreviewCitations;
   /** The frontmatter's diagram-font, which diagrams' text is in */
@@ -134,8 +140,6 @@ function alertOcticonSvg(type: GfmAlertType): string {
   }
 }
 
-interface AlertHit { inlineIdx: number; paraOpenIdx: number; type: GfmAlertType; rest: string }
-
 /**
  * Whether children[c] can hold a task's box or an alert's marker, as GFM
  * reads one: text, not code, formatting, a link or an escaped [, that starts
@@ -150,233 +154,92 @@ function holdsMarker(children: Token[], c: number, afterBreak = false): boolean 
   return true;
 }
 
+/** Only a paragraph directly in a quote can start an alert. Looking back
+ *  for a paragraph from a heading or table cell could split the enclosing
+ *  block, or even take the quote's opener as a paragraph. Write each
+ *  paragraph once, starting a sibling quote at each subsequent marker. */
 function alertBlockquoteRule(state: StateCore): void {
-  // Each top-level quote's tokens on their own, so a splice in one moves
-  // that quote's tokens after it, not all of the document's
   const tokens = state.tokens;
   const out: Token[] = [];
-  for (let i = 0; i < tokens.length;) {
-    if (tokens[i].type !== 'blockquote_open') {
-      out.push(tokens[i++]);
+  const quotes: Token[] = [];
+  const hideLabels = getPreviewEnvironment(state).calloutLabels === false;
+  for (let i = 0; i < tokens.length; i++) {
+    const open = tokens[i];
+    if (open.type === 'blockquote_open') quotes.push(open);
+    if (open.type === 'blockquote_close') quotes.pop();
+    const quote = quotes[quotes.length - 1];
+    const inline = tokens[i + 1], close = tokens[i + 2];
+    if (!quote || open.type !== 'paragraph_open' || open.level !== quote.level + 1 ||
+        inline?.type !== 'inline' || !inline.children || close?.type !== 'paragraph_close') {
+      out.push(open);
       continue;
     }
-    let depth = 0;
-    let end = i;
-    do {
-      if (tokens[end].type === 'blockquote_open') depth++;
-      else if (tokens[end].type === 'blockquote_close') depth--;
-      end++;
-    } while (depth > 0 && end < tokens.length);
-    const quote = tokens.slice(i, end);
-    splitAlertsInQuote(state, quote);
-    pushAll(out, quote);
-    i = end;
+
+    const children = inline.children;
+    const markers: Array<{ at: number; line?: number; type: GfmAlertType; rest: string }> = [];
+    // Formatting or a link open from an earlier line holds a marker as
+    // text, as export reads an italic marker as text
+    let formatting = 0;
+    let line = open.map?.[0];
+    for (let c = 0; c < children.length; c++) {
+      if (line !== undefined && (children[c].type === 'softbreak' || children[c].type === 'hardbreak')) line++;
+      formatting += children[c].nesting;
+      if (formatting > 0 || !children[c].content || !holdsMarker(children, c, true)) continue;
+      const marker = parseGfmAlertMarker(children[c].content);
+      if (marker) markers.push({ at: c, line, ...marker });
+    }
+    i += 2;
+    if (!markers.length) {
+      out.push(open, inline, close);
+      continue;
+    }
+
+    // markdown-it merges consecutive lines into one paragraph. Keep the
+    // original tokens for a single intact paragraph, including its maps.
+    const paragraph = (start: number, end: number, marker?: typeof markers[number]) => {
+      if (end < children.length && (children[end - 1]?.type === 'softbreak' || children[end - 1]?.type === 'hardbreak')) end--;
+      if (end <= start) return;
+      const whole = start === 0 && end === children.length;
+      const part = whole ? children : children.slice(start, end);
+      const first = whole ? open : Object.assign(new state.Token('paragraph_open', 'p', 1), { level: open.level });
+      const text = whole ? inline : Object.assign(new state.Token('inline', '', 0), {
+        children: part, level: inline.level, content: part.map(c => c.content).join(''),
+      });
+      const last = whole ? close : Object.assign(new state.Token('paragraph_close', 'p', -1), { level: close.level });
+      if (marker) {
+        let alert = quote;
+        if (out[out.length - 1] !== quote) {
+          const endQuote = new state.Token('blockquote_close', 'blockquote', -1);
+          alert = new state.Token('blockquote_open', 'blockquote', 1);
+          endQuote.level = alert.level = quote.level;
+          endQuote.markup = alert.markup = '>';
+          // For scroll sync, from the line recorded when we read the marker.
+          alert.map = marker.line !== undefined && quote.map ? [marker.line, quote.map[1]] : quote.map;
+          out.push(endQuote, alert);
+        }
+        alert.meta = { ...alert.meta, gfmAlertType: marker.type, gfmAlertTitle: gfmAlertTitle(marker.type) };
+        part[marker.at - start].content = marker.rest;
+        if (hideLabels && !marker.rest) {
+          // Keep comments on a hidden label's line, without a leading
+          // break or an empty paragraph before the body.
+          const invisible = (child: Token) => child.type === 'text' && !child.content.trim()
+            || child.type === 'html_inline' && /^<!--[\s\S]*-->$/.test(child.content.trim());
+          let separator = marker.at - start + 1;
+          while (part[separator] && invisible(part[separator])) separator++;
+          if (part[separator]?.type === 'softbreak' || part[separator]?.type === 'hardbreak') part.splice(separator, 1);
+          if (part.every(invisible)) first.hidden = last.hidden = true;
+        }
+      }
+      out.push(first, text, last);
+    };
+    const firstAt = holdsMarker(children, markers[0].at) ? 0 : markers[0].at;
+    if (firstAt > 0) paragraph(0, firstAt);
+    for (let m = 0; m < markers.length; m++) {
+      paragraph(m === 0 ? firstAt : markers[m].at, markers[m + 1]?.at ?? children.length, markers[m]);
+    }
   }
   tokens.length = 0;
   pushAll(tokens, out);
-}
-
-/** Alerts in `tokens`, those of one top-level quote, marked on their quotes,
- *  with each of more than one in a quote or a paragraph in a quote of its
- *  own */
-function splitAlertsInQuote(state: StateCore, tokens: Token[]): void {
-  let i = 0;
-  while (i < tokens.length) {
-    if (tokens[i].type !== 'blockquote_open') { i++; continue; }
-    let depth = 1;
-    let closeIdx = i + 1;
-    while (closeIdx < tokens.length) {
-      if (tokens[closeIdx].type === 'blockquote_open') depth++;
-      else if (tokens[closeIdx].type === 'blockquote_close') {
-        depth--;
-        if (depth === 0) break;
-      }
-      closeIdx++;
-    }
-    if (closeIdx >= tokens.length) { i++; continue; }
-
-    // Pre-pass: when a single inline token contains multiple [!TYPE] markers
-    // (merged blockquotes without blank lines), split it into separate
-    // paragraph_open/inline/paragraph_close groups within the blockquote.
-    for (let j = i + 1; j < closeIdx; j++) {
-      const inlineToken = tokens[j];
-      const children = inlineToken.children;
-      if (inlineToken.type !== 'inline' || !children) continue;
-      // Find all child indices that are alert markers
-      const markerChildIndices: number[] = [];
-      for (let c = 0; c < children.length; c++) {
-        if (holdsMarker(children, c, true) && parseGfmAlertMarker(children[c].content)) {
-          markerChildIndices.push(c);
-        }
-      }
-      if (markerChildIndices.length === 0) continue;
-      // Single marker that IS the first text child — no split needed
-      const firstTextChildIdx = children.findIndex(c => c.type === 'text' && c.content.length > 0);
-      if (markerChildIndices.length === 1 && markerChildIndices[0] === firstTextChildIdx) continue;
-
-      // Find the paragraph_open and paragraph_close around this inline
-      let pOpenIdx = j - 1;
-      while (pOpenIdx > i && tokens[pOpenIdx].type !== 'paragraph_open') pOpenIdx--;
-      let pCloseIdx = j + 1;
-      while (pCloseIdx < closeIdx && tokens[pCloseIdx].type !== 'paragraph_close') pCloseIdx++;
-
-      // Build replacement tokens: one paragraph group per marker segment
-      const replacement: Token[] = [];
-      // Content before first marker (plain blockquote paragraph)
-      if (markerChildIndices[0] > 0) {
-        let preChildren = children.slice(0, markerChildIndices[0]);
-        // Strip trailing softbreaks
-        while (preChildren.length > 0 && preChildren[preChildren.length - 1].type === 'softbreak') preChildren = preChildren.slice(0, -1);
-        if (preChildren.length > 0) {
-          const pOpen = new state.Token('paragraph_open', 'p', 1);
-          replacement.push(pOpen);
-          const inlineTok = new state.Token('inline', '', 0);
-          inlineTok.children = preChildren;
-          inlineTok.content = preChildren.map(c => c.content || '').join('');
-          replacement.push(inlineTok);
-          replacement.push(new state.Token('paragraph_close', 'p', -1));
-        }
-      }
-      for (let m = 0; m < markerChildIndices.length; m++) {
-        const start = markerChildIndices[m];
-        const end = m + 1 < markerChildIndices.length ? markerChildIndices[m + 1] : children.length;
-        let segChildren = children.slice(start, end);
-        // Strip leading/trailing softbreaks
-        while (segChildren.length > 0 && segChildren[0].type === 'softbreak') segChildren = segChildren.slice(1);
-        while (segChildren.length > 0 && segChildren[segChildren.length - 1].type === 'softbreak') segChildren = segChildren.slice(0, -1);
-        if (segChildren.length > 0) {
-          const pOpen = new state.Token('paragraph_open', 'p', 1);
-          replacement.push(pOpen);
-          const inlineTok = new state.Token('inline', '', 0);
-          inlineTok.children = segChildren;
-          inlineTok.content = segChildren.map(c => c.content || '').join('');
-          replacement.push(inlineTok);
-          replacement.push(new state.Token('paragraph_close', 'p', -1));
-        }
-      }
-      // Replace paragraph_open/inline/paragraph_close with expanded groups
-      const removeCount = pCloseIdx - pOpenIdx + 1;
-      spliceAll(tokens, pOpenIdx, removeCount, replacement);
-      closeIdx += replacement.length - removeCount;
-      // Re-scan from current position
-      j = pOpenIdx - 1;
-    }
-
-    // Collect all top-level inline tokens that start with an alert marker.
-    // Track the paragraph_open index preceding each hit for splitting.
-    const hits: AlertHit[] = [];
-    let nestedDepth = 0;
-    for (let j = i + 1; j < closeIdx; j++) {
-      const token = tokens[j];
-      if (token.type === 'blockquote_open') { nestedDepth++; continue; }
-      if (token.type === 'blockquote_close') { nestedDepth--; continue; }
-      if (nestedDepth > 0) continue;
-      if (token.type !== 'inline' || !token.children) continue;
-      const firstTextIdx = token.children.findIndex(child => child.type === 'text' && child.content.length > 0);
-      if (!holdsMarker(token.children, firstTextIdx)) continue;
-      const parsed = parseGfmAlertMarker(token.children[firstTextIdx].content);
-      if (!parsed) continue;
-      let paraOpenIdx = j - 1;
-      while (paraOpenIdx > i && tokens[paraOpenIdx].type !== 'paragraph_open') paraOpenIdx--;
-      hits.push({ inlineIdx: j, paraOpenIdx, type: parsed.type, rest: parsed.rest });
-    }
-
-    if (hits.length === 0) { i++; continue; }
-
-    // Strip marker text from all hits. When the generated title is hidden,
-    // also remove the source-line separator so breaks mode does not render
-    // an empty first row before the authored body.
-    const hidesAlertLabels = getPreviewEnvironment(state).calloutLabels === false;
-    for (const hit of hits) {
-      const children = tokens[hit.inlineIdx].children;
-      if (!children) continue;
-      const firstTextIdx = children.findIndex(child => child.type === 'text' && child.content.length > 0);
-      if (firstTextIdx === -1) continue;
-      children[firstTextIdx].content = hit.rest;
-      if (hidesAlertLabels && hit.rest.length === 0) {
-        let separatorIndex = firstTextIdx + 1;
-        while (
-          (children[separatorIndex]?.type === 'html_inline'
-            && /^<!--[\s\S]*-->$/.test(children[separatorIndex].content.trim()))
-          || (children[separatorIndex]?.type === 'text'
-            && children[separatorIndex].content.trim().length === 0)
-        ) {
-          separatorIndex++;
-        }
-        const separator = children[separatorIndex];
-        if (separator?.type === 'softbreak' || separator?.type === 'hardbreak') {
-          children.splice(separatorIndex, 1);
-        }
-        const markerParagraphIsEmpty = children.every(child =>
-          (child.type === 'text' && child.content.trim().length === 0)
-          || (child.type === 'html_inline'
-            && /^<!--[\s\S]*-->$/.test(child.content.trim()))
-        );
-        if (markerParagraphIsEmpty) {
-          tokens[hit.paraOpenIdx].hidden = true;
-          const paragraphClose = tokens[hit.inlineIdx + 1];
-          if (paragraphClose?.type === 'paragraph_close') {
-            paragraphClose.hidden = true;
-          }
-        }
-      }
-    }
-
-    if (hits.length === 1) {
-      // Single alert — just annotate the blockquote_open
-      tokens[i].meta = {
-        ...(tokens[i].meta || {}),
-        gfmAlertType: hits[0].type,
-        gfmAlertTitle: gfmAlertTitle(hits[0].type),
-      };
-      i = closeIdx + 1;
-      continue;
-    }
-
-    // Multiple alert markers — rebuild the token segment.
-    // Collect inner tokens (between blockquote_open and blockquote_close).
-    const inner = tokens.slice(i + 1, closeIdx);
-    // Map all hit paraOpenIdx to offsets within inner (subtract i+1)
-    const allOffsets = hits.map(h => h.paraOpenIdx - (i + 1));
-
-    const rebuilt: Token[] = [];
-
-    // Content before the first alert marker becomes a plain blockquote
-    if (allOffsets[0] > 0) {
-      const bqOpen = new state.Token('blockquote_open', 'blockquote', 1);
-      bqOpen.markup = '>';
-      bqOpen.map = tokens[i].map;
-      rebuilt.push(bqOpen);
-      for (let k = 0; k < allOffsets[0]; k++) {
-        rebuilt.push(inner[k]);
-      }
-      const bqClose = new state.Token('blockquote_close', 'blockquote', -1);
-      bqClose.markup = '>';
-      rebuilt.push(bqClose);
-    }
-
-    for (let h = 0; h < hits.length; h++) {
-      const startOffset = allOffsets[h];
-      const endOffset = h + 1 < hits.length ? allOffsets[h + 1] : inner.length;
-      const bqOpen = new state.Token('blockquote_open', 'blockquote', 1);
-      bqOpen.markup = '>';
-      bqOpen.map = tokens[i].map;
-      bqOpen.meta = { gfmAlertType: hits[h].type, gfmAlertTitle: gfmAlertTitle(hits[h].type) };
-      rebuilt.push(bqOpen);
-      for (let k = startOffset; k < endOffset; k++) {
-        rebuilt.push(inner[k]);
-      }
-      const bqClose = new state.Token('blockquote_close', 'blockquote', -1);
-      bqClose.markup = '>';
-      rebuilt.push(bqClose);
-    }
-
-    // Replace original blockquote_open...blockquote_close with rebuilt
-    spliceAll(tokens, i, closeIdx - i + 1, rebuilt);
-    // Don't increment i — re-process from same position since rebuilt tokens
-    // are already annotated and won't match the hits scan again
-    i += rebuilt.length;
-  }
 }
 
 /** A display equation's fence, as VS Code's math extension reads one */
@@ -507,11 +370,20 @@ function autolinkLiteralsRule(state: StateCore): void {
       let match: RegExpExecArray | null;
       while ((match = urlPattern.exec(child.content)) !== null) {
         const start = match.index;
-        let url = match[0];
-        while (/[).,!?;:]$/.test(url)) {
-          url = url.slice(0, -1);
+        // When linkify is off, keep the same balanced parentheses as
+        // export. Trim the sentence punctuation outside them.
+        let length = match[0].length;
+        let balance: number | undefined;
+        while (length > 0 && /[).,!?;:]/.test(match[0][length - 1])) {
+          if (match[0][length - 1] === ')') {
+            balance ??= urlParenthesisBalance(match[0]);
+            if (balance >= 0) break;
+            balance++;
+          }
+          length--;
         }
-        const end = start + url.length;
+        const url = match[0].slice(0, length);
+        const end = start + length;
         if (start > cursor) {
           const textBefore = new state.Token('text', '', 0);
           textBefore.content = child.content.slice(cursor, start);
@@ -1169,6 +1041,9 @@ function setCriticBreakSourceOffset(token: Token, sourceOffset: number | undefin
   token.meta = { ...(token.meta || {}), manuscriptCriticBreakSourceOffset: sourceOffset };
 }
 
+/** The most CriticMarkup bodies nested, each read as Markdown (see addInlineContent) */
+const MAX_INLINE_DEPTH = 32;
+
 function addInlineContent(state: StateInline, content: string, sourceStart?: number, inLink = false): void {
   // Handle empty content - no tokens to add
   if (content.length === 0) {
@@ -1180,9 +1055,17 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
   // nested CriticMarkup or emphasis) from matching.
   const childTokens: Token[] = [];
   const env = state.env as PreviewEnvironment;
+  // A body nested deeper than any author writes is its text: each level
+  // parses its body again, so {>> nested thousands deep took gigabytes
+  const depth = env.manuscriptInlineDepth ?? 0;
+  if (depth >= MAX_INLINE_DEPTH) {
+    state.push('text', '', 0).content = content;
+    return;
+  }
   const previousSourceBase = env.manuscriptInlineSourceBase;
   const nestedSourceBase = sourceStart ?? inlineSourceOffset(state, 0);
   if (sourceStart !== undefined) env.manuscriptInlineSourceBase = sourceStart;
+  env.manuscriptInlineDepth = depth + 1;
   try {
     if (inLink) {
       // In a link around it, as a format highlight's text, where export reads
@@ -1201,6 +1084,8 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
   } finally {
     if (previousSourceBase === undefined) delete env.manuscriptInlineSourceBase;
     else env.manuscriptInlineSourceBase = previousSourceBase;
+    if (depth === 0) delete env.manuscriptInlineDepth;
+    else env.manuscriptInlineDepth = depth;
   }
 
   const protectedBreaks = collectProtectedBreaks(content, nestedSourceBase);
@@ -1641,12 +1526,18 @@ function associateCommentsRule(state: StateCore): void {
   for (const blockToken of state.tokens) {
     if (blockToken.type !== 'inline' || !blockToken.children) continue;
     const children = blockToken.children;
-    children.forEach((child, at) => {
-      if (child.type === 'manuscript_markdown_comment_open' && child.meta?.id && child.meta?.commentText) {
-        const { texts } = repliesAfter(children, matchingCommentClose(children, at));
-        commentIdMap.set(child.meta.id, [child.meta.commentText, ...texts].join('\n'));
-      }
-    });
+    for (let at = 0; at < children.length; at++) {
+      const child = children[at];
+      if (child.type !== 'manuscript_markdown_comment_open') continue;
+      // A body quoted inside another comment is its text, even if its
+      // ID also occurs in the manuscript. Skip the whole comment.
+      at = matchingCommentClose(children, at);
+      if (!child.meta?.id) continue;
+      const { texts, end } = repliesAfter(children, at);
+      const thread = [child.meta.commentText, ...texts].filter(Boolean).join('\n');
+      if (thread) commentIdMap.set(child.meta.id, thread);
+      at = end;
+    }
   }
 
   // Pass 2: Pair range markers with matching comments into ranges. An end
@@ -1668,8 +1559,10 @@ function associateCommentsRule(state: StateCore): void {
     }
     return markers;
   };
-  // The starts of ranges with no end yet, in the order they started
-  const started: Token[] = [];
+  // The starts of ranges with no end yet, by ID, in the order they started:
+  // an end finds its start in one lookup, where a search back through all
+  // open starts, of every ID, took time in the square of their number
+  const started = new Map<string, Token[]>();
   for (const blockToken of state.tokens) {
     if (blockToken.type !== 'inline' || !blockToken.children) continue;
     const markers = rangeMarkers(blockToken.children);
@@ -1679,13 +1572,13 @@ function associateCommentsRule(state: StateCore): void {
       if (commentText === undefined) return true;
       if (child.meta.type === 'start') {
         child.meta = { ...child.meta, commentText };
-        started.push(child);
+        const open = started.get(child.meta.id);
+        if (open) open.push(child);
+        else started.set(child.meta.id, [child]);
         return true;
       }
-      let at = started.length - 1;
-      while (at >= 0 && started[at].meta.id !== child.meta.id) at--;
-      if (at === -1) return false;
-      const [start] = started.splice(at, 1);
+      const start = started.get(child.meta.id)?.pop();
+      if (!start) return false;
       start.meta.end = child;
       child.meta = { ...child.meta, start };
       return true;
@@ -1709,17 +1602,17 @@ function associateCommentsRule(state: StateCore): void {
 
         const closeIdx = matchingCommentClose(children, i);
 
-        // Empty comment — remove silently
-        if (commentText.length === 0) {
-          i = closeIdx + 1;
-          continue;
-        }
-
         // ID-based comment — already handled by Pass 2, just remove tokens,
         // and those of the replies right after it, which Pass 1 gave its ID
         if (commentId) {
           i = repliesAfter(children, closeIdx).end + 1;
           replyTo = undefined;
+          continue;
+        }
+
+        // Empty comment — remove silently
+        if (commentText.length === 0) {
+          i = closeIdx + 1;
           continue;
         }
 
@@ -1769,6 +1662,9 @@ function associateCommentsRule(state: StateCore): void {
   }
 }
 
+/** The most ranges whose spans are open at once (see commentRangeSpansRule) */
+const MOST_OPEN_RANGE_SPANS = 64;
+
 /**
  * Core rule that writes each range Pass 2 of associateCommentsRule paired as
  * a span in each paragraph or table cell it covers: a range that goes on
@@ -1817,6 +1713,18 @@ function commentRangeSpansRule(state: StateCore): void {
       if (!inRange(child)) {
         children.push(child);
       } else if (child.meta.type === 'start') {
+        // At most 64 open at once, as import reads them (see
+        // MOST_OPEN_COMMENT_RANGES in converter.ts): each span another's
+        // end crosses closes and opens again, so ranges that all cross
+        // wrote HTML in the square of their number. The rest show as
+        // their comments' indicators only, where they start, as a comment
+        // with no range does
+        if (open.length >= MOST_OPEN_RANGE_SPANS) {
+          const indicator = new state.Token('manuscript_markdown_comment_indicator', 'span', 0);
+          indicator.attrSet('data-comment', child.meta.commentText);
+          children.push(indicator);
+          continue;
+        }
         open.push(child);
         if (ends.has(child.meta.end)) active.push(child);
         children.push(spanOpen(child));
@@ -2364,57 +2272,42 @@ function gridTableBlockRule(state: StateBlock, startLine: number, endLine: numbe
   if (!lineText.startsWith(GRID_TABLE_PLACEHOLDER_PREFIX)) return false;
   if (!lineText.endsWith(' -->')) return false;
 
+  // One the document spells itself, and that holds no table, stays a comment
+  const gridData = decodeGridPlaceholder(lineText.slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4));
+  if (!gridData) return false;
   if (silent) return true;
-
-  const b64 = lineText.slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4);
-  let gridData: { rows: Array<{ cells: string[]; header: boolean }>; aligns?: Array<string | null> };
-  try {
-    const jsonStr = Buffer.from(b64, 'base64').toString();
-    gridData = JSON.parse(jsonStr);
-  } catch {
-    return false;
-  }
-
-  // Split into header and body rows
-  const headerRows = gridData.rows.filter(r => r.header);
-  const bodyRows = gridData.rows.filter(r => !r.header);
 
   const tableOpen = state.push('table_open', 'table', 1);
   tableOpen.map = [startLine, startLine + 1];
+  const env = state.env as PreviewEnvironment;
+  const top = env.lineMap?.remap(startLine) ?? startLine;
+  const sources = env.gridSources?.get(top);
+  let rowIndex = 0;
 
-  if (headerRows.length > 0) {
-    state.push('thead_open', 'thead', 1);
-    for (const row of headerRows) {
+  // Only the rows above an = separator are headers, as in Word.
+  for (const [group, tag] of [['thead', 'th'], ['tbody', 'td']] as const) {
+    const rows = gridData.rows.filter(row => row.header === (group === 'thead'));
+    if (!rows.length) continue;
+    state.push(group + '_open', group, 1);
+    for (const row of rows) {
+      const source = sources?.[rowIndex++];
       state.push('tr_open', 'tr', 1);
       for (const [ci, cellText] of row.cells.entries()) {
-        const open = state.push('th_open', 'th', 1);
-        if (gridColumnAlign(gridData, ci)) open.attrSet('style', 'text-align:' + gridColumnAlign(gridData, ci));
-        const inlineTok = state.push('inline', '', 0);
-        inlineTok.content = cellText.replace(/\n/g, '  \n');
-        inlineTok.children = [];
-        state.push('th_close', 'th', -1);
-      }
-      state.push('tr_close', 'tr', -1);
-    }
-    state.push('thead_close', 'thead', -1);
-  }
-
-  if (bodyRows.length > 0) {
-    state.push('tbody_open', 'tbody', 1);
-    for (const [ri, row] of bodyRows.entries()) {
-      state.push('tr_open', 'tr', 1);
-      for (const [ci, cellText] of row.cells.entries()) {
-        const tag = headerRows.length === 0 && ri === 0 ? 'th' : 'td';
         const open = state.push(tag + '_open', tag, 1);
-        if (gridColumnAlign(gridData, ci)) open.attrSet('style', 'text-align:' + gridColumnAlign(gridData, ci));
-        const inlineTok = state.push('inline', '', 0);
-        inlineTok.content = cellText.replace(/\n/g, '  \n');
-        inlineTok.children = [];
+        const align = gridColumnAlign(gridData, ci);
+        if (align) open.attrSet('style', 'text-align:' + align);
+        const inline = state.push('inline', '', 0);
+        inline.content = cellText;
+        if (cellText.includes('\n')) inline.meta = { gridCell: true };
+        if (source && (cellText.includes('@') || cellText.includes('[^'))) {
+          inline.meta = { ...inline.meta, gridSource: { line: top + source.line, columns: source.columns.map(line => line[ci]) } };
+        }
+        inline.children = [];
         state.push(tag + '_close', tag, -1);
       }
       state.push('tr_close', 'tr', -1);
     }
-    state.push('tbody_close', 'tbody', -1);
+    state.push(group + '_close', group, -1);
   }
 
   state.push('table_close', 'table', -1);
@@ -2545,7 +2438,10 @@ function citationsRule(state: StateCore): void {
     if (!htmls) {
       void citations.bibliography;
       // As written, where export's pre-scan can't read the document
-      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations)) : [];
+      // Their popups made with one budget, each key's item once (see
+      // MAX_DOCUMENT_POPUP_CHARS)
+      const popups = citationPopups();
+      htmls = citations.readable ? clusters.map(cluster => citationHtml(cluster, citations, popups)) : [];
     }
     return htmls[at];
   };
@@ -2572,13 +2468,23 @@ function citationsRule(state: StateCore): void {
     render(token.children, !!tableCaption);
   }
 
-  // The missing-key notes in the source, each a paragraph of a line of its own
-  const lineMap = env.lineMap;
-  for (let i = tokens.length - 3; i >= 0; i--) {
-    const open = tokens[i];
-    if (open.type !== 'paragraph_open' || open.level !== 0 || !open.map || open.map[1] - open.map[0] !== 1 || tokens[i + 2]?.type !== 'paragraph_close') continue;
-    const line = open.meta?.manuscriptMapIsOriginal || !lineMap ? open.map[0] : lineMap.remap(open.map[0]);
-    if (citations.noteLines.has(line)) tokens.splice(i, 3);
+  // Compact once, skipping each missing-key note's paragraph. Removing
+  // them one at a time shifted all following paragraphs at every note.
+  if (citations.noteLines.size) {
+    const lineMap = env.lineMap;
+    let kept = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const open = tokens[i];
+      if (open.type === 'paragraph_open' && open.level === 0 && open.map && open.map[1] - open.map[0] === 1 && tokens[i + 2]?.type === 'paragraph_close') {
+        const line = open.meta?.manuscriptMapIsOriginal || !lineMap ? open.map[0] : lineMap.remap(open.map[0]);
+        if (citations.noteLines.has(line)) {
+          i += 2;
+          continue;
+        }
+      }
+      tokens[kept++] = open;
+    }
+    tokens.length = kept;
   }
 
   // Whether it shows anything is export's pre-scan's to say, which reads
@@ -2636,6 +2542,14 @@ function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; l
 function captionsRule(state: StateCore): void {
   const options = getPreviewEnvironment(state).captions ?? DEFAULT_CAPTION_OPTIONS;
   const tokens = state.tokens;
+  // Only build a new sequence when a figure or caption changes the
+  // order. Copy the unchanged spans once, keeping all indices in the
+  // original sequence until every table has its caption.
+  const out: Token[] = [];
+  let copied = 0;
+  const copyTo = (end: number) => {
+    while (copied < end) out.push(tokens[copied++]);
+  };
   let styleDepth = 0;
   let number = 0;
   let tableNumber = 0;
@@ -2705,8 +2619,9 @@ function captionsRule(state: StateCore): void {
       const inline = Object.assign(new state.Token('inline', '', 0), { map: token.map, block: true, content: '' });
       token.map = null;
       inline.children = options.figCapLocation === 'top' ? [...caption, token] : [token, ...caption];
-      tokens.splice(i, 1, open, inline, Object.assign(new state.Token('paragraph_close', 'figure', -1), { block: true }));
-      i += 2;
+      copyTo(i);
+      out.push(open, inline, Object.assign(new state.Token('paragraph_close', 'figure', -1), { block: true }));
+      copied = i + 1;
       continue;
     }
     if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styleDepth > 0) continue;
@@ -2723,7 +2638,7 @@ function captionsRule(state: StateCore): void {
       label.meta = { captionLabel: captionLabelText(options.tblTitle, tableNumber) };
       inline.children = [label, ...table.children];
       if (options.tblCapLocation === 'top') {
-        const paragraph = tokens.splice(i, 3);
+        copyTo(afterTable!);
         // Its paragraph's source line the table's first, as scroll sync
         // reads the blocks' lines in the order shown, as ascending; its
         // text's, which the language server reads, its own
@@ -2733,7 +2648,8 @@ function captionsRule(state: StateCore): void {
         };
         if (lastTableLine === undefined) {
           startsAt(tokens[afterTable!]);
-          spliceAll(tokens, afterTable!, 0, paragraph);
+          out.push(token, inline, tokens[i + 2]);
+          copyTo(i);
         } else {
           // The block's HTML before the table, then the caption, then the
           // table, each a block of its own, from the lines they were on
@@ -2747,9 +2663,9 @@ function captionsRule(state: StateCore): void {
             rest.map = [split, block.map[1]];
           }
           startsAt(rest);
-          spliceAll(tokens, afterTable!, 1, [before, ...paragraph, rest]);
-          i++;
+          out.push(before, token, inline, tokens[i + 2], rest);
         }
+        copied = i + 3;
       }
       i += 2;
       continue;
@@ -2778,6 +2694,10 @@ function captionsRule(state: StateCore): void {
     if (style.length > 0) image.attrSet('style', style.join('; '));
     inline.children = options.figCapLocation === 'top' ? [...caption, image] : [image, ...caption];
   }
+  if (copied) {
+    copyTo(tokens.length);
+    state.tokens = out;
+  }
   // Each cross-reference's text, its first letter a capital for `@Fig-`
   const shownIn = (children: Token[] | null): void => {
     for (const child of children ?? []) {
@@ -2788,7 +2708,7 @@ function captionsRule(state: StateCore): void {
       shownIn(child.children);
     }
   };
-  for (const token of tokens) if (token.type === 'inline') shownIn(token.children);
+  for (const token of state.tokens) if (token.type === 'inline') shownIn(token.children);
 }
 
 /**
@@ -2860,9 +2780,14 @@ export function frontmatterYamlForPreview(content: string): string {
   // with one, or an anchor one refers to, as `x: &t v`, which quoting the
   // title could take away, or move after the alias, or show an alias that
   // a title YAML read on into took in, as after `title: {a}{b}`
-  if (/(?:^|[:,[{-])[ \t]*\*[^\s,[\]{}]/m.test(content)) return content;
-  for (const [, name] of content.matchAll(/&([^\s,[\]{}]+)/g)) {
-    if (content.includes('*' + name)) return content;
+  if (content.includes('*')) {
+    if (/(?:^|[:,[{-])[ \t]*\*[^\s,[\]{}]/m.test(content)) return content;
+    const checked = new Set<string>();
+    for (const [, name] of content.matchAll(/&([^\s,[\]{}]+)/g)) {
+      if (checked.has(name)) continue;
+      if (content.includes('*' + name)) return content;
+      checked.add(name);
+    }
   }
   const lines = content.split('\n');
   // Each title entry's lines: its key's, and its block list's, with the
@@ -2879,7 +2804,9 @@ export function frontmatterYamlForPreview(content: string): string {
     // Not a value YAML reads over more lines: the line after it, past blank
     // lines and comments, is another key's, or there's none, not one
     // indented, as a block scalar's, nor a collection's closer, as `]`
-    const after = lines.slice(end).find(line => line.trim() !== '' && !line.startsWith('#'));
+    let next = end;
+    while (next < lines.length && (lines[next].trim() === '' || lines[next].startsWith('#'))) next++;
+    const after = lines[next];
     if (after !== undefined && !/^[^\s#\-[\]{}?:,][^:]*:(?:[ \t]|$)/.test(after)) return content;
     entries.push({ start: k, end });
     k = end - 1;
@@ -2922,12 +2849,22 @@ export function frontmatterYamlForPreview(content: string): string {
   return out.join('\n');
 }
 
+/** The comment text one render's data-comment attributes may hold. A comment
+ *  is written in full at each range that uses its ID, so 245 KB of Markdown,
+ *  one long comment and thousands of {#1}x{/1}, wrote 1 GB of HTML; past
+ *  this, a range's tooltip says its comment isn't shown. */
+export const MAX_DOCUMENT_COMMENT_CHARS = 16_000_000;
+export const COMMENT_NOT_SHOWN = '(Not shown: the document\'s comments are too long to show them all)';
+
 export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
+  // Before criticBreaksEndLinks, which wraps it, as in export
+  md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
+  md.use(linkifyAtStartBounded);
   md.use(criticBreaksInRawHtml);
   // Standalone markdown-it consumers (including unit tests) do not load VS
   // Code's math extension. Keep CriticMarkup-in-math output readable there;
@@ -2953,7 +2890,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     state.src = normalizeNewlines(state.src);
     // Parse frontmatter to extract color scheme before preprocessing.
     // Priority: frontmatter > md.manuscriptColors (set by extension) > module-level default
-    const { metadata } = parseFrontmatter(state.src);
+    const { metadata, body } = parseFrontmatter(state.src);
     const defaultScheme = md.manuscriptColors ?? getDefaultColorScheme();
     const env = getPreviewEnvironment(state);
     env.calloutLabels = metadata.calloutLabels ?? true;
@@ -2973,19 +2910,20 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     // Notes' definitions go after the body first, as export takes them out
     // of it before anything else (see preview-footnotes.ts)
     (env as { manuscriptFootnotes?: FootnoteEnvironment }).manuscriptFootnotes = { endnotes: metadata.notes === 'endnotes' };
-    const rNotes = preprocessFootnotesWithMap(state.src);
+    const rNotes = env.manuscriptPart ? { output: state.src, map: LineMap.identity() } : preprocessFootnotesWithMap(state.src);
     const embedResolver = md.manuscriptEmbedResolver;
     const embedOptions = md.manuscriptEmbedOptions;
     const r0 = (embedResolver && docPath)
-      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions)
+      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions, state.src.length - body.length)
       : { output: rNotes.output, map: LineMap.identity() };
-    const r1 = preprocessGridTablesWithMap(r0.output);
-    const numberResult = formatTableNumbers(r1.output, {
+    const r1 = preprocessGridTablesWithMap(r0.output, env.gridSources);
+    // The language server needs source columns. Formatting a number in
+    // one HTML cell would shift every reference after it on that line.
+    const rNumber = env.manuscriptPart ? { output: r1.output, map: LineMap.identity() } : formatTableNumbersWithMap(r1.output, {
       digits: metadata.tableDigits,
       decimalMark: metadata.tableDecimalMark,
       digitGrouping: metadata.tableDigitGrouping,
     });
-    const rNumber = { output: numberResult.output, map: LineMap.identity() };
     const r2 = wrapBareLatexEnvironmentsWithMap(rNumber.output);
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;
@@ -3037,7 +2975,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       for (const [name, def] of Object.entries(metadata.styles)) {
         const safeName = name.replace(/[^a-zA-Z0-9-]/g, '-');
         const csRules: string[] = [];
-        if (def.font) csRules.push('font-family: "' + def.font + '"');
+        if (def.font) csRules.push('font-family: ' + cssString(def.font));
         if (def.fontSize !== undefined) csRules.push('font-size: ' + def.fontSize + 'pt');
         const fs = def.fontStyle ?? '';
         if (fs.includes('bold')) csRules.push('font-weight: bold');
@@ -3129,9 +3067,19 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     return '<a href="#' + escapeHtmlAttr(label) + '" class="manuscript-markdown-cross-reference">' + escapeHtmlText(token.meta.shown) + '</a>';
   };
 
+  // Promote line breaks after inline parsing, as Word export does.
+  // Inserting two spaces before each newline changed code spans and
+  // turned a backslash that ends a line into a literal backslash.
+  md.core.ruler.after('inline', 'manuscript_grid_breaks', (state: StateCore) => {
+    for (const token of state.tokens) {
+      if (!token.meta?.gridCell) continue;
+      for (const child of token.children ?? []) if (child.type === 'softbreak') child.type = 'hardbreak';
+    }
+  });
+
   // Register core rule to associate comments with annotated elements
   // Runs after inline parsing to post-process the token stream
-  md.core.ruler.after('inline', 'manuscript_markdown_autolink_literals', autolinkLiteralsRule);
+  md.core.ruler.after('manuscript_grid_breaks', 'manuscript_markdown_autolink_literals', autolinkLiteralsRule);
   md.core.ruler.after('manuscript_markdown_autolink_literals', 'manuscript_markdown_promote_critic_headings', promoteCriticHeadingsRule);
   md.core.ruler.after('manuscript_markdown_promote_critic_headings', 'manuscript_markdown_associate_comments', associateCommentsRule);
   md.core.ruler.after('manuscript_markdown_associate_comments', 'manuscript_markdown_key_element_comments', (state: StateCore) => {
@@ -3147,38 +3095,40 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Core rule: wrap <!-- style: X -->...<!-- /style --> blocks in <div class="ms-custom-style ms-custom-style-{name}">
   md.core.ruler.after('manuscript_figures', 'manuscript_custom_style_wrap', (state: StateCore) => {
     const tokens = state.tokens;
-    // First pass (reverse): find close directives and record their indices
-    const closeIndices: number[] = [];
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const tok = tokens[i];
-      if (tok.type !== 'html_block') continue;
-      if (styleFence(tok.content || '')?.kind === 'close') closeIndices.push(i);
-    }
-    // Second pass (reverse): match opens with closes (stack-based pairing)
-    const pairedCloses = new Set<number>();
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const tok = tokens[i];
-      if (tok.type !== 'html_block') continue;
-      const fence = styleFence(tok.content || '');
-      if (fence?.kind === 'open') {
-        // Find the nearest unpaired close after this open
-        const closeIdx = closeIndices.find(ci => ci > i && !pairedCloses.has(ci));
-        if (closeIdx !== undefined) {
-          pairedCloses.add(closeIdx);
-          const safeName = fence.style.replace(/[^a-zA-Z0-9-]/g, '-');
-          const divOpen = new state.Token('html_block', '', 0);
-          divOpen.content = '<div class="ms-custom-style ms-custom-style-' + safeName + '">\n';
-          divOpen.meta = { manuscriptStyleBlock: 'open' };
-          tokens.splice(i, 1, divOpen);
-        }
-      }
-    }
-    // Replace paired closes with </div>; leave unpaired closes as-is
-    for (const ci of pairedCloses) {
+    // Pair each close with the nearest unmatched opener. Searching all
+    // closes in reverse took quadratic time and let a stray later close
+    // extend a block past its own end.
+    // Each container's openers on their own, so a closer in a quote or
+    // list item leaves an opener outside it for its own closer
+    const containers: Array<Array<{ at: number; style: string }>> = [[]];
+    for (const [i, token] of tokens.entries()) {
+      if (token.nesting === 1) containers.push([]);
+      else if (token.nesting === -1 && containers.length > 1) containers.pop();
+      if (token.type !== 'html_block') continue;
+      const opens = containers[containers.length - 1];
+      const fence = styleFence(token.content || '');
+      if (fence?.kind === 'open') opens.push({ at: i, style: fence.style });
+      if (fence?.kind !== 'close') continue;
+      const open = opens.pop();
+      if (!open) continue;
+      const safeName = open.style.replace(/[^a-zA-Z0-9-]/g, '-');
+      const divOpen = new state.Token('html_block', '', 0);
+      divOpen.content = '<div class="ms-custom-style ms-custom-style-' + safeName + '">\n';
+      divOpen.meta = { manuscriptStyleBlock: 'open' };
+      tokens[open.at] = divOpen;
       const divClose = new state.Token('html_block', '', 0);
       divClose.content = '</div>\n';
       divClose.meta = { manuscriptStyleBlock: 'close' };
-      tokens.splice(ci, 1, divClose);
+      tokens[i] = divClose;
+    }
+    // A cached parse can be rendered again, with or without a diagram
+    // renderer. Remember the matched blocks here so each Mermaid fence
+    // needn't scan every token before it on each render.
+    let depth = 0;
+    for (const token of tokens) {
+      if (token.meta?.manuscriptStyleBlock === 'open') depth++;
+      else if (token.meta?.manuscriptStyleBlock === 'close') depth--;
+      else if (depth && token.type === 'fence') token.meta = { ...token.meta, inStyleBlock: true };
     }
   });
 
@@ -3230,23 +3180,6 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     }
   });
 
-  // VS Code's built-in GFM renderer may replace our blockquote renderer, so use
-  // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
-  /** Whether export draws the fence at tokens[at] as a diagram: one at the
-   *  top level, not in a list, a quote or a note, and outside style blocks
-   *  (see promoteMermaidDiagrams in md-to-docx.ts). Style blocks as the
-   *  preview pairs them, which differs from export only where their
-   *  directives nest or don't close */
-  const drawsAsExport = (tokens: Token[], at: number): boolean => {
-    if (tokens[at].level !== 0) return false;
-    let depth = 0;
-    for (let i = 0; i < at; i++) {
-      const style = tokens[i].meta?.manuscriptStyleBlock;
-      if (style === 'open') depth++;
-      else if (style === 'close') depth = Math.max(0, depth - 1);
-    }
-    return depth === 0;
-  };
   // A Mermaid fence as the diagram export draws, inline, on its white
   // ground, as the printed figure, where the extension hands a renderer.
   // One that doesn't draw shows as the code it is, which export writes
@@ -3256,6 +3189,25 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Mermaid extension draws in the color theme (manuscriptMarkdown.
   // previewDiagrams); a figure's caption is around it either way.
   const hostFence = md.renderer.rules.fence;
+  // The SVG this render's diagrams may still draw, fresh at each render,
+  // as a host renders a parse's tokens again from its cache
+  let diagramSvgLeft = MAX_DOCUMENT_DIAGRAM_SVG;
+  // The comment text this render's data-comment attributes may still hold
+  // (see MAX_DOCUMENT_COMMENT_CHARS), fresh at each render as the SVG's is
+  let commentCharsLeft = MAX_DOCUMENT_COMMENT_CHARS;
+  const render = md.renderer.render;
+  md.renderer.render = function (tokens, options, env) {
+    diagramSvgLeft = MAX_DOCUMENT_DIAGRAM_SVG;
+    commentCharsLeft = MAX_DOCUMENT_COMMENT_CHARS;
+    return render.call(this, tokens, options, env);
+  };
+  // A comment's data-comment attribute, charged against the render's
+  // budget; past it, the span keeps a short note in place of the text
+  const dataCommentAttr = (comment: string): string => {
+    const shown = comment.length <= commentCharsLeft ? comment : COMMENT_NOT_SHOWN;
+    commentCharsLeft -= Math.min(commentCharsLeft, comment.length);
+    return ` data-comment="${escapeHtmlAttr(shown)}"`;
+  };
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';
   // The SVG at the size its fence's fig-width and fig-height give it, as
@@ -3286,8 +3238,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       }
     }
     const line = token.map ? ' data-line="' + token.map[0] + '"' : '';
-    const result = drawsAsExport(tokens, idx) ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
+    let result = token.level === 0 && !token.meta?.inStyleBlock ? draw(token.content, token.meta?.manuscriptDiagramFont as string | undefined)
       : { ok: false as const, error: 'diagrams are drawn only outside lists, quotes, notes and style blocks' };
+    // The SVG this render's diagrams may still draw, as export's (see
+    // MAX_DOCUMENT_DIAGRAM_SVG): a cached diagram is drawn again in each
+    // place
+    if (result.ok) {
+      if (result.svg.length > diagramSvgLeft) result = { ok: false as const, error: TOO_MUCH_DIAGRAM_SVG };
+      else diagramSvgLeft -= result.svg.length;
+    }
     if (result.ok) {
       const kind = result.kind[0].toUpperCase() + result.kind.slice(1);
       // Open Diagram, on its right-click menu and as a button, where the
@@ -3304,6 +3263,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       + '<div class="manuscript-mermaid-error">Mermaid: ' + md.utils.escapeHtml(result.error) + '</div>\n';
   };
 
+  // VS Code's built-in GFM renderer may replace our blockquote renderer, so use
+  // a trusted, narrowly-scoped style token as a fallback when labels are disabled.
   md.core.ruler.push('manuscript_callout_labels_style', (state: StateCore) => {
     if (getPreviewEnvironment(state).calloutLabels !== false) return;
     const token = new state.Token('manuscript_style', '', 0);
@@ -3361,7 +3322,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       const dataComment = token.attrGet('data-comment');
       let attrs = `class="${className}"`;
       if (dataComment) {
-        attrs += ` data-comment="${escapeHtmlAttr(dataComment)}"`;
+        attrs += dataCommentAttr(dataComment);
       }
       return `<${pattern.htmlTag} ${attrs}>`;
     };
@@ -3400,7 +3361,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const dataComment = token.attrGet('data-comment');
     let attrs = `class="${className}"`;
     if (dataComment) {
-      attrs += ` data-comment="${escapeHtmlAttr(dataComment)}"`;
+      attrs += dataCommentAttr(dataComment);
     }
     return `<mark ${attrs}>`;
   };
@@ -3425,7 +3386,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const dataComment = token.attrGet('data-comment');
     let attrs = `class="${className}"`;
     if (dataComment) {
-      attrs += ` data-comment="${escapeHtmlAttr(dataComment)}"`;
+      attrs += dataCommentAttr(dataComment);
     }
     return `<span ${attrs}>`;
   };
@@ -3438,7 +3399,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.renderer.rules['manuscript_markdown_comment_indicator'] = (tokens, idx) => {
     const token = tokens[idx];
     const dataComment = token.attrGet('data-comment') || '';
-    return `<span class="manuscript-markdown-comment-indicator" data-comment="${escapeHtmlAttr(dataComment)}"></span>`;
+    return '<span class="manuscript-markdown-comment-indicator"' + dataCommentAttr(dataComment) + '></span>';
   };
 
   // GFM disallowed raw HTML tags must be rendered as escaped text, not live HTML.
@@ -3448,14 +3409,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   };
   md.renderer.rules.html_block = (tokens, idx) => {
     const token = tokens[idx];
-    const content = token.content || '';
+    const content = renderHtmlCellReferences(token);
     if (isGfmDisallowedRawHtml(content)) {
       return '<p>' + escapeHtmlText(content) + '</p>\n';
     }
     if (token.map) {
-      return '<div data-line="' + token.map[0] + '">' + content + '</div>\n';
+      return '<div data-line="' + token.map[0] + '">' + filterGfmDisallowedTags(content) + '</div>\n';
     }
-    return content;
+    return filterGfmDisallowedTags(content);
   };
 
   // Trusted internal style blocks injected by manuscript rules — bypass GFM filtering.
@@ -3492,4 +3453,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     return blockquote + '<p class="markdown-alert-title">' + alertOcticonSvg(alertType) + ' ' + escapeHtmlText(title) + '</p>\n';
   };
 
+}
+
+/** `text` as a CSS string, in quotes: a frontmatter value, which could
+ *  otherwise end the declaration, or the <style> element, it's written in */
+function cssString(text: string): string {
+  return '"' + text.replace(/[^\p{L}\p{N} _.,'-]/gu, ch => '\\' + ch.codePointAt(0)!.toString(16) + ' ') + '"';
 }

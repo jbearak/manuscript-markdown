@@ -17,13 +17,13 @@
 // count them.
 
 import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFFont, type PDFImage, type PDFName, type PDFPage, type PDFPageDrawTextOptions, type PDFRef } from 'pdf-lib';
-import { maxOf, pushAll, spliceAll } from '../arrays';
+import { maxOf, pushAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
-import { checkPngSize, gifToPng, type ImageFormat } from './images';
-import { compileSvg, type CompiledSvg } from './svg';
+import { checkPngSize, gifPixels, gifToPng, MAX_DOCUMENT_IMAGE_PIXELS, type ImageFormat } from './images';
+import { compileSvg, documentSvgAllowance, type CompiledSvg } from './svg';
 
 // --- Drawing ---
 
@@ -97,17 +97,65 @@ type ImageInline = Extract<Inline, { kind: 'image' }>;
 /** A header's or footer's page number, as its section formats it, and the page count */
 /** Most characters a split of a word wider than its line puts on a line */
 const MAX_SPLIT = 2000;
+/** The largest header or footer the PDF draws, in characters, with one
+ *  more for each paragraph, table cell, other inline and equation element:
+ *  each is laid out and drawn on every page. A template's header of 2,000
+ *  words on 200 pages took 14 s and 2.3 GB; a running title, a page number
+ *  or a letterhead is far below it. */
+const MAX_HEADER_FOOTER_SIZE = 2000;
 
-export interface LayoutOptions { pageNumber?: string; totalPages?: number }
+/** Whether `blocks` are larger than MAX_HEADER_FOOTER_SIZE */
+function tooLargeForEachPage(blocks: Block[]): boolean {
+  let size = 0;
+  const pending: Block[] = [...blocks];
+  // An equation's elements, attributes and text
+  const nodes: unknown[] = [];
+  while ((pending.length || nodes.length) && size <= MAX_HEADER_FOOTER_SIZE) {
+    const node = nodes.pop();
+    if (node !== undefined) {
+      if (typeof node === 'string') size += node.length;
+      else if (node && typeof node === 'object') { size++; pushAll(nodes, Object.values(node)); }
+      continue;
+    }
+    const b = pending.pop()!;
+    size++;
+    if (b.kind === 'p') {
+      // Its list marker, as lvlText gives it, which each page shapes too
+      size += b.props.numbering?.text.length ?? 0;
+      for (const i of b.inlines) {
+        if (i.kind === 'text') size += i.text.length;
+        else if (i.kind === 'math') nodes.push(i.node);
+        else size++;
+      }
+    } else {
+      // Its columns and rows, each laid out though it has no cells
+      size += b.grid.length + b.rows.length;
+      for (const r of b.rows) for (const c of r.cells) { size++; pushAll(pending, c.blocks); }
+    }
+  }
+  return size > MAX_HEADER_FOOTER_SIZE;
+}
+/** The combining marks in a row a PDF draws (see textBoxes) */
+const MAX_MARKS_IN_A_ROW = 30;
+const TOO_MANY_MARKS = new RegExp('\\p{M}{' + (MAX_MARKS_IN_A_ROW + 1) + ',}', 'gu');
+
+export interface LayoutOptions { pageNumber?: string; decimalPageNumber?: string; totalPages?: number }
 
 export class Layout {
   private faces = new Map<string, Face>();
-  private images = new Map<Uint8Array, PDFImage>();
+  // Each image embedded, or undefined for one that couldn't be, which is
+  // charged and decoded once however often the document shows it
+  private images = new Map<Uint8Array, PDFImage | undefined>();
+  private imagePixelsLeft = MAX_DOCUMENT_IMAGE_PIXELS;
   private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
+  /** What the document's SVGs may draw in all (see SvgAllowance) */
+  private svgAllowance = documentSvgAllowance();
   /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
   private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
   private math!: MathSetter;
   private noteNumbers = new Map<string, string>();
+  /** Footnotes reached only from notes, by the body reference they go with */
+  private nestedFootnotes = new Map<string, NoteRef[]>();
   private fallbacks: Face[] = [];
   /** Installed faces for the CJK text no bundled face has, by its runs' East Asian font */
   private systemFaces = new Map<string, Face[]>();
@@ -152,9 +200,17 @@ export class Layout {
         }
       }
     };
+    // A section can inherit the same header or footer as every other
+    // section. Prepare its fonts and images once, even if it is too large
+    // to draw on each page.
+    const prepared = new Set<Block[]>();
     for (const s of this.model.sections) {
       visitBlocks(s.blocks);
-      for (const part of [...Object.values(s.headers), ...Object.values(s.footers)]) visitBlocks(part ?? []);
+      for (const part of [...Object.values(s.headers), ...Object.values(s.footers)]) {
+        if (!part || prepared.has(part)) continue;
+        prepared.add(part);
+        visitBlocks(part);
+      }
     }
     for (const notes of [this.model.footnotes, this.model.endnotes]) for (const blocks of notes.values()) visitBlocks(blocks);
     for (const p of runs) {
@@ -192,13 +248,21 @@ export class Layout {
   private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFImage | undefined> {
     if (!this.images.has(data)) {
       try {
-        if (format === 'png') checkPngSize(data);
+        // Within the pixels left of the document's (see MAX_DOCUMENT_IMAGE_PIXELS)
+        const pixels = format === 'png' ? checkPngSize(data) : format === 'gif' ? gifPixels(data) : 0;
+        if (pixels > this.imagePixelsLeft) throw new Error('Images too large');
+        this.imagePixelsLeft -= pixels;
         const image = format === 'png' ? await this.doc.embedPng(data)
           : format === 'jpg' ? await this.doc.embedJpg(data)
             : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
-        if (image) this.images.set(data, image);
+        // Written into the PDF now, which frees its decoded pixels, as
+        // pdf-lib holds them until it saves: ten 7000 × 7000 PNGs, within
+        // the pixels allowed, held 3.7 GB
+        await image?.embed();
+        this.images.set(data, image);
       } catch {
-        // drawn as a placeholder box
+        // drawn as a placeholder box, each time it's shown
+        this.images.set(data, undefined);
       }
     }
     return this.images.get(data);
@@ -215,7 +279,7 @@ export class Layout {
     if (data && format === 'svg') {
       if (!this.svgs.has(data)) {
         try {
-          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts));
+          this.svgs.set(data, await compileSvg(this.doc, data, this.fonts, this.svgAllowance));
         } catch {
           this.svgs.set(data, undefined);
         }
@@ -246,12 +310,14 @@ export class Layout {
   numberNotes(pageOf?: ReadonlyMap<string, number>): boolean {
     const before = [...this.noteNumbers].join('\n');
     this.noteNumbers.clear();
+    this.nestedFootnotes.clear();
     this.noteItems.clear();
     // A counter starts at the first reference (undefined before it)
     const counters: Record<'footnote' | 'endnote', { base: number; count: number } | undefined> = { footnote: undefined, endnote: undefined };
     const onPage = new Map<number, number>();
     const numbering = (s: Section, note: 'footnote' | 'endnote') => note === 'footnote' ? s.footnoteNumbering : s.endnoteNumbering;
-    const visit = (blocks: Block[], section: Section) => {
+    const queue: { ref: NoteRef; section: Section; root: string }[] = [];
+    const visit = (blocks: Block[], section: Section, root?: string) => {
       for (const b of blocks) {
         if (b.kind === 'p') {
           for (const i of b.inlines) {
@@ -259,6 +325,18 @@ export class Layout {
             const key = i.note + ':' + i.id;
             if (this.noteNumbers.has(key)) continue;
             const how = numbering(section, i.note);
+            queue.push({ ref: i, section, root: root ?? key });
+            if (root !== undefined) {
+              // Export numbers a note with no owner in the body by its ID
+              // (withNoteNumbers), including cached cross-references to it.
+              this.noteNumbers.set(key, noteNumberText(how.start + Number(i.id) - 1, how.format));
+              if (i.note === 'footnote') {
+                const group = this.nestedFootnotes.get(root);
+                if (group) group.push(i);
+                else this.nestedFootnotes.set(root, [i]);
+              }
+              continue;
+            }
             const page = how.restart === 'eachPage' ? pageOf?.get(key) : undefined;
             let n: number;
             if (page !== undefined) {
@@ -273,7 +351,7 @@ export class Layout {
             this.noteNumbers.set(key, noteNumberText(n, how.format));
           }
         } else {
-          for (const r of b.rows) for (const c of r.cells) visit(c.blocks, section);
+          for (const r of b.rows) for (const c of r.cells) visit(c.blocks, section, root);
         }
       }
     };
@@ -281,13 +359,22 @@ export class Layout {
       for (const note of ['footnote', 'endnote'] as const) if (numbering(s, note).restart === 'eachSect') counters[note] = undefined;
       visit(s.blocks, s);
     }
+    // Body references take precedence. Follow those in the notes in
+    // turn, once each even for a cycle, without recursing down a chain.
+    for (const { ref, section, root } of queue) {
+      const blocks = (ref.note === 'footnote' ? this.model.footnotes : this.model.endnotes).get(ref.id);
+      if (blocks) visit(blocks, section, root);
+    }
     return [...this.noteNumbers].join('\n') !== before;
   }
 
   // --- Text into boxes ---
 
   private textBoxes(text: string, props: RunProps, change: 'ins' | 'del' | undefined, out: Box[]) {
-    let shown = text.replace(/[\u00AD\u200B]/g, '');
+    // At most 30 combining marks in a row, as Unicode's stream-safe text
+    // format has (UAX #15), as fontkit places each mark in time that grows
+    // with the run: 40,000 after one letter took 1.7 s, and 300,000 minutes
+    let shown = text.replace(/[\u00AD\u200B]/g, '').replace(TOO_MANY_MARKS, marks => [...marks].slice(0, MAX_MARKS_IN_A_ROW).join(''));
     if (props.caps || props.smallCaps) shown = shown.toUpperCase();
     const base = this.face(props);
     let size = props.smallCaps && text !== text.toUpperCase() ? props.size * 0.8 : props.size;
@@ -423,7 +510,7 @@ export class Layout {
         break;
       }
       case 'field': {
-        const value = inline.field === 'PAGE' ? opts.pageNumber ?? '1' : opts.totalPages ?? 1;
+        const value = inline.field === 'PAGE' ? (inline.decimal ? opts.decimalPageNumber : opts.pageNumber) ?? '1' : opts.totalPages ?? 1;
         this.textBoxes(String(value), inline.props, undefined, out);
         break;
       }
@@ -443,7 +530,14 @@ export class Layout {
 
   /** The tab stop after `pos`: the paragraph's own, the hanging indent, else the default grid */
   private nextStop(pos: number, props: ParaProps): { pos: number; align: TabStop['align'] } {
-    for (const tab of props.tabs) if (tab.pos > pos + 0.01) return tab;
+    const tabs = props.tabs;
+    let lo = 0, hi = tabs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (tabs[mid].pos > pos + 0.01) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo < tabs.length) return tabs[lo];
     if (props.firstLine < 0 && pos < props.left - 0.01) return { pos: props.left, align: 'left' };
     const step = this.model.defaultTab || 36;
     return { pos: (Math.floor(pos / step + 0.0001) + 1) * step, align: 'left' };
@@ -470,11 +564,15 @@ export class Layout {
       placed.push({ box: { width: target - x, ascent: 0, descent: 0, breakAfter: false, space: false, draw() {} }, x });
       x = target;
     }
+    // A line of spaces or zero-width boxes still takes the first word.
+    // Check the marker once, then update as boxes are placed or carried.
+    let lineEmpty = !placed.some(pl => !pl.box.space && pl.box.width > 0);
     let right = widthAt(0) - props.right;
     const finish = (forced?: 'line' | 'page' | 'column') => {
       lines.push({ placed, start, end: right, forced });
       right = widthAt(lines.length) - props.right;
       placed = [];
+      lineEmpty = true;
       start = props.left;
       x = start;
     };
@@ -495,7 +593,6 @@ export class Layout {
         finish(box.lineBreak);
         continue;
       }
-      const lineEmpty = !placed.some(pl => !pl.box.space && pl.box.width > 0);
       // A word wider than an empty line: as much as fits, then the rest
       if (!box.space && lineEmpty && x + box.width > right + 0.01 && box.split) {
         const parts = box.split(right - x);
@@ -504,13 +601,17 @@ export class Layout {
           if (box.note) parts[1].note = box.note;
           placed.push({ box: parts[0], x });
           finish();
-          boxes.splice(i + 1, 0, parts[1]);
+          // Retry the rest in the consumed slot. Inserting it would
+          // move every following word at each split in a narrow column.
+          boxes[i] = parts[1];
+          i--;
           continue;
         }
       }
       // A box that doesn't fit starts a new line, unless the line has no other
       if (box.space || x + box.width <= right + 0.01 || lineEmpty) {
         placed.push({ box, x });
+        if (!box.space && box.width > 0) lineEmpty = false;
         x += box.width;
         continue;
       }
@@ -528,6 +629,7 @@ export class Layout {
       for (const pl of carry) {
         if (pl.box.tab) pl.box.width = Math.max(this.nextTab(x, props) - x, 0);
         placed.push({ box: pl.box, x });
+        if (!pl.box.space && pl.box.width > 0) lineEmpty = false;
         x += pl.box.width;
       }
       i--;
@@ -695,8 +797,31 @@ export class Layout {
   // --- Tables ---
 
   private tableItems(t: Table, width: number, opts: LayoutOptions, out: Item[]) {
-    const cols = t.grid.length ? t.grid : [width];
-    const total = cols.reduce((a, b) => a + b, 0);
+    // With table-col-widths: auto, export writes no grid, or a grid
+    // without widths where there are spans. Give the columns equal shares
+    // of the available width. Inferring a width per cell alone left cells
+    // at the same x, or past the right margin.
+    let cols = t.grid;
+    let count = cols.length;
+    if (!count) {
+      // Count only, without allocating an array the size of a gridSpan.
+      for (const row of t.rows) {
+        let end = row.gridBefore ?? 0;
+        for (const cell of row.cells) end += cell.span;
+        count = Math.max(count, end + (row.gridAfter ?? 0));
+      }
+      count ||= 1;
+    } else if (cols.some(w => w <= 0)) {
+      let fixed = 0, missing = 0;
+      for (const w of cols) {
+        if (w > 0) fixed += w;
+        else missing++;
+      }
+      const share = fixed < width ? (width - fixed) / missing : width / count;
+      const scale = fixed < width ? 1 : (width - share * missing) / fixed;
+      cols = cols.map(w => w > 0 ? w * scale : share);
+    }
+    const total = cols.length ? cols.reduce((a, b) => a + b, 0) : width;
     const offset = t.jc === 'center' ? (width - total) / 2 : t.jc === 'right' ? width - total : t.indent;
     const headers: Item[] = [];
     // Where each grid column starts (and, last, where the grid ends), so a
@@ -705,35 +830,39 @@ export class Layout {
     const starts = [0];
     for (const c of cols) starts.push(starts[starts.length - 1] + c);
     const rows = t.rows.map(row => {
-      let col = 0;
+      let col = row.gridBefore ?? 0;
       return row.cells.map(cell => {
-        const x = starts[Math.min(col, cols.length)];
+        const x = cols.length ? starts[Math.min(col, count)] : col / count * width;
         // (up to Word's 63 columns added up, as before, rather than the
         // difference of two starts, which can differ in its last bit)
         const end = Math.min(col + cell.span, cols.length);
         let w = 0;
-        if (end - col > 63) w = starts[end] - x;
+        if (!cols.length) w = cell.span / count * width;
+        else if (end - col > 63) w = starts[end] - x;
         else for (let i = col; i < end; i++) w += cols[i];
         w ||= width / Math.max(row.cells.length, 1);
         const startCol = col;
         col += cell.span;
         const inner = Math.max(w - cell.margins.left - cell.margins.right, 1);
         const items = cell.vMerge === 'continue' ? [] : this.items(cell.blocks, inner, opts);
-        return { cell, x, w, items, startCol } as RowCell;
+        return { cell, x, w, items, from: 0, height: heightOf(items), startCol };
       });
     });
     // The border above each row, which it's that much taller for: the wider
     // of its own top and the bottom of the row above, as LibreOffice does
     const last = rows.length - 1;
     const widest = (cells: RowCell[], s: 'top' | 'bottom', ri: number) =>
-      maxOf(cells.map(c => cellSide(t, c, s, ri === 0, ri === last, cols.length)?.width ?? 0), 0);
+      maxOf(cells.map(c => cellSide(t, c, s, ri === 0, ri === last, count)?.width ?? 0), 0);
     const above = rows.map((cells, ri) => Math.max(
       widest(cells.filter(c => c.cell.vMerge !== 'continue'), 'top', ri), ri > 0 ? widest(rows[ri - 1], 'bottom', ri - 1) : 0));
     t.rows.forEach((row, ri) => {
       // (the table's last row is taller by its bottom border, too)
       const bands = { top: above[ri], bottom: ri === last ? widest(rows[ri], 'bottom', ri) : 0, next: ri < last ? above[ri + 1] : 0 };
-      const item = rowItem(t, rows[ri], cols.length, offset, ri === 0, ri === last, row.header, row.cantSplit, row.height, headers, bands);
-      if (row.header) headers.push(item);
+      // Word repeats only the leading header rows. A later heading would
+      // otherwise show up even above rows that precede it.
+      const repeat = row.header && headers.length === ri;
+      const item = rowItem(t, rows[ri], count, offset, ri === 0, ri === last, repeat, row.cantSplit, row.height, headers, bands);
+      if (repeat) headers.push(item);
       out.push(item);
     });
   }
@@ -744,11 +873,18 @@ export class Layout {
     const key = ref.note + ':' + ref.id + ':' + width;
     let entry = this.noteItems.get(key);
     if (!entry) {
-      const blocks = (ref.note === 'footnote' ? this.model.footnotes : this.model.endnotes).get(ref.id) ?? [];
-      const number = this.noteNumbers.get(ref.note + ':' + ref.id) ?? '';
-      // The note's own mark (footnoteRef) shows its number
-      const numbered = blocks.map(b => b.kind === 'p' ? { ...b, inlines: b.inlines.map(i => i.kind === 'noteRef' && i.mark ? { ...i, mark: false, kind: 'text' as const, text: number, change: undefined } : i) } : b) as Block[];
-      const items = this.items(numbered, width);
+      // Keep a footnote and those it alone reaches in the same flow,
+      // which can continue on the next page. Endnotes each have their
+      // own place in endnoteItems.
+      const items: Item[] = [];
+      const nested = this.nestedFootnotes.get(ref.note + ':' + ref.id);
+      for (const note of nested ? [ref, ...nested] : [ref]) {
+        const blocks = (note.note === 'footnote' ? this.model.footnotes : this.model.endnotes).get(note.id) ?? [];
+        const number = this.noteNumbers.get(note.note + ':' + note.id) ?? '';
+        // The note's own mark (footnoteRef) shows its number
+        const numbered = blocks.map(b => b.kind === 'p' ? { ...b, inlines: b.inlines.map(i => i.kind === 'noteRef' && i.mark ? { ...i, mark: false, kind: 'text' as const, text: number, change: undefined } : i) } : b) as Block[];
+        pushAll(items, this.items(numbered, width));
+      }
       entry = { items, height: items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0) };
       this.noteItems.set(key, entry);
     }
@@ -882,11 +1018,15 @@ function drawSymbols(ctx: DrawCtx, text: string, x: number, baseline: number, si
   }
 }
 
-interface RowCell { cell: Table['rows'][number]['cells'][number]; x: number; w: number; items: Item[]; startCol: number }
+interface RowCell {
+  cell: Table['rows'][number]['cells'][number]; x: number; w: number; startCol: number;
+  // A continuation shares the lines of the original cell, from the
+  // first line still to place. Its height excludes the lines already set.
+  items: Item[]; from: number; height: number;
+}
 
 const heightOf = (items: Item[]) => items.reduce((h, it) => h + ('height' in it ? it.height : 0), 0);
 
-/** A table row's item, which a page break can split between two of its lines */
 /** A cell's border on side `s`: its own, or the table's there */
 function cellSide(t: Table, c: RowCell, s: 'top' | 'bottom' | 'left' | 'right', firstRow: boolean, lastRow: boolean, cols: number): Border | null | undefined {
   if (c.cell.borders[s] !== undefined) return c.cell.borders[s];
@@ -900,39 +1040,56 @@ function cellSide(t: Table, c: RowCell, s: 'top' | 'bottom' | 'left' | 'right', 
  *  table's below its last row; `next`, the border above the row after */
 interface RowBands { top: number; bottom: number; next: number }
 
+/** A row's notes and those on its lowest line, needed only for a row
+ *  that could fit. Reading the whole continuation at each page break
+ *  would visit the same lines once for every page before them. */
+function rowNotes(cells: RowCell[]) {
+  const notes: NoteRef[] = [];
+  const ends: { y: number; notes: NoteRef[] }[] = [];
+  let lowest = 0;
+  for (const c of cells) {
+    let y = 0;
+    let lastY: number | undefined;
+    let lastNotes: NoteRef[] | undefined;
+    for (let i = c.from; i < c.items.length; i++) {
+      const it = c.items[i];
+      if ('height' in it) y += it.height;
+      if (it.type === 'line' || it.type === 'row') {
+        pushAll(notes, it.notes);
+        // A nested table's references may be anywhere in its last row.
+        lastY = y;
+        lastNotes = it.type === 'line' ? it.notes : undefined;
+      }
+    }
+    if (lastY !== undefined) {
+      lastY += c.cell.margins.top;
+      lowest = Math.max(lowest, lastY);
+      if (lastNotes?.length) ends.push({ y: lastY, notes: lastNotes });
+    }
+  }
+  const endNotes: NoteRef[] = [];
+  for (const end of ends) if (end.y >= lowest - 0.01) pushAll(endNotes, end.notes);
+  return { notes, endNotes };
+}
+
 /** A table row's item, which a page break can split between two of its lines */
 function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, firstRow: boolean, lastRow: boolean, header: boolean,
   cantSplit: boolean, fixed: Table['rows'][number]['height'], headers: Item[], bands: RowBands): Item & { type: 'row' } {
   const borders = bands.top + bands.bottom;
-  let height = maxOf(cells.map(c => heightOf(c.items) + c.cell.margins.top + c.cell.margins.bottom), 0) + borders;
+  let height = maxOf(cells.map(c => c.height + c.cell.margins.top + c.cell.margins.bottom), 0) + borders;
   if (fixed) height = fixed.rule === 'exact' ? fixed.value : Math.max(height, fixed.value);
-  const notes: NoteRef[] = [];
-  for (const c of cells) for (const it of c.items) if (it.type === 'line' || it.type === 'row') pushAll(notes, it.notes);
-  // Where each cell's text ends: the foot of its last line, without the space after it
-  const lastText = (c: RowCell) => {
-    let i = c.items.length - 1;
-    while (i >= 0 && c.items[i].type !== 'line' && c.items[i].type !== 'row') i--;
-    return i;
-  };
-  const textEnd = (c: RowCell) => c.cell.margins.top + heightOf(c.items.slice(0, lastText(c) + 1));
-  // (of the cells with text: an empty one's margin isn't text below the others')
-  const lowest = maxOf(cells.filter(c => lastText(c) >= 0).map(textEnd), 0);
-  const endNotes: NoteRef[] = [];
-  for (const c of cells) {
-    // (a nested table's last row, whose references may be anywhere in it: none)
-    const last = c.items[lastText(c)];
-    if (last?.type === 'line' && textEnd(c) >= lowest - 0.01) pushAll(endNotes, last.notes);
-  }
+  let refs: ReturnType<typeof rowNotes> | undefined;
   const draw: Draw = (ctx, x0, y0) => {
     for (const c of cells) {
       const cx = x0 + offset + c.x;
       if (c.cell.shading) rect(ctx, cx, y0, c.w, height, c.cell.shading);
       let y = y0 + bands.top + c.cell.margins.top;
       if (c.cell.vAlign !== 'top') {
-        const free = height - borders - c.cell.margins.top - c.cell.margins.bottom - heightOf(c.items);
+        const free = height - borders - c.cell.margins.top - c.cell.margins.bottom - c.height;
         y += c.cell.vAlign === 'center' ? free / 2 : free;
       }
-      for (const it of c.items) {
+      for (let i = c.from; i < c.items.length; i++) {
+        const it = c.items[i];
         if ((it.type === 'line' || it.type === 'row' || it.type === 'gap') && it.draw) it.draw(ctx, cx + c.cell.margins.left, y);
         if ('height' in it) y += it.height;
       }
@@ -957,20 +1114,19 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
     let moved = false, kept = false;
     for (const c of cells) {
       const room = available - bands.top - below - c.cell.margins.top - c.cell.margins.bottom;
-      let used = 0, n = 0;
+      let used = 0, n = c.from;
       while (n < c.items.length) {
         const it = c.items[n];
         const h = 'height' in it ? it.height : 0;
         if (used + h > room + 0.01) break;
+        if (it.type === 'line' || it.type === 'row') kept = true;
         used += h;
         n++;
       }
       if (n < c.items.length) moved = true;
-      if (c.items.slice(0, n).some(it => it.type === 'line' || it.type === 'row')) kept = true;
-      const rest = c.items.slice(n);
-      while (rest.length && rest[0].type === 'gap') rest.shift();
-      firstCells.push({ ...c, items: c.items.slice(0, n) });
-      restCells.push({ ...c, items: rest });
+      firstCells.push({ ...c, items: c.items.slice(c.from, n), from: 0, height: used });
+      for (let gap = c.items[n]; gap?.type === 'gap'; gap = c.items[++n]) used += gap.height;
+      restCells.push({ ...c, from: n, height: n === c.items.length ? 0 : c.height - used });
     }
     if (!moved || !kept) return undefined;
     return [
@@ -978,7 +1134,11 @@ function rowItem(t: Table, cells: RowCell[], cols: number, offset: number, first
       rowItem(t, restCells, cols, offset, false, lastRow, header, false, fixed?.rule === 'atLeast' ? undefined : fixed, headers, { ...bands, top: Math.max(bands.top, below, restTop) }),
     ];
   };
-  return { type: 'row', height, draw, keep: header, notes, endNotes, header, headers, split };
+  return {
+    type: 'row', height, draw, keep: header, header, headers, split,
+    get notes() { return (refs ??= rowNotes(cells)).notes; },
+    get endNotes() { return (refs ??= rowNotes(cells)).endNotes; },
+  };
 }
 
 // --- Pagination ---
@@ -1370,10 +1530,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       return moved.map(m => m.item);
     };
 
-    // The items to place, in order; placing one may put items back before the rest
+    // Next item last, so putting a line back at each page break or
+    // replacing a paragraph in a new column never moves the rest of the section.
     let queue: Item[] = [];
-    let next = 0;
-    const putBack = (items: Item[]) => { spliceAll(queue, next, 0, items); };
+    const putBack = (items: Item[]) => {
+      for (let i = items.length - 1; i >= 0; i--) queue.push(items[i]);
+    };
 
     /** Where each table starts: its page and column */
     const tableStart = new Map<Item[], { page: number; col: number }>();
@@ -1439,9 +1601,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           if (item.type === 'line' && item.rewrap && Math.abs(item.rewrap.width - column().width) > 0.01) {
             const fresh = item.rewrap.again(column().width);
             if (fresh) {
-              let end = next;
-              while (end < queue.length && 'of' in queue[end] && (queue[end] as { of?: Paragraph }).of === item.of) end++;
-              spliceAll(queue, next, end - next, fresh);
+              while (queue.length) {
+                const next = queue[queue.length - 1];
+                if (!('of' in next) || next.of !== item.of) break;
+                queue.pop();
+              }
+              putBack(fresh);
               // At a column's top, where the paragraph set again ends in one
               // line, widow control brings the line before it from the last
               // column, with the lines kept with that one
@@ -1486,8 +1651,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
           // A row (or part) fits with its notes' starts only where it ends at
           // their references, as LibreOffice gives a note the room below its
           // reference rather than more of the row
-          const rowFits = (row: Item & { type: 'row' }) => fits(row.height, row.notes)
-            || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && rowFitsNoteStarts(row);
+          const rowFits = (row: Item & { type: 'row' }) => page.y + row.height <= bodyBottom() + 0.01
+            && (fits(row.height, row.notes)
+              || row.notes.every(r => r.note !== 'footnote' || row.endNotes.includes(r)) && rowFitsNoteStarts(row));
           if (item.type === 'row' ? rowFits(item) && !page.carry.length : fits(item.height, item.notes) && !page.carry.length
             || item.closing && hasContent()
             || fitsNoteStarts(item)) {
@@ -1502,9 +1668,12 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
             // first part fits beside its notes. In a column with nothing else, the split without notes
             // stands, its notes continuing on the next page.
             const partFits = (p: [Item, Item] | undefined) => !!p && p[0].type === 'row' && rowFits(p[0]);
-            const bare = item.split(limit() - page.y);
-            // (where the whole row fits without its notes, start just short of all of it)
-            let parts = bare ?? item.split(item.height - 0.5);
+            const room = limit() - page.y;
+            const bare = item.split(room);
+            // Try just short of the whole row only if that much could fit.
+            // With no room for even one line, stepping back from the end
+            // tried every line of a tall row before moving to a fresh page.
+            let parts = bare ?? (item.height - 0.5 <= room ? item.split(item.height - 0.5) : undefined);
             while (parts && !partFits(parts)) {
               // One boundary earlier: a first part a little shorter than this one
               const smaller = item.split(heightOf([parts[0]]) - 0.5);
@@ -1550,10 +1719,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
       const items = layout.items(section.blocks, width);
       if (index === model.sections.length - 1) pushAll(items, layout.endnoteItems(width));
       if (index === 0) newPage(section, true);
-      else items.unshift({ type: 'section', section });
-      queue = items;
-      next = 0;
-      while (next < queue.length) place(queue[next++]);
+      queue = items.reverse();
+      if (index > 0) queue.push({ type: 'section', section });
+      while (queue.length) place(queue.pop()!);
     });
     // Footnotes still to show continue at the next columns' feet, and pages of their own
     while (page.carry.length) nextColumn(true);
@@ -1570,6 +1738,18 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
   // Draw: body, footnotes, headers and footers
   const total = pages.length;
   let number = 0;
+  // Each header and footer, but one too large to lay out and draw on every
+  // page (see MAX_HEADER_FOOTER_SIZE)
+  const tooLarge = new Map<Block[], boolean>();
+  const drawable = (blocks: Block[] | undefined) => {
+    if (!blocks) return undefined;
+    let large = tooLarge.get(blocks);
+    if (large === undefined) {
+      tooLarge.set(blocks, large = tooLargeForEachPage(blocks));
+      if (large) layout.warnings.add('A header or footer is too large to draw on every page; the PDF leaves it out');
+    }
+    return large ? undefined : blocks;
+  };
   pages.forEach(p => {
     const s = p.section;
     const pdfPage = doc.addPage([s.width, s.height]);
@@ -1597,9 +1777,9 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     number = p.sectionPage === 1 && s.pageNumberStart !== undefined ? s.pageNumberStart : number + 1;
     const first = p.sectionPage === 1 && s.titlePage;
     const even = model.evenAndOddHeaders && number % 2 === 0;
-    const header = first ? s.headers.first : even ? s.headers.even : s.headers.default;
-    const footer = first ? s.footers.first : even ? s.footers.even : s.footers.default;
-    const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), totalPages: total };
+    const header = drawable(first ? s.headers.first : even ? s.headers.even : s.headers.default);
+    const footer = drawable(first ? s.footers.first : even ? s.footers.even : s.footers.default);
+    const opts = { pageNumber: formatNumber(number, s.pageNumberFormat), decimalPageNumber: String(number), totalPages: total };
     if (header) {
       let y = s.margins.header;
       for (const it of layout.items(header, contentWidth(s), opts)) {

@@ -1,4 +1,4 @@
-import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun } from './html-table-parser';
 
 /**
  * RFC 4180-compliant CSV/TSV parser.
@@ -23,73 +23,48 @@ export function parseCsv(content: string, delimiter: string): string[][] {
   };
 
   while (i < content.length) {
-    // Skip \r in CRLF
-    if (content[i] === '\r') {
-      i++;
-      continue;
-    }
-
     if (content[i] === '"') {
       // Quoted field
       i++; // skip opening quote
-      let field = '';
+      // Built of slices up to each quote, not a character at a time, whose
+      // string takes some 35 times the field's length
+      const parts: string[] = [];
       while (i < content.length) {
-        if (content[i] === '"') {
-          if (i + 1 < content.length && content[i + 1] === '"') {
-            // Escaped quote
-            field += '"';
-            i += 2;
-          } else {
-            // End of quoted field
-            i++; // skip closing quote
-            break;
-          }
+        const quote = content.indexOf('"', i);
+        if (quote === -1) {
+          parts.push(content.slice(i));
+          i = content.length;
+          break;
+        }
+        parts.push(content.slice(i, quote));
+        if (quote + 1 < content.length && content[quote + 1] === '"') {
+          // Escaped quote
+          parts.push('"');
+          i = quote + 2;
         } else {
-          field += content[i];
-          i++;
+          // End of quoted field
+          i = quote + 1; // skip closing quote
+          break;
         }
       }
-      pushField(field);
-      // After a quoted field, expect delimiter or newline or end
-      if (i < content.length && content[i] === '\r') i++;
-      if (i < content.length && content[i] === delimiter) {
-        i++; // skip delimiter
-      } else if (i < content.length && content[i] === '\n') {
-        i++; // skip newline
-        rows.push(row);
-        row = [];
-      } else {
-        // end of input — handled after loop
-      }
+      pushField(parts.join(''));
     } else {
       // Unquoted field — read until delimiter or newline
-      let field = '';
-      while (i < content.length && content[i] !== delimiter && content[i] !== '\n' && content[i] !== '\r') {
-        field += content[i];
-        i++;
-      }
-      pushField(field);
-      if (i < content.length && content[i] === '\r') i++;
-      if (i < content.length && content[i] === delimiter) {
-        i++; // skip delimiter
-      } else if (i < content.length && content[i] === '\n') {
-        i++; // skip newline
-        rows.push(row);
-        row = [];
-      }
+      const start = i;
+      while (i < content.length && content[i] !== delimiter && content[i] !== '\n' && content[i] !== '\r') i++;
+      pushField(content.slice(start, i));
     }
-  }
-
-  // Push last row if it has content.
-  // Suppress only if it's a single empty-string field caused by a trailing newline.
-  if (row.length > 0) {
-    const isTrailingNewline = row.length === 1 && row[0] === '' && rows.length > 0
-      && (content.endsWith('\n') || content.endsWith('\r\n'));
-    if (!isTrailingNewline) {
+    if (content[i] === delimiter) {
+      i++;
+      // A delimiter at the end opens one last, empty field.
+      if (i === content.length) pushField('');
+    } else if (content[i] === '\r' || content[i] === '\n') {
+      i += content[i] === '\r' && content[i + 1] === '\n' ? 2 : 1;
       rows.push(row);
+      row = [];
     }
   }
-
+  if (row.length) rows.push(row);
   return rows;
 }
 
@@ -98,9 +73,11 @@ export function parseCsv(content: string, delimiter: string): string[][] {
  * Cell content is stored as raw text. Newlines within cells become hardbreak runs.
  */
 export function csvToHtmlTableMeta(rows: string[][], headerCount: number): HtmlTableMeta {
+  const countBreaks = embedLineBreaks();
   const tableRows: HtmlTableRow[] = rows.map((row, rowIdx) => {
     const cells: HtmlTableCell[] = row.map(cellText => {
-      const lines = cellText.split('\n');
+      countBreaks(cellText);
+      const lines = cellText.split(/\r\n?|\n/);
       const runs: HtmlTableRun[] = [];
       for (let i = 0; i < lines.length; i++) {
         if (i > 0) {

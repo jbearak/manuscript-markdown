@@ -11,13 +11,16 @@
 // VS Code's preview opens at that line (a relative href with an #L<line>
 // fragment, resolved against the document's folder).
 
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
+import { LruCache } from '../lru-cache';
+import { isForeignNetworkPath } from '../network-path';
+import { readRegularFileSync } from '../regular-file';
 import { dirname, isAbsolute, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
-import { bibliographyCandidatePaths } from '../bibliography-paths';
+import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
-  bibliographyShown, citationShown, citationStyleName, citationStyleRevision, createCitationEngineLocal, escapeHtmlText, missingKeyNote,
-  type CitationCluster, type CitationShown, type CiteprocEngine,
+  bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
+  type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
 import { parseFrontmatter } from '../frontmatter';
@@ -115,7 +118,8 @@ export function readBibliographyFile(docPath: string, bibliography: string | und
   const candidates = bibliography ? bibliographyCandidatePaths(bibliography, dirname(docPath), workspaceRoot) : [];
   candidates.push(getOutputBasePath(docPath) + '.bib');
   for (const path of candidates) {
-    if (!existsSync(path)) continue;
+    // Not one on another machine, whose read would connect to it
+    if (isForeignNetworkPath(path, docPath) || !existsSync(path)) continue;
     const text = readCached(path);
     if (text !== undefined) return { path, text };
   }
@@ -138,7 +142,7 @@ function readCached(path: string): string | undefined {
       fileCache.set(path, cached);
       return cached.text;
     }
-    const text = readFileSync(path, 'utf8');
+    const text = readRegularFileSync(path, MAX_BIBLIOGRAPHY_BYTES).toString('utf8');
     fileCache.delete(path);
     fileCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, text });
     // As many as the other caches keep, so the text of every .bib file a
@@ -166,7 +170,7 @@ const engineCache = new Map<string, { engine?: CiteprocEngine }>();
 interface EngineRendered {
   keys: string;
   bibliography?: Array<{ keys: string[]; html: string }>;
-  fields: Map<string, CitationShown>;
+  fields: LruCache<string, { field: CitationShown; chars: number }>;
 }
 const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
 const MAX_FIELDS = 10_000;
@@ -179,7 +183,7 @@ export function previewCitationPrescans(): number {
 
 /** What tells one citation's field from another's */
 function clusterKey(cluster: CitationCluster): string {
-  return JSON.stringify([cluster.keys, cluster.locators && [...cluster.locators], cluster.suppressAuthorKeys && [...cluster.suppressAuthorKeys], cluster.prefixes]);
+  return JSON.stringify([cluster.keys, cluster.modifiers]);
 }
 
 function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
@@ -217,7 +221,9 @@ function parsedBibliography(text: string): { entries: Map<string, BibtexEntry>; 
     let at = 0;
     // The ranges are in the text's order, so each line count goes on from the last
     for (const range of [...ranges].sort((a, b) => a.keyStart - b.keyStart)) {
-      for (; at < range.keyStart; at++) if (text.charCodeAt(at) === 10) line++;
+      for (; at < range.keyStart; at++) {
+        if (text[at] === '\n' || (text[at] === '\r' && text[at + 1] !== '\n')) line++;
+      }
       // The last, whose entry the parser keeps
       keyLines.set(range.key, line);
     }
@@ -303,7 +309,9 @@ export function previewCitations(
       const keys = registered ??= JSON.stringify(scan().citedKeys);
       if (renderedCache.get(made)?.keys !== keys) {
         made.updateItems(scan().citedKeys);
-        renderedCache.set(made, { keys, fields: new Map() });
+        // An engine survives edits. Limit the text of fields edited away
+        // too, as a few long fields can outweigh thousands of short ones.
+        renderedCache.set(made, { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) });
       }
     }
     return made;
@@ -326,12 +334,11 @@ export function previewCitations(
     const rendered = clusterEngine && renderedCache.get(clusterEngine);
     if (!rendered) return citationShown(cluster, entries, clusterEngine);
     const key = clusterKey(cluster);
-    let field = rendered.fields.get(key);
-    if (!field) {
-      // Started over where the citations edited away since outnumber any document's
-      if (rendered.fields.size >= MAX_FIELDS) rendered.fields.clear();
-      rendered.fields.set(key, field = citationShown(cluster, entries, clusterEngine));
-    }
+    const cached = rendered.fields.get(key);
+    if (cached) return cached.field;
+    const field = citationShown(cluster, entries, clusterEngine);
+    const chars = key.length + (field.fieldHtml?.length ?? 0) + (field.missingText?.length ?? 0);
+    if (chars <= MAX_DOCUMENT_CITATION_TEXT) rendered.fields.set(key, { field, chars });
     return field;
   };
   return {
@@ -401,6 +408,8 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     const absPath = resolveFileEntryPath(file.filePath, dirname(citations.bibPath!));
     const reveal = citations.actions?.revealLabel;
     const name = '<span class="manuscript-markdown-citation-file">' + escapeHtmlText(fileEntryDisplayName(file)) + ' — ';
+    // Not looked for on another machine, which looking would connect to
+    if (isForeignNetworkPath(absPath, citations.bibPath)) return name + 'on another machine</span>';
     // Neither link would work for a file that isn't there
     if (!existsSync(absPath)) return name + 'not found</span>';
     return name
@@ -415,10 +424,39 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     + files.join('') + '</span>';
 }
 
-/** The popup of a citation of `keys` (see the module's comment) */
-function popupHtml(keys: string[], citations: PreviewCitations): string {
+/** The most characters all of a document's citation popups may take. Each
+ *  citation holds a copy of each of its entries, so one long entry (a .bib
+ *  may be 64 MB) cited thousands of times would write gigabytes; a citation
+ *  past it shows no popup */
+export const MAX_DOCUMENT_POPUP_CHARS = 16_000_000;
+
+/** What one render's popups share: each key's item, made once, as each
+ *  looks for its entry's attached files, and the characters popups may
+ *  still take (MAX_DOCUMENT_POPUP_CHARS) */
+export interface CitationPopups {
+  items: Map<string, string>;
+  left: number;
+  /** The citation text they may still show, as export's (see MAX_DOCUMENT_CITATION_TEXT) */
+  text: CitationTextBudget;
+}
+
+export function citationPopups(): CitationPopups {
+  return { items: new Map(), left: MAX_DOCUMENT_POPUP_CHARS, text: citationTextBudget() };
+}
+
+/** The popup of a citation of `keys` (see the module's comment), or none
+ *  where it would take more than `popups` has left */
+function popupHtml(keys: string[], citations: PreviewCitations, popups: CitationPopups): string {
   const bibName = citations.bibPath ? citations.bibPath.split(/[\\/]/).pop()! : undefined;
-  const items = [...new Set(keys)].map(key => {
+  const item = (key: string): string => {
+    let made = popups.items.get(key);
+    if (made === undefined) {
+      made = itemHtml(key);
+      popups.items.set(key, made);
+    }
+    return made;
+  };
+  const itemHtml = (key: string): string => {
     const entry = citations.entryHtml.get(key);
     const line = citations.keyLines.get(key);
     const found = citations.entries.has(key);
@@ -437,20 +475,26 @@ function popupHtml(keys: string[], citations: PreviewCitations): string {
       : '';
     const links = found ? entryLinksHtml(citations.entries.get(key)!, citations) : '';
     return '<span class="manuscript-markdown-citation-item">' + text + source + links + '</span>';
-  });
-  return '<span class="manuscript-markdown-citation-popup" aria-hidden="true">' + items.join('') + '</span>';
+  };
+  const items = [...new Set(keys)].map(item);
+  const open = '<span class="manuscript-markdown-citation-popup" aria-hidden="true">';
+  const length = items.reduce((n, html) => n + html.length, open.length + '</span>'.length);
+  if (length > popups.left) return '';
+  popups.left -= length;
+  return open + items.join('') + '</span>';
 }
 
 /** A citation's HTML: what the engine shows of it (see citationShown), as
  *  Word shows it, with its popup */
-export function citationHtml(cluster: CitationCluster, citations: PreviewCitations): string {
-  const shown = citations.shown(cluster);
+export function citationHtml(cluster: CitationCluster, citations: PreviewCitations, popups: CitationPopups = citationPopups()): string {
+  const field = popups.text.left === 0 ? citationShown(cluster, citations.entries, undefined, true) : citations.shown(cluster);
+  const shown = citationShownWithin(field, popups.text);
   let html = shown.fieldHtml ?? '';
   // Escaped as the host's text renderer escapes text
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);
   const keys = cluster.keys ?? [];
   if (keys.length === 0) return html;
-  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + popupHtml(keys, citations) + '</span>';
+  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + popupHtml(keys, citations, popups) + '</span>';
 }
 
 /** The bibliography's HTML, as export writes it: its entries, where the

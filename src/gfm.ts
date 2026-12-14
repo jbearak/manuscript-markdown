@@ -22,6 +22,15 @@ export function isGfmDisallowedRawHtml(html: string): boolean {
   return !!tagName && DISALLOWED_RAW_HTML_TAGS.has(tagName);
 }
 
+const DISALLOWED_RAW_HTML_TAG_RE = new RegExp('<(?=\\/?(?:' + [...DISALLOWED_RAW_HTML_TAGS].join('|') + ')(?:[\\s/>]|$))', 'gi');
+
+/** Raw HTML with the < of each disallowed tag in it escaped, as GFM's
+ *  tagfilter writes it, not the first tag's alone, so <div><textarea> shows
+ *  the textarea's tag as text */
+export function filterGfmDisallowedTags(html: string): string {
+  return html.replace(DISALLOWED_RAW_HTML_TAG_RE, () => '&lt;');
+}
+
 /** Whether an inline HTML tag, as markdown-it reads one, is a line break,
  *  `<br>`, `<br/>` or `<br />`, which export writes as Word's and the
  *  preview counts as no text a table row shows. Another tag export can't

@@ -212,6 +212,11 @@ describe('overlapsCodeRegion', () => {
 	test('adjacent range (start == region.end) does not overlap', () => {
 		expect(overlapsCodeRegion(7, 9, regions)).toBe(false);
 	});
+	test('finds a range in a span that holds a fenced block, which nests in it', () => {
+		const nested = '`a\n\n~~~\ncode\n~~~\n\n{++added++}`';
+		const at = nested.indexOf('{++');
+		expect(overlapsCodeRegion(at, at + 11, computeCodeRegions(nested))).toBe(true);
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -475,4 +480,41 @@ describe('inline code spans of unclosed backtick runs', () => {
 		expect(computeCodeRegions(text(50))).toEqual([]);
 		expect(fastestRun(() => computeCodeRegions(text(1600)))).toBeLessThan(200);
 	}, 60000);
+});
+
+describe('overlapsCodeRegion', () => {
+	test('agrees with a scan of every region, empty ranges included', () => {
+		let seed = 1;
+		const rand = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+		for (let trial = 0; trial < 500; trial++) {
+			const regions: { start: number; end: number }[] = [];
+			let at = 0;
+			for (let k = rand(6); k > 0; k--) {
+				const start = at + rand(5);
+				const end = start + 1 + rand(5);
+				regions.push({ start, end });
+				at = end;
+			}
+			for (let start = 0; start < at + 3; start++) {
+				for (let end = start; end < start + 6; end++) {
+					const scan = regions.some(r => start < r.end && end > r.start);
+					expect(overlapsCodeRegion(start, end, regions)).toBe(scan);
+				}
+			}
+		}
+	});
+
+	test('takes linear time over a document with a region on each line', () => {
+		// The language server checks each line: a scan from the first region
+		// for each was quadratic
+		const text = '`a` b\n'.repeat(100_000);
+		const regions = computeCodeRegions(text);
+		const t0 = performance.now();
+		let offset = 0;
+		for (const line of text.split('\n')) {
+			overlapsCodeRegion(offset, offset + line.length, regions);
+			offset += line.length + 1;
+		}
+		expect(performance.now() - t0).toBeLessThan(1000);
+	});
 });

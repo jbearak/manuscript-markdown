@@ -1,25 +1,31 @@
+import { LruCache } from '../lru-cache';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { BibtexEntry, BibtexSourceRange, parseBibtexWithRaw, stripOuterBraces } from '../bibtex-parser';
+import { BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } from '../citation-syntax';
-import { computeCodeRegions, isInsideCodeRegion, type CodeRegion } from '../code-regions';
-import { Frontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
+import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
+import { commentEnds } from '../inline-html-comments';
+import { citationSpanAt, criticSpanAt } from '../inline-syntax';
+import { isEscapedAt } from '../math-delimiters';
+import { citationTextParser } from '../md-to-docx-parse';
+import { documentCodeRegions, noteLinks, readDocumentParts } from './notes-as-text';
+import { Frontmatter, maskFrontmatter, normalizeBibPath, parseFrontmatter } from '../frontmatter';
 import { scanCrossRefs } from './crossref-language';
+import { isForeignNetworkPath } from '../network-path';
 
 // --- Implementation notes ---
 // - BibTeX key offsets: locate keys starting after opening `{`, not first substring match
 //   in whole header
-// - Local scan bounds: findCitekeyAtOffset() must not stop at newlines inside bracketed
-//   citations; use nearest unclosed `[` and matching `]` for multi-line grouped citations
 // - Bib reverse-map recovery: on .bib create/change, recheck open markdown docs not yet
 //   in docToBibMap and backfill
 
 const realpathNativeAsync = promisify(fs.realpath.native);
 
-/** The next match at or after `from` of /\[[^\]]*@[^\]]*]/: a [, the
+/** The next match at or after `from` of /\[[^\]]*@[^\]]*]/: an unescaped [, the
  *  first ] after it, and an @ between them, as [start, end) or undefined.
  *  A linear scan, as that regex, tried from each [, took cubic time on a
  *  run of [@ with no ]. Where a [ has no @ before its ], no [ before that ]
@@ -28,6 +34,11 @@ function nextCitationSegment(text: string, from: number): [number, number] | und
 	let open = text.indexOf('[', from);
 	let at = -2;
 	while (open !== -1) {
+		// CommonMark §2.4. An escaped opener can't claim a later citation.
+		if (isEscapedAt(text, open)) {
+			open = text.indexOf('[', open + 1);
+			continue;
+		}
 		const close = text.indexOf(']', open + 1);
 		if (close === -1) return undefined;
 		// The first @ after this [, looked up again only once it's behind
@@ -37,77 +48,25 @@ function nextCitationSegment(text: string, from: number): [number, number] | und
 	}
 	return undefined;
 }
-// A segment over more than one line, which export can read as more than one
-// block, as across a blank line, a heading or a blockquote's markers, has
-// its keys read as the server read every key before it read them as export
-// does: each @'s run of letters, digits, _, : and -
-const LINE_END_RE = /[\r\n]/;
-const CITEKEY_RE = /@([A-Za-z0-9_:-]+)/g;
 
-/** The [ of the citation that ends at the ] at `close` in `scanText`, of
- *  the [s from `start`, as export's citationEnd tries them: the first where
- *  the text after it starts with an @ or a -@, or has no other [ before the
- *  ], so in `[text [@smith2020]` the inner one. No [ the segment's regex
- *  reads has a ] after it before `close`, so each citation export reads
- *  from one ends there too. */
-function citationOpen(scanText: string, start: number, close: number): number {
+/** The start of a citation's text on this line. As in export's
+ *  citationEnd, a [ before another [ only opens the citation if an @ or
+ *  -@ immediately follows it. Thus [text [@smith] cites smith, while
+ *  [@smith, see [@other]] has a [ in the locator. */
+function citationStart(line: string, start: number): number {
 	let at = start;
-	for (;;) {
-		if (/^-?@/.test(scanText.slice(at + 1, at + 3))) return at;
-		const next = scanText.indexOf('[', at + 1);
-		if (next === -1 || next > close) return at;
-		at = next;
+	while (!/^-?@/.test(line.slice(at, at + 2))) {
+		const next = line.indexOf('[', at);
+		if (next === -1) break;
+		at = next + 1;
 	}
+	return at;
 }
 
-/** Replace all characters inside code regions with spaces, preserving offsets. */
-function blankCodeRegions(text: string, regions: CodeRegion[]): string {
-	if (regions.length === 0) return text;
-	const chars = text.split('');
-	for (const r of regions) {
-		for (let i = r.start; i < r.end && i < chars.length; i++) {
-			chars[i] = ' ';
-		}
-	}
-	return chars.join('');
-}
-
-export class LruCache<K, V> {
-	private map = new Map<K, V>();
-	constructor(private maxSize: number) {}
-
-	get size(): number {
-		return this.map.size;
-	}
-
-	get(key: K): V | undefined {
-		const v = this.map.get(key);
-		if (v !== undefined) {
-			this.map.delete(key);
-			this.map.set(key, v);
-		}
-		return v;
-	}
-
-	set(key: K, value: V): void {
-		this.map.delete(key);
-		this.map.set(key, value);
-		if (this.map.size > this.maxSize) {
-			const first = this.map.keys().next().value;
-			if (first !== undefined) this.map.delete(first);
-		}
-	}
-
-	delete(key: K): void {
-		this.map.delete(key);
-	}
-
-	clear(): void {
-		this.map.clear();
-	}
-}
+export { LruCache } from '../lru-cache';
 
 export const canonicalCache = new LruCache<string, string>(256);
+let canonicalVersion = 0;
 
 
 export interface CitekeyUsage {
@@ -124,7 +83,9 @@ export interface CompletionContextAtOffset {
 
 export interface ParsedBibData {
 	filePath: string;
-	text: string;
+	/** Line offsets for the exact snapshot that supplied the key offsets.
+	 * The server resolves the URI for each request separately. */
+	positions: Pick<TextDocument, 'positionAt' | 'offsetAt'>;
 	entries: Map<string, BibtexEntry>;
 	/** Every delimited entry occurrence, in source order — see
 	 *  `BibtexSourceRange`. Repeated keys appear once per occurrence.
@@ -151,23 +112,58 @@ export function uriToFsPath(uri: string): string | undefined {
 export function fsPathToUri(fsPath: string): string {
 	return pathToFileURL(fsPath).toString();
 }
+
+/** Bound retries when edits keep invalidating a pending editor or disk lookup. */
+export const MAX_LOOKUP_ATTEMPTS = 3;
+
+/** Share even the first walk of the open editors across concurrent requests. */
+export interface OpenDocumentIndex {
+	/** Changes when documents or their paths change, even during a lookup. */
+	readonly membershipVersion?: number;
+	indexedVersion?: number;
+	byPath?: Promise<Map<string, string>>;
+}
+
 /** The open document at `fsPath`, by its path and not its URI's text: the
  *  client's URI need not be the one fsPathToUri makes, as VS Code's
  *  `file:///c%3A/…` for `C:\…` on Windows, or `%3A` for a `:` in a name. */
 export async function findOpenDocumentForPath<T extends { uri: string }>(
 	documents: { get(uri: string): T | undefined; all(): T[] },
 	fsPath: string,
+	index: OpenDocumentIndex = {},
 ): Promise<T | undefined> {
-	const exact = documents.get(fsPathToUri(fsPath));
-	if (exact) {
-		return exact;
-	}
-	const canonical = await canonicalizeFsPathAsync(fsPath);
-	for (const doc of documents.all()) {
-		const docPath = uriToFsPath(doc.uri);
-		if (docPath && (await canonicalizeFsPathAsync(docPath)) === canonical) {
-			return doc;
+	const exactUri = fsPathToUri(fsPath);
+	// Keep only URIs. The first alias in editor order wins unless the
+	// exact URI is open. Always get the current document from the server.
+	async function pathsOf(version: number | undefined) {
+		const paths = new Map<string, string>();
+		for (const { uri } of documents.all()) {
+			const docPath = uriToFsPath(uri);
+			if (!docPath) continue;
+			const key = await canonicalizeFsPathAsync(docPath);
+			if (version !== index.membershipVersion) break;
+			if (!paths.has(key)) paths.set(key, uri);
 		}
+		return paths;
+	}
+	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
+		const version = index.membershipVersion;
+		const exact = documents.get(exactUri);
+		if (exact) return exact;
+		const canonical = await canonicalizeFsPathAsync(fsPath);
+		if (version !== index.membershipVersion) continue;
+		if (!index.byPath || index.indexedVersion !== version) {
+			index.indexedVersion = version;
+			index.byPath = pathsOf(version);
+		}
+		const paths = await index.byPath;
+		if (version !== index.membershipVersion) continue;
+		const uri = paths.get(canonical);
+		if (!uri) return undefined;
+		const doc = documents.get(uri);
+		if (doc) return doc;
+		// A caller without a version can still close the first alias.
+		index.byPath = undefined;
 	}
 	return undefined;
 }
@@ -190,6 +186,7 @@ export async function canonicalizeFsPathAsync(fsPath: string): Promise<string> {
 	const resolvedPath = path.resolve(fsPath);
 	const cached = canonicalCache.get(resolvedPath);
 	if (cached !== undefined) return cached;
+	const version = canonicalVersion;
 	let value = resolvedPath;
 	try {
 		value = await realpathNativeAsync(value);
@@ -200,11 +197,14 @@ export async function canonicalizeFsPathAsync(fsPath: string): Promise<string> {
 	if (process.platform === 'win32' || process.platform === 'darwin') {
 		value = value.toLowerCase();
 	}
-	canonicalCache.set(resolvedPath, value);
+	// A watched change during realpath invalidates the open editor index.
+	// Its next build must not find the old path in this cache.
+	if (version === canonicalVersion) canonicalCache.set(resolvedPath, value);
 	return value;
 }
 
 export function invalidateCanonicalCache(fsPath: string): void {
+	canonicalVersion++;
 	canonicalCache.delete(path.resolve(fsPath));
 }
 
@@ -233,144 +233,163 @@ function outsideLiterals(usages: CitekeyUsage[], literals: Array<[number, number
 }
 
 export function scanCitationUsages(text: string): CitekeyUsage[] {
-	// Neutralize code regions so the bracket regex can't start matching from
-	// inside a code span (e.g. `[ ` [@a] — the `[` inside backticks must not
-	// anchor a bracket group that extends past the code span).
-	return outsideLiterals(scanBlankedCitationUsages(blankCodeRegions(text, computeCodeRegions(text))), literalCitations(text));
-}
-
-/** The keys main read in a segment's text, `inner`, from `offset`, over
- *  more than one line (see LINE_END_RE) */
-function multilineUsages(inner: string, offset: number): CitekeyUsage[] {
+	if (!text.includes('@')) return [];
 	const usages: CitekeyUsage[] = [];
-	let keyMatch: RegExpExecArray | null;
-	CITEKEY_RE.lastIndex = 0;
-	while ((keyMatch = CITEKEY_RE.exec(inner)) !== null) {
-		const key = keyMatch[1];
-		// A cross-reference's, which cites nothing
-		if (isCrossRefKey(key)) continue;
-		const keyStart = offset + keyMatch.index + 1;
-		usages.push({ key, keyStart, keyEnd: keyStart + key.length });
-	}
-	return usages;
+	let documentLinks: Record<string, unknown> | undefined;
+	readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
+		if (inNote && !source.includes('@')) return;
+		const { regions, scanText } = citationRegions(source, inNote);
+		if (!inNote) documentLinks = regions.linkDefinitions;
+		else regions.linkDefinitions = noteLinks(regions.linkDefinitions, documentLinks);
+		for (const { key, keyStart, keyEnd } of scanBlankedCitationUsages(source, regions, scanText)) {
+			usages.push({ key, keyStart: offset(keyStart), keyEnd: offset(keyEnd) });
+		}
+	});
+	return outsideLiterals(usages.sort((a, b) => a.keyStart - b.keyStart), literalCitations(text));
 }
 
-/** The citekeys in `scanText`, whose code regions are already blanked: in
- *  a segment on one line, as export reads them, and in one over more than
- *  one line, as `readMultiline` reads them, main's reading by default */
-function scanBlankedCitationUsages(
-	scanText: string,
-	readMultiline: (inner: string, offset: number) => CitekeyUsage[] = multilineUsages,
-): CitekeyUsage[] {
+function citationRegions(source: string, inNote: boolean) {
+	// A comment can quote backticks, and code can quote comment openers.
+	// Only the first opener counts. Inline HTML comments stop at block
+	// boundaries (CommonMark §§4.6, 6.6).
+	const comments: CodeRegion[] = [];
+	const inline = { src: source, posMax: source.length };
+	let ends: Int32Array | undefined;
+	const regions = computeMarkdownRegions(source, {
+		includeTables: true, inlineBlocks: 'separate', html: 'all', exportQuotes: inNote,
+		onInlineMarker(start, block) {
+			if (!block) return;
+			let end: number;
+			if (source[start] === '{') {
+				const span = criticSpanAt(inline, start);
+				if (span?.kind !== 'comment') return;
+				end = span.end;
+			} else {
+				if (!source.startsWith('<!--', start) || source.startsWith('<!-->', start) || source.startsWith('<!--->', start)) return;
+				const close = (ends ??= commentEnds(source))[start + 4];
+				if (close < 0 || close + 3 > block.end) return;
+				end = close + 3;
+			}
+			comments.push({ start, end });
+			return end;
+		},
+	});
+	const scanText = blankCodeRegions(source, [...regions.codeRegions, ...regions.htmlRegions, ...comments]);
+	return { regions, scanText };
+}
+
+/**
+ * A bracketed segment can span several blocks, even an unfinished citation
+ * followed by a heading and another citation. Keep finding keys on each
+ * line in that case. Read each line's items as export does, including
+ * punctuation and non-ASCII letters, with offsets in the original text.
+ */
+function scanBlankedCitationUsages(source: string, regions: ReturnType<typeof computeMarkdownRegions>, scanText: string): CitekeyUsage[] {
+	const md = citationTextParser();
+	const state = new md.inline.State(source, md, { references: regions.linkDefinitions }, []);
 	const usages: CitekeyUsage[] = [];
 	for (let found = nextCitationSegment(scanText, 0); found; found = nextCitationSegment(scanText, found[1])) {
-		const segment = scanText.slice(found[0], found[1]);
-		const segmentStart = found[0];
-		if (LINE_END_RE.test(segment)) {
-			for (const usage of readMultiline(segment.slice(1, -1), segmentStart + 1)) usages.push(usage);
-			continue;
+		const inner = scanText.slice(found[0] + 1, found[1] - 1);
+		const open = found[0] + citationStart(inner, 0);
+		const block = regionAt(open, regions.inlineBlocks);
+		// A link definition has no inline block of its own (CommonMark §4.7),
+		// so its own items aren't citations, but a bracket left open in it
+		// can run into a later block's: read on line by line, keeping only
+		// the items in an inline block.
+		// Ask export about a complete prefixed group, using its original
+		// text so a code span in the prefix still counts as formatting.
+		// Preserve the line-by-line recovery below across block boundaries.
+		if (block && found[1] <= block.end) {
+			if (isEscapedAt(source, open)) continue;
+			if (!/^-?@/.test(source.slice(open + 1, open + 3)) && citationSpanAt(state, open, false, true) !== found[1] - 1) continue;
 		}
-		// The citation's own [, which in `[text [@smith2020]` isn't the
-		// segment's first
-		const close = segmentStart + segment.length - 1;
-		const open = citationOpen(scanText, segmentStart, close);
-		const segmentOffset = open + 1;
-		// Each item's key as export reads it (see readCitationItem), where an
-		// @ marks it
-		const items = readCitationItems(scanText.slice(open + 1, close));
-		// A cross-reference's key cites nothing, nor does any other key in
-		// brackets with one, which are text (see crossRefAt)
-		if (items.some(item => item.markStart !== -1 && isCrossRefKey(item.key))) continue;
-		for (const item of items) {
-			if (item.markStart === -1 || !item.key) continue;
-			const keyStart = segmentOffset + item.itemStart + item.keyStart;
-			usages.push({
-				key: item.key,
-				keyStart,
-				keyEnd: keyStart + item.key.length,
-			});
+		let offset = found[0] + 1;
+		for (const line of inner.split(/[\r\n]/)) {
+			const start = offset;
+			offset += line.length + 1;
+			if (!line.includes('@')) continue;
+			// A continued line can begin with a blockquote's markers.
+			const lead = start === found[0] + 1 ? 0 : /^[ \t>]*/.exec(line)![0].length;
+			const from = citationStart(line, lead);
+			const items = readCitationItems(line.slice(from));
+			if (items.some(item => item.markStart !== -1 && isCrossRefKey(item.key))) continue;
+			for (const item of items) {
+				if (item.markStart === -1 || !item.key) continue;
+				const keyStart = start + from + item.itemStart + item.keyStart;
+				if (!block && !regionAt(keyStart, regions.inlineBlocks)) continue;
+				usages.push({ key: item.key, keyStart, keyEnd: keyStart + item.key.length });
+			}
 		}
 	}
-
 	return usages;
 }
 
-export function findUsagesForKey(text: string, key: string): CitekeyUsage[] {
-	// In a segment over more than one line, as main found a key: each @
-	// with the key after it, and no letter, digit, _, : or - after that
-	const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const keyRe = new RegExp('@' + escaped + '(?![A-Za-z0-9_:-])', 'g');
-	const multiline = (inner: string, offset: number): CitekeyUsage[] => {
-		const usages: CitekeyUsage[] = [];
-		let keyMatch: RegExpExecArray | null;
-		keyRe.lastIndex = 0;
-		while ((keyMatch = keyRe.exec(inner)) !== null) {
-			const keyStart = offset + keyMatch.index + 1;
-			usages.push({ key, keyStart, keyEnd: keyStart + key.length });
-		}
-		return usages;
-	};
-	return outsideLiterals(scanBlankedCitationUsages(blankCodeRegions(text, computeCodeRegions(text)), multiline).filter(usage => usage.key === key), literalCitations(text));
+// Both the citation scanner and the BibTeX reader give disjoint keys in
+// source order. Include the cursor just past a key, and its @ in Markdown.
+function keyAt(ranges: readonly CitekeyUsage[], offset: number, includeMark: boolean): string | undefined {
+	let lo = 0, hi = ranges.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (ranges[mid].keyEnd < offset) lo = mid + 1;
+		else hi = mid;
+	}
+	const range = ranges[lo];
+	return range && offset >= range.keyStart - (includeMark ? 1 : 0) ? range.key : undefined;
 }
 
-export function findCitekeyAtOffset(text: string, offset: number): string | undefined {
-	if (offset < 0 || offset >= text.length) return undefined;
-	// None in brackets export reads as text
-	if (literalCitations(text).some(([start, end]) => offset >= start && offset < end)) return undefined;
-	// The brackets and keys of the text with its code blanked, as
-	// scanCitationUsages reads them: a ] in code ends no citation, and code
-	// the scanned segment cuts in two is still code. And not undefined at
-	// once where the offset is in code, since a cursor there can be just
-	// past a key that code follows.
-	const scanText = blankCodeRegions(text, computeCodeRegions(text));
-	const maxScanDistance = 500;
-	let scanStart = offset;
-	let scanEnd = offset;
+// Share the scan between hovers, definitions and Find References, including
+// switches between open manuscripts. An edit changes the key.
+interface Citations {
+	ordered: CitekeyUsage[];
+	byKey?: Map<string, CitekeyUsage[]>;
+}
 
-	// Prefer a nearby bracket-bounded scan (can span newlines).
-	// Walk backward past unclosed '[' to find the outermost one, since
-	// the citation regex [^\]]*@[^\]]*] can match inner '[' characters.
-	let openBracket = scanText.lastIndexOf('[', offset);
-	while (openBracket > 0) {
-		const prevOpen = scanText.lastIndexOf('[', openBracket - 1);
-		const prevClose = scanText.lastIndexOf(']', openBracket - 1);
-		if (prevOpen !== -1 && prevOpen > prevClose && (offset - prevOpen) <= maxScanDistance) {
-			openBracket = prevOpen;
-		} else {
-			break;
+const recentCitations = new LruCache<string, Citations>(4);
+
+// Find References visits every chapter sharing the bibliography in the
+// same order on each search. Once that exceeds the recent-text cache,
+// every lookup evicts the next one. Keep an open chapter's positions for
+// its own lifetime. Reopening the same URI creates a new TextDocument.
+const openCitations = new WeakMap<TextDocument, { version: number; citations: Citations }>();
+
+function citationsOf(source: string | TextDocument): Citations {
+	if (typeof source !== 'string') {
+		const cached = openCitations.get(source);
+		if (cached?.version === source.version) return cached.citations;
+		const citations = { ordered: scanCitationUsages(source.getText()) };
+		openCitations.set(source, { version: source.version, citations });
+		return citations;
+	}
+	let citations = recentCitations.get(source);
+	if (!citations) {
+		citations = { ordered: scanCitationUsages(source) };
+		recentCitations.set(source, citations);
+	}
+	return citations;
+}
+
+export function findCitekeyAtOffset(source: string | TextDocument, offset: number): string | undefined {
+	if (offset < 0 || offset >= (typeof source === 'string' ? source : source.getText()).length) return undefined;
+	return keyAt(citationsOf(source).ordered, offset, true);
+}
+
+/** A bibliography edit changes which keys exist, but the positions to
+ * check stay the same until this manuscript changes. */
+export function documentCitations(doc: TextDocument): readonly CitekeyUsage[] {
+	return citationsOf(doc).ordered;
+}
+
+export function findUsagesForKey(source: string | TextDocument, key: string): CitekeyUsage[] {
+	const citations = citationsOf(source);
+	if (!citations.byKey) {
+		citations.byKey = new Map();
+		for (const usage of citations.ordered) {
+			const group = citations.byKey.get(usage.key);
+			if (group) group.push(usage);
+			else citations.byKey.set(usage.key, [usage]);
 		}
 	}
-	const closeBracketBefore = scanText.lastIndexOf(']', Math.max(0, offset - 1));
-	if (openBracket !== -1 && openBracket > closeBracketBefore && (offset - openBracket) <= maxScanDistance) {
-		const closeBracket = scanText.indexOf(']', offset);
-		if (closeBracket !== -1 && (closeBracket - offset) <= maxScanDistance) {
-			scanStart = openBracket;
-			scanEnd = closeBracket + 1;
-		}
-	}
-
-	// Fallback: same-line bounded scan when no nearby bracket segment is found.
-	if (scanStart === offset && scanEnd === offset) {
-		while (scanStart > 0 && scanText[scanStart - 1] !== '[' && scanText[scanStart - 1] !== '\n') {
-			scanStart--;
-		}
-		if (scanStart > 0 && scanText[scanStart - 1] === '[') scanStart--;
-
-		while (scanEnd < text.length && scanText[scanEnd] !== ']' && scanText[scanEnd] !== '\n') {
-			scanEnd++;
-		}
-		if (scanEnd < text.length && scanText[scanEnd] === ']') scanEnd++;
-	}
-
-	const segment = scanText.slice(scanStart, scanEnd);
-	for (const usage of scanBlankedCitationUsages(segment)) {
-		const absStart = usage.keyStart + scanStart;
-		const absEnd = usage.keyEnd + scanStart;
-		if (offset >= absStart - 1 && offset <= absEnd) {
-			return usage.key;
-		}
-	}
-	return undefined;
+	return citations.byKey.get(key) ?? [];
 }
 
 export function getCompletionContextAtOffset(text: string, offset: number): CompletionContextAtOffset | undefined {
@@ -389,7 +408,7 @@ export function getCompletionContextAtOffset(text: string, offset: number): Comp
 	}
 	// After the @, which most offsets have none at: the code regions are
 	// read from the whole text, and the editor asks at each character typed
-	if (isInsideCodeRegion(offset, computeCodeRegions(text))) {
+	if (isInsideCodeRegion(atOffset, documentCodeRegions(text))) {
 		return undefined;
 	}
 	if (!isInsideCitationSegmentAtOffset(text, atOffset) && !isBareCitationContext(text, atOffset)) {
@@ -449,7 +468,9 @@ function bibliographyCandidates(
 	const basePath = markdownPath.replace(/\.md$/i, '');
 	const candidates = bibliography ? writtenBibliographyCandidates(bibliography, path.dirname(basePath), workspaceRootPaths) : [];
 	if (fallback) candidates.push(basePath + '.bib');
-	return [...new Set(candidates)];
+	// None on another machine: the server reads these on open, before the
+	// user does anything (see isForeignNetworkPath)
+	return [...new Set(candidates)].filter(c => !isForeignNetworkPath(c, markdownPath));
 }
 
 async function firstExistingFileAsync(candidates: readonly string[]): Promise<string | undefined> {
@@ -518,7 +539,10 @@ export function parseBibDataFromText(filePath: string, text: string): ParsedBibD
 		if (!keyOffsets.has(range.key)) keyOffsets.set(range.key, range.keyStart);
 	}
 
-	return { filePath, text, entries: parsed, ranges, keyOffsets };
+	// TextDocument builds its line index lazily, on the first position
+	// request. Keep it with this parse across symbols, hovers and definitions.
+	const positions = TextDocument.create(fsPathToUri(filePath), 'bibtex', 0, text);
+	return { filePath, positions, entries: parsed, ranges, keyOffsets };
 }
 
 /** The keys of a .bib file's entries, as the parser read them (`ranges`),
@@ -538,12 +562,9 @@ export function findRepeatedBibFields(
 }
 
 export function findBibKeyAtOffset(parsedBib: ParsedBibData, offset: number): string | undefined {
-	for (const [key, start] of parsedBib.keyOffsets) {
-		if (offset >= start && offset <= start + key.length) {
-			return key;
-		}
-	}
-	return undefined;
+	// Every declaration can be hovered. Go to Definition still uses the
+	// first occurrence recorded in keyOffsets.
+	return keyAt(parsedBib.ranges, offset, false);
 }
 export function isInsideCitationSegmentAtOffset(text: string, atOffset: number): boolean {
 	const openBracket = text.lastIndexOf('[', atOffset);
@@ -609,10 +630,9 @@ export interface BibFieldLinkInvalid {
 
 export type BibFieldLink = BibFieldLinkValid | BibFieldLinkInvalid;
 
-// The value to the first } or ", which its caller trims: a lazy value
-// between runs of whitespace backtracked cubically on a line of spaces with
-// no } or " to end them, as a hover on it read
-const BIB_FIELD_LINK_RE = /^\s*(doi|isbn|issn|url)\s*=\s*[{"]([^}"]*)[}"]/i;
+// Only locate the opener here. The bibliography reader pairs it with
+// its own closer, past quotes in titles and braces in paths.
+const BIB_FIELD_LINK_RE = /^\s*(doi|isbn|issn|url)\s*=\s*[{"]/i;
 
 // DOIs: digits, letters, dots, slashes, hyphens, underscores, colons, semicolons, parens
 const VALID_DOI_RE = /^10\.\d{4,}[/.][A-Za-z0-9./_\-:;()]+$/;
@@ -633,7 +653,8 @@ export function escapeMarkdownLinks(text: string): string {
 
 export function buildBibFieldLink(fieldName: string, rawValue: string): BibFieldLink | undefined {
 	const name = fieldName.toLowerCase();
-	const value = rawValue.trim().replace(/^\{+|\}+$/g, '').trim();
+	const trimmed = rawValue.trim();
+	const value = trimmed.startsWith('{') ? stripWrappingBraces(trimmed) : trimmed;
 	if (!value) return undefined;
 
 	switch (name) {
@@ -686,7 +707,7 @@ export function findBibFieldLinkAtLine(lineText: string): BibFieldLink | undefin
 	if (!match) return undefined;
 
 	const fieldName = match[1].toLowerCase();
-	const value = match[2].trim();
+	const value = delimitedBibtexValue(lineText, match[0].length - 1);
 	if (!value) return undefined;
 
 	return buildBibFieldLink(fieldName, value);
@@ -701,8 +722,7 @@ export interface BibFileEntry {
 	fileName: string; // basename for display
 }
 
-// As BIB_FIELD_LINK_RE, the value untrimmed, which parseFileFieldValue trims
-const BIB_FILE_FIELD_RE = /^\s*file\s*=\s*[{"]([^}"]*)[}"]/i;
+const BIB_FILE_FIELD_RE = /^\s*file\s*=\s*[{"]/i;
 
 /**
  * Split a string on unescaped occurrences of `sep`.
@@ -745,27 +765,27 @@ export function parseFileFieldValue(rawValue: string): BibFileEntry[] {
 		let filePath: string;
 		let fileType = '';
 
-		if (parts.length >= 3) {
+		const first = parts[0].trim();
+		// A drive's colon belongs to the path with or without a trailing
+		// file type. splitOnUnescaped has already decoded any escaped colon.
+		const drive = parts.length >= 2 && /^[A-Za-z]$/.test(first) && /^[/\\]/.test(parts[1]);
+		if (parts.length === 1 || (drive && parts.length === 2)) {
+			filePath = parts.join(':').trim();
+		} else if (parts.length >= 3) {
 			// Standard format: Description:Path:Type
 			// Path may contain colons (e.g. Windows drive letter), so join middle parts
-			const first = parts[0].trim();
 			fileType = parts[parts.length - 1].trim();
-			// Detect bare Windows drive letter: single letter followed by /path
-			if (first.length === 1 && /^[A-Za-z]$/.test(first) && parts.length >= 3
-				&& /^[/\\]/.test(parts[1])) {
+			if (drive) {
 				// No description — first part is the drive letter
 				filePath = parts.slice(0, -1).join(':').trim();
 			} else {
 				description = first;
 				filePath = parts.slice(1, -1).join(':').trim();
 			}
-		} else if (parts.length === 2) {
-			// Two parts: treat as Path:Type
-			filePath = parts[0].trim();
-			fileType = parts[1].trim();
 		} else {
-			// Single value: treat as just a path
-			filePath = trimmed;
+			// Two parts: treat as Path:Type
+			filePath = first;
+			fileType = parts[1].trim();
 		}
 
 		if (!filePath) continue;
@@ -781,7 +801,9 @@ export function parseFileFieldValue(rawValue: string): BibFileEntry[] {
 export function findBibFileFieldAtLine(lineText: string): BibFileEntry[] | undefined {
 	const match = BIB_FILE_FIELD_RE.exec(lineText);
 	if (!match) return undefined;
-	const entries = parseFileFieldValue(match[1]);
+	const value = delimitedBibtexValue(lineText, match[0].length - 1);
+	if (!value) return undefined;
+	const entries = parseFileFieldValue(value);
 	return entries.length > 0 ? entries : undefined;
 }
 
@@ -818,9 +840,12 @@ function commandArgs(path: string): string {
  * `absolutePath` must already be resolved. `reveal` is false where the
  * window can't reveal a file in the OS, as one over SSH: the link is left out.
  */
-export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true): string {
+export function formatFileEntryMarkdown(displayName: string, absolutePath: string, reveal = true, bibPath?: string): string {
 	const args = commandArgs(absolutePath);
 	const escapedName = displayName.replace(/[[\]\\*_`<>]/g, '\\$&');
+	// No link to a file on another machine than the .bib's, which opening
+	// or revealing would connect to, as the preview's popup gives none
+	if (isForeignNetworkPath(absolutePath, bibPath)) return `**${escapedName}** \u2014 on another machine`;
 	const openLink = `[Open file](command:manuscript-markdown.openBibFile?${args})`;
 	if (!reveal) return `**${escapedName}** \u2014 ${openLink}`;
 	const revealLink = `[${getRevealLabel()}](command:manuscript-markdown.revealBibFile?${args})`;

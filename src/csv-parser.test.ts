@@ -73,6 +73,12 @@ describe('parseCsv', () => {
     ]);
   });
 
+  it('ends rows at lone carriage returns and keeps quoted line breaks inside their cells', () => {
+    const rows = parseCsv('Name,Age\r"Ada",34\r"Ben\rLee\r\nJr.",\r', ',');
+    expect(rows).toEqual([['Name', 'Age'], ['Ada', '34'], ['Ben\rLee\r\nJr.', '']]);
+    expect(csvToHtmlTableMeta(rows, 1).rows[2].cells[0].runs.map(r => r.text)).toEqual(['Ben', '', 'Lee', '', 'Jr.']);
+  });
+
   it('handles CRLF line endings', () => {
     const input = 'a,b\r\nc,d\r\n';
     const result = parseCsv(input, ',');

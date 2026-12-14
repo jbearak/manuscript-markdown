@@ -7,7 +7,7 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import { createCiteprocEngine, generateCitation, generateFallbackText, renderCitationText } from './md-to-docx-citations';
 import { parseBibtex } from './bibtex-parser';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 describe('readCitationLocator, as Pandoc reads the text after a key', () => {
   // Pandoc 3.12's readings (pandoc --citeproc with a style that prints the
@@ -188,10 +188,7 @@ describe('readCitationLocator, as Pandoc reads the text after a key', () => {
     expect(fastestRun(() => citationLocatorText('1-'.repeat(40000) + '1', 'chapter', ', x'.repeat(40000)))).toBeLessThan(2000);
   }, 60000);
 
-  // A run of one character, at 16,000 and at 64,000, in several places,
-  // read and written: linear work takes 4 times as long at 64,000, where a
-  // scan that read a run of spaces or backslashes again from each of its
-  // characters took 16 times as long, and seconds
+  // Searching from each space or backslash used to rescan the rest of the run.
   it.each([' ', '1', ',', '-', '{', '}', '{}', 'i', 'M', '\\', '<sup>', '<i>1</i>'])('reads and writes a long run of %j in linear time', run => {
     const places = [(text: string) => text, (text: string) => 'p. ' + text, (text: string) => '1' + text + '2', (text: string) => '{p. 1' + text + '}'];
     const works = [
@@ -202,10 +199,11 @@ describe('readCitationLocator, as Pandoc reads the text after a key', () => {
     ];
     for (const place of places) {
       for (const work of works) {
-        const [small, large] = [16000, 64000].map(length => place(run.repeat(length / run.length)));
-        const [smallTime, largeTime] = [fastestRun(() => work(small)), fastestRun(() => work(large))];
-        expect(largeTime).toBeLessThan(2000);
-        expect(largeTime).toBeLessThan(8 * smallTime + 100);
+        const time = (n: number) => {
+          const input = place(run.repeat(n / run.length));
+          return fastestRun(() => work(input));
+        };
+        expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
       }
     }
   }, 120000);
@@ -685,21 +683,21 @@ describe('guards: citations main wrote as these already', () => {
     const bib = '@book{roe2019,\n  author = {Roe' + pua + ', Rick},\n  title = {A Book},\n  publisher = {Pub},\n  year = {2019}\n}\n';
     const puaEngine = createCiteprocEngine(parseBibtex(bib), STYLE)!;
     expect(renderCitationText(puaEngine, ['roe2019'])).toBe('(Roe' + pua + ' 2019)');
-    expect(renderCitationText(puaEngine, ['roe2019'], new Map([['roe2019', 'p. 2, see ' + pua]]))).toBe('(Roe' + pua + ' 2019, 2, see ' + pua + ')');
+    expect(renderCitationText(puaEngine, ['roe2019'], [{ locator: 'p. 2, see ' + pua }])).toBe('(Roe' + pua + ' 2019, 2, see ' + pua + ')');
     // Where the suffix's markup is then citeproc's, as Zotero shows it
-    expect(renderCitationText(puaEngine, ['roe2019'], new Map([['roe2019', 'p. 2, <i>sic</i>']]))).toBe('(Roe' + pua + ' 2019, 2, <i>sic</i>)');
+    expect(renderCitationText(puaEngine, ['roe2019'], [{ locator: 'p. 2, <i>sic</i>' }])).toBe('(Roe' + pua + ' 2019, 2, <i>sic</i>)');
     const plain = createCiteprocEngine(parseBibtex(BIB), STYLE)!;
-    expect(renderCitationText(plain, ['roe2019'], new Map([['roe2019', 'p. 2, <i>sic</i>']]))).toBe('(Roe 2019, 2, &#60;i&#62;sic&#60;/i&#62;)');
+    expect(renderCitationText(plain, ['roe2019'], [{ locator: 'p. 2, <i>sic</i>' }])).toBe('(Roe 2019, 2, &#60;i&#62;sic&#60;/i&#62;)');
   });
 
   it('shows the locator\'s text as written without a style', () => {
     const entries = parseBibtex(BIB);
-    const locators = new Map([['doe2020', 'chap. 2, emphasis added']]);
-    expect(generateFallbackText(['doe2020'], entries, locators)).toBe('(Doe 2020, chap. 2, emphasis added)');
+    const modifiers = [{ locator: 'chap. 2, emphasis added' }];
+    expect(generateFallbackText(['doe2020'], entries, modifiers)).toBe('(Doe 2020, chap. 2, emphasis added)');
   });
 
   it('writes a missing key\'s citation as its text', () => {
-    const result = generateCitation({ keys: ['nokey'], locators: new Map([['nokey', 'chap. 2, emphasis added']]), text: '@nokey, chap. 2, emphasis added' }, parseBibtex(BIB));
+    const result = generateCitation({ keys: ['nokey'], modifiers: [{ locator: 'chap. 2, emphasis added' }], text: '@nokey, chap. 2, emphasis added' }, parseBibtex(BIB));
     expect(result.xml).toContain('[@nokey, chap. 2, emphasis added]');
   });
 

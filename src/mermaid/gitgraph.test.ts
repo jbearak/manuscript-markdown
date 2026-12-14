@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import JSZip from 'jszip';
 import { convertDocx } from '../converter';
@@ -498,15 +499,10 @@ describe('git graphs: as Mermaid reads and places them', () => {
     // Blanks after a key's colon, then a value a line separator breaks:
     // a pattern for blanks, the value and blanks to the end tried each
     // split of the run, in cubic time
-    const time = (n: number) => {
-      const t = performance.now();
+    const time = (n: number) => fastestRun(() => {
       for (const fm of ['config:\n  gitGraph:\n    mainBranchName:' + ' '.repeat(n) + 'x\u2028y', 'config:' + ' '.repeat(n) + 'x\u2029y', 'title:' + ' '.repeat(n) + '\u2028y']) diagramConfig('gitGraph', fm, 'gitGraph');
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    // Four times the length: about four times the time where it's linear
-    expect(large).toBeLessThan(8 * small + 20);
+    });
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
     expect(diagramConfig('gitGraph', 'config:\n  gitGraph:\n    mainBranchName:   trunk   # main', 'gitGraph').settings.get('mainBranchName')).toBe('trunk');
   }, 30000);
 
@@ -656,14 +652,20 @@ describe('git graphs: as Mermaid reads and places them', () => {
     }
   });
 
-  it('places many tagged commits quickly, each settling in a few passes', () => {
+  it('settles each of many tagged commits in a few passes', () => {
     const src = 'gitGraph TB:\n' + Array.from({ length: 100 }, (_, n) => 'commit id:"' + n + '" tag:"release-candidate-' + n + '" tag:"staging-' + n + '" tag:"production-' + n + '"').join('\n');
-    renderMermaid(src);
-    const start = Date.now();
-    expect(error(src + '\n')).toBe('');
-    // About 20 ms locally, and about 340 ms before commits stopped moving by
-    // no more than rounding: room for a slower CI runner, still below that
-    expect(Date.now() - start).toBeLessThan(200);
+    // Each pass tests the gap against earlier outlines. A move by just
+    // rounding made the same tests repeat up to the 100-pass limit.
+    const gap = Object.getOwnPropertyDescriptor(G, 'gap')!;
+    let checks = 0;
+    try {
+      Object.defineProperty(G, 'gap', { get() { checks++; return gap.value; } });
+      expect(bullets(renderGitGraph(parseGitGraph(src)))).toHaveLength(100);
+    } finally {
+      Object.defineProperty(G, 'gap', gap);
+    }
+    expect(checks).toBeGreaterThan(0);
+    expect(checks).toBeLessThan(500_000);
   });
 
   it('moves a commit only where its marker stays clear of earlier ids and tags, and its own of earlier markers', () => {

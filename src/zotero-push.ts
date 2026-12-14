@@ -1386,7 +1386,9 @@ function citationKeyClaims(items: Iterable<ZoteroItemJson>): Map<string, KeyClai
     if (extra !== undefined) add(extra, { item: item.key, source: 'extra' });
     if (field === '' && extra === undefined) {
       const base = generatedCitationKey(item);
-      generated.set(base, [...(generated.get(base) ?? []), item.key]);
+      const group = generated.get(base);
+      if (group) group.push(item.key);
+      else generated.set(base, [item.key]);
     }
   }
   // The export numbers repeats (base, base-1, …) in an order push can't
@@ -1409,6 +1411,23 @@ function effectiveDoi(item: ZoteroItemJson): string | undefined {
   return validDoi(typeof item.DOI === 'string' ? item.DOI : undefined) ?? validDoi(extraFields(item).get('doi'));
 }
 
+/** The schema's field and type names are shared by all Extra checks in a plan. */
+function extraMappings(schema: ZoteroItemSchema) {
+  const candidates = new Map<string, Set<string>>();
+  const add = (label: string, fields: readonly string[]) => {
+    const key = fold(label);
+    let names = candidates.get(key);
+    if (!names) candidates.set(key, names = new Set());
+    for (const field of fields) names.add(field);
+  };
+  for (const t of schema.itemTypes) for (const f of t.fields) add(f.field, [f.field]);
+  for (const [variable, mapped] of Object.entries(schema.csl?.fields?.text ?? {})) add(variable, mapped);
+  for (const [variable, mapped] of Object.entries(schema.csl?.fields?.date ?? {})) add(variable, [mapped]);
+  // Zotero looks type names up as written.
+  const typeNames = new Set([...schema.itemTypes.map(t => t.itemType), ...Object.keys(schema.csl?.types ?? {})]);
+  return { candidates, typeNames };
+}
+
 /** The labels of the Extra lines Zotero would act on when the item is next
  *  saved through the Local API, which reads items non-strictly
  *  (`Item.fromJSON`, `extractExtraFields`): a line naming one of the type's
@@ -1417,27 +1436,20 @@ function effectiveDoi(item: ZoteroItemJson): string | undefined {
  *  the field holds (see `migrates`); and a `Type:` line naming a type
  *  changes the item's type or is dropped.  Read conservatively: a line this flags that Zotero would
  *  leave only costs a skipped item. */
-function extraMigrations(item: ZoteroItemJson, type: SchemaType, schema: ZoteroItemSchema): string[] {
+function extraMigrations(item: ZoteroItemJson, type: SchemaType, mappings: () => ReturnType<typeof extraMappings>): string[] {
   const extra = typeof item.extra === 'string' ? item.extra : '';
   if (extra === '') return [];
-  const candidates = new Map<string, string[]>();
-  const add = (label: string, fields: readonly string[]) =>
-    candidates.set(fold(label), [...(candidates.get(fold(label)) ?? []), ...fields]);
-  for (const t of schema.itemTypes) for (const f of t.fields) add(f.field, [f.field]);
-  for (const [variable, mapped] of Object.entries(schema.csl?.fields?.text ?? {})) add(variable, mapped);
-  for (const [variable, mapped] of Object.entries(schema.csl?.fields?.date ?? {})) add(variable, [mapped]);
+  const { candidates, typeNames } = mappings();
   // (Creator lines stay: Zotero's save excludes them from the move.)
   // A label that names one of the type's fields, itself or as a CSL
   // variable (`Issued:` for date), moves into it only when it's empty; one
   // that reaches a type's field through a base field, as `Publisher:` a
   // report's institution, is matched by Zotero against a name the item
   // doesn't list, so it counts whatever the item holds.
-  const migrates = (label: string, field: string) =>
+  const migrates = (field: string) =>
     type.fields.some(tf =>
       tf.field === field ? typeof item[tf.field] !== 'string' || item[tf.field] === '' : tf.baseField === field,
     );
-  // Zotero looks type names up as written.
-  const typeNames = new Set([...schema.itemTypes.map(t => t.itemType), ...Object.keys(schema.csl?.types ?? {})]);
   const labels: string[] = [];
   for (const line of extra.split(/\n/)) {
     // Zotero reads both `Label: value` and citeproc's old `{:label:value}`.
@@ -1451,7 +1463,11 @@ function extraMigrations(item: ZoteroItemJson, type: SchemaType, schema: ZoteroI
       if (typeNames.has(value) && !['note', 'attachment', 'annotation', 'article'].includes(value)) labels.push(m[1]);
       continue;
     }
-    if ((candidates.get(key) ?? []).some(field => migrates(key, field))) labels.push(m[1]);
+    for (const field of candidates.get(key) ?? []) {
+      if (!migrates(field)) continue;
+      labels.push(m[1]);
+      break;
+    }
   }
   return labels;
 }
@@ -1512,6 +1528,8 @@ export function createZoteroPushPlan(input: ZoteroPushInput): ZoteroPushPlan {
   // Built on first use, once a plan (see KeylessTitles).
   let keylessCache: KeylessTitles | undefined;
   const keyless = () => (keylessCache ??= keylessTitles(input.items.values()));
+  let mappings: ReturnType<typeof extraMappings> | undefined;
+  const extra = () => (mappings ??= extraMappings(input.schema));
 
   const own = (owners: Map<string, string[]>, value: string, key: string) => {
     const list = owners.get(value) ?? [];
@@ -1798,7 +1816,7 @@ export function createZoteroPushPlan(input: ZoteroPushInput): ZoteroPushPlan {
     }
     const unchanged = !addToCollection && changes.length === 0;
     // Any write to the item would let Zotero rewrite it from its Extra.
-    const migrations = unchanged || type === undefined ? [] : extraMigrations(c.item, type, input.schema);
+    const migrations = unchanged || type === undefined ? [] : extraMigrations(c.item, type, extra);
     if (migrations.length > 0) {
       return { kind: 'skip', entryKey: c.entryKey, reason: 'extra-would-migrate', detail: migrations.join(', ') };
     }

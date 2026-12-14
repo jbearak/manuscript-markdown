@@ -7,6 +7,13 @@ import { convertMdToDocx } from './md-to-docx';
 // --- Frontmatter parsing ---
 
 describe('parseFrontmatter with author', () => {
+  it('keeps quotes in the creator name through Word export and import', async () => {
+    const author = 'Jane "JJ"';
+    const { docx } = await convertMdToDocx('---\nauthor: ' + JSON.stringify(author) + '\n---\n\nBody.');
+    expect(await extractAuthor(await JSZip.loadAsync(docx))).toBe(author);
+    expect(parseFrontmatter((await convertDocx(docx)).markdown).metadata.author).toBe(author);
+  });
+
   it('parses author field', () => {
     const md = '---\nauthor: Jane Doe\n---\n\nBody.';
     const { metadata } = parseFrontmatter(md);

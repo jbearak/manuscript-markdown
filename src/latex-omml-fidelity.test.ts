@@ -12,7 +12,7 @@ import { ommlToLatex, unicodeToLatex } from './omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import { parserOptions, roundTrip } from './test-omml-helpers';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 const run = (t: string) => '<m:r><m:t>' + t + '</m:t></m:r>';
 const styled = (t: string) => '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>' + t + '</m:t></m:r>';
@@ -337,8 +337,7 @@ describe('Word-authored n-ary bodies', () => {
         for (let k = 0; k < 20; k++) expect(ommlToLatex(nodes)).toStartWith('\\prod{++\\prod');
       });
     };
-    time(3);
-    expect(time(12) / time(3)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Word's pieces, as export writes them, which a Word user may put side by
@@ -3453,8 +3452,7 @@ describe('a lone backslash in an equation', () => {
         for (let k = 0; k < 20; k++) expect(ommlToLatex(nodes)).toStartWith('x\\backslash\\alpha x\\backslash\\alpha');
       });
     };
-    time(500);
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Each \backslash looks at the runs after it only up to the next
@@ -3465,8 +3463,7 @@ describe('a lone backslash in an equation', () => {
         for (let k = 0; k < 5; k++) expect(latexToOmml(latex)).toStartWith('<m:r><m:t>x</m:t></m:r><m:r><m:t>\\backslash</m:t>');
       });
     };
-    time(500);
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Each \backslash in structures, which export reads once for what holds it
@@ -3477,7 +3474,6 @@ describe('a lone backslash in an equation', () => {
         for (let k = 0; k < 5; k++) expect(latexToOmml(latex)).toStartWith('<m:f><m:num><m:r><m:t>x</m:t></m:r><m:r><m:t>\\</m:t>');
       });
     };
-    time(500);
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });

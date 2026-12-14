@@ -29,6 +29,7 @@
  */
 
 import { pushAll } from './arrays';
+import { bibtexNameParts } from './citation-engine';
 import {
   parseBibtexWithRaw,
   findDuplicateBibtexKeys,
@@ -40,6 +41,7 @@ import {
   detectBibtexEol,
   unescapeBibtexPunctuation,
   stripWrappingBraces,
+  tiesAsSpaces,
   type BibtexSourceRange,
   type BibtexEntryFieldOccurrence,
   type BibtexEol,
@@ -793,13 +795,6 @@ function metadataSignature(values: {
   };
 }
 
-function beginsWithLowercaseBibtexLetter(word: string): boolean {
-  const visible = decodeTexCommands(word).replace(/[\\{}]/g, '');
-  if (visible.includes(UNKNOWN_TEX_COMMAND)) return false;
-  const firstLetter = visible.match(/\p{L}/u)?.[0];
-  return firstLetter !== undefined && /\p{Ll}/u.test(firstLetter);
-}
-
 function topLevelComma(value: string): number {
   let depth = 0;
   for (let i = 0; i < value.length; i++) {
@@ -831,7 +826,9 @@ function firstBibtexAuthor(value: string): string | undefined {
     }
   }
 
-  const first = value.slice(0, end).trim();
+  // A tie separates words but never authors. Keep the raw commands for
+  // the checks below, including an escaped tilde in an accent.
+  const first = tiesAsSpaces(value.slice(0, end), true).trim();
   if (!first) return undefined;
   // A literal organization's first word remains usable when an unknown command
   // occurs later, and comma form states the family name before any given-name
@@ -843,9 +840,10 @@ function firstBibtexAuthor(value: string): string | undefined {
   const comma = topLevelComma(first);
   if (comma !== -1) return first.slice(0, comma).trim() || undefined;
   if (decodeTexCommands(first).includes(UNKNOWN_TEX_COMMAND)) return undefined;
-  const words = first.split(/\s+/).filter(Boolean);
-  const particle = words.slice(0, -1).findIndex(beginsWithLowercaseBibtexLetter);
-  return (particle === -1 ? words.slice(-1) : words.slice(particle)).join(' ');
+  // Use export's word boundaries. The space in Gabriel {García Márquez}
+  // is inside one family name. Taking only Márquez can link another item.
+  const { von, last } = bibtexNameParts(first);
+  return von ? von + ' ' + last : last;
 }
 
 /** One unambiguous literal field occurrence.  Bare nonnumeric values name
@@ -929,16 +927,14 @@ interface ZoteroCatalogIndex {
   readonly byIsbn: Map<string, ZoteroCatalogItem[]>;
   readonly byPmid: Map<string, ZoteroCatalogItem[]>;
   readonly byUrl: Map<string, ZoteroCatalogItem[]>;
-  readonly metadata: Array<{
-    readonly item: ZoteroCatalogItem;
-    readonly signature: ZoteroMetadataSignature;
-  }>;
+  readonly items: readonly ZoteroCatalogItem[];
+  metadata?: Map<string, MetadataCandidate[]>;
 }
 
-function addToIndex(
-  map: Map<string, ZoteroCatalogItem[]>,
+function addToIndex<T>(
+  map: Map<string, T[]>,
   key: string | undefined,
-  item: ZoteroCatalogItem,
+  item: T,
 ): void {
   if (!key) return;
   const bucket = map.get(key);
@@ -954,7 +950,7 @@ function buildZoteroCatalogIndex(items: readonly ZoteroCatalogItem[]): ZoteroCat
     byIsbn: new Map(),
     byPmid: new Map(),
     byUrl: new Map(),
-    metadata: [],
+    items,
   };
   for (const item of items) {
     const extra = parseZoteroExtra(item.extra);
@@ -964,7 +960,6 @@ function buildZoteroCatalogIndex(items: readonly ZoteroCatalogItem[]): ZoteroCat
     for (const isbn of normalizeIsbns(item.isbn)) addToIndex(index.byIsbn, isbn, item);
     addToIndex(index.byPmid, normalizePmid(extra.pmid), item);
     addToIndex(index.byUrl, normalizeUrl(item.url), item);
-    index.metadata.push({ item, signature: metadataSignature(item) });
   }
   return index;
 }
@@ -1102,6 +1097,34 @@ const METADATA_COMPARISONS = [
   readonly [keyof ZoteroMetadataSignature, ZoteroMatchEvidence]
 >;
 
+interface MetadataCandidate {
+  item: ZoteroCatalogItem;
+  signature: ZoteroMetadataSignature;
+  position: number;
+}
+
+/** Index each complete triple. Normalized words and years contain only
+ *  letters and digits, so an empty slot identifies the omitted field. */
+function metadataKeys(signature: ZoteroMetadataSignature): string[] {
+  const { title, author, containerTitle, year } = signature;
+  const keys: string[] = [];
+  if (title && author && containerTitle) keys.push([title, author, containerTitle, ''].join(':'));
+  if (title && author && year) keys.push([title, author, '', year].join(':'));
+  if (title && containerTitle && year) keys.push([title, '', containerTitle, year].join(':'));
+  if (author && containerTitle && year) keys.push(['', author, containerTitle, year].join(':'));
+  return keys;
+}
+
+function indexMetadata(items: readonly ZoteroCatalogItem[]) {
+  const buckets = new Map<string, MetadataCandidate[]>();
+  items.forEach((item, position) => {
+    const signature = metadataSignature(item);
+    const candidate = { item, signature, position };
+    for (const key of metadataKeys(signature)) addToIndex(buckets, key, candidate);
+  });
+  return buckets;
+}
+
 /** Match when at least three of the four descriptive signals agree.  Missing
  *  values and disagreements both consume the one allowed non-match. */
 function decideMetadataFallback(
@@ -1110,36 +1133,36 @@ function decideMetadataFallback(
   index: ZoteroCatalogIndex,
 ): ZoteroLinkDecision | undefined {
   const signature = bibtexMetadataSignature(fields);
-  const matches: Array<{
-    item: ZoteroCatalogItem;
-    evidence: ZoteroMatchEvidence[];
-  }> = [];
-
-  for (const candidate of index.metadata) {
-    const evidence: ZoteroMatchEvidence[] = [];
-    for (const [field, label] of METADATA_COMPARISONS) {
-      const value = signature[field];
-      if (value !== undefined && value === candidate.signature[field]) evidence.push(label);
-    }
-    if (evidence.length >= 3) matches.push({ item: candidate.item, evidence });
+  const keys = metadataKeys(signature);
+  if (!keys.length) return undefined;
+  // Most libraries match by identifier alone. Build this index only
+  // when needed. A match on all four fields is in all four buckets.
+  const buckets = index.metadata ??= indexMetadata(index.items);
+  const matches = new Set<MetadataCandidate>();
+  for (const key of keys) {
+    for (const candidate of buckets.get(key) ?? []) matches.add(candidate);
   }
 
-  if (matches.length === 0) return undefined;
-  if (matches.length > 1) {
+  if (matches.size === 0) return undefined;
+  if (matches.size > 1) {
     return {
       outcome: 'ambiguous',
       entry,
       tier: 'metadata',
       evidence: ['metadata'],
-      candidates: matches.map(match => toTarget(match.item)),
+      candidates: [...matches].sort((a, b) => a.position - b.position).map(match => toTarget(match.item)),
     };
   }
-  const match = matches[0];
+  const [match] = matches;
+  const evidence: ZoteroMatchEvidence[] = [];
+  for (const [field, label] of METADATA_COMPARISONS) {
+    if (signature[field] !== undefined && signature[field] === match.signature[field]) evidence.push(label);
+  }
   return {
     outcome: 'update',
     entry,
     tier: 'metadata',
-    evidence: match.evidence,
+    evidence,
     target: toTarget(match.item),
     additions: bothFields(match.item),
   };

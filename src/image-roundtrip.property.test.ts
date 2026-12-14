@@ -86,6 +86,26 @@ describe('image-roundtrip properties', () => {
     );
   });
 
+  it('takes a docPr name\'s path in the document\'s folder, or else its last segment, and no name with a scheme or a drive', () => {
+    // Import writes the name as the image's path in the Markdown, which the
+    // preview would fetch and export read
+    expect(resolveImageFilename('https://evil.example/beacon.png', 'image1.png')).toBe('beacon.png');
+    expect(resolveImageFilename('../../../../Users/victim/leak.png', 'image1.png')).toBe('leak.png');
+    expect(resolveImageFilename('\\\\host\\share\\x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('C:x.png', 'image1.png')).toBe('image1.png');
+    expect(resolveImageFilename('dir/', 'image1.png')).toBe('image1.png');
+    expect(resolveImageFilename('output/figure_1.png', 'image1.png')).toBe('output/figure_1.png');
+    expect(resolveImageFilename('/etc/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('a/../../x.png', 'image1.png')).toBe('x.png');
+    // Which export would decode to ../x.png
+    expect(resolveImageFilename('%2E%2E/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('&#46;&#46;/x.png', 'image1.png')).toBe('x.png');
+    expect(resolveImageFilename('a/..%2Fx.png', 'image1.png')).toBe('image1.png');
+    // Nor a media name, from the document's relationship, that would
+    expect(resolveImageFilename(undefined, '..%2F..%2Fx.png')).toBe('image.png');
+    expect(resolveImageFilename('a/..%2Fx.png', '%2E%2E%2Fx.jpeg')).toBe('image.jpeg');
+  });
+
   // Feature: image-roundtrip, Property 11: Image format metadata serialization roundtrip
   it('P11: chunked-JSON image format mapping roundtrip', async () => {
     // We test the serialization/deserialization by going through the actual
@@ -232,6 +252,36 @@ describe('image-roundtrip properties', () => {
     fs.writeFileSync(imgPath, PNG_1x1);
     return { dir, imgPath, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
   }
+
+  it('reads whole image attributes in blocks and inline, including the other quote', async () => {
+    const { parseMd } = await import('./md-to-docx');
+    const tag = `<img data-src="draft.png" title="a width=40 b" SRC="O'Brien.png" alt="Joe's graph" width="90">`;
+    for (const md of [tag, 'See ' + tag + '.']) {
+      const image = parseMd(md)[0].runs.find(run => run.type === 'image');
+      expect(image).toMatchObject({ imageSrc: "O'Brien.png", imageAlt: "Joe's graph", imageWidth: 90 });
+    }
+    expect(parseMd(`Body <img src='map.png' alt='A "new" map'>.`)[0].runs[1].imageAlt).toBe('A "new" map');
+    expect(parseMd('<img data-src="draft.png">')[0].runs[0].type).toBe('text');
+  });
+
+  it('exports both images and the text after them in one HTML block', async () => {
+    const { convertMdToDocx, parseMd } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const { dir, cleanup } = setupTempImage();
+    try {
+      const first = '<img src="test.png" alt="first > 1">';
+      const second = '<img src="test.png" alt="second">';
+      const md = first + '\n' + second + '\nData source: Census.';
+      expect(parseMd(md)[0].runs.filter(run => run.type === 'image').map(run => run.imageSource)).toEqual([first, second]);
+      const { docx } = await convertMdToDocx(md, { sourceDir: dir });
+      const { markdown } = await convertDocx(docx);
+      expect(markdown).toContain('first &gt; 1');
+      expect(markdown).toContain('second');
+      expect(markdown).toContain('Data source: Census.');
+    } finally {
+      cleanup();
+    }
+  });
 
   // Feature: image-roundtrip, Property 2: Dimension roundtrip
   it('P2: explicit dimensions survive MD→DOCX→MD roundtrip', async () => {

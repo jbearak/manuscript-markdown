@@ -1,7 +1,7 @@
 // .xlsx embeds read with SheetJS. A bundle of its own, out/xlsx.js, required
 // the first time a workbook is embedded or checked (see `lazy` in esbuild.mjs).
 import * as XLSX from '@e965/xlsx';
-import { MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
+import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 
@@ -9,6 +9,8 @@ export interface XlsxParseOptions {
   sheet?: string;   // sheet name or 1-based index
   range?: string;   // cell range (A1:F20) or named range
   headers?: number; // number of header rows (default 1)
+  /** The bytes a document's embeds may still read, charged as readWorkbook does */
+  input?: { left: number };
 }
 
 interface SpreadsheetFormatApi {
@@ -21,21 +23,100 @@ export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
 const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 
 /** Most bytes an embedded workbook's archive may inflate to. SheetJS
- *  inflates all of it inside XLSX.read, before any cell limit applies, and
- *  then holds about twice that, so a 1 MB workbook of whitespace could take
- *  gigabytes of the extension host's or language server's memory. */
-export const MAX_XLSX_INFLATED = 128 * 1024 * 1024;
+ *  inflates all of it inside XLSX.read and reads every cell of a sheet,
+ *  before any cell limit applies, at about twenty times the sheet's XML in
+ *  memory: a 409 KB workbook of 120 MB of short cells took 2.6 GB, and one
+ *  of 30 MB takes 550 MB. 32 MiB holds a sheet of about a million cells,
+ *  ten times what one embed writes (MAX_EMBED_CELLS). */
+export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is
- *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED */
-export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions): XLSX.WorkBook {
+ *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,
+ *  and within `input`'s bytes, which it is charged: its own, before it's
+ *  checked, and as many more as it inflates to, which is what its read
+ *  costs. Past `input`, all of `input` is spent, as checking it inflated
+ *  that much; past MAX_XLSX_INFLATED, what checking it inflated, so a
+ *  workbook too large to read leaves later embeds what they had */
+export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }): XLSX.WorkBook {
+  const raw = data.byteLength;
+  if (input) {
+    if (raw > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
+    input.left -= raw;
+  }
   if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
-    checkZipWithinBudgetSync(data, MAX_XLSX_INFLATED);
+    const limit = input ? Math.min(MAX_XLSX_INFLATED, input.left + raw) : MAX_XLSX_INFLATED;
+    let size: number;
+    try {
+      size = checkZipWithinBudgetSync(data, limit);
+    } catch (e) {
+      if (input && e instanceof Error && e.message.includes('too large once decompressed') && limit < MAX_XLSX_INFLATED) {
+        input.left = 0;
+        throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
+      }
+      // What it inflated before it failed
+      if (input) input.left = Math.max(0, input.left - Math.max(0, ((e as { counted?: number }).counted ?? 0) - raw));
+      throw e;
+    }
+    if (input) {
+      const more = Math.max(0, size - raw);
+      if (more > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
+      input.left -= more;
+    }
   }
   // A Buffer over the same bytes, whose slices SheetJS's unzip takes as
   // views: a Uint8Array's it copies, per directory entry, which entries
   // naming the same part, or many small parts, multiply past the archive
   return XLSX.read(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { ...options, type: 'buffer' });
+}
+
+// SheetJS's decode_range assumes cell addresses. Given a formula such
+// as A1*2 it can silently read A12. Check the whole definition once,
+// including the optional sheet name, before any directive uses it.
+const NAMED_CELLS = /^(?:(?:'(?:[^']|'')*'|[^'!\s,:+*/^&=<>%()\-]+)!)?\$?[a-z]+\$?\d+(?::\$?[a-z]+\$?\d+)?$/i;
+
+/** An embed's 1-based index is written in digits. Number alone would
+ *  also turn worksheet names such as "1.0" and "1E2" into indexes. */
+export function sheetIndex(sheet: string): number | undefined {
+  const index = /^\d+$/.test(sheet) ? Number(sheet) : 0;
+  return index > 0 ? index : undefined;
+}
+
+/** A defined name belongs to one sheet (zero-based Sheet), or to the
+ *  workbook. Its Ref may point to a different sheet. Keep the scopes
+ *  separate so a sheet's own name wins regardless of declaration order,
+ *  both on export and when checking repeated embeds in the language server. */
+export function workbookNames(book: XLSX.WorkBook) {
+  // Excel compares sheet and defined names without regard to case. Do
+  // that within each scope so a differently cased local name still wins.
+  const sheets = new Map(book.SheetNames.map((name, i) => [name.toLowerCase(), i]));
+  // A local definition that isn't a rectangle still hides a global one.
+  const scopes = new Map<number | undefined, Map<string, string | null>>();
+  const defined = book.Workbook?.Names;
+  for (const entry of Array.isArray(defined) ? defined : []) {
+    const written = entry?.Name;
+    if (typeof written !== 'string') continue;
+    const name = written.toLowerCase();
+    let names = scopes.get(entry.Sheet);
+    if (!names) scopes.set(entry.Sheet, names = new Map());
+    if (!names.has(name)) {
+      const ref = entry.Ref?.trim();
+      names.set(name, ref && NAMED_CELLS.test(ref) ? ref : null);
+    }
+  }
+  const rangeRef = (range: string, sheet = '1') => {
+    const idx = sheetIndex(sheet);
+    const scope = idx === undefined ? sheets.get(sheet.toLowerCase()) : idx - 1;
+    const name = range.toLowerCase();
+    const local = scopes.get(scope)?.get(name);
+    const ref = local === undefined ? scopes.get(undefined)?.get(name) : local;
+    if (ref === null) throw new Error('Named range "' + range + '" must refer to a single cell or rectangular range');
+    return ref;
+  };
+  return {
+    sheetCount: book.SheetNames.length,
+    hasSheet: (sheet: string) => sheets.has(sheet.toLowerCase()),
+    rangeRef,
+  };
 }
 
 const spreadsheetFormatApi = XLSX.SSF as unknown as SpreadsheetFormatApi;
@@ -44,7 +125,7 @@ function isDateFormat(format: string): boolean {
   return spreadsheetFormatApi.is_date?.(format) ?? false;
 }
 
-function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | undefined): HtmlTableCellSource['kind'] {
+function classifyXlsxCellKind(cell: XLSX.CellObject, display: string, sourceFormat: string | undefined): HtmlTableCellSource['kind'] {
   if (cell.t === 'b') return 'boolean';
 
   const activeFormat = sourceFormat && typeof cell.v === 'number'
@@ -54,6 +135,13 @@ function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | unde
   let semanticFormat = stripExcelFormatLiterals(semanticSourceFormat);
   let semanticValue = typeof cell.v === 'number' ? cell.v : 1;
   const activeIsDate = Boolean(activeFormat && isDateFormat(activeFormat));
+
+  // A format can show just a label, as [<5]"<5";0 does for 2. Any
+  // digits then belong to the label. Check before inheriting a zero
+  // section's semantics, but keep accounting dashes eligible for rounding.
+  // MS-OI29500 §2.1.712 (ISO/IEC 29500-1 §18.8.30, numFmt).
+  if (cell.t === 'n' && activeFormat && !activeIsDate && /\d/.test(display)
+    && !/[0#?]|General/i.test(semanticFormat.replace(/\[\$[^\]]*\]/g, ''))) return 'text';
 
   // A placeholder-only zero section retains the positive section's semantics.
   if (cell.v === 0 && !activeIsDate && !/[0#?]/.test(semanticFormat) && sourceFormat) {
@@ -84,19 +172,38 @@ function classifyXlsxCellKind(cell: XLSX.CellObject, sourceFormat: string | unde
  * Merged cells produce colspan/rowspan on the top-left cell.
  */
 export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTableMeta {
-	const wb = readWorkbook(data, { cellNF: true, cellDates: false });
+  return openXlsx(data, options?.input)(options);
+}
+
+/** Read the workbook once. Each directive still chooses its own sheet,
+ * named range (in that sheet's scope), header rows and merge boundaries. */
+export function openXlsx(data: Uint8Array, input?: { left: number }) {
+  const wb = readWorkbook(data, { cellNF: true, cellDates: false }, input);
+  let names: ReturnType<typeof workbookNames> | undefined;
+  const index = () => names ??= workbookNames(wb);
+  return (options?: Omit<XlsxParseOptions, 'input'>) => workbookTable(wb, index, options);
+}
+
+function workbookTable(wb: XLSX.WorkBook, index: () => ReturnType<typeof workbookNames>, options?: XlsxParseOptions): HtmlTableMeta {
   const headerCount = options?.headers ?? 1;
 
   // --- Sheet resolution ---
   let ws = resolveSheet(wb, options?.sheet);
 
   // --- Range resolution (may switch ws if named range points to another sheet) ---
-  const rangeResult = resolveRange(wb, ws, options?.range);
+  const rangeResult = resolveRange(wb, ws, index, options?.range, options?.sheet);
   const rangeRef = rangeResult.range;
   if (rangeResult.ws) ws = rangeResult.ws;
 
   // --- Parse cells within range ---
-  const range = XLSX.utils.decode_range(rangeRef);
+  // SheetJS reads column letters only in uppercase. Normalize the cell
+  // coordinates after resolving the sheet and any defined name. Either
+  // corner may come first, so order both axes before checking the area.
+  const { s, e } = XLSX.utils.decode_range(rangeRef.toUpperCase());
+  const range = {
+    s: { r: Math.min(s.r, e.r), c: Math.min(s.c, e.c) },
+    e: { r: Math.max(s.r, e.r), c: Math.max(s.c, e.c) },
+  };
   const merges = ws['!merges'] || [];
 
   // The range comes from the manuscript or the workbook, and each position
@@ -112,21 +219,10 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
 
   // Build a set of cells that are "covered" by a merge (not the top-left origin)
   const coveredCells = new Set<string>();
-  const mergeMap = new Map<string, { colspan?: number; rowspan?: number }>();
+  const mergeMap = new Map<string, { colspan: number; rowspan: number; clippedStart: boolean }>();
   let mergeWork = 0;
 
   for (const merge of merges) {
-    // A span is cut where the range ends, so the table (and the grid export
-    // pads its rows to) is no wider or longer than the range
-    const colspan = Math.min(merge.e.c, range.e.c) - merge.s.c + 1;
-    const rowspan = Math.min(merge.e.r, range.e.r) - merge.s.r + 1;
-    const originKey = XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c });
-    if (colspan > 1 || rowspan > 1) {
-      const info: { colspan?: number; rowspan?: number } = {};
-      if (colspan > 1) info.colspan = colspan;
-      if (rowspan > 1) info.rowspan = rowspan;
-      mergeMap.set(originKey, info);
-    }
     // Only cells inside the range are read, so mark only those: a merge the
     // size of the sheet costs no more than the range. Merges don't overlap
     // in a valid workbook, so together they cover at most the range.
@@ -137,9 +233,16 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
     if (mergeWork > MAX_XLSX_CELLS) {
       throw new Error('Merged cells overlap too much to embed');
     }
+    // Keep the intersection even where the merge starts above or left
+    // of the range. Its blank origin holds the columns open without
+    // showing an unselected value or a covered cell's hidden contents.
+    mergeMap.set(XLSX.utils.encode_cell({ r: r0, c: c0 }), {
+      colspan: c1 - c0 + 1, rowspan: r1 - r0 + 1,
+      clippedStart: r0 !== merge.s.r || c0 !== merge.s.c,
+    });
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
-        if (r === merge.s.r && c === merge.s.c) continue;
+        if (r === r0 && c === c0) continue;
         coveredCells.add(XLSX.utils.encode_cell({ r, c }));
       }
     }
@@ -152,26 +255,26 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
       const cellRef = XLSX.utils.encode_cell({ r, c });
       if (coveredCells.has(cellRef)) continue;
 
-      const cell = ws[cellRef];
+      const mergeInfo = mergeMap.get(cellRef);
+      const cell = mergeInfo?.clippedStart ? undefined : ws[cellRef];
       const text = cell ? (cell.w ?? XLSX.utils.format_cell(cell) ?? String(cell.v ?? '')) : '';
       const runs: HtmlTableRun[] = [{ type: 'text', text }];
       const tableCell: HtmlTableCell = { runs };
 
       if (cell) {
         const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
-        const kind = classifyXlsxCellKind(cell, sourceFormat);
+        const kind = classifyXlsxCellKind(cell, text, sourceFormat);
         tableCell.source = {
           kind,
           display: text,
-          ...(typeof cell.v === 'number' && kind !== 'date' && kind !== 'identifier' ? { rawValue: cell.v } : {}),
+          ...(typeof cell.v === 'number' && kind !== 'date' && kind !== 'identifier' && kind !== 'text' ? { rawValue: cell.v } : {}),
           ...(sourceFormat ? { sourceFormat } : {}),
         };
       }
 
-      const mergeInfo = mergeMap.get(cellRef);
       if (mergeInfo) {
-        if (mergeInfo.colspan) tableCell.colspan = mergeInfo.colspan;
-        if (mergeInfo.rowspan) tableCell.rowspan = mergeInfo.rowspan;
+        if (mergeInfo.colspan > 1) tableCell.colspan = mergeInfo.colspan;
+        if (mergeInfo.rowspan > 1) tableCell.rowspan = mergeInfo.rowspan;
       }
 
       cells.push(tableCell);
@@ -190,23 +293,28 @@ function resolveSheet(wb: XLSX.WorkBook, sheet?: string): XLSX.WorkSheet {
   }
 
   // Try as 1-based index
-  const idx = Number(sheet);
-  if (Number.isInteger(idx) && idx >= 1) {
+  const idx = sheetIndex(sheet);
+  if (idx !== undefined) {
     if (idx > wb.SheetNames.length) {
       throw new Error('Sheet index ' + idx + ' out of range (workbook has ' + wb.SheetNames.length + ' sheets)');
     }
     return wb.Sheets[wb.SheetNames[idx - 1]];
   }
 
-  // Try as name
-  const ws = wb.Sheets[sheet];
-  if (!ws) {
-    throw new Error('Sheet "' + sheet + '" not found in workbook');
-  }
-  return ws;
+  return namedSheet(wb, sheet);
 }
 
-function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string): { range: string; ws?: XLSX.WorkSheet } {
+// A qualifier in a defined name is always a name, even when numeric.
+function namedSheet(wb: XLSX.WorkBook, sheet: string): XLSX.WorkSheet {
+  const key = sheet.toLowerCase();
+  const actual = wb.SheetNames.find(name => name.toLowerCase() === key);
+  if (actual === undefined || !Object.hasOwn(wb.Sheets, actual)) {
+    throw new Error('Sheet "' + sheet + '" not found in workbook');
+  }
+  return wb.Sheets[actual];
+}
+
+function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, index: () => ReturnType<typeof workbookNames>, range?: string, sheetName?: string): { range: string; ws?: XLSX.WorkSheet } {
   if (!range) {
     // Auto-detect bounding rectangle by scanning actual cell keys
     let minR = Infinity, maxR = -1, minC = Infinity, maxC = -1;
@@ -228,17 +336,18 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, range?: string): { 
   }
 
   // Try as named range
-  const names = wb.Workbook?.Names;
-  if (names) {
-    const found = names.find(n => n.Name === range);
-    if (found && found.Ref) {
-      // Ref format: 'SheetName'!$A$1:$B$2 or SheetName!A1:B2
-      const refPart = found.Ref.replace(/^.*!/, '').replace(/\$/g, '');
-      // Extract the sheet name from the ref and switch to it if different
-      const sheetMatch = found.Ref.match(/^'?([^'!]+)'?!/);
-      const targetSheet = sheetMatch ? wb.Sheets[sheetMatch[1]] : undefined;
-      return { range: refPart, ws: targetSheet };
-    }
+  const ref = index().rangeRef(range, sheetName);
+  if (ref) {
+    // A quoted sheet name may contain ! and doubles its apostrophes.
+    // Only an unqualified range uses the selected sheet. Falling back
+    // to it for an unknown target can silently embed unrelated cells.
+    const bang = ref.lastIndexOf('!');
+    const refPart = ref.slice(bang + 1).replace(/\$/g, '');
+    if (bang < 0) return { range: refPart };
+    const qualifier = ref.slice(0, bang);
+    const sheet = qualifier.startsWith("'") && qualifier.endsWith("'")
+      ? qualifier.slice(1, -1).replace(/''/g, "'") : qualifier;
+    return { range: refPart, ws: namedSheet(wb, sheet) };
   }
 
   throw new Error('Named range "' + range + '" not found in workbook');

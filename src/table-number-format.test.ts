@@ -7,6 +7,102 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 
 describe('table number formatting', () => {
+  test('leaves equations intact alongside dollar amounts in pipe and grid cells', async () => {
+    const pipe = '|A|B|\n|---|---|\n|$0.25+0.25$|$3.75|';
+    const grid = '+-------------+-------+\n| $0.25+0.25$ | $3.75 |\n+-------------+-------+';
+    const markdown = '---\ntable-digits: 0\n---\n\n' + pipe + '\n\n' + grid;
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    expect(html.split('$0.25+0.25$')).toHaveLength(3);
+    expect(html.split('$4')).toHaveLength(3);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml.match(/<m:oMath>.*?<\/m:oMath>/g)?.map(math => math.replace(/<[^>]+>/g, '')))
+      .toEqual(['0.25+0.25', '0.25+0.25']);
+    expect(xml.match(/<w:t>\$4<\/w:t>/g)).toHaveLength(2);
+  });
+
+  test('leaves numeric link destinations and reference labels intact', () => {
+    const table = '| A | B |\n| --- | --- |\n| [12](34) | [12][34] |\n| 1.5 | 2.45 |\n\n[34]: /report';
+    expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replace('2.45', '2.5'));
+  });
+
+  test('protects numeric shortcut links in the body and notes while formatting other bracketed numbers', async () => {
+    const table = '| A | B |\n| --- | --- |\n| [12](34) | [12][34] |\n| [34] | [56] |';
+    const markdown = '---\ntable-digits: 1\n---\n\n' + table + '\n\nText[^n]\n\n[^n]: '
+      + table.replaceAll('\n', '\n    ') + '\n\n[34]: /report';
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    expect(html.match(/href="\/report">34<\/a>/g)).toHaveLength(2);
+    expect(html.match(/\[56\.0\]/g)).toHaveLength(2);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    for (const part of ['document', 'footnotes']) {
+      const xml = await zip.file('word/' + part + '.xml')!.async('string');
+      expect(xml.match(/<w:hyperlink\b/g)).toHaveLength(3);
+      expect(xml).toContain('<w:t>34</w:t>');
+      expect(xml).toContain('<w:t>[56.0]</w:t>');
+    }
+  });
+
+  test('keeps grid reference links in the body and a note when formatting numbers', async () => {
+    const grid = '+------+-------+----------------+\n| [34] | [56]  | [See][Report]  |\n+------+-------+----------------+';
+    const markdown = '---\ntable-digits: 1\n---\n\n' + grid + '\n\nText[^n].\n\n[^n]: '
+      + grid.replaceAll('\n', '\n    ') + '\n\n[34]: https://example.org/num\n[report]: https://example.org/report';
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    expect(html.match(/href="https:\/\/example.org\/num">34<\/a>/g)).toHaveLength(2);
+    expect(html.match(/\[56\.0\]/g)).toHaveLength(2);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    for (const part of ['document', 'footnotes']) {
+      const xml = await zip.file('word/' + part + '.xml')!.async('string');
+      expect(xml.match(/<w:hyperlink\b/g)).toHaveLength(2);
+      expect(xml).toContain('<w:t>[56.0]</w:t>');
+      if (part === 'document') zip.file('word/document.xml', xml.replace('>See<', '>Read<'));
+    }
+    const { markdown: edited } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(edited).toContain('[Read](https://example.org/report)');
+    expect(edited).toContain('[See](https://example.org/report)');
+    expect(edited.match(/\[34\]\(https:\/\/example.org\/num\)/g)).toHaveLength(2);
+  });
+
+  test('does not pad the fractional digits of a leading decimal comma as an integer', () => {
+    const table = '| A | B |\n| --- | --- |\n| ,25 | -,75 |\n| (,25) | 1,25 |';
+    expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replace('1,25', '1,3'));
+  });
+
+  test('ignores numeric settings and raw cell values quoted in another attribute', () => {
+    const table = '<table title="data-digits=0 example"><tr><td>2.75</td></tr></table>';
+    expect(formatTableNumbers(table).output).toBe(table);
+    const cell = '<table data-digits="1"><tr><td title="data-mm-kind=number data-mm-raw=444 example">2.75</td></tr></table>';
+    expect(formatTableNumbers(cell).output).toBe(cell.replace('2.75', '2.8'));
+  });
+
+  test('formats each cell when HTML leaves out closing tags', () => {
+    const html = '<table><thead><tr><th>Mean<th>SD<tbody><tr><td>1.24<td>3.46<tr><td>7.89</td><td>0.12</table>';
+    expect(formatTableNumbers(html, { digits: 1 }).output)
+      .toBe('<table><thead><tr><th>Mean<th>SD<tbody><tr><td>1.2<td>3.5<tr><td>7.9</td><td>0.1</table>');
+  });
+
+  test('keeps a nested table with omitted cell ends apart from its enclosing cell', () => {
+    const html = '<table><tr><td>12.34<table><tr><td>4.56</table></td><td>7.89</td></tr></table>';
+    expect(formatTableNumbers(html, { digits: 1 }).output)
+      .toBe('<table><tr><td>12.3<table><tr><td>4.6</table></td><td>7.9</td></tr></table>');
+  });
+
+  test('formats columns with short aligned separators as Expand Table writes them', () => {
+    const pipe = '| A | B | C |\n| :-- | :-: | --: |\n| 1 | 2 | 3 |';
+    expect(formatTableNumbers(pipe, { digits: 1 }).output).toBe(pipe.replace('1 | 2 | 3', '1.0 | 2.0 | 3.0'));
+  });
+
+  test('leaves numbers outside a pipe table alone when the next line is a heading underline or a list', () => {
+    for (const text of ['| 1 | 2 |\n---\n3 | 4', '1 | 2\n- | -\n3 | 4']) {
+      expect(formatTableNumbers(text, { digits: 1 }).output).toBe(text);
+    }
+  });
+
   test('rounds and pads pipe-table values while formatting separators independently', () => {
     const input = '| Value | Stat |\n| --- | --- |\n| 1234.5 | 12.3 (4.56) |';
     const result = formatTableNumbers(input, { digits: 2, decimalMark: 'midpoint', digitGrouping: 'thin-space' });
@@ -45,6 +141,15 @@ describe('table number formatting', () => {
   test('uses typed raw percent value for a digits override', () => {
     const html = '<table><tr><td data-mm-kind="percent" data-mm-raw="0.12345">12.35%</td></tr></table>';
     expect(formatTableNumbers(html, { digits: 1, decimalMark: 'midpoint' }).output).toContain('12\u00b73%');
+  });
+
+  test('distinguishes score denominators and literal exponents from Excel fractions and numbers', () => {
+    const html = '<table><tr>'
+      + '<td data-mm-kind="number" data-mm-raw="12" data-mm-format="0&quot;/100&quot;">12/100</td>'
+      + '<td data-mm-kind="number" data-mm-raw="3" data-mm-format="0&quot;E+00&quot;">3E+00</td>'
+      + '<td data-mm-kind="number" data-mm-raw="0.5" data-mm-format="# ?/?;0&quot;/100&quot;">1/2</td>'
+      + '</tr></table>';
+    expect(formatTableNumbers(html, { digits: 2 }).output).toBe(html.replace('>1/2<', '>0.50<'));
   });
 
   test('handles typed scientific values at zero digits', () => {
@@ -110,6 +215,33 @@ describe('table number formatting', () => {
   test('preserves trailing-minus convention for typed negatives', () => {
     const html = '<table><tr><td data-mm-kind="number" data-mm-raw="-12.34">12.34-</td></tr></table>';
     expect(formatTableNumbers(html, { digits: 1 }).output).toContain('12.3-');
+  });
+
+  test('keeps the signs of currency fractions and rounds percent fractions in decimal', () => {
+    const cells = '<td data-mm-kind="currency" data-mm-raw="-1.5">-$1 1/2</td>'
+      + '<td data-mm-kind="percent" data-mm-raw="0.145">14 1/2%</td>';
+    const output = formatTableNumbers('<table><tr>' + cells + '</tr></table>', { digits: 0 }).output;
+    expect(output).toContain('>-$2<');
+    expect(output).toContain('>15%<');
+  });
+
+  test('changes decimal marks at the displayed scale without changing affixes or precision', () => {
+    const cells = '<td data-mm-kind="number" data-mm-raw="-0.125">-.125</td>'
+      + '<td data-mm-kind="scientific" data-mm-raw="1234">1.234E+03</td>'
+      + '<td data-mm-kind="percent" data-mm-raw="0.12345">12.345 %</td>'
+      + '<td data-mm-kind="number" data-mm-raw="1234567" data-mm-format="0.000,,&quot;M&quot;">1.235M</td>';
+    const output = formatTableNumbers('<table><tr>' + cells + '</tr></table>', { decimalMark: 'midpoint' }).output;
+    for (const shown of ['-·125', '1·234E+03', '12·345 %', '1·235M']) expect(output).toContain('>' + shown + '<');
+  });
+
+  test('leaves ambiguous groups of digits after a decimal point unchanged', () => {
+    const table = '| Value |\n| --- |\n| 3.141 592 |\n| 1,234 567 |';
+    expect(formatTableNumbers(table, { digits: 2 }).output).toBe(table);
+  });
+
+  test('uses a space between thousands in a typed number as grouping', () => {
+    const html = '<table><tr><td data-mm-kind="number" data-mm-raw="1234">1&nbsp;234</td></tr></table>';
+    expect(formatTableNumbers(html, { digitGrouping: 'none', digits: 1 }).output).toContain('>1234.0<');
   });
 
   test('honors HTML table data attributes over document defaults', () => {
@@ -305,6 +437,14 @@ describe('table number formatting', () => {
 			+ '<td></code>12.3</pre>56.8</td>'
 			+ '<td></pre>12.3</sub>56.8</td>'
 			+ '</tr></table>');
+	});
+
+	test('finds a table after a style block even when lowercasing the prose changes its length', () => {
+		const prose = 'İstanbul, İzmir, İzmit, İnegöl.\n\n'.repeat(3);
+		const before = prose + '<style>td { color: navy }</STYLE>\n\n';
+		const table = '<table><tr><td>12.34</td><td>55.55</td></tr></table>';
+		expect(formatTableNumbers(before + table, { digits: 1 }).output)
+			.toBe(before + '<table><tr><td>12.3</td><td>55.6</td></tr></table>');
 	});
 
 	test('does not parse table markup inside raw-text HTML elements', () => {
@@ -565,6 +705,25 @@ describe('table number formatting', () => {
     const result = formatTableNumbers(input, { decimalMark: 'comma' });
     expect(result.output).toContain('1.234');
     expect(result.warnings).toHaveLength(1);
+  });
+
+  test('keeps every member of a list and every digit of an unfamiliar grouping', async () => {
+    const values = ['(1,2,3)', '[1,2,3,4]', '(1,-2,3)', '(1.23,4,5)', '1,23,456.80', '-12,34,567.86', '1,23,45,678.90'];
+    const table = '| Group | Rate |\n|---|---|\n' + values.map(value => '| ' + value + ' | 3.75 |').join('\n');
+    const result = formatTableNumbers(table, { digits: 0 });
+    expect(result.output).toBe(table.replaceAll('3.75', '4'));
+    expect(result.warnings).toHaveLength(values.length);
+    const markdown = '---\ntable-digits: 0\n---\n\n' + table;
+    const { renderWithPlugin } = await import('./test-helpers');
+    const html = renderWithPlugin(markdown);
+    const back = await convertDocx((await convertMdToDocx(markdown)).docx);
+    for (const value of values) {
+      expect(html).toContain(value);
+      expect(back.markdown).toContain(value);
+    }
+    const valid = '| Value |\n|---|\n| 1,234,567.89 |\n| 1,25 (2,75) |\n| 1.21,2.34 |';
+    expect(formatTableNumbers(valid, { digits: 1 }).output)
+      .toBe('| Value |\n|---|\n| 1,234,567.9 |\n| 1,3 (2,8) |\n| 1.2,2.3 |');
   });
 
 	test('leaves comma-separated lists unchanged and warns', () => {
@@ -923,4 +1082,76 @@ describe('grid table source map', () => {
       expect(gridTableSourceAt(grid.sourceMap, warning.start, warning.end)).toBe(grid.sourceMap.find(entry => warning.start >= entry.outputStart && warning.end <= entry.outputEnd));
     }
   });
+});
+
+describe('a pipe table as markdown-it reads it', () => {
+  test.each(['1) ', '> 1) '])('keeps the list marker in %s before a numeric table header', prefix => {
+    const indent = prefix.replace('1)', '  ');
+    const table = prefix + '12.34 | Count\n' + indent + '--- | ---\n' + indent + '2.35 | 4';
+    expect(formatTableNumbers(table, { digits: 1 }).output)
+      .toBe(prefix + '12.3 | Count\n' + indent + '--- | ---\n' + indent + '2.4 | 4.0');
+  });
+
+  test.each(['# Figure | 3.55', '- Item | 3.55', '> Note | 3.55'])('stops formatting at %s', after => {
+    const table = '| A | B |\n| --- | --- |\n| 1.24 | 2.35 |';
+    expect(formatTableNumbers(table + '\n' + after, { digits: 1 }).output)
+      .toBe('| A | B |\n| --- | --- |\n| 1.2 | 2.4 |\n' + after);
+  });
+
+  test('formats a short row without pipes and the rows after it', () => {
+    const table = '| A | B |\n| --- | --- |\n1.24\n| 2.35 | 2.45 |';
+    expect(formatTableNumbers(table, { digits: 1 }).output).toBe('| A | B |\n| --- | --- |\n1.2\n| 2.4 | 2.5 |');
+  });
+
+  test('changes only the numbers in a CRLF table with trailing spaces', () => {
+    const table = '| A | B |  \r\n| --- | --- |\r\n| 1.24 | 3.46 |  \r\n';
+    const result = formatTableNumbers(table, { digits: 1 });
+    expect(result.output).toBe(table.replace('1.24 | 3.46', '1.2 | 3.5'));
+    expect(result.edits).toHaveLength(1);
+  });
+
+  test('formats a CRLF table, as the language server passes it', () => {
+    expect(formatTableNumbers('| A | B |\r\n| --- | --- |\r\n| 1.24 | 3.46 |\r\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
+  });
+
+  test('counts a header cell whose pipe follows two backslashes as markdown-it does', () => {
+    expect(formatTableNumbers('| A\\\\|B | C |\n| --- | --- |\n| 1.24 | 3.46 |\n', { digits: 1 }).output).toContain('| 1.2 | 3.5 |');
+  });
+});
+
+
+test('preserves elapsed hours while formatting ordinary numbers and ratios', () => {
+  const header = '| Duration | Value | Ratio |\n|---|---|---|\n';
+  const table = header + '| 100:30 | 100 | 100:3 |\n| 1234:56 | 1.26 | 100:125 |';
+  expect(formatTableNumbers(table, { digits: 1 }).output)
+    .toBe(header + '| 100:30 | 100.0 | 100.0:3.0 |\n| 1234:56 | 1.3 | 100.0:125.0 |');
+});
+
+test('keeps dates with times, fractional seconds and time ranges beside rounded results', async () => {
+  const times = ['2025-12-26 12:30', '12/24/2025 10:20:15', '12:30–13:30', '12:30:42.25'];
+  const table = '| When | Rate |\r\n|---|---|\r\n' + times.map(t => '| ' + t + ' | 1.22 |').join('\r\n');
+  const { output } = formatTableNumbers(table, { digits: 1 });
+  expect(output).toBe(table.replaceAll('1.22', '1.2'));
+  const markdown = '---\ntable-digits: 1\n---\n\n' + table;
+  const { renderWithPlugin } = await import('./test-helpers');
+  const html = renderWithPlugin(markdown);
+  const back = await convertDocx((await convertMdToDocx(markdown)).docx);
+  for (const time of times) {
+    expect(html).toContain(time);
+    expect(back.markdown).toContain(time);
+  }
+});
+
+test('keeps dates in ranges and parentheses in the preview and through Word', async () => {
+  const dates = ['2024-12-24 – 2025-12-25', '4/1/2024–4/2/2024', '(12/24/2025)', '2025-11-10/2025-12-20'];
+  const table = '| When | Rate |\n|---|---|\n' + dates.map(date => '| ' + date + ' | 1.22–2.55 |').join('\n');
+  expect(formatTableNumbers(table, { digits: 1 }).output).toBe(table.replaceAll('1.22–2.55', '1.2–2.6'));
+  const markdown = '---\ntable-digits: 1\n---\n\n' + table;
+  const { renderWithPlugin } = await import('./test-helpers');
+  const html = renderWithPlugin(markdown);
+  const back = await convertDocx((await convertMdToDocx(markdown)).docx);
+  for (const date of dates) {
+    expect(html).toContain(date);
+    expect(back.markdown).toContain(date);
+  }
 });

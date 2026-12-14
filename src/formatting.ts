@@ -1,10 +1,12 @@
-import { extractHtmlTables, type HtmlTableCell } from './html-table-parser';
-import { DEFAULT_FORMATTING, markdownTable, type ContentItem, type TableCell } from './converter';
+import { htmlPieceAt, type HtmlTableCell } from './html-table-parser';
+import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
 import MarkdownIt from 'markdown-it';
+import { citationTextParser, extractFootnoteDefinitions, htmlTablesWithNotes } from './md-to-docx-parse';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { separatorAlign, type TableAlign } from './grid-table-preprocess';
+import { gridCellText, preprocessGridTablesWithSourceMap, separatorAlign, type TableAlign } from './grid-table-preprocess';
 import { maxOf } from './arrays';
-import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
+import { preprocessCriticMarkupWithLines } from './critic-markup';
+import { maskFrontmatter } from './frontmatter';
 import { hasNonXmlCharacter } from './xml-parser';
 
 export interface TextTransformation {
@@ -16,9 +18,13 @@ export function wrapColoredHighlight(text: string, color: string): TextTransform
   return { newText: '==' + text + '=={' + color + '}' };
 }
 
-function buildCommentAuthorPrefix(authorName?: string | null): string {
+function buildCommentAuthorPrefix(authorName?: string | null, pipeCell = false): string {
   const trimmed = authorName?.trim();
-  return trimmed ? '@' + trimmed + ' | ' : '';
+  if (!trimmed) return '';
+  const prefix = '@' + trimmed + ' | ';
+  // GFM §4.10, example 200. Escape only the inserted pipes. The
+  // selection can already contain escaped pipes of its own.
+  return pipeCell ? prefix.replaceAll('|', '\\|') : prefix;
 }
 
 /**
@@ -124,9 +130,10 @@ export function formatHeading(text: string, level: number): TextTransformation {
   const prefix = '#'.repeat(level) + ' ';
   
   const processedLines = lines.map(line => {
-    // Remove any existing heading indicators (one or more # followed by a space)
-    const lineWithoutHeading = line.replace(/^#+\s/, '');
-    return prefix + lineWithoutHeading;
+    // CommonMark §4.2. Only space, tab or a line end can follow an
+    // opening ATX marker. Keep the CR of a CRLF outside the replacement.
+    const marker = /^( {0,3})#{1,6}(?:[ \t]|(?=\r?$))/.exec(line);
+    return marker ? marker[1] + prefix + line.slice(marker[0].length) : prefix + line;
   });
   
   return {
@@ -141,9 +148,9 @@ export function formatHeading(text: string, level: number): TextTransformation {
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with highlight and comment, cursor positioned in comment
  */
-export function highlightAndComment(text: string, authorName?: string | null): TextTransformation {
+export function highlightAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const highlighted = `{==${text}==}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = highlighted + `{>>${authorPrefix}<<}`;
   const cursorOffset = highlighted.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -153,6 +160,7 @@ export function highlightAndComment(text: string, authorName?: string | null): T
   };
 }
 
+let lastCommentId = 0;
 
 /**
  * Wraps text with ID-based comment syntax: {#id}text{/id}{#id>>@author | <<}
@@ -161,12 +169,14 @@ export function highlightAndComment(text: string, authorName?: string | null): T
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with ID-based comment syntax, cursor positioned in comment
  */
-export function highlightAndCommentWithId(text: string, authorName?: string | null): TextTransformation {
-  // Generate a unique ID based on timestamp
-  const id = Date.now().toString(36);
+export function highlightAndCommentWithId(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
+  // One command can create several comments in the same millisecond.
+  // Word export writes only one body per ID.
+  lastCommentId = Math.max(Date.now(), lastCommentId + 1);
+  const id = lastCommentId.toString(36);
   const rangeStart = `{#${id}}`;
   const rangeEnd = `{/${id}}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const commentBody = `{#${id}>>${authorPrefix}<<}`;
   const withComment = rangeStart + text + rangeEnd + commentBody;
   const cursorOffset = rangeStart.length + text.length + rangeEnd.length + `{#${id}>>`.length + authorPrefix.length;
@@ -177,14 +187,15 @@ export function highlightAndCommentWithId(text: string, authorName?: string | nu
   };
 }
 
-/**
- * Wraps text in a code block with triple backticks
- * @param text - The text to wrap
- * @returns TextTransformation with code block formatting
- */
+export function wrapInlineCode(text: string): TextTransformation {
+  return { newText: inlineCodeMarkdown(text) };
+}
+
 export function wrapCodeBlock(text: string): TextTransformation {
-  const newText = '```\n' + text + '\n```';
-  return { newText };
+  let length = 3;
+  for (const run of text.matchAll(/`{3,}/g)) length = Math.max(length, run[0].length + 1);
+  const fence = '`'.repeat(length);
+  return { newText: fence + '\n' + text + '\n' + fence };
 }
 
 /**
@@ -202,9 +213,9 @@ export function formatBoldItalic(text: string): TextTransformation {
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with substitution and comment, cursor positioned in comment
  */
-export function substituteAndComment(text: string, authorName?: string | null): TextTransformation {
+export function substituteAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const substitution = `{~~${text}~>~~}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = substitution + `{>>${authorPrefix}<<}`;
   const cursorOffset = substitution.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -220,9 +231,9 @@ export function substituteAndComment(text: string, authorName?: string | null): 
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with addition and comment, cursor positioned in comment
  */
-export function additionAndComment(text: string, authorName?: string | null): TextTransformation {
+export function additionAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const addition = `{++${text}++}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = addition + `{>>${authorPrefix}<<}`;
   const cursorOffset = addition.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -238,9 +249,9 @@ export function additionAndComment(text: string, authorName?: string | null): Te
  * @param authorName - Optional author name to include in comment
  * @returns TextTransformation with deletion and comment, cursor positioned in comment
  */
-export function deletionAndComment(text: string, authorName?: string | null): TextTransformation {
+export function deletionAndComment(text: string, authorName?: string | null, pipeCell = false): TextTransformation {
   const deletion = `{--${text}--}`;
-  const authorPrefix = buildCommentAuthorPrefix(authorName);
+  const authorPrefix = buildCommentAuthorPrefix(authorName, pipeCell);
   const withComment = deletion + `{>>${authorPrefix}<<}`;
   const cursorOffset = deletion.length + 3 + authorPrefix.length; // Position after author prefix
   
@@ -250,34 +261,54 @@ export function deletionAndComment(text: string, authorName?: string | null): Te
   };
 }
 
+// CommonMark §6.3 permits balanced brackets in link text. Escape just
+// the unmatched ones, and a final backslash that would escape the new ].
+// Walk inline tokens as markdown-it's parseLinkLabel does, so brackets
+// inside code, equations or escapes don't count.
+function linkSelection(text: string): string | undefined {
+  if (!/[\[\]]|\\$/.test(text)) return text;
+  const md = citationTextParser();
+  const state = new md.inline.State(text, md, {}, []);
+  const open: number[] = [];
+  const escape = new Set<number>();
+  while (state.pos < state.posMax) {
+    const at = state.pos;
+    md.inline.skipToken(state);
+    if (state.pos !== at + 1) {
+      // parseLinkLabel rejects a nested link, including a citation
+      // that consumes its own brackets. Leave the selection intact.
+      if (text[at] === '[') return undefined;
+      continue;
+    }
+    if (text[at] === '[') open.push(at);
+    else if (text[at] === ']' && open.pop() === undefined) escape.add(at);
+    else if (text[at] === '\\' && state.pos === text.length) escape.add(at);
+  }
+  for (const at of open) escape.add(at);
+  return text.replace(/[\[\]\\]/g, (ch, at) => escape.has(at) ? '\\' + ch : ch);
+}
+
 /**
  * Formats text as a markdown link
  * @param text - The text to use as link text (or URL if empty selection)
  * @returns TextTransformation with link formatting, cursor positioned for URL
  */
 export function formatLink(text: string): TextTransformation {
-  if (text.trim() === '') {
-    // Empty selection: insert link template with cursor in link text position
-    return {
-      newText: '[]()',
-      cursorOffset: 1
-    };
-  }
-  
-  // Check if text looks like a URL
-  const urlPattern = /^https?:\/\//i;
-  if (urlPattern.test(text.trim())) {
-    // Text is a URL: use it as the href, cursor in link text position
-    return {
-      newText: `[](${text})`,
-      cursorOffset: 1
-    };
-  }
-  
-  // Text is link text: cursor in URL position
+  const value = text.trim();
+  if (!value) return { newText: '[]()' + text, cursorOffset: 1 };
+
+  // Leave spaces and line endings around the selection outside the link.
+  // A selection spanning paragraphs can't be one inline link, and text on
+  // the line after a URL should never become part of the destination.
+  const url = /^https?:\/\//i.test(value);
+  if (/\n[ \t\r]*\n/.test(value) || (url && /[\r\n]/.test(value))) return { newText: text };
+  const start = text.length - text.trimStart().length;
+  const label = url ? '' : linkSelection(value);
+  if (label === undefined) return { newText: text };
+  const link = inlineLinkMarkdown(label, url ? value : '');
   return {
-    newText: `[${text}]()`,
-    cursorOffset: text.length + 3
+    newText: text.slice(0, start) + link + text.slice(start + value.length),
+    cursorOffset: start + (url ? 1 : link.length - 1),
   };
 }
 
@@ -322,31 +353,10 @@ interface ParsedGridTable {
   borderAligns: Array<Array<TableAlign | null>>; // Each border line's columns' alignment colons
 }
 
-/**
- * Split a string on unescaped `|` characters.
- * `\|` (escaped pipe) is kept as part of the cell; `\\|` (escaped backslash
- * then unescaped pipe) splits normally.
- */
+// As markdown-it's escapedSplit: the backslash immediately before a
+// pipe escapes it, even where another backslash precedes that one.
 function splitOnPipes(line: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\\' && i + 1 < line.length) {
-      // Consume the escape pair as literal content
-      current += line[i] + line[i + 1];
-      i += 2;
-    } else if (line[i] === '|') {
-      parts.push(current);
-      current = '';
-      i++;
-    } else {
-      current += line[i];
-      i++;
-    }
-  }
-  parts.push(current);
-  return parts;
+  return line.split(/(?<!\\)\|/);
 }
 
 /**
@@ -437,26 +447,56 @@ export interface TableLines {
   end: number;
 }
 
-/**
- * Where a document's `lines` hold tables, as markdown-it reads them after
- * CriticMarkup's preprocessing, as the preview and export do. Its
- * placeholders hold a span's line ends, so a table's sample in a comment
- * starts no table; `starts` has the source's line each parsed one starts.
- */
+/** Locate pipe tables in the body and in each note, where the continuation
+ * indent belongs to the note. Map rows back through grid and CriticMarkup
+ * preprocessing so a quoted example or an adjacent grid isn't a pipe cell. */
 export function documentTables(lines: string[]): TableLines[] {
-  const parsed = preprocessCriticMarkup(lines.join('\n'), false);
-  const starts = [0];
-  for (const line of parsed.split('\n')) {
-    starts.push(starts[starts.length - 1] + line.split(LINE_PLACEHOLDER).length + 2 * (line.split(PARA_PLACEHOLDER).length - 1));
-  }
   const tables: TableLines[] = [];
-  for (const token of tableBlockParser.parse(parsed, {})) {
-    // The delimiter row comes right after the header
-    if (token.type === 'table_open' && token.map) {
-      tables.push({ start: starts[token.map[0]], separator: starts[token.map[0] + 1], end: starts[token.map[1]] });
+  function collect(text: string, sourceLine: (line: number) => number) {
+    if (!text.includes('|')) return;
+    const grid = text.includes('+') ? preprocessGridTablesWithSourceMap(text) : undefined;
+    const parsed = preprocessCriticMarkupWithLines(grid?.output ?? text, false);
+    const original = (line: number) => sourceLine(grid ? grid.lines[parsed.lines[line]] : parsed.lines[line]);
+    for (const token of tableBlockParser.parse(parsed.output, {})) {
+      if (token.type !== 'table_open' || !token.map) continue;
+      const [first, past] = token.map;
+      const separator = original(first + 1);
+      // A note definition can come between two rows. Its lines aren't
+      // in the table, even when removing them joins the rows.
+      let start = original(first);
+      let end = start + 1;
+      for (let i = first + 1; i < past; i++) {
+        const row = original(i);
+        if (row > end) {
+          tables.push({ start, separator, end });
+          start = row;
+        }
+        end = row + 1;
+      }
+      tables.push({ start, separator, end });
     }
   }
-  return tables;
+  const source = maskFrontmatter(lines.join('\n'));
+  if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(source)) {
+    collect(source, line => line);
+    return tables;
+  }
+  const body = extractFootnoteDefinitions(source, (_label, note, first) => collect(note, line => first + line));
+  collect(body.cleaned, line => body.lines[line]);
+  return tables.sort((a, b) => a.start - b.start);
+}
+
+export function firstTableInRange(tables: TableLines[], start: number, end: number): TableLines | undefined {
+  // documentTables returns disjoint ranges in source order. Each cursor
+  // needs only the first table ending after its selection starts.
+  let lo = 0, hi = tables.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (tables[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const table = tables[lo];
+  return table && table.start <= end ? table : undefined;
 }
 
 /**
@@ -470,7 +510,7 @@ export function documentTables(lines: string[]): TableLines[] {
  * code block's, aren't taken for its header.
  */
 export function tableSeparatorIndex(tables: TableLines[], lines: string[], start: number, end: number): number | undefined {
-  const table = tables.find(table => end >= table.start && start < table.end);
+  const table = firstTableInRange(tables, start, end);
   if (!table) return undefined;
   if (table.separator < start || table.separator > end) return -1;
   let index = 0;
@@ -486,6 +526,8 @@ export function tableSeparatorIndex(tables: TableLines[], lines: string[], start
  * @returns ParsedTable object with rows and column widths, or null if not a valid table
  */
 export function parseTable(text: string, separatorIndex?: number): ParsedTable | null {
+  // A selection across a blank line can hold two separate tables.
+  if (/\n[ \t\r]*\n/.test(text.trim())) return null;
   const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
   
   if (lines.length === 0) {
@@ -509,12 +551,12 @@ export function parseTable(text: string, separatorIndex?: number): ParsedTable |
   const rows: TableRow[] = lines.map((line, index) => {
     const isSep = index === separatorIndex;
     
-    // Extract cells by splitting on unescaped | and removing first/last empty elements
+    // Only a delimiter leaves an empty part after it. A final \| is
+    // text in the last cell, which the row can end without a delimiter.
     const parts = splitOnPipes(line);
-    // Trim all cells to get the actual content without padding
-    // This means cell content is defined as the trimmed text between pipes
-    const cells = parts.slice(1, -1).map(cell => cell.trim());
-    
+    if (parts[parts.length - 1] === '') parts.pop();
+    const cells = parts.slice(1).map(cell => cell.trim());
+
     // If this is a separator row, parse alignments
     let alignments: ColumnAlignment[] | undefined;
     if (isSep) {
@@ -624,7 +666,7 @@ function parseGridRow(line: string): string[] | null {
   if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) {
     return null;
   }
-  return trimmed.slice(1, -1).split('|').map(cell => cell.trim());
+  return trimmed.slice(1, -1).split('|').map(cell => gridCellText(cell));
 }
 
 // Simplified grid-table parser for Expand/Compact Table (single-line cells only).
@@ -721,17 +763,30 @@ function htmlCellAsWord(cell: HtmlTableCell, links: { count: number }): TableCel
       para.push({ type: 'text', text: '\\\n', commentIds: new Set(), formatting, ...linked });
     } else if (run.type === 'html_comment') {
       para.push({ type: 'html_comment', text: run.text, commentIds: new Set() });
+    } else if (run.note) {
+      para.push({ type: 'footnote_ref', noteKind: 'footnote', noteId: run.note.label, commentIds: new Set(), ...linked });
     } else if (run.type === 'text' && !/[\r\n]/.test(run.text)) {
       para.push({ type: 'text', text: run.text, commentIds: new Set(), formatting, ...linked });
     } else return undefined;
   }
-  return { paragraphs };
+  return { paragraphs, align: cell.align };
+}
+
+// The HTML reader returns only rows and text runs. Converting a table
+// with a caption or image would silently erase it from the manuscript.
+function holdsCaptionOrImage(html: string): boolean {
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'tag' && /^<(?:caption|img)(?=[\s/>])/i.test(html.slice(at, piece.end))) return true;
+    at = piece.end;
+  }
+  return false;
 }
 
 function convertHtmlTable(text: string, pad: boolean): string | null {
   const trimmed = text.trim();
   if (!/^<table\b[\s\S]*<\/table>$/i.test(trimmed)) return null;
-  const tables = extractHtmlTables(trimmed);
+  const tables = htmlTablesWithNotes(trimmed);
   // Subtle bug guard: mixed text/table selections must remain unchanged, as
   // one with a comment after the table that a </table> in it ends. So must
   // a table with a comment between its rows or cells, which a pipe
@@ -742,6 +797,15 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   if (tables.length !== 1 || tables[0].start !== 0 || tables[0].end !== trimmed.length || tables[0].comments || tables[0].rows.some(row => row.cells.some(cell =>
     cell.runs.some(run => run.type === 'html_comment' && (/[\r\n|]/.test(run.text) || HTML_TAG_RE.exec(run.text)?.[0] !== run.text))))) return null;
 
+  // Neither Markdown form carries HTML table settings or per-cell
+  // alignments. A shared alignment can go on the column separator.
+  const table = tables[0];
+  if (table.fontSize || table.font || table.orientation || table.colWidths || table.digits !== undefined
+    || table.decimalMark || table.digitGrouping || holdsCaptionOrImage(trimmed)) return null;
+  for (const row of table.rows) {
+    if (row.cells.some((cell, i) => cell.source || cell.align !== table.rows[0].cells[i]?.align)) return null;
+  }
+
   // The table as Word's, as export reads the HTML, which import writes as
   // a pipe or grid table, as it reads back the same, so a cell's text,
   // which is literal in HTML, takes an escape wherever it would read as
@@ -749,7 +813,7 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   // with merged cells or a cell of paragraphs, stays HTML.
   const links = { count: 0 };
   const cells: TableCell[][] = [];
-  for (const row of tables[0].rows) {
+  for (const row of table.rows) {
     const rowCells = row.cells.map(cell => cell.colspan && cell.colspan > 1 || cell.rowspan && cell.rowspan > 1 ? undefined : htmlCellAsWord(cell, links));
     if (rowCells.some(cell => cell === undefined)) return null;
     cells.push(rowCells as TableCell[]);
@@ -760,7 +824,7 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   // which a line of its own holds, and else a pipe table, which holds a
   // break as <br>
   let headerEnd = 0;
-  while (headerEnd < cells.length && tables[0].rows[headerEnd].header) headerEnd++;
+  while (headerEnd < cells.length && table.rows[headerEnd].header) headerEnd++;
   const isBreak = (item: ContentItem) => item.type === 'text' && item.text === '\\\n';
   // A cell's items before the line breaks at its end
   const beforeEndBreaks = (items: ContentItem[]) => {
@@ -769,9 +833,7 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
     return items.slice(0, end);
   };
   const lined = cells.some(row => row.some(cell => beforeEndBreaks(cell.paragraphs[0]).some(isBreak)));
-  // Two line breaks in a row before a cell's last text, a blank line in a
-  // grid table's cell, whose preview shows one line break for them, as of a
-  // <pre> with a blank line, which a pipe table holds as <br><br>
+  // A pipe table makes both breaks of a blank line explicit as <br><br>.
   const blankLine = cells.some(row => row.some(cell => beforeEndBreaks(cell.paragraphs[0]).some((item, k, items) => isBreak(item) && isBreak(items[k + 1]))));
   const pipe = () => headerEnd > 1 ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri === 0, cells: row })), 'pipe');
   const grid = () => blankLine ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri < headerEnd, cells: row })), 'grid');
@@ -779,6 +841,23 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   if (markdown === null) return null;
   // Padded as Expand Table pads a pipe table, as a grid table is
   return pad && markdown.startsWith('|') ? reflowTable(markdown).newText : markdown;
+}
+
+// Both commands align grids. Each cell adds three characters around
+// its content, plus the row's first delimiter and final line break.
+function paddedTableFits(widths: number[], lines: number): boolean {
+  return widths.reduce((sum, width) => sum + width + 3, 2) * lines <= MAX_PADDED_TABLE_CHARS;
+}
+
+function formatGrid(grid: ParsedGridTable, original: string): TextTransformation {
+  if (!paddedTableFits(grid.columnWidths, 2 * grid.rows.length + 1)) return { newText: original };
+  const lines: string[] = [];
+  for (let i = 0; i < grid.rows.length; i++) {
+    lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[i], grid.borderAligns[i]));
+    lines.push(formatGridContentRow(grid.rows[i], grid.columnWidths, true));
+  }
+  lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[grid.rows.length], grid.borderAligns[grid.rows.length]));
+  return { newText: lines.join('\n') };
 }
 
 /**
@@ -791,6 +870,7 @@ export function compactTable(text: string, separatorIndex?: number): TextTransfo
   if (parsed) {
     const { rows, columnWidths, alignments } = parsed;
     const columnCount = columnWidths.length;
+    if (paddingOutgrowsCells(rows, columnCount)) return { newText: text };
     const formatCompactRow = (cells: string[]): string => {
       let line = '|';
       for (const cell of cells) {
@@ -805,7 +885,10 @@ export function compactTable(text: string, separatorIndex?: number): TextTransfo
 
     const formattedRows = rows.map(row => {
       if (row.isSeparator) {
-        const cells = Array.from({ length: columnCount }, (_, i) => {
+        // GFM §4.10 requires as many delimiters as header cells. If
+        // the selection starts here, the header can't grow with us.
+        const count = row === rows[0] ? row.cells.length : columnCount;
+        const cells = Array.from({ length: count }, (_, i) => {
           const a = alignments[i] || 'default';
           switch (a) {
             case 'left': return ':---';
@@ -827,15 +910,7 @@ export function compactTable(text: string, separatorIndex?: number): TextTransfo
   }
 
   const grid = parseGridTable(text);
-  if (grid) {
-    const lines: string[] = [];
-    for (let i = 0; i < grid.rows.length; i++) {
-      lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[i] || 'dash', grid.borderAligns[i]));
-      lines.push(formatGridContentRow(grid.rows[i], grid.columnWidths, true));
-    }
-    lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[grid.rows.length] || 'dash', grid.borderAligns[grid.rows.length]));
-    return { newText: lines.join('\n') };
-  }
+  if (grid) return formatGrid(grid, text);
 
   const htmlCompact = convertHtmlTable(text, false);
   if (htmlCompact !== null) return { newText: htmlCompact };
@@ -854,14 +929,20 @@ export function reflowTable(text: string, separatorIndex?: number): TextTransfor
   
   if (parsed) {
     const { rows, columnWidths, alignments } = parsed;
+    if (!paddedTableFits(columnWidths, rows.length)) return { newText: text };
     
-    // Format each row
-    const formattedRows = rows.map(row => {
+    // Keep the header and delimiter row the same size (GFM §4.10).
+    // As in Compact Table, give extra data cells a blank heading, but
+    // only when the header is in the selection too.
+    const formattedRows = rows.map((row, i) => {
       if (row.isSeparator) {
-        return formatSeparatorRow(columnWidths, alignments);
-      } else {
-        return formatContentRow(row.cells, columnWidths);
+        return formatSeparatorRow(i === 0 ? columnWidths.slice(0, row.cells.length) : columnWidths, alignments);
       }
+      if (rows[i + 1]?.isSeparator && row.cells.length < columnWidths.length) {
+        const header = columnWidths.map((_, k) => row.cells[k] ?? '');
+        return formatContentRow(header, columnWidths);
+      }
+      return formatContentRow(row.cells, columnWidths);
     });
     
     return {
@@ -870,15 +951,7 @@ export function reflowTable(text: string, separatorIndex?: number): TextTransfor
   }
 
   const grid = parseGridTable(text);
-  if (grid) {
-    const lines: string[] = [];
-    for (let i = 0; i < grid.rows.length; i++) {
-      lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[i] || 'dash', grid.borderAligns[i]));
-      lines.push(formatGridContentRow(grid.rows[i], grid.columnWidths, true));
-    }
-    lines.push(formatGridBorderRow(grid.columnWidths, grid.borderStyles[grid.rows.length] || 'dash', grid.borderAligns[grid.rows.length]));
-    return { newText: lines.join('\n') };
-  }
+  if (grid) return formatGrid(grid, text);
 
   const htmlReflow = convertHtmlTable(text, true);
   if (htmlReflow !== null) return { newText: htmlReflow };

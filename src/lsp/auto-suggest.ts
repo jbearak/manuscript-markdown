@@ -7,7 +7,7 @@
  */
 
 import { blockListOf } from '../frontmatter';
-import { getCompletionContextAtOffset } from './citekey-language';
+import { getCompletionContextAtOffset, isInsideCitationSegmentAtOffset } from './citekey-language';
 import {
 	getCslCompletionContext,
 	shouldAutoTriggerSuggestFromChanges,
@@ -24,6 +24,13 @@ export interface AutoSuggestContext {
 	offset: number;
 	platform: string;
 	changes: readonly SuggestTriggerTextChangeLike[];
+}
+
+/** Checked on each space as well as on a semicolon. Searching for the
+ * delimiter from each unmatched [ rescanned the same line each time. */
+export function endsWithCitationSeparator(linePrefix: string): boolean {
+	const end = linePrefix.trimEnd();
+	return end.endsWith(';') && isInsideCitationSegmentAtOffset(end, end.length - 1);
 }
 
 export function shouldAutoTriggerLspSuggest(context: AutoSuggestContext): boolean {
@@ -77,9 +84,8 @@ function assessUnfinishedFrontmatter(
 	hasTopLevelMapping: boolean;
 	hasBodyLikeContent: boolean;
 } {
-	const currentLineStart = text.lastIndexOf('\n', Math.max(bodyStart, offset - 1)) + 1;
-	const precedingLines = text.slice(bodyStart, currentLineStart).split(/\r?\n/);
-	const currentLine = text.slice(currentLineStart, offset);
+	const precedingLines = text.slice(bodyStart, offset).split(/\r\n?|\n/);
+	const currentLine = precedingLines.pop()!;
 	const mappingPattern = /^[A-Za-z0-9_-]+\s*:/;
 	const isTopLevelMapping = (line: string): boolean =>
 		!/^[ \t]/.test(line) && mappingPattern.test(line.trim());

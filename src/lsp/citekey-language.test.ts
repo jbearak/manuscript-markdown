@@ -1,9 +1,10 @@
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parseMd } from '../md-to-docx';
-import { fastestRun } from '../test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import {
 	buildBibFieldLink,
 	escapeMarkdownLinks,
@@ -138,6 +139,69 @@ describe('citation keys as export reads them', () => {
 		expect(runs.flatMap(item => item.keys ?? [])).toEqual(exportKeys);
 	});
 
+	test('resolves complete keys across lines in diagnostics, hovers and references', () => {
+		const text = '> [@one;\r\n> see @smith.2020, p. 3;\r\n> -@été/21; @a+b] and [write to\r\n> me@example.org]';
+		const keys = ['one', 'smith.2020', 'été/21', 'a+b'];
+		expect(parseMd(text).flatMap(t => t.runs ?? []).flatMap(r => r.keys ?? [])).toEqual(keys);
+		expect(scanCitationUsages(text).map(u => u.key)).toEqual(keys);
+		for (const key of keys) {
+			const keyStart = text.indexOf(key);
+			expect(findCitekeyAtOffset(text, keyStart + key.length)).toBe(key);
+			expect(findUsagesForKey(text, key)).toEqual([{ key, keyStart, keyEnd: keyStart + key.length }]);
+		}
+		expect(findUsagesForKey(text, 'smith')).toEqual([]);
+	});
+
+	test('finds a key in the middle of a long wrapped citation, including after edits', () => {
+		const group = '[@first;\n' + '@previous2020; '.repeat(40) + '\n@middle;\n' + '@later2021; '.repeat(45) + '@last]';
+		const offset = group.indexOf('middle');
+		expect(findCitekeyAtOffset(group, offset)).toBe('middle');
+		expect(findCitekeyAtOffset(group.replace('middle', 'edited'), offset)).toBe('edited');
+		expect(findCitekeyAtOffset(group, offset)).toBe('middle');
+	});
+
+	test('finds references for successive keys across two manuscripts without rescanning either', () => {
+		const time = (n: number) => {
+			const body = Array.from({ length: n }, (_, i) => 'See [@key' + i + '].\n\n').join('');
+			const other = 'Other ' + body;
+			let found = 0;
+			const ms = fastestRun(() => {
+				found = 0;
+				for (let i = 0; i < n; i++) {
+					found += findUsagesForKey(body, 'key' + i).length;
+					found += findUsagesForKey(other, 'key' + i).length;
+				}
+			});
+			expect(found).toBe(2 * n);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 32)).toBeLessThan(GROWTH_LIMIT);
+		const before = '[@a; @b; @a]';
+		expect(findUsagesForKey(before, 'a').map(u => u.keyStart)).toEqual([2, 10]);
+		expect(findUsagesForKey(before.replace('@a', '@c'), 'a').map(u => u.keyStart)).toEqual([10]);
+	});
+
+	test('looks up successive citations in two open manuscripts without rescanning each', () => {
+		const time = (n: number) => {
+			const body = Array.from({ length: n }, (_, i) => 'Text [@key' + i + '] and `code`.\n\n').join('');
+			const other = 'Other ' + body;
+			const offsets = [...body.matchAll(/@key/g)].map(m => m.index);
+			findCitekeyAtOffset(body, 0);
+			findCitekeyAtOffset(other, 0);
+			let found = 0;
+			const ms = fastestRun(() => {
+				found = 0;
+				for (const at of offsets) {
+					if (findCitekeyAtOffset(body, at)) found++;
+					if (findCitekeyAtOffset(other, at + 6)) found++;
+				}
+			});
+			expect(found).toBe(2 * n);
+			return ms;
+		};
+		expect(growthOverSixteenfold(time, 64)).toBeLessThan(GROWTH_LIMIT);
+	});
+
 	test('finds the key of a citation in brackets after text at the cursor', () => {
 		const text = '[text [@smith2020]]';
 		expect(findCitekeyAtOffset(text, text.indexOf('smith') + 2)).toBe('smith2020');
@@ -161,8 +225,7 @@ describe('citation keys as export reads them', () => {
 			const input = text(n);
 			return fastestRun(() => scanCitationUsages(input), 5);
 		};
-		time(4000);
-		expect(time(16000) / time(4000)).toBeLessThan(8);
+		expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
 	}, 30000);
 
 	// A regex's [^\]]*@[^\]]* tried from each [ ran in cubic time here,
@@ -470,12 +533,48 @@ describe('parseBibDataFromText / findBibKeyAtOffset', () => {
 		expect(parsed.ranges.every(r => !r.trusted)).toBe(true);
 	});
 
+	test('reuses line offsets for definitions until that bibliography changes', () => {
+		const text = '@book{old, title={Old}}\r\n@book{new, title={New}}';
+		const bib = parseBibDataFromText('test.bib', text);
+		const positions = bib.positions;
+		expect(positions.positionAt(bib.keyOffsets.get('new')!)).toEqual({ line: 1, character: 6 });
+		const other = parseBibDataFromText('other.bib', text);
+		expect(other.positions.offsetAt({ line: 1, character: 6 })).toBe(text.indexOf('new'));
+		expect(bib.positions).toBe(positions);
+		const edited = parseBibDataFromText('test.bib', '\n' + text);
+		expect(edited.positions.positionAt(edited.keyOffsets.get('new')!)).toEqual({ line: 2, character: 6 });
+	});
+
+	test('locates declaration keys without iterating over the bibliography per hover', () => {
+		const text = Array.from({ length: 1024 }, (_, i) => '@book{key' + i + ', title={T}}\n').join('');
+		const parsed = parseBibDataFromText('test.bib', text);
+		let reads = 0;
+		const ranges = parsed.ranges;
+		parsed.ranges = new Proxy(ranges, {
+			get(target, key, receiver) {
+				if (key !== 'length') reads++;
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		const offsets = parsed.keyOffsets;
+		parsed.keyOffsets[Symbol.iterator] = function* () {
+			for (const pair of offsets.entries()) {
+				reads++;
+				yield pair;
+			}
+		};
+		for (const range of ranges) expect(findBibKeyAtOffset(parsed, range.keyStart)).toBe(range.key);
+		expect(reads).toBeLessThan(16 * ranges.length);
+	});
+
 	test('keeps the first declaration when a key is repeated', () => {
 		const text = '@article{dup, doi = {10.1/a}}\n@article{dup, doi = {10.2/b}}\n';
 		const parsed = parseBibDataFromText('/tmp/test.bib', text);
 		expect(parsed.keyOffsets.get('dup')).toBe(text.indexOf('{dup') + 1);
 		// Both occurrences remain visible via ranges, even though entries collapses.
 		expect(parsed.ranges).toHaveLength(2);
+		expect(findBibKeyAtOffset(parsed, text.lastIndexOf('dup') + 3)).toBe('dup');
+		expect(findBibKeyAtOffset(parsed, text.indexOf('doi'))).toBeUndefined();
 	});
 });
 
@@ -811,6 +910,15 @@ describe('getAccessLinksForEntry', () => {
 });
 
 describe('findBibFieldLinkAtLine — url field', () => {
+	test('keeps a quoted search and a final brace group in the URL just as on the entry', () => {
+		const field = 'url = {https://example.org/search?q="study"&id={23}},';
+		const entry = parseBibDataFromText('/project/paper.bib', '@misc{k, ' + field + '}').entries.get('k')!;
+		const link = findBibFieldLinkAtLine(field);
+		expect(link?.value).toBe('https://example.org/search?q="study"&id={23}');
+		expect(getAccessLinksForEntry(entry)).toEqual([link!]);
+		expect(findBibFieldLinkAtLine('url = {https://example.org/{unfinished}')).toBeUndefined();
+	});
+
 	test('detects url with brace delimiters', () => {
 		const result = findBibFieldLinkAtLine('  url = {https://example.com/paper},');
 		expect(result).toBeDefined();
@@ -836,6 +944,17 @@ describe('findBibFieldLinkAtLine — url field', () => {
 // --- File field tests ---
 
 describe('parseFileFieldValue', () => {
+	test('keeps a drive letter and unescapes colons in attachments without a type', () => {
+		const field = 'file = {C:\\Research\\paper.pdf;D\\:/Documents/notes.pdf;docs/title\\:part.pdf;paper.pdf:PDF}';
+		const entry = parseBibDataFromText('/project/paper.bib', '@misc{k, ' + field + '}').entries.get('k')!;
+		for (const files of [findBibFileFieldAtLine(field), getFileEntriesForEntry(entry)]) {
+			expect(files?.map(file => [file.filePath, file.fileType])).toEqual([
+				['C:\\Research\\paper.pdf', ''], ['D:/Documents/notes.pdf', ''],
+				['docs/title:part.pdf', ''], ['paper.pdf', 'PDF'],
+			]);
+		}
+	});
+
 	test('parses single file entry with standard format', () => {
 		const entries = parseFileFieldValue('Paper.pdf:/path/to/paper.pdf:PDF');
 		expect(entries).toHaveLength(1);
@@ -941,6 +1060,19 @@ describe('parseFileFieldValue', () => {
 });
 
 describe('findBibFileFieldAtLine', () => {
+	test('keeps attachments after quoted titles and grouped characters in the file field', () => {
+		for (const field of [
+			'file = {Doe - "Study":docs/Study.pdf:PDF;Appendix:docs/Methods {2}.pdf:PDF},',
+			'file = "Doe - {"Study"}:docs/Study.pdf:PDF;Appendix:docs/Methods {2}.pdf:PDF",',
+		]) {
+			const entry = parseBibDataFromText('/project/paper.bib', '@misc{k, ' + field + '}').entries.get('k')!;
+			const files = findBibFileFieldAtLine(field);
+			expect(files?.map(f => f.filePath)).toEqual(['docs/Study.pdf', 'docs/Methods {2}.pdf']);
+			expect(files).toEqual(getFileEntriesForEntry(entry));
+		}
+		expect(findBibFileFieldAtLine('file = {Missing "end"')).toBeUndefined();
+	});
+
 	test('detects file field with brace delimiters', () => {
 		const result = findBibFileFieldAtLine('  file = {Paper.pdf:/path/to/paper.pdf:PDF},');
 		expect(result).toBeDefined();
@@ -1102,4 +1234,71 @@ describe('hover link injection', () => {
 		expect(out).toBe('A \\[Run\\](command:x) \\<command:y\\> \\\\\\[z\\]');
 		expect(escapeMarkdownLinks('**Bold** _it_')).toBe('**Bold** _it_');
 	});
+});
+
+describe('citation lookups outside literal text', () => {
+	test.each([
+		['backticks in separate paragraphs', 'Start ` here.\r\n\r\n[@real] and `[@code]`'],
+		['a comment before a following code example', '{>> ` <<} `\n\n`[@code]` and [@real]'],
+		['backticks in separate cells', 'A | B\n---|---\nx ` | [@real] `'],
+		['code containing an escaped pipe', 'A | B\n---|---\n`x \\| [@code]` | [@real]'],
+		['unmatched backticks in successive table rows', '| A |\n|---|\n| x ` |\n| [@real] ` |'],
+		['a link in a pipe cell', 'A | B\n---|---\n[follow @jane](url) | [@real]'],
+		['a comment quoting a citation', 'A {>>See [@draft] {>>or [@old]<<}<<} [@real]'],
+		['a comment with an unmatched backtick', 'A {#c>> ` <<} [@real] `'],
+		['a code span before a comment', 'A `{>> [@code]` [@real] {>> [@draft] <<}'],
+		['a quoted opener in an HTML block', '<pre>{>></pre>\n\n[@real] <<}'],
+		['an HTML comment in a pipe table', '| A | B |\n|---|---|\n| <!-- [@draft] --> | [@real] |'],
+		['a quoted HTML comment opener', 'See `<!--` [@real] -->'],
+		['an HTML comment quoting a backtick', 'See <!-- ` --> [@real] `'],
+		['an escaped comment opener', '\\{>> [@real] <<}'],
+		['a wrapped link', '[follow\r\n@jane](url) and [@real]'],
+		['an escaped prefix', '[see \\*also\\* @real]'],
+		['an HTML block', '<table><tr><td>[@literal]</td></tr></table>\n\n[@real]'],
+		['an HTML comment', 'See <!-- [@literal] --> [@real]'],
+		['an escaped bracket', '\\[@literal] and \\\\[@real]'],
+		['a nested citation after an escaped opener', '\\[@literal [@real]]'],
+		['a link', '[follow @jane](https://example.org) [@real]'],
+		['a reference link', '[follow @jane][site] [@real]\n\n[site]: https://example.org'],
+		['a shortcut link and its definition', '[follow @jane] [@real]\n\n[follow @jane]: https://example.org'],
+		['an emphasized prefix', '[*follow* @jane] [@real]'],
+		['a code prefix', '[`follow` @jane] [@real]'],
+		['frontmatter', '---\r\ntitle: "[@draft]"\r\n---\r\n[@real]'],
+		['a note after a paragraph break', 'Text[^1]\n\n[^1]: Source\n\n    [@real]'],
+	])('finds only the citation next to %s', (_name, text) => {
+		const keyStart = text.indexOf('real');
+		expect(scanCitationUsages(text)).toEqual([{ key: 'real', keyStart, keyEnd: keyStart + 4 }]);
+		expect(findCitekeyAtOffset(text, keyStart)).toBe('real');
+	});
+});
+
+describe('a bracket left open in a link definition', () => {
+	test('leaves the definition\'s own items out and finds a later citation', () => {
+		const text = '[site]: /url "see [@draft"\n[@real]\n';
+		expect(scanCitationUsages(text).map(usage => usage.key)).toEqual(['real']);
+	});
+});
+
+test('successive bibliography keys reuse every open chapter, until edited or reopened', () => {
+	const body = Array.from({ length: 128 }, (_, i) => 'See [@key' + i + '].\n\n').join('');
+	let reads = 0;
+	const chapters = Array.from({ length: 6 }, (_, i) => {
+		const doc = TextDocument.create('file:///' + i + '.md', 'markdown', 1, '# Chapter ' + i + '\n\n' + body);
+		return new Proxy(doc, {
+			get(target, prop) {
+				if (prop === 'getText') return () => { reads++; return target.getText(); };
+				return Reflect.get(target, prop);
+			},
+		});
+	});
+	for (let i = 0; i < 128; i++) {
+		for (const doc of chapters) expect(findUsagesForKey(doc, 'key' + i)).toHaveLength(1);
+	}
+	expect(reads).toBe(chapters.length);
+	const first = chapters[0];
+	TextDocument.update(first, [{ text: '[@new]' }], 2);
+	expect(findUsagesForKey(first, 'key0')).toEqual([]);
+	expect(findUsagesForKey(first, 'new')[0].keyStart).toBe(2);
+	const reopened = TextDocument.create(first.uri, 'markdown', 2, 'After [@new]');
+	expect(findUsagesForKey(reopened, 'new')[0].keyStart).toBe(8);
 });

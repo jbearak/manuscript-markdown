@@ -12,7 +12,7 @@ function findCitekeyAtOffsetReference(text: string, offset: number): string | un
 	return undefined;
 }
 
-describe('Property 5: Local Citekey Resolution Equivalence', () => {
+describe('Property 5: Citekey Resolution Equivalence', () => {
 	const citekeyGen = fc.string({
 		unit: fc.constantFrom(...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:-'.split('')),
 		minLength: 1,
@@ -37,7 +37,7 @@ describe('Property 5: Local Citekey Resolution Equivalence', () => {
 		expect(findCitekeyAtOffset(text, offset)).toBe('jones2024');
 	});
 
-	test('bounded scan matches full-document scan for all offsets', () => {
+	test('indexed lookup matches full-document scan for all offsets', () => {
 		fc.assert(
 			fc.property(textGen, (text) => {
 				// Test every offset in the text

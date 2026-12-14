@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { blankDirectives, joinLines } from './common';
 import { renderMermaid } from './index';
@@ -19,12 +20,10 @@ describe('joinLines', () => {
       (sp: string) => 'xychart-beta\nx-axis ["A' + sp + 'B"]\nbar [1]',
     ];
     for (const make of cases) {
-      // Each size once: renderMermaid keeps what it drew
-      const time = (n: number) => { const t = performance.now(); renderMermaid(make(' '.repeat(n))); return performance.now() - t; };
-      time(1000);
-      // Within the 50,000 characters a diagram may have
-      const small = time(8000), large = time(32_000);
-      expect(large).toBeLessThan(8 * small + 20);
+      // Vary trailing spaces so renderMermaid cannot reuse a drawing.
+      let sample = 0;
+      const time = (n: number) => fastestRun(() => renderMermaid(make(' '.repeat(n)) + ' '.repeat(sample++)));
+      expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
     }
   }, 30000);
 });
@@ -49,12 +48,15 @@ describe('blankDirectives', () => {
       (n: number) => 'pie\n' + '%%{a}%%x\n'.repeat(Math.floor(n / 3)),
     ];
     for (const make of cases) {
-      const time = (n: number) => { const t = performance.now(); renderMermaid(make(n) + ' '.repeat(n % 7)); return performance.now() - t; };
-      time(250);
-      // Best of three, within the 50,000 characters a diagram may have
-      const best = (n: number) => Math.min(time(n), time(n + 1), time(n + 2));
-      const small = best(3000), large = best(12_000);
-      expect(large).toBeLessThan(8 * small + 20);
+      // Vary trailing spaces so renderMermaid cannot reuse a drawing. Each
+      // sample draws 8 times, as one drawing of the smaller text takes well
+      // under a millisecond, where a slower runner's timer noise decided
+      // the ratio. The larger text is near MAX_SOURCE_LENGTH, so no larger.
+      let sample = 0;
+      const time = (n: number) => fastestRun(() => {
+        for (let k = 0; k < 8; k++) renderMermaid(make(n) + ' '.repeat(sample++));
+      });
+      expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
     }
   }, 30000);
 });

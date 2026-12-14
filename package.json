@@ -2,7 +2,7 @@
   "name": "manuscript-markdown",
   "displayName": "Manuscript Markdown",
   "description": "Specification, converter, and VS Code extension for roundtrip manuscript and documentation editing between Markdown and Word",
-  "version": "1.9.1",
+  "version": "1.9.0",
   "engines": {
     "vscode": "^1.103.2"
   },
@@ -1394,38 +1394,30 @@
     ],
     "snippets": [
       {
-        "language": "markdown",
-        "path": "./snippets.json"
-      },
-      {
-        "language": "python-markdown",
-        "path": "./snippets.json"
+        "path": "./manuscript-markdown.code-snippets"
       }
     ],
     "languages": [
       {
         "id": "markdown",
         "configuration": "./language-configuration.json"
-      },
-      {
-        "id": "python-markdown",
-        "configuration": "./language-configuration.json"
       }
     ],
-
     "grammars": [
       {
         "path": "./syntaxes/manuscript-markdown.json",
         "scopeName": "manuscript-markdown.injection",
         "injectTo": [
-          "text.html.markdown"
+          "text.html.markdown",
+          "text.html.markdown.python"
         ]
       },
       {
         "path": "./syntaxes/manuscript-markdown-comment-closer.json",
         "scopeName": "manuscript-markdown.comment-closer.injection",
         "injectTo": [
-          "text.html.markdown"
+          "text.html.markdown",
+          "text.html.markdown.python"
         ]
       }
     ],
@@ -1660,7 +1652,7 @@
   "private": true,
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
-    "@jbearak/dta-parser": "^4.0.1",
+    "@jbearak/dta-parser": "^4.0.2",
     "@pdf-lib/fontkit": "1.1.1",
     "citeproc": "^2.4.63",
     "entities": "^4.5.0",

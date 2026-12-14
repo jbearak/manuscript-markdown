@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import * as fc from 'fast-check';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { wrapColoredHighlight } from './formatting';
 import {
   VALID_COLOR_IDS,
@@ -141,9 +141,7 @@ describe('Editor decorations for CriticMarkup without its closers', () => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));
     };
-    time(10000);
-    const small = time(10000);
-    expect(time(40000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('finds critic highlights in additions, deletions and substitutions in time linear in the text', () => {
@@ -154,9 +152,7 @@ describe('Editor decorations for CriticMarkup without its closers', () => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));
     };
-    time(10000);
-    const small = time(10000);
-    expect(time(40000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 

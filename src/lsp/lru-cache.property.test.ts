@@ -111,3 +111,43 @@ describe('Property 2: LRU cache returns correct canonical paths', () => {
 		expect(cache.get('/path/to/file-299')).toBe('/resolved/file-299');
 	});
 });
+
+describe('an LRU cache with weights', () => {
+	// The language server's .bib cache held every .bib a workspace symbol
+	// search read, each up to 64 MB
+	test('holds no more than its weight, dropping the least recently used first', () => {
+		const cache = new LruCache<string, { size: number }>(Infinity, v => v.size, 100);
+		cache.set('a', { size: 40 });
+		cache.set('b', { size: 40 });
+		expect(cache.get('a')).toEqual({ size: 40 });
+		cache.set('c', { size: 40 });
+		expect([cache.get('a'), cache.get('b'), cache.get('c')]).toEqual([{ size: 40 }, undefined, { size: 40 }]);
+		expect(cache.totalWeight).toBe(80);
+		cache.set('a', { size: 10 });
+		expect(cache.totalWeight).toBe(50);
+		cache.delete('c');
+		cache.delete('missing');
+		expect(cache.totalWeight).toBe(10);
+		cache.set('huge', { size: 101 });
+		expect([cache.size, cache.totalWeight]).toEqual([0, 0]);
+	});
+
+	test('keeps its weight the sum of what it holds, whatever is set and deleted', () => {
+		fc.assert(fc.property(
+			fc.array(fc.tuple(fc.constantFrom('set', 'delete'), fc.constantFrom('a', 'b', 'c', 'd'), fc.integer({ min: 0, max: 60 }))),
+			(ops) => {
+				const cache = new LruCache<string, { size: number }>(Infinity, v => v.size, 100);
+				const held = new Map<string, number>();
+				for (const [op, key, size] of ops) {
+					if (op === 'set') cache.set(key, { size }); else cache.delete(key);
+				}
+				for (const key of ['a', 'b', 'c', 'd']) {
+					const v = cache.get(key);
+					if (v) held.set(key, v.size);
+				}
+				expect(cache.totalWeight).toBe([...held.values()].reduce((n, s) => n + s, 0));
+				expect(cache.totalWeight).toBeLessThanOrEqual(100);
+			},
+		));
+	});
+});

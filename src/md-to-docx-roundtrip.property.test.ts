@@ -31,7 +31,7 @@ function runText(runs: MdRun[]): string {
       if (r.type === 'critic_sub') return (r.text || '') + '=>' + (r.newText || '');
       if (r.type === 'citation') {
         const keys = r.keys || [];
-        const locators = keys.map(k => r.locators?.get(k) || '').join(',');
+        const locators = keys.map((_, i) => r.modifiers?.[i].locator || '').join(',');
         return 'cite:' + keys.join(';') + '|' + locators;
       }
       if (r.type === 'math') return (r.display ? '$$' : '$') + normalizeLatexForSig(r.text) + (r.display ? '$$' : '$');

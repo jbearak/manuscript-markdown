@@ -65,6 +65,14 @@ describe('renderHtmlTable', () => {
     expect(html).toContain('rowspan="2"');
   });
 
+  it('keeps a header merged into the next row in the same HTML row group', () => {
+    const html = renderHtmlTable({ rows: [
+      { header: true, cells: [{ runs: [{ type: 'text', text: 'Group' }], rowspan: 2 }, { runs: [{ type: 'text', text: 'Total' }] }] },
+      { header: false, cells: [{ runs: [{ type: 'text', text: '20' }] }] },
+    ] });
+    expect(html).toContain('<tr><th rowspan="2">Group</th><th>Total</th></tr><tr><td>20</td></tr>');
+  });
+
   it('renders hardbreak runs as <br>', () => {
     const meta: HtmlTableMeta = {
       rows: [

@@ -20,7 +20,8 @@ import type MarkdownIt from 'markdown-it';
 import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
 import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
 import type Token from 'markdown-it/lib/token.mjs';
-import { extractFootnoteDefinitions, footnoteRefRule } from '../md-to-docx-parse';
+import { extractFootnoteDefinitions, footnoteRefRule, htmlTablesWithNotes } from '../md-to-docx-parse';
+import { htmlBlockKind } from '../html-blocks';
 import { parseFrontmatter } from '../frontmatter';
 import { noteNumberText } from '../note-number-text';
 import { LineMap } from './line-map';
@@ -31,6 +32,10 @@ const NOTE_LINE_MARK = '';
 const NOTE_LINE = /^([a-zA-Z0-9_-]+)$/;
 // Only a source with a definition at a line's start has one
 const HAS_DEFINITION = /^\[\^[a-zA-Z0-9_-]+\]:/m;
+// One the document writes before a label, alone on a line, as each NOTE_LINE
+// is: after a \n, which alone ends a line here, where ^ in a multiline
+// expression ends one at U+2028 too
+const WRITTEN_MARK = /(?<![^\n])\uE0F1(?=[a-zA-Z0-9_-]+(?![^\n]))/g;
 // The line end before the first note's line
 const FIRST_NOTE_LINE = /\n(?=\uE0F1[a-zA-Z0-9_-]+(?:\n|$))/;
 
@@ -41,7 +46,12 @@ export interface FootnoteEnvironment {
 
 /** The source with its notes' definitions after its body, each after its
  *  NOTE_LINE, and a map from its lines to the source's */
-export function preprocessFootnotesWithMap(src: string): { output: string; map: LineMap } {
+export function preprocessFootnotesWithMap(written: string): { output: string; map: LineMap } {
+  // A line the document starts with NOTE_LINE_MARK itself is no note's: as
+  // one, it took the lines after it, to the next note, out of the preview.
+  // The mark is a private use character, which shows as nothing a reader
+  // knows, so it shows as the replacement character instead, one for one
+  const src = written.replace(WRITTEN_MARK, '\uFFFD');
   if (!HAS_DEFINITION.test(src)) return { output: src, map: LineMap.identity() };
   // After the frontmatter, as export takes them from the body
   const body = parseFrontmatter(src).body;
@@ -63,7 +73,8 @@ export function preprocessFootnotesWithMap(src: string): { output: string; map: 
     // line and its body, each of whose lines is one of the source's
     out.push('', NOTE_LINE_MARK + label);
     from.push(start, start);
-    noteBody.split('\n').forEach((line, j) => {
+    // A mark the definition's prefix or indent hid starts a line here
+    noteBody.replace(WRITTEN_MARK, '\uFFFD').split('\n').forEach((line, j) => {
       out.push(line);
       from.push(start + j);
     });
@@ -122,7 +133,16 @@ function footnoteDefinitionRule(state: StateBlock, startLine: number, endLine: n
   open.meta = { label };
   open.map = [startLine, next];
   open.block = true;
-  state.md.block.tokenize(state, startLine + 1, next);
+  // As on export, each note has its own link definitions. Collect them
+  // before looking up the document's, so a note can override a label.
+  const documentLinks = state.env.references;
+  state.env.references = undefined;
+  try {
+    state.md.block.tokenize(state, startLine + 1, next);
+    open.meta.links = state.env.references;
+  } finally {
+    state.env.references = documentLinks;
+  }
   state.push('manuscript_footnote_close', '', -1).block = true;
   state.line = next;
   return true;
@@ -146,7 +166,23 @@ function referencesIn(tokens: Token[], found: Array<{ token: Token; inLink: bool
     for (const child of token.children) {
       if (child.type === 'link_open') links++;
       else if (child.type === 'link_close') links--;
-      else if (child.type === 'footnote_ref') found.push({ token: child, inLink: links > 0 });
+      else if (child.type === 'footnote_ref') found.push({ token: child, inLink: links > 0 || !!child.meta?.inLink });
+    }
+  }
+}
+
+/** Only tables export reads, outside lists and quotes. A note's blocks
+ *  are one level deeper. Keep the HTML intact for the language server's
+ *  source mapping and replace just the references at render time. */
+function readCellReferences(state: StateCore, block: Token, level: number): void {
+  if (block.level !== level || !block.content.includes('[^') || htmlBlockKind(block.content) !== 'tables') return;
+  for (const table of htmlTablesWithNotes(block.content)) {
+    for (const row of table.rows) for (const cell of row.cells) for (const run of cell.runs) {
+      if (!run.note) continue;
+      const child = new state.Token('footnote_ref', '', 0);
+      child.content = run.text;
+      child.meta = run.note;
+      (block.children ??= []).push(child);
     }
   }
 }
@@ -156,6 +192,12 @@ function referencesIn(tokens: Token[], found: Array<{ token: Token; inLink: bool
  *  listed after the rest; each reference with its number and its place
  *  among its note's */
 function footnotesRule(state: StateCore): void {
+  let level = state.env.manuscriptPart === 'note' ? 1 : 0;
+  for (const token of state.tokens) {
+    if (token.type === 'manuscript_footnote_open') level++;
+    else if (token.type === 'manuscript_footnote_close') level--;
+    else if (token.type === 'html_block') readCellReferences(state, token, level);
+  }
   const notes = new Map<string, Token[]>();
   const rest: Token[] = [];
   for (let i = 0; i < state.tokens.length; i++) {
@@ -220,6 +262,32 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function renderReference(token: Token): string {
+  const meta = token.meta ?? {};
+  const written = '[^' + labelOf(token) + ']';
+  if (meta.number === undefined) {
+    return '<span class="mm-missing-value" title="' + escapeHtml('No note is defined as ' + written) + '">' + escapeHtml(written) + '</span>';
+  }
+  // In a link's text, no link in it, which would end that one; the
+  // script still shows and goes to the note from it
+  const number = escapeHtml(meta.number);
+  const inner = meta.inLink ? number : '<a href="#' + noteId(meta.label) + '">' + number + '</a>';
+  return '<sup class="manuscript-markdown-footnote-ref" id="' + meta.id + '" data-footnote="' + noteId(meta.label) + '">' + inner + '</sup>';
+}
+
+export function renderHtmlCellReferences(block: Token): string {
+  if (!block.children) return block.content;
+  let html = '';
+  let from = 0;
+  for (const child of block.children) {
+    if (child.type !== 'footnote_ref') continue;
+    const start = child.meta.offset;
+    html += block.content.slice(from, start) + renderReference(child);
+    from = start + child.content.length;
+  }
+  return html + block.content.slice(from);
+}
+
 /** Read notes in the preview (see the file's header). `afterResolution`
  *  is the core rule after which the notes are numbered: the one that
  *  resolves changes, so a reference a markup view drops gets no number. */
@@ -260,20 +328,29 @@ export function footnotesPlugin(md: MarkdownIt, afterResolution: string): void {
     state.md.block.tokenize(blocks, 0, noteLine);
     state.md.block.tokenize(blocks, noteLine, blocks.lineMax);
   });
+  // markdown-it's inline rule with the note's definitions in scope for
+  // its text, images and table cells (CommonMark §§4.7, 6.3–4). Inherit
+  // the body's definitions without copying all of them for every note.
+  md.core.ruler.at('inline', (state: StateCore) => {
+    const documentLinks = state.env.references;
+    try {
+      for (const token of state.tokens) {
+        if (token.type === 'manuscript_footnote_open' && token.meta.links) {
+          const links = token.meta.links;
+          state.env.references = documentLinks ? Object.setPrototypeOf(links, documentLinks) : links;
+        } else if (token.type === 'manuscript_footnote_close') {
+          state.env.references = documentLinks;
+        } else if (token.type === 'inline') {
+          state.md.inline.parse(token.content, state.md, state.env, token.children!);
+        }
+      }
+    } finally {
+      state.env.references = documentLinks;
+    }
+  });
   md.core.ruler.after(afterResolution, 'manuscript_footnotes', footnotesRule);
 
-  md.renderer.rules.footnote_ref = (tokens, idx) => {
-    const meta = tokens[idx].meta ?? {};
-    const written = '[^' + labelOf(tokens[idx]) + ']';
-    if (meta.number === undefined) {
-      return '<span class="mm-missing-value" title="' + escapeHtml('No note is defined as ' + written) + '">' + escapeHtml(written) + '</span>';
-    }
-    // In a link's text, no link in it, which would end that one; the
-    // script still shows and goes to the note from it
-    const number = escapeHtml(meta.number);
-    const inner = meta.inLink ? number : '<a href="#' + noteId(meta.label) + '">' + number + '</a>';
-    return '<sup class="manuscript-markdown-footnote-ref" id="' + meta.id + '" data-footnote="' + noteId(meta.label) + '">' + inner + '</sup>';
-  };
+  md.renderer.rules.footnote_ref = (tokens, idx) => renderReference(tokens[idx]);
   md.renderer.rules.manuscript_footnotes_open = () => '<section class="manuscript-markdown-footnotes">\n<hr class="manuscript-markdown-footnotes-rule">\n';
   md.renderer.rules.manuscript_footnotes_close = () => '</section>\n';
   // The note's number, and a ↩ after its text, each a link back to its

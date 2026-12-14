@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { frontmatterLayout, serializeFrontmatter } from './frontmatter';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 const RECORD = 'MANUSCRIPT_FRONTMATTER_UNUSED_KEYS_';
 
@@ -287,10 +287,11 @@ describe('frontmatterLayout', () => {
       (n: number) => 'abstract: |\n' + '  "a: \'b\n'.repeat(n),
     ];
     for (const shape of shapes) {
-      const [small, large] = [16000, 64000].map(n => '---\n' + shape(n) + '\n---\n');
-      const [smallTime, largeTime] = [fastestRun(() => frontmatterLayout(small)), fastestRun(() => frontmatterLayout(large))];
-      expect(largeTime).toBeLessThan(2000);
-      expect(largeTime).toBeLessThan(8 * smallTime + 100);
+      const time = (n: number) => {
+        const input = '---\n' + shape(n) + '\n---\n';
+        return fastestRun(() => frontmatterLayout(input));
+      };
+      expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
     }
   }, 60000);
 });

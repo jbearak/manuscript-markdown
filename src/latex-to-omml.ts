@@ -134,9 +134,11 @@ export function withEquationEscapes<T>(views: readonly string[], write: () => T,
   const outer = equationEscapesAsText;
   equationEscapesAsText = undefined;
   const asText = views.some(view => /\\[{}_#&]/.test(view)) ? views.some(view => {
-    const parser = new Parser(tokenize(view));
+    const tokens = tokenize(view);
+    if (nestsTooDeep(tokens)) return false;
+    const parser = new Parser(tokens);
     parser.numbered = numbered;
-    return parser.escapesAsText();
+    return orTooDeep(view, undefined, () => parser.escapesAsText(), false);
   }) : undefined;
   equationEscapesAsText = asText;
   try {
@@ -1327,7 +1329,11 @@ class Parser {
     // Braces, environments, and \left…\right pairs are opaque: nothing inside
     // them can close the bracket, and an unmatched closer ends the enclosing group.
     let nesting = 0;
-    for (let i = start; i < this.tokens.length; i++) {
+    // At most MAX_BRACKETED_TOKENS on: a search that finds no closer read
+    // the rest of the equation, again for each later function, as in
+    // \sin[0,1) repeated, in time quadratic in its length
+    const last = Math.min(this.tokens.length, start + MAX_BRACKETED_TOKENS);
+    for (let i = start; i < last; i++) {
       const token = this.tokens[i];
       if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\begin' || token.value === '\\left'))) {
         nesting++;
@@ -1951,6 +1957,104 @@ class Parser {
   }
 }
 
+/** The deepest an equation nests, past which it's written as its LaTeX */
+export const MAX_LATEX_NESTING = 256;
+
+/** The most tokens a function's bracketed operand, as \sin(…)'s, may take;
+ *  past them its bracket is text (see parseBracketedOperand) */
+const MAX_BRACKETED_TOKENS = 1000;
+
+/** The groups trackedLatexToOmml may add past MAX_LATEX_NESTING, one for
+ *  each tracked change or highlight around another, so that an equation
+ *  of the most nesting keeps its changes */
+const TRACKING_GROUPS = 16;
+
+/** Whether `tokens` nest deeper than MAX_LATEX_NESTING: braces, \left and
+ *  \begin, and brackets, as \sqrt[ and \sin( read theirs, but those a
+ *  \left or \right takes as its delimiter. The parser
+ *  recurses at each level, so 10,000 of them overflow the stack and fail the
+ *  whole export, and each unclosed bracket is looked for to the end, so a
+ *  run of them is quadratic. Any bracket counts, closed by any other, so
+ *  [0,1) nests nothing. */
+function nestsTooDeep(tokens: readonly Token[], most = MAX_LATEX_NESTING): boolean {
+  let structures = 0;
+  // The brackets open in each enclosing level, outermost first, and in this
+  // one, so a group's are closed with it: \text{(} repeated nests nothing
+  const outer: number[] = [];
+  let enclosing = 0;
+  let brackets = 0;
+  // The character after \left, \middle or \right is its delimiter
+  let delimiter = false;
+  for (const token of tokens) {
+    if (delimiter && token.type === 'text' && token.value.trim() === '') continue;
+    const skip = delimiter && token.type === 'text' ? token.value.length - token.value.trimStart().length + 1 : 0;
+    delimiter = token.type === 'command' && (token.value === '\\left' || token.value === '\\middle' || token.value === '\\right');
+    if (token.type === 'lbrace' || (token.type === 'command' && (token.value === '\\left' || token.value === '\\begin'))) {
+      structures++;
+      outer.push(brackets);
+      enclosing += brackets;
+      brackets = 0;
+    } else if (token.type === 'rbrace' || (token.type === 'command' && (token.value === '\\right' || token.value === '\\end'))) {
+      if (structures === 0) continue;
+      structures--;
+      brackets = outer.pop()!;
+      enclosing -= brackets;
+    } else if (token.type === 'text') {
+      for (const ch of token.value.slice(skip)) {
+        if (ch === '(' || ch === '[') brackets++;
+        else if ((ch === ')' || ch === ']') && brackets > 0) brackets--;
+        else continue;
+        if (structures + enclosing + brackets > most) return true;
+      }
+      continue;
+    } else continue;
+    if (structures + enclosing + brackets > most) return true;
+  }
+  return false;
+}
+
+/** What `parse` gives, or where it overflows the stack, as a chain of
+ *  commands each taking the next as its argument (\\hat\\hat…x) can, which
+ *  nestsTooDeep doesn't count, `fallback`, or the equation as its LaTeX */
+function orTooDeep<T = string>(latex: string, onUnknownCommand: ((command: string) => void) | undefined, parse: () => T, fallback?: T): T {
+  try {
+    return parse();
+  } catch (err) {
+    if (!(err instanceof RangeError)) throw err;
+    return fallback !== undefined ? fallback : tooDeep(latex, onUnknownCommand) as T;
+  }
+}
+
+/** The deepest OMML export writes of an equation, in elements, past which
+ *  it's written as its LaTeX: a reader of the .docx, as import's and PDF
+ *  export's XML parser, refuses a document nesting more than 100 elements
+ *  deep, and each level of a fraction, script or root is two. What's
+ *  around an equation, a table cell or a note, takes the rest. */
+export const MAX_OMML_DEPTH = 64;
+
+/** How deep `xml`'s elements nest */
+function xmlDepth(xml: string): number {
+  let depth = 0, most = 0;
+  for (const m of xml.matchAll(/<(\/?)[A-Za-z][^>]*?(\/?)>/g)) {
+    if (m[1]) depth--;
+    // A self-closing tag is one level below its parent too
+    else if (m[2]) most = Math.max(most, depth + 1);
+    else if (++depth > most) most = depth;
+  }
+  return most;
+}
+
+/** `omml`, or, where it nests deeper than MAX_OMML_DEPTH, `latex` as too deep */
+function withinDepth(omml: string, latex: string, onUnknownCommand?: (command: string) => void): string {
+  return xmlDepth(omml) > MAX_OMML_DEPTH ? tooDeep(latex, onUnknownCommand, MAX_OMML_DEPTH / 2) : omml;
+}
+
+/** An equation that nests too deeply, as its LaTeX in upright text */
+function tooDeep(latex: string, onUnknownCommand?: (command: string) => void, levels = MAX_LATEX_NESTING): string {
+  onUnknownCommand?.('nesting deeper than ' + levels + ' levels');
+  return makeStyledRun(latex, true);
+}
+
 // ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
@@ -1971,10 +2075,13 @@ export function latexToOmml(latex: string, onUnknownCommand?: (command: string) 
   }
 
   const tokens = tokenize(latex);
-  const parser = new Parser(tokens, onUnknownCommand, 'math');
-  parser.numbered = display;
-  parser.numbersBlank = numberBlank;
-  return literalBackslashes(parser.numberedEquation(parser.parseExpression(false)));
+  if (nestsTooDeep(tokens)) return tooDeep(latex, onUnknownCommand);
+  return orTooDeep(latex, onUnknownCommand, () => {
+    const parser = new Parser(tokens, onUnknownCommand, 'math');
+    parser.numbered = display;
+    parser.numbersBlank = numberBlank;
+    return withinDepth(literalBackslashes(parser.numberedEquation(parser.parseExpression(false))), latex, onUnknownCommand);
+  });
 }
 
 /**
@@ -1988,9 +2095,14 @@ export function trackedLatexToOmml(latex: string, track: TrackChange, onUnknownC
   if (!latex.trim()) {
     return '';
   }
-  const parser = new Parser(tokenize(latex), onUnknownCommand, 'math', track);
-  parser.numbered = display;
-  return literalBackslashes(keepWhitespaceChanges(parser.numberedEquation(parser.parseExpression(false))), inline);
+  const tokens = tokenize(latex);
+  // With room for the groups its changes and highlights add
+  if (nestsTooDeep(tokens, MAX_LATEX_NESTING + TRACKING_GROUPS)) return tooDeep(latex, onUnknownCommand);
+  return orTooDeep(latex, onUnknownCommand, () => {
+    const parser = new Parser(tokens, onUnknownCommand, 'math', track);
+    parser.numbered = display;
+    return withinDepth(literalBackslashes(keepWhitespaceChanges(parser.numberedEquation(parser.parseExpression(false))), inline), latex, onUnknownCommand);
+  });
 }
 
 /**

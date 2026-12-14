@@ -10,7 +10,9 @@ import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsTe
 import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
+import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
+import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
 export function escapeHtmlText(text: string): string {
@@ -81,6 +83,8 @@ export interface CiteprocEngine {
   makeCitationCluster(items: CiteprocCitationItem[]): string;
   makeBibliography(): [CiteprocBibliographyMeta, string[]] | false | null;
   updateItems(ids: string[]): unknown;
+  /** Registration itself renders citations for disambiguation. */
+  registrationRefused?: boolean;
   /** citeproc-js internal: the style's in-cluster sort keys. makeCitationCluster
    *  sorts whenever these are non-empty; it has no "unsorted" option. */
   citation_sort?: { tokens: unknown[] };
@@ -91,8 +95,16 @@ interface CiteprocSystem {
   retrieveItem(id: string): CiteprocItemData | undefined;
 }
 
+/** A style's element as citeproc reads it (CSL.parseXml) */
+interface CslNode {
+  name: string;
+  attrs?: Record<string, unknown>;
+  children?: unknown[];
+}
+
 interface CiteprocNamespace {
-  Engine: new (system: CiteprocSystem, styleXml: string, locale: string) => CiteprocEngine;
+  Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
+  parseXml(xml: string): CslNode;
 }
 
 // citeproc, a CommonJS module exporting the CSL namespace, loaded the first
@@ -113,6 +125,9 @@ function csl(): CiteprocNamespace | undefined {
 export interface CreateEngineResult {
   engine?: CiteprocEngine;
   styleNotFound?: boolean;
+  /** The style was found but no engine was built: one that isn't XML,
+   *  whose macros expand past MAX_MACRO_EXPANSION, or that citeproc refused */
+  styleRefused?: boolean;
 }
 
 /**
@@ -157,7 +172,7 @@ export function createCiteprocEngineLocal(
   }
 
   const engine = buildEngine(entries, styleXml, locale);
-  return engine ? { engine } : {};
+  return engine ? { engine } : { styleRefused: true };
 }
 
 /**
@@ -180,7 +195,7 @@ export async function createCiteprocEngineAsync(
   }
 
   const engine = buildEngine(entries, styleXml, locale);
-  return engine ? { engine } : {};
+  return engine ? { engine } : { styleRefused: true };
 }
 
 /** An item's data as citeproc gets it, with each name the reader read a
@@ -233,6 +248,271 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
   return read;
 }
 
+/** The most elements a style may expand to with its macros (see
+ *  macroExpansion): citeproc writes each call's macro out in place, so a
+ *  macro that calls another twice, which calls another twice, and so on,
+ *  took time doubling at each level, hours for a style of a few kilobytes,
+ *  and a macro of a thousand elements called a thousand times took 10 s.
+ *  The largest bundled style, Chicago's notes and bibliography, expands to
+ *  some 5,000 */
+const MAX_MACRO_EXPANSION = 100_000;
+
+/** The most work citeproc's XML reader (CSL.parseXml) may do on a style's
+ *  pieces, each one's length squared, in all (see readableStyleXml). The
+ *  largest bundled style, Chicago's notes and bibliography, has some 7
+ *  million; this many takes some 30 ms */
+const MAX_STYLE_TAG_WORK = 64 * 1_048_576;
+
+/** An attribute as citeproc finds it, whose name is an XML 1.0 name
+ *  (NameStartChar, then NameChar) */
+const XML_NAME_START = ':A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
+// eslint-disable-next-line no-misleading-character-class -- XML's ranges, whose marks and joiners are each a name character of its own
+const XML_NAME_ATTRIBUTE = new RegExp('^[' + XML_NAME_START + '][' + XML_NAME_START + '\\-.0-9\\u00B7\\u0300-\\u036F\\u203F\\u2040]*=', 'u');
+
+/** `text` as citeproc's reader reads it, its line ends spaces and its
+ *  comments taken out, where that reader can read it in time about linear
+ *  in its length, else it throws. That reader splits a style at each `><`
+ *  and reads each piece with regular expressions that take time quadratic
+ *  in it: its comments' (`<!--.*?-->`), on each `<!--` with no `-->` after
+ *  it; its attributes', on each tag; and, for each empty term, single or
+ *  multiple form it joins with the piece after it, a copy of all the
+ *  pieces. So a style of tens of kilobytes of `<!--`, one tag of 80,000
+ *  characters, or 80,000 empty terms took seconds to minutes, and the most
+ *  a .csl file may be read, hours. And it makes each attribute's name a
+ *  regular expression, as written, so `(x+x+)+y=""` took time doubling
+ *  with each x after it. */
+function readableStyleXml(text: string): string {
+  // As citeproc reads it (_listifyString): its line ends spaces, the
+  // space between tags taken out, then its comments, here as XML ends
+  // them, each at the first -->
+  const joined = text.split(/\r\n|\n|\r/).join(' ').replace(/>[\t ]+</g, '><');
+  let uncommented = '';
+  let from = 0;
+  for (let start = joined.indexOf('<!--'); start !== -1; start = joined.indexOf('<!--', from)) {
+    const end = joined.indexOf('-->', start + 4);
+    if (end === -1) throw new Error('Unterminated comment in CSL style');
+    uncommented += joined.slice(from, start);
+    from = end + 3;
+  }
+  uncommented += joined.slice(from);
+  // Nor one its removal makes, as <!<!---->-- leaves
+  if (uncommented.includes('<!--')) throw new Error('Unterminated comment in CSL style');
+  // Its pieces, as citeproc splits it, each with the < and > the split took
+  const pieces = uncommented.split('><');
+  const piece = (i: number) => (i > 0 ? '<' : '') + pieces[i] + (i < pieces.length - 1 ? '>' : '');
+  const tags: string[] = [];
+  let work = 0;
+  let joins = 0;
+  // From the last, as citeproc joins them, so a single or multiple form
+  // joins the piece after it with all that piece has joined: the length
+  // of what the piece after this one became
+  let after = 0;
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const p = piece(i);
+    const withText = p.indexOf('<', 1) !== -1;
+    // The tag whose attributes it reads: up to its first >, where text
+    // follows it, else all of the piece but a closing tag
+    const tag = withText ? p.slice(0, p.indexOf('>') + 1) : p.startsWith('</') ? '' : p;
+    if (tag) tags.push(tag);
+    // Charged all of what it becomes, as of one with text it reads the
+    // text with another (/^.*>([^<]*)<.*$/), quadratic in it where >
+    // repeats: where it joins the piece after it, the two, which then has
+    // text, in place of that piece alone
+    let length = p.length;
+    if (!withText && !p.endsWith('/>') && i + 1 < pieces.length) {
+      const stub = p.slice(0, 5);
+      if (stub === '<term' ? pieces[i + 1].startsWith('/term') : stub === '<sing' || stub === '<mult') {
+        joins++;
+        work -= after * after;
+        length += after;
+      }
+    }
+    work += length * length;
+    // And for each attribute of its tag another scan of the tag, as
+    // citeproc reads each with a regular expression of its own, from the
+    // tag's end, quadratic where spaces pad it there
+    if (tag) {
+      let attributes = 0;
+      for (let at = tag.indexOf('='); at !== -1; at = tag.indexOf('=', at + 1)) attributes++;
+      work += attributes * tag.length * tag.length;
+    }
+    after = length;
+  }
+  if (work > MAX_STYLE_TAG_WORK || joins * pieces.length > MAX_STYLE_TAG_WORK) throw new Error('CSL style too large to read');
+  // Each attribute's name, as citeproc finds them (_getAttributes), only
+  // an XML name, which it can make a regular expression of. Looked for
+  // once each tag is known to be short enough to look in
+  for (const tag of tags) {
+    for (const attribute of tag.match(/([^'"=\t ]+)=(?:"[^"]*"|'[^']*')/g) ?? []) {
+      if (!XML_NAME_ATTRIBUTE.test(attribute)) throw new Error('Attribute name CSL can\'t read: ' + attribute.slice(0, 40));
+    }
+  }
+  return uncommented;
+}
+
+/** `styleXml` as citeproc reads a style it is given as XML text
+ *  (CSL.setupXml), which the engine is then given, so what
+ *  styleMacroExpansion counts is what the engine runs */
+function parsedStyle(citeproc: CiteprocNamespace, styleXml: string): CslNode {
+  const text = styleXml.replace(/^\s+/, '');
+  // Only XML, which a .csl file is: citeproc takes JSON too, whose names
+  // needn't be text
+  if (!text.startsWith('<')) throw new Error('Not a CSL style');
+  return citeproc.parseXml(readableStyleXml(text));
+}
+
+/** One expansion, before citeproc builds its output. Count literals and
+ *  uses of each field separately so an abstract a style never prints costs
+ *  nothing, and a long title costs only the items that have it. */
+interface Expansion {
+  elements: number;
+  literal: number;
+  uses: Map<string, number>;
+}
+
+function expansion(): Expansion {
+  return { elements: 0, literal: 0, uses: new Map() };
+}
+
+function addExpansion(to: Expansion, from: Expansion, largest = false): void {
+  const combine = (a: number, b: number) => largest ? Math.max(a, b) : a + b;
+  to.elements = combine(to.elements, from.elements);
+  to.literal = combine(to.literal, from.literal);
+  for (const [key, count] of from.uses) to.uses.set(key, combine(to.uses.get(key) ?? 0, count));
+  // Keep a chain of macros introducing new variable names from making
+  // ever larger maps. CSL has fewer than this many different variables.
+  if (to.uses.size > 256) throw new Error('Too many CSL variables');
+}
+
+/** The elements citeproc writes out for a style, including each macro
+ *  body at each call, and the text they can print. Keep the maximum of
+ *  each cost across a choose's branches, only one of which runs. */
+function macroExpansion(style: CslNode) {
+  const isNode = (n: unknown): n is CslNode => typeof n === 'object' && n !== null && typeof (n as CslNode).name === 'string';
+  const bodies = new Map<string, CslNode>();
+  const terms = new Map<string, number>();
+  let longestTerm = 0, nameSeparator = 0, initials = 0;
+  const nameParts = new Map<string, number>();
+  const findMacros = (node: CslNode, term?: string) => {
+    const attrs = node.attrs ?? {};
+    if (node.name === 'term' && typeof attrs.name === 'string') term = attrs.name;
+    // A name's decorations and separators can recur for every author,
+    // and the string after an initial for each word of a given name.
+    const length = (key: string) => typeof attrs[key] === 'string' ? attrs[key].length : 0;
+    initials = Math.max(initials, length('initialize-with'));
+    nameSeparator = Math.max(nameSeparator, length('name-delimiter'), length('names-delimiter'), length('sort-separator'));
+    if (node.name === 'name' || node.name === 'names') {
+      nameSeparator = Math.max(nameSeparator, length('delimiter') + length('prefix') + length('suffix'));
+    }
+    // Each part's affixes print for every name, a given name's and a
+    // family name's both, so they add up, the longest of each part
+    if (node.name === 'name-part') {
+      const part = typeof attrs.name === 'string' ? attrs.name : '';
+      nameParts.set(part, Math.max(nameParts.get(part) ?? 0, length('prefix') + length('suffix')));
+    }
+    for (const child of node.children ?? []) {
+      if (!isNode(child)) {
+        if (term && typeof child === 'string') {
+          terms.set(term, Math.max(terms.get(term) ?? 0, child.length));
+          longestTerm = Math.max(longestTerm, child.length);
+        }
+        continue;
+      }
+      if (child.name === 'macro' && typeof child.attrs?.name === 'string') {
+        if (bodies.has(child.attrs.name)) throw new Error('Macro ' + child.attrs.name + ' defined twice');
+        bodies.set(child.attrs.name, child);
+      }
+      findMacros(child, term);
+    }
+  };
+  findMacros(style);
+  for (const affixes of nameParts.values()) nameSeparator += affixes;
+  const citation = expansion(), bibliography = expansion();
+  const memo = new Map<string, Expansion>();
+  const visiting = new Set<string>();
+  const within = (node: CslNode): Expansion => {
+    const cost = expansion();
+    const attrs = node.attrs ?? {};
+    const length = (key: string) => typeof attrs[key] === 'string' ? attrs[key].length : 0;
+    cost.elements = 1;
+    cost.literal = length('value') + length('prefix') + length('suffix')
+      + length('delimiter') * Math.max(1, (node.children?.length ?? 0) - 1);
+    if (typeof attrs.term === 'string') cost.literal += terms.get(attrs.term) ?? 1;
+    if (attrs.quotes === 'true') cost.literal += (terms.get('open-quote') ?? 1) + (terms.get('close-quote') ?? 1);
+    // A label or date can select a term at run time. Charge unusually
+    // long terms even there, without pricing every label of a large
+    // bundled style as its longest translation.
+    if (['label', 'date', 'date-part', 'number', 'names', 'et-al'].includes(node.name)) cost.literal += longestTerm > 64 ? longestTerm : 1;
+    if (node.name === 'citation' || node.name === 'bibliography') {
+      cost.literal += length('year-suffix-delimiter') + length('after-collapse-delimiter') + length('cite-group-delimiter') + length('subsequent-author-substitute');
+    }
+    if (typeof attrs.variable === 'string' && ['text', 'names', 'number', 'key'].includes(node.name)) {
+      for (const variable of attrs.variable.split(/\s+/)) {
+        // Short forms can themselves be longer than the title. A missing
+        // abbreviation falls back to the full field in itemText.
+        const field = attrs.form === 'short' && (variable === 'title' || variable === 'container-title') ? variable + '-short' : variable;
+        cost.uses.set(field, (cost.uses.get(field) ?? 0) + 1);
+      }
+    }
+    if (typeof attrs.macro === 'string') addExpansion(cost, macro(attrs.macro));
+    const children = node.name === 'choose' ? expansion() : cost;
+    for (const child of node.children ?? []) {
+      if (!isNode(child) || child.name === 'macro') continue;
+      const part = within(child);
+      addExpansion(children, part, node.name === 'choose');
+      if (child.name === 'citation') addExpansion(citation, part);
+      if (child.name === 'bibliography') addExpansion(bibliography, part);
+    }
+    if (children !== cost) addExpansion(cost, children);
+    return cost;
+  };
+  const macro = (name: string): Expansion => {
+    const known = memo.get(name);
+    if (known) return known;
+    if (visiting.has(name)) throw new Error('Recursive CSL macro');
+    visiting.add(name);
+    const body = bodies.get(name);
+    const cost = body ? within(body) : { ...expansion(), elements: 1 };
+    visiting.delete(name);
+    memo.set(name, cost);
+    return cost;
+  };
+  let elements = within(style).elements - 1;
+  for (const name of bodies.keys()) elements = Math.max(elements, macro(name).elements);
+  return { elements, citation, bibliography, nameSeparator, initials };
+}
+
+/** The text of one item, before formatting. Count name lists together,
+ *  and short forms by the full field they fall back to. */
+function itemText(cost: Expansion, item: CiteprocItemData, style: ReturnType<typeof macroExpansion>): number {
+  let length = cost.literal;
+  for (const [key, count] of cost.uses) {
+    const field = key === 'page-first' ? 'page' : key === 'citation-key' ? 'id' : key;
+    const value = item[field as keyof CiteprocItemData] ?? item[field.replace(/-short$/, '') as keyof CiteprocItemData];
+    if (typeof value === 'string') length += count * value.length;
+    else if (Array.isArray(value)) {
+      for (const name of value) {
+        length += count * style.nameSeparator;
+        for (const part of Object.values(name)) if (typeof part === 'string') length += count * part.length;
+        length += count * style.initials * (name.given?.length ?? 0);
+      }
+    } else if (key === 'citation-number' || key === 'year-suffix') length += count * 8;
+  }
+  return length;
+}
+
+/** The macro calls the style `styleXml` expands to (see macroExpansion),
+ *  Infinity where citeproc can't read it */
+export function styleMacroExpansion(styleXml: string): number {
+  const citeproc = csl();
+  if (!citeproc) return 0;
+  try {
+    return macroExpansion(parsedStyle(citeproc, styleXml)).elements;
+  } catch {
+    return Infinity;
+  }
+}
+
 function buildEngine(
   entries: Map<string, BibtexEntry>,
   styleXml: string,
@@ -240,6 +520,17 @@ function buildEngine(
 ): CiteprocEngine | undefined {
   const citeproc = csl();
   if (!citeproc) return undefined;
+  let style: CslNode;
+  let costs: ReturnType<typeof macroExpansion>;
+  try {
+    style = parsedStyle(citeproc, styleXml);
+    costs = macroExpansion(style);
+  } catch {
+    return undefined;
+  }
+  // A style citeproc would take hours to write, as one that can't be read
+  if (costs.elements > MAX_MACRO_EXPANSION || costs.citation.literal > MAX_DOCUMENT_CITATION_TEXT
+    || costs.bibliography.literal > MAX_DOCUMENT_CITATION_TEXT) return undefined;
 
   // A style that sets et-al-use-last joins a list ending ET_AL_NAME with
   // its ellipsis before the last name given, which reads as the list's last
@@ -264,8 +555,51 @@ function buildEngine(
   };
 
   try {
-    const engine = new citeproc.Engine(sys, styleXml, locale || 'en-US');
-    return engine;
+    const engine = new citeproc.Engine(sys, style, locale || 'en-US');
+    // updateItems builds disambiguation strings and sort keys for the
+    // entire set, and makeBibliography returns every entry at once. Check
+    // before either, and separately before a cluster repeats one item.
+    const lengths = new Map<string, { citation: number; bibliography: number }>();
+    const measure = (id: string) => {
+      let known = lengths.get(id);
+      if (known) return known;
+      const item = items.get(id);
+      if (!item) return undefined;
+      known = { citation: itemText(costs.citation, item, costs), bibliography: itemText(costs.bibliography, item, costs) };
+      lengths.set(id, known);
+      return known;
+    };
+    return {
+      citation_sort: engine.citation_sort,
+      updateItems(ids) {
+        let citations = 0, bibliography = 0;
+        this.registrationRefused = false;
+        for (const id of ids) {
+          const length = measure(id);
+          if (!length) continue;
+          citations += length.citation;
+          bibliography += length.bibliography;
+          if (citations > MAX_DOCUMENT_CITATION_TEXT || bibliography > MAX_DOCUMENT_CITATION_TEXT) {
+            this.registrationRefused = true;
+            return;
+          }
+        }
+        return engine.updateItems(ids);
+      },
+      makeBibliography() {
+        return this.registrationRefused ? false : engine.makeBibliography();
+      },
+      makeCitationCluster(cluster) {
+        if (this.registrationRefused) return '';
+        let length = 0;
+        for (const item of cluster) {
+          length += measure(String(item.id))?.citation ?? 0;
+          length += (item.locator?.length ?? 0) * (costs.citation.uses.get('locator') ?? 0);
+          if (length > MAX_DOCUMENT_CITATION_TEXT) return '';
+        }
+        return engine.makeCitationCluster(cluster);
+      },
+    };
   } catch {
     return undefined;
   }
@@ -278,24 +612,16 @@ function buildEngine(
 export function renderCitationText(
   engine: CiteprocEngine,
   keys: string[],
-  locators?: Map<string, string>,
-  suppressAuthorKeys?: Set<string>,
-  prefixes?: string[]
+  modifiers?: CitationModifiers[]
 ): string | undefined {
   if (!engine || !csl()) return undefined;
 
   // Like Pandoc, keep a cluster with prefixes in written order so a leading
   // "e.g.," stays in front; the field code sets properties.unsorted to match.
-  const sort = prefixes?.some(Boolean) ? engine.citation_sort : undefined;
+  const sort = modifiers?.some(m => m.prefix) ? engine.citation_sort : undefined;
   const sortTokens = sort?.tokens;
   try {
-    const rawList = keys.map((key, i) => {
-      const item: CiteprocCitationItem = { id: key };
-      if (suppressAuthorKeys?.has(key)) {
-        item['suppress-author'] = true;
-      }
-      return withAffixes(item, locators?.get(key), prefixes?.[i]);
-    });
+    const rawList = keys.map((id, i) => withAffixes({ id }, modifiers?.[i]));
 
     if (sort) sort.tokens = [];
     const html = engine.makeCitationCluster(rawList) as string;
@@ -386,33 +712,27 @@ export function oneLine(text: string): string {
   return text.split('\n').map(line => line.trim()).join(' ');
 }
 
-export function resolveVisibleText(
+function resolveVisibleText(
   keys: string[],
   entries: Map<string, BibtexEntry>,
-  locators: Map<string, string> | undefined,
   citeprocEngine: CiteprocEngine | undefined,
-  suppressAuthorKeys?: Set<string>,
-  prefixes?: string[]
+  modifiers?: CitationModifiers[]
 ): string {
   if (citeprocEngine) {
-    const rendered = renderCitationText(citeprocEngine, keys, locators, suppressAuthorKeys, prefixes);
+    const rendered = renderCitationText(citeprocEngine, keys, modifiers);
     if (rendered) return rendered;
   }
   // As HTML, as citeproc writes its text, which htmlToOoxmlRuns reads, so
   // the source's text shows as it is written there too
-  return escapeHtmlText(generateFallbackText(keys, entries, locators, suppressAuthorKeys, prefixes));
+  return escapeHtmlText(generateFallbackText(keys, entries, modifiers));
 }
 
-/** A citation as both readers read it (see readCitationItems): its keys in
- *  order, each key's locator, the keys written -@key, and each item's
- *  prefix, '' for none, where one has one. `text` is what's between its
+/** A citation as both readers read it. `text` is what's between its
  *  brackets, as written. */
 export interface CitationCluster {
   keys?: string[];
-  locators?: Map<string, string>;
   text: string;
-  suppressAuthorKeys?: Set<string>;
-  prefixes?: string[];
+  modifiers?: CitationModifiers[];
 }
 
 /** What a citation shows, in Word and in the preview: a field, as HTML, of
@@ -421,10 +741,13 @@ export interface CitationCluster {
 export interface CitationShown {
   /** The keys the bibliography has, in the citation's order, which the field cites */
   fieldKeys: string[];
-  /** Their prefixes, where the citation has any */
-  fieldPrefixes?: string[];
+  /** Each resolved item's prefix, locator and author setting, in field order */
+  fieldModifiers?: CitationModifiers[];
   /** The field's text, as HTML, where it cites any key */
   fieldHtml?: string;
+  /** Its items as written, in brackets, which it shows past the document's
+   *  budget (see citationShownWithin), made only then */
+  fieldAsWritten?: () => string;
   /** The text of the items the bibliography hasn't, or of a citation with
    *  no keys, in brackets */
   missingText?: string;
@@ -435,30 +758,68 @@ export interface CitationShown {
 
 /** What `cluster` shows (see CitationShown), with `engine`'s style, or the
  *  fallback text without one */
-export function citationShown(cluster: CitationCluster, entries: Map<string, BibtexEntry>, engine?: CiteprocEngine): CitationShown {
+export function citationShown(cluster: CitationCluster, entries: Map<string, BibtexEntry>, engine?: CiteprocEngine, skipRendering = false): CitationShown {
   if (!cluster.keys || cluster.keys.length === 0) return { fieldKeys: [], missingText: '[' + cluster.text + ']', missingKeys: [] };
-  // Prefixes are per occurrence, not per key, so classify by position
+  // Classify by position so each key keeps its own modifiers.
   const keys = cluster.keys;
   const resolved: number[] = [];
   const missing: number[] = [];
   keys.forEach((key, i) => (entries.has(key) ? resolved : missing).push(i));
   const fieldKeys = resolved.map(i => keys[i]);
-  const fieldPrefixes = cluster.prefixes && resolved.map(i => cluster.prefixes![i]);
-  const shown: CitationShown = { fieldKeys, fieldPrefixes, missingKeys: missing.map(i => keys[i]) };
-  if (fieldKeys.length > 0) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, cluster.locators, engine, cluster.suppressAuthorKeys, fieldPrefixes);
+  const fieldModifiers = cluster.modifiers && resolved.map(i => cluster.modifiers![i]);
+  const shown: CitationShown = { fieldKeys, fieldModifiers, missingKeys: missing.map(i => keys[i]) };
+  // A key's and locator's line ends as spaces, as Word shows them and the
+  // key's note writes it, where import, which reads a line end in Word's
+  // text as one, wouldn't read [@a<line end>b] as a citation
+  const asWritten = (items: number[]) => '[' + items.map(i => {
+    const key = keys[i];
+    const { prefix, locator, suppressed } = cluster.modifiers?.[i] ?? {};
+    return (prefix ? prefix + ' ' : '') + (suppressed ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
+  }).join('; ') + ']';
+  if (fieldKeys.length > 0) {
+    // Once the budget is spent, keep the keys and missing items for
+    // Word and the preview, without building a field only to discard it.
+    if (!skipRendering) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, engine, fieldModifiers);
+    shown.fieldAsWritten = () => asWritten(resolved);
+  }
   if (missing.length > 0) {
-    // A key's and locator's line ends as spaces, as Word shows them and the
-    // key's note writes it, where import, which reads a line end in Word's
-    // text as one, wouldn't read [@a<line end>b] as a citation
-    shown.missingText = '[' + missing.map(i => {
-      const key = keys[i];
-      const prefix = cluster.prefixes?.[i];
-      const locator = cluster.locators?.get(key);
-      return (prefix ? prefix + ' ' : '') + (cluster.suppressAuthorKeys?.has(key) ? '-@' : '@') + oneLine(key) + (locator ? ', ' + oneLine(locator) : '');
-    }).join('; ') + ']';
+    shown.missingText = asWritten(missing);
     shown.warning = shown.missingKeys.map(key => 'Citation key not found: ' + key).join('; ');
   }
   return shown;
+}
+
+/** The citation text one document may show, in Word and in the preview. A
+ *  style can print an entry's title in each citation, or put text of any
+ *  length around each, and a citation is shown at each use: a 30 KB title
+ *  cited 3,000 times wrote 305 MB, and a style's 100 KB prefix 600 MB.
+ *  Past this, a citation shows its text as written. */
+export const MAX_DOCUMENT_CITATION_TEXT = 16_000_000;
+
+/** What a document's citations may still show (see MAX_DOCUMENT_CITATION_TEXT) */
+export interface CitationTextBudget {
+  left: number;
+  /** Whether a citation has been shown as written for want of it */
+  trimmed?: boolean;
+}
+
+export function citationTextBudget(): CitationTextBudget {
+  return { left: MAX_DOCUMENT_CITATION_TEXT };
+}
+
+export const CITATION_TEXT_WARNING = 'The document\'s citations would show more than ' + (MAX_DOCUMENT_CITATION_TEXT / 1_000_000) + ' million characters, so later ones show their text as written';
+
+/** `shown`, its field's text charged against `budget`; past it, the field
+ *  shows its items as written, which are no longer than their source */
+export function citationShownWithin(shown: CitationShown, budget: CitationTextBudget): CitationShown {
+  if (shown.fieldKeys.length === 0) return shown;
+  if (shown.fieldHtml !== undefined && shown.fieldHtml.length <= budget.left) {
+    budget.left -= shown.fieldHtml.length;
+    return shown;
+  }
+  budget.left = 0;
+  budget.trimmed = true;
+  return { ...shown, fieldHtml: escapeHtmlText(shown.fieldAsWritten?.() ?? '') };
 }
 
 /** The note, after the bibliography, of a key it hasn't. A key's line ends
@@ -472,7 +833,7 @@ export function missingKeyNote(key: string): string {
  *  updateItems), each as HTML as a browser shows it (see
  *  bibliographyEntryAsShown), with the keys it lists. Undefined where the
  *  engine has no bibliography to show. */
-export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ keys: string[]; html: string }> | undefined {
+export function bibliographyShown(engine: CiteprocEngine | undefined, onOmitted?: (entries: number) => void): Array<{ keys: string[]; html: string }> | undefined {
   if (!engine || !csl()) return undefined;
   let result: ReturnType<CiteprocEngine['makeBibliography']>;
   try {
@@ -483,10 +844,20 @@ export function bibliographyShown(engine: CiteprocEngine | undefined): Array<{ k
   if (!result || !result[1]) return undefined;
   const [meta, entries] = result;
   const shown: Array<{ keys: string[]; html: string }> = [];
-  entries.forEach((entry, i) => {
+  // At most as much as the citations may show, as a style can put text of
+  // any length around each entry (see MAX_DOCUMENT_CITATION_TEXT)
+  let left = MAX_DOCUMENT_CITATION_TEXT;
+  for (const [i, entry] of entries.entries()) {
     const trimmed = entry.trim();
-    if (trimmed) shown.push({ keys: (meta.entry_ids?.[i] ?? []).map(String), html: bibliographyEntryAsShown(trimmed) });
-  });
+    if (!trimmed) continue;
+    if (trimmed.length > left) {
+      // Those left out, which the caller can say
+      onOmitted?.(entries.slice(i).filter(rest => rest.trim()).length);
+      break;
+    }
+    left -= trimmed.length;
+    shown.push({ keys: (meta.entry_ids?.[i] ?? []).map(String), html: bibliographyEntryAsShown(trimmed) });
+  }
   return shown;
 }
 
@@ -515,6 +886,9 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
     return styleName;
   }
   const resolved = join(lookup.sourceDir, styleName);
+  // Not looked for on another machine, which looking would connect to; the
+  // engine and its revision read it as no file
+  if (isForeignNetworkPath(resolved, lookup.sourceDir)) return resolved;
   if (existsSync(resolved)) return resolved;
   warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
   return styleName;
@@ -525,7 +899,8 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
  *  with one is current while it is unchanged. '' for a bundled style. */
 export function citationStyleRevision(styleName: string, lookup: CitationStyleLookup): string {
   const resolved = resolvedStyleName(styleName, lookup, []);
-  const isFileLike = resolved.endsWith('.csl') || isAbsolute(resolved);
+  // A file on another machine is none, as createCitationEngineLocal reads it
+  const isFileLike = (resolved.endsWith('.csl') || isAbsolute(resolved)) && !isForeignNetworkPath(resolved, lookup.sourceDir);
   const cached = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, resolved) : undefined;
   return [isFileLike ? styleFileRevision(resolved) : '', cached ? styleFileRevision(cached) : ''].join('|');
 }
@@ -542,6 +917,12 @@ export function createCitationEngineLocal(
   warnings: string[],
 ): CreateEngineResult & { styleName: string; cachedStylePath?: string } {
   styleName = resolvedStyleName(styleName, lookup, warnings);
+  // Not a style on another machine, whose read would connect to it: none,
+  // and not one not found, which export would then look for again
+  if (isForeignNetworkPath(styleName, lookup.sourceDir)) {
+    warnings.push(`CSL file "${styleName}" is on another machine, so it isn't read.`);
+    return { styleName };
+  }
   let result = createCiteprocEngineLocal(entries, styleName, locale);
   const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
   if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {
@@ -666,8 +1047,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   const author = entry.fields.get('author');
   const institution = text('institution');
   if (author) {
-    const list = nameList(entry, 'author');
-    itemData.author = parseAuthors(list?.names ?? author, list?.tilde);
+    itemData.author = entryNames(entry, 'author');
   } else if (institution) {
     // Fallback for entries (commonly @techreport) that credit an organization
     // via `institution` instead of `author`; map to CSL literal name form.
@@ -701,8 +1081,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
 
   // Editor (parsed like authors, supports institutional editors)
   const editor = entry.fields.get('editor');
-  const editors = nameList(entry, 'editor');
-  if (editor) itemData.editor = parseAuthors(editors?.names ?? editor, editors?.tilde);
+  if (editor) itemData.editor = entryNames(entry, 'editor');
 
   const publisher = text('publisher');
   if (publisher) itemData.publisher = publisher;
@@ -762,7 +1141,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   return itemData;
 }
 
-function mapBibtexTypeToCSL(bibtexType: string): string {
+export function mapBibtexTypeToCSL(bibtexType: string): string {
   switch (bibtexType.toLowerCase()) {
     case 'article': return 'article-journal';
     case 'book': return 'book';
@@ -959,24 +1338,22 @@ export function bibtexNameParts(name: string): { first: string; von: string; las
 // Here too, where the push and the tests have always found it
 export { splitAuthorString };
 
-/** An entry's name list as parseAuthors reads it, with each tilde written
- *  as its command, \textasciitilde{}, which no tie is, as `tilde`, a
- *  private-use character the field doesn't hold, where it has one */
-function nameList(entry: BibtexEntry, field: string): { names: string; tilde?: string } | undefined {
+/** The names used in citations and editor lookups. Protect a literal
+ *  \textasciitilde{} with a private-use character while reading ties. */
+export function entryNames(entry: BibtexEntry, field: 'author' | 'editor'): CiteprocName[] {
   const held = (entry.writtenFields?.get(field) ?? '') + (entry.fields.get(field) ?? '');
   let code = 0xe000;
   while (held.includes(String.fromCharCode(code))) code++;
   const tilde = String.fromCharCode(code);
   const names = bibtexNamesWithTildesAs(entry, field, tilde);
-  if (names === undefined) return undefined;
-  return names.includes(tilde) ? { names, tilde } : { names };
+  return names === undefined ? [] : parseAuthors(names, names.includes(tilde) ? tilde : undefined);
 }
 
 /** A name list's names as citeproc takes them: split where BibTeX splits
  *  the list, before a tie reads as a space, so Doe~and~Smith is one name,
  *  and then each name's ties, unescaped `~`, as spaces, as BibTeX splits
  *  a name's words at them and TeX shows them, in a group too. `tilde`, as
- *  nameList gives it, stands for a tilde, which stays one. */
+ *  entryNames gives it, stands for a tilde, which stays one. */
 export function parseAuthors(authorString: string, tilde?: string): CiteprocName[] {
   return splitAuthorString(authorString).map(name => {
     const read = tiesAsSpaces(name, true);
@@ -1008,7 +1385,8 @@ export function parseAuthorName(author: string): CiteprocName {
  *  `prefix`, in the order Zotero writes them. A locator Pandoc reads no
  *  term for, as {A to B}, a page's, as citeproc and Zotero take one
  *  without a label. */
-export function withAffixes(item: CiteprocCitationItem, text: string | undefined, prefix: string | undefined): CiteprocCitationItem {
+export function withAffixes(item: CiteprocCitationItem, { locator: text, prefix, suppressed }: CitationModifiers = {}): CiteprocCitationItem {
+  if (suppressed) item['suppress-author'] = true;
   const { locator, label, suffix } = text ? readCitationLocator(text) : {};
   if (locator !== undefined) {
     item.locator = locator;
@@ -1019,47 +1397,57 @@ export function withAffixes(item: CiteprocCitationItem, text: string | undefined
   return item;
 }
 
-export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, locators?: Map<string, string>, suppressAuthorKeys?: Set<string>, prefixes?: string[]): string {
-  const parts = keys.map((key, i) => {
+// Keep only the name fallback citations show, for the life of the entry.
+// Both the decoded field and its spelling matter: a tie and a literal
+// tilde have the same decoded value. Prefixes and locators vary by use.
+const fallbackAuthors = new WeakMap<BibtexEntry, { author: string; written?: string; name?: string }>();
+
+function fallbackAuthor(entry: BibtexEntry): string | undefined {
+  const author = entry.fields.get('author');
+  if (!author) return undefined;
+  const written = entry.writtenFields?.get('author');
+  const cached = fallbackAuthors.get(entry);
+  if (cached?.author === author && cached.written === written) return cached.name;
+  const names = entryNames(entry, 'author');
+  // A list of `others` alone gives no names (see withOthersAsEtAl).
+  const first = names[0];
+  const name = names.length === 1 && isOthersName(first) ? undefined
+    : first ? first.literal ?? first.family ?? '' : author.trim();
+  fallbackAuthors.set(entry, { author, written, name });
+  return name;
+}
+
+export function generateFallbackText(keys: string[], entries: Map<string, BibtexEntry>, modifiers?: CitationModifiers[]): string {
+  // Built no further than the citation text a document may show, past
+  // which a caller shows the citation as written (see citationShownWithin):
+  // a long institution of a key cited again in one citation repeated with
+  // each, past any budget, before one was checked
+  let length = 0;
+  const parts: string[] = [];
+  for (const [i, key] of keys.entries()) {
+    if (length > MAX_DOCUMENT_CITATION_TEXT) break;
+    const text = fallbackItemText(key, i);
+    length += text.length + 2;
+    parts.push(text);
+  }
+  return '(' + parts.join('; ') + ')';
+
+  function fallbackItemText(key: string, i: number): string {
     const entry = entries.get(key);
     if (!entry) return key;
 
-    const author = entry.fields.get('author');
     const year = entry.fields.get('year');
-    const keySuppressed = suppressAuthorKeys?.has(key);
-
-    const list = author ? nameList(entry, 'author') : undefined;
-    const names = author ? parseAuthors(list?.names ?? author, list?.tilde) : [];
-    // A list of `others` alone gives no names (see withOthersAsEtAl)
-    const named = author && !(names.length === 1 && isOthersName(names[0]));
-
-    let text: string;
-    if (!keySuppressed && named) {
-      // The first author's family name, or an institution's whole name, as
-      // citeproc's data has it (see parseAuthors)
-      const first = names[0];
-      text = first ? first.literal ?? first.family ?? '' : author.trim();
-    } else if (keySuppressed) {
-      // suppress-author: year only, no author name
-      text = '';
-    } else {
-      // Prefer institution over raw citekey for display text (mirrors buildItemData fallback).
-      const institution = entry.fields.get('institution');
-      text = institution || key;
-    }
+    const { prefix, locator, suppressed } = modifiers?.[i] ?? {};
+    let text = suppressed ? '' : fallbackAuthor(entry) ?? (entry.fields.get('institution') || key);
 
     if (year) text += (text ? ' ' : '') + year;
 
-    const locator = locators?.get(key);
     if (locator) text += ', ' + locator;
 
-    const prefix = prefixes?.[i];
     if (prefix) text = prefix + (text ? ' ' + text : '');
 
     return text;
-  });
-
-  return '(' + parts.join('; ') + ')';
+  }
 }
 
 // The whitespace HTML runs together into one space as it lays out text,

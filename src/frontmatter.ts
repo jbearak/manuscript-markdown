@@ -1,6 +1,7 @@
 export type NoteType = 'in-text' | 'footnotes' | 'endnotes';
 
 import { pushAll } from './arrays';
+import { normalizeNewlines } from './newlines';
 import {
   parseTableDigits,
   parseTableDecimalMark,
@@ -10,6 +11,7 @@ import {
   type TableDigitGrouping,
 } from './table-number-format';
 import { yamlScalar } from './yaml-scalar';
+import { hasNonXmlCharacter } from './xml-parser';
 
 export { yamlScalar };
 
@@ -160,7 +162,7 @@ function closingQuoteAt(text: string): number {
 }
 
 /** For a quote at `start` in text, the index of the quote that closes it, as closingQuoteAt has it */
-function closingQuoteFrom(text: string, start: number): number {
+export function closingQuoteFrom(text: string, start: number): number {
   const quote = text[start];
   for (let k = start + 1; k < text.length; k++) {
     if (quote === '"' && text[k] === '\\') k++;
@@ -305,7 +307,8 @@ function readBlockLists(lines: string[], warnings: string[]): string[] {
     } else if (array) {
       // Its items, each as a value after the key is read, as the inline
       // array reads its own, without those that are empty
-      const values = texts.map(unquote).filter(value => value.length > 0);
+      const values = texts.map(text => key === 'header-font' || key === 'title-font'
+        ? writtenArrayItem(documentText(text)) : unquote(text)).filter(Boolean);
       read.push(values.length > 0 ? key + ': [' + values.join(', ') + ']' : key + ':');
     }
     pushAll(read, itemLines);
@@ -402,12 +405,73 @@ function unquote(value: string): string {
   return value.trim().replace(/^["']|["']$/g, '');
 }
 
-/** Parse a value that may be a YAML inline array `[v1, v2, ...]` or bare comma-separated values. */
+// YAML 1.2.2 §§7.3.1–2. Decode a complete quoted title or author once.
+// In plain text a phrase like On "authorship" keeps both quotes. Keep
+// the old handling of a lone closing quote from a previous line.
+function documentText(raw: string): string {
+  if (raw[0] === '"' || raw[0] === "'") {
+    const text = yamlScalar(raw);
+    // Keep the spelling of an escape that Word would drop, as the
+    // backspace in \beta (XML 1.0 §2.2).
+    return text === undefined || hasNonXmlCharacter(text) ? unquote(raw) : text;
+  }
+  const last = raw.at(-1);
+  if ((last === '"' || last === "'") && raw.indexOf(last) === raw.length - 1) return raw.slice(0, -1);
+  return raw;
+}
+
+// Quoting protects literal quotes and brackets in Word's text from
+// becoming delimiters on the next export.
+function writtenDocumentText(value: string): string {
+  const text = value.trim();
+  return /^["'\[]|["']$/.test(text) ? JSON.stringify(text) : value;
+}
+
+// Only unquoted brackets introduce a title list. Bare commas belong to
+// the title, while font settings also accept bare comma-separated lists.
+function titleValues(lines: string[]): string[] {
+  const first = lines[0];
+  if (lines.length !== 1 || !first.startsWith('[') || !first.endsWith(']')) return lines.map(documentText);
+  return parseInlineArray(first);
+}
+
+/** YAML 1.2.2 §§7.3.1–2, 7.4.1. Quotes belong to an individual item
+ * and a comma inside them stays with it. A bare name can contain an
+ * apostrophe, so only look for quotes at the start of an item. */
 export function parseInlineArray(value: string): string[] {
-  let inner = value;
-  if (inner.startsWith('[') && inner.endsWith(']')) inner = inner.slice(1, -1);
-  if (!inner.includes(',')) return [inner.trim()].filter(s => s.length > 0);
-  return inner.split(',').map(s => s.trim()).filter(s => s.length > 0);
+  const bracketed = value.startsWith('[') && value.endsWith(']');
+  const inner = bracketed ? value.slice(1, -1) : value;
+  const plain = () => inner.split(',').map(s => s.trim()).filter(Boolean);
+  if (!bracketed || !/["']/.test(inner)) return plain();
+  const items: string[] = [];
+  for (let at = 0; at < inner.length;) {
+    while (inner[at] === ' ' || inner[at] === '\t') at++;
+    const quoted = inner[at] === '"' || inner[at] === "'";
+    const close = quoted ? closingQuoteFrom(inner, at) : at;
+    if (close < 0) return plain();
+    const comma = inner.indexOf(',', close);
+    const raw = inner.slice(at, comma < 0 ? inner.length : comma).trim();
+    if (raw) items.push(quoted ? documentText(raw) : raw);
+    if (comma < 0) break;
+    at = comma + 1;
+  }
+  return items;
+}
+
+// Keep an ambiguous font name in a bracketed list even for one level.
+function writtenArrayItem(item: string | number): string {
+  return typeof item === 'string' && /[,"'\[\]\r\n]/.test(item) ? JSON.stringify(item) : String(item);
+}
+
+/** The most characters a font's name, or a caption's word or delimiter,
+ *  may have; a longer value is ignored, as an invalid one is. Each is
+ *  written at each use: a code font's name twice at each line of code, and
+ *  a caption's word at each cross-reference, so a 100 KB name wrote 200 MB.
+ *  Windows' longest font name is 31 characters (LF_FACESIZE). */
+export const MAX_NAME_LENGTH = 64;
+
+function isBoundedName(value: string): boolean {
+  return value.length <= MAX_NAME_LENGTH;
 }
 
 // Design rationale: A single combined header-font-style field was chosen over
@@ -520,25 +584,31 @@ export interface CrossrefOptions {
  * Pandoc has it, --- before a blank line is a horizontal rule, as is ----.
  * Keep the frontmatter patterns elsewhere in step with this one.
  */
-export const FRONTMATTER_OPENING_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)/;
-/** The line that closes it, which can end in spaces too. */
-export const FRONTMATTER_CLOSING_RE = /\n---[ \t]*(?=\r?\n|$)/;
+export const FRONTMATTER_OPENING_RE = /^---[ \t]*(?:\r\n|[\r\n])(?![ \t]*[\r\n])/;
+/** Match only the last character of the preceding line ending, including
+ *  for CRLF, so the closing delimiter starts one past the match index. */
+export const FRONTMATTER_CLOSING_RE = /[\r\n]---[ \t]*(?=[\r\n]|$)/;
 
-function frontmatterBodyStartOffset(markdown: string): number | undefined {
-  const leadingTrimmedLength = markdown.length - markdown.trimStart().length;
-  const trimmed = markdown.slice(leadingTrimmedLength);
-  if (!FRONTMATTER_OPENING_RE.test(trimmed)) return undefined;
-
-  const endMatch = trimmed.substring(3).match(FRONTMATTER_CLOSING_RE);
-  if (!endMatch) return undefined;
-  const closeEnd = endMatch.index! + 3 + endMatch[0].length;
-  const consumedLeadingNewline = trimmed.slice(closeEnd).match(/^\r?\n/)?.[0].length ?? 0;
-  return leadingTrimmedLength + closeEnd + consumedLeadingNewline;
+/** Offsets in the original document, including any leading BOM or blank
+ *  lines. Search from the opening line's newline so an empty block ends
+ *  at its second delimiter, even when a later horizontal rule follows. */
+export function frontmatterRange(markdown: string) {
+  const trimmed = markdown.trimStart();
+  const opening = FRONTMATTER_OPENING_RE.exec(trimmed);
+  if (!opening) return undefined;
+  const start = markdown.length - trimmed.length;
+  const yamlStart = start + opening[0].length;
+  const close = FRONTMATTER_CLOSING_RE.exec(markdown.slice(yamlStart - 1));
+  if (!close) return undefined;
+  const closingStart = yamlStart + close.index;
+  const end = closingStart + close[0].length - 1;
+  const bodyStart = end + (markdown.startsWith('\r\n', end) ? 2 : end < markdown.length ? 1 : 0);
+  return { start, yamlStart, closingStart, end, bodyStart };
 }
 
 /** Replace YAML frontmatter characters with spaces while preserving length and newlines. */
 export function maskFrontmatter(markdown: string): string {
-  const bodyStart = frontmatterBodyStartOffset(markdown);
+  const bodyStart = frontmatterRange(markdown)?.bodyStart;
   if (bodyStart === undefined) return markdown;
   return markdown.slice(0, bodyStart).replace(/[^\r\n]/g, ' ') + markdown.slice(bodyStart);
 }
@@ -589,36 +659,15 @@ export function colWidthsToPct(ratios: number[]): number[] {
  * where it reads something other than what's written (see readBlockLists).
  */
 export function parseFrontmatter(markdown: string): { metadata: Frontmatter; body: string; fieldOrder: string[]; warnings?: string[] } {
-  const bodyStart = frontmatterBodyStartOffset(markdown);
-  if (bodyStart === undefined) {
+  const range = frontmatterRange(markdown);
+  if (!range) {
     return { metadata: {}, body: markdown, fieldOrder: [] };
   }
-  const body = markdown.slice(bodyStart);
+  const body = markdown.slice(range.bodyStart);
   const warnings: string[] = [];
-  const { metadata, fieldOrder } = readFrontmatterLines(frontmatterYaml(markdown).trimEnd().split('\n'), warnings);
-
-  // Title inline array: if exactly one title entry looks like [v1, v2, ...], expand it
-  if (metadata.title && metadata.title.length === 1) {
-    const t = metadata.title[0];
-    if (t.startsWith('[') && t.endsWith(']')) {
-      metadata.title = parseInlineArray(t);
-    }
-  }
+  const { metadata, fieldOrder } = readFrontmatterLines(normalizeNewlines(markdown.slice(range.yamlStart, range.closingStart)).trimEnd().split('\n'), warnings);
 
   return warnings.length > 0 ? { metadata, body, fieldOrder, warnings } : { metadata, body, fieldOrder };
-}
-
-/**
- * The YAML of frontmatter the Markdown has, from the line after the opening
- * one, with its indentation, which says whether a key there opens a block
- * list, as the language server reads it, to the line end before the
- * closing one
- */
-function frontmatterYaml(markdown: string): string {
-  const trimmed = markdown.trimStart();
-  const endMatch = trimmed.substring(3).match(FRONTMATTER_CLOSING_RE)!;
-  const endIdx = endMatch.index! + 3;
-  return trimmed.slice(3, endIdx).replace(/^[ \t]*\r?\n/, '');
 }
 
 /** The settings frontmatter's lines give, and the keys they have, in order, as parseFrontmatter reads them */
@@ -639,7 +688,8 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
     const colonIdx = line.indexOf(':');
     if (colonIdx < 0) continue;
     const key = line.slice(0, colonIdx).trim();
-    const value = line.slice(colonIdx + 1).trim().replace(/^["']|["']$/g, '');
+    const raw = line.slice(colonIdx + 1).trim();
+    const value = unquote(raw);
     if (!seenFields.has(key)) {
       seenFields.add(key);
       fieldOrder.push(key);
@@ -647,7 +697,9 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
 
     // Handle nested `styles:` block specially
     if (key === 'styles') {
-      const styles: Record<string, CustomStyleDef> = {};
+      // Null prototype and own-key lookups: a style named __proto__ in an
+      // untrusted file must not reach Object.prototype.
+      const styles: Record<string, CustomStyleDef> = Object.create(null);
       let currentName: string | undefined;
       let nameIndent = -1; // indent of the first style-name line (auto-detected)
       // Scan subsequent indented lines
@@ -668,13 +720,13 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (indent <= nameIndent) {
           // Style name level
           currentName = innerKey;
-          if (!styles[currentName]) styles[currentName] = {};
+          if (!Object.hasOwn(styles, currentName)) styles[currentName] = {};
         } else if (currentName) {
           // Property level (4-space indent)
           const def = styles[currentName];
           switch (innerKey) {
             case 'font':
-              if (innerVal) def.font = innerVal;
+              if (innerVal && isBoundedName(innerVal)) def.font = innerVal;
               break;
             case 'font-size': {
               const n = parseFloat(innerVal);
@@ -735,13 +787,13 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (innerVal === undefined) continue;
         switch (inner.slice(0, innerColon).trim()) {
           case 'fig-title':
-            if (innerVal) crossref.figTitle = innerVal;
+            if (innerVal && isBoundedName(innerVal)) crossref.figTitle = innerVal;
             break;
           case 'tbl-title':
-            if (innerVal) crossref.tblTitle = innerVal;
+            if (innerVal && isBoundedName(innerVal)) crossref.tblTitle = innerVal;
             break;
           case 'title-delim':
-            crossref.titleDelim = innerVal;
+            if (isBoundedName(innerVal)) crossref.titleDelim = innerVal;
             break;
         }
       }
@@ -761,11 +813,13 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
     switch (key) {
       case 'title':
         if (!metadata.title) metadata.title = [];
-        metadata.title.push(value);
+        metadata.title.push(raw);
         break;
-      case 'author':
-        if (value) metadata.author = value;
+      case 'author': {
+        const author = documentText(raw);
+        if (author) metadata.author = author;
         break;
+      }
       case 'csl':
         metadata.csl = value;
         break;
@@ -796,10 +850,10 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (value && !metadata.bibliography) metadata.bibliography = value;
         break;
       case 'font':
-        if (value) metadata.font = value;
+        if (value && isBoundedName(value)) metadata.font = value;
         break;
       case 'code-font':
-        if (value) metadata.codeFont = value;
+        if (value && isBoundedName(value)) metadata.codeFont = value;
         break;
       case 'font-size': {
         const n = parseFloat(value);
@@ -811,9 +865,11 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (isFinite(n) && n > 0) metadata.codeFontSize = n;
         break;
       }
-      case 'header-font':
-        if (value) metadata.headerFont = parseInlineArray(value);
+      case 'header-font': {
+        const fonts = value ? parseInlineArray(value) : [];
+        if (fonts.length > 0 && fonts.every(isBoundedName)) metadata.headerFont = fonts;
         break;
+      }
       case 'header-font-size': {
         const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.headerFontSize = arr;
@@ -824,9 +880,11 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (arr.length > 0) metadata.headerFontStyle = arr;
         break;
       }
-      case 'title-font':
-        if (value) metadata.titleFont = parseInlineArray(value);
+      case 'title-font': {
+        const fonts = value ? parseInlineArray(value) : [];
+        if (fonts.length > 0 && fonts.every(isBoundedName)) metadata.titleFont = fonts;
         break;
+      }
       case 'title-font-size': {
         const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.titleFontSize = arr;
@@ -859,10 +917,10 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
       }
       case 'table-font':
-        if (value) metadata.tableFont = value;
+        if (value && isBoundedName(value)) metadata.tableFont = value;
         break;
       case 'diagram-font':
-        if (value) metadata.diagramFont = value;
+        if (value && isBoundedName(value)) metadata.diagramFont = value;
         break;
       case 'table-font-size': {
         const n = parseFloat(value);
@@ -959,6 +1017,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
     }
   }
+  if (metadata.title) metadata.title = titleValues(metadata.title);
   return { metadata, fieldOrder };
 }
 
@@ -1136,8 +1195,9 @@ function topLevelEntries(lines: readonly string[]): { key: string; yamlKey: stri
  * goes has an anchor, which a key held could refer to.
  */
 export function frontmatterLayout(markdown: string): FrontmatterLayout | undefined {
-  if (frontmatterBodyStartOffset(markdown) === undefined) return undefined;
-  const lines = frontmatterYaml(markdown).split('\n');
+  const range = frontmatterRange(markdown);
+  if (!range) return undefined;
+  const lines = normalizeNewlines(markdown.slice(range.yamlStart, range.closingStart)).slice(0, -1).split('\n');
   const entries = topLevelEntries(lines);
   if (!entries) return undefined;
   const layout: FrontmatterLayout = [];
@@ -1202,14 +1262,15 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   const lines: string[] = [];
   const emitArr = (key: string, arr: (string | number)[] | undefined) => {
     if (!arr || arr.length === 0) return;
-    if (arr.length === 1) lines.push(key + ': ' + arr[0]);
-    else lines.push(key + ': [' + arr.join(', ') + ']');
+    const items = arr.map(writtenArrayItem);
+    if (items.length === 1 && !items[0].startsWith('"')) lines.push(key + ': ' + items[0]);
+    else lines.push(key + ': [' + items.join(', ') + ']');
   };
 
   // Map from YAML key name to emission function
   const emitters: Record<string, () => void> = {
-    'title': () => { if (metadata.title && metadata.title.length > 0) { for (const t of metadata.title) lines.push(`title: ${t}`); } },
-    'author': () => { if (metadata.author) lines.push(`author: ${metadata.author}`); },
+    'title': () => { for (const title of metadata.title ?? []) lines.push('title: ' + writtenDocumentText(title)); },
+    'author': () => { if (metadata.author) lines.push('author: ' + writtenDocumentText(metadata.author)); },
     'csl': () => { if (metadata.csl) lines.push(`csl: ${metadata.csl}`); },
     'locale': () => { if (metadata.locale) lines.push(`locale: ${metadata.locale}`); },
     'zotero-notes': () => { if (metadata.zoteroNotes) lines.push(`zotero-notes: ${metadata.zoteroNotes}`); },
@@ -1304,11 +1365,22 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   const order = fieldOrder && fieldOrder.length > 0 ? fieldOrder : defaultOrder;
   const emitted = new Set<string>();
 
+  // Each line an emitter writes is one line, though a value read from a
+  // .docx, as its author or a style's font, has a line end, which would
+  // start a key of its own, as bibliography, or end the front matter and
+  // put the rest in the body
+  const runEmitter = (key: string) => {
+    // Its own keys only, as a stored field order can name __proto__
+    const emitter = Object.hasOwn(emitters, key) ? emitters[key] : undefined;
+    if (!emitter) return;
+    const from = lines.length;
+    emitter();
+    for (let i = from; i < lines.length; i++) lines[i] = lines[i].replace(/[\r\n]+/g, ' ');
+  };
   const emit = (key: string) => {
     if (emitted.has(key)) return;
     markEmitted(key);
-    const emitter = emitters[key];
-    if (emitter) emitter();
+    runEmitter(key);
   };
   // A key, with its aliases, as written, which goes no more
   function markEmitted(key: string): void {
@@ -1344,8 +1416,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
   for (const key of defaultOrder) {
     if (emitted.has(key)) continue;
     emitted.add(key);
-    const emitter = emitters[key];
-    if (emitter) emitter();
+    runEmitter(key);
   }
 
   if (lines.length === 0) return '';

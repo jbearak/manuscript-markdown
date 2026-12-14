@@ -173,6 +173,13 @@ describe('Word Count Property Tests', () => {
   });
 
   describe('YAML frontmatter exclusion', () => {
+    it('counts prose after empty frontmatter and skips metadata after a BOM and blank line', () => {
+      for (const count of [countWords, countAcceptedWords]) {
+        expect(count('---\n---\nAn example\ncsl: literal\n---\nBody')).toBe(6);
+        expect(count('\uFEFF\r\n---\r\ntitle: Draft\r\ncsl: apa\r\n---\r\nBody')).toBe(1);
+      }
+    });
+
     it('should not count words in YAML frontmatter', () => {
       const text = '---\ntitle: My Document\nauthor: Someone\n---\nHello world';
       expect(countWords(text)).toBe(2);
@@ -215,7 +222,7 @@ describe('Word Count Property Tests', () => {
   // Feature: word-count-status-bar, Property 2: Text document detection
   // Validates: Requirements 1.7
   describe('Property 2: Text document detection', () => {
-    it('should return true if and only if languageId is "markdown" or "plaintext"', () => {
+    it('should return true if and only if the language is supported Markdown or plaintext', () => {
       fc.assert(
         fc.property(
           fc.string({ minLength: 1, maxLength: 20 }),
@@ -224,8 +231,7 @@ describe('Word Count Property Tests', () => {
             const mockDocument = { languageId } as any;
             const result = isTextDocument(mockDocument);
             
-            // Should return true only for "markdown" or "plaintext"
-            const expected = languageId === "markdown" || languageId === "plaintext";
+            const expected = ['markdown', 'python-markdown', 'plaintext'].includes(languageId);
             return result === expected;
           }
         ),
@@ -238,6 +244,7 @@ describe('Word Count Property Tests', () => {
         fc.property(
           fc.constantFrom(
             'markdown',
+            'python-markdown',
             'plaintext',
             'typescript',
             'javascript',
@@ -262,8 +269,7 @@ describe('Word Count Property Tests', () => {
             const mockDocument = { languageId } as any;
             const result = isTextDocument(mockDocument);
             
-            // Should return true only for "markdown" or "plaintext"
-            const expected = languageId === "markdown" || languageId === "plaintext";
+            const expected = ['markdown', 'python-markdown', 'plaintext'].includes(languageId);
             return result === expected;
           }
         ),

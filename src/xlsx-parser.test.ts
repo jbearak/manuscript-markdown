@@ -1,14 +1,16 @@
 import { describe, it, expect } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
-import { MAX_XLSX_INFLATED, parseXlsx } from './xlsx-parser';
+import { renderHtmlTable } from './embed-preprocess';
+import { formatTableNumbers } from './table-number-format';
+import { MAX_XLSX_INFLATED, parseXlsx, readWorkbook, workbookNames } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
 function buildXlsx(data: string[][], opts?: {
   sheetName?: string;
   merges?: XLSX.Range[];
   extraSheets?: Array<{ name: string; data: string[][] }>;
-  definedNames?: Array<{ name: string; ref: string; sheet: string }>;
+  definedNames?: Array<{ name: string; ref: string; sheet: string; scope?: number }>;
 }): Uint8Array {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(data);
@@ -26,6 +28,7 @@ function buildXlsx(data: string[][], opts?: {
     wb.Workbook = wb.Workbook || {};
     wb.Workbook.Names = opts.definedNames.map(dn => ({
       Name: dn.name,
+      Sheet: dn.scope,
       Ref: `'${dn.sheet}'!${dn.ref}`,
     }));
   }
@@ -72,6 +75,21 @@ describe('parseXlsx', () => {
     expect(meta.rows[0].cells[0].runs[0].text).toBe('B');
   });
 
+  it('uses a version number as a sheet name for both cells and local names', () => {
+    const data = buildXlsx([['First']], {
+      sheetName: 'First', extraSheets: [{ name: '1.0', data: [['Version']] }],
+      definedNames: [
+        { name: 'Costs', ref: '$A$1', sheet: 'First', scope: 0 },
+        { name: 'Costs', ref: '$A$1', sheet: '1.0', scope: 1 },
+      ],
+    });
+    const read = (sheet: string, range?: string) => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
+    expect([read('1.0'), read('1.0', 'Costs'), read('1', 'Costs'), read('02')]).toEqual(['Version', 'Version', 'First', 'Version']);
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(index.rangeRef('Costs', '1.0')).toBe("'1.0'!$A$1");
+    expect(() => read('1e0')).toThrow('Sheet "1e0" not found');
+  });
+
   it('auto-detects the bounding rectangle when no range specified', () => {
     // Create a sheet with data not starting at A1
     const wb = XLSX.utils.book_new();
@@ -104,6 +122,23 @@ describe('parseXlsx', () => {
     expect(meta.rows[1].cells[0].runs[0].text).toBe('5');
   });
 
+  it.each(['b1:c2', '$B$1:$c$2', 'Report'])('reads lowercase column letters in %s', range => {
+    const buf = buildXlsx([['A', 'B', 'C'], ['1', '2', '3']], {
+      definedNames: [{ name: 'Report', ref: '$b$1:$c$2', sheet: 'Sheet1' }],
+    });
+    const { rows } = parseXlsx(buf, { range });
+    expect(rows.map(row => row.cells.map(cell => cell.runs[0].text))).toEqual([['B', 'C'], ['2', '3']]);
+  });
+
+  it.each(['C3:A1', 'C1:A3', 'A3:C1'])('reads the rectangle between either pair of corners in %s', range => {
+    const buf = buildXlsx([['A', 'B', 'C'], ['1', '2', '3'], ['4', '5', '6']]);
+    const { rows } = parseXlsx(buf, { range });
+    expect(rows.map(row => row.cells.map(cell => cell.runs[0].text))).toEqual([
+      ['A', 'B', 'C'], ['1', '2', '3'], ['4', '5', '6'],
+    ]);
+    expect(() => parseXlsx(buf, { range: 'XFE3:A1' })).toThrow(/too large/);
+  });
+
   it('resolves a named range', () => {
     const data = [
       ['A', 'B', 'C'],
@@ -121,6 +156,94 @@ describe('parseXlsx', () => {
     expect(meta.rows[0].cells[1].runs[0].text).toBe('C');
   });
 
+  it.each([["O'Brien", "O''Brien"], ['Sales!Final', 'Sales!Final']])('reads a named range on the sheet %s', (sheet, quoted) => {
+    const buf = buildXlsx([['wrong sheet']], {
+      extraSheets: [{ name: sheet, data: [['right sheet']] }],
+      definedNames: [{ name: 'Report', ref: '$A$1', sheet: quoted }],
+    });
+    expect(parseXlsx(buf, { range: 'Report' }).rows[0].cells[0].runs[0].text).toBe('right sheet');
+  });
+
+  it.each(['$A$1*2', '$A$1,$A$3'])('rejects a defined expression %s instead of decoding it as an unrelated cell', ref => {
+    const data = buildXlsx([['Rate']], { definedNames: [{ name: 'Result', ref, sheet: 'Sheet1' }] });
+    expect(() => parseXlsx(data, { range: 'Result' })).toThrow(/single cell or rectangular range/);
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(() => index.rangeRef('Result')).toThrow(/single cell or rectangular range/);
+  });
+
+  it('does not substitute the selected sheet for a missing named range target', () => {
+    const buf = buildXlsx([['wrong sheet']], {
+      definedNames: [{ name: 'Report', ref: '$A$1', sheet: 'Missing' }],
+    });
+    expect(() => parseXlsx(buf, { range: 'Report' })).toThrow('Sheet "Missing" not found in workbook');
+  });
+
+  it('resolves names in the selected worksheet before workbook names in embeds and diagnostics', () => {
+    const data = buildXlsx([['Jan']], {
+      sheetName: 'Jan',
+      extraSheets: [{ name: 'Feb', data: [['Feb']] }, { name: 'Mar', data: [['Mar']] }],
+      definedNames: [
+        { name: 'Results', ref: '$A$1', sheet: 'Jan', scope: 0 },
+        { name: 'Results', ref: '$A$1', sheet: 'Mar' },
+        { name: 'Results', ref: '$A$1', sheet: 'Feb', scope: 1 },
+        { name: 'Costs', ref: '$A$1', sheet: 'Jan', scope: 1 },
+      ],
+    });
+    const read = (sheet?: string, range = 'Results') => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
+    expect([read(), read('Feb'), read('2'), read('Mar')]).toEqual(['Jan', 'Feb', 'Feb', 'Mar']);
+    // The sheet a name belongs to can differ from the sheet its cells are on.
+    expect(read('Feb', 'Costs')).toBe('Jan');
+    expect(() => read('Jan', 'Costs')).toThrow('Named range "Costs" not found');
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(index.rangeRef('Results', '3')).toBeDefined();
+    expect(index.rangeRef('Costs')).toBeUndefined();
+    expect(index.rangeRef('Costs', 'Feb')).toBeDefined();
+    expect(index.rangeRef('Costs', '2')).toBeDefined();
+    expect(index.rangeRef('Costs', 'Mar')).toBeUndefined();
+  });
+
+  it('keeps a local name ahead of a workbook name even when their case differs', () => {
+    const data = buildXlsx([['Jan']], {
+      sheetName: 'Jan', extraSheets: [{ name: 'Feb', data: [['Feb']] }],
+      definedNames: [
+        { name: 'Results', ref: '$A$1', sheet: 'Jan' },
+        { name: 'RESULTS', ref: '$A$1', sheet: 'Feb', scope: 1 },
+        { name: 'Costs', ref: '$A$1', sheet: 'JAN', scope: 1 },
+      ],
+    });
+    const read = (sheet: string, range: string) => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
+    expect(read('Feb', 'Results')).toBe('Feb');
+    expect(read('FEB', 'results')).toBe('Feb');
+    expect(read('2', 'costs')).toBe('Jan');
+    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    expect(index.hasSheet('feb')).toBe(true);
+    expect(index.rangeRef('costs', 'FEB')).toBeDefined();
+    expect(index.rangeRef('costs', 'Jan')).toBeUndefined();
+  });
+
+  it('checks repeated embed directives without scanning the workbook names again', () => {
+    let reads = 0;
+    const names = Array.from({ length: 200 }, (_, i) => ({
+      get Name() { reads++; return 'Range_' + i; },
+      Ref: 'Data!A1',
+    }));
+    const sheets = new Proxy(['Data', 'Sales'], {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const index = workbookNames({ SheetNames: sheets, Workbook: { Names: names }, Sheets: {} });
+    expect(index.sheetCount).toBe(2);
+    for (let i = 0; i < 200; i++) {
+      expect(index.rangeRef('Range_199')).toBeDefined();
+      expect(index.hasSheet('Sales')).toBe(true);
+    }
+    expect(index.rangeRef('missing')).toBeUndefined();
+    expect(index.hasSheet('missing')).toBe(false);
+    expect(reads).toBeLessThan(410);
+  });
+
   it('resolves a named range that points to a different sheet', () => {
     const buf = buildXlsx([['Wrong']], {
       sheetName: 'First',
@@ -132,6 +255,28 @@ describe('parseXlsx', () => {
     expect(meta.rows.length).toBe(2);
     expect(meta.rows[0].cells[0].runs[0].text).toBe('Right');
     expect(meta.rows[1].cells[0].runs[0].text).toBe('Data');
+  });
+
+  it.each([
+    ['B2:D4', 2, 2],
+    ['B1:D4', 2, 3],
+    ['A2:D4', 3, 2],
+    ['C3:D4', 1, 1],
+  ] as const)('keeps columns in place where %s starts inside a merged cell', (range, width, height) => {
+    const buf = buildXlsx([
+      ['outside', '', '', 'D1'],
+      ['', 'covered', '', 'D2'],
+      ['', '', 'covered', 'D3'],
+      ['A4', 'B4', 'C4', 'D4'],
+    ], { merges: [XLSX.utils.decode_range('A1:C3')] });
+    const { rows } = parseXlsx(buf, { range, headers: 0 });
+    const blank = rows[0].cells[0];
+    expect(blank.runs).toEqual([{ type: 'text', text: '' }]);
+    expect(blank.source).toBeUndefined();
+    expect(blank.colspan ?? 1).toBe(width);
+    expect(blank.rowspan ?? 1).toBe(height);
+    expect(rows[0].cells[1].runs[0].text).toBe('D' + (4 - height));
+    expect(rows.at(-1)!.cells).toHaveLength(width + 1);
   });
 
   it('handles merged cells with colspan', () => {
@@ -233,6 +378,48 @@ describe('parseXlsx', () => {
     expect(meta.rows[1].cells[0].source).toMatchObject({ kind: 'number', rawValue: 12.345, sourceFormat: '#,##0.00' });
     expect(meta.rows[1].cells[1].runs[0].text).toBe('12.35%');
     expect(meta.rows[1].cells[1].source).toMatchObject({ kind: 'percent', rawValue: 0.12345 });
+  });
+
+  it('rounds displayed Excel numbers without leaving a decimal point or duplicating a minus sign', () => {
+    const ws = XLSX.utils.aoa_to_sheet([[0.5, -123, 0.145, 1234]]);
+    ws.A1.z = '#.0';
+    ws.B1.z = '$0.00';
+    ws.C1.z = '0.0%';
+    ws.D1.z = '0.000E+00';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    const html = renderHtmlTable(parseXlsx(bytes, { headers: 0 }));
+    const displayed = (digits: number) => [...formatTableNumbers(html, { digits }).output.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(m => m[1]);
+    expect(displayed(0)).toEqual(['1', '-$123', '15%', '1E+3']);
+    expect(displayed(2)).toEqual(['0.50', '-$123.00', '14.50%', '1.23E+3']);
+  });
+
+  it('keeps literal thresholds and group labels when rounding neighboring Excel values', () => {
+    const ws = XLSX.utils.aoa_to_sheet([[2, 0.0007, 0, 12.345, 1.234]]);
+    ws.A1.z = ws.D1.z = '[<5]"<5";0';
+    ws.B1.z = '[<0.01]"p<0.01";0.00';
+    ws.C1.z = '0;-0;"Group 1"';
+    ws.E1.z = 'General';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Stats');
+    const bytes = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const html = renderHtmlTable(parseXlsx(bytes, { headers: 0 }));
+    const output = formatTableNumbers(html, { digits: 2, decimalMark: 'comma' }).output;
+    expect([...output.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(m => m[1]))
+      .toEqual(['&lt;5', 'p&lt;0.01', 'Group 1', '12,35', '1,23']);
+    expect(html).not.toContain('data-mm-raw="2"');
+  });
+
+  it('keeps a decimal-looking Excel label when rounding a real number to zero digits', () => {
+    const ws = XLSX.utils.aoa_to_sheet([[2, 1.5]]);
+    ws.A1.z = '[<5]"1.5";0';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Stats');
+    const bytes = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const html = renderHtmlTable(parseXlsx(bytes, { headers: 0 }));
+    const output = formatTableNumbers(html, { digits: 0 }).output;
+    expect([...output.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(m => m[1])).toEqual(['1.5', '2']);
   });
 
   it('classifies boolean and scientific cells', () => {
@@ -480,4 +667,61 @@ describe('parseXlsx size limits', () => {
     expect(buf.length).toBeLessThan(2_000_000);
     expect(() => parseXlsx(buf)).toThrow(/too large/);
   }, 30000);
+
+  it('rejects a workbook whose stored parts pass the budget, which SheetJS reads too', async () => {
+    const zip = await JSZip.loadAsync(buildXlsx([['a']]));
+    zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32), { compression: 'STORE' });
+    const buf = await zip.generateAsync({ type: 'uint8array' });
+    expect(() => parseXlsx(buf)).toThrow(/too large/);
+  }, 30000);
+});
+
+describe('readWorkbook\'s charge to a document\'s input', () => {
+  const tryRead = (data: Uint8Array, input: { left: number }) => { try { readWorkbook(data, {}, input); } catch { /* charged either way */ } };
+
+  it('leaves later embeds the input a workbook past its own limit didn\'t take', async () => {
+    // Refused past MAX_XLSX_INFLATED, it spent all of the document's input
+    const zip = await JSZip.loadAsync(buildXlsx([['a']]));
+    zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32));
+    const data = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
+    const input = { left: 512 * 1024 * 1024 };
+    tryRead(data, input);
+    expect(input.left).toBeGreaterThan(400 * 1024 * 1024);
+  }, 30000);
+
+  it('charges stored parts with inflated ones', async () => {
+    // Stored parts weren't counted, so a workbook of both cost about half
+    const zip = new JSZip();
+    zip.file('a.xml', new Uint8Array(1_000_000).fill(32), { compression: 'STORE' });
+    zip.file('b.xml', new Uint8Array(1_000_000).fill(32), { compression: 'DEFLATE' });
+    const data = await zip.generateAsync({ type: 'uint8array' });
+    const input = { left: 10_000_000 };
+    tryRead(data, input);
+    expect(10_000_000 - input.left).toBeGreaterThanOrEqual(2_000_000);
+  });
+
+  it('charges what an archive inflated before a part of it failed', async () => {
+    // Its first part inflated, then its second failed: only its own bytes
+    // were charged, so each copy inflated the first again
+    const zip = new JSZip();
+    zip.file('a.xml', new Uint8Array(2_000_000).fill(32));
+    zip.file('b.xml', 'x'.repeat(1000));
+    const data = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    // b.xml's data, past its local header, made an invalid deflate block
+    const second = Buffer.from(data).indexOf(Buffer.from('PK\x03\x04', 'latin1'), 4);
+    const start = second + 30 + data[second + 26] + data[second + 28];
+    data.fill(0xff, start, start + 4);
+    const input = { left: 10_000_000 };
+    tryRead(data, input);
+    expect(10_000_000 - input.left).toBeGreaterThanOrEqual(2_000_000);
+  });
+
+  it('charges an archive it can\'t read its own bytes', () => {
+    // An unreadable archive cost nothing, so each copy was checked again
+    const data = new Uint8Array(5000).fill(1);
+    data.set([0x50, 0x4b, 0x03, 0x04]);
+    const input = { left: 10_000_000 };
+    tryRead(data, input);
+    expect(input.left).toBe(10_000_000 - 5000);
+  });
 });

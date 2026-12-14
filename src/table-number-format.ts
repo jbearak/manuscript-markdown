@@ -1,11 +1,13 @@
-import { GRID_TABLE_PLACEHOLDER_PREFIX, type GridTableData } from './grid-table-preprocess';
-import type { HtmlTableCellSource } from './html-table-parser';
-import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions } from './code-regions';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
+import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
+import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { maxOf, pushAll } from './arrays';
 import type { LineEdit } from './line-map';
-import { decodeHtmlAttribute, decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
+import { decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
 import { isGfmDisallowedRawHtml } from './gfm';
+import { computeDollarMathRegions, DOCX_DOLLAR_MATH_OPTIONS } from './math-delimiters';
+import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import {
   MAX_TABLE_DIGITS,
   parseHtmlTableCellSourceKind,
@@ -31,6 +33,8 @@ export {
 
 export interface TableNumberFormatResult {
   output: string;
+  /** A note parsed separately can still use the document's link definitions. */
+  linkDefinitions?: Record<string, unknown>;
   warnings: string[];
   warningDetails: TableNumberFormatWarning[];
   /** Where it wrote a table's cells, in order, which can take its lines
@@ -51,6 +55,9 @@ export interface TableNumberFormatWarning {
 // no --> after it.
 const DIRECTIVE_RE = /^\s*<!--\s*table-(digits|decimal-mark|digit-grouping):([\s\S]*)-->\s*$/i;
 const NUMERIC_TOKEN_RE = /[+-]?(?:\d{1,3}(?:[ ,.\u00a0\u202f]\d{3})+(?!\d)|\d+)(?:[.,\u00b7]\d+)?(?:[eE][+-]?\d+)?(?:[ \u00a0\u202f]?%)?/g;
+// A numeric cell's display can omit the zero before the decimal mark.
+// In untyped text a comma can instead separate two numbers.
+const TYPED_TOKEN_RE = new RegExp(NUMERIC_TOKEN_RE.source + '|' + /[+-]?[.,·]\d+(?:[eE][+-]?\d+)?(?:[ \u00a0\u202f]?%)?/.source, 'g');
 const ALLOWED_REMAINDER_RE = /^[\s()[\]{}$\u00a3\u20ac\u00a5+\-\u2013\u2014\u00b1,;:/]*$/;
 const CURRENCY_CODE_RE = /\b(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|NZD|CNY|RMB|INR|KRW|RUB|BRL|MXN|ZAR|SEK|NOK|DKK|PLN|CZK|HUF|TRY|ILS|AED|SAR|SGD|HKD|TWD|THB)\b/;
 
@@ -135,6 +142,9 @@ function parseNumericToken(token: string): NumericParts | undefined {
   const mantissa = match[2];
   const exponent = match[3] ?? '';
   const percent = match[4] ?? '';
+  if (/^[.,·]\d+$/.test(mantissa)) {
+    return { sign, integer: '', fraction: mantissa.slice(1), exponent, percent, decimal: mantissa[0], grouping: '' };
+  }
   const separators = [...mantissa.matchAll(/[.,\u00b7 \u00a0\u202f]/g)];
   let decimal = '';
   let grouping = '';
@@ -145,6 +155,9 @@ function parseNumericToken(token: string): NumericParts | undefined {
     if (last[0] === '\u00b7' || after !== 3 || distinct.size > 1) decimal = last[0];
     else if (separators.length > 1) grouping = last[0];
     else return undefined; // A single separator followed by three digits is ambiguous.
+    // A space can group digits on either side of the decimal mark,
+    // but cannot be the decimal mark itself, as in 3.141 592.
+    if (/\s/.test(decimal)) return undefined;
     for (const separator of separators) {
       if (separator[0] !== decimal) grouping = separator[0];
     }
@@ -167,17 +180,13 @@ function roundDecimal(integer: string, fraction: string, digits: number): { inte
   return { integer: padded.slice(0, -digits), fraction: padded.slice(-digits) };
 }
 
-function numberToDecimalParts(value: number): { integer: string; fraction: string } {
-  const source = Math.abs(value).toString().toLowerCase();
-  if (!source.includes('e')) {
-    const [integer, fraction = ''] = source.split('.');
-    return { integer, fraction };
-  }
-  const [mantissa, exponentRaw] = source.split('e');
-  const exponent = Number(exponentRaw);
+// Shift the decimal point in the digits themselves: 0.145 * 100 in
+// floating point is just below 14.5, so rounding it gives 14% instead of 15%.
+function numberToDecimalParts(value: number, shift: number): { integer: string; fraction: string } {
+  const [mantissa, exponentRaw] = Math.abs(value).toExponential().split('e');
   const digits = mantissa.replace('.', '');
-  const decimalAt = mantissa.indexOf('.') < 0 ? mantissa.length : mantissa.indexOf('.');
-  const target = decimalAt + exponent;
+  const target = 1 + Number(exponentRaw) + shift;
+  if (!value || target <= -MAX_TABLE_DIGITS) return { integer: '0', fraction: '' };
   if (target <= 0) return { integer: '0', fraction: '0'.repeat(-target) + digits };
   if (target >= digits.length) return { integer: digits + '0'.repeat(target - digits.length), fraction: '' };
   return { integer: digits.slice(0, target), fraction: digits.slice(target) };
@@ -252,10 +261,11 @@ function currencyAffixFromFormat(sourceFormat: string, value = 1): string {
 	return withoutControls.match(/\p{Sc}/u)?.[0] ?? '';
 }
 
-function excelSourceScale(sourceFormat: string, value: number): number {
+function excelScaleExponent(sourceFormat: string, value: number): number {
+	if (!sourceFormat.includes(',')) return 0;
 	const primary = stripExcelFormatLiterals(selectExcelFormatSection(sourceFormat, value));
 	const commas = primary.match(/,+(?=[^0#?]*$)/)?.[0].length ?? 0;
-	return 1000 ** commas;
+	return -3 * commas;
 }
 
 function groupInteger(integer: string, separator: string): string {
@@ -302,14 +312,27 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   if (format.digits === undefined && format.decimalMark === undefined && format.digitGrouping === undefined) return text;
   const wrapper = text.match(/^(\*\*|__|\*|_|~~)([\s\S]+)\1$/);
   if (wrapper) return wrapper[1] + formatTextCell(wrapper[2], format, warnings) + wrapper[1];
+  // A comma without a preceding digit may start a fraction. As with
+  // .25, leave it alone instead of formatting just the digits after it.
+  if (/(?:^|\D),\d/.test(text)) return text;
   const tokens = [...text.matchAll(NUMERIC_TOKEN_RE)];
   if (tokens.length === 0) return text;
-	if (/^\s*\d+(?:\s*,\s*\d+){2,}\s*$/.test(text)) {
-		warnings.push('Ambiguous numeric table cell left unchanged: ' + text.trim());
-		return text;
-	}
-  if (/^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s*$/.test(text)) return text;
-  if (/^\s*\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:\s*[AP]M)?\s*$/i.test(text)) return text;
+  // Don't round (1,2,3) as 1.2 followed by 3, or 1,23,456.80 as
+  // 1.23 followed by 456.80. A decimal point after regular thousands
+  // groups disambiguates 1,234,567.89. Start only at a digit run's start.
+  for (const run of text.matchAll(/(?<!\d)\d+(?:\s*,\s*[+-]?\d+){2,}/g)) {
+    const end = run.index + run[0].length;
+    if (/^[.·]\d/.test(text.slice(end, end + 2)) && /^\d{1,3}(?:,\d{3})+$/.test(run[0])) continue;
+    warnings.push('Ambiguous numeric table cell left unchanged: ' + text.trim());
+    return text;
+  }
+  // A date can be parenthesized or one end of a range. Don't take
+  // part of a decimal range or a pair of fractions (1/2-3/4) for one.
+  if (/^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s*$/.test(text)
+    || /(?<![\d.,·])\d{1,4}([/-])\d{1,2}\1\d{1,4}(?![\d.,·])/.test(text)) return text;
+  // A time can be part of a timestamp or an interval, and elapsed hours
+  // can exceed 99. Formatting its numbers would also pad the date.
+  if (/\b\d+:\d{2}\b/.test(text)) return text;
   const remainder = text.replace(NUMERIC_TOKEN_RE, '');
   if (!ALLOWED_REMAINDER_RE.test(remainder)) return text;
   let output = '';
@@ -332,13 +355,28 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
 function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
   const raw = sourceMeta?.rawValue;
   const kind = sourceMeta?.kind;
-  if (kind && !['number', 'percent', 'scientific', 'currency'].includes(kind)) return display;
   if (raw === undefined || !kind) return formatTextCell(display, format, warnings);
   const rawNumber = raw;
   if (!Number.isFinite(rawNumber)) return display;
   const plainDisplay = display;
-	const tokenMatch = plainDisplay.match(NUMERIC_TOKEN_RE);
-	const allTokens = plainDisplay.match(NUMERIC_TOKEN_RE) ?? [];
+  const allTokens = plainDisplay.match(TYPED_TOKEN_RE) ?? [];
+  const sourceFormat = sourceMeta?.sourceFormat ?? '';
+  // A literal can look like part of a number: 0"/100" shows a score,
+  // not a fraction. Keep the display when we can't safely separate its
+  // digits from the value's (MS-OI29500 §2.1.712, numFmt).
+  const sourceLiterals: string[] = [];
+  if (/["\\]/.test(sourceFormat)) {
+    const active = selectExcelFormatSection(sourceFormat, rawNumber);
+    for (const match of active.matchAll(/"([^"]*)"|\\(.)/g)) {
+      const literal = match[1] ?? match[2];
+      if (/\d/.test(literal)) return display;
+      if (literal) sourceLiterals.push(literal);
+    }
+  }
+  const shift = (kind === 'percent' ? 2 : 0) + excelScaleExponent(sourceFormat, rawNumber);
+  // A sign before a currency symbol is outside the token we replace.
+  const addMinus = rawNumber < 0 && !/^\s*[(−-]/.test(plainDisplay) && !/[-−]\s*$/.test(plainDisplay)
+    && !hasExcelNegativeSection(sourceFormat);
 	if (allTokens.length === 0 && rawNumber === 0 && typeof format.digits === 'number') {
 		const placeholder = plainDisplay.match(/^\s*(?:(?:\p{Sc}|[A-Z]{3})\s*)?[-\u2013\u2014](?:\s*(?:\p{Sc}|[A-Z]{3}))?(?:\s*%)?\s*$/u);
 		if (placeholder) {
@@ -349,7 +387,6 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
 				warnings.push('Conflicting decimal and grouping separators left unchanged: ' + plainDisplay);
 				return display;
 			}
-			const sourceFormat = sourceMeta?.sourceFormat ?? '';
 			const displayCurrency = plainDisplay.match(/\p{Sc}|[A-Z]{3}/u)?.[0];
 			const formatCurrency = currencyAffixFromFormat(sourceFormat, rawNumber) || currencyAffixFromFormat(sourceFormat, 1);
 			const currency = kind === 'currency' ? displayCurrency ?? formatCurrency ?? '' : '';
@@ -384,73 +421,63 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
 		const fractionRemainder = fraction ? plainDisplay.slice(0, fraction.index) + plainDisplay.slice((fraction.index ?? 0) + fraction[0].length) : '';
 		const displayedCurrency = kind === 'currency' ? plainDisplay.match(/\p{Sc}/u)?.[0] ?? plainDisplay.match(CURRENCY_CODE_RE)?.[0]
 			?? currencyAffixFromFormat(sourceMeta?.sourceFormat ?? '', rawNumber) : undefined;
-		const activeSourceFormat = selectExcelFormatSection(sourceMeta?.sourceFormat ?? '', rawNumber);
-		const sourceLiterals = [...activeSourceFormat.matchAll(/"([^"]*)"/g)].map(match => match[1]).filter(Boolean);
-		for (const escaped of activeSourceFormat.matchAll(/\\(.)/g)) sourceLiterals.push(escaped[1]);
 		let normalizedFractionRemainder = displayedCurrency ? fractionRemainder.replace(displayedCurrency, '') : fractionRemainder;
 		for (const literal of sourceLiterals) normalizedFractionRemainder = normalizedFractionRemainder.replace(literal, '');
 		const allowedFractionRemainder = ALLOWED_REMAINDER_RE.test(normalizedFractionRemainder.replace(/[ \u00a0\u202f]?%/, ''));
 		if (typeof format.digits === 'number' && fraction && allowedFractionRemainder) {
-			let scaledRaw = kind === 'percent' ? rawNumber * 100 : rawNumber;
-			scaledRaw /= excelSourceScale(sourceMeta?.sourceFormat ?? '', rawNumber);
-			const parts = numberToDecimalParts(scaledRaw);
+			const parts = numberToDecimalParts(rawNumber, shift);
 			const rounded = roundDecimal(parts.integer, parts.fraction, format.digits);
-			const sourceEncodesNegative = /^\s*\(/.test(plainDisplay) || /-\s*$/.test(plainDisplay)
-				|| (scaledRaw < 0 && hasExcelNegativeSection(sourceMeta?.sourceFormat ?? ''));
 			const displayedSign = fraction[0].startsWith('-') ? '-' : fraction[0].startsWith('+') ? '+' : '';
-			const replacement = formatParsed({ sign: displayedSign || (scaledRaw < 0 && !sourceEncodesNegative ? '-' : ''), integer: rounded.integer,
+			const replacement = formatParsed({ sign: displayedSign || (addMinus ? '-' : ''), integer: rounded.integer,
 				fraction: rounded.fraction, exponent: '', percent: '', decimal: '.', grouping: '' }, { ...format, digits: 'source' }, warnings, fraction[0]);
 			const start = fraction.index ?? 0;
 			return plainDisplay.slice(0, start) + replacement + plainDisplay.slice(start + fraction[0].length);
 		}
 		return display;
 	}
-  let source = tokenMatch ? parseNumericToken(tokenMatch[0]) : undefined;
-  if (!source && tokenMatch) {
-    const sourceFormat = sourceMeta?.sourceFormat ?? '';
-    const token = tokenMatch[0];
-    const ambiguous = token.match(/^([+-]?)(\d+)([.,])(\d{3})(%)?$/);
+  const token = allTokens[0];
+  let source = parseNumericToken(token);
+  if (!source) {
+    const ambiguous = token.match(/^([+-]?)(\d+)([., \u00a0\u202f])(\d{3})([eE][+-]?\d+)?([ \u00a0\u202f]?%)?$/);
     if (ambiguous) {
-      const decimalCandidate = Number(ambiguous[2] + '.' + ambiguous[4]);
-      const groupingCandidate = Number(ambiguous[2] + ambiguous[4]);
-      const scaledRaw = Math.abs(kind === 'percent' ? rawNumber * 100 : rawNumber);
+      const [, sign, integer, separator, fraction, exponent = '', percent = ''] = ambiguous;
+      const decimalCandidate = Number(integer + '.' + fraction);
+      const groupingCandidate = Number(integer + fraction);
+      // Compare at the scale of the displayed mantissa, including a
+      // format that shows thousands or millions (1.235M).
+      const scaledRaw = Math.abs(rawNumber) * 10 ** (shift - Number(exponent.slice(1)));
       const groupingDistance = Math.abs(groupingCandidate - scaledRaw);
       const decimalDistance = Math.abs(decimalCandidate - scaledRaw);
-      const separatorIsGrouping = groupingDistance < decimalDistance
-        || (groupingDistance === decimalDistance && ambiguous[3] === ',' && (sourceFormat.includes(',') || /fc/i.test(sourceFormat)));
+      const separatorIsGrouping = /\s/.test(separator) || groupingDistance < decimalDistance
+        || (groupingDistance === decimalDistance && separator === ',' && (sourceFormat.includes(',') || /fc/i.test(sourceFormat)));
       source = separatorIsGrouping
-        ? { sign: ambiguous[1], integer: ambiguous[2] + ambiguous[4], fraction: '', exponent: '', percent: ambiguous[5] ?? '', decimal: '', grouping: ambiguous[3] }
-        : { sign: ambiguous[1], integer: ambiguous[2], fraction: ambiguous[4], exponent: '', percent: ambiguous[5] ?? '', decimal: ambiguous[3], grouping: '' };
+        ? { sign, integer: integer + fraction, fraction: '', exponent, percent, decimal: '', grouping: separator }
+        : { sign, integer, fraction, exponent, percent, decimal: separator, grouping: '' };
     }
   }
   if (!source) return display;
-  if (typeof format.digits !== 'number') return plainDisplay.replace(tokenMatch![0], formatParsed(source, format, warnings, tokenMatch![0]));
-  let scaled = rawNumber;
-  if (kind === 'percent') scaled *= 100;
-	scaled /= excelSourceScale(sourceMeta?.sourceFormat ?? '', rawNumber);
-  const sourceEncodesNegative = /^\s*\(/.test(plainDisplay) || /-\s*$/.test(plainDisplay);
-	const explicitNegativeSection = rawNumber < 0 && hasExcelNegativeSection(sourceMeta?.sourceFormat ?? '');
-	const replacementSign = source.sign || (scaled < 0 && !sourceEncodesNegative && !explicitNegativeSection ? '-' : '');
+  if (typeof format.digits !== 'number') return plainDisplay.replace(token, formatParsed(source, format, warnings, token));
+  const replacementSign = source.sign || (addMinus ? '-' : '');
   let replacement: string;
 	if (kind === 'scientific' || source.exponent) {
-    const exp = Math.abs(scaled).toExponential();
+    const exp = Math.abs(rawNumber).toExponential();
     const expMatch = exp.match(/^(\d+)(?:\.(\d+))?e([+-]?\d+)$/);
     if (!expMatch) return display;
     let rounded = roundDecimal(expMatch[1], expMatch[2] ?? '', format.digits);
-    let exponent = Number(expMatch[3]);
+    let exponent = rawNumber === 0 ? 0 : Number(expMatch[3]) + shift;
     if (rounded.integer.length > 1) {
       const normalized = rounded.integer + rounded.fraction;
       exponent += rounded.integer.length - 1;
       rounded = { integer: normalized[0], fraction: normalized.slice(1).padEnd(format.digits, '0').slice(0, format.digits) };
     }
 		replacement = formatParsed({ sign: replacementSign, integer: rounded.integer, fraction: rounded.fraction,
-			exponent: 'E' + (exponent >= 0 ? '+' : '') + exponent, percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, tokenMatch![0]);
+			exponent: 'E' + (exponent >= 0 ? '+' : '') + exponent, percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, token);
   } else {
-    const sourceParts = numberToDecimalParts(scaled);
+    const sourceParts = numberToDecimalParts(rawNumber, shift);
     const rounded = roundDecimal(sourceParts.integer, sourceParts.fraction, format.digits);
-		replacement = formatParsed({ sign: replacementSign, integer: rounded.integer, fraction: rounded.fraction, exponent: '', percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, tokenMatch![0]);
+		replacement = formatParsed({ sign: replacementSign, integer: rounded.integer, fraction: rounded.fraction, exponent: '', percent: source.percent, decimal: source.decimal || '.', grouping: source.grouping }, { ...format, digits: 'source' }, warnings, token);
   }
-  return plainDisplay.replace(tokenMatch![0], replacement);
+  return plainDisplay.replace(token, replacement);
 }
 
 export interface TableNumberFormatScanStats {
@@ -567,7 +594,6 @@ function scanHtmlSource(html: string, stats?: TableNumberFormatScanStats): { tok
 	}
 	const tokens: HtmlSourceToken[] = [];
 	const inertRegions: SourceRange[] = [];
-	const lowerHtml = html.toLowerCase();
 	let cursor = 0;
 	let rawTextName: string | undefined;
 	let rawTextStart: number | undefined;
@@ -579,12 +605,12 @@ function scanHtmlSource(html: string, stats?: TableNumberFormatScanStats): { tok
 				inertRegions.push({ start: rawTextStart ?? cursor, end: html.length });
 				break;
 			}
-			let closeStart = lowerHtml.indexOf('</' + rawTextName, cursor);
-			while (closeStart >= 0) {
-				const boundary = lowerHtml[closeStart + rawTextName.length + 2] ?? '';
-				if (!boundary || /[\s/>]/.test(boundary)) break;
-				closeStart = lowerHtml.indexOf('</' + rawTextName, closeStart + rawTextName.length + 2);
-			}
+			// HTML §13.1.2: tag names ignore ASCII case. Search the source
+			// itself, since lowercasing İ adds a character and shifts offsets.
+			// rawTextName holds only letters, digits, colons and hyphens.
+			const close = new RegExp('</' + rawTextName + '(?=[\\s/>]|$)', 'ig');
+			close.lastIndex = cursor;
+			const closeStart = close.exec(html)?.index ?? -1;
 			if (closeStart < 0) {
 				tokens.push({ raw: html.slice(cursor), tag: false, start: cursor, end: html.length });
 				inertRegions.push({ start: rawTextStart ?? cursor, end: html.length });
@@ -696,17 +722,40 @@ interface OwnedHtmlCellRange extends HtmlElementRange {
 function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], lineOffsets: number[], stats?: TableNumberFormatScanStats): HtmlStructuralIndex {
 	const masked = maskSourceRanges(markdown, codeRegions);
 	const scanned = scanHtmlSource(masked, stats);
-	const tableStack: Array<{ token: HtmlSourceToken; index: number }> = [];
-	const cellStacks = new Map<string, Array<{ token: HtmlSourceToken; index: number; ownerTableOpenTokenIndex?: number }>>();
+	interface OpenCell { token: HtmlSourceToken; index: number; ownerTableOpenTokenIndex?: number; implicitEnd?: number }
+	const tableStack: Array<{ token: HtmlSourceToken; index: number; cell?: OpenCell }> = [];
+	const cellStacks = new Map<string, OpenCell[]>();
 	const tableRanges: HtmlElementRange[] = [];
 	const cellRanges: OwnedHtmlCellRange[] = [];
+	const closeImplicit = (open: OpenCell) => {
+		if (open.implicitEnd === undefined) return;
+		const end = scanned.tokens[open.implicitEnd].start;
+		cellRanges.push({ start: open.token.start, end, contentStart: open.token.end,
+			contentEnd: end, openTokenIndex: open.index, closeTokenIndex: open.implicitEnd,
+			ownerTableOpenTokenIndex: open.ownerTableOpenTokenIndex });
+	};
 	for (let index = 0; index < scanned.tokens.length; index++) {
 		const token = scanned.tokens[index];
 		if (token.selfClosing || !token.name) continue;
+		// Only the innermost table's cell can end here. Remember its
+		// boundary in case there's no explicit end tag. Still pair explicit
+		// tags first so overlapping ranges are rejected as before.
+		const table = tableStack[tableStack.length - 1];
+		if (table?.cell && (token.name === 'table' ? token.closing : /^(?:td|th|tr|thead|tbody|tfoot)$/.test(token.name))) {
+			table.cell.implicitEnd = index;
+			table.cell = undefined;
+		}
 		if (token.name === 'table') {
 			if (!token.closing) tableStack.push({ token, index });
 			else {
 				const open = tableStack.pop();
+				// A closing tag in the enclosing table cannot belong to
+				// this table, even if its last cell omitted its end tag.
+				if (open && tableStack.length) {
+					for (const stack of cellStacks.values()) {
+						while (stack[stack.length - 1]?.ownerTableOpenTokenIndex === open.index) closeImplicit(stack.pop()!);
+					}
+				}
 				if (open) tableRanges.push({ start: open.token.start, end: token.end, contentStart: open.token.end,
 					contentEnd: token.start, openTokenIndex: open.index, closeTokenIndex: index });
 			}
@@ -715,7 +764,9 @@ function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], 
 		if (token.name !== 'td' && token.name !== 'th') continue;
 		const stack = cellStacks.get(token.name) ?? [];
 		if (!token.closing) {
-			stack.push({ token, index, ownerTableOpenTokenIndex: tableStack[tableStack.length - 1]?.index });
+			const open = { token, index, ownerTableOpenTokenIndex: table?.index };
+			stack.push(open);
+			if (table) table.cell = open;
 			cellStacks.set(token.name, stack);
 		} else {
 			const open = stack.pop();
@@ -724,6 +775,7 @@ function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], 
 				ownerTableOpenTokenIndex: open.ownerTableOpenTokenIndex });
 		}
 	}
+	for (const stack of cellStacks.values()) for (const open of stack) closeImplicit(open);
 	tableRanges.sort((a, b) => a.start - b.start || b.end - a.end);
 	const tables: IndexedHtmlTable[] = tableRanges.map(range => ({ ...range, children: [], cells: [] }));
 	const tableByOpenToken = new Map<number, IndexedHtmlTable>();
@@ -803,10 +855,7 @@ function buildHtmlStructuralIndex(markdown: string, codeRegions: SourceRange[], 
 }
 
 function parseHtmlTableFormat(openingTag: string): Partial<TableNumberFormat> {
-	const attr = (name: string): string | undefined => {
-		const match = openingTag.match(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\\\'([^\\\']*)\\\'|([^\\s>]+))', 'i'));
-		return match ? decodeHtmlAttribute(match[1] ?? match[2] ?? match[3]) : undefined;
-	};
+	const attr = (name: string) => extractAttr(openingTag, name);
 	return {
 		digits: parseTableDigits(attr('data-digits') ?? ''),
 		decimalMark: parseTableDecimalMark(attr('data-decimal-mark') ?? ''),
@@ -1141,6 +1190,9 @@ function formatSingleIndexedTable(table: IndexedHtmlTable, source: string, baseF
 		const cell = table.cells[cellIndex];
 		const cellOpening = index.tokens[cell.openTokenIndex];
 		const cellSource = parseHtmlCellSource(source.slice(cellOpening.start, cellOpening.end));
+		// The source type applies to the whole cell. A line break in a
+		// label or text field doesn't turn either line into a number.
+		if (cellSource && !['number', 'percent', 'scientific', 'currency'].includes(cellSource.kind)) continue;
 		const segments = htmlVisibleSegments(source, index, table, cell, codeRegions);
 		for (let segmentIndex = segments.length - 1; segmentIndex >= 0; segmentIndex--) {
 			const segment = segments[segmentIndex];
@@ -1177,10 +1229,7 @@ function formatIndexedHtmlRange(source: string, start: number, end: number, form
 }
 
 function parseHtmlCellSource(openingTag: string): HtmlTableCellSource | undefined {
-	const attr = (name: string): string | undefined => {
-		const match = openingTag.match(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\\\'([^\\\']*)\\\'|([^\\s>]+))', 'i'));
-		return match ? decodeHtmlAttribute(match[1] ?? match[2] ?? match[3]) : undefined;
-	};
+	const attr = (name: string) => extractAttr(openingTag, name);
 	const kind = parseHtmlTableCellSourceKind(attr('data-mm-kind'));
 	if (!kind) return undefined;
 	const rawText = attr('data-mm-raw');
@@ -1234,45 +1283,44 @@ function encodeHtmlText(value: string): string {
 	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function splitPipeRow(line: string): { prefix: string; cells: string[]; suffix: string } | undefined {
-  const leading = line.match(/^\s*/)?.[0] ?? '';
-  const trimmed = line.trim();
-  const hasLeading = trimmed.startsWith('|');
-  const hasTrailing = trimmed.endsWith('|');
-  const inner = trimmed.slice(hasLeading ? 1 : 0, hasTrailing ? -1 : undefined);
-  const cells: string[] = [];
-  let current = '';
-  let escaped = false;
-  for (const char of inner) {
-    if (escaped) { current += char; escaped = false; continue; }
-    if (char === '\\') { current += char; escaped = true; continue; }
-    if (char === '|') { cells.push(current); current = ''; } else current += char;
+// Numeric Markdown links (CommonMark §6.3) can consist entirely of
+// statistical punctuation. A bracketed number alone is a shortcut link
+// only if the block parser found its definition.
+function formatMarkdownCell(text: string, format: TableNumberFormat, warnings: string[],
+  definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
+  if (text.includes('](') || text.includes('][')) return text;
+  // Arithmetic can consist entirely of statistical punctuation. Leave
+  // equations to the math reader, but still format currency amounts.
+  if (text.indexOf('$') !== text.lastIndexOf('$')
+    && computeDollarMathRegions(text, undefined, DOCX_DOLLAR_MATH_OPTIONS).length) return text;
+  if ((definitions || documentDefinitions) && text.includes('[')) {
+    for (const match of text.matchAll(/\[([^\[\]]+)\]/g)) {
+      const label = normalizeReference(match[1]);
+      if (definitions?.[label] || documentDefinitions?.[label]) return text;
+    }
   }
-  cells.push(current);
-  return { prefix: leading + (hasLeading ? '|' : ''), cells, suffix: hasTrailing ? '|' : '' };
+  return formatTextCell(text, format, warnings);
 }
 
-function isPipeSeparator(line: string): boolean {
-  const parsed = splitPipeRow(line);
-  return Boolean(parsed && parsed.cells.length > 0 && parsed.cells.every(cell => /^\s*:?-{3,}:?\s*$/.test(cell)));
+function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[], header: boolean,
+  definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
+  // The block parser removes quote markers and a list item's opening
+  // marker before reading cells. Keep them outside the numeric text:
+  // formatting "1) 12.34" as "1.0) 12.3" would end the list.
+  const markers = header ? /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))+/ : /^(?:[ \t]*>)+/;
+  const prefix = markers.exec(line)?.[0] ?? '';
+  // markdown-it splits only at pipes without a backslash immediately
+  // before them. Keep any outer pipes and all padding, including CRLF.
+  return prefix + line.slice(prefix.length).split(/(?<!\\)\|/).map(cell => {
+    const content = cell.trim();
+    if (!content) return cell;
+    const start = cell.length - cell.trimStart().length;
+    return cell.slice(0, start) + formatMarkdownCell(content, format, warnings, definitions, documentDefinitions) + cell.slice(start + content.length);
+  }).join('|');
 }
 
-function formatPipeRow(line: string, format: TableNumberFormat, warnings: string[]): string {
-  const parsed = splitPipeRow(line);
-  if (!parsed) return line;
-  const cells = parsed.cells.map(cell => {
-    // The whitespace after what is left, which a cell of whitespace alone
-    // has none of, or it went in twice
-    const leading = cell.match(/^\s*/)?.[0] ?? '';
-    // (trimEnd, as /\s*$/ rescanned a run of whitespace inside the cell from each of its characters)
-    const rest = cell.slice(leading.length);
-    const trailing = rest.slice(rest.trimEnd().length);
-    return leading + formatTextCell(cell.trim(), format, warnings) + trailing;
-  });
-  return parsed.prefix + cells.join('|') + parsed.suffix;
-}
-
-function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings: string[]): string {
+function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings: string[],
+  definitions?: Record<string, unknown>, documentDefinitions?: Record<string, unknown>): string {
   const start = line.indexOf(GRID_TABLE_PLACEHOLDER_PREFIX);
   if (start < 0) return line;
   // Without the --> that ends it, found from the end, as /\s*-->\s*$/
@@ -1281,8 +1329,9 @@ function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings
   const end = rest.trimEnd();
   const encoded = (end.endsWith('-->') ? end.slice(0, -3) : rest).trim();
   try {
-    const data = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as GridTableData;
-    for (const row of data.rows) row.cells = row.cells.map(cell => formatTextCell(cell, format, warnings));
+    const data = decodeGridPlaceholder(encoded);
+    if (!data) return line;
+    for (const row of data.rows) row.cells = row.cells.map(cell => formatMarkdownCell(cell, format, warnings, definitions, documentDefinitions));
     return line.slice(0, start) + GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
   } catch {
     return line;
@@ -1317,7 +1366,7 @@ function isRangeEnclosed(start: number, end: number, ranges: SourceRange[]): boo
 
 /** Apply document and per-table numeric formatting without modifying any embedded source file. */
 export function formatTableNumbers(markdown: string, documentFormat: TableNumberFormat = {},
-	scanStats?: TableNumberFormatScanStats): TableNumberFormatResult {
+	scanStats?: TableNumberFormatScanStats, documentDefinitions?: Record<string, unknown>): TableNumberFormatResult {
 	const warnings: string[] = [];
 	const warningDetails: TableNumberFormatWarning[] = [];
 	const documentError = validateTableNumberFormat(documentFormat);
@@ -1330,9 +1379,18 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 	// opens no code block, and past whose edges no code span runs, and the
 	// code blocks alone, whose lines hold no table or directive, nor do the
 	// HTML blocks export writes as text, but a directive's own
-	const { codeRegions, blockCodeRegions, literalHtmlRegions } = computeMarkdownRegions(markdown, { html: 'all', literalHtml: exportsLiterally, exportQuotes: true });
+	const options = { includeTables: true, html: 'all', literalHtml: exportsLiterally, exportQuotes: true } as const;
+	const regions = computeMarkdownRegions(markdown, options);
+	const { codeRegions, blockCodeRegions, literalHtmlRegions } = regions;
 	const structuralIndex = buildHtmlStructuralIndex(markdown, codeRegions, lineOffsets, scanStats);
 	const inertRegions = mergeSourceRanges([...codeRegions, ...structuralIndex.inertRegions]);
+	// markdown-it ends a declaration at the first >, even inside quotes.
+	// In that case a quoted <table> can hide a real pipe table after it.
+	const declarations = structuralIndex.inertRegions.filter(({ start, end }) =>
+		/^<![A-Za-z]/.test(markdown.slice(start, start + 3)) && markdown.indexOf('>', start) < end - 1);
+	const { tableRegions, linkDefinitions } = declarations.length
+		? computeMarkdownRegions(maskSourceRanges(markdown, declarations), options)
+		: regions;
 	const recordWarnings = (from: number, start: number, end: number) => {
 		for (const message of warnings.slice(from)) warningDetails.push({ message, start, end });
 	};
@@ -1426,7 +1484,7 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 		if (lines[i].includes(GRID_TABLE_PLACEHOLDER_PREFIX) && !lineIsEnclosedInert) {
 			const warningsBefore = warnings.length;
 			const tableStart = lineOffsets[i];
-			write(tableStart, tableStart + lines[i].length, formatGridPlaceholder(lines[i], pendingInvalid || error ? {} : format, warnings));
+			write(tableStart, tableStart + lines[i].length, formatGridPlaceholder(lines[i], pendingInvalid || error ? {} : format, warnings, linkDefinitions, documentDefinitions));
 			if (error) warningDetails.push({ message: error, start: tableStart, end: tableStart + lines[i].length });
 			recordWarnings(warningsBefore, tableStart, tableStart + lines[i].length);
 			pending = {};
@@ -1434,23 +1492,19 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 			i++;
 			continue;
 		}
-		let nextDetectionLine = lines[i + 1] ?? '';
-		if (i + 1 < lines.length) {
-			const nextStart = lineOffsets[i + 1];
-			nextDetectionLine = maskedSourceRange(markdown, nextStart, nextStart + nextDetectionLine.length, inertRegions);
-		}
-		if (i + 1 < lines.length && detectionLine.includes('|') && isPipeSeparator(nextDetectionLine)) {
+		// Use the table the block parser already found. A short row can
+		// have no pipes, and a heading or list after the table can have one.
+		const table = regionAt(currentLineStart, tableRegions);
+		if (table?.start === currentLineStart && i + 1 < lines.length && detectionLine.includes('|')) {
 			const tableStart = lineOffsets[i];
 			const warningsBefore = warnings.length;
-			write(tableStart, tableStart + lines[i].length, formatPipeRow(lines[i], pendingInvalid || error ? {} : format, warnings));
+			const row = (line: string, header: boolean) => formatPipeRow(line, pendingInvalid || error ? {} : format, warnings, header, linkDefinitions, documentDefinitions);
+			write(tableStart, tableStart + lines[i].length, row(lines[i], true));
 			output.push(lines[i + 1]);
 			i += 2;
-			while (i < lines.length && lines[i].trim() !== '') {
-				if (/^ {4}/.test(lines[i])) break;
+			while (i < lines.length && lineOffsets[i] < table.end) {
 				const rowStart = lineOffsets[i];
-				const rowDetection = maskedSourceRange(markdown, rowStart, rowStart + lines[i].length, inertRegions);
-				if (!rowDetection.includes('|')) break;
-				write(rowStart, rowStart + lines[i].length, formatPipeRow(lines[i++], pendingInvalid || error ? {} : format, warnings));
+				write(rowStart, rowStart + lines[i].length, row(lines[i++], false));
 			}
 			const tableEnd = lineOffsets[i - 1] + lines[i - 1].length;
 			if (error) warningDetails.push({ message: error, start: tableStart, end: tableEnd });
@@ -1463,5 +1517,5 @@ export function formatTableNumbers(markdown: string, documentFormat: TableNumber
 		if (lines[i].trim() && !/^\s*<!--/.test(lines[i])) { pending = {}; pendingInvalid = false; }
 		i++;
 	}
-	return { output: output.join('\n'), warnings: [...new Set(warnings)], warningDetails, edits };
+	return { output: output.join('\n'), warnings: [...new Set(warnings)], warningDetails, edits, linkDefinitions };
 }

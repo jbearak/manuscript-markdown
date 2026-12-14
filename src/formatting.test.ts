@@ -223,21 +223,13 @@ describe('Formatting Module Property Tests', () => {
   // Feature: markdown-context-menu, Property 4: Code block wrapping with newlines
   // Validates: Requirements 2.6
   describe('Property 4: Code block wrapping with newlines', () => {
-    it('should wrap text with ``` on separate lines before and after', () => {
+    it('uses matching fences longer than any backtick run in the selection', () => {
       fc.assert(
-        fc.property(fc.string(), (text) => {
-          const result = wrapCodeBlock(text);
-          
-          // Check that result starts with ``` followed by newline
-          const startsCorrectly = result.newText.startsWith('```\n');
-          
-          // Check that result ends with newline followed by ```
-          const endsCorrectly = result.newText.endsWith('\n```');
-          
-          // Check that the text is in between
-          const extractedText = result.newText.slice(4, -4);
-          
-          return startsCorrectly && endsCorrectly && extractedText === text;
+        fc.property(fc.string(), fc.integer({ min: 0, max: 8 }), (prefix, length) => {
+          const text = prefix + '\n' + '`'.repeat(length);
+          const { newText } = wrapCodeBlock(text);
+          const fence = newText.slice(0, newText.indexOf('\n'));
+          return /^`{3,}$/.test(fence) && !text.includes(fence) && newText === fence + '\n' + text + '\n' + fence;
         }),
         { numRuns: 100 }
       );
@@ -372,10 +364,16 @@ describe('Formatting Module Property Tests', () => {
   // Feature: markdown-context-menu, Property 9: Heading level replacement
   // Validates: Requirements 2.9
   describe('Property 9: Heading level replacement', () => {
+    it('only replaces ATX heading markers and keeps indentation and line endings', () => {
+      const text = '  ## Title\r\n####### appendix\r\n#\r\n#\u00a0ID';
+      expect(formatHeading(text, 1).newText).toBe('  # Title\r\n# ####### appendix\r\n# \r\n# #\u00a0ID');
+      expect(formatHeading('###\tTitle\n##', 2).newText).toBe('## Title\n## ');
+    });
+
     it('should remove existing heading indicators and prepend exactly N # characters followed by a space for heading level N', () => {
       fc.assert(
         fc.property(
-          fc.string().filter(s => !s.split('\n').some(l => /^#+\s/.test(l))),
+          fc.string().filter(s => !s.split('\n').some(l => /^ {0,3}#+(?:\s|$)/.test(l))),
           fc.integer({ min: 1, max: 6 }),
           fc.integer({ min: 0, max: 6 }), // existing heading level (0 means no heading)
           (baseText, newLevel, existingLevel) => {
@@ -509,6 +507,13 @@ describe('Formatting Module Property Tests', () => {
 });
 
 describe('grid table support for Expand Table and Compact Table', () => {
+  it('keeps nonbreaking and ideographic spaces at grid cell edges', () => {
+    const input = '+-----+-----+\n|\u00a0A\u00a0  | B\u3000 |\n+-----+-----+';
+    for (const command of [reflowTable, compactTable]) {
+      expect(command(input).newText.split('\n')[1]).toBe('| \u00a0A\u00a0 | B\u3000 |');
+    }
+  });
+
   it('reflowTable expands Pandoc-style grid tables while preserving separator style', () => {
     const input = [
       '+-------+----+',
@@ -584,7 +589,6 @@ describe('grid table support for Expand Table and Compact Table', () => {
     ['a <pre>', '<pre><code>a&#10;&#10;b</code></pre>', '`a`<br><br>`b`'],
     ['line breaks', 'a<br><br>b', 'a<br><br>b'],
   ])('writes an HTML table whose cell has a blank line in %s as a pipe table, whose preview shows it', (_name, cell, expected) => {
-    // A grid table's, whose preview shows one line break for the two
     const input = '<table><tr><th>h</th></tr><tr><td>' + cell + '</td></tr></table>';
     expect(compactTable(input).newText).toBe('| h |\n| --- |\n| ' + expected + ' |');
     expect(reflowTable(input).newText).toBe(reflowTable('| h |\n| --- |\n| ' + expected + ' |').newText);
@@ -942,6 +946,49 @@ describe('Table Formatting Unit Tests', () => {
   /** The separator of a selection from `start` to `end` of `lines`, as Expand
    * Table and Compact Table find it */
   const separatorOf = (lines: string[], start: number, end: number) => tableSeparatorIndex(documentTables(lines), lines, start, end);
+
+  it('looks up each selection without reading all earlier tables', () => {
+    const lines = '| h |\n| --- |\n| x |\n\n'.repeat(1024).split('\n');
+    let reads = 0;
+    const tables = new Proxy(documentTables(lines), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(tables.length).toBe(1024);
+    for (let i = 0; i < tables.length; i++) {
+      expect(tableSeparatorIndex(tables, lines, i * 4, i * 4 + 2)).toBe(1);
+    }
+    expect(reads).toBeLessThan(tables.length * 16);
+  });
+
+  it('leaves separate tables in a selection apart', () => {
+    const text = '| A |\n| --- |\n| x |\n \n| B |\n| --- |\n| y |';
+    for (const format of [compactTable, reflowTable]) expect(format(text).newText).toBe(text);
+  });
+
+  it('keeps a pipe after two backslashes in its cell, as the preview does', () => {
+    const text = '| A | B |\n| --- | --- |\n| x\\\\|y | z |';
+    for (const format of [compactTable, reflowTable]) {
+      expect(renderWithPlugin(format(text).newText)).toBe(renderWithPlugin(text));
+    }
+  });
+
+  it('does not expand a long pipe cell into over 64 million characters of padding', () => {
+    const text = '| A |\n| --- |\n| ' + 'x'.repeat(16000) + ' |\n' + '| b |\n'.repeat(4000);
+    expect(reflowTable(text).newText === text).toBe(true);
+  });
+
+  it('bounds padding when either command realigns a grid', () => {
+    const text = '+---+\n| ' + 'x'.repeat(16000) + ' |\n+---+\n' + '| b |\n+---+\n'.repeat(2000);
+    for (const format of [compactTable, reflowTable]) expect(format(text).newText === text).toBe(true);
+  });
+
+  it('does not compact a ragged selection into a million extra cells', () => {
+    const text = '| A |\n| --- |\n|' + ' b |'.repeat(1100) + '\n' + '| c |\n'.repeat(1000);
+    expect(compactTable(text).newText === text).toBe(true);
+  });
 
   it('takes a first row of dashes and colons for the separator where the text starts at it', () => {
     // As a selection from the separator down does
@@ -1555,8 +1602,16 @@ describe('compactTable', () => {
     if (!isTableRow('| a | b\\|')) throw new Error('Should recognize row with escaped trailing pipe');
   });
 
-  it('splits on pipe after escaped backslash (\\\\|)', () => {
-    // \\| means escaped backslash followed by unescaped pipe (delimiter)
+  it('keeps the last cell when its escaped pipe ends the line', () => {
+    const source = '| A | B |\n| --- | --- |\n| Ann | 30\\|';
+    for (const format of [compactTable, reflowTable]) {
+      const result = format(source).newText;
+      expect(parseTable(result)?.rows[2].cells).toEqual(['Ann', '30\\|']);
+      expect(renderWithPlugin(result)).toBe(renderWithPlugin(source));
+    }
+  });
+
+  it('splits at a pipe separated from the backslashes by a space', () => {
     const input = [
       '| A | B |',
       '| --- | --- |',
@@ -1570,6 +1625,26 @@ describe('compactTable', () => {
 });
 
 describe('HTML table support for Expand/Compact Table', () => {
+  it.each([
+    ['a caption', '<table><caption>Revenue</caption><tr><td>1</td></tr></table>'],
+    ['an image', '<table><tr><td><img src="chart.png" alt="revenue"></td></tr></table>'],
+    ['table settings', '<table data-digits="1"><tr><td>2.54</td></tr></table>'],
+    ['a source value', '<table><tr><td data-mm-kind="number" data-mm-raw="2.54">2.5</td></tr></table>'],
+    ['different alignments in a column', '<table><tr><th>A</th></tr><tr><td align="right">22</td></tr></table>'],
+  ])('keeps HTML with %s that the Markdown table would lose', (_name, html) => {
+    for (const format of [compactTable, reflowTable]) expect(format(html).newText).toBe(html);
+  });
+
+  it.each(['22', '22<br>23'])('keeps the alignment of an HTML column with %s', value => {
+    const html = '<table><tr><th align="right">A</th></tr><tr><td style="text-align:right">' + value + '</td></tr></table>';
+    for (const format of [compactTable, reflowTable]) {
+      const md = format(html).newText;
+      expect(md).not.toContain('<table');
+      const [table] = extractHtmlTables(renderWithPlugin(md));
+      expect(table.rows.map(row => row.cells[0].align)).toEqual(['right', 'right']);
+    }
+  });
+
   // A table's rows as the preview shows them: whether each is a header row,
   // and its cells' text, formatting, line breaks and links, with text runs
   // alike joined, as <i>a</i><i>b</i> shows as *ab* does, but not the HTML
@@ -1585,6 +1660,11 @@ describe('HTML table support for Expand/Compact Table', () => {
       return runs;
     }, [])),
   })));
+
+  it('keeps an HTML cell’s live note when converting to a pipe table', () => {
+    const html = '<table><tr><th>H</th></tr><tr><td>a[^n]</td></tr></table>';
+    expect(compactTable(html).newText).toBe('| H |\n| --- |\n| a[^n] |');
+  });
 
   it.each([
     ['a note reference', '&#91;^1] note', '| \\[^1] note |'],

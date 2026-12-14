@@ -107,7 +107,72 @@ const READS: Record<string, string> = {
   ZZ: '[+-]\\d\\d:?(?:\\d\\d)?|Z', Z: '[+-]\\d\\d:?(?:\\d\\d)?|Z',
 };
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Each token's pattern, whole, to test a slice of the text with
+const READS_WHOLE: Record<string, RegExp> = Object.fromEntries(Object.entries(READS).map(([tok, re]) => [tok, new RegExp('^(?:' + re + ')$')]));
+// Characters WORD's run reads after its digits
+const WORD_CHAR = /[^-_:/,()\s\d]/;
+const isDigit = (c: string) => c >= '0' && c <= '9';
+
+/** A date longer than any a dateFormat writes, which isn't read, and a
+ *  format of more tokens, which reads nothing, as each is a level of
+ *  matchTokens' recursion */
+const MAX_DATE_TEXT = 100;
+const MAX_FORMAT_TOKENS = 64;
+
+/** The lengths `tok` can read at `pos` in `text`, in the order the regex
+ *  dayjs builds tries them: longest first, as each token's pattern is
+ *  greedy, and WORD's digits can't give way to its letters */
+function tokenLengths(tok: string, text: string, pos: number): number[] {
+  if (tok.startsWith('[')) {
+    const lit = tok.slice(1, -1);
+    return text.startsWith(lit, pos) ? [lit.length] : [];
+  }
+  const re = READS[tok];
+  if (!re) return [0];
+  if (re === WORD) {
+    let d = pos;
+    while (d < text.length && isDigit(text[d])) d++;
+    let w = d;
+    while (w < text.length && WORD_CHAR.test(text[w])) w++;
+    const out: number[] = [];
+    for (let end = w; end > d; end--) out.push(end - pos);
+    return out;
+  }
+  // The rest read at most 6 characters (ZZ's +hh:mm)
+  const out: number[] = [];
+  for (let len = Math.min(6, text.length - pos); len >= 1; len--) {
+    if (READS_WHOLE[tok].test(text.slice(pos, pos + len))) out.push(len);
+  }
+  return out;
+}
+
+/** Each of `toks`' slices of `text`, as the regex dayjs builds matches them,
+ *  or undefined where it doesn't. Read by backtracking as that regex does,
+ *  but each token at each position once: adjacent tokens of more than one
+ *  width (hhhh…, MMMMMMMM…) split a date in exponentially many ways. */
+function matchTokens(toks: string[], text: string): string[] | undefined {
+  const failed = new Set<number>();
+  const lens: number[] = [];
+  const read = (i: number, pos: number): boolean => {
+    if (i === toks.length) return pos === text.length;
+    const key = i * (text.length + 1) + pos;
+    if (failed.has(key)) return false;
+    for (const len of tokenLengths(toks[i], text, pos)) {
+      lens[i] = len;
+      if (read(i + 1, pos + len)) return true;
+    }
+    failed.add(key);
+    return false;
+  };
+  if (!read(0, 0)) return undefined;
+  const out: string[] = [];
+  let pos = 0;
+  for (let i = 0; i < toks.length; i++) {
+    out.push(text.slice(pos, pos + lens[i]));
+    pos += lens[i];
+  }
+  return out;
+}
 
 /** `text` read in `format` strictly, as dayjs(text, format, true) does: a
  *  wall-clock time, or undefined where it isn't one or doesn't write back
@@ -119,17 +184,18 @@ export function parseDate(text: string, format: string, now: number): number | u
     const t = Number(text) * (format === 'X' ? 1000 : 1);
     return Math.abs(t) <= MAX_TIME ? t : undefined;
   }
+  if (text.length > MAX_DATE_TEXT) return undefined;
   const toks = tokens(format);
-  const parts = toks.map(tok => tok.startsWith('[') ? escape(tok.slice(1, -1)) : READS[tok] ? '(' + READS[tok] + ')' : '()');
-  const m = new RegExp('^' + parts.join('') + '$').exec(text);
-  if (!m) return undefined;
+  if (toks.length > MAX_FORMAT_TOKENS) return undefined;
+  const slices = matchTokens(toks, text);
+  if (!slices) return undefined;
   const today = new Date(now);
   let year: number | undefined, month: number | undefined, date: number | undefined, doy: number | undefined;
   let hours = 0, minutes = 0, seconds = 0, ms = 0, afternoon: boolean | undefined, zone: string | undefined;
-  let g = 1;
-  for (const tok of toks) {
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
     if (tok.startsWith('[')) continue;
-    const v = m[g++];
+    const v = slices[i];
     const n = Number(v);
     switch (tok) {
       case 'Q': month = (n - 1) * 3 + 1; break;

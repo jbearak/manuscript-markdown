@@ -81,3 +81,33 @@ export function getDocxSymlinkConflictMessage(basePath: string, ext: 'docx' | 'p
 	const name = basePath.split(/[/\\]/).pop()!;
 	return '"' + name + '.' + ext + '" already exists and is a symlink. Replace the symlink target, replace the symlink with a regular file, or save with a new name?';
 }
+
+/**
+ * Whether import may write the paths chosen with New Name. The save dialog
+ * asks about the .md alone, so the .bib that goes with it, at the new
+ * name or where the bibliography: names it, can be there already: ask
+ * `confirm` before replacing it. Neither is written through a symlink,
+ * which the dialog's Replace doesn't name: an error to show for one.
+ */
+export async function checkNewNameTargets(
+	mdPath: string,
+	bibPath: string | undefined,
+	confirm: (message: string) => Promise<boolean>,
+): Promise<'write' | 'cancel' | { error: string }> {
+	for (const target of bibPath === undefined ? [mdPath] : [mdPath, bibPath]) {
+		if (await isSymlink(target)) {
+			return { error: 'Cannot write "' + target + '": it is a symlink. Convert again and choose another name.' };
+		}
+	}
+	if (bibPath !== undefined) {
+		let exists = false;
+		try {
+			await fs.promises.lstat(bibPath);
+			exists = true;
+		} catch {
+			// Not there
+		}
+		if (exists && !await confirm('"' + bibPath + '" already exists. Replace it?')) return 'cancel';
+	}
+	return 'write';
+}

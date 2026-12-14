@@ -48,11 +48,20 @@ export function matchesWorkspaceSymbolQuery(key: string, query: string): boolean
 	return true;
 }
 
-/** Each declaration in `bib` whose key matches `query`, in source order.
- *  A key declared twice gives both, as the `.bib` document's outline does. */
-export function findBibKeyMatches(bib: ParsedBibData, query: string): BibKeyMatch[] {
+/** The most symbols a workspace symbol request gives, of all `.bib` files:
+ *  a 20 MB `.bib` gave 267 MB of them at each keystroke. VS Code filters
+ *  them again as the query grows, and asks again. */
+export const MAX_WORKSPACE_SYMBOLS = 1000;
+
+/** Each declaration in `bib` whose key matches `query`, in source order, the
+ *  first `limit` of them. A key declared twice gives both, as the `.bib`
+ *  document's outline does. */
+export function findBibKeyMatches(bib: ParsedBibData, query: string, limit = Infinity): BibKeyMatch[] {
 	const matches: BibKeyMatch[] = [];
 	for (const r of bib.ranges) {
+		if (matches.length >= limit) {
+			break;
+		}
 		if (!bib.entries.has(r.key) || !matchesWorkspaceSymbolQuery(r.key, query)) {
 			continue;
 		}

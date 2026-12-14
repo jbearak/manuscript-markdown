@@ -342,3 +342,21 @@ describe('Keys indented under another key', () => {
     expect(warnings.some(w => w.startsWith('Frontmatter `title` is indented under `author`'))).toBe(true);
   });
 });
+
+it('keeps each title’s font and size after Word edits the second title', async () => {
+  const md = fm('title: [One, Two, Three]\ntitle-font: [Georgia, Arial, Georgia]\ntitle-font-size: [26, 17, 26]');
+  const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+  const body = await zip.file('word/document.xml')!.async('string');
+  const edited = body.replaceAll('="Arial"', '="Verdana"').replaceAll('w:val="34"', 'w:val="35"').replace('>Two<', '>Revised<');
+  zip.file('word/document.xml', edited);
+  const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(parseFrontmatter(markdown).metadata).toMatchObject({
+    title: ['One', 'Revised', 'Three'], titleFont: ['Georgia', 'Verdana', 'Georgia'], titleFontSize: [26, 17.5, 26],
+  });
+  const again = (await wordParts(markdown)).document;
+  expect(again).toContain('<w:rFonts w:ascii="Verdana" w:hAnsi="Verdana"/><w:sz w:val="35"/>');
+});
+
+it('keeps a font with a comma in one slot in a block list', () => {
+  expect(read('header-font:\n  - "Example, Display"\n  - Arial').metadata.headerFont).toEqual(['Example, Display', 'Arial']);
+});

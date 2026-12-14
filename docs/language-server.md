@@ -11,9 +11,13 @@ In a markdown file, typing `[@` inside brackets triggers autocomplete from the p
 - **Detail**: author and year
 - **Documentation**: title
 
+For a large bibliography, the server sends up to 1,000 matching citation keys at a time. Keep typing the start of the key to narrow the list across the whole bibliography.
+
 A key no citation can cite, as one with a `;`, a `]` or a backtick, is left out (see [Diagnostics](#diagnostics)).
 
-The server reads a citation's keys as Word export does: each key is the text after its `@` to the item's comma, so `[@smith.2020]` is the key `smith.2020`. It finds the `[` a citation starts at as export does too, so in `[text [@smith2020]]` the citation is the inner brackets. Brackets over more than one line, which export can read as more than one block, are read as before: each `@` starts a key of letters, digits, `_`, `:` and `-`.
+The server reads a citation key from the `@` to the item's comma or end, so `[@smith.2020]` cites `smith.2020`. In `[text [@smith2020]]` it finds the citation inside the outer brackets. In a group spread over several lines it looks for keys on each line. This also lets it find a later citation while you are editing an unfinished one.
+
+Diagnostics, hovers and navigation skip examples in code, comments and frontmatter. In `[follow @jane](https://example.org)`, the name is part of a link. In `[see @jane]`, it is a citation.
 
 A key that starts with `fig-` or `tbl-` is a cross-reference's, not a citation's, so the server reads no citation in brackets with one where a citation reads a key, as in `[@smith, see @fig-map]` or over lines, as export reads them (see [Cross-References](#cross-references)).
 
@@ -49,6 +53,8 @@ The server reads a document's cross-references to its figures and tables as expo
 
 The server reads a document's notes as export does: each definition, as `[^1]: text`, by export's own reader, and each reference, as `[^1]`, by the preview's parse of the document, so none in code, HTML or an equation, and the references in notes' text too.
 
+The server reads each note separately. A backtick in one note cannot start a code span that ends in another. A note can use its own link definitions and those in the body. A label on an image inside a note does not define a figure, just as in Word export.
+
 - **Go to Definition** (Cmd-click, or F12): from a reference, to its note's definition. From a definition's label, VS Code shows the note's references instead.
 - **Find References**: from a reference or a definition's label, the note's references, with its definition where VS Code asks for it.
 - **Hover**: over a reference, the note's text, CriticMarkup tags stripped.
@@ -64,9 +70,7 @@ The LSP resolves which `.bib` file a markdown document is paired with using two 
 1. **Frontmatter `bibliography` field** (aliases: `bib`, `bibtex`) — e.g. `bibliography: refs/library.bib`. Relative paths resolve from the `.md` file directory, then workspace root. `/`-prefixed paths resolve from workspace root, then as absolute OS paths. The `.bib` extension is added automatically if omitted.
 2. **Same-basename fallback** — `paper.md` pairs with `paper.bib` in the same directory.
 
-When finding references from a `.bib` file, paired markdown files are discovered via:
-1. Same-basename `.md` file on disk
-2. Open editor documents whose frontmatter `bibliography` resolves to the `.bib`
+Find References checks the same-named manuscript on disk and paired manuscripts open in the editor. It uses the current editor text, including unsaved changes. If `paper.md` names an existing `library.bib`, its citations are excluded from the results for `paper.bib`, even when both bibliographies contain the same key.
 
 No workspace directory tree scanning is performed. (Go to Symbol in Workspace gets the workspace's `.bib` files from VS Code's file search, not by scanning.)
 

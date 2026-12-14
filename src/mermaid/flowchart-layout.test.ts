@@ -252,3 +252,16 @@ describe('label rules, span colors and box styles', () => {
     expect(blue).toBeGreaterThan(20);
   });
 });
+
+describe('subgraph nesting', () => {
+  const nested = (n: number) => 'flowchart TD\n' + Array.from({ length: n }, (_, i) => 'subgraph s' + i + '\n').join('') + 'x-->y\n' + 'end\n'.repeat(n);
+
+  // Layout walked each subgraph's ancestors for each pair: 640 levels took
+  // seconds, and the source limit allows thousands
+  it('draws 20 levels and refuses more, at once', () => {
+    expect(renderMermaid(nested(20)).ok).toBe(true);
+    const start = performance.now();
+    expect(renderMermaid(nested(2000))).toEqual({ ok: false, error: 'Subgraphs nested too deep to draw (at most 20) (line 22)' });
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});

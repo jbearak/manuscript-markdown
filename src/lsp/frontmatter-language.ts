@@ -6,8 +6,10 @@
  * and typo detection. No LSP types — returns offsets; server converts.
  */
 
-import { SINGLE_VALUE_KEYS, blockListAfter, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter } from '../frontmatter';
+import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, closingQuoteFrom, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter, parseInlineArray } from '../frontmatter';
 import { MAX_TABLE_DIGITS } from '../table-number-format';
+import { splitLinesKeepingOffsets } from '../newlines';
+import { valueBounds } from './frontmatter-value';
 import { getCslFieldInfo } from './csl-language';
 import { BUNDLED_STYLE_LABELS } from '../csl-loader';
 
@@ -355,40 +357,40 @@ function findStylesCaseMatch(lowerKey: string): string | undefined {
 // Damerau-Levenshtein distance
 // ---------------------------------------------------------------------------
 
-export function damerauLevenshtein(a: string, b: string): number {
+/** The optimal-string-alignment distance from `a` to `b`, or `max` + 1
+ *  once it's known to be more than `max`. Each length differs from the
+ *  other's by no more than the distance, so a key the length of a document
+ *  costs nothing, where its matrix, made for each of the schema's keys, took
+ *  2 GB for a frontmatter key of 2 MB. Three rows at a time, not the matrix. */
+export function damerauLevenshtein(a: string, b: string, max = Infinity): number {
 	const la = a.length;
 	const lb = b.length;
+	if (Math.abs(la - lb) > max) return max + 1;
 	if (la === 0) return lb;
 	if (lb === 0) return la;
 	if (a === b) return 0;
 
-	// Optimal string alignment distance (restricted edit distance)
 	// Handles: insertion, deletion, substitution, adjacent transposition
-	const d: number[][] = [];
-	for (let i = 0; i <= la; i++) {
-		d[i] = [];
-		for (let j = 0; j <= lb; j++) {
-			d[i][j] = 0;
-		}
-	}
-	for (let i = 0; i <= la; i++) d[i][0] = i;
-	for (let j = 0; j <= lb; j++) d[0][j] = j;
-
+	let beforePrev: number[] = [];
+	let prev: number[] = Array.from({ length: lb + 1 }, (_, j) => j);
 	for (let i = 1; i <= la; i++) {
+		const row: number[] = [i];
 		for (let j = 1; j <= lb; j++) {
 			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-			d[i][j] = Math.min(
-				d[i - 1][j] + 1,      // deletion
-				d[i][j - 1] + 1,      // insertion
-				d[i - 1][j - 1] + cost // substitution
+			row[j] = Math.min(
+				prev[j] + 1,          // deletion
+				row[j - 1] + 1,       // insertion
+				prev[j - 1] + cost    // substitution
 			);
 			// Transposition
 			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-				d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+				row[j] = Math.min(row[j], beforePrev[j - 2] + 1);
 			}
 		}
+		beforePrev = prev;
+		prev = row;
 	}
-	return d[la][lb];
+	return prev[lb];
 }
 
 /**
@@ -405,7 +407,7 @@ export function findTypoSuggestions(unknownKey: string): string[] {
 
 	// Check all canonical keys
 	for (const def of FRONTMATTER_SCHEMA) {
-		const dist = damerauLevenshtein(lower, def.key.toLowerCase());
+		const dist = damerauLevenshtein(lower, def.key.toLowerCase(), maxDist);
 		if (dist > 0 && dist <= maxDist && dist < bestDist) {
 			bestDist = dist;
 			candidates.length = 0;
@@ -417,7 +419,7 @@ export function findTypoSuggestions(unknownKey: string): string[] {
 
 	// Check aliases — but resolve to canonical for suggestion
 	for (const [alias, canonical] of ALIAS_TO_CANONICAL) {
-		const dist = damerauLevenshtein(lower, alias.toLowerCase());
+		const dist = damerauLevenshtein(lower, alias.toLowerCase(), maxDist);
 		if (dist > 0 && dist <= maxDist && dist < bestDist) {
 			bestDist = dist;
 			candidates.length = 0;
@@ -444,7 +446,7 @@ function findStylesTypoSuggestions(unknownKey: string): string[] {
 	const candidates: Array<{ key: string; dist: number }> = [];
 
 	for (const def of STYLES_SUB_PROPS) {
-		const dist = damerauLevenshtein(lower, def.key.toLowerCase());
+		const dist = damerauLevenshtein(lower, def.key.toLowerCase(), maxDist);
 		if (dist > 0 && dist <= maxDist && dist < bestDist) {
 			bestDist = dist;
 			candidates.length = 0;
@@ -460,10 +462,6 @@ function findStylesTypoSuggestions(unknownKey: string): string[] {
 // ---------------------------------------------------------------------------
 // Frontmatter line scanner (offset-aware)
 // ---------------------------------------------------------------------------
-
-const FRONTMATTER_RE = /^---[ \t]*\r?\n(?![ \t]*\r?\n)(?:([\s\S]*?)\r?\n)?---[ \t]*(?=\r?\n|$)/;
-// A block with a closing line, whatever its first line is
-const CLOSED_BLOCK_RE = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?=\r?\n|$)/;
 
 interface FmLine {
 	/** Raw key name (left of colon) */
@@ -517,27 +515,27 @@ interface ParsedFrontmatter {
 }
 
 function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFrontmatter | undefined {
-	const fmMatch = FRONTMATTER_RE.exec(text);
+	const range = frontmatterRange(text);
 	// Before its closing line exists, a block being written can start with a
 	// blank line; once closed, one that does is a pair of horizontal rules
-	const unclosedMatch = allowUnclosed && !fmMatch && !CLOSED_BLOCK_RE.test(text) ? /^---[ \t]*\r?\n/.exec(text) : undefined;
-	if (!fmMatch && !unclosedMatch) return undefined;
-
-	const fmStart = 0;
-	const fmEnd = fmMatch ? fmMatch[0].length : text.length;
-	const firstNewline = text.indexOf('\n', fmStart);
-	if (firstNewline === -1) return undefined;
-	const bodyStart = firstNewline + 1;
-
-	const fmBody = fmMatch ? (fmMatch[1] ?? '') : text.slice(bodyStart);
-	const rawLines = fmBody.split('\n');
+	if (!range && !allowUnclosed) return undefined;
+	const fmStart = range?.start ?? text.length - text.trimStart().length;
+	const fmEnd = range?.end ?? text.length;
+	let bodyStart = range?.yamlStart;
+	if (bodyStart === undefined) {
+		const opening = /^---[ \t]*(?:\r\n|[\r\n])/.exec(text.slice(fmStart));
+		if (!opening || FRONTMATTER_CLOSING_RE.test(text.slice(fmStart + 3))) return undefined;
+		bodyStart = fmStart + opening[0].length;
+	}
+	const fmBody = range ? text.slice(bodyStart, range.closingStart).replace(/(?:\r\n|[\r\n])$/, '') : text.slice(bodyStart);
+	const rawLines = splitLinesKeepingOffsets(fmBody);
 	const lines: FmLine[] = [];
 
 	// Where each line starts, as a block list reads the lines after its key
 	const lineStarts: number[] = [];
 	for (let k = 0, at = bodyStart; k < rawLines.length; k++) {
 		lineStarts.push(at);
-		at += rawLines[k].length + 1; // +1 for \n
+		at += rawLines[k].length + 1;
 	}
 	let inStylesBlock = false;
 	let stylesNameIndent = -1;
@@ -586,20 +584,7 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 
 			// valueStart: offset of first non-space char after colon
 			const colonOffset = keyStart + colonIdx;
-			const afterColonStr = text.slice(colonOffset + 1, lineStart + line.length);
-			const leadingSpaces = afterColonStr.match(/^\s*/)?.[0].length ?? 0;
-			let valueStart = colonOffset + 1 + leadingSpaces;
-			let valueEnd = lineStart + line.length;
-			let valueQuote: '"' | "'" | undefined;
-
-			// Strip quotes from value range (not just the string)
-			const rawValueSlice = text.slice(valueStart, valueEnd);
-			if ((rawValueSlice.startsWith('"') && rawValueSlice.endsWith('"')) ||
-				(rawValueSlice.startsWith("'") && rawValueSlice.endsWith("'"))) {
-				valueQuote = rawValueSlice[0] as '"' | "'";
-				valueStart += 1;
-				valueEnd -= 1;
-			}
+			const { valueStart, valueEnd, valueQuote } = valueBounds(text, colonOffset + 1, lineStart + line.length);
 
 			// Track styles block
 			if (indent === 0) {
@@ -666,23 +651,13 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 					const dash = itemStart + rawLines[item.line].indexOf('-');
 					// To the line's end, as a value after a key, past spaces
 					// after a `-` with no text
-					let start = itemStart + item.start;
-					let end = itemStart + rawLines[item.line].replace(/\r$/, '').length;
-					let quote: '"' | "'" | undefined;
-					const written = text.slice(start, end);
-					if (written.length >= 2 && (written[0] === '"' || written[0] === "'") && written.endsWith(written[0])) {
-						quote = written[0] as '"' | "'";
-						start++;
-						end--;
-					}
+					const end = itemStart + rawLines[item.line].replace(/\r$/, '').length;
 					const itemLine: FmLine = {
 						key,
 						rawValue: item.mapping ? '' : item.text.replace(/^["']|["']$/g, ''),
 						keyStart: dash,
 						keyEnd: dash,
-						valueStart: start,
-						valueEnd: end,
-						valueQuote: quote,
+						...valueBounds(text, itemStart + item.start, end),
 						indent: dash - itemStart,
 						inStylesBlock: false,
 						listItem: true,
@@ -726,7 +701,7 @@ function parseFrontmatterLines(text: string, allowUnclosed = false): ParsedFront
 		}
 	}
 
-	return { lines, fmStart, fmEnd, bodyStart, closed: !!fmMatch };
+	return { lines, fmStart, fmEnd, bodyStart, closed: !!range };
 }
 
 // ---------------------------------------------------------------------------
@@ -810,7 +785,12 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 		line: FmLine,
 	): { start: number; end: number; suppress?: boolean; prefix?: string; suffix?: string } => {
 		const def = line.inStylesBlock ? STYLES_SUB_MAP.get(line.key) : line.crossrefDepth ? undefined : lookupDef(line.key);
-		if (!def?.arrayField || offset < line.valueStart || offset > line.valueEnd) {
+		if (offset < line.valueStart || offset > line.valueEnd) {
+			return { start: line.valueStart, end: line.valueEnd, suppress: true };
+		}
+		// readBlockLists protects commas in a font name, but splits
+		// styles and sizes on commas even within a single list item.
+		if (!def?.arrayField || (line.listItem && def.kind === 'font')) {
 			return { start: line.valueStart, end: line.valueEnd };
 		}
 
@@ -826,42 +806,38 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 			return { start: line.valueStart, end: line.valueEnd, suppress: true };
 		}
 
-		const commas: number[] = [];
-		let quote: '"' | "'" | undefined;
-		let escaped = false;
-		for (let i = contentStart; i < contentEnd; i++) {
-			const char = value[i];
-			if (quote === '"') {
-				if (escaped) {
-					escaped = false;
-				} else if (char === '\\') {
-					escaped = true;
-				} else if (char === quote) {
-					quote = undefined;
+		// As in parseInlineArray (YAML 1.2.2 §§7.3–7.4), a quote
+		// opens only at an item's start. An apostrophe in a font name
+		// must not pull the next level into the replacement.
+		let start = contentStart;
+		let end = contentEnd;
+		while (start < contentEnd) {
+			let at = start;
+			while (value[at] === ' ' || value[at] === '\t') at++;
+			if (value[at] === '"' || value[at] === "'") {
+				const close = closingQuoteFrom(value, at);
+				if (close < 0) {
+					// Still typing the last name. Only a comma makes it
+					// unclear where the next level starts.
+					if (!value.includes(',', at)) break;
+					return { start: line.valueStart, end: line.valueEnd, suppress: true };
 				}
-				continue;
-			}
-			if (quote === "'") {
-				if (char === quote) {
-					if (value[i + 1] === quote) {
-						i++;
-					} else {
-						quote = undefined;
-					}
+				at = close + 1;
+				while (value[at] === ' ' || value[at] === '\t') at++;
+				// A following item's opening quote can look like our
+				// closing one. It isn't followed by a comma or the end.
+				if (at < contentEnd && value[at] !== ',') {
+					return { start: line.valueStart, end: line.valueEnd, suppress: true };
 				}
-				continue;
 			}
-			if (char === '"' || char === "'") {
-				quote = char;
-			} else if (char === ',') {
-				commas.push(i);
+			const comma = value.indexOf(',', at);
+			if (comma < 0 || comma >= contentEnd) break;
+			if (comma >= relativeOffset) {
+				end = comma;
+				break;
 			}
+			start = comma + 1;
 		}
-
-		const previousComma = [...commas].reverse().find(index => index < relativeOffset) ?? -1;
-		const nextComma = commas.find(index => index >= relativeOffset) ?? contentEnd;
-		const start = Math.max(previousComma + 1, contentStart);
-		const end = nextComma;
 		let itemStart = start;
 		let itemEnd = end;
 		while (itemStart < itemEnd && /\s/.test(value[itemStart])) itemStart++;
@@ -996,13 +972,10 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 
 	// Offset is in frontmatter but not on any content line (blank line or delimiter)
 	// Find which line context we're in by checking proximity
-	const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
-	const lineEnd = text.indexOf('\n', offset);
-	const rawEnd = lineEnd === -1 ? text.length : lineEnd;
-	const actualEnd =
-		rawEnd > lineStart && text[rawEnd - 1] === '\r'
-			? rawEnd - 1
-			: rawEnd;
+	let lineStart = offset;
+	while (lineStart > 0 && !/[\r\n]/.test(text[lineStart - 1])) lineStart--;
+	let actualEnd = offset;
+	while (actualEnd < text.length && !/[\r\n]/.test(text[actualEnd])) actualEnd++;
 	const lineText = text.slice(lineStart, actualEnd);
 	const trimmed = lineText.trimStart();
 	const indent = lineText.length - trimmed.length;
@@ -1015,27 +988,8 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 			keyCompletionPrefix: text.slice(offset, actualKeyStart),
 		}
 		: { keyStart: actualKeyStart };
-	const fallbackValueRange = (
-		actualKeyStart: number,
-		colonIdx: number,
-	): { valueStart: number; valueEnd: number; valueQuote?: '"' | "'" } => {
-		const colonOffset = actualKeyStart + colonIdx;
-		const afterColon = text.slice(colonOffset + 1, actualEnd);
-		const leadingSpaces = afterColon.match(/^\s*/)?.[0].length ?? 0;
-		let valueStart = colonOffset + 1 + leadingSpaces;
-		let valueEnd = actualEnd;
-		let valueQuote: '"' | "'" | undefined;
-		const rawValue = text.slice(valueStart, valueEnd);
-		if (
-			(rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-			(rawValue.startsWith("'") && rawValue.endsWith("'"))
-		) {
-			valueQuote = rawValue[0] as '"' | "'";
-			valueStart++;
-			valueEnd--;
-		}
-		return { valueStart, valueEnd, valueQuote };
-	};
+	const fallbackValueRange = (actualKeyStart: number, colonIdx: number) =>
+		valueBounds(text, actualKeyStart + colonIdx + 1, actualEnd);
 
 	// A line under `crossref:`, of its keys' indent or the first, which
 	// takes crossref's keys
@@ -1107,7 +1061,7 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 				};
 			}
 			return {
-				kind: 'styles-value', key,
+				kind: 'styles-value', key, suppressCompletions: offset > valueEnd,
 				keyStart, keyEnd: actualKeyStart + key.length,
 				valueStart, valueEnd, valueQuote, keyCompletionPrefix,
 				styleName, declaredKeys, inFrontmatter: true, frontmatterClosed: parsed.closed,
@@ -1144,7 +1098,7 @@ export function getFrontmatterLocation(text: string, offset: number): Frontmatte
 			};
 		}
 		return {
-			kind: 'value', key,
+			kind: 'value', key, suppressCompletions: offset > valueEnd,
 			keyStart, keyEnd: actualKeyStart + key.length,
 			valueStart, valueEnd, valueQuote, keyCompletionPrefix,
 			declaredKeys, inFrontmatter: true, frontmatterClosed: parsed.closed,
@@ -1633,7 +1587,8 @@ function validateCrossrefKey(line: FmLine, seen: Set<string>, diagnostics: Front
 	}
 	const lower = line.key.toLowerCase();
 	const caseMatch = CROSSREF_SUB_PROPS.find(def => def.key === lower);
-	const near = CROSSREF_SUB_PROPS.filter(def => damerauLevenshtein(lower, def.key) <= (lower.length <= 5 ? 1 : 2));
+	const maxDist = lower.length <= 5 ? 1 : 2;
+	const near = CROSSREF_SUB_PROPS.filter(def => damerauLevenshtein(lower, def.key, maxDist) <= maxDist);
 	diagnostics.push({
 		message: caseMatch ? 'Frontmatter keys are case-sensitive. Did you mean `' + caseMatch.key + '`?'
 			: near.length > 0 ? 'Did you mean ' + near.map(def => '`' + def.key + '`').join(', ') + '?'
@@ -1728,7 +1683,7 @@ function validateValue(def: FieldDef, line: FmLine): FrontmatterDiagnostic | und
 
 		case 'number': {
 			if (def.arrayField) {
-				const parts = value.startsWith('[') ? value.slice(1, value.endsWith(']') ? -1 : undefined).split(',') : value.split(',');
+				const parts = parseInlineArray(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
 				if (parts.some(p => p.trim() !== '' && (!isFinite(parseFloat(p.trim())) || parseFloat(p.trim()) < 0))) {
 					return { message: 'Expected non-negative numbers.', severity: 'error', start: line.valueStart, end: line.valueEnd };
 				}
@@ -1768,7 +1723,7 @@ function validateValue(def: FieldDef, line: FmLine): FrontmatterDiagnostic | und
 		case 'font-style': {
 			if (def.arrayField) {
 				// Validate each element of inline array
-				const parts = value.startsWith('[') ? value.slice(1, value.endsWith(']') ? -1 : undefined).split(',') : value.split(',');
+				const parts = parseInlineArray(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
 				for (const part of parts) {
 					const trimmed = part.trim();
 					if (trimmed && !normalizeFontStyle(trimmed)) {

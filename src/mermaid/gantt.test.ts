@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import { withClock } from './clock';
 import { formatDate, parseDate } from './gantt-dates';
 import { MAX_TASKS, parseGantt, type GanttChart } from './gantt-parse';
@@ -63,6 +64,24 @@ describe('Gantt dates: dateFormat, as dayjs reads it strictly', () => {
     expect(parseDate('Jan 1th, 2014', 'MMM Do, YYYY', now)).toBeUndefined();
     expect(parseDate('1410715640.5', 'X', now)).toBeUndefined();
     expect(parseDate('3d', 'YYYY-MM-DD', now)).toBeUndefined();
+  });
+
+  it('backtracks between tokens of more than one width, as dayjs\'s regex does', () => {
+    // The first match is taken, as the regex takes it, and then checked
+    expect(parseDate('930', 'Hmm', now)).toBeUndefined();
+    expect(parseDate('9:30', 'H:mm', now)).toBe(t('2026-12-06T09:30'));
+    expect(parseDate('1230', 'Hmm', now)).toBe(t('2026-12-06T12:30'));
+    expect(parseDate('March 5th 2024', 'MMMM Do YYYY', now)).toBe(t('2024-03-05'));
+    expect(parseDate('2024-03-05T09:30+05:30', 'YYYY-MM-DDTHH:mmZ', now)).toBe(t('2024-03-05T04:00'));
+  });
+
+  it('reads a date in time linear in its splits, not one per way of splitting it', () => {
+    // Each way of splitting 54 digits into 36 fields of one or two digits
+    // was tried, which took 69 s, and words split by MMMM grew as fast
+    const start = performance.now();
+    expect(parseDate('1'.repeat(54) + 'x', 'hh'.repeat(36), now)).toBeUndefined();
+    expect(parseDate('a'.repeat(99) + '-', 'MMMM'.repeat(16), now)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(500);
   });
 
   it('writes a date in a dateFormat, as excludes compares them', () => {
@@ -164,6 +183,28 @@ describe('Gantt charts: reading', () => {
     expect(c.tasks.slice(2).map(x => x.end - x.start)).toEqual([2 * 864e5, 11 * 864e5, 90 * 6e4, 30 * 6e4, 30e3, 500, t('2014-02-01') - t('2014-01-01'), 0]);
   });
 
+  it('resolves dates without reparsing every waiting task for each forward reference', () => {
+    const time = (n: number) => {
+      // The first half run until the last task in a chain written in reverse.
+      const source = 'gantt\n' + Array.from({ length: n }, (_, i) => 'Task ' + i + ' :a' + i + ', '
+        + (i < n / 2 ? '2026-01-01, until a' + n / 2 : (i === n - 1 ? '2026-01-01' : 'after a' + (i + 1)) + ', 1d')).join('\n');
+      const chart = parseGantt(source);
+      expect(chart.tasks[0].end).toBe(t('2026-01-01') + (n / 2 - 1) * 864e5);
+      return fastestRun(() => parseGantt(source), 5);
+    };
+    expect(growthOverSixteenfold(time, 30)).toBeLessThan(GROWTH_LIMIT);
+  });
+
+  it('looks up excluded dates without scanning the calendar for each day of each task', () => {
+    const time = (n: number) => {
+      const dates = Array.from({ length: n }, (_, i) => new Date(Date.UTC(2025, 0, 1 + 3 * i)).toISOString().slice(0, 10));
+      const tasks = Array.from({ length: 8 }, (_, i) => 'Task ' + i + ' : 2025-01-01, ' + n + 'd');
+      const source = 'gantt\nexcludes ' + dates.join(',') + '\n' + tasks.join('\n');
+      return fastestRun(() => parseGantt(source));
+    };
+    expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   it('extends a task past excluded days, and draws it to before them where it ends on them', () => {
     const c = parse('dateFormat YYYY-MM-DD\nexcludes weekends\nexcludes 2014-01-21\nDone :done, des1, 2014-01-06, 2014-01-08\nActive :active, des2, 2014-01-09, 3d\nFuture :des3, after des2, 5d\nShort :2014-01-09, 2d');
     expect(span(c, 'Done')).toEqual(['2014-01-06T00:00', '2014-01-08T00:00']);
@@ -229,16 +270,11 @@ describe('Gantt charts: reading', () => {
 
   it('reads front matter with long runs of blanks in linear time', () => {
     const body = 'section S\nA task :a1, 2014-01-01, 30d';
-    const time = (n: number) => {
-      const t = performance.now();
+    const time = (n: number) => fastestRun(() => {
       parse(body, 'config:\n  gantt:\n    displayMode:' + ' '.repeat(n) + 'x\u2028y');
       parse(body, 'title:' + ' '.repeat(n) + 'x\u2029y');
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    // Four times the length: about four times the time where it's linear
-    expect(large).toBeLessThan(8 * small + 20);
+    });
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
     expect(parse(body, 'config:\n  gantt:\n    displayMode:   compact   # yes').compact).toBe(true);
   }, 30000);
 

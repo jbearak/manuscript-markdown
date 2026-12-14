@@ -10,8 +10,8 @@ import { citationEnd, crossRefAt, isCitableKey, isCrossRefKey } from './citation
 import { convertDocx } from './converter';
 import { convertMdToDocx, createMarkdownIt, parseMd, type MdRun } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync } from './test-timing';
-import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanCrossRefs } from './lsp/crossref-language';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
+import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanCrossRefs, scanNoteReferences } from './lsp/crossref-language';
 import { findCitekeyAtOffset, findUsagesForKey, getCompletionContextAtOffset, scanCitationUsages } from './lsp/citekey-language';
 
 // A cross-reference to a figure or a table, as Quarto writes one: @fig-map
@@ -447,6 +447,28 @@ describe('the LSP and cross-references', () => {
     expect(findCrossRefDefinition(doc, doc.indexOf('@fig-none') + 2)).toBeUndefined();
   });
 
+  it('uses the source line of a caption after CR as well as CRLF', () => {
+    const md = 'See @fig-a.\r\r![A](a.png){#fig-a}\r\n';
+    expect(findCrossRefProblems(md)).toEqual([]);
+    expect(findCrossRefDefinition(md, 5)?.start).toBe(md.lastIndexOf('fig-a'));
+  });
+
+  it('looks up successive definitions without walking the manuscript for each', () => {
+    const time = (n: number) => {
+      const md = Array.from({ length: n }, (_, i) => 'See @fig-' + i + '.\n\n![A](a.png){#fig-' + i + '}\n\n').join('');
+      const offsets = [...md.matchAll(/@fig-/g)].map(m => m.index);
+      findCrossRefDefinition(md, offsets[0]);
+      let found = 0;
+      const ms = fastestRun(() => {
+        found = 0;
+        for (const offset of offsets) if (findCrossRefDefinition(md, offset)) found++;
+      });
+      expect(found).toBe(n);
+      return ms;
+    };
+    expect(growthOverSixteenfold(time, 32)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   it('reads no citation key in a cross-reference, nor in brackets with one, wherever it is in them and over lines', () => {
     expect(scanCitationUsages('[@fig-map] [@smith; @tbl-x] [@jones]').map(usage => usage.key)).toEqual(['jones']);
     expect(getCompletionContextAtOffset('See @', 5)).toBeDefined();
@@ -487,6 +509,27 @@ describe('the LSP and cross-references', () => {
     // Export ends the quote before the line with no >
     expect(literal('> See [@tbl-a;\nb @tbl-b]')).toEqual([['bare', '@tbl-a'], ['bare', '@tbl-b']]);
   });
+
+  it('locates repeated references in pipe cells in order even without a final pipe', () => {
+    const table = 'A | B | C\r\n---|---|---\r\n';
+    const figures = table + '@fig-a | @fig-b | See @fig-a';
+    const notes = table + '[^a] | [^b] | See [^a]';
+    expect(scanCrossRefs(figures).map(ref => ref.start)).toEqual([0, 9, 22].map(i => table.length + i));
+    expect(scanNoteReferences(notes).map(ref => ref.start)).toEqual([0, 7, 18].map(i => table.length + i));
+    const pipes = table + 'A \\| B | $@fig-a$ \\| @fig-a | @fig-b';
+    expect(scanCrossRefs(pipes).map(ref => ref.start)).toEqual([pipes.lastIndexOf('@fig-a'), pipes.indexOf('@fig-b')]);
+    const literal = table + 'x | [see @fig-a; a \\| b] | y';
+    expect(scanCrossRefs(literal).map(ref => literal.slice(ref.start, ref.end))).toEqual(['[see @fig-a; a \\| b]']);
+  });
+
+  it('limits the search for a pipe cell with an escape to its row', () => {
+    const time = (n: number) => {
+      const text = 'See @fig-map\n\n|Header|Values|\n|---|---|\n' + '|Drug A \\| Drug B | Open label, random assignment |\n'.repeat(n);
+      scanCrossRefs(text); // Reuse the parse, as when looking up references on hover.
+      return fastestRun(() => scanCrossRefs(text));
+    };
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
 
   it('finds each reference where it is, not where the same text is in code, HTML or another cell', () => {
     const at = (md: string) => scanCrossRefs(md).map(usage => usage.start);
@@ -591,23 +634,13 @@ describe('the grammar and cross-references', () => {
 
 describe('cross-references in linear time', () => {
   it('reads many references, and brackets with one, in time linear in their length', () => {
-    // A space more or less each time, so the language server's parse of
-    // the last text it read is no help
+    // Vary the text on every call to miss the language server's parse cache.
     let runs = 0;
     for (const unit of ['@fig-a ', '[@fig-a ', '[@a [@fig-a', '[@fig-a', '[see @fig-a ', '@fig-a-', '$ @fig-a', '[@fig-a;\n', '> @fig-a\n', '| @fig-a | `@fig-a` @fig-a |\n', '[^a]: @fig-a\n\n    @fig-b\n\n']) {
-      const text = (n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ']\n' + ' '.repeat(runs++ % 2);
-      const small = fastestRun(() => parseMd(text(16000)));
-      const large = fastestRun(() => parseMd(text(64000)));
-      expect(large).toBeLessThan(8 * small + 100);
-      expect(large).toBeLessThan(4000);
-      const smallPreview = fastestRun(() => renderWithPlugin(text(16000)));
-      const largePreview = fastestRun(() => renderWithPlugin(text(64000)));
-      expect(largePreview).toBeLessThan(8 * smallPreview + 100);
-      expect(largePreview).toBeLessThan(6000);
-      const smallLsp = fastestRun(() => findCrossRefProblems(text(16000)));
-      const largeLsp = fastestRun(() => findCrossRefProblems(text(64000)));
-      expect(largeLsp).toBeLessThan(8 * smallLsp + 100);
-      expect(largeLsp).toBeLessThan(2000);
+      const text = (n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ']\n' + ' '.repeat(runs++);
+      expect(growthOverSixteenfold(n => fastestRun(() => parseMd(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
+      expect(growthOverSixteenfold(n => fastestRun(() => renderWithPlugin(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
+      expect(growthOverSixteenfold(n => fastestRun(() => findCrossRefProblems(text(n))), 4000)).toBeLessThan(GROWTH_LIMIT);
     }
     // Each preview render also reads the document as export does, for its
     // citations' order (see citationKeysAsExported), which a slow runner
@@ -640,34 +673,113 @@ describe('cross-references in linear time', () => {
     expect(problems.map(problem => problem.message)).toEqual(['No figure or table is labeled {#fig-a}, so Word gets @fig-a as text.']);
   }, 120000);
 
+  it('respects intervening closing brackets when searching in either direction', () => {
+    const state = { src: '[@a] [@b [@c] [@d', md: createMarkdownIt(), env: {} };
+    for (const at of [14, 9, 5, 0, 5, 9, 14, 0]) {
+      expect(citationEnd(state, at)).toBe(state.src.indexOf(']', at));
+    }
+    state.src = '[@changed]';
+    expect(citationEnd(state, 0)).toBe(9);
+  });
+
   it('finds a citation\'s end in a run of brackets in time linear in its length', () => {
     const md = createMarkdownIt();
+    // Word import also searches from right to left. A search from each
+    // opener to the same closing bracket rereads the growing suffix.
     for (const unit of ['[@a ', '[@fig-a ', '[@a @fig-b ']) {
-      const ends = (n: number) => {
-        const state = { src: unit.repeat(Math.ceil(n / unit.length)).slice(0, n) + ']', md, env: {} };
-        for (let at = state.src.length - 1; at >= 0; at--) if (state.src[at] === '[') { citationEnd(state, at); crossRefAt(state, at); }
+      const time = (count: number) => {
+        const src = unit.repeat(count) + ']';
+        return fastestRun(() => {
+          const state = { src, md, env: {} };
+          let found = 0;
+          for (let at = src.length - 1; at >= 0; at--) {
+            if (src[at] !== '[') continue;
+            const citation = citationEnd(state, at);
+            const reference = crossRefAt(state, at);
+            if (unit === '[@a ' ? citation === src.length - 1 && !reference : citation === -1 && reference?.end === src.length) found++;
+          }
+          expect(found).toBe(count);
+        });
       };
-      const small = fastestRun(() => ends(16000));
-      const large = fastestRun(() => ends(64000));
-      expect(large).toBeLessThan(8 * small + 100);
-      expect(large).toBeLessThan(2000);
+      expect(growthOverSixteenfold(time, 4096)).toBeLessThan(GROWTH_LIMIT);
     }
   });
 
   it('exports and imports many references in time linear in their number', async () => {
     const doc = (n: number) => Array.from({ length: n }, (_, i) => 'See @fig-f' + i + ' and @fig-f' + (n - 1 - i) + '.\n\n![F](map.png){#fig-f' + i + '}\n').join('\n');
-    const small = doc(50);
-    const large = doc(200);
-    const smallExport = await fastestRunAsync(() => convertMdToDocx(small, { sourceDir: dir }));
-    const largeExport = await fastestRunAsync(() => convertMdToDocx(large, { sourceDir: dir }));
-    expect(largeExport).toBeLessThan(8 * smallExport + 100);
-    expect(largeExport).toBeLessThan(6000);
-    const smallDocx = (await convertMdToDocx(small, { sourceDir: dir })).docx;
-    const largeDocx = (await convertMdToDocx(large, { sourceDir: dir })).docx;
-    const smallImport = await fastestRunAsync(() => convertDocx(smallDocx));
-    const largeImport = await fastestRunAsync(() => convertDocx(largeDocx));
-    expect(largeImport).toBeLessThan(8 * smallImport + 100);
-    expect(largeImport).toBeLessThan(6000);
-    expect((await convertDocx(largeDocx)).markdown).toContain('See @fig-f199 and @fig-f0.');
+    const exportTime = (n: number) => {
+      const text = doc(n);
+      return fastestRunAsync(() => convertMdToDocx(text, { sourceDir: dir }));
+    };
+    const importTime = async (n: number) => {
+      const { docx } = await convertMdToDocx(doc(n), { sourceDir: dir });
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(exportTime, 13)).toBeLessThan(GROWTH_LIMIT);
+    expect(await growthOverSixteenfoldAsync(importTime, 13)).toBeLessThan(GROWTH_LIMIT);
+    const { docx } = await convertMdToDocx(doc(200), { sourceDir: dir });
+    expect((await convertDocx(docx)).markdown).toContain('See @fig-f199 and @fig-f0.');
   });
+});
+
+it('locates mixed citation groups across lone CR, LF and CRLF in the source', () => {
+  const groups = ['[@doe;\r@fig-a]', '[@doe;\n@fig-a]', '[@doe;\r\n@fig-a]'];
+  const text = groups.join(' and ') + ' then [@doe]';
+  expect(scanCrossRefs(text).map(ref => text.slice(ref.start, ref.end))).toEqual(groups);
+  expect(scanCitationUsages(text)).toEqual([{ key: 'doe', keyStart: text.length - 4, keyEnd: text.length - 1 }]);
+});
+
+it('does not search the rest of the paragraph again for each wrapped group', () => {
+  const time = (n: number) => {
+    const text = '[@doe;\r@fig-a] '.repeat(n);
+    scanCrossRefs(text);
+    return fastestRun(() => scanCrossRefs(text), 5);
+  };
+  expect(growthOverSixteenfold(time, 128)).toBeLessThan(GROWTH_LIMIT);
+}, 30000);
+
+describe('references in grid cells', () => {
+  const border = '+--------------------------+--------------------------+';
+  const line = (a: string, b: string) => '| ' + a.padEnd(24) + ' | ' + b.padEnd(24) + ' |';
+
+  it('locates references by cell even when the right reference comes first in the source', () => {
+    const md = [
+      '> Quote', 'Body', '', border,
+      line('Region', '@fig-map [^b]'),
+      line('🌍 @tbl-x [^a]', 'Total'),
+      border, '', '[^a]: Source', '[^b]: Second',
+    ].join('\r\n');
+    expect(scanCrossRefs(md).map(ref => ref.start)).toEqual([md.indexOf('@fig-map'), md.indexOf('@tbl-x')]);
+    expect(scanNoteReferences(md).map(ref => ref.start)).toEqual([md.indexOf('[^b]'), md.indexOf('[^a]')]);
+  });
+
+  it('skips identical text in an earlier image, a definition and an equation in the same grid', () => {
+    const md = [
+      '![See @fig-map](a.png)', '', '[^a]: Source', '', border,
+      line('$@fig-map$ and `[^a]`', '🌍 | @fig-map [^a]'),
+      border,
+    ].join('\n');
+    expect(scanCrossRefs(md).map(ref => ref.start)).toEqual([md.lastIndexOf('@fig-map')]);
+    expect(scanNoteReferences(md).map(ref => ref.start)).toEqual([md.lastIndexOf('[^a]')]);
+  });
+
+  it('does not search the rest of the manuscript for each right-hand reference', () => {
+    const time = (n: number) => {
+      const text = [border, ...Array.from({ length: n }, (_, k) => [
+        line('Region', '@fig-b' + k), line('@fig-a' + k, 'Total'), border,
+      ].join('\n'))].join('\n');
+      scanCrossRefs(text);
+      return fastestRun(() => scanCrossRefs(text));
+    };
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+});
+
+it('a labeled image in a note is no target for a figure reference', async () => {
+  const md = 'See @fig-map[^a].\n\n[^a]: ![Map](map.png){#fig-map}';
+  expect((await exported(md)).warnings.some(w => w.includes('Cross-reference @fig-map has no figure'))).toBe(true);
+  expect(findCrossRefDefinition(md, md.indexOf('@fig-map'))).toBeUndefined();
+  expect(findCrossRefProblems(md).map(p => p.start)).toEqual([md.indexOf('@fig-map')]);
+  const withFigure = md + '\n\n![Body map](other.png){#fig-map}';
+  expect(findCrossRefDefinition(withFigure, md.indexOf('@fig-map'))?.start).toBe(withFigure.lastIndexOf('fig-map'));
 });

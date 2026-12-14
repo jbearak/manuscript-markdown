@@ -5,6 +5,40 @@ import { convertMdToDocx, generateDocumentXml, type MdToken, type DocxGenState }
 import { convertDocx } from './converter';
 
 describe('parseFrontmatter with title', () => {
+  it('keeps the closing quote of a phrase at the end of plain text', () => {
+    const md = '---\ntitle: On "authorship"\nauthor: Jane "JJ"\n---\n';
+    expect(parseFrontmatter(md).metadata).toMatchObject({ title: ['On "authorship"'], author: 'Jane "JJ"' });
+  });
+
+  it('keeps commas and quotes inside a quoted title in an inline list', () => {
+    const md = "---\ntitle: [\"One, two\", 'Authors'' names', Plain, \"He said \\\"yes\\\"\"]\n---\n";
+    expect(parseFrontmatter(md).metadata.title).toEqual(['One, two', "Authors' names", 'Plain', 'He said "yes"']);
+  });
+
+  it('keeps a backslash whose escape would put a forbidden character in Word', () => {
+    const md = '---\ntitle: ["A \\beta", "One, two"]\n---\n';
+    expect(parseFrontmatter(md).metadata.title).toEqual(['A \\beta', 'One, two']);
+  });
+
+  it('reads a quoted bracketed title as one line, including in a block list', () => {
+    for (const value of [' "[Draft, revised]"', '\n  - "[Draft, revised]"']) {
+      expect(parseFrontmatter('---\ntitle:' + value + '\n---\n').metadata.title).toEqual(['[Draft, revised]']);
+    }
+  });
+
+  it.each(['"Who cares?"', '[Draft, revised]', "'Tis the season", 'On "authorship"'])('keeps the Word title %s on re-export', async title => {
+    const { docx } = await convertMdToDocx('---\ntitle: Placeholder\n---\n\nBody.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const part = 'word/document.xml';
+    zip.file(part, (await zip.file(part)!.async('string')).replace('Placeholder', title));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const back = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    const xml = await back.file(part)!.async('string');
+    expect(xml.match(/<w:pStyle w:val="Title"/g)).toHaveLength(1);
+    expect(xml.replace(/&quot;/g, '"').replace(/&apos;/g, "'")).toContain('>' + title + '</w:t>');
+  });
+
   it('parses a single title entry', () => {
     const md = '---\ntitle: My Document Title\n---\n\nBody text.';
     const { metadata, body } = parseFrontmatter(md);
@@ -69,6 +103,38 @@ describe('serializeFrontmatter with title', () => {
 });
 
 describe('extractTitleLines', () => {
+  it('removes consecutive titles without moving the body for every title', () => {
+    const items: ContentItem[] = [];
+    for (let i = 0; i < 200; i++) items.push({ type: 'para', isTitle: true });
+    for (let i = 0; i < 200; i++) items.push({ type: 'para', headingLevel: 1 });
+    let reads = 0;
+    const content = new Proxy(items, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(extractTitleLines(content)).toHaveLength(200);
+    expect(content).toHaveLength(200);
+    expect(reads).toBeLessThan(4000);
+  });
+
+  it('reads a multiline Word title’s formatting once and keeps the next title’s style', async () => {
+    const { docx } = await convertMdToDocx('---\ntitle: FIRST\ntitle: Second\ntitle-font-style: [bold, italic]\n---\n\nBody.');
+    const zip = await (await import('jszip')).default.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const n = 1100;
+    const lines = '<w:r><w:rPr><w:b/></w:rPr><w:t>x</w:t><w:br/></w:r>'.repeat(n);
+    zip.file('word/document.xml', xml.replace(/<w:r>(?:(?!<\/w:r>)[\s\S])*?<w:t>FIRST<\/w:t><\/w:r>/, lines));
+    const edited = await zip.generateAsync({ type: 'uint8array' });
+    const start = performance.now();
+    const { metadata, body } = parseFrontmatter((await convertDocx(edited)).markdown);
+    expect(metadata.title).toEqual([...Array(n).fill('x'), 'Second']);
+    expect(metadata.titleFontStyle).toEqual([...Array(n).fill('bold'), 'italic']);
+    expect(body.trim()).toBe('Body.');
+    expect(performance.now() - start).toBeLessThan(1500);
+  }, 30000);
+
   it('extracts title paragraphs from beginning of content', () => {
     const content: ContentItem[] = [
       { type: 'para', isTitle: true },

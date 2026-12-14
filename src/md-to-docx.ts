@@ -1,11 +1,11 @@
-import { citationStyleName, createCitationEngineLocal } from './citation-engine';
-import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, type CiteprocEngine } from './md-to-docx-citations';
+import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
+import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
-import { loadZipWithinBudget } from './zip-budget';
+import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
 import { formatTableNumbers } from './table-number-format';
@@ -14,14 +14,15 @@ import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
 import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
-import { isMermaidInfo } from './mermaid/info';
+import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from './mermaid/info';
 import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
-import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
+import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { preprocessEmbedsTracked } from './embed-preprocess';
+import { MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked } from './embed-preprocess';
+import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -137,8 +138,8 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHU
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
-import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
-export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
+import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
+export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
 export { CODE_BLOCK_MARGIN_INDENT, TABLE_FONT_SLOTS, THEME_MINOR_FONT, applyAlertColorsToTemplate, applyFontOverridesToTemplate, codeFontName, customStyleId, resolveAtIndex, resolveFontOverrides, stylesXml, tableFontOnRuns, tableRFonts, tableStyleFont, tableTextDefaultFont, templateStyleIds, type CodeBlockConfig, type FontOverrides } from './md-to-docx-styles';
 export { annotateHtmlCommentIndices, countsForIndent, recordListBlankLine } from './md-to-docx-custom-props';
@@ -432,8 +433,18 @@ interface TemplateParts {
   sections: TemplateSections; // trailing <w:sectPr> from template document.xml, and its headers and footers
 }
 
-/** A run's text, deleted text or field code, or an equation's text */
-const TEXT_ELEMENT = /<((?:w|m):(?:t|delText|instrText|delInstrText))(\s[^>]*)?>([^<]*)<\/\1>/g;
+/** The most a numbering ID may be, ST_DecimalNumber's, an int */
+const MOST_NUMBERING_ID = 2147483647;
+
+/** Where a run of new numbering IDs starts: at `after`, or at 3 where fewer
+ *  than a million would fit after it */
+const overrideNumIdsFrom = (after: number): number => after > MOST_NUMBERING_ID - 1_000_000 ? 3 : after;
+
+/** A run's text, deleted text or field code, or an equation's text. Its
+ *  attributes hold no <, as XML allows none there, so a tag left open fails
+ *  at the next one, not past every tag after it, which took time quadratic
+ *  in a template's part */
+const TEXT_ELEMENT = /<((?:w|m):(?:t|delText|instrText|delInstrText))(\s[^<>]*)?>([^<]*)<\/\1>/g;
 
 /** Remove the characters XML can't hold from the package's XML, of the
  *  parts at `paths` or all of them, as the Markdown's text, URLs or
@@ -479,7 +490,10 @@ async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateP
   }
   // The theme the document's relationship names, whatever its part's name,
   // as import reads it, which export writes as theme1.xml
-  const theme = zip.file(await relatedPartPath(zip, 'word/document.xml', 'theme') ?? 'word/theme/theme1.xml');
+  // None the budget counted as binary (see readsAsText), which export
+  // would read as XML once it's theme1.xml
+  const themePath = await relatedPartPath(zip, 'word/document.xml', 'theme') ?? 'word/theme/theme1.xml';
+  const theme = readsAsText(themePath) ? zip.file(themePath) : null;
   if (theme) parts.set('word/theme/theme1.xml', await theme.async('uint8array'));
 
   // The document-level <w:sectPr> (direct child of <w:body>), to preserve
@@ -528,6 +542,9 @@ export interface FootnoteEntry {
 }
 
 export interface DocxGenState {
+  /** The cells past their own the document's tables may still have export
+   *  write, empty or a rowspan's continuation (see tableGridColumns) */
+  tablePaddingLeft?: { left: number };
   commentId: number;
   comments: CommentEntry[];
   commentIdMap: Map<string, number>; // markdown ID -> OOXML numeric ID
@@ -545,6 +562,7 @@ export interface DocxGenState {
   hasList: boolean;
   listStartOverrides: NumberingOverride[]; // ordered lists after the first
   firstOverrideNumId?: number; // numIds below it are bullets', numbers', and a template's styles' and headers' (default 3)
+  takenNumIds?: ReadonlySet<number>; // the numIds bullets, numbers, and a template's styles and headers keep, which an override skips
   bulletNumId?: number; // the numId bullets take (default 1; see listNumIds)
   decimalNumId?: number; // the numId numbers take (default 2)
   usedOrderedNumId?: boolean; // whether an ordered list, or a bullet in the same count, has used numbers' numId, so the next needs its own
@@ -555,10 +573,15 @@ export interface DocxGenState {
   footnoteId: number;           // next available note ID (starts at 1)
   footnoteEntries: FootnoteEntry[];
   footnoteLabelToId: Map<string, number>;
+  missingNoteLabels?: Set<string>;
   notesMode: 'footnotes' | 'endnotes';
   missingKeys: Set<string>;
   citationIds: Set<string>;
   citationItemIds: Map<string, string | number>;
+  citationItemData?: CitationItemDataBudget; // the item data citation fields have written (see MAX_CITATION_ITEM_DATA)
+  unembeddedImageSourceLeft: number; // see MAX_UNEMBEDDED_IMAGE_SOURCE
+  citationText: CitationTextBudget & { warned?: boolean }; // see MAX_DOCUMENT_CITATION_TEXT
+  unembeddedImageSourceWarned?: boolean;
   timezone?: string; // UTC offset from frontmatter (e.g. "-05:00")
   replyRanges: Array<{replyId: number; parentId: number}>;
   nextParaId: number;
@@ -579,7 +602,10 @@ export interface DocxGenState {
   // Image tracking
   imageRelationships: Map<string, { rId: string; mediaPath: string }>; // dedup key (absPath + '\0' + syntax) -> { rId, media path }
   imageMediaPaths: Map<string, string>; // absPath -> mediaPath (for binary dedup across syntaxes)
+  imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
+  imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
+  imageBytesLeft: number; // of MAX_DOCUMENT_IMAGE_BYTES, which the image files read take
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
   imageExtensions: Set<string>; // collected extensions for content types
@@ -855,12 +881,46 @@ export function generateRun(text: string, rPr: string): string {
  * Hides an image export can't embed in the text, as its Markdown, so import
  * writes it back; a ZWSP closes it, since Word can split the run.
  */
-function generateUnembeddedImageRun(run: MdRun, deleted = false): string {
+function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
-  const source = run.imageSource?.replace(/\u200B/g, '&#8203;');
+  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;'));
   return source ? generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t') : '';
 }
+
+/** An image's Markdown, which export writes as text, charged against the
+ *  export's budget, as a reference image's holds its definition's URL and
+ *  title and is written at each use; '' past it, made only within it (see
+ *  MAX_UNEMBEDDED_IMAGE_SOURCE). Charged as `written` writes it. */
+function unembeddedImageSource(run: MdRun, state: DocxGenState, written = (text: string) => text): string {
+  if (run.imageSource === undefined) return '';
+  if (state.unembeddedImageSourceLeft === 0) {
+    warnUnembeddedImageSource(state);
+    return '';
+  }
+  const source = written(imageSourceText(run) ?? '');
+  if (source.length > state.unembeddedImageSourceLeft) {
+    state.unembeddedImageSourceLeft = 0;
+    warnUnembeddedImageSource(state);
+    return '';
+  }
+  state.unembeddedImageSourceLeft -= source.length;
+  return source;
+}
+
+/** The Markdown of images export can't embed that one export hides in the
+ *  text, for import to write back. A reference image's Markdown holds its
+ *  definition's URL and title and is written at each use, so 20 KB of
+ *  Markdown wrote 1 GB of XML. Past this, an image that isn't embedded
+ *  leaves nothing in Word. */
+const MAX_UNEMBEDDED_IMAGE_SOURCE = 16_000_000;
+
+function warnUnembeddedImageSource(state: DocxGenState): void {
+  if (state.unembeddedImageSourceWarned) return;
+  state.unembeddedImageSourceWarned = true;
+  state.warnings.push(UNEMBEDDED_IMAGE_SOURCE_WARNING);
+}
+const UNEMBEDDED_IMAGE_SOURCE_WARNING = 'Later images that can\'t be embedded leave no Markdown in Word for import to restore, as their Markdown would take more than ' + (MAX_UNEMBEDDED_IMAGE_SOURCE / 1_000_000) + ' million characters';
 
 function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = 'w:t'): string {
   const textXml = tag === 'w:t' ? wt : delText;
@@ -1105,7 +1165,7 @@ function generateDeletedCriticContent(
       continue;
     }
     if (run.type === 'footnote_ref') {
-      emit(noteReferenceXml(run.footnoteLabel || '', state, 'deletion', highlightRPr(run)), run);
+      emit(noteReferenceXml(run, state, 'deletion'), run);
       continue;
     }
     if (run.type === 'image') {
@@ -1210,14 +1270,21 @@ function withNoteNumbers(xml: string, numbers: ReadonlyMap<number, string>, numb
 }
 
 /**
- * A reference to the note `label`, inside a tracked change of `revision` or
+ * A note reference `run`, inside a tracked change of `revision` or
  * none. The reference that owns the note gets Word's note reference; any
  * other cross-references it with a NOTEREF field, whose instruction Word
  * keeps as w:delInstrText inside a deletion. A tracked reference owns its
  * note only when no untracked reference does, so accepting or rejecting the
  * change can't take the note from a reference that stays.
  */
-function noteReferenceXml(label: string, state: DocxGenState, revision?: 'addition' | 'deletion', extraRPr = ''): string {
+function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition' | 'deletion'): string {
+  const label = run.footnoteLabel || '';
+  // A reference needs a matching note (ISO/IEC 29500-1 §§17.11.7,
+  // 17.11.14). Keep a missing one as text, as the preview does.
+  if (state.missingNoteLabels?.has(label)) {
+    const text = '[^' + label + ']';
+    return '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + (revision === 'deletion' ? delText(text) : wt(text)) + '</w:r>';
+  }
   let noteId = state.footnoteLabelToId.get(label);
   if (noteId === undefined) {
     noteId = state.footnoteId++;
@@ -1229,7 +1296,7 @@ function noteReferenceXml(label: string, state: DocxGenState, revision?: 'additi
   else state.hasFootnotes = true;
   const noteExtraRPr = tableRunRPr(state) ?? '';
   const refStyleName = state.notesMode === 'endnotes' ? 'EndnoteReference' : 'FootnoteReference';
-  const rPr = '<w:rPr>' + orderRPr('<w:rStyle w:val="' + refStyleName + '"/>' + extraRPr + noteExtraRPr) + '</w:rPr>';
+  const rPr = '<w:rPr>' + orderRPr('<w:rStyle w:val="' + refStyleName + '"/>' + highlightRPr(run) + noteExtraRPr) + '</w:rPr>';
   if (owns) {
     owned.add(label);
     (state.noteLandscape ??= new Map()).set(label, sectionIsLandscape(state));
@@ -1631,11 +1698,19 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         xml += '<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"' + rid + '\"/></w:r>';
       }
     } else if (run.type === 'footnote_ref') {
-      xml += noteReferenceXml(run.footnoteLabel || '', state, state.noteRevision, highlightRPr(run));
+      xml += noteReferenceXml(run, state, state.noteRevision);
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
-        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)));
+        orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData, state.citationText);
       xml += result.xml;
+      if (state.citationText.trimmed && !state.citationText.warned) {
+        state.citationText.warned = true;
+        state.warnings.push(CITATION_TEXT_WARNING);
+      }
+      if (state.citationItemData?.trimmed && !state.citationItemData.warned) {
+        state.citationItemData.warned = true;
+        state.warnings.push(CITATION_ITEM_DATA_WARNING);
+      }
       if (result.warning) state.warnings.push(result.warning);
       if (result.missingKeys) {
         for (const k of result.missingKeys) state.missingKeys.add(k);
@@ -1763,8 +1838,9 @@ function withoutCommentMarkers(xml: string, ids: ReadonlySet<number>): string {
  * code block it is, with a warning saying why. A fence in a list or a
  * quote, which export doesn't write as code, or in a note, stays as it is.
  * Its text is in `font`, the frontmatter's diagram-font, or else Calibri.
+ * One past what's left of `svgLeft`, characters of SVG, stays code too.
  */
-export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string): void {
+export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], font?: string, svgLeft = MAX_DOCUMENT_DIAGRAM_SVG): void {
   let styleDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -1779,9 +1855,18 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
       continue;
     }
     const { scene, kind } = result.diagram;
-    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     const info = token.language ?? 'mermaid';
-    const svg = sceneToSvg(scene, diagramMetadata(info, code));
+    const metadata = diagramMetadata(info, code);
+    const svg = sceneToSvg(scene, metadata);
+    // Charged as drawn, without the source it carries, as the preview
+    // charges it (see MAX_DOCUMENT_DIAGRAM_SVG)
+    const drawn = svg.length - ('<metadata>' + metadata + '</metadata>').length;
+    if (drawn > svgLeft) {
+      warnings.push('A Mermaid diagram is written as code: ' + TOO_MUCH_DIAGRAM_SVG + '.');
+      continue;
+    }
+    svgLeft -= drawn;
+    for (const w of scene.warnings ?? []) warnings.push('A Mermaid diagram\'s layout: ' + w + '.');
     // A figure, where its options give it a figure's label, its caption
     // read as an image's alt text, as import reads Word's back
     const figure = diagramFigure(code);
@@ -1913,16 +1998,21 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   // Detect unsupported URL/data URI sources
   if (/^(https?:|data:)/i.test(src)) {
     state.warnings.push('Image "' + src.slice(0, 80) + '" is a URL or data URI; only local file paths are supported');
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   const srcBase = src.split('?')[0].split('#')[0];
   const ext = srcBase.split('.').pop()?.toLowerCase() || '';
   if (!isSupportedImageFormat(ext)) {
     state.warnings.push(IMAGE_WARNINGS.unsupportedFormat(ext, src));
-    return generateUnembeddedImageRun(run, deleted);
+    return generateUnembeddedImageRun(run, state, deleted);
   }
   // Resolve file path
   const absPath = options?.sourceDir ? resolve(options.sourceDir, src) : resolve(src);
+  // Not a picture on another machine, whose read would connect to it
+  if (isForeignNetworkPath(absPath, options?.sourceDir)) {
+    state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
+    return generateUnembeddedImageRun(run, state, deleted);
+  }
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
   const imgRelMap = state.inNoteBody ? state.noteImageRelationships : state.imageRelationships;
@@ -1930,22 +2020,36 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   if (!imgEntry) {
     // Check if media binary already loaded (different syntax, same file)
     let mediaPath = state.imageMediaPaths.get(absPath);
+    // Nor one that failed, read again at each use: a document can name one
+    // large file that isn't an image thousands of times
+    const failed = state.imageFailures.get(absPath);
+    if (!mediaPath && failed !== undefined) {
+      state.warnings.push(failed);
+      return generateUnembeddedImageRun(run, state, deleted);
+    }
     if (!mediaPath) {
+      const fail = (warning: string) => {
+        state.imageFailures.set(absPath, warning);
+        state.warnings.push(warning);
+        return generateUnembeddedImageRun(run, state, deleted);
+      };
       // Read file
       let fileData: Uint8Array;
+      // Each within MAX_IMAGE_FILE_BYTES, and all within the document's
+      // MAX_DOCUMENT_IMAGE_BYTES: a document can name one large file by
+      // many paths, as symlinks, each read and held
+      const maxBytes = Math.min(MAX_IMAGE_FILE_BYTES, state.imageBytesLeft);
       try {
-        fileData = new Uint8Array(readFileSync(absPath));
+        fileData = new Uint8Array(readRegularFileSync(absPath, maxBytes));
       } catch (err: unknown) {
         const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+        if (errorCode === 'EFBIG') return fail(IMAGE_WARNINGS.tooLarge(src, maxBytes));
         const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
         const errorMessage = typeof candidateMessage === 'string' && candidateMessage ? candidateMessage : String(err);
-        if (errorCode === 'ENOENT') {
-          state.warnings.push(IMAGE_WARNINGS.notFound(src));
-        } else {
-          state.warnings.push(IMAGE_WARNINGS.readError(src, errorMessage));
-        }
-        return generateUnembeddedImageRun(run, deleted);
+        return fail(errorCode === 'ENOENT' ? IMAGE_WARNINGS.notFound(src) : IMAGE_WARNINGS.readError(src, errorMessage));
       }
+      state.imageBytesLeft -= fileData.length;
+      if (!hasImageSignature(fileData)) return fail(IMAGE_WARNINGS.notAnImage(src));
       const mediaFilename = 'image' + state.imageMediaPaths.size + '.' + ext;
       mediaPath = 'media/' + mediaFilename;
       state.imageMediaPaths.set(absPath, mediaPath);
@@ -1973,7 +2077,11 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   if (!width || !height) {
     const data = state.imageBinaries.get(imgEntry.mediaPath);
     if (data) {
-      const intrinsic = readImageDimensions(data, ext);
+      let intrinsic = state.imageDimensions?.get(imgEntry.mediaPath);
+      if (intrinsic === undefined) {
+        intrinsic = readImageDimensions(data, ext);
+        state.imageDimensions?.set(imgEntry.mediaPath, intrinsic);
+      }
       if (intrinsic) {
         const dims = computeMissingDimension({ width, height }, intrinsic);
         width = dims.width;
@@ -1997,8 +2105,14 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     width = maxWidth;
     height *= scale;
   }
-  const cx = pixelsToEmu(width);
-  const cy = pixelsToEmu(height);
+  let cx = pixelsToEmu(width);
+  let cy = pixelsToEmu(height);
+  // Sizes DrawingML holds: an SVG's viewBox or a {height=} can be 1e18,
+  // which would write 9.525e+21, and Word would refuse the file
+  if (!validDrawingExtent(cx) || !validDrawingExtent(cy)) {
+    state.warnings.push(IMAGE_WARNINGS.defaultDimensions(src));
+    cx = cy = pixelsToEmu(100);
+  }
   const docPrId = state.nextImageDocPrId++;
   // A linked picture clicks to its link, which the hyperlink around its run
   // holds too, as Word writes one
@@ -2017,6 +2131,14 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     + '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
     + '</pic:pic></a:graphicData></a:graphic>'
     + '</wp:inline></w:drawing></w:r>';
+}
+
+/** The largest ST_PositiveCoordinate, which a drawing's extent is in */
+const MAX_DRAWING_COORDINATE = 27273042316900;
+
+/** Whether `emu` is a size DrawingML holds: a whole number of EMUs from 0 to MAX_DRAWING_COORDINATE */
+function validDrawingExtent(emu: number): boolean {
+  return Number.isSafeInteger(emu) && emu >= 0 && emu <= MAX_DRAWING_COORDINATE;
 }
 
 /** Wraps content in a w:ins or w:del attributed the way generateRuns attributes the run's revisions. */
@@ -2410,7 +2532,7 @@ function mathMarkdown(run: MdRun): string {
  *  it, as `{>>note<<}` for a comment, with its replies, `[^n]` for a note's
  *  reference, `{~~old~>new~~}` for a substitution and `$x{++y++}$` for an
  *  equation with CriticMarkup in it, and a space for a line break */
-function captionFallbackText(run: MdRun): string {
+function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
     case 'hardbreak': case 'softbreak': return ' ';
     case 'citation': return '[' + run.text + ']';
@@ -2425,7 +2547,7 @@ function captionFallbackText(run: MdRun): string {
     // A caption's label's ID is # and the label (see commentRangeRule)
     case 'comment_range_start': return '{' + (run.commentId?.startsWith('#') ? '' : '#') + (run.commentId ?? '') + '}';
     case 'comment_range_end': return '{/' + (run.commentId ?? '') + '}';
-    case 'image': return run.imageSource ?? run.imageAlt ?? '';
+    case 'image': return run.imageSource !== undefined ? unembeddedImageSource(run, state) : run.imageAlt ?? '';
     default: return run.text;
   }
 }
@@ -2465,7 +2587,7 @@ function captionXml(kind: 'figure' | 'table', label: string, captionRuns: MdRun[
   else targets.set(label, { bookmark: name, text: captionLabelText(title, number) });
   let runs = captionRuns;
   if (!runs.every(captionKeeps)) {
-    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run) });
+    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
     state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
   const hasText = runs.some(run => run.type === 'math' || run.type === 'text' && isCaptionText(run.text));
@@ -2569,7 +2691,11 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
           } else if (!state.usedOrderedNumId && !levels?.numberedByStyles && start === (startOverride ?? levelStart)) {
             state.activeListStartOverrides.set(ilvl, state.decimalNumId ?? 2);
           } else {
-            const overrideNumId = (state.firstOverrideNumId ?? 3) + state.listStartOverrides.length;
+            // The next numId none has, which where the template's highest
+            // leaves no room starts again at 3 (see firstOverrideNumId)
+            const last = state.listStartOverrides[state.listStartOverrides.length - 1];
+            let overrideNumId = last ? last.numId + 1 : state.firstOverrideNumId ?? 3;
+            while (state.takenNumIds?.has(overrideNumId)) overrideNumId++;
             state.listStartOverrides.push({ numId: overrideNumId, ilvl, start });
             state.activeListStartOverrides.set(ilvl, overrideNumId);
           }
@@ -2763,48 +2889,50 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
  *  table's cells, which spans and short rows in a real table come nowhere
  *  near; as soon as the rows walked show it, as the walk past continuations
  *  takes time of its own. */
-function tableGridColumns(rows: MdTableRow[]): number {
+function tableGridColumns(rows: MdTableRow[], padding?: { left: number }): number {
   let sourceCells = 0;
   for (const row of rows) sourceCells += row.cells.length;
   const limit = Math.max(MAX_EMBED_CELLS, 4 * sourceCells);
   const tooLarge = () => new Error('A table is too large to write to Word: ' + rows.length + ' rows, from ' + sourceCells + ' cells');
-  let walked = 0;
   let totalCols = 0;
+  // Each original cell covers its whole span. A continuation covers all
+  // but one of its columns for free, since we write one cell for it.
+  let covered = 0;
   const simMerge = new Map<number, { remaining: number; colspan: number }>();
   for (const row of rows) {
     let gridCol = 0;
     let ci = 0;
-    // Walk the grid for this row, skipping columns occupied by rowspan continuations
-    while (ci < row.cells.length) {
-      // Skip columns occupied by pending vertical merges
-      let pending = simMerge.get(gridCol);
-      while (pending && pending.remaining > 0) {
-        pending.remaining--;
-        if (pending.remaining === 0) simMerge.delete(gridCol);
+    // Walk past gaps to the end of the grid while merges are pending.
+    // Otherwise a merge after a short row's last cell would still occupy
+    // its columns on the next row, though Word already got its last part.
+    while (ci < row.cells.length || (simMerge.size && gridCol < totalCols)) {
+      const pending = simMerge.get(gridCol);
+      if (pending) {
+        if (--pending.remaining === 0) simMerge.delete(gridCol);
         gridCol += pending.colspan;
-        pending = simMerge.get(gridCol);
+        covered += pending.colspan - 1;
+      } else if (ci < row.cells.length) {
+        const cell = row.cells[ci++];
+        const colspan = cell.colspan || 1;
+        if (cell.rowspan && cell.rowspan > 1) simMerge.set(gridCol, { remaining: cell.rowspan - 1, colspan });
+        gridCol += colspan;
+        covered += colspan;
+      } else {
+        gridCol++;
       }
-      const cell = row.cells[ci++];
-      const cs = cell.colspan || 1;
-      const rs = cell.rowspan || 1;
-      if (rs > 1) {
-        simMerge.set(gridCol, { remaining: rs - 1, colspan: cs });
-      }
-      gridCol += cs;
     }
-    // Skip any trailing columns still occupied by merges
-    let pending = simMerge.get(gridCol);
-    while (pending && pending.remaining > 0) {
-      pending.remaining--;
-      if (pending.remaining === 0) simMerge.delete(gridCol);
-      gridCol += pending.colspan;
-      pending = simMerge.get(gridCol);
-    }
-    if (gridCol > totalCols) totalCols = gridCol;
-    walked += gridCol;
-    if (walked > limit) throw tooLarge();
+    totalCols = Math.max(totalCols, gridCol);
+    // Check before walking another row, which can now span this width.
+    if (rows.length * totalCols > limit) throw tooLarge();
   }
-  if (rows.length * totalCols > limit) throw tooLarge();
+  // And the cells past their own all the document's tables have written
+  // no more than one table may: each table under its limit, many of them
+  // were as large as one past it
+  const extra = rows.length * Math.max(totalCols, 1) - covered;
+  if (padding && extra > 0) {
+    if (extra > padding.left) throw new Error('The document\u2019s tables are too large to write to Word: their rows would need more than ' + MAX_EMBED_CELLS + ' cells they don\u2019t have');
+    padding.left -= extra;
+  }
   return totalCols || 1;
 }
 
@@ -2856,7 +2984,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
 
   // Compute total grid columns by simulating grid occupancy (accounts for
   // columns implicitly occupied by rowspan cells from previous rows).
-  const totalCols = tableGridColumns(token.rows);
+  const totalCols = tableGridColumns(token.rows, state.tablePaddingLeft);
 
   // Compute the table's width in dxa for gridCol w:w attributes (required for Word Online):
   // the page's text width, or the narrowest of the template's columns, which each section
@@ -4533,7 +4661,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
   // there it gets none.
   if (citeprocEngine && (state.citedKeys.size > 0 || options?.zoteroBiblData)
     || hasBiblMarker && !body.endsWith(BIBL_PLACEHOLDER)) {
-    biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles);
+    biblXml += generateBibliographyXml(citeprocEngine, options?.zoteroBiblData, frontmatter?.bibliographyHangingIndent, state.templateStyles, state.warnings);
   }
   // An empty field is one hidden paragraph, which Word shows nothing of
   const biblShows = biblXml !== '' && !biblXml.startsWith('<w:p>' + HIDDEN_PARAGRAPH_PPR) || state.missingKeys.size > 0;
@@ -4721,17 +4849,28 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
     }
   };
   const scannedNotes = new Set<string>();
-  const scanNote = (label: string) => {
-    if (!bibEntries || scannedNotes.has(label)) return;
-    scannedNotes.add(label);
-    const bodyText = footnoteDefs.get(label);
-    if (!bodyText) return;
-    // Parse the note as a note (inNote), as the real note parse does: a
-    // note leaves a quote's or a list item's bare environment as written,
-    // so a citation in it is a field, and the scan must register it too.
-    for (const item of reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))) {
-      if ('keys' in item) registerKeys(item.keys);
-      else scanNote(item.label);
+  // Depth first, each note's citations before those after its reference to
+  // another note, on a stack of its own: a document's notes may each refer
+  // to the next, as deep as it has notes, past the call stack
+  const scanNote = (first: string) => {
+    if (!bibEntries) return;
+    const open: Iterator<Reached>[] = [];
+    const enter = (label: string) => {
+      if (scannedNotes.has(label)) return;
+      scannedNotes.add(label);
+      const bodyText = footnoteDefs.get(label);
+      if (!bodyText) return;
+      // Parse the note as a note (inNote), as the real note parse does: a
+      // note leaves a quote's or a list item's bare environment as written,
+      // so a citation in it is a field, and the scan must register it too.
+      open.push(reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))[Symbol.iterator]());
+    };
+    enter(first);
+    while (open.length > 0) {
+      const next = open[open.length - 1].next();
+      if (next.done) open.pop();
+      else if ('keys' in next.value) registerKeys(next.value.keys);
+      else enter(next.value.label);
     }
   };
   // A reference outside any tracked change owns its note when there is one
@@ -4786,8 +4925,11 @@ export function citationKeysAsExported(
     decimalMark: frontmatter.tableDecimalMark,
     digitGrouping: frontmatter.tableDigitGrouping,
   };
-  bodyForParsing = formatTableNumbers(preprocessGridTables(bodyForParsing), tableNumberFormat).output;
-  for (const [label, noteBody] of footnoteDefs) footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat).output);
+  const numbers = formatTableNumbers(preprocessGridTables(bodyForParsing), tableNumberFormat);
+  bodyForParsing = numbers.output;
+  for (const [label, noteBody] of footnoteDefs) {
+    footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numbers.linkDefinitions).output);
+  }
   const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false);
   const missingKeys = new Set<string>();
   for (const item of reachedIn(tokens)) {
@@ -4855,6 +4997,13 @@ export function missingKeyNoteLines(body: string): Set<number> | undefined {
   }
   return notes;
 }
+
+/** The bytes of one image file export embeds, and of all a document's */
+const MAX_IMAGE_FILE_BYTES = 64 * 1_048_576;
+const MAX_DOCUMENT_IMAGE_BYTES = 512 * 1_048_576;
+
+/** The longest template sectPr export copies into its sections (see convertMdToDocx) */
+export const MAX_TEMPLATE_SECTPR = 8192;
 
 export async function convertMdToDocx(
   source: string,
@@ -4924,7 +5073,8 @@ export async function convertMdToDocx(
   let embedDirectives: string[] = [];
   let bodyForParsing = bodyWithoutFootnotes;
   if (options?.embedResolver && options?.documentPath) {
-    const embedOpts = options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : undefined;
+    // One budget of cells for the body's embeds and the notes'
+    const embedOpts = { ...(options.maxDtaFileSize != null ? { maxDtaFileSize: options.maxDtaFileSize } : {}), cellBudget: { left: MAX_DOCUMENT_EMBED_CELLS } };
     const embedResult = preprocessEmbedsTracked(bodyWithoutFootnotes, options.embedResolver, options.documentPath, 0, embedOpts);
     bodyForParsing = embedResult.output;
     embedDirectives = embedResult.embedDirectives;
@@ -4960,11 +5110,7 @@ export async function convertMdToDocx(
 	// A note's body from before number formatting, where it formatted any
 	const unformattedNotes = new Map<string, string>();
 	for (const [label, noteBody] of footnoteDefs) {
-		const noteNumberResult = formatTableNumbers(preprocessGridTables(noteBody), {
-			digits: frontmatter.tableDigits,
-			decimalMark: frontmatter.tableDecimalMark,
-			digitGrouping: frontmatter.tableDigitGrouping,
-		});
+		const noteNumberResult = formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numberResult.linkDefinitions);
 		if (noteNumberResult.output !== noteBody) unformattedNotes.set(label, noteBody);
 		footnoteDefs.set(label, noteNumberResult.output);
 		pushAll(parseWarnings, noteNumberResult.warnings);
@@ -5059,6 +5205,9 @@ export async function convertMdToDocx(
       }
     }
 
+    if (result.styleRefused) {
+      earlyWarnings.push(`CSL style "${styleName}" couldn't be read: citeproc refused it, or it isn't XML, or its macros expand too far. Export completed without CSL citation formatting.`);
+    }
     citeprocEngine = result.engine;
     // updateItems() is deferred until after the cited-keys pre-scan below
     // so that citation numbers reflect document order, not bib-file order.
@@ -5071,6 +5220,19 @@ export async function convertMdToDocx(
     const extracted = await extractTemplateParts(options.templateDocx);
     templateParts = extracted.parts;
     templateSections = extracted.sections;
+    // Nor a trailing sectPr far longer than Word writes (a few hundred
+    // characters), which each section export writes copies: a 128 KB one
+    // and 200 sections wrote 128 MB
+    if ((templateSections.sectPr?.length ?? 0) > MAX_TEMPLATE_SECTPR) {
+      templateSections.sectPr = undefined;
+      earlyWarnings.push('The template\'s page setup is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page setup');
+    }
+    // And its page numbering, which each section takes apart from the sectPr
+    const { first, others } = templateSections.pgNumType;
+    if (first.length > MAX_TEMPLATE_SECTPR || others.length > MAX_TEMPLATE_SECTPR) {
+      templateSections.pgNumType = { first: '', others: '' };
+      earlyWarnings.push('The template\'s page numbering is over ' + MAX_TEMPLATE_SECTPR + ' characters, more than Word writes; the export uses the default page numbering');
+    }
   }
   // The template's headers and footers take document.xml's first relationships
   const templateRelCount = templateSections?.relationships.length ?? 0;
@@ -5109,6 +5271,7 @@ export async function convertMdToDocx(
   // own (see withOwnNums)
   const listTemplateNumbering = listNumbering.own.has(listNumbering.decimal) ? undefined : templateNumbering;
   const state: DocxGenState = {
+    tablePaddingLeft: { left: MAX_EMBED_CELLS },
     commentId: 0,
     comments: [],
     commentIdMap: new Map(),
@@ -5120,7 +5283,11 @@ export async function convertMdToDocx(
     listStartOverrides: [],
     bulletNumId: listNumbering.bullet,
     decimalNumId: listNumbering.decimal,
-    firstOverrideNumId: Math.max(maxOf(numIdsInUse, 2), listNumbering.bullet, listNumbering.decimal) + 1,
+    // After the template's highest in use, as before, but at 3 where that
+    // would pass 2,147,483,647, the most Word reads (ST_DecimalNumber),
+    // which a template's IDs can be
+    firstOverrideNumId: overrideNumIdsFrom(Math.max(maxOf(numIdsInUse, 2), listNumbering.bullet, listNumbering.decimal) + 1),
+    takenNumIds: new Set([...numIdsInUse, listNumbering.bullet, listNumbering.decimal]),
     usedOrderedNumId: false,
     templateListLevels: templateListLevels(listTemplateNumbering, listNumbering.decimal, styleNumIds(templateStyles),
       listNumbering.own.has(listNumbering.bullet) ? undefined : listNumbering.bullet),
@@ -5134,6 +5301,9 @@ export async function convertMdToDocx(
     missingKeys: new Set(),
     citationIds: new Set(),
     citationItemIds: new Map(),
+    citationItemData: citationItemDataBudget(),
+    unembeddedImageSourceLeft: MAX_UNEMBEDDED_IMAGE_SOURCE,
+    citationText: citationTextBudget(),
     timezone: frontmatter.timezone,
     replyRanges: [],
     // Start document paraIds at a high offset to avoid collisions with template-
@@ -5156,7 +5326,10 @@ export async function convertMdToDocx(
     blockquoteIdentities: new Map(),
     imageRelationships: new Map(),
     imageMediaPaths: new Map(),
+    imageFailures: new Map(),
+    imageDimensions: new Map(),
     imageBinaries: new Map(),
+    imageBytesLeft: MAX_DOCUMENT_IMAGE_BYTES,
     imageFormats: new Map(),
     noteImageFormats: new Map(),
     imageExtensions: new Set(),
@@ -5241,7 +5414,13 @@ export async function convertMdToDocx(
   // the order generateRuns reaches them (see prescanCitations)
   const prescan = prescanCitations(tokens, footnoteDefs, bibEntries);
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
-  for (const label of prescan.noteLabels) state.footnoteLabelToId.set(label, state.footnoteId++);
+  // An undefined reference must not take an ID or advance the numbering.
+  const missingNoteLabels = new Set<string>();
+  state.missingNoteLabels = missingNoteLabels;
+  for (const label of prescan.noteLabels) {
+    if (footnoteDefs.has(label)) state.footnoteLabelToId.set(label, state.footnoteId++);
+    else missingNoteLabels.add(label);
+  }
   // The order of the labels' first references, tracked or not, which import
   // writes notes in where their labels tie (see compareNoteLabels)
   const firstReferences = prescan.firstReferences;
@@ -5252,6 +5431,10 @@ export async function convertMdToDocx(
   // document order (not bib-file order) for numeric styles.
   if (citeprocEngine && state.citedKeys.size > 0) {
     citeprocEngine.updateItems([...state.citedKeys]);
+    if (citeprocEngine.registrationRefused) {
+      state.warnings.push('The CSL style would expand the cited entries past the citation text limit. Export completed without CSL citation formatting.');
+      citeprocEngine = undefined;
+    }
   }
 
   // Resolve effective blockquote style: frontmatter > options > default
@@ -5289,7 +5472,9 @@ export async function convertMdToDocx(
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
     for (const item of reachedIn(noteBody)) {
-      if ('label' in item && footnoteDefs.has(item.label) && !queuedNotes.has(item.label)) {
+      if (!('label' in item)) continue;
+      if (!footnoteDefs.has(item.label)) missingNoteLabels.add(item.label);
+      else if (!queuedNotes.has(item.label)) {
         queuedNotes.add(item.label);
         noteQueue.push(item.label);
       }
@@ -5462,12 +5647,8 @@ export async function convertMdToDocx(
   settleQuoteStarts(state, xml => withCrossRefs(xml, state));
   crossRefWarnings(state);
 
-  // Warn for orphaned references (use footnoteLabelToId, not the pre-body-processing
-  // snapshot, so cross-references allocated during footnote body generation are covered)
-  for (const [label] of state.footnoteLabelToId) {
-    if (!footnoteDefs.has(label)) {
-      state.warnings.push(`Footnote reference [^${label}] has no matching definition.`);
-    }
+  for (const label of missingNoteLabels) {
+    state.warnings.push(`Footnote reference [^${label}] has no matching definition.`);
   }
 
   // Word gets the comments' part where it gets a comment, which a range
@@ -5510,11 +5691,12 @@ export async function convertMdToDocx(
   let finalDocumentXml = withoutCommentMarkers(documentXmlWithRefs, unwritten);
   if (actualFixedCount < state.rIdOffset) {
     const shift = state.rIdOffset - actualFixedCount;
-    // Remap dynamic rId references in XML attribute contexts only
-    const rIdAttrRe = /(?<=r:id="|r:embed="|r:link=")rId(\d+)/g;
-    const remapRId = (match: string, numStr: string) => {
+    // Each generated hyperlink or picture tag carries one relationship.
+    // Match from the tag, as literal r:id="rId77" in run text keeps its quotes.
+    const rIdAttrRe = /(<(?:w:hyperlink|a:hlinkClick|a:blip|asvg:svgBlip)\b[^<>]*? r:(?:id|embed|link)="rId)(\d+)"/g;
+    const remapRId = (match: string, prefix: string, numStr: string) => {
       const n = parseInt(numStr, 10);
-      return n > state.rIdOffset ? 'rId' + (n - shift) : match;
+      return n > state.rIdOffset ? prefix + (n - shift) + '"' : match;
     };
     finalDocumentXml = finalDocumentXml.replace(rIdAttrRe, remapRId);
     // Note: footnote/endnote body rIds are in a separate namespace (footnotes.xml.rels)
@@ -5772,7 +5954,9 @@ export async function convertMdToDocx(
     pushAll(customProps, frontmatterFieldOrderProps(fieldOrder));
     pushAll(customProps, frontmatterLayoutProps(unusedFrontmatter));
     pushAll(customProps, bibKeyOrderProps(bibEntries));
-    pushAll(customProps, bibDataProps(options?.bibtex));
+    // The bibliography's text only where it's one: the frontmatter can name
+    // any file, whose text would go to whoever gets the .docx
+    pushAll(customProps, bibDataProps(bibEntries && bibEntries.size > 0 ? options?.bibtex : undefined));
     pushAll(customProps, bibliographyPathProps(frontmatter));
     // The template's properties its copied headers' and footers' fields show,
     // after export's own, which keep their pids

@@ -1,4 +1,5 @@
 import { describe, test, expect } from 'bun:test';
+import { renderWithPlugin } from './test-helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 import JSZip from 'jszip';
@@ -105,6 +106,30 @@ describe('extractCommentThreads', () => {
 });
 
 describe('groupCommentThreads', () => {
+  test('walks a chain of replies once, not once per reply', () => {
+    // Each reply replies to the one before
+    class Counted extends Map<string, string> {
+      reads = 0;
+      get(key: string) { this.reads++; return super.get(key); }
+    }
+    const n = 2000;
+    const comments = new Map(Array.from({ length: n }, (_, i) => [String(i), { paraId: 'p' + i, author: 'A', text: 't' + i, date: '' }]));
+    const threads = new Counted();
+    for (let i = 1; i < n; i++) threads.set('p' + i, 'p' + (i - 1));
+    expect(groupCommentThreads(comments as any, threads).size).toBe(n - 1);
+    expect(comments.get('0')!.replies).toHaveLength(n - 1);
+    expect(threads.reads).toBeLessThan(4 * n);
+  });
+
+  test('a reply in a cycle of replies goes to the first of it its walk comes to again, as before', () => {
+    // p3 -> p1 -> p2 -> p1: p3's parent's walk comes to p1 again
+    const comments = new Map(['1', '2', '3'].map(id => [id, { paraId: 'p' + id, author: 'A', text: 't' + id, date: '' }]));
+    const threads = new Map([['p3', 'p1'], ['p1', 'p2'], ['p2', 'p1']]);
+    groupCommentThreads(comments as any, threads);
+    expect(comments.get('1')!.replies?.map(r => r.text)).toEqual(['t3', 't2']);
+    expect(comments.get('2')!.replies?.map(r => r.text)).toEqual(['t1']);
+  });
+
   test('attaches replies to parent and returns replyIds', () => {
     const comments = new Map<string, Comment>([
       ['0', { author: 'Alice', text: 'Parent', date: '2024-01-01T00:00:00Z', paraId: 'P001' }],
@@ -836,4 +861,30 @@ describe('Real-world multi-thread comment export (no duplicates, threaded replie
       expect(docXml).toContain('w:commentReference w:id="' + id + '"');
     }
   });
+});
+
+test('the first pipe ends the attribution even when a comment or reply quotes a table row', async () => {
+  const text = '{==estimate==}{>>@Sam | Compare Mean (SD) | Median {>>@Lee | Try n (%) | Total<<}<<}';
+  const { docx } = await convertMdToDocx(text);
+  const comments = await extractComments(docx);
+  expect(Array.from(comments.values(), c => [c.author, c.date, c.text])).toEqual([
+    ['Sam', '', 'Compare Mean (SD) | Median'],
+    ['Lee', '', 'Try n (%) | Total'],
+  ]);
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/comments.xml')!.async('string');
+  zip.file('word/comments.xml', xml.replace('Median', 'Range'));
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.markdown).toContain('@Sam | Compare Mean (SD) | Range');
+  expect(back.markdown).toContain('@Lee | Try n (%) | Total');
+});
+
+test('preview keeps a quoted ID body from supplying the comment on a range', () => {
+  const text = '{#a}Result{/a} {#a>>Verify<<} {>>Example {#a>>Other<<}<<}';
+  expect(renderWithPlugin(text)).toContain('data-comment="Verify">Result</span>');
+});
+
+test('preview attaches a reply to its ID range even with an empty parent', () => {
+  const text = '{#a}Result{/a} {#a>><<}{>>Verify<<}';
+  expect(renderWithPlugin(text)).toContain('data-comment="Verify">Result</span>');
 });

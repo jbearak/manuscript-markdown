@@ -1494,6 +1494,15 @@ export function readBibtexFields(body: string): Array<{ name: string; value: str
   return readBibtexFieldRanges(body).map(({ name, value, braced }) => ({ name, value, braced }));
 }
 
+/** One delimited value at its opening brace or quote, for a field hover.
+ * As in readBibtexFieldRanges, count all braces in a braced value and
+ * let a group protect a quote (bibtex.web, scan_balanced_braces). */
+export function delimitedBibtexValue(text: string, at: number): string | undefined {
+  const end = text[at] === '{' ? findCommentEnd(text, at + 1)
+    : text[at] === '"' ? quotedValueEnds(text)[at] : -1;
+  return end < 0 ? undefined : text.slice(at + 1, end);
+}
+
 /** A field readBibtexFields reads, with where its name starts in the body
  *  (`nameStart`) and the index of its value's last character (`end`), its }
  *  or ", or a bare value's last; and its value as BibTeX reads it, each part

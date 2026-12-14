@@ -8,7 +8,9 @@ import {
   extractZoteroCitations,
   buildCitationKeyMap,
   extractDocumentContent,
+  structureBody,
   buildMarkdown,
+  imageAltMarkdown,
   keepParagraphWhitespace,
   generateBibTeX,
   convertDocx,
@@ -22,6 +24,10 @@ import {
   TableRow,
   RevisionInfo,
   isToggleOn,
+  wordListCounter,
+  type NumberingInstances,
+  parseListMeta,
+  parseNumberingDefinitions,
   parseHeadingLevel,
   parseAlertType,
   parseBlockquoteLevel,
@@ -86,6 +92,51 @@ describe('extractComments', () => {
     const buf = await buildSyntheticDocx(docXml, { 'word/comments.xml': commentsXml });
     const comments = await extractComments(buf);
     expect(comments.get('1')?.paraId).toBe('ABCD1234');
+  });
+});
+
+describe('Word paragraph separators', () => {
+  test('keeps text added to a quote spacer in the body and in a table cell', async () => {
+    const edited = (text: string) => '<w:p><w:pPr><w:pBdr><w:left w:val="single"/></w:pBdr>'
+      + '<w:spacing w:line="1" w:lineRule="exact"/></w:pPr><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+    const body = edited('Body') + '<w:tbl><w:tr><w:tc>' + edited('Cell') + '</w:tc></w:tr></w:tbl>';
+    const { markdown } = await convertDocx(await buildSyntheticDocx(wrapDocumentXml(body)));
+    expect(markdown).toContain('Body');
+    expect(markdown).toContain('Cell');
+  });
+
+  test.each(['w:noBreakHyphen', 'w:softHyphen', 'w:cr'])('keeps a lone %s at a section break', async tag => {
+    const read = async (properties: string) => {
+      const body = '<w:p>' + properties + '<w:r><' + tag + '/></w:r></w:p><w:p><w:r><w:t>After</w:t></w:r></w:p>';
+      return (await convertDocx(await buildSyntheticDocx(wrapDocumentXml(body)))).markdown;
+    };
+    const plain = await read('');
+    expect(plain).not.toBe('After\n');
+    expect(await read('<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>')).toBe(plain);
+  });
+
+  test.each(['table', 'code', 'quote'])('removes %s spacers without moving the rest of the body for each', kind => {
+    const n = 300;
+    const items: ContentItem[] = [];
+    for (let i = 0; i < n; i++) {
+      if (kind === 'table') items.push({ type: 'table', rows: [] }, { type: 'para', emptyParagraphCount: 1, blankParagraphs: 1 });
+      else if (kind === 'code') items.push({ type: 'para', isCodeBlock: true },
+        { type: 'para', spacerShaped: true, emptyParagraphCount: 1, blankParagraphs: 1 }, { type: 'para', headingLevel: 2 });
+      else items.push({ type: 'para', isBlockquoteSpacer: true }, { type: 'para', blockquoteLevel: 1 });
+    }
+    if (kind === 'table') items.push({ type: 'table', rows: [] }, { type: 'para', blankParagraphs: 2 });
+    let reads = 0;
+    const content = new Proxy(items, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    structureBody(content, null);
+    if (kind === 'table') expect(items.at(-1)).toEqual({ type: 'para', blankParagraphs: n + 2 });
+    if (kind === 'code') expect(items.at(-1)).toMatchObject({ type: 'para', headingLevel: 2, blankParagraphs: 1 });
+    expect(items).toHaveLength(kind === 'table' ? n + 2 : kind === 'code' ? n * 2 : n);
+    expect(reads).toBeLessThan(n * 30);
   });
 });
 
@@ -1388,6 +1439,24 @@ describe('Ordered list numbering', () => {
     expect(markdown).toBe('1. a\n2. b\n\n<!-- landscape -->\n\nT.\n\n<!-- /landscape -->\n\n' + last);
   });
 
+  test('handles many lists and section breaks in linear time', () => {
+    const time = (n: number) => {
+      const instances: NumberingInstances = new Map();
+      const overrides = new Map<string, number>();
+      for (let i = 0; i < n; i++) instances.set(String(i), { abstractNumId: String(i), overrides, restartsAfterBreak: i % 10 === 0 });
+      return fastestRun(() => {
+        const count = wordListCounter(new Map(), instances);
+        for (const id of instances.keys()) {
+          count(id, 0);
+          count.sectionBreak();
+        }
+        expect(count('0', 0)?.number).toBe(0);
+        expect(count('1', 0)?.number).toBe(1);
+      });
+    };
+    expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   test('reads a list Word numbers on across a paragraph', async () => {
     // One numbering instance throughout, as a document made in Word has
     const { docx } = await convertMdToDocx('1. a\n2. b\n\nPara.\n\n1. c');
@@ -2110,6 +2179,34 @@ describe('Where Word list numbering comes from', () => {
   test('numbers a paragraph whose own numbering gives a level linked to another style', async () => {
     const md = '1. a\n2. x';
     expect(await imported([[pStyle('ListNumber'), 'a'], [numPr(2, 0), 'x']], { styles: listStyles, numbering: linkedToListNumber })).toBe(md);
+  });
+
+  test('finds the nearest linked base even across the end of a cycle', async () => {
+    // Start at Middle, so the link to ListTop goes around the cycle.
+    const styles = withStyles(paragraphStyle('Middle', '', 'ListTop'), paragraphStyle('Branch', '', 'Middle'),
+      paragraphStyle('ListTop', numPr(2), 'ListChild'), paragraphStyle('ListChild', '', 'Middle'),
+      paragraphStyle('Other', '', 'ListChild'));
+    expect(await imported([[pStyle('Branch'), 'a'], [pStyle('Other'), 'b'], [pStyle('Middle'), 'c']],
+      { styles, numbering: linkedLevels })).toBe('1. a\n   1. b\n2. c');
+  });
+
+  test('looks up linked levels along a chain of styles in linear time', async () => {
+    const time = (n: number) => {
+      const xml = Array.from({ length: n }, (_, i) => paragraphStyle('S' + i, i ? '' : numPr(2), i ? 'S' + (i - 1) : undefined));
+      const paragraphs = xml.map((_, i) => [{ 'w:pStyle': [], ':@': { '@_w:val': 'S' + i } }]);
+      return fastestRunAsync(async () => {
+        const zip = new JSZip();
+        zip.file('word/styles.xml', '<w:styles>' + xml.join('') + '</w:styles>');
+        zip.file('word/numbering.xml', '<w:numbering><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="1">'
+          + pStyle('S0') + '</w:lvl></w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>');
+        const { defs, styles } = await parseNumberingDefinitions(zip);
+        expect(paragraphs.filter(p => {
+          const list = parseListMeta(p, defs, undefined, undefined, styles);
+          return list && 'level' in list && list.level === 1;
+        })).toHaveLength(n);
+      });
+    };
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   });
 
   // A list style, as Word's built-in multilevel lists are: abstract
@@ -4064,7 +4161,7 @@ describe('Comments across paragraphs', () => {
 
   test('writes a table with a comment over the cells of each of many rows in linear time', () => {
     // Each cell went through every comment's range, those that had ended
-    // too. Four times the rows take about four times as long, not sixteen.
+    // too.
     const time = (rows: number) => {
       const cell = (text: string, ids: string[]) => ({ paragraphs: [[{ type: 'text' as const, text, commentIds: new Set(ids), formatting: DEFAULT_FORMATTING }]] });
       const comments = new Map<string, Comment>();
@@ -4076,8 +4173,7 @@ describe('Comments across paragraphs', () => {
       const content: ContentItem[] = [{ type: 'table', rows: tableRows }];
       return fastestRun(() => expect(buildMarkdown(content, comments).split('\n').slice(2, 4)).toEqual(['| {#1}a0 | b0{/1} |', '| {#2}a1 | b1{/2} |']));
     };
-    time(1000);
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -5110,13 +5206,9 @@ describe('A Word comment on an HTML comment', () => {
         { type: 'html_comment', text: '<!-- a -->', commentIds: new Set(['c1']) } as ContentItem,
         ...Array.from({ length: n }, (_, k): ContentItem => ({ type: 'text', text: 'a ', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, bold: k % 2 === 1 } })),
       ];
-      const start = performance.now();
-      expect(buildMarkdown(items, new Map([['c1', comment]]))).toStartWith('{#1}<!-- a -->{/1}');
-      return performance.now() - start;
+      return fastestRun(() => expect(buildMarkdown(items, new Map([['c1', comment]]))).toStartWith('{#1}<!-- a -->{/1}'));
     };
-    time(5000);
-    const small = Math.min(time(10000), time(10000));
-    expect(Math.min(time(40000), time(40000)) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test('checks paragraphs whose comments\' ranges link each to the next in linear time', async () => {
@@ -5146,24 +5238,15 @@ describe('A Word comment on an HTML comment', () => {
         'word/comments.xml': '<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' + notes + '</w:comments>',
       });
     };
-    const [small, large] = [await chain(150), await chain(600)];
     let markdown = '';
-    const time = async (docx: Uint8Array) => {
-      const start = performance.now();
-      markdown = (await convertDocx(docx)).markdown;
-      return performance.now() - start;
+    const time = async (n: number) => {
+      const docx = await chain(n);
+      return fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
     };
-    // The fastest of three runs of each, by turns
-    let smallTime = Infinity;
-    let largeTime = Infinity;
-    for (let k = 0; k < 3; k++) {
-      smallTime = Math.min(smallTime, await time(small));
-      largeTime = Math.min(largeTime, await time(large));
-    }
+    expect(await growthOverSixteenfoldAsync(time, 40)).toBeLessThan(GROWTH_LIMIT);
     // No range is in ID syntax, as each paragraph took the one before out
     expect(markdown).toContain('x<!-- a -->{>>');
     expect(markdown).not.toMatch(/\{#\d+\}<!--/);
-    expect(largeTime / smallTime).toBeLessThan(8);
   }, 60000);
 
   test('keeps an image Word put a comment on after a comment with no --> in a run of its own', async () => {
@@ -6336,7 +6419,7 @@ describe('Emphasis between runs', () => {
       }
       return fastest;
     };
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test.each(['*', '_'])('writes a hidden comment with lines of %s before many spaces in time linear in their number', mark => {
@@ -6353,7 +6436,7 @@ describe('Emphasis between runs', () => {
       }
       return fastest;
     };
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('property: adjacent runs read back with their formatting', () => {
@@ -6487,7 +6570,7 @@ describe('Comments in emphasis', () => {
       }
       return fastest;
     };
-    expect(time(16000) / time(4000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -8570,23 +8653,14 @@ describe('Bare links', () => {
     // linkify-it searched what was left of it after each link from its
     // start, for an email address and a scheme, so four times the links
     // took about fourteen times as long
-    const [small, large] = [(await convertMdToDocx(make(3000))).docx, (await convertMdToDocx(make(12000))).docx];
     let markdown = '';
-    const time = async (docx: Uint8Array) => {
-      const start = performance.now();
-      markdown = (await convertDocx(docx)).markdown;
-      return performance.now() - start;
+    const time = async (n: number) => {
+      const docx = (await convertMdToDocx(make(n))).docx;
+      return fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
     };
-    // The fastest of three runs of each, by turns
-    let smallTime = Infinity;
-    let largeTime = Infinity;
-    for (let k = 0; k < 3; k++) {
-      smallTime = Math.min(smallTime, await time(small));
-      largeTime = Math.min(largeTime, await time(large));
-    }
+    expect(await growthOverSixteenfoldAsync(time, 750)).toBeLessThan(GROWTH_LIMIT);
     // Compared whole, as a diff of it would be long
     expect(markdown === make(12000)).toBe(true);
-    expect(largeTime / smallTime).toBeLessThan(8);
   }, 120000);
 });
 
@@ -8736,8 +8810,7 @@ describe('A page or column break Word puts in a paragraph', () => {
 
   // Many paragraphs, each with a comment on breaks alone at its end. An
   // earlier draft looked for the comment's other items in all the
-  // document's before each break. Four times the paragraphs take about
-  // four times as long, not sixteen
+  // document's before each break.
   test('reads many paragraphs with a comment on breaks alone in linear time', async () => {
     const time = async (paragraphs: number) => {
       const md = Array.from({ length: paragraphs }, (_, i) => 'p' + i + ' {==x==}{>>c<<}').join('\n\n') + '\n';
@@ -8747,9 +8820,7 @@ describe('A page or column break Word puts in a paragraph', () => {
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return await fastestRunAsync(async () => convertDocx(docx));
     };
-    await time(500);
-    const small = await time(2000);
-    expect(await time(8000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Between the halves of a hidden comment Word split, where readHiddenText
@@ -9044,6 +9115,49 @@ function wrapNotesXml(noteType: 'footnotes' | 'endnotes', content: string): stri
 }
 
 describe('DOCX footnote extraction', () => {
+  for (const kind of ['footnote', 'endnote'] as const) {
+    test('keeps ' + kind + ' references numbered zero and minus one when the separators have other IDs', async () => {
+      const doc = wrapDocumentXml('<w:p><w:r><w:t>Body</w:t><w:' + kind + 'Reference w:id="0"/></w:r></w:p>');
+      const notes = '<w:' + kind + 's xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        + '<w:' + kind + ' w:type="separator" w:id="3"><w:p><w:r><w:separator/></w:r></w:p></w:' + kind + '>'
+        + '<w:' + kind + ' w:id="0"><w:p><w:r><w:' + kind + 'Ref/><w:t> First.</w:t>'
+        + '<w:' + kind + 'Reference w:id="-1"/></w:r></w:p></w:' + kind + '>'
+        + '<w:' + kind + ' w:type="normal" w:id="-1"><w:p><w:r><w:t>Second.</w:t></w:r></w:p></w:' + kind + '></w:' + kind + 's>';
+      const { markdown } = await convertDocx(await buildSyntheticDocx(doc, { ['word/' + kind + 's.xml']: notes }));
+      expect(markdown).toContain('Body[^1]');
+      expect(markdown).toContain('[^1]: First.[^2]');
+      expect(markdown).toContain('[^2]: Second.');
+      expect(markdown.includes('notes: endnotes')).toBe(kind === 'endnote');
+    });
+  }
+
+  test('a continuation notice\'s citation leaves the next note its own', async () => {
+    const field = (family: string, title: string) => {
+      const payload = JSON.stringify({
+        citationItems: [{ uris: ['http://zotero.org/users/0/items/' + family.toUpperCase()], itemData: { type: 'book', title, author: [{ family, given: 'A' }], issued: { 'date-parts': [[2020]] } } }],
+        properties: { plainCitation: '(' + family + ' 2020)' },
+      });
+      return '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN ZOTERO_ITEM CSL_CITATION ' + payload.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(' + family + ' 2020)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    };
+    const doc = wrapDocumentXml('<w:p><w:r><w:t>Body</w:t><w:footnoteReference w:id="1"/></w:r></w:p>');
+    const { markdown } = await convertDocx(await buildSyntheticDocx(doc, {
+      'word/footnotes.xml': wrapNotesXml('footnotes', '<w:footnote w:type="continuationNotice" w:id="2"><w:p>' + field('Notice', 'Skipped') + '</w:p></w:footnote>'
+        + '<w:footnote w:id="1"><w:p><w:r><w:t>See </w:t></w:r>' + field('Real', 'Kept') + '</w:p></w:footnote>'),
+    }));
+    expect(markdown).toContain('[@real2020kept]');
+    expect(markdown).not.toContain('notice2020');
+  });
+
+  test('a footnote continuation notice alone leaves an endnote document in endnote mode', async () => {
+    const doc = wrapDocumentXml('<w:p><w:r><w:t>Body</w:t><w:endnoteReference w:id="1"/></w:r></w:p>');
+    const { markdown } = await convertDocx(await buildSyntheticDocx(doc, {
+      'word/footnotes.xml': wrapNotesXml('footnotes', '<w:footnote w:type="continuationNotice" w:id="2"><w:p><w:r><w:t>Continued</w:t></w:r></w:p></w:footnote>'),
+      'word/endnotes.xml': wrapNotesXml('endnotes', '<w:endnote w:id="1"><w:p><w:r><w:t>Note.</w:t></w:r></w:p></w:endnote>'),
+    }));
+    expect(markdown).toContain('notes: endnotes');
+  });
+
   test('extracts footnote references and definitions from DOCX', async () => {
     const docXml = wrapDocumentXml(
       '<w:p><w:r><w:t>Hello world</w:t></w:r>'
@@ -9535,13 +9649,80 @@ describe('Zotero items with the same title and year', () => {
   });
 });
 
+describe('generated Zotero citation keys', () => {
+  const body = (items: object[]) => wrapDocumentXml('<w:p>' + zoteroFieldOf(items) + '</w:p>');
+  const book = (id: number, family: string, title: string, key?: string) =>
+    ({ id, itemData: { id, type: 'book', title, author: [{ family }], 'citation-key': key } });
+
+  test('keeps undated items with no ASCII letters in their surnames in authorYear mode', async () => {
+    const doc = await buildSyntheticDocx(body([book(1, '张', '北'), book(2, '王', '南')]));
+    const result = await convertDocx(doc, 'authorYear');
+    expect(result.markdown).toBe('[@unknown; @unknown2]\n');
+    expect([...parseBibtex(result.bibtex).values()].map(entry => entry.fields.get('title'))).toEqual(['北', '南']);
+  });
+
+  test('reserves a later field’s explicit key before naming the first item', async () => {
+    const doc = await buildSyntheticDocx(body([book(1, 'Smith', 'Survey results'), book(2, 'Doe', 'Prior', 'smithsurvey')]));
+    const result = await convertDocx(doc);
+    expect(result.markdown).toBe('[@smithsurvey2; @smithsurvey]\n');
+    expect(parseBibtex(result.bibtex).get('smithsurvey')?.fields.get('title')).toBe('Prior');
+  });
+
+  test('a new field citing an item the stored bibliography has, by its Zotero URI, cites that entry', async () => {
+    const uri = 'http://zotero.org/users/1/items/SURVEY01';
+    const bibtex = '@book{smithsurvey,\n  title = {Survey results},\n  zotero-uri = {' + uri + '}\n}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    zip.file('word/document.xml', wrapDocumentXml('<w:p>' + zoteroFieldOf([{ id: 1, uris: [uri], itemData: { id: 1, type: 'book', title: 'Survey results', author: [{ family: 'Smith' }] } }]) + '</w:p>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(result.markdown).toContain('[@smithsurvey]');
+    expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smithsurvey']);
+  });
+
+  test('finds a stored entry by a URI any of the item\'s fields lists', async () => {
+    const [u0, u1] = ['http://zotero.org/users/1/items/OLD00001', 'http://zotero.org/users/1/items/NEW00001'];
+    const bibtex = '@book{smith2020,\n  title = {Survey},\n  zotero-uri = {' + u0 + '}\n}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    const rich = { id: 1, uris: [u1], itemData: { id: 1, type: 'book', title: 'Survey', author: [{ family: 'Smith' }], issued: { 'date-parts': [[2020]] }, publisher: 'P', abstract: 'Long' } };
+    const poor = { id: 1, uris: [u1, u0], itemData: { id: 1, type: 'book', title: 'Survey' } };
+    zip.file('word/document.xml', wrapDocumentXml('<w:p>' + zoteroFieldOf([poor]) + '</w:p><w:p>' + zoteroFieldOf([rich]) + '</w:p>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'authorYear');
+    expect(result.markdown).toBe('[@smith2020]\n\n[@smith2020]\n');
+    expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smith2020']);
+  });
+
+  test('gives another item no numeric key a stored entry\'s URI already gave', async () => {
+    const uri = 'http://zotero.org/users/1/items/FIRST001';
+    const bibtex = '@book{1,\n  title = {First},\n  zotero-uri = {' + uri + '}\n}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    const first = { id: 1, uris: [uri], itemData: { id: 1, type: 'book', title: 'First' } };
+    const second = { id: 2, uris: ['http://zotero.org/users/1/items/SECOND01'], itemData: { id: 2, type: 'book', title: 'Second', 'citation-key': '1' } };
+    zip.file('word/document.xml', wrapDocumentXml('<w:p>' + zoteroFieldOf([first, second]) + '</w:p>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'numeric');
+    const keys = /\[@(\w+); @(\w+)\]/.exec(result.markdown);
+    expect(keys?.[1]).toBe('1');
+    expect(keys?.[2]).not.toBe('1');
+  });
+
+  test.each(['authorYearTitle', 'numeric'] as const)('a new field cannot cite an unrelated stored entry in %s mode', async format => {
+    const key = format === 'numeric' ? '1' : 'smithsurvey';
+    const bibtex = '@book{' + key + ', title={Uncited}}\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.', { bibtex })).docx);
+    zip.file('word/document.xml', body([book(1, 'Smith', 'Survey results')]));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), format);
+    const assigned = format === 'numeric' ? '2' : 'smithsurvey2';
+    expect(result.markdown).toContain('[@' + assigned + ']');
+    const entries = parseBibtex(result.bibtex);
+    expect(entries.get(key)?.fields.get('title')).toBe('Uncited');
+    expect(entries.get(assigned)?.fields.get('title')).toBe('Survey results');
+  });
+});
+
 describe('Zotero citation keys no citation can cite', () => {
   const body = (field: string) => wrapDocumentXml('<w:p><w:r><w:t xml:space="preserve">x </w:t></w:r>' + field + '</w:p>');
   const fieldOf = (itemData: object) => zoteroFieldOf([{ id: 1, uris: ['http://zotero.org/users/1/items/AAAAAAA1'], itemData: { id: 1, ...itemData } }]);
 
   // Import keeps an item's stored key even where no citation reads it whole:
-  // a key it made in its place could be the key of another item's entry in
-  // the stored .bib, or empty
+  // a generated key would lose the link to its original entry.
   test('cites an item by its stored key where the key import would make is a stored entry\'s', async () => {
     const customXml = '<?xml version="1.0"?>'
       + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
@@ -9555,7 +9736,7 @@ describe('Zotero citation keys no citation can cite', () => {
     expect([...parseBibtex(result.bibtex).keys()]).toEqual(['smith2020test', 'bad`key']);
   });
 
-  test('cites an undated item by its stored key where import would make it no key', async () => {
+  test('cites an undated item by its stored key where import would use the fallback', async () => {
     const field = fieldOf({ type: 'book', title: 'T', author: [{ family: '张' }], 'citation-key': 'a`b' });
     const result = await convertDocx(await buildSyntheticDocx(body(field)), 'authorYear');
     expect(result.markdown).toBe('x [@a`b]\n');
@@ -10395,8 +10576,8 @@ describe('Word text that reads as Markdown', () => {
     'a ==== b',
     // A citation whose items export gives back otherwise
     '[@a; see_also_x]', '[@a;@b]',
-    // Export runs a prefix's spaces together, and keeps one locator and one
-    // - for each key
+    // Export runs a prefix's spaces together. The other two are plain Word
+    // text without a field or a missing-key note.
     '[@a; see  also @b]', '[@a, p. 1; @a, p. 2]', '[-@a; @a]', '[@a; see  also @b](b)',
     // One before a ( in brackets, whose ] closed the outer [ as a link's
     '[[@a,p. 2](https://e.com)]',
@@ -10722,18 +10903,15 @@ describe('Word text that reads as Markdown', () => {
     const time = (n: number) => {
       return fastestRun(() => buildMarkdown([{ type: 'text', text: '[@a'.repeat(n) + ']', commentIds: new Set(), formatting: DEFAULT_FORMATTING }], new Map()));
     };
-    const small = time(5000);
-    expect(time(20000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('reads the keys of deleted text of many [ in linear time', () => {
-    // Four times the text takes about four times as long, not sixteen
     const time = (n: number) => {
       const revision = { type: 'deletion' as const, author: 'A', date: '' };
       return fastestRun(() => buildMarkdown([{ type: 'text', text: '['.repeat(n) + '@a]', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision }], new Map()));
     };
-    const small = time(20000);
-    expect(time(80000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('writes a Word comment with a long indent on a line in linear time', () => {
@@ -10743,8 +10921,7 @@ describe('Word text that reads as Markdown', () => {
       const comments = new Map([['1', { author: 'A', text: 'note\n' + ' '.repeat(n) + 'x', date: '' }]]);
       return fastestRun(() => buildMarkdown([{ type: 'text', text: 'anchor', commentIds: new Set(['1']), formatting: DEFAULT_FORMATTING }], comments));
     };
-    const small = time(16000);
-    expect(time(64000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test.each([
@@ -10809,17 +10986,14 @@ describe('Word text that reads as Markdown', () => {
 
   test('writes a paragraph of many links in linear time', () => {
     // Each run read whether the Markdown before it ended a line, which
-    // copied it, as it ended with a link's concatenated syntax. Eight times
-    // the links take about eight times as long, not sixty-four, however
-    // fast the machine is.
+    // copied it, as it ended with a link's concatenated syntax.
     const time = (links: number) => {
       const items = Array.from({ length: links }, (_, k) => [
         { type: 'text', text: 't' + k, href: 'https://e.com/' + k, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING } },
         { type: 'text', text: ' ', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING } }]).flat();
       return fastestRun(() => buildMarkdown(items as ContentItem[], new Map()));
     };
-    const small = time(10000);
-    expect(time(80000) / small).toBeLessThan(16);
+    expect(growthOverSixteenfold(time, 5000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('escapes many paragraphs in linear time', () => {
@@ -10934,16 +11108,13 @@ describe('Word text that reads as Markdown', () => {
   });
 
   test('reads a long comment body for == once over the many paragraphs of its range', () => {
-    // Each paragraph the range ended in would read the body. Four times the
-    // paragraphs and body take about four times as long, not sixteen,
-    // however fast the machine is.
+    // Each paragraph the range ended in would read the body.
     const time = (n: number) => {
       const body = 'c'.repeat(40 * n) + '==';
       const items = Array.from({ length: n }, () => [{ type: 'para' }, { type: 'text', text: 'a==b', commentIds: new Set(['0']), formatting: DEFAULT_FORMATTING }]).flat();
       return fastestRun(() => expect(buildMarkdown(items as ContentItem[], new Map([['0', { author: 'A', text: body, date: '' }]]))).toEndWith('a\\==b{/1}\n{#1>>@A | ' + body + '<<}'));
     };
-    const small = time(10000);
-    expect(time(40000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   const fence = '$' + '$';
@@ -10992,16 +11163,13 @@ describe('Word text that reads as Markdown', () => {
 
   test('escapes a paragraph with many display equations in linear time', () => {
     // The runs before each equation would read the paragraph from it to its
-    // end for ==, and the runs after it read it from its start. Four times
-    // the equations take about four times as long, not sixteen, however
-    // fast the machine is.
+    // end for ==, and the runs after it read it from its start.
     const time = (n: number) => {
       const run = (text: string) => ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING });
       const items = [...Array.from({ length: n }, () => [run('a==b'), { type: 'math', latex: 'x', display: true, inParagraph: true, commentIds: new Set() }]).flat(), run('c==d')];
       return fastestRun(() => expect(buildMarkdown(items as ContentItem[], new Map())).toStartWith('a\\==b\n' + fence + '\nx\n' + fence + 'a\\==b\n'));
     };
-    const small = time(5000);
-    expect(time(20000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('escapes bold text with math in it for the syntax in its paragraph alone', async () => {
@@ -11048,15 +11216,12 @@ describe('Word text that reads as Markdown', () => {
   }, 30000);
 
   test('reads a long run of citations for tags in linear time', () => {
-    // Each citation's search for a < read the run to its end. Four times
-    // the citations take about four times as long, not sixteen, however
-    // fast the machine is.
+    // Each citation's search for a < read the run to its end.
     const time = (n: number) => {
       const text = '[@a] '.repeat(n);
       return fastestRun(() => expect(buildMarkdown([{ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING }], new Map(), { citationKeys: new Set(['a']) })).toBe(text.trimEnd()));
     };
-    const small = time(50000);
-    expect(time(200000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 12500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('escapes a long run of [ in linear time', () => {
@@ -11632,7 +11797,7 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     // Before a note's reference, which export reads as link text, as in
     // a highlight, and before what footnoteRefRule reads no note's
     // reference in, or one to a note the document doesn't define, which
-    // export gives an empty note, which import writes no definition of
+    // export writes as text, which import escapes
     ['text before a note\'s reference', 'S [see @roe2019][^1] e.\n\n[^1]: n', '', 'S [see @roe2019]^ e.'],
     ['text before a note\'s reference, in a highlight', 'S ==[see @roe2019][^1]== e.\n\n[^1]: n', '', 'S [see @roe2019]^ e.'],
     // Word's literal text before a note's reference, where the bibliography
@@ -11640,14 +11805,14 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['escaped text before a note\'s reference', 'S \\[see @roe2019\\][^1] e.\n\n[^1]: n', 'S [see @roe2019][^1] e.\n\n[^1]: n', 'S [see @roe2019]^ e.'],
     ['text before a ^ alone', 'S [see @roe2019][^] e.\n\n[^1]: n', 'S \\[see @roe2019]\\[^] e.', 'S [see @roe2019][^] e.'],
     ['text before a ^ and a label no note can have', 'S [see @roe2019][^not a note] e.', 'S \\[see @roe2019]\\[^not a note] e.', 'S [see @roe2019][^not a note] e.'],
-    ['text before a note\'s reference the document defines no note for', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S [see @roe2019][^1] e.', 'S [see @roe2019]^ e.'],
+    ['text before a note\'s reference the document defines no note for', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S \\[see @roe2019]\\[^undefined] e.', 'S [see @roe2019][^undefined] e.'],
     // Before a reference link to a label a quote defines, which a note has
     // too, in the text and in a note's, which export reads as a link
     ['link text before a label a note has too', 'S [see @roe2019][^1] e.\n\n> [^1]: https://e.org\n\n[^1]: n', 'S [see @roe2019](https://e.org) e.', 'S ⟨see @roe2019⟩ e.'],
     ['link text before a label a note has too, in a note', 'S x[^2] e.\n\n[^2]: m [see @roe2019][^1].\n\n> [^1]: https://e.org\n\n[^1]: n', 'S x[^2] e.\n\n[^2]: m [see @roe2019](https://e.org).', 'S x^ e.'],
     // In a grid table's cell
     ['text before a note\'s reference in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '[see @roe2019]^'],
-    ['text before a label a note has too, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n> [^1]: https://e.org\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '[see @roe2019]^'],
+    ['link text before a label a note has too, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n> [^1]: https://e.org\n\n[^1]: n', '+-------------------------------+\n| [see @roe2019](https://e.org) |\n+-------------------------------+', '⟨see @roe2019⟩'],
     // In a link's text, which a citation would take out of the link, where
     // markdown-it scans it for its ], as a link in it, which makes the link none
     ['link text before a note\'s reference in a link', 'S [link [see @roe2019][^1]](https://e.org) e.\n\n[^1]: n', 'S [link \\[see @roe2019\\][^1]](https://e.org) e.\n\n[^1]: n', 'S ⟨link [see @roe2019]^⟩ e.'],
@@ -13117,8 +13282,7 @@ describe('HTML around a table in its block', () => {
     ['that leaves HTML, with [s and no ] on each line', true, (i: number) => 'line ' + i + ' [a [b [c [d'],
   ])('writes many lines of HTML after a table %s in linear time', async (_name, tracked, line) => {
     // Each line's escape indexed all the lines after it, even for a table
-    // that kept the HTML. Four times the lines take about four times as
-    // long, not sixteen, however fast the machine is.
+    // that kept the HTML.
     const time = async (lines: number) => {
       const md = '<div>\n<table><tr><td>XX</td><td>b</td></tr></table>\n' + Array.from({ length: lines }, (_, i) => line(i)).join('\n') + '\n</div>\n';
       const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
@@ -13127,9 +13291,7 @@ describe('HTML around a table in its block', () => {
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return await fastestRunAsync(async () => convertDocx(docx));
     };
-    await time(500);
-    const small = await time(2000);
-    expect(await time(8000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('puts the HTML around many tables back in linear time', async () => {
@@ -13147,8 +13309,7 @@ describe('HTML around a table in its block', () => {
       }
       return fastestRun(() => expect(buildMarkdown(content, new Map(), { tableHtmlAroundMapping: around, tableFormatMapping: formats }).match(/<div>/g)?.length).toBe(count));
     };
-    time(1000);
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('puts the HTML around many tables alike back in linear time', async () => {
@@ -13165,8 +13326,7 @@ describe('HTML around a table in its block', () => {
       }
       return fastestRun(() => expect(buildMarkdown(content, new Map(), { tableHtmlAroundMapping: around, tableFormatMapping: formats }).match(/<div>/g)?.length).toBe(count));
     };
-    time(1000);
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('warns of no HTML kept around a table in a list item, which is dropped', async () => {
@@ -13321,6 +13481,18 @@ describe('Tabs', () => {
     expect(strip((await convertDocx(docx)).markdown)).toBe(md);
   });
 
+  test.each([
+    ['a paragraph', 'Name\tAmount', 'word/document.xml'],
+    ['a note', 'T.[^1]\n\n[^1]: Name\tAmount', 'word/footnotes.xml'],
+    ['a comment', '{==x==}{>>@A (2024-01-15 10:30) | Name\tAmount<<}', 'word/comments.xml'],
+  ])('keeps a positional tab in %s as a tab', async (_name, md, part) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const xml = await zip.file(part)!.async('string');
+    expect(xml).toContain('<w:tab/>');
+    zip.file(part, xml.replace('<w:tab/>', '<w:ptab w:alignment="right" w:relativeTo="margin" w:leader="dot"/>'));
+    expect(strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown)).toBe(md);
+  });
+
   test('keeps a tab in a citation Markdown writes as text', async () => {
     const { docx } = await convertMdToDocx('T [@missing, p.\t2].');
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
@@ -13365,6 +13537,29 @@ describe('Hyphens, symbols and carriage returns', () => {
       expect(xml).toContain('<' + element + '/>');
       expect(strip((await convertDocx(docx)).markdown)).toBe(text);
     }
+  });
+
+  test('reads just the first supported choice or fallback of alternate content', async () => {
+    const run = (text: string) => '<w:r><w:t>' + text + '</w:t></w:r>';
+    const alternatives = (choices: string, fallback = '') => '<alt:AlternateContent>' + choices
+      + (fallback ? '<alt:Fallback>' + fallback + '</alt:Fallback>' : '') + '</alt:AlternateContent>';
+    const choice = (text: string) => '<alt:Choice Requires="ext">' + text + '</alt:Choice>';
+    const unsupported = '<alt:Choice xmlns:ext="urn:unknown" Requires="ext">' + run('unused') + '</alt:Choice>';
+    const xml = wrapDocumentXml('<w:p xmlns:alt="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+      + ' xmlns:ext="http://schemas.microsoft.com/office/word/2010/wordml">'
+      + alternatives(unsupported + choice(run('North')) + choice(run('East')), run('South'))
+      + '<w:r>' + alternatives(choice('<w:tab/><w:t>West</w:t>'), '<w:t>East</w:t>') + '</w:r>'
+      + alternatives(unsupported, run('!')) + alternatives(unsupported) + '</w:p>');
+    expect(strip((await convertDocx(await buildSyntheticDocx(xml))).markdown)).toBe('North\tWest!');
+  });
+
+  test('keeps the text of a Word drawing with a legacy text box fallback exactly once', async () => {
+    const box = '<w:txbxContent><w:p><w:r><w:t>Label</w:t></w:r></w:p></w:txbxContent>';
+    const xml = wrapDocumentXml('<w:p><w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+      + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml">'
+      + '<mc:Choice Requires="wps"><w:drawing><wps:txbx>' + box + '</wps:txbx></w:drawing></mc:Choice>'
+      + '<mc:Fallback><w:pict><v:textbox>' + box.replace('Label', 'Old label') + '</v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>');
+    expect(strip((await convertDocx(await buildSyntheticDocx(xml))).markdown)).toBe('Label');
   });
 
   test('reads a Symbol font character as the Unicode one it shows', async () => {
@@ -13450,6 +13645,26 @@ describe('Table alignment', () => {
     const markdown = async (width: number) => (await convertDocx(docx, 'authorYearTitle', { pipeTableMaxLineWidth: width })).markdown;
     expect(await markdown(17)).toContain('| :---: | :---: |');
     expect(await markdown(16)).not.toContain('| :---: | :---: |');
+  });
+
+  test.each([
+    ['the body', 'word/document.xml'],
+    ['a note', 'word/footnotes.xml'],
+  ])('keeps wrapped rows and cells in their columns in %s', async (_name, part) => {
+    const table = '| Name | Count |\n| :--- | ---: |\n| Pine | 12 |\n| Oak | 34 |';
+    const md = part === 'word/document.xml' ? table : 'T.[^1]\n\n[^1]: Trees\n\n    ' + table.replaceAll('\n', '\n    ');
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const xml = await zip.file(part)!.async('string');
+    const control = (content: string) => '<w:sdt><w:sdtPr><w:alias w:val="Trees"/></w:sdtPr><w:sdtContent>' + content + '</w:sdtContent></w:sdt>';
+    const custom = (content: string) => '<w:customXml w:uri="urn:trees" w:element="tree">' + content + '</w:customXml>';
+    const wrapped = xml.replace(/<w:tr>[\s\S]*?<\/w:tr>/g, row => {
+      if (row.includes('Pine')) return control(custom(row));
+      if (row.includes('Oak')) return row.replace(/<w:tc>[\s\S]*?<\/w:tc>/, cell => custom(control(cell)));
+      return row;
+    });
+    expect(wrapped.match(/<w:sdtContent>/g)).toHaveLength(2);
+    zip.file(part, wrapped);
+    expect(strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown)).toBe(md + '\n');
   });
 
   test('reads the alignment of a cell\'s paragraphs in a content control', async () => {
@@ -15356,13 +15571,9 @@ describe('Line ends of raw HTML in Word', () => {
     expect(strip((await convertDocx(await docxOf(4))).markdown)).toBe('A.\n\n<span\ntitle="a">**<span\ntitle="a">**<span\ntitle="a">**<span\ntitle="a">**\n\nB.\n');
     const time = async (n: number) => {
       const docx = await docxOf(n);
-      const start = performance.now();
-      await extractDocumentContent(docx, [], new Map());
-      return performance.now() - start;
+      return fastestRunAsync(() => extractDocumentContent(docx, [], new Map()));
     };
-    await time(4000);
-    const small = Math.min(await time(4000), await time(4000));
-    expect(Math.min(await time(32000), await time(32000)) / small).toBeLessThan(16);
+    expect(await growthOverSixteenfoldAsync(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Whose line end after the backslash, which the text box's paragraph read
@@ -15434,15 +15645,13 @@ describe('Line ends of raw HTML in Word', () => {
         { type: 'text', text: '\\\n', commentIds: new Set(), formatting: DEFAULT_FORMATTING },
         { type: 'text', text: '<span>x</span>'.repeat(n), commentIds: new Set(), formatting: DEFAULT_FORMATTING },
       ];
-      const start = performance.now();
-      const markdown = buildMarkdown(items, new Map());
-      expect(markdown.slice(0, 19)).toBe('- A\\\n<span>x</span>');
-      expect(markdown.trimEnd().endsWith('<span>x</span>'.repeat(4))).toBe(true);
-      return performance.now() - start;
+      return fastestRun(() => {
+        const markdown = buildMarkdown(items, new Map());
+        expect(markdown.slice(0, 19)).toBe('- A\\\n<span>x</span>');
+        expect(markdown.trimEnd().endsWith('<span>x</span>'.repeat(4))).toBe(true);
+      });
     };
-    time(8000);
-    const small = Math.min(time(8000), time(8000));
-    expect(Math.min(time(64000), time(64000)) / small).toBeLessThan(16);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test.each([
@@ -15747,6 +15956,19 @@ describe('parseBlockquoteLevel', () => {
   });
 });
 
+test('a quote paragraph indented by a huge amount writes at most 64 levels of >, which export reads back', async () => {
+  // The indent sets the level, and each level is a "> " at each line
+  const para = (style: string) => '<w:p><w:pPr><w:pStyle w:val="' + style + '"/><w:ind w:left="99999999"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
+  const docx = await buildSyntheticDocx(wrapDocumentXml(para('Quote') + para('GitHub')));
+  const { markdown } = await convertDocx(docx);
+  const deepest = Math.max(...markdown.split('\n').map(line => (line.match(/^(?:> ?)+/)?.[0].replace(/ /g, '').length ?? 0)));
+  expect(deepest).toBe(64);
+  expect(markdown.length).toBeLessThan(2000);
+  // Export keeps the text at that depth, as past markdown-it's nesting it drops it
+  const { docx: again } = await convertMdToDocx(markdown);
+  expect((await convertDocx(again)).markdown.match(/x/g)).toHaveLength(2);
+});
+
 describe('parseAlertType', () => {
   test('parses GitHub alert style names', () => {
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'GitHubNote' } }])).toBe('note');
@@ -15759,6 +15981,25 @@ describe('parseAlertType', () => {
   test('returns undefined for non-alert styles', () => {
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'GitHub' } }])).toBeUndefined();
     expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': 'Normal' } }])).toBeUndefined();
+  });
+
+  // A .docx names its styles, and one named constructor threw on import
+  test('returns undefined for a style named as an object property', () => {
+    for (const name of ['constructor', '__proto__', 'toString']) {
+      expect(parseAlertType([{ 'w:pStyle': [], ':@': { '@_w:val': name } }])).toBeUndefined();
+    }
+  });
+
+  test('reads no quote from a paragraph whose style is named as an object property', async () => {
+    // Its inherited Object.prototype property read as an alert's style
+    const { docx } = await convertMdToDocx('Plain text.\n');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace(/(<w:p\b[^>]*>)(<w:r>)/, '$1<w:pPr><w:pStyle w:val="constructor"/></w:pPr>$2'));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).not.toContain('>');
+    expect(markdown).toContain('Plain text.');
   });
 });
 
@@ -16474,9 +16715,7 @@ describe('An alert whose first paragraph holds spaces or tabs alone', () => {
         for (let k = 0; k < 3; k++) parseMd(md);
       });
     };
-    time(500);
-    const small = time(500);
-    expect(time(2000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('keeps a no-break space on the marker\'s line, which import keeps', async () => {
@@ -16885,9 +17124,14 @@ describe('a line of display math that would start a Markdown block', () => {
       zip.file('word/document.xml', xml.replace(/<m:eqArr>[\s\S]*<\/m:eqArr>/, () => '<m:eqArr>' + Array.from({ length: n }, () => row.replace(/w:id="\d+"/g, () => 'w:id="' + id++ + '"')).join('') + '</m:eqArr>'));
       return zip.generateAsync({ type: 'uint8array' });
     };
-    const [small, large] = [await withRows(8000), await withRows(32000)];
-    expect((await convertDocx(small)).markdown.split('x &= {++a++} {++b++} {++c++}')).toHaveLength(8001);
-    expect(await fastestRunAsync(() => convertDocx(large)) / await fastestRunAsync(() => convertDocx(small))).toBeLessThan(8);
+    const time = async (n: number) => {
+      const docx = await withRows(n);
+      let markdown = '';
+      const ms = await fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
+      expect(markdown.split('x &= {++a++} {++b++} {++c++}')).toHaveLength(n + 1);
+      return ms;
+    };
+    expect(await growthOverSixteenfoldAsync(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 120_000);
 
   // Rows of an equation from Word that start as Markdown blocks do, among
@@ -17374,8 +17618,7 @@ describe('A highlight on inline math', () => {
       ];
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test.each([
@@ -17394,8 +17637,7 @@ describe('A highlight on inline math', () => {
       ];
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -19318,10 +19560,6 @@ describe('Track changes (CriticMarkup)', () => {
     test('writes many tracked marks in linear time', () => {
       // Each read the content on its sides through all the others, moved
       // all the content after it, and read all the Markdown before it.
-      // Eight times the marks take about eight times as long, not
-      // sixty-four, however fast the machine is, where a bound on the time
-      // failed on slower runners. The fastest of three runs, which a pause
-      // for garbage collection doesn't slow.
       const revision = { type: 'deletion' as const, author: 'A', date: '' };
       const contentOf = (marks: number) => {
         const content: ContentItem[] = [];
@@ -19342,14 +19580,12 @@ describe('Track changes (CriticMarkup)', () => {
         return fastest;
       };
       expect(buildMarkdown(contentOf(3), new Map())).toStartWith('a0{--\n\n--}a1{--\n\n--}a2');
-      const large = time(64000);
-      expect(large / time(8000)).toBeLessThan(24);
+      expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
     }, 30000);
 
     test('escapes the lines of a deletion of many paragraphs in linear time', () => {
       // Each line after a tracked break in the deletion's one run was read
-      // to the run's end. Eight times the paragraphs take about eight times
-      // as long, not sixty-four, however fast the machine is.
+      // to the run's end.
       const revision = { type: 'deletion' as const, author: 'A', date: '' };
       const time = (paragraphs: number) => {
         const content: ContentItem[] = [];
@@ -19359,8 +19595,7 @@ describe('Track changes (CriticMarkup)', () => {
         }
         return fastestRun(() => buildMarkdown(content, new Map()));
       };
-      const small = time(4000);
-      expect(time(32000) / small).toBeLessThan(16);
+      expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
     }, 30000);
 
     test.each([
@@ -19889,6 +20124,19 @@ describe('Missing citation keys', () => {
   });
 
   test.each([
+    // Previously exported forms with a locator at the first item
+    'P [@a, p. 2; @a] Q',
+    // And as it wrote one before, at each
+    'P [@a, p. 2; @a, p. 2] Q',
+  ])('reads Word\'s text %s, of a missing key cited again, as a citation', async (text) => {
+    // With the note export writes of the key
+    const note = 'Citation data for @a was not found in the bibliography file.';
+    const para = (t: string) => '<w:p><w:r><w:t xml:space="preserve">' + t + '</w:t></w:r></w:p>';
+    const docx = await buildSyntheticDocx(wrapDocumentXml(para(text) + para(note)));
+    expect((await convertDocx(docx)).markdown.trim()).toBe(text + '\n\n' + note);
+  });
+
+  test.each([
     // Which export writes as a space, as Word shows it, where import reads
     // the line end in Word's text as one, after which it read no citation
     ['with a line end in its key', 'P [@a\nb] Q', 'P [@a b] Q\n\nCitation data for @a b was not found in the bibliography file.\n'],
@@ -20341,12 +20589,17 @@ describe('Tracked formatting changes', () => {
     expect(trackedFormatChanges(wrapDocumentXml('<w:p>' + text + run('<w:b/>', 'a') + '</w:p>'))).toEqual([]);
   });
 
-  test('doesn\'t count one in a text box, which import doesn\'t read and Word writes twice', () => {
-    const inBox = '<w:p>' + run('<w:b/>' + record('rPrChange', 'Box', '<w:rPr/>'), 'boxed') + '</w:p>';
-    const textBox = '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>' + inBox + '</w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
-      + '<mc:Fallback><w:pict><v:textbox><w:txbxContent>' + inBox + '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
-    const xml = wrapDocumentXml('<w:p>' + textBox + run('<w:b/>' + record('rPrChange', 'Alice', '<w:rPr/>'), 'a') + '</w:p><w:p><w:r><w:txbxContent/></w:r>' + run('<w:b/>' + record('rPrChange', 'Bob', '<w:rPr/>'), 'b') + '</w:p>');
-    expect(trackedFormatChanges(xml)).toEqual(['Alice', 'Bob']);
+  test('counts one in a text box import reads, once, though Word writes the box twice', () => {
+    const inBox = (author: string) => '<w:p>' + run('<w:b/>' + record('rPrChange', author, '<w:rPr/>'), 'boxed') + '</w:p>';
+    const textBox = '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>' + inBox('Box') + '</w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
+      + '<mc:Fallback><w:pict><v:textbox><w:txbxContent>' + inBox('Copy') + '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+    // A drawing's box outside alternate content, which import reads too,
+    // and a legacy picture's, which it doesn't
+    const direct = '<w:r><w:drawing><wps:txbx><w:txbxContent>' + inBox('Direct') + '</w:txbxContent></wps:txbx></w:drawing></w:r>';
+    const legacy = '<w:r><w:pict><v:textbox><w:txbxContent>' + inBox('Legacy') + '</w:txbxContent></v:textbox></w:pict></w:r>';
+    const xml = wrapDocumentXml('<w:p>' + textBox + run('<w:b/>' + record('rPrChange', 'Alice', '<w:rPr/>'), 'a') + '</w:p><w:p><w:r><w:txbxContent/></w:r>'
+      + run('<w:b/>' + record('rPrChange', 'Bob', '<w:rPr/>'), 'b') + '</w:p><w:p>' + direct + legacy + '</w:p>');
+    expect(trackedFormatChanges(xml)).toEqual(['Box', 'Alice', 'Bob', 'Direct']);
   });
 
   test('counts a section break\'s, but not the last section\'s, which export keeps from a template', () => {
@@ -20388,9 +20641,6 @@ describe('Tracked formatting changes', () => {
     }
   });
 
-  // Records with a run each, and a section break's in a paragraph each, at
-  // 16,000 and at 64,000, and as many in text boxes, or after the last
-  // paragraph's properties: linear work takes 4 times as long at 64,000
   test.each([
     ['runs', (n: number) => ('<w:p>' + run('<w:b/>' + record('rPrChange', 'A', '<w:rPr/>'), 'a') + '</w:p>').repeat(n)],
     ['section breaks', (n: number) => ('<w:p><w:pPr><w:sectPr>' + record('sectPrChange', 'A', '<w:sectPr/>') + '</w:sectPr></w:pPr></w:p>').repeat(n)],
@@ -20398,10 +20648,11 @@ describe('Tracked formatting changes', () => {
     ['the last section', (n: number) => '<w:sectPr>' + record('sectPrChange', 'A', '<w:sectPr/>').repeat(n) + '</w:sectPr>'],
     ['an unclosed comment', (n: number) => '<!-- ' + '<w:rPrChange>'.repeat(n)],
   ])('counts many in %s in linear time', (_, body) => {
-    const [small, large] = [16000, 64000].map(n => wrapDocumentXml(body(n)));
-    const [smallTime, largeTime] = [fastestRun(() => trackedFormatChanges(small)), fastestRun(() => trackedFormatChanges(large))];
-    expect(largeTime).toBeLessThan(2000);
-    expect(largeTime).toBeLessThan(8 * smallTime + 100);
+    const time = (n: number) => {
+      const input = wrapDocumentXml(body(n));
+      return fastestRun(() => trackedFormatChanges(input));
+    };
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -21458,6 +21709,20 @@ describe('round-trip regression: an image\'s alt text', () => {
   /** The alt text of the document's image, as Word's descr has it */
   const descr = async (docx: Uint8Array) => /descr="([^"]*)"/.exec(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))?.[1];
 
+  test.each([true, false])('keeps an image inside a text box once, with its own alt text (alternate content: %s)', async (alternate) => {
+    const zip = await JSZip.loadAsync(await toWord('![Map](image.png){width=100 height=100}'));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace(/<w:drawing>.*?<\/w:drawing>/s, picture =>
+      (alternate ? '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+        + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps">' : '')
+      + '<w:drawing xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wp:anchor><wp:docPr name="Box" descr="Outer"/><a:graphic><a:graphicData><wps:wsp><wps:txbx>'
+      + '<w:txbxContent><w:p><w:r><w:t>Label</w:t>' + picture + '</w:r></w:p></w:txbxContent>'
+      + '</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>' + (alternate ? '</mc:Choice></mc:AlternateContent>' : '')));
+    const md = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
+    expect(md).toContain('Label');
+    expect(md.match(/!\[.*?\]/g)).toEqual(['![Map]']);
+  });
+
   test.each([
     ['a $', 'a $b', 'a \\$b', ' x$ y'],
     ['an ==', 'a ==b', 'a \\==b', ' c==d'],
@@ -21948,6 +22213,20 @@ describe('round-trip regression: linked images', () => {
 });
 
 describe('round-trip regression: text before an image that its alt text closes', () => {
+  test('escapes alt text even when it uses every private-use character in the BMP', () => {
+    const chars = Array.from({ length: 6400 }, (_, i) => String.fromCharCode(0xE000 + i)).join('');
+    expect(imageAltMarkdown(chars + '<a>\r\n').slice(chars.length)).toBe('\\<a>&#13;&#10;');
+    expect(imageAltMarkdown('\\\uE000\\<\n')).toBe('\\\uE000\\\\\\<&#10;');
+  });
+
+  test('escapes a long run of backslashes in image alt text in linear time', () => {
+    const time = (n: number) => {
+      const alt = '\\'.repeat(n) + 'x<a>';
+      return fastestRun(() => expect(imageAltMarkdown(alt)).toEndWith('x\\<a>'));
+    };
+    expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   // Minimal 1x1 white PNG (67 bytes)
   const TINY_PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIABQAB' +
@@ -22179,6 +22458,35 @@ describe('round-trip regression: images export cannot embed', () => {
     const { markdown, warnings } = await roundTrip(md);
     expect(markdown).toBe(md + '\n');
     expect(warnings.some(w => w.includes(warning))).toBe(true);
+  });
+
+  test('hides at most 16 million characters of such Markdown, as a reference image writes its definition at each use', async () => {
+    const long = 'w'.repeat(100_000);
+    const md = '![a]'.repeat(200) + '\n\n[a]: http://x/' + long + ' "' + long + '"\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(17_000_000);
+    expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
+  test('charges a reference image in a caption, whose Markdown the caption shows as text, against the same budget', async () => {
+    const md = '| V |\n|---|\n| 3 |\n\n: S ![a] {#tbl-x}\n\n'.repeat(600) + '[a]: http://x/' + 'w'.repeat(40_000) + '\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(18_000_000);
+    expect(warnings.filter(w => w.includes('leave no Markdown in Word'))).toHaveLength(1);
+  });
+
+  test('makes a reference image\'s Markdown only when export writes it, as each use holds its definition\'s title, escaped', () => {
+    const tokens = parseMd('![a] ![a]\n\n[a]: x.png "t\\\\"\n');
+    const images = tokens.flatMap(token => token.runs ?? []).filter(run => run.type === 'image');
+    expect(images).toHaveLength(2);
+    for (const image of images) {
+      expect(typeof image.imageSource).toBe('function');
+      expect((image.imageSource as () => string)()).toBe('![a](x.png "t\\\\")');
+    }
   });
 
   test('keeps an image whose file cannot be read', async () => {
@@ -22613,9 +22921,12 @@ describe('Markdown across Word runs', () => {
   });
 
   test.each([['[@a', 'b]'], ['[see ', 'x @a]'], ['https://', 'e']])('escapes runs of %j and struck %j in linear time', (text, struck) => {
-    const items = Array.from({ length: 32000 }, (_, k) => (
-      { type: 'text', text: k % 2 ? struck : text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, strikethrough: k % 2 === 1 } }));
-    expect(fastestRun(() => buildMarkdown(items as ContentItem[], new Map()))).toBeLessThan(3000);
+    const time = (n: number) => {
+      const items = Array.from({ length: n }, (_, k) => (
+        { type: 'text', text: k % 2 ? struck : text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, strikethrough: k % 2 === 1 } }));
+      return fastestRun(() => buildMarkdown(items as ContentItem[], new Map()));
+    };
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -23370,7 +23681,8 @@ describe('Highlights across runs', () => {
     // with its closer as text, as http://== b\==
     const markdown = buildMarkdown([{ type: 'para' }, ...items] as ContentItem[], new Map()).trim();
     expect(markdown).toBe(md);
-    expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()).toBe(md);
+    const definition = markdown.includes('[^1]') ? '\n\n[^1]: n' : '';
+    expect((await convertDocx((await convertMdToDocx(markdown + definition)).docx)).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()).toBe(md + definition);
   });
 
   const yellow = '<w:highlight w:val="yellow"/>';
@@ -24044,9 +24356,12 @@ describe('Links of more than one run', () => {
   test('merges the runs of a link in linear time', () => {
     // Each merge read whether the text so far ended with a line break,
     // which flattened it
-    const items: ContentItem[] = Array.from({ length: 48000 }, () => (
-      { type: 'text', text: 'a'.repeat(100), href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING }));
-    expect(fastestRun(() => buildMarkdown(items, new Map()))).toBeLessThan(3000);
+    const time = (n: number) => {
+      const items: ContentItem[] = Array.from({ length: n }, () => (
+        { type: 'text', text: 'a'.repeat(100), href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING }));
+      return fastestRun(() => buildMarkdown(items, new Map()));
+    };
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   test('keeps a soft line break in a link in the link', async () => {
@@ -24283,8 +24598,7 @@ describe('Links of more than one run', () => {
   });
 
   test('writes many pieces of deleted code in a link before an insertion in it in linear time', () => {
-    // Each start in the pieces built the substitution's sides again. Twice
-    // the pieces take about twice as long, not four times.
+    // Each start in the pieces built the substitution's sides again.
     const time = (n: number) => {
       const item = (text: string, type: 'addition' | 'deletion', code: boolean) => ({
         type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, code }, href: 'https://e.com', link: 1,
@@ -24299,14 +24613,12 @@ describe('Links of more than one run', () => {
       }
       return best;
     };
-    const small = time(2000);
-    expect(time(4000) / small).toBeLessThan(3);
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test('tries a substitution in a link from later deletions of many runs with a ~> in linear time', () => {
     // Each start past a run with a ~ built the deletions' side again,
-    // though a ~> later in it kept each from holding. Twice the runs take
-    // about twice as long, not four times.
+    // though a ~> later in it kept each from holding.
     const time = (n: number) => {
       const item = (text: string, type: 'addition' | 'deletion', formatting: Partial<RunFormatting>) => ({
         type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, href: 'https://e.com', link: 1,
@@ -24324,8 +24636,7 @@ describe('Links of more than one run', () => {
       }
       return best;
     };
-    const small = time(500);
-    expect(time(1000) / small).toBeLessThan(3);
+    expect(growthOverSixteenfold(time, 62)).toBeLessThan(GROWTH_LIMIT);
   });
 
   test('keeps a link whole before a line that would start a note, whose [ is escaped', async () => {
@@ -25043,13 +25354,11 @@ describe('HTML comments between Word runs', () => {
     // Each read back, and written again as main writes it
     ['such a comment before a directive', () => paragraphItems('Source\\\n', '<!-- a\n\nb --><!-- indent -->')],
   ])('writes many paragraphs of %s in linear time', (_name, paragraph) => {
-    // Four times the paragraphs take about four times as long, not sixteen
     const time = (n: number) => {
       const items = Array.from({ length: n }, paragraph).flat();
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(800);
-    expect(time(3200) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test.each([
@@ -25060,8 +25369,7 @@ describe('HTML comments between Word runs', () => {
       const items = paragraph(n);
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(4000);
-    expect(time(16000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test.each([
@@ -25187,8 +25495,7 @@ describe('HTML comments between Word runs', () => {
       const items = paragraph(n);
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(16000);
-    expect(time(64000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test('writes many paragraphs of a Word line break in a comment\'s hidden run in linear time', () => {
@@ -25196,8 +25503,7 @@ describe('HTML comments between Word runs', () => {
       const items = Array.from({ length: n }, () => paragraphItems('a', '<!-- x -->\n', 'b')).flat();
       return fastestRun(() => buildMarkdown(items, new Map()));
     };
-    const small = time(800);
-    expect(time(3200) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   test.each([
@@ -25690,9 +25996,7 @@ describe('Documents of many styles', () => {
       (count: number) => each(count, k => '<w:style w:type="paragraph" w:customStyle="1" w:styleId="MsCustomS' + k + '"><w:name w:val="Custom: s' + k + '"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style>'),
       (xml: string) => xml],
   ] as Array<[string, string, (count: number) => string, (xml: string, count: number) => string]>)('imports a document of many %s in linear time', async (_name, md, styles, edit) => {
-    await timed(md, 250, styles, edit);
-    const small = await timed(md, 1000, styles, edit);
-    expect(await timed(md, 4000, styles, edit) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(n => timed(md, n, styles, edit), 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -25999,6 +26303,36 @@ describe('a citation right after a hidden HTML comment', () => {
       const items = make(n);
       return fastestRun(() => buildMarkdown(items, new Map()), 5);
     };
-    expect(time(32000) / time(8000)).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
+});
+
+describe('docProps/custom.xml', () => {
+  test('import inflates it a bounded number of times, however many properties it reads', async () => {
+    // Each reader of a property read the part anew, some two thousand times
+    // for a short document, at once. Now the package's size check reads it,
+    // and one parse every reader shares
+    const { docx } = await convertMdToDocx('---\ntitle: T\n---\n\nHello {==x==}{>>c<<} world[^1].\n\n[^1]: Note.\n');
+    const proto = JSZip.prototype as unknown as { file: (...args: unknown[]) => unknown };
+    const file = proto.file;
+    let reads = 0;
+    // Each entry once: a package gives the same one at each lookup
+    const counted = new WeakSet<JSZip.JSZipObject>();
+    proto.file = function (this: JSZip, ...args: unknown[]) {
+      const entry = file.apply(this, args) as JSZip.JSZipObject | null;
+      if (args.length === 1 && args[0] === 'docProps/custom.xml' && entry && !counted.has(entry)) {
+        counted.add(entry);
+        const read = entry.async.bind(entry);
+        entry.async = ((type: Parameters<typeof read>[0]) => { reads++; return read(type); }) as typeof entry.async;
+      }
+      return entry;
+    };
+    try {
+      await convertDocx(docx);
+    } finally {
+      proto.file = file;
+    }
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(2);
+  });
 });

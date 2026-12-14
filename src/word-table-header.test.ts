@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
-import { fastestRunAsync } from './test-timing';
+import { fastestRunAsync, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 // Which row of a Word table import reads as its header: with Header Row
 // on (tblLook's firstRow), the first row, but not where the table's style
@@ -120,6 +120,30 @@ const BOLD_HEADERLESS = '+----------+---------+\n| **Name** | **Age** |\n+------
 const firstRow = (rPr = '', pStyle = '') => row([cell(run('Name', rPr), pStyle), cell(run('Age', rPr), pStyle)]);
 
 describe('the header row of a Word table', () => {
+  test('keeps headings over their data when a row skips a grid column', async () => {
+    const head = row([cell(run('Age'))], '<w:tblHeader/><w:gridBefore w:val="1"/>');
+    const short = row([cell(run('Bob'))], '<w:gridAfter w:val="1"/>');
+    expect(await imported(table([head, BODY, short]))).toBe('| | Age |\n| --- | --- |\n| Ann | 30 |\n| Bob | |');
+  });
+
+  test('keeps a vertical merge in its column after two skipped columns', async () => {
+    const merged = (text: string, merge: string) => cell(run(text)).replace('<w:tcPr>', '<w:tcPr>' + merge);
+    const head = row([merged('Age', '<w:vMerge w:val="restart"/>')], '<w:gridBefore w:val="2"/>');
+    const body = row([cell(run('A')), cell(run('Ann')), merged('', '<w:vMerge/>')]);
+    const wide = table([head, body]).replace('<w:tblGrid>', '<w:tblGrid><w:gridCol w:w="4675"/>');
+    const md = await imported(wide);
+    // Two empty cells for the skipped columns, not one merged across them
+    expect(md).not.toContain('colspan');
+    expect(md).toContain('rowspan="2"');
+  });
+
+  test('keeps a table whose row skips two grid columns a pipe table', async () => {
+    const head = row([cell(run('Age'))], '<w:tblHeader/><w:gridBefore w:val="2"/>');
+    const body = row([cell(run('A')), cell(run('Ann')), cell(run('30'))]);
+    const wide = table([head, body]).replace('<w:tblGrid>', '<w:tblGrid><w:gridCol w:w="4675"/>');
+    expect(await imported(wide)).toBe('| | | Age |\n| --- | --- | --- |\n| A | Ann | 30 |');
+  });
+
   test('a Table Grid table with Header Row on and a plain first row has no header row', async () => {
     // Word's Insert Table: Table Grid's first row looks like the rest
     expect(await imported(table([firstRow(), BODY]))).toBe(HEADERLESS);
@@ -346,10 +370,6 @@ describe('the time to read a Word table\'s header row', () => {
       const docx = await wordDocx(table([first, BODY]));
       return fastestRunAsync(async () => convertDocx(docx));
     };
-    await time(4000);
-    const small = await time(16000);
-    const large = await time(64000);
-    expect(large).toBeLessThan(8 * small + 100);
-    expect(large).toBeLessThan(20000);
+    expect(await growthOverSixteenfoldAsync(time, 4000)).toBeLessThan(GROWTH_LIMIT);
   }, 120000);
 });

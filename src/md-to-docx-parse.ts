@@ -7,31 +7,30 @@ import type { Scene } from './mermaid/scene';
 import type { DiagramSize } from './mermaid/cell-options';
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
-import { type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
-import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
+import { type CitationModifiers, type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
+import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
-import { GRID_TABLE_PLACEHOLDER_PREFIX, type GridTableData, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
-import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractHtmlTables } from './html-table-parser';
-import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
+import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlPieceAt } from './html-table-parser';
+import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
 import { countsForIndent, isCommentsWithIds } from './md-to-docx-custom-props';
-import { decodeHtmlAttribute } from './html-entities';
 import { holdsLatexComment, trackedEquationLatex } from './md-to-docx-citations';
 import { holdsRawHtmlLineEnd } from './md-to-docx-styles';
 import { imageAltMarkdown } from './converter';
 import { imagePathsWithSpaces } from './image-paths';
 import { linearInlineComments } from './inline-html-comments';
 import { normalizeNewlines } from './newlines';
-import { parseColWidths } from './frontmatter';
+import { MAX_NAME_LENGTH, parseColWidths } from './frontmatter';
 import { parseImageDimension } from './image-utils';
 import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
@@ -181,9 +180,7 @@ export interface MdRun {
   consecutiveReplies?: true; // comment_body_with_id: its replies follow it, as in {#1>>a<<}{>>b<<}
   // Citation specific
   keys?: string[];          // citation keys for [@key1; @key2]
-  locators?: Map<string, string>; // key -> locator for [@key, p. 20]
-  suppressAuthorKeys?: Set<string>; // per-key suppress-author: Set of keys with [-@key] form
-  prefixes?: string[];      // Pandoc prefix per item for [e.g., @key], aligned with keys ('' = none)
+  modifiers?: CitationModifiers[]; // aligned with keys
   // Cross-reference specific: text of a cross-reference's Markdown, as @fig-map, which a caption's REF field shows (see crossRefXml)
   crossRef?: { key: string; form: CrossRefSource['form'] };
   // Math specific
@@ -194,13 +191,20 @@ export interface MdRun {
   imageWidth?: number;
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
-  imageSource?: string;     // the image as written, which export hides in the text when it can't embed the image
+  imageSource?: string | (() => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
   diagram?: { svg: string; scene: Scene; size?: DiagramSize }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
     attributes: FigureAttributes;
     captionRuns: MdRun[];   // its text, which is the caption of a figure the image is alone in its paragraph
   };
+}
+
+/** An image run's Markdown (see imageMarkdownSource), made when asked for:
+ *  each use of a reference image holds its definition's URL and title, so
+ *  making it at each, before export knows it needs it, took gigabytes */
+export function imageSourceText(run: MdRun): string | undefined {
+  return typeof run.imageSource === 'function' ? run.imageSource() : run.imageSource;
 }
 
 /** An image's Markdown: as written, or for a reference, inline, with its
@@ -244,6 +248,12 @@ function writtenImageAttributes(pieces: Array<[string, string]> | undefined, mat
   return written;
 }
 
+/** HTML cells share the inline note reader. Unlike Markdown text, their
+ *  backslashes have not been consumed by markdown-it's escape rule. */
+export function htmlTablesWithNotes(html: string) {
+  return extractHtmlTables(html, (text, at) => isEscapedAt(text, at) ? undefined : footnoteRefAt(text, at));
+}
+
 function mapHtmlTableRunToMdRun(run: HtmlTableRun): MdRun {
   if (run.type === 'paragraph') {
     return { type: 'hardbreak', text: '\n', cellParagraphBreak: true };
@@ -253,7 +263,8 @@ function mapHtmlTableRunToMdRun(run: HtmlTableRun): MdRun {
   }
   return {
     // A line break in the formatting around it, as text
-    ...(run.type === 'softbreak' ? { type: 'hardbreak' as const, text: '\n' } : { type: 'text' as const, text: run.text }),
+    ...(run.note ? { type: 'footnote_ref' as const, text: '', footnoteLabel: run.note.label }
+      : run.type === 'softbreak' ? { type: 'hardbreak' as const, text: '\n' } : { type: 'text' as const, text: run.text }),
     ...(run.bold ? { bold: true } : {}),
     ...(run.italic ? { italic: true } : {}),
     ...(run.underline ? { underline: true } : {}),
@@ -317,9 +328,7 @@ interface ManuscriptToken extends Token {
   commentId?: string;
   color?: string;
   keys?: string[];
-  locators?: Map<string, string>;
-  suppressAuthorKeys?: Set<string>;
-  prefixes?: string[];
+  modifiers?: CitationModifiers[];
   display?: boolean;
   footnoteLabel?: string;
   criticMathParts?: CriticMathPart[];
@@ -339,21 +348,23 @@ function pushManuscriptToken(state: StateInline, type: string, tag: string, nest
  * accepted so that hand-edited markdown still round-trips correctly.
  */
 function parseCommentContent(content: string): { author?: string; date?: string; text: string } {
-  if (content.startsWith('@')) {
-    // Try @Author (Date) | text  — \s* allows missing/extra whitespace. One
-    // space after | is the separator's; more whitespace, or a line's end, is
-    // the text's, whose first paragraph can be empty
-    const match = content.match(/^@(.+?)\s*\(([^)]+)\)\s*\| ?([\s\S]*)$/);
-    if (match) {
-      const author = match[1].trim();
-      const date = match[2].trim();
-      if (author) return { author, ...(date ? { date } : {}), text: match[3] };
-    }
-    // Try @Author | text
-    const simpleMatch = content.match(/^@([^|]+?)\s*\| ?([\s\S]*)$/);
-    if (simpleMatch) {
-      const author = simpleMatch[1].trim();
-      if (author) return { author, text: simpleMatch[2] };
+  // Only the header before the first pipe can hold a date. A reviewer
+  // can quote a table row such as "Mean (SD) | Median" in the body.
+  const pipe = content.startsWith('@') ? content.indexOf('|') : -1;
+  if (pipe > 1) {
+    const header = content.slice(1, pipe).trim();
+    if (header) {
+      // One space after the separator belongs to it. Further spaces and
+      // line breaks belong to the text, whose first paragraph can be empty.
+      const text = content.slice(pipe + (content[pipe + 1] === ' ' ? 2 : 1));
+      // Earlier parenthesized groups belong to the name.
+      const afterGroup = header.lastIndexOf(')', header.length - 2) + 1;
+      const open = header.endsWith(')') ? header.indexOf('(', afterGroup) : -1;
+      if (open > 0 && open < header.length - 2) {
+        const date = header.slice(open + 1, -1).trim();
+        return { author: header.slice(0, open).trimEnd(), ...(date ? { date } : {}), text };
+      }
+      return { author: header, text };
     }
   }
   // No @ prefix → entire content is comment text
@@ -508,21 +519,8 @@ function coloredHighlightRule(state: StateInline, silent: boolean): boolean {
  *  own rule is too (see preview-footnotes.ts) */
 export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
-  const max = state.posMax;
-  const src = state.src;
-
-  if (start + 2 >= max || src.charAt(start) !== '[' || src.charAt(start + 1) !== '^') return false;
-
-  // Find closing ]
-  let end = start + 2;
-  while (end < max && src.charAt(end) !== ']') {
-    if (src.charAt(end) === '\n') return false; // no newlines in label
-    end++;
-  }
-  if (end >= max) return false;
-
-  const label = src.slice(start + 2, end);
-  if (!/^[a-zA-Z0-9_-]+$/.test(label)) return false;
+  const ref = footnoteRefAt(state.src, start, state.posMax);
+  if (!ref) return false;
 
   // No colon check needed here — start-of-line definitions are already
   // stripped by extractFootnoteDefinitions() before parseMd() is called.
@@ -539,10 +537,10 @@ export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
     return true;
   }
   const token = pushManuscriptToken(state, 'footnote_ref', '', 0);
-  token.footnoteLabel = label;
+  token.footnoteLabel = ref.label;
   // An image's alt text, which joins its tokens' content, keeps it as written
-  token.content = src.slice(start, end + 1);
-  state.pos = end + 1;
+  token.content = state.src.slice(start, ref.end);
+  state.pos = ref.end;
   return true;
 }
 
@@ -590,24 +588,67 @@ export function imageLabelEnd(markdown: string): number {
 // about LINKIFY_PIECE characters, each cut before one of those, which find
 // the same links. That holds while fuzzyLink is off, as createMarkdownIt
 // sets it: its check for a host reads on past the link it finds.
+// linkify-it's match is also cubic in a run with no separator in it, as
+// http://a.b/( over and over, which took 8 s for 24 KB, so a piece ends at
+// LINKIFY_PIECE_MAX characters even with no separator. Only a link that
+// crosses such a cut, in a run longer than that with no space, is cut short.
 const LINKIFY_PIECE = 256;
+const LINKIFY_PIECE_MAX = 2048;
 let linkifySeparatorRe: RegExp | undefined;
 type Linkify = MarkdownIt['linkify'];
 type LinkifyMatch = NonNullable<ReturnType<Linkify['match']>>[number];
+
+/** GFM §6.9, example 625. Only surplus closing parentheses at
+ *  the end of a bare URL belong to the surrounding text. */
+export function urlParenthesisBalance(url: string): number {
+  let balance = 0;
+  for (const ch of url) {
+    if (ch === '(') balance++;
+    else if (ch === ')') balance--;
+  }
+  return balance;
+}
+
+// linkify-it can end a URL after the inner close in a_(b_(c)).
+// Extend only through adjacent closes that belong to the path, in
+// both the inline rule and the matches import uses to test a bare URL.
+function completeUrl(link: LinkifyMatch, text: string): void {
+  if (text[link.lastIndex] !== ')' || !/^https?:$/i.test(link.schema)) return;
+  let balance = urlParenthesisBalance(link.raw);
+  const start = link.lastIndex;
+  while (balance > 0 && text[link.lastIndex] === ')') {
+    link.lastIndex++;
+    balance--;
+  }
+  if (start === link.lastIndex) return;
+  const suffix = text.slice(start, link.lastIndex);
+  link.raw += suffix;
+  link.url += suffix;
+  link.text += suffix;
+}
 
 /** The links `linkify` finds in text, as its own match finds them, from
  *  pieces of it about `pieceLength` long */
 function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): LinkifyMatch[] | null {
   // Its own, which createMarkdownIt puts this in place of
   const matchWhole: Linkify['match'] = Object.getPrototypeOf(linkify).match;
-  if (text.length <= pieceLength) return matchWhole.call(linkify, text);
+  const matches = (piece: string) => {
+    const found = matchWhole.call(linkify, piece);
+    for (const link of found ?? []) completeUrl(link, piece);
+    return found;
+  };
+  if (text.length <= pieceLength) return matches(text);
   // The separators linkify's own patterns use, which its typing leaves out
   linkifySeparatorRe ??= new RegExp('(?:' + (linkify.re as unknown as Record<string, string>).src_ZCc + ')', 'g');
   const links: LinkifyMatch[] = [];
   for (let start = 0; start < text.length;) {
-    linkifySeparatorRe.lastIndex = start + pieceLength;
-    const end = linkifySeparatorRe.exec(text)?.index ?? text.length;
-    for (const link of matchWhole.call(linkify, text.slice(start, end)) ?? []) {
+    // Searched for in the piece at most, so a long run with no separator
+    // is read once
+    const limit = Math.min(text.length, start + Math.max(pieceLength, LINKIFY_PIECE_MAX));
+    linkifySeparatorRe.lastIndex = Math.min(pieceLength, limit - start);
+    const found = linkifySeparatorRe.exec(text.slice(start, limit));
+    const end = found ? start + found.index : limit;
+    for (const link of matches(text.slice(start, end)) ?? []) {
       link.index += start;
       link.lastIndex += start;
       links.push(link);
@@ -615,6 +656,37 @@ function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): L
     start = end;
   }
   return links.length > 0 ? links : null;
+}
+
+/** Search for links as linkifyInPieces does, in place of linkify's own
+ *  match, which createMarkdownIt and the preview both install */
+export function linkifyInPiecesRule(md: MarkdownIt): void {
+  const linkify = md.linkify;
+  linkify.match = text => linkifyInPieces(linkify, text, LINKIFY_PIECE);
+  // Its test too, which markdown-it's core rule asks before match, of a text
+  // longer than a piece can be, so it finds a link where match finds one,
+  // not one a cut parts, and in the time match takes. Its own for a shorter
+  // text, as match's own search asks of what's left of a piece.
+  const testWhole: Linkify['test'] = Object.getPrototypeOf(linkify).test;
+  linkify.test = text => text.length <= LINKIFY_PIECE_MAX ? testWhole.call(linkify, text) : linkifyInPieces(linkify, text, LINKIFY_PIECE) !== null;
+}
+
+/** Give linkify's matchAtStart at most LINKIFY_PIECE_MAX characters.
+ *  markdown-it's inline linkify rule calls it at each scheme's colon with
+ *  the rest of the inline text, which it reads to the end, so a paragraph
+ *  of http://a.b/( over and over took time quadratic in its length, 9 s for
+ *  24 KB. Only a link longer than that is cut short. Installed after
+ *  criticBreaksEndLinks and hardBreaksEndLinks, whose wrappers read the text
+ *  they're given too, in export and the preview alike. */
+export function linkifyAtStartBounded(md: MarkdownIt): void {
+  const linkify = md.linkify;
+  const { matchAtStart } = linkify;
+  linkify.matchAtStart = text => {
+    const piece = text.length > LINKIFY_PIECE_MAX ? text.slice(0, LINKIFY_PIECE_MAX) : text;
+    const link = matchAtStart.call(linkify, piece);
+    if (link) completeUrl(link, piece);
+    return link;
+  };
 }
 
 /** The URLs and email addresses linkify finds in text, as export reads it,
@@ -694,7 +766,7 @@ export function directiveRest(comment: string): string | undefined {
   const colWidths = TABLE_COL_WIDTHS_RE.exec(text);
   const format = TABLE_NUMBER_FORMAT_RE.exec(text);
   const reads = fontSize ? parseFloat(fontSize[1]) > 0 && isFinite(parseFloat(fontSize[1]))
-    : font ? !!font[1].trim()
+    : font ? !!font[1].trim() && font[1].trim().length <= MAX_NAME_LENGTH
     : colWidths ? parseColWidths(colWidths[1]) !== undefined
     : format ? (format[1].toLowerCase() === 'digits' ? parseTableDigits(format[2])
       : format[1].toLowerCase() === 'decimal-mark' ? parseTableDecimalMark(format[2]) : parseTableDigitGrouping(format[2])) !== undefined
@@ -705,7 +777,7 @@ export function directiveRest(comment: string): string | undefined {
 // The start of each comment export or a preprocessor of its may read as a
 // directive, valid or not: a section's (see ORIENTATION_OPEN_RE and
 // orientation-scan.ts), a style block's fence (style-fence.ts), a table's,
-// an embed (EMBED_RE in embed-preprocess.ts), references or an indent
+// an embed (parseEmbedDirective in embed-preprocess.ts), references or an indent
 const DIRECTIVE_START_RE = /<!--\s*(?:\/?(?:landscape|portrait|style)|table-|embed:|references|bibliography|indent|no-indent)/i;
 
 /** Whether Markdown `text` holds, anywhere, a comment that starts as a
@@ -867,9 +939,7 @@ function citationRule(state: StateInline, silent: boolean): boolean {
     // As the preview reads it (see readCitationCluster)
     const cluster = readCitationCluster(state, rawContent);
     token.keys = cluster.keys;
-    token.locators = cluster.locators;
-    token.suppressAuthorKeys = cluster.suppressAuthorKeys;
-    token.prefixes = cluster.prefixes;
+    token.modifiers = cluster.modifiers;
   }
 
   state.pos = endPos + 1;
@@ -1063,12 +1133,13 @@ export function createMarkdownIt(): MarkdownIt {
   md.linkify.set({ fuzzyLink: false });
   md.linkify.add('//', null);
   // Its linkify rule's search, in pieces (see LINKIFY_PIECE)
-  md.linkify.match = text => linkifyInPieces(md.linkify, text, LINKIFY_PIECE);
+  md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
+  md.use(linkifyAtStartBounded);
   md.use(criticBreaksInRawHtml);
 
   md.inline.ruler.before('emphasis', 'para_placeholder', paraPlaceholderRule);
@@ -1159,10 +1230,13 @@ export function createMarkdownIt(): MarkdownIt {
   md.core.ruler.after('block', 'document_link_definitions', state => {
     const definitions: Record<string, unknown> | undefined = state.env.documentLinkDefinitions;
     if (!definitions) return;
-    const references: Record<string, unknown> = state.env.references ??= {};
-    for (const [label, definition] of Object.entries(definitions)) {
-      if (!(label in references)) references[label] = definition;
-    }
+    // The document's definitions behind the note's own, which win, without
+    // copying them: each note copied all of them, so a thousand notes and a
+    // thousand definitions took a million. Every reader looks a label up by
+    // name (markdown-it normalizes labels to upper case, which no name of
+    // Object.prototype is)
+    const own: Record<string, unknown> | undefined = state.env.references;
+    state.env.references = own ? Object.setPrototypeOf(own, definitions) : Object.create(definitions);
   });
 
   md.use(criticBreaksLeftOver);
@@ -1328,11 +1402,34 @@ export function compareNoteLabels(a: string, b: string): number {
   return !isNaN(na) && !isNaN(nb) ? na - nb : a.localeCompare(b, 'en');
 }
 
+/** Each multiline comment's last line by its first. The shared reader
+ *  gives disjoint spans in order, so count the lines as we go. */
+function commentLastLines(source: string, lines: string[]): Map<number, number> {
+  const ends = new Map<number, number>();
+  const state = { src: source, posMax: source.length };
+  let line = 0;
+  let next = lines[0].length + 1;
+  const lineAt = (offset: number) => {
+    while (next <= offset) next += lines[++line].length + 1;
+    return line;
+  };
+  for (const start of criticSpanStarts(source)) {
+    const span = criticSpanAt(state, start);
+    if (span?.kind !== 'comment') continue;
+    const first = lineAt(start);
+    const last = lineAt(span.contentEnd);
+    if (last > first) ends.set(first, last);
+  }
+  return ends;
+}
+
 /** Extract footnote definitions from the markdown source and return cleaned
  *  markdown, and for each of its lines, and one past the last, the line of
  *  the source it comes from (see line-map.ts), and the line each
- *  definition starts on, whose body's lines follow it, one for each */
-export function extractFootnoteDefinitions(markdown: string): { cleaned: string; definitions: Map<string, string>; lines: LineMap; starts: Map<string, number> } {
+ *  definition starts on, whose body's lines follow it, one for each.
+ *  The editor needs each occurrence, even before another definition of
+ *  the same label replaces it in the map. */
+export function extractFootnoteDefinitions(markdown: string, onDefinition?: (label: string, body: string, line: number) => void): { cleaned: string; definitions: Map<string, string>; lines: LineMap; starts: Map<string, number> } {
   const definitions = new Map<string, string>();
   const starts = new Map<string, number>();
   // Its line ends are \n alone (see normalizeNewlines), as convertMdToDocx
@@ -1343,6 +1440,10 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
   const keptLines: number[] = [];
   let currentLabel: string | undefined;
   let currentBody: string[] = [];
+  const firstDefinition = source.search(/^\[\^[a-zA-Z0-9_-]+\]:/m);
+  // Typically all the comments end before the notes, so no span scan.
+  const commentEnds = firstDefinition >= 0 && source.includes('<<}', firstDefinition) ? commentLastLines(source, lines) : undefined;
+  let commentEnd = -1;
   // The lines of fenced code and HTML blocks, their fences' too, as
   // markdown-it reads them, which hold no definition, as in <pre> or a
   // comment. Not a line like a fence that isn't one, as ```a`b, whose info
@@ -1351,7 +1452,7 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
   // as parseMd reads it, whose line ends its placeholders hold, so <pre> in
   // a comment starts no block; `starts` has the line each parsed one starts.
   const literal = new Set<number>();
-  if (/^\[\^[a-zA-Z0-9_-]+\]:/m.test(source) && /^[ \t]*(?:`{3,}|~{3,}|<)/m.test(source)) {
+  if (firstDefinition >= 0 && /^[ \t]*(?:`{3,}|~{3,}|<)/m.test(source)) {
     const parsed = preprocessCriticMarkup(source, false);
     const starts = [0];
     for (const line of parsed.split('\n')) {
@@ -1367,7 +1468,9 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
 
   function finishDefinition() {
     if (currentLabel !== undefined) {
-      definitions.set(currentLabel, currentBody.join('\n'));
+      const body = currentBody.join('\n');
+      definitions.set(currentLabel, body);
+      onDefinition?.(currentLabel, body, starts.get(currentLabel)!);
       currentLabel = undefined;
       currentBody = [];
     }
@@ -1397,13 +1500,9 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
         continue;
       }
     }
-    if (literal.has(i)) {
-      finishDefinition();
-      cleanedLines.push(line);
-      keptLines.push(i);
-      continue;
-    }
-    const defMatch = line.match(/^\[\^([a-zA-Z0-9_-]+)\]:\s?(.*)/);
+    // Only LF ends a source line. A Unicode line or paragraph separator
+    // in the note is text, and a plain dot would drop everything after it.
+    const defMatch = i > commentEnd && !literal.has(i) && line.match(/^\[\^([a-zA-Z0-9_-]+)\]:[ \t]?(.*)/s);
     if (defMatch) {
       finishDefinition();
       currentLabel = defMatch[1];
@@ -1412,6 +1511,9 @@ export function extractFootnoteDefinitions(markdown: string): { cleaned: string;
       continue;
     }
     finishDefinition();
+    // Only a comment starting in the body can quote a definition.
+    // A marker inside a note must never swallow the next note.
+    commentEnd = commentEnds?.get(i) ?? commentEnd;
     cleanedLines.push(line);
     keptLines.push(i);
   }
@@ -2407,6 +2509,78 @@ export function figureImageRun(caption: string, label: string, linkDefinitions?:
   return run?.type === 'image' && run.figure ? run : undefined;
 }
 
+/** Transfer a table's directives before the section and bibliography
+ *  comments become sentinels. Looking back from each table keeps the
+ *  nearest value for each property, past other comments. Looking forward
+ *  from each directive read a run with no table in quadratic time. */
+function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
+  let table: MdToken | undefined;
+  const consumed = new Set<MdToken>();
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i];
+    if (token.type !== 'paragraph' || token.runs.length !== 1 || token.runs[0].type !== 'html_comment') {
+      table = token.type === 'table' ? token : undefined;
+      continue;
+    }
+    if (!table) continue;
+    const text = token.runs[0].text.trim();
+    const size = text.match(TABLE_FONT_SIZE_RE);
+    const font = text.match(TABLE_FONT_RE)?.[1].trim();
+    const orientation = text.match(TABLE_ORIENTATION_RE);
+    const widths = text.match(TABLE_COL_WIDTHS_RE);
+    const format = text.match(TABLE_NUMBER_FORMAT_RE);
+    if (size) {
+      const n = parseFloat(size[1]);
+      if (!isFinite(n) || n <= 0) {
+        warnings?.push('Invalid <!-- table-font-size: ' + size[1] + ' --> directive ignored.');
+        continue;
+      }
+      table.tableFontSize ??= n;
+    } else if (font) {
+      // A table's font is copied onto its runs and paragraph marks.
+      if (font.length > MAX_NAME_LENGTH) {
+        warnings?.push('Table font name longer than ' + MAX_NAME_LENGTH + ' characters ignored.');
+        continue;
+      }
+      table.tableFont ??= font;
+    } else if (orientation) {
+      table.tableOrientation ??= orientation[1].toLowerCase() as 'landscape' | 'portrait';
+    } else if (widths) {
+      const parsed = parseColWidths(widths[1]);
+      if (!parsed) {
+        warnings?.push('Invalid <!-- table-col-widths: ' + widths[1] + ' --> directive ignored.');
+        continue;
+      }
+      table.tableColWidths ??= parsed;
+    } else if (format) {
+      // An explicit source value cancels a document-level default.
+      const key = format[1].toLowerCase();
+      const raw = format[2];
+      let valid = false;
+      if (key === 'digits') {
+        const value = parseTableDigits(raw);
+        if (value !== undefined) { table.tableDigits ??= value; valid = true; }
+      } else if (key === 'decimal-mark') {
+        const value = parseTableDecimalMark(raw);
+        if (value !== undefined) { table.tableDecimalMark ??= value; valid = true; }
+      } else {
+        const value = parseTableDigitGrouping(raw);
+        if (value !== undefined) { table.tableDigitGrouping ??= value; valid = true; }
+      }
+      if (!valid) {
+        warnings?.push('Invalid ' + text + ' directive ignored.');
+        continue;
+      }
+    } else continue;
+    consumed.add(token);
+  }
+  if (consumed.size) {
+    let kept = 0;
+    for (const token of tokens) if (!consumed.has(token)) tokens[kept++] = token;
+    tokens.length = kept;
+  }
+}
+
 /**
  * `source` is the Markdown `markdown` was made from, `text`, where it was,
  * and its `lines`, for each line of `markdown`, and one past its last, the
@@ -2447,7 +2621,16 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   const unformattedLines = unformatted === undefined ? undefined
     : preprocessCriticMarkup(preprocessBlocks(unformatted, inNote).output).split('\n');
   const sourceLines = unformattedLines?.length === processedLines.length ? unformattedLines : processedLines;
-  const result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, 0, 0, warnings, sourceLines)));
+  // Read grid cells with the same parser and link definitions as pipe
+  // cells, including definitions later in the document (CommonMark §6.3).
+  // A cell's line breaks are always hard breaks.
+  const gridCell = (text: string): MdRun[] => {
+    if (!text) return [];
+    const runs = convertInlineTokens(md.parseInline(text, { references: env.references }));
+    promoteSoftbreaks(runs);
+    return runs;
+  };
+  let result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, gridCell, 0, 0, warnings, sourceLines)));
   annotateBlockquoteBoundaries(result);
   // For each line markdown-it read, the line of the source it comes from,
   // the source's where there is one, and the source's lines, which quotes'
@@ -2513,124 +2696,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     }
   }
 
-  // Post-process: transfer table-font directives from HTML comment tokens to table tokens
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-    const run = result[i].runs[0];
-    if (run.type !== 'html_comment') continue;
-    const text = run.text.trim();
-    const fontSizeMatch = text.match(TABLE_FONT_SIZE_RE);
-    const fontMatch = text.match(TABLE_FONT_RE);
-    if (!fontSizeMatch && !fontMatch) continue;
-    // Look for the next table token, skipping intervening HTML comment paragraphs.
-    // Note: sentinel comments (landscape/portrait/references/bibliography) are still
-    // plain HTML comment paragraphs at this point — sentinel post-processing runs later,
-    // so the directive is safely consumed before sentinel conversion.
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') {
-      target++;
-    }
-    if (target < result.length && result[target].type === 'table') {
-      let consumed = false;
-      if (fontSizeMatch) {
-        const n = parseFloat(fontSizeMatch[1]);
-        if (isFinite(n) && n > 0) {
-          if (result[target].tableFontSize === undefined) result[target].tableFontSize = n;
-          consumed = true;
-        } else {
-          if (warnings) warnings.push('Invalid <!-- table-font-size: ' + fontSizeMatch[1] + ' --> directive ignored.');
-        }
-      }
-      if (fontMatch) {
-        const fontVal = fontMatch[1].trim();
-        if (fontVal) {
-          if (result[target].tableFont === undefined) result[target].tableFont = fontVal;
-          consumed = true;
-        }
-      }
-      if (consumed) result.splice(i, 1);
-    }
-  }
-
-  // Post-process: transfer table-orientation directive from HTML comments to table tokens
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-    const run = result[i].runs[0];
-    if (run.type !== 'html_comment') continue;
-    const text = run.text.trim();
-    const orientMatch = text.match(TABLE_ORIENTATION_RE);
-    if (!orientMatch) continue;
-    // Forward scan: skip HTML comment paragraphs to find the table token.
-    // Sentinel post-processing has not yet run, so sentinels are still plain
-    // HTML comments and the directive is consumed before they are converted.
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') {
-      target++;
-    }
-    if (target < result.length && result[target].type === 'table') {
-      if (result[target].tableOrientation === undefined) {
-        result[target].tableOrientation = orientMatch[1].toLowerCase() as 'landscape' | 'portrait';
-      }
-      result.splice(i, 1);
-    }
-  }
-
-  // Post-process: transfer table-col-widths directive from HTML comments to table tokens
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-    const run = result[i].runs[0];
-    if (run.type !== 'html_comment') continue;
-    const text = run.text.trim();
-    const cwMatch = text.match(TABLE_COL_WIDTHS_RE);
-    if (!cwMatch) continue;
-    // Forward scan: skip HTML comment paragraphs to find the table token.
-    // Sentinel post-processing has not yet run, so sentinels are still plain
-    // HTML comments and the directive is consumed before they are converted.
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') {
-      target++;
-    }
-    if (target < result.length && result[target].type === 'table') {
-      const parsed = parseColWidths(cwMatch[1]);
-      if (parsed) {
-        if (result[target].tableColWidths === undefined) result[target].tableColWidths = parsed;
-        result.splice(i, 1);
-      } else {
-        if (warnings) warnings.push('Invalid <!-- table-col-widths: ' + cwMatch[1] + ' --> directive ignored.');
-      }
-    }
-  }
-
-  // Transfer numeric-format directives independently so explicit `source`
-  // values can cancel document-level defaults and survive DOCX round trips.
-  for (let i = result.length - 1; i >= 0; i--) {
-    if (result[i].type !== 'paragraph' || result[i].runs.length !== 1 || result[i].runs[0].type !== 'html_comment') continue;
-    const text = result[i].runs[0].text.trim();
-    const match = text.match(TABLE_NUMBER_FORMAT_RE);
-    if (!match) continue;
-    let target = i + 1;
-    while (target < result.length && result[target].type === 'paragraph'
-        && result[target].runs.length === 1 && result[target].runs[0].type === 'html_comment') target++;
-    if (target >= result.length || result[target].type !== 'table') continue;
-    const key = match[1].toLowerCase();
-    const raw = match[2];
-    let valid = false;
-    if (key === 'digits') {
-      const value = parseTableDigits(raw);
-      if (value !== undefined) { if (result[target].tableDigits === undefined) result[target].tableDigits = value; valid = true; }
-    } else if (key === 'decimal-mark') {
-      const value = parseTableDecimalMark(raw);
-      if (value !== undefined) { if (result[target].tableDecimalMark === undefined) result[target].tableDecimalMark = value; valid = true; }
-    } else {
-      const value = parseTableDigitGrouping(raw);
-      if (value !== undefined) { if (result[target].tableDigitGrouping === undefined) result[target].tableDigitGrouping = value; valid = true; }
-    }
-    if (valid) result.splice(i, 1);
-    else if (warnings) warnings.push('Invalid ' + text + ' directive ignored.');
-  }
+  applyTableDirectives(result, warnings);
 
   // Pre-scan: warn on unclosed/orphaned/nested/crossed orientation directives with line numbers.
   // When the source is given (from convertMdToDocx), scan that so line numbers match the
@@ -2681,113 +2747,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     }
   }
 
-  // Post-process: convert <!-- landscape/portrait --> fences into sentinel tokens.
-  // A single pass with shared state ensures cross-type nesting (e.g. portrait inside
-  // an active landscape section) gracefully closes the previous orientation before
-  // opening the new one, rather than emitting overlapping section breaks.
-  //
-  // NOTE: This pass handles graceful recovery independently from the diagnostic scanner
-  // in orientation-scan.ts. The scanner keeps the original opener on its stack for
-  // accurate diagnostics; this pass tracks activeOrientation for correct sentinel
-  // generation. The two do not need to agree on stack state.
-  {
-    let activeOrientation: 'landscape' | 'portrait' | null = null;
-    for (let i = 0; i < result.length; i++) {
-      if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-      const run = result[i].runs[0];
-      if (run.type !== 'html_comment') continue;
-      const text = run.text.trim();
-
-      const openMatch = ORIENTATION_OPEN_RE.exec(text);
-      if (openMatch) {
-        const orientation = openMatch[1].toLowerCase() as 'landscape' | 'portrait';
-        const src = result[i];
-        if (activeOrientation) {
-          // Any new open replaces the currently active orientation.
-          const closeKey = activeOrientation === 'landscape' ? 'landscapeClose' : 'portraitClose';
-          const openKey = orientation === 'landscape' ? 'landscapeOpen' : 'portraitOpen';
-          const closeSentinel: MdToken = { type: 'paragraph', runs: [], [closeKey]: true };
-          // Import writes a closing fence here, with the comment's blank
-          // lines before it, then this opener, with the comment's blank lines
-          // after each. The opener has none of its own before it, so import
-          // writes the closing fence's there
-          const openSentinel: MdToken = { type: 'paragraph', runs: [], [openKey]: true };
-          closeSentinel.blankLinesBefore = src.blankLinesBefore;
-          closeSentinel.blankLinesAfter = src.blankLinesAfter;
-          openSentinel.blankLinesAfter = src.blankLinesAfter;
-          result.splice(i, 1, closeSentinel, openSentinel);
-          i++; // skip past both sentinels
-          activeOrientation = orientation;
-        } else {
-          const openKey = orientation === 'landscape' ? 'landscapeOpen' : 'portraitOpen';
-          const sentinel: MdToken = { type: 'paragraph', runs: [], [openKey]: true };
-          sentinel.blankLinesBefore = src.blankLinesBefore;
-          sentinel.blankLinesAfter = src.blankLinesAfter;
-          result.splice(i, 1, sentinel);
-          activeOrientation = orientation;
-        }
-        continue;
-      }
-
-      const closeMatch = ORIENTATION_CLOSE_RE.exec(text);
-      if (closeMatch) {
-        const orientation = closeMatch[1].toLowerCase() as 'landscape' | 'portrait';
-        if (activeOrientation === orientation) {
-          const closeKey = orientation === 'landscape' ? 'landscapeClose' : 'portraitClose';
-          const sentinel: MdToken = { type: 'paragraph', runs: [], [closeKey]: true };
-          sentinel.blankLinesBefore = result[i].blankLinesBefore;
-          sentinel.blankLinesAfter = result[i].blankLinesAfter;
-          result.splice(i, 1, sentinel);
-          activeOrientation = null;
-        } else if (activeOrientation) {
-          // Cross-type close (e.g. /portrait while landscape active): close the active
-          // orientation. The directive name doesn't match, but we close what's actually
-          // open to avoid leaving a dangling section break in the DOCX output.
-          const closeKey = activeOrientation === 'landscape' ? 'landscapeClose' : 'portraitClose';
-          const sentinel: MdToken = { type: 'paragraph', runs: [], [closeKey]: true };
-          sentinel.blankLinesBefore = result[i].blankLinesBefore;
-          sentinel.blankLinesAfter = result[i].blankLinesAfter;
-          result.splice(i, 1, sentinel);
-          activeOrientation = null;
-        }
-        // If no active orientation, leave the comment as-is (user error, but harmless)
-      }
-    }
-    // A section still open at the document's end ends there, so it has its
-    // own page, not the template's, and import fences it. Export closes
-    // one in the source where it can (see closingFenceAtEnd), so this is
-    // one it couldn't, where the document ends in code or an HTML comment
-    // with no end, which would hold that fence, or has a comment's start
-    // with no end, which the fence would end: the section ends after its
-    // last block. Not in a note, which has no sections
-    if (activeOrientation && !inNote) {
-      result.push({ type: 'paragraph', runs: [], [activeOrientation === 'landscape' ? 'landscapeClose' : 'portraitClose']: true, blankLinesBefore: 1 });
-    }
-  }
-
-  // Post-process: convert <!-- references --> / <!-- bibliography --> into a bibliography marker sentinel
-  {
-    let markerCount = 0;
-    for (let i = 0; i < result.length; i++) {
-      if (result[i].type !== 'paragraph' || result[i].runs.length !== 1) continue;
-      const run = result[i].runs[0];
-      if (run.type !== 'html_comment') continue;
-      if (!REFERENCES_RE.test(run.text.trim())) continue;
-      if (markerCount === 0) {
-        // With the blank lines around its comment, which the sentinel gaps
-        // record, as a fence's
-        const marker: MdToken = { type: 'paragraph', runs: [], bibliographyMarker: true };
-        marker.blankLinesBefore = result[i].blankLinesBefore;
-        marker.blankLinesAfter = result[i].blankLinesAfter;
-        result.splice(i, 1, marker);
-      } else {
-        if (warnings) warnings.push('Multiple <!-- references --> markers found; only the first is used.');
-        result.splice(i, 1);
-        i--;
-      }
-      markerCount++;
-    }
-  }
+  result = applySectionAndBibliographyDirectives(result, inNote, warnings);
 
   // Post-process: transfer <!-- indent --> / <!-- no-indent --> directives
   // to the next paragraph token. From the end, with what the scan for each
@@ -2884,6 +2844,55 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
 
   if (env.references) linkDefinitionsOf.set(result, env.references);
   return result;
+}
+
+/** Replace section and bibliography directives with the tokens Word export
+ *  reads. Write from the first edit on, since inserting each implicit close
+ *  or deleting each duplicate marker moved every block after it. */
+export function applySectionAndBibliographyDirectives(tokens: MdToken[], inNote: boolean, warnings?: string[]): MdToken[] {
+  let out: MdToken[] | undefined;
+  let active: 'landscape' | 'portrait' | undefined;
+  let bibliography = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const run = token.type === 'paragraph' && token.runs.length === 1 ? token.runs[0] : undefined;
+    if (run?.type !== 'html_comment') {
+      out?.push(token);
+      continue;
+    }
+    const text = run.text.trim();
+    const open = ORIENTATION_OPEN_RE.exec(text);
+    const { blankLinesBefore, blankLinesAfter } = token;
+    if (open || active && ORIENTATION_CLOSE_RE.test(text)) {
+      out ??= tokens.slice(0, i);
+      // Unlike the diagnostic scanner, export closes the active section
+      // on any new opener or close, even a mismatched one. On a switch,
+      // import puts the blank lines before the close and after each fence.
+      if (active) {
+        const key = active === 'landscape' ? 'landscapeClose' : 'portraitClose';
+        out.push({ type: 'paragraph', runs: [], [key]: true, blankLinesBefore, blankLinesAfter });
+      }
+      if (open) {
+        const orientation = open[1].toLowerCase() as 'landscape' | 'portrait';
+        const key = orientation === 'landscape' ? 'landscapeOpen' : 'portraitOpen';
+        const sentinel: MdToken = { type: 'paragraph', runs: [], [key]: true, blankLinesAfter };
+        if (!active) sentinel.blankLinesBefore = blankLinesBefore;
+        out.push(sentinel);
+        active = orientation;
+      } else active = undefined;
+    } else if (REFERENCES_RE.test(text)) {
+      out ??= tokens.slice(0, i);
+      if (bibliography) warnings?.push('Multiple <!-- references --> markers found; only the first is used.');
+      else out.push({ type: 'paragraph', runs: [], bibliographyMarker: true, blankLinesBefore, blankLinesAfter });
+      bibliography = true;
+    } else out?.push(token);
+  }
+  // Where closingFenceAtEnd couldn't close a section in the source (as
+  // after unclosed code), end it after its last block. Notes have no sections.
+  if (active && !inNote) {
+    out!.push({ type: 'paragraph', runs: [], [active === 'landscape' ? 'landscapeClose' : 'portraitClose']: true, blankLinesBefore: 1 });
+  }
+  return out ?? tokens;
 }
 
 /** Whether `token` is the close applyCustomStyleSentinels puts in where a
@@ -3070,14 +3079,15 @@ function annotateBlockquoteAlert(tokens: MdToken[], level: number): MdToken[] {
   // blank lines into one paragraph).
   const expanded: MdToken[] = [];
   for (const token of tokens) {
-    // A code block's lines are code, not markers
-    if (token.type === 'blockquote' || token.type === 'code_block' || token.runs.length === 0) {
+    // A heading or item can start with the same text, but its line
+    // starts with a heading or list marker.
+    if (token.type !== 'paragraph' || token.listContinuation || token.runs.length === 0) {
       expanded.push(token);
       continue;
     }
     const markerIndices: number[] = [];
     for (let r = 0; r < token.runs.length; r++) {
-      if (holdsMarker(token.runs, r, true) && parseGfmAlertMarker(token.runs[r].text)) {
+      if (token.runs[r].text && holdsMarker(token.runs, r, true) && parseGfmAlertMarker(token.runs[r].text)) {
         markerIndices.push(r);
       }
     }
@@ -3091,7 +3101,12 @@ function annotateBlockquoteAlert(tokens: MdToken[], level: number): MdToken[] {
     }
     // Each segment's own lines, from the line breaks before its runs
     const range = token.sourceRange;
-    const lineOf = (runIndex: number) => range![0] + token.runs.slice(0, runIndex).filter(endsLine).length;
+    // Segment boundaries come in order. Count each break only once.
+    let at = 0, line = range?.[0] ?? 0;
+    const lineOf = (runIndex: number) => {
+      while (at < runIndex) if (endsLine(token.runs[at++])) line++;
+      return line;
+    };
     const segmentRange = (start: number, end: number) => range
       ? { sourceRange: [lineOf(start), end < token.runs.length ? lineOf(end) : range[1]] as [number, number] }
       : {};
@@ -3113,46 +3128,22 @@ function annotateBlockquoteAlert(tokens: MdToken[], level: number): MdToken[] {
     }
   }
 
-  // Find all tokens whose runs start with an alert marker
-  interface Hit { idx: number; type: GfmAlertType; runs: MdRun[] }
-  const hits: Hit[] = [];
-  for (let idx = 0; idx < expanded.length; idx++) {
-    if (expanded[idx].type === 'blockquote' || expanded[idx].type === 'code_block' || expanded[idx].runs.length === 0) continue;
-    const parsed = stripLeadingAlertMarker(expanded[idx].runs);
-    if (parsed.alertType) {
-      hits.push({ idx, type: parsed.alertType, runs: parsed.runs });
-    }
-  }
-
-  if (hits.length === 0) {
-    return expanded.map(t => ({ ...t, type: 'blockquote' as const, level: t.type === 'blockquote' ? t.level : level }));
-  }
-
-  // Assign each group of tokens (from one marker to the next) its alert type.
-  // Tokens before the first marker become a plain blockquote.
-  const result: MdToken[] = [];
-  for (let idx = 0; idx < expanded.length; idx++) {
-    const t = expanded[idx];
-    const hit = hits.find(h => h.idx === idx);
-    let currentAlert: GfmAlertType | undefined;
-    let isLead = false;
-    if (hit) {
-      currentAlert = hit.type;
-      isLead = true;
-    } else {
-      for (let h = hits.length - 1; h >= 0; h--) {
-        if (hits[h].idx < idx) { currentAlert = hits[h].type; break; }
-      }
-    }
-    result.push({
+  // A marker applies until the next one at this level. A nested quote
+  // already has its own alerts and leaves the outer alert unchanged.
+  let currentAlert: GfmAlertType | undefined;
+  return expanded.map(t => {
+    if (t.type === 'blockquote') return t;
+    const marker = t.type === 'paragraph' && !t.listContinuation ? stripLeadingAlertMarker(t.runs) : undefined;
+    if (marker?.alertType) currentAlert = marker.alertType;
+    return {
       ...t,
       type: 'blockquote' as const,
-      level: t.type === 'blockquote' ? t.level : level,
-      ...(currentAlert && t.type !== 'blockquote' ? { alertType: currentAlert } : {}),
-      ...(isLead ? { alertLead: true, runs: hit!.runs } : {}),
-    });
-  }
-  return result;
+      level,
+      listContinuation: undefined,
+      ...(currentAlert ? { alertType: currentAlert } : {}),
+      ...(marker?.alertType ? { alertLead: true, runs: marker.runs } : {}),
+    };
+  });
 }
 
 /**
@@ -3266,7 +3257,7 @@ export const HTML_AROUND_TABLE_WARNING = 'HTML around a table in its HTML block 
 const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.';
 const SHARED_HTML_AROUND_TABLES_WARNING = 'HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.';
 
-function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel = 0, warnings?: string[], sourceLines?: string[]): MdToken[] {
+function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], listLevel = 0, blockquoteLevel = 0, warnings?: string[], sourceLines?: string[]): MdToken[] {
   const result: MdToken[] = [];
   let i = 0;
   
@@ -3311,7 +3302,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         // A start of 0 too, which reads as false
         const startAttr = token.attrGet('start');
         const listStart = startAttr !== null ? parseInt(startAttr, 10) : undefined;
-        const listItems = extractListItems(tokens.slice(i + 1, listClose), token.type === 'ordered_list_open', currentLevel, warnings, listStart, sourceLines);
+        const listItems = extractListItems(tokens.slice(i + 1, listClose), gridCell, token.type === 'ordered_list_open', currentLevel, warnings, listStart, sourceLines);
         pushAll(result, listItems);
         i = listClose + 1;
         break;
@@ -3323,7 +3314,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         // Intentionally reset listLevel inside blockquotes.
         // In Markdown, `> - item` starts a new list context within the quote,
         // so numbering/indentation should not inherit from outer lists.
-        const blockquoteTokens = convertTokens(tokens.slice(i + 1, blockquoteClose), 0, bqLevel, warnings, sourceLines);
+        const blockquoteTokens = convertTokens(tokens.slice(i + 1, blockquoteClose), gridCell, 0, bqLevel, warnings, sourceLines);
         // Its blocks become its paragraphs, in its style, which keeps a list
         // item's, heading's or code block's text but not what it was, and
         // has nothing for a table or rule: warn of each, and drop a table or
@@ -3354,7 +3345,8 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
             ? t.listContinuation ? { ...t, listContinuation: undefined, level: bqLevel + (t.level ?? 1) } : { ...t }
             : {
               ...t,
-              listContinuation: undefined,
+              // Keep listContinuation until the alert pass can tell an
+              // item's paragraph from the quote's own.
               itemCustomStyle: undefined,
               trailingBlankLine: undefined,
               ...(t.type === 'code_block' ? { runs: t.runs.flatMap(codeBlockLines) } : {}),
@@ -3478,15 +3470,11 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
           try {
-            const jsonStr = Buffer.from(b64, 'base64').toString();
-            const gridData: GridTableData = JSON.parse(jsonStr);
-            const md = createMarkdownIt();
+            const gridData = decodeGridPlaceholder(b64);
+            if (!gridData) throw new Error('Not a grid table');
             const gridRows: MdTableRow[] = gridData.rows.map(row => ({
               cells: row.cells.map((cellText, ci) => ({
-                // Grid table cells always treat bare newlines as hard breaks
-                runs: cellText
-                  ? (() => { const runs = convertInlineTokens(md.parseInline(cellText, {})); promoteSoftbreaks(runs); return runs; })()
-                  : [],
+                runs: gridCell(cellText),
                 ...(gridColumnAlign(gridData, ci) ? { align: gridColumnAlign(gridData, ci)! } : {}),
               })),
               header: row.header,
@@ -3547,31 +3535,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
             runs: [{ type: 'text', text: htmlContent.replace(/\n$/, ''), rawHtml: true }]
           });
         } else if (kind === 'image') {
-          const srcMatch = htmlContent.match(/src\s*=\s*["']([^"']+)["']/);
-          const altMatch = htmlContent.match(/alt\s*=\s*["']([^"']*?)["']/);
-          const width = parseHtmlImageDimension(htmlContent, 'width');
-          const height = parseHtmlImageDimension(htmlContent, 'height');
-          if (srcMatch) {
-            result.push({
-              type: 'paragraph',
-              runs: [{
-                type: 'image' as const,
-                text: '',
-                imageSrc: decodeHtmlAttribute(srcMatch[1]),
-                imageAlt: altMatch ? decodeHtmlAttribute(altMatch[1]) : '',
-                imageWidth: width,
-                imageHeight: height,
-                imageSyntax: 'html' as const,
-                imageSource: htmlContent.trim(),
-              }]
-            });
-          } else {
-            // Preserve malformed <img> tags as literal text
-            result.push({
-              type: 'paragraph',
-              runs: [{ type: 'text', text: htmlContent.replace(/\n$/, ''), rawHtml: true }]
-            });
-          }
+          result.push({ type: 'paragraph', runs: htmlImageBlock(htmlContent) });
         } else if (kind === 'breaks') {
           // Line breaks alone, as import writes a paragraph that is one,
           // which markdown-it reads as a block, not a paragraph's text, or
@@ -3611,7 +3575,7 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
         } else {
           // A table whose rows are all in comments, which nothing of shows,
           // is HTML around a table that shows, as the rest of the block is
-          const allTables = extractHtmlTables(htmlContent);
+          const allTables = htmlTablesWithNotes(htmlContent);
           const htmlTables = allTables.filter(meta => meta.rows.length > 0);
           // A <pre> or the like before the first table, which only its end
           // ends, that goes on past it holds the tables after too, which
@@ -3644,7 +3608,8 @@ function convertTokens(tokens: ManuscriptToken[], listLevel = 0, blockquoteLevel
                   sourceFormat: 'html',
                 };
                 if (meta.fontSize) tableToken.tableFontSize = meta.fontSize;
-                if (meta.font) tableToken.tableFont = meta.font;
+                if (meta.font && meta.font.length <= MAX_NAME_LENGTH) tableToken.tableFont = meta.font;
+                else if (meta.font) warnings?.push('Table font name longer than ' + MAX_NAME_LENGTH + ' characters ignored.');
                 if (meta.orientation) tableToken.tableOrientation = meta.orientation;
                 if (meta.colWidths) tableToken.tableColWidths = meta.colWidths;
                 if (meta.digits !== undefined) tableToken.tableDigits = meta.digits;
@@ -3876,22 +3841,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           // the end of a paragraph, or in a heading
           runs.push({ type: 'hardbreak', text: '\n', htmlBreak: true, ...formatStack, href: currentHref });
         } else if (/^<img\s/i.test(html)) {
-          const srcMatch = html.match(/src\s*=\s*["']([^"']+)["']/);
-          const altMatch = html.match(/alt\s*=\s*["']([^"']*?)["']/);
-          const width = parseHtmlImageDimension(html, 'width');
-          const height = parseHtmlImageDimension(html, 'height');
-          if (srcMatch) {
-            runs.push({
-              type: 'image',
-              text: '',
-              imageSrc: decodeHtmlAttribute(srcMatch[1]),
-              imageAlt: altMatch ? decodeHtmlAttribute(altMatch[1]) : '',
-              imageWidth: width,
-              imageHeight: height,
-              imageSyntax: 'html',
-              imageSource: html,
-              href: currentHref,
-            });
+          const image = htmlImageRun(html);
+          if (image) {
+            runs.push({ ...image, href: currentHref });
           } else {
             // Preserve malformed <img> tags as literal text
             runs.push({ type: 'text', text: html, ...formatStack, rawHtml: true });
@@ -4011,9 +3963,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           type: 'citation',
           text: token.content,
           keys: token.keys,
-          locators: token.locators,
-          suppressAuthorKeys: token.suppressAuthorKeys || undefined,
-          prefixes: token.prefixes,
+          modifiers: token.modifiers,
           ...formatStack,
           href: currentHref
         });
@@ -4125,7 +4075,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           imageWidth: width,
           imageHeight: height,
           imageSyntax: 'md',
-          imageSource: imageMarkdownSource(token, alt, writtenAttrs),
+          // A reference's made when asked for, as each use of it holds its
+          // definition's URL and title, escaped (see imageSourceText)
+          imageSource: token.meta?.source !== undefined ? imageMarkdownSource(token, alt, writtenAttrs) : () => imageMarkdownSource(token, alt, writtenAttrs),
           href: currentHref,
           ...(figure ? { figure: { attributes: figure, captionRuns: processInlineChildren(textJoined(token.children ?? [])) } } : {}),
         });
@@ -4216,7 +4168,7 @@ function blankLineBeforeItem(line: number, sourceLines: string[] | undefined, dr
   return false;
 }
 
-function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: number, warnings?: string[], startNumber?: number, sourceLines?: string[], styleBlock: ItemStyleBlock = {}, droppedBlocks: DroppedBlocks = new Map()): MdToken[] {
+function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], ordered: boolean, level: number, warnings?: string[], startNumber?: number, sourceLines?: string[], styleBlock: ItemStyleBlock = {}, droppedBlocks: DroppedBlocks = new Map()): MdToken[] {
   const items: MdToken[] = [];
   let i = 0;
   let itemOrdinal = 0;
@@ -4291,7 +4243,7 @@ function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: nu
         } else if (itemTokens[j].type === 'blockquote_open') {
           if (itemStyle()) warnings?.push(styleInItemWarning('Blockquote'));
           const blockquoteClose = findClosingToken(itemTokens, j, 'blockquote_close');
-          const blockquoteTokens = convertTokens(itemTokens.slice(j, blockquoteClose + 1), 0, 0, warnings, sourceLines);
+          const blockquoteTokens = convertTokens(itemTokens.slice(j, blockquoteClose + 1), gridCell, 0, 0, warnings, sourceLines);
           childSegments.push({
             startIndex: itemTokens[j].map?.[0] ?? j,
             order: childSegmentOrder++,
@@ -4314,7 +4266,7 @@ function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: nu
           childSegments.push({
             startIndex: itemTokens[j].map?.[0] ?? j,
             order: childSegmentOrder++,
-            items: extractListItems(itemTokens.slice(j + 1, subClose), subOrdered, level + 1, warnings, subStart, sourceLines, styleBlock, droppedBlocks),
+            items: extractListItems(itemTokens.slice(j + 1, subClose), gridCell, subOrdered, level + 1, warnings, subStart, sourceLines, styleBlock, droppedBlocks),
           });
           j = subClose;
         } else if (itemTokens[j].type === 'inline' && !foundFirstParagraph) {
@@ -4331,7 +4283,7 @@ function extractListItems(tokens: ManuscriptToken[], ordered: boolean, level: nu
           // listItemHtmlBlock drops, which the orientation scan reads the
           // same way, so a block after it can still be the item's text.
           let blocks: MdToken[] = [];
-          const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
+          const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], gridCell, 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
           if (fate === 'skipped') continue;
           const first = !foundFirstParagraph && childSegments.length === 0 && blocks.length === 1;
           const directive = !first && blocks.length === 1 && blocks[0].runs.length === 1 && blocks[0].runs[0].type === 'html_comment'
@@ -4511,11 +4463,49 @@ export function decodeXmlText(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
-function parseHtmlImageDimension(html: string, attrName: 'width' | 'height'): number | undefined {
-  const re = new RegExp('(?:^|\\s)' + attrName + '\\s*=\\s*["\\\']?' + IMAGE_DIMENSION_ATTR_RE + '["\\\']?(?=[\\s\\/>])', 'i');
-  const match = html.match(re);
-  if (!match) return undefined;
-  return parseImageDimension(match[1] + (match[2] || ''));
+/** Read a single tag's own attributes, as for table cells. An apostrophe
+ *  in double quotes is text, and data-src or a title containing "width="
+ *  specifies neither the image's path nor its size. */
+function htmlImageRun(tag: string): MdRun | undefined {
+  const attrs = tag.slice(4, tag.endsWith('/>') ? -2 : -1);
+  const imageSrc = extractAttr(attrs, 'src');
+  if (!imageSrc) return undefined;
+  return {
+    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc,
+    imageAlt: extractAttr(attrs, 'alt') ?? '',
+    imageWidth: parseImageDimension(extractAttr(attrs, 'width') ?? ''),
+    imageHeight: parseImageDimension(extractAttr(attrs, 'height') ?? ''),
+  };
+}
+
+/** markdown-it puts everything up to the next blank line in the block
+ *  starting with an image. Each image gets only its own tag as its source,
+ *  so embedding one leaves the others and any text after it in Word. */
+function htmlImageBlock(content: string): MdRun[] {
+  const html = content.replace(/\n$/, '');
+  const runs: MdRun[] = [];
+  let from = 0;
+  const keep = (end: number) => {
+    if (end > from) runs.push({ type: 'text', text: html.slice(from, end), rawHtml: true });
+  };
+  for (let at = 0; at < html.length;) {
+    const start = at;
+    const piece = htmlPieceAt(html, at);
+    at = piece.end;
+    if (piece.kind === 'comment') {
+      keep(start);
+      runs.push({ type: 'html_comment', text: html.slice(start, at) });
+    } else {
+      if (piece.kind !== 'tag' || !/^<img\s/i.test(html.slice(start, at))) continue;
+      const image = htmlImageRun(html.slice(start, at));
+      if (!image) continue;
+      if (from || html.slice(0, start).trim()) keep(start);
+      runs.push(image);
+    }
+    from = at;
+  }
+  if (html.slice(from).trim() || !runs.length) keep(html.length);
+  return runs;
 }
 
 function parseMarkdownImageDimension(attrs: string, attrName: 'width' | 'height'): number | undefined {

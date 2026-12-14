@@ -12,6 +12,7 @@ import {
   resolveDocumentBibliographyPath,
   isPathInsideAny,
   canonicalPath,
+  mayMergeExistingBibliography,
 } from './bibliography-paths';
 
 describe('bibliography path helpers', () => {
@@ -26,6 +27,21 @@ describe('bibliography path helpers', () => {
   test('absolute bibliography path is not prefixed with workspace root', () => {
     const candidates = bibliographyCandidatePaths('/shared/library', '/repo/docs/paper', '/repo');
     expect(candidates).toEqual(['/shared/library.bib']);
+  });
+
+  test('a bibliography on another machine is not looked up on Windows, but one on the document\'s share is', async () => {
+    // On Windows a check of \\host\share\... connects to that host
+    const checked: string[] = [];
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const exists = async (p: string) => { checked.push(p); return false; };
+      await resolveDocumentBibliography('//evil/s/refs', '//team/docs/paper', exists);
+      await resolveDocumentBibliography('//team/docs/refs', '//team/docs/paper', exists);
+      expect(checked).toEqual(['//team/docs/paper.bib', '//team/docs/refs.bib', '//team/docs/paper.bib']);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   test('resolveExistingBibliographyPath finds workspace-root fallback', async () => {
@@ -174,6 +190,33 @@ describe('canonicalPath', () => {
       expect(await canonicalPath(join(root, 'ws', 'gone', 'x.bib'))).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('mayMergeExistingBibliography', () => {
+  test.skipIf(process.platform === 'win32')('merges a bibliography read outside the folder only into that same file', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'merge-folder-'));
+    const outside = mkdtempSync(join(tmpdir(), 'merge-outside-'));
+    try {
+      const secret = join(outside, 'secret.txt');
+      writeFileSync(secret, 'x');
+      const link = join(folder, 'paper.bib');
+      symlinkSync(secret, link);
+      const inside = join(folder, 'refs.bib');
+      writeFileSync(inside, 'x');
+      // Written through the link, over the file it was read from
+      expect(await mayMergeExistingBibliography(link, link, false, [folder])).toBe(true);
+      // A regular file in place of the link, or another file
+      expect(await mayMergeExistingBibliography(link, link, true, [folder])).toBe(false);
+      expect(await mayMergeExistingBibliography(link, join(folder, 'other.bib'), false, [folder])).toBe(false);
+      expect(await mayMergeExistingBibliography(secret, inside, false, [folder])).toBe(false);
+      // One inside the folder, wherever it's written
+      expect(await mayMergeExistingBibliography(inside, join(folder, 'other.bib'), false, [folder])).toBe(true);
+      expect(await mayMergeExistingBibliography(inside, inside, true, [folder])).toBe(true);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 });

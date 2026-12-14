@@ -43,14 +43,14 @@ export interface MarkdownRegions {
 	/** With `includeTables`, each pipe table's lines, sorted, not merged
 	 *  with one it touches */
 	tableRegions: CodeRegion[];
+	/** With includeTables, link definitions found by the same block parse. */
+	linkDefinitions?: Record<string, unknown>;
 	/** With `inlineHtml`, the raw HTML in a paragraph's or a heading's text
 	 *  that markdown-it reads there whatever comes before it, sorted (see
 	 *  pushInlineHtml) */
 	inlineHtmlRegions: CodeRegion[];
-	/** With `inlineBlocks`, the lines of each paragraph's, heading's and
-	 *  table row's text, which markdown-it's inline parse reads on its own,
-	 *  from the start of the first to the start of the line after the last,
-	 *  sorted */
+	/** With `inlineBlocks`, each paragraph's and heading's lines in order.
+	 *  With 'separate', each pipe table cell too, without its dividers. */
 	inlineBlocks: CodeRegion[];
 	/** With `containedParagraphs`, each paragraph in a list item or a quote
 	 *  whose text holds a \begin{, sorted */
@@ -80,16 +80,23 @@ export interface MarkdownRegionOptions {
 	includeCode?: boolean;
 	/** With includeCode, inline code spans too: default true */
 	inlineCode?: boolean;
+	/** Called at each unescaped { or < outside code. Return the end of a comment
+	 *  to skip its backticks when looking for the next code opener.
+	 *  With inlineBlocks, pass the enclosing block. */
+	onInlineMarker?: (start: number, block?: CodeRegion) => number | undefined;
 	html?: 'all' | 'literal';
 	/** With `html`, whether export writes an HTML block of this text as it
 	 *  is (see exportsLiterally in html-blocks.ts), for literalHtmlRegions */
 	literalHtml?: (content: string) => boolean;
 	includeLists?: boolean;
 	includeTables?: boolean;
+	/** While locating grids, stop a pipe table before a grid border. */
+	gridBorder?: RegExp;
 	/** With `html`, inlineHtmlRegions */
 	inlineHtml?: boolean;
-	/** With it, inlineBlocks */
-	inlineBlocks?: boolean;
+	/** With 'separate', also limit inline code to each block and each
+	 *  pipe table cell, as markdown-it parses them (CommonMark §§3.1, 6.1). */
+	inlineBlocks?: boolean | 'separate';
 	/** With `html` 'all', containedParagraphs */
 	containedParagraphs?: boolean;
 	/** With `html`, read a quote as ending before a line with text that
@@ -123,6 +130,14 @@ htmlBlockParser.block.ruler.at('paragraph', (state, startLine, endLine, silent) 
 /** The same, but for a quote, which ends at each of its env's `quoteEnds`,
  *  sorted, a line markdown-it would read as going on it (see exportQuotes) */
 const exportBlockParser = new MarkdownIt({ html: true });
+// markdown-it tests the blockquote terminators in table rows too (GFM
+// §4.10). Otherwise one pipe table can consume a whole grid and the pipe
+// table after it before the grid reader can check where that one starts.
+exportBlockParser.block.ruler.before('table', 'grid_border', (state, line, _end, silent) => {
+	const border: RegExp | undefined = state.env.gridBorder;
+	return !!border && silent && (state.parentType as string) === 'table'
+		&& border.test(state.src.slice(state.bMarks[line], state.eMarks[line]).trim());
+}, { alt: ['blockquote'] });
 exportBlockParser.block.ruler.at('blockquote', (state, startLine, endLine, silent) => {
 	const ends: number[] | undefined = state.env.quoteEnds;
 	if (!silent && ends && ends.length > 0) {
@@ -307,7 +322,7 @@ export function mergeRegions(regions: CodeRegion[]): CodeRegion[] {
  *  one of `walls`, sorted, as markdown-it reads no span past an HTML block's
  *  edge, though the number step reads one in an HTML table's cell, whose
  *  number it leaves as it is */
-function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], walls: readonly CodeRegion[] = []): CodeRegion[] {
+function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], walls: readonly CodeRegion[] = [], onInlineMarker?: (start: number) => number | undefined): CodeRegion[] {
 	const regions: CodeRegion[] = [];
 	let blockIndex = 0;
 	let wallIndex = 0;
@@ -334,6 +349,10 @@ function computeInlineCodeRegions(text: string, blockRegions: CodeRegion[], wall
 		// backslashes are literal, so the closing scan below doesn't do this.
 		if (text[i] === '\\') {
 			i += 2;
+			continue;
+		}
+		if (onInlineMarker && (text[i] === '{' || text[i] === '<')) {
+			i = onInlineMarker(i) ?? i + 1;
 			continue;
 		}
 		if (text[i] !== '`') {
@@ -422,7 +441,8 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 	// lineStarts counts the same way.
 	const normalizedBlockText = normalizeNewlines(text);
 	const contained = options?.html === 'all' && !exportQuotes && !!options.containedParagraphs;
-	const env: { quoteEnds?: number[]; lazyParagraphs?: Set<number> } = contained ? { lazyParagraphs: new Set() } : {};
+	const env: { quoteEnds?: number[]; lazyParagraphs?: Set<number>; references?: Record<string, unknown>; gridBorder?: RegExp } = contained ? { lazyParagraphs: new Set() } : {};
+	if (options?.gridBorder) env.gridBorder = options.gridBorder;
 	if (exportQuotes && normalizedBlockText.includes('>')) {
 		// Each line with text after a quote's line, or a line export keeps on
 		// its paragraph, that doesn't start as one, but one export keeps on it
@@ -471,6 +491,19 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 			});
 		}
 		if (!token.map) continue;
+		if (options?.inlineBlocks === 'separate' && token.type === 'tr_open') {
+			// Table inline tokens have no map. Use the row's, splitting on
+			// the same pipes as markdown-it's escapedSplit (GFM §4.10).
+			let start = lineStarts[token.map[0]];
+			const end = lineStarts[token.map[1]] ?? text.length;
+			for (let i = start; i < end; i++) {
+				if (text[i] === '|' && text[i - 1] !== '\\') {
+					if (i > start) inlineBlocks.push({ start, end: i });
+					start = i + 1;
+				}
+			}
+			if (end > start) inlineBlocks.push({ start, end });
+		}
 		if (options?.inlineBlocks && token.type === 'inline' && lineStarts[token.map[0]] !== inlineBlocks[inlineBlocks.length - 1]?.start) {
 			inlineBlocks.push({ start: lineStarts[token.map[0]] ?? text.length, end: lineStarts[token.map[1]] ?? text.length });
 		}
@@ -502,9 +535,12 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 	}
 
 	const mergedBlockCodeRegions = includeCode ? mergeRegions(blockCodeRegions) : [];
+	const marker = options?.onInlineMarker;
+	const atMarker = marker && ((at: number) => marker(at, regionAt(at, inlineBlocks)));
+	const walls = options?.inlineBlocks === 'separate' ? inlineBlocks : mergeRegions(htmlBlockRegions);
 	const codeRegions = !includeCode ? []
 		: options?.inlineCode === false ? mergedBlockCodeRegions
-		: [...mergedBlockCodeRegions, ...computeInlineCodeRegions(text, mergedBlockCodeRegions, mergeRegions(htmlBlockRegions))]
+		: [...mergedBlockCodeRegions, ...computeInlineCodeRegions(text, mergedBlockCodeRegions, walls, atMarker)]
 			.sort((a, b) => a.start - b.start);
 	return {
 		codeRegions,
@@ -518,6 +554,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 		itemClosedStarts,
 		// In the order of the tokens, which is the text's
 		tableRegions,
+		linkDefinitions: options?.includeTables ? env.references : undefined,
 		inlineHtmlRegions,
 		// In the order of the tokens, which is the text's
 		inlineBlocks,
@@ -727,13 +764,53 @@ export function lineInRegions(lineStart: number, nextLineStart: number, regions:
 	return region.start === lineStart && region.end <= nextLineStart ? 'alone' : 'within';
 }
 
-/**
- * Check if a range [start, end) overlaps any code region.
- */
-export function overlapsCodeRegion(start: number, end: number, regions: readonly CodeRegion[]): boolean {
-	for (const r of regions) {
-		if (r.start >= end) break; // regions are sorted, no more overlaps possible
-		if (start < r.end && end > r.start) return true;
+// Each regions array's regions merged where they overlap or nest, sorted by
+// start, once for the array (see overlapsCodeRegion)
+const mergedRegions = new WeakMap<readonly CodeRegion[], CodeRegion[]>();
+
+/** `regions` sorted by start, with those that overlap or nest, as an inline
+ *  span that holds a fenced block computeCodeRegions also gives, as one */
+function merged(regions: readonly CodeRegion[]): CodeRegion[] {
+	let out = mergedRegions.get(regions);
+	if (out) return out;
+	out = [];
+	for (const region of [...regions].sort((a, b) => a.start - b.start)) {
+		const last = out[out.length - 1];
+		if (last && region.start < last.end) last.end = Math.max(last.end, region.end);
+		else out.push({ ...region });
 	}
-	return false;
+	mergedRegions.set(regions, out);
+	return out;
+}
+
+/** Hide delimiters in code before scanning for changes or citations.
+ * Keep UTF-16 offsets intact without allocating one array entry per character. */
+export function blankCodeRegions(text: string, regions: readonly CodeRegion[]): string {
+	if (!regions.length) return text;
+	const parts: string[] = [];
+	let at = 0;
+	for (const { start, end } of merged(regions)) {
+		parts.push(text.slice(at, start), ' '.repeat(end - start));
+		at = end;
+	}
+	parts.push(text.slice(at));
+	return parts.join('');
+}
+
+/**
+ * Check if a range [start, end) overlaps any of `regions`: by binary search
+ * over them merged (see merged), once for the array, as a caller checks
+ * each line of a document that can have a region on each.
+ */
+export function overlapsCodeRegion(start: number, end: number, given: readonly CodeRegion[]): boolean {
+	const regions = merged(given);
+	// The first region that ends after `start`
+	let lo = 0;
+	let hi = regions.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (regions[mid].end <= start) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo < regions.length && regions[lo].start < end;
 }

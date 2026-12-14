@@ -202,14 +202,26 @@ function holdsCrossRefKey(state: Pick<StateInline, 'src'>, start: number, end: n
 // The ] the last search found, for each state searched. It's the first ]
 // for any [ from where that search started up to it, so a run of [ with no
 // ] after them, or one far after, is searched once, not again from each [
-const closes = new WeakMap<object, { from: number; close: number }>();
+const closes = new WeakMap<object, { src: string; from: number; close: number }>();
 
 /** The first ] after `start` in `state`'s text, or -1 */
 function closeAfter(state: Pick<StateInline, 'src'>, start: number): number {
+  const { src } = state;
   const known = closes.get(state);
-  if (known && known.from <= start && (known.close === -1 || start < known.close)) return known.close;
-  const close = state.src.indexOf(']', start + 1);
-  closes.set(state, { from: start, close });
+  if (known && known.src === src) {
+    if (start < known.from) {
+      // Extend the searched interval to the left. Stop at the previous
+      // opener, whose first closing bracket we already know.
+      for (let i = start + 1; i < known.from; i++) {
+        if (src[i] === ']') { known.close = i; break; }
+      }
+      known.from = start;
+      return known.close;
+    }
+    if (known.close === -1 || start < known.close) return known.close;
+  }
+  const close = src.indexOf(']', start + 1);
+  closes.set(state, { src, from: start, close });
   return close;
 }
 
@@ -434,36 +446,24 @@ export function citationPrefixText(state: Pick<StateInline, 'md'>, prefix: strin
   return state.md.utils.unescapeAll(prefix).replace(/\s+/g, ' ');
 }
 
-/** A citation's cluster as export and the preview read it, from `inner`,
- *  the text between its brackets (see readCitationItems): its keys in
- *  order, each key's locator, the keys written -@key, and each item's
- *  prefix as plain text (see citationPrefixText), '' for none, where one
- *  has one. Both readers render what the citation engine makes of it (see
- *  citationShown in citation-engine.ts). */
-export function readCitationCluster(state: Pick<StateInline, 'md'>, inner: string): {
-  text: string;
-  keys: string[];
-  locators: Map<string, string>;
-  suppressAuthorKeys?: Set<string>;
-  prefixes?: string[];
-} {
+/** Each occurrence has its own prefix, locator (including any suffix)
+ *  and author setting, even where two cite the same bibliography entry.
+ *  Keep them in key order so one long locator is never copied to other
+ *  occurrences of the key. */
+export interface CitationModifiers {
+  prefix?: string;
+  locator?: string;
+  suppressed?: boolean;
+}
+
+export function readCitationCluster(state: Pick<StateInline, 'md'>, inner: string) {
   const keys: string[] = [];
-  const locators = new Map<string, string>();
-  const suppressAuthorKeys = new Set<string>();
-  const prefixes: string[] = [];
+  const modifiers: CitationModifiers[] = [];
   for (const { key, locator, suppressed, prefix } of readCitationItems(inner)) {
     keys.push(key);
-    if (locator !== undefined) locators.set(key, locator);
-    if (suppressed) suppressAuthorKeys.add(key);
-    prefixes.push(prefix ? citationPrefixText(state, prefix).trim() : '');
+    modifiers.push({ locator, suppressed, prefix: prefix ? citationPrefixText(state, prefix).trim() : '' });
   }
-  return {
-    text: inner,
-    keys,
-    locators,
-    suppressAuthorKeys: suppressAuthorKeys.size > 0 ? suppressAuthorKeys : undefined,
-    prefixes: prefixes.some(Boolean) ? prefixes : undefined,
-  };
+  return { text: inner, keys, modifiers: modifiers.some(m => m.prefix || m.locator || m.suppressed) ? modifiers : undefined };
 }
 
 /** The ] that ends the citation the [ at `start` opens, or -1: none where

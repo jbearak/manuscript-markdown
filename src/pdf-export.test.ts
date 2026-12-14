@@ -3,14 +3,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFImage, PDFName, PDFPage, type PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocxToPdf } from './pdf-export';
+import { readColumns } from './pdf/docx-model';
+import { parseOrdered } from './scoped-xml';
 import JSZip from 'jszip';
 import { GifWriter } from 'omggif';
-import { formatNumber, readDocx } from './pdf/docx-model';
+import { formatNumber, MAX_MARKER_LENGTH, readDocx } from './pdf/docx-model';
 import { bundledFamilyFor, type FaceStyle, FontSet, nameStrings, systemFontDirs, systemFontFinder } from './pdf/fonts';
-import { renderPdf } from './pdf/layout';
+import { Layout, renderPdf } from './pdf/layout';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import fontkit from '@pdf-lib/fontkit';
 
 /** The names of the fonts a PDF embeds */
@@ -146,10 +149,59 @@ describe('PDF export', () => {
 });
 
 describe('PDF export edge cases', () => {
+  it('moves lines to the next page without shifting the rest of the section', async () => {
+    const model = await readDocx((await convertMdToDocx('Line.')).docx);
+    const section = model.sections[0];
+    const paragraphs = 2000;
+    section.blocks = Array(paragraphs).fill(section.blocks[0]);
+    const original = Layout.prototype.items;
+    let reads = 0;
+    Layout.prototype.items = function (blocks, width, opts) {
+      const items = original.call(this, blocks, width, opts);
+      return blocks !== section.blocks ? items : new Proxy(items, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    };
+    try {
+      const doc = await PDFDocument.load((await renderPdf(model)).pdf);
+      expect(doc.getPageCount()).toBe(80);
+      expect(textStarts(doc).every(page => page.length === 25)).toBe(true);
+      expect(reads).toBeLessThan(10 * paragraphs);
+    } finally {
+      Layout.prototype.items = original;
+    }
+  });
+
   it('continues a footnote taller than the room left on its page', async () => {
     const long = Array.from({ length: 120 }, (_, i) => 'Footnote sentence ' + i + ' adds more words to the note.').join(' ');
     const { doc } = await pdfOf('Start.[^1]\n\nAfter.\n\n[^1]: ' + long + '\n');
     expect(doc.getPageCount()).toBe(2);
+  });
+
+  it('gives auto-sized tables distinct PDF columns with and without a grid', async () => {
+    const pipe = '<!-- table-col-widths: auto -->\n\n|Alpha|Beta|Gamma|\n|---|---|---|\n|one|two|three|\n';
+    const merged = '<table data-col-widths="auto"><tr><th colspan="2">Heading</th><th>Total</th></tr>'
+      + '<tr><td>one</td><td>two</td><td>three</td></tr></table>';
+    for (const md of [pipe, merged]) {
+      const [page] = await drawnText((await convertMdToDocx(md)).docx);
+      const [one, two, three] = page.slice(-3);
+      expect(two.x - one.x).toBeCloseTo(156);
+      expect(three.x - two.x).toBeCloseTo(156);
+      expect(page.at(-4)!.x).toBeCloseTo(three.x);
+    }
+  });
+
+  it('repeats only the consecutive header rows at the start of a table', async () => {
+    const md = '<table><tr><th>Start</th></tr>' + '<tr><td>first</td></tr>'.repeat(50)
+      + '<tr><th>Later</th></tr>' + '<tr><td>second</td></tr>'.repeat(50) + '</table>';
+    const pages = await drawnText((await convertMdToDocx(md)).docx);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.every(page => page[0].text === 'Start')).toBe(true);
+    const body = pages.flatMap(page => page.slice(1).map(run => run.text));
+    expect(body).toEqual([...Array(50).fill('first'), 'Later', ...Array(50).fill('second')]);
   });
 
   it('repeats a header row once a page, and only where a row fits below it', async () => {
@@ -158,6 +210,75 @@ describe('PDF export edge cases', () => {
     expect((await pdfOf('| ' + lines(50, 'H') + ' |\n|---|\n| Body |\n')).doc.getPageCount()).toBe(2);
     // A one-line header over a 120-line cell: three pages, not one per header copy
     expect((await pdfOf('| HEADER |\n|---|\n| ' + lines(120, 'L') + ' |\n')).doc.getPageCount()).toBe(3);
+  });
+
+  it('splits a tall table row without repeatedly copying and measuring the remaining lines', async () => {
+    const model = await readDocx((await convertMdToDocx('|x|\n|-|\n|a|\n')).docx);
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    const table = model.sections[0].blocks.find(b => b.kind === 'table');
+    if (table?.kind !== 'table') throw new Error('Expected a table');
+    table.rows = table.rows.slice(1);
+    const p = table.rows[0].cells[0].blocks[0];
+    if (p.kind !== 'p') throw new Error('Expected a paragraph');
+    const time = (n: number) => {
+      p.inlines = Array(n).fill({ kind: 'break', type: 'line', props: p.markProps });
+      const row = layout.items([table], 468)[0];
+      return fastestRun(() => {
+        let rest = row, pieces = 1;
+        while (rest.type === 'row' && rest.split) {
+          const parts = rest.split(300);
+          if (!parts) break;
+          rest = parts[1];
+          pieces++;
+        }
+        expect(pieces).toBeGreaterThan(n / 30);
+        expect(rest.type === 'row' && rest.height <= 300).toBe(true);
+      });
+    };
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('moves a tall row to a fresh page without trying every split when no line fits', async () => {
+    const model = await readDocx((await convertMdToDocx('Intro.\n\n|x|\n|-|\n|a|\n')).docx);
+    const [intro, table] = model.sections[0].blocks;
+    if (intro.kind !== 'p' || table.kind !== 'table') throw new Error('Expected a paragraph and table');
+    intro.props.line = { rule: 'exact', value: 647 };
+    intro.props.after = 0;
+    table.rows = table.rows.slice(1);
+    table.borders = {};
+    const cell = table.rows[0].cells[0];
+    const p = cell.blocks[0];
+    if (p.kind !== 'p') throw new Error('Expected a paragraph');
+    p.inlines = Array(500).fill({ kind: 'break', type: 'line', props: p.markProps });
+    let reads = 0;
+    cell.margins = new Proxy(cell.margins, {
+      get(target, key, receiver) {
+        if (key === 'top') reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const pages = (await PDFDocument.load((await renderPdf(model)).pdf)).getPageCount();
+    expect(pages).toBe(11);
+    expect(reads).toBeLessThan(20 * pages);
+  });
+
+  it('splits words in a narrow column without moving every following box', async () => {
+    const model = await readDocx((await convertMdToDocx('xx '.repeat(500))).docx);
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    const boxes = layout['inlineBoxes'].bind(layout);
+    let reads = 0;
+    layout['inlineBoxes'] = (p, opts) => new Proxy(boxes(p, opts), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(layout.items(model.sections[0].blocks, 6).filter(item => item.type === 'line')).toHaveLength(1000);
+    expect(reads).toBeLessThan(10000);
   });
 
   it('starts body text below a footnote continued onto its page', async () => {
@@ -195,6 +316,23 @@ describe('PDF export edge cases', () => {
     expect((await PDFDocument.load(pdf)).getPageCount()).toBeGreaterThan(5);
   }, 120000);
 
+  it('lays out a paragraph with many leading runs of spaces in linear time', async () => {
+    const model = await readDocx((await convertMdToDocx('x')).docx);
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    const p = model.sections[0].blocks[0];
+    if (p.kind !== 'p' || p.inlines[0].kind !== 'text') throw new Error('Expected a text paragraph');
+    const space = { ...p.inlines[0], text: ' ' };
+    const time = (n: number) => {
+      const block = { ...p, inlines: [...Array(n).fill(space), ...p.inlines] };
+      return fastestRun(() => {
+        expect(layout.items([block], 468).filter(item => item.type === 'line')).toHaveLength(1);
+      });
+    };
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
+  });
+
   // Characters with no width, as combining marks in Liberation Serif, kept
   // a split measuring ever longer prefixes: 4,000 of them took 20 s
   it('splits a word with a long run of characters with no width in linear time', async () => {
@@ -203,6 +341,33 @@ describe('PDF export edge cases', () => {
     await convertDocxToPdf(docx);
     expect(performance.now() - start).toBeLessThan(10000);
   }, 120000);
+
+  // pdf-lib holds a PNG's decoded pixels until it saves, unless the image
+  // is embedded: ten 7000 × 7000 PNGs, within the pixels allowed, held 2.6 GB
+  it('embeds each PNG once decoded, so its pixels are not held until the PDF is saved', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
+    try {
+      const gif = new Uint8Array(64);
+      const writer = new GifWriter(gif, 1, 1, { palette: [0x000000, 0xffffff] });
+      writer.addFrame(0, 0, 1, 1, [1]);
+      writeFileSync(path.join(dir, 'a.gif'), gif.subarray(0, writer.end()));
+      const { docx } = await convertMdToDocx('![a](a.gif){width=10px height=10px}\n', { sourceDir: dir });
+      const events: string[] = [];
+      const embed = PDFImage.prototype.embed, save = PDFDocument.prototype.save;
+      PDFImage.prototype.embed = function (this: PDFImage) { events.push('embed'); return embed.call(this); };
+      PDFDocument.prototype.save = function (this: PDFDocument, ...args: Parameters<PDFDocument['save']>) { events.push('save'); return save.apply(this, args); };
+      try {
+        await convertDocxToPdf(docx);
+      } finally {
+        PDFImage.prototype.embed = embed;
+        PDFDocument.prototype.save = save;
+      }
+      expect(events.indexOf('embed')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('embed')).toBeLessThan(events.indexOf('save'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   describe("PNGs it doesn't decode", () => {
     const chunk = (type: string, body: Uint8Array) => {
@@ -312,8 +477,9 @@ describe('PDF export edge cases', () => {
       const { doc, warnings } = await exported({ 'chart.svg': CHART, 'dot.gif': gif() }, '![chart](chart.svg)\n\n![dot](dot.gif){width=40px}\n');
       expect(warnings).toEqual([]);
       const found = xobjects(doc);
-      // The SVG is a form; the GIF a 4×2 image with a soft mask (itself an image) for its transparency
-      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      // The SVG is two forms, its drawing and the one placing it; the GIF a
+      // 4×2 image with a soft mask (itself an image) for its transparency
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(2);
       expect(found.filter(x => x.subtype === '/Image').map(x => [x.width, x.height, x.smask])).toEqual(expect.arrayContaining([[4, 2, true], [4, 2, false]]));
       expect(found.filter(x => x.subtype === '/Image').length).toBe(2);
     });
@@ -339,13 +505,13 @@ describe('PDF export edge cases', () => {
       const { doc, warnings } = await exported({ 'c.svg': CHART }, '![c](c.svg)\n', addPngFallback);
       expect(warnings).toEqual([]);
       const found = xobjects(doc);
-      expect(found.filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(found.filter(x => x.subtype === '/Form').length).toBe(2);
       expect(found.filter(x => x.subtype === '/Image')).toEqual([]);
     });
 
     it("draws what it can of an SVG with no fallback, and warns about the rest", async () => {
       const { doc, warnings } = await exported({ 'f.svg': FILTERED }, '![f](f.svg)\n');
-      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(1);
+      expect(xobjects(doc).filter(x => x.subtype === '/Form').length).toBe(2);
       expect(warnings.some(w => w.includes('SVG image') && w.includes('filter'))).toBe(true);
     });
   });
@@ -379,6 +545,220 @@ describe('PDF export edge cases', () => {
     expect(even.kind === 'p' && even.inlines.map(i => i.kind === 'text' ? i.text : i.kind)).toEqual(['EVEN', 'field']);
     // The page number is set as the field's result run is: bold
     expect(even.kind === 'p' && even.inlines[1].kind === 'field' && even.inlines[1].props.bold).toBe(true);
+  });
+});
+
+describe('list markers from a Word template', () => {
+  async function markers(edit: (xml: string) => string, style = '') {
+    const md = '- A\n- B\n\n1. One\n2. Two';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    zip.file('word/numbering.xml', edit(await zip.file('word/numbering.xml')!.async('string')));
+    if (style) zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', style + '</w:styles>'));
+    const templateDocx = await zip.generateAsync({ type: 'uint8array' });
+    const [page] = await drawnText((await convertMdToDocx(md, { templateDocx })).docx);
+    return page.map(run => run.text).join('');
+  }
+
+  it('keeps the parent number in a template marker when a sublist starts at 5', async () => {
+    const md = '3. Parent\n\n   5. Child\n   6. Child two\n4. Parent two\n   1. Child three';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const numbering = await zip.file('word/numbering.xml')!.async('string');
+    zip.file('word/numbering.xml', numbering.replaceAll('%2.', '%1.%2.'));
+    const templateDocx = await zip.generateAsync({ type: 'uint8array' });
+    const { docx } = await convertMdToDocx(md, { templateDocx });
+    const blocks = (await readDocx(docx)).sections[0].blocks;
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['3.', '3.5.', '3.6.', '4.', '4.1.']);
+  });
+
+  it('draws legal numbering in decimal only on the template level that requests it', async () => {
+    const md = '1. Part\n   1. Clause\n2. Next\n   1. Last';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const numbering = (await zip.file('word/numbering.xml')!.async('string'))
+      .replace('<w:numFmt w:val="decimal"/>', '<w:numFmt w:val="upperRoman"/>')
+      .replace('<w:lvlText w:val="%2."/>', '<w:isLgl/><w:lvlText w:val="%1.%2."/>');
+    for (const enabled of [true, false]) {
+      const override = '<w:lvlOverride w:ilvl="1"><w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/>'
+        + (enabled ? '' : '<w:isLgl w:val="0"/>') + '</w:lvl></w:lvlOverride>';
+      zip.file('word/numbering.xml', numbering.replace('<w:abstractNumId w:val="1"/>', match => match + override));
+      const templateDocx = await zip.generateAsync({ type: 'uint8array' });
+      const [page] = await drawnText((await convertMdToDocx(md, { templateDocx })).docx);
+      expect(page.map(run => run.text).join('')).toBe(enabled ? 'I.Part1.1.ClauseII.Next2.1.Last' : 'I.PartI.a.ClauseII.NextII.a.Last');
+    }
+  });
+
+  it('draws bullets defined through a numbering style', async () => {
+    const style = '<w:style w:type="numbering" w:styleId="MyList"><w:name w:val="MyList"/>'
+      + '<w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>';
+    const result = await markers(xml => xml.replace('<w:num ', '<w:abstractNum w:abstractNumId="8"><w:numStyleLink w:val="MyList"/></w:abstractNum>'
+      + '<w:num w:numId="3"><w:abstractNumId w:val="0"/></w:num><w:num ')
+      .replace(/(<w:num w:numId="1"[^>]*><w:abstractNumId w:val=")0/, (_, prefix) => prefix + '8'), style);
+    expect(result).toBe('•A•B1.One2.Two');
+  });
+
+  it('matches list IDs by their numeric value', async () => {
+    expect(await markers(xml => xml.replace('w:numId="2"', 'w:numId="+02"')
+      .replace('w:abstractNumId="1"', 'w:abstractNumId="01"'))).toBe('•A•B1.One2.Two');
+  });
+
+  it('keeps the marker and start when an instance overrides just the number format', async () => {
+    const result = await markers(xml => xml.replace(/(<w:num w:numId="2"[^>]*><w:abstractNumId w:val="1"\/>)/,
+      '$1<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="42"/><w:numFmt w:val="upperRoman"/></w:lvl></w:lvlOverride>'));
+    expect(result).toBe('•A•BI.OneII.Two');
+  });
+});
+
+describe('a template header or footer', () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+  /** A document of a few pages, its header's and footer's bodies `header` and `footer` */
+  async function withHeaderAndFooter(header: string, footer: string, md = paragraphs(40)) {
+    const { docx } = await convertMdToDocx(md, {});
+    const zip = await JSZip.loadAsync(docx);
+    zip.file('word/header9.xml', '<w:hdr ' + W + '>' + header + '</w:hdr>');
+    zip.file('word/footer9.xml', '<w:ftr ' + W + '>' + footer + '</w:ftr>');
+    const rels = (await zip.file('word/_rels/document.xml.rels')!.async('string')).replace('</Relationships>',
+      '<Relationship Id="rIdH9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header9.xml"/>'
+      + '<Relationship Id="rIdF9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/></Relationships>');
+    zip.file('word/_rels/document.xml.rels', rels);
+    const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:sectPr([^>]*)>(?![\s\S]*<w:sectPr\b)/, '<w:sectPr$1><w:headerReference w:type="default" r:id="rIdH9" ' + R + '/><w:footerReference w:type="default" r:id="rIdF9" ' + R + '/>'));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+  const WARNING = 'A header or footer is too large to draw on every page; the PDF leaves it out';
+
+  it('uses the supported choice in a template header before its fallback', async () => {
+    const header = '<w:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+      + '<mc:Choice Requires="w"><w:r><w:t>Current</w:t></w:r></mc:Choice>'
+      + '<mc:Fallback><w:r><w:t>Old</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>';
+    const [page] = await drawnText(await withHeaderAndFooter(header, '', 'Body.'));
+    expect(page.map(run => run.text)).toEqual(['Body.', 'Current']);
+  });
+
+  it('draws Symbol characters as Unicode and keeps Wingdings check marks', async () => {
+    const header = '<w:p><w:r><w:sym w:font="Symbol" w:char="F0A3"/><w:sym w:font="Symbol" w:char="F061"/>'
+      + '<w:sym w:font="SYMBOL" w:char="0062"/><w:sym w:font="Wingdings" w:char="F0FC"/></w:r></w:p>';
+    const [page] = await drawnText(await withHeaderAndFooter(header, '', 'Body.'));
+    expect(page.map(run => run.text).join('')).toBe('Body.≤αβ✓');
+  });
+
+  it('draws the legacy Word page number in a footer on each page', async () => {
+    const footer = '<w:p><w:r><w:t>p.</w:t><w:pgNum/></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:pgNum/></w:r></w:p>';
+    const pages = await drawnText(await withHeaderAndFooter('', footer, 'Body.\n\n'.repeat(50)));
+    expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['p.', '1'], ['p.', '2']]);
+  });
+
+  it('draws the legacy page number in decimal and a PAGE field in the section\'s format', async () => {
+    // ISO/IEC 29500-1 17.3.3.22: a page number block shows ascending
+    // decimal numbers, whatever the section's page number format
+    const footer = '<w:p><w:r><w:pgNum/><w:t>/</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>';
+    const zip = await JSZip.loadAsync(await withHeaderAndFooter('', footer, 'Body.\n\n'.repeat(50)));
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string'))
+      .replace(/(<w:pgMar[^>]*\/>)(?![\s\S]*<w:pgMar\b)/, '$1<w:pgNumType w:fmt="lowerRoman"/>'));
+    const pages = await drawnText(await zip.generateAsync({ type: 'uint8array' }));
+    expect(pages.map(page => page.slice(-3).map(run => run.text).join(''))).toEqual(['1/i', '2/ii']);
+  });
+
+  it('updates mixed-case page fields in a template instead of drawing cached numbers', async () => {
+    const header = '<w:p><w:fldSimple w:instr=" page "><w:r><w:t>88</w:t></w:r></w:fldSimple></w:p>';
+    const footer = '<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText> Num</w:instrText>'
+      + '<w:instrText>Pages </w:instrText><w:fldChar w:fldCharType="separate"/><w:t>99</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const pages = await drawnText(await withHeaderAndFooter(header, footer, 'Body.\n\n'.repeat(50)));
+    expect(pages.map(page => page.slice(-2).map(run => run.text))).toEqual([['1', '2'], ['2', '2']]);
+  });
+
+  it('shares the remaining header width across unsized columns and counts skipped grid positions', async () => {
+    const cell = (text: string) => '<w:tc>' + para(text) + '</w:tc>';
+    const header = '<w:tbl><w:tblGrid><w:gridCol/><w:gridCol w:w="2400"/><w:gridCol/></w:tblGrid>'
+      + '<w:tr>' + cell('A') + cell('B') + cell('C') + '</w:tr></w:tbl>';
+    const footer = '<w:tbl><w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>'
+      + cell('Middle') + '</w:tr></w:tbl>';
+    const [page] = await drawnText(await withHeaderAndFooter(header, footer, 'Body.'));
+    const [, a, b, c, middle] = page;
+    expect(b.x - a.x).toBeCloseTo(174);
+    expect(c.x - b.x).toBeCloseTo(120);
+    expect(middle.x - a.x).toBeCloseTo(156);
+  });
+
+  it('positions a header cell after the grid columns its row skips', async () => {
+    const cell = (text: string) => '<w:tc>' + para(text) + '</w:tc>';
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="3600"/></w:tblGrid>'
+      + '<w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('Age') + '</w:tr>'
+      + '<w:tr>' + cell('Ann') + cell('30') + '</w:tr></w:tbl>';
+    const [page] = await drawnText(await withHeaderAndFooter(table, '', 'Body.'));
+    const [, age, ann, years] = page;
+    expect(age.x).toBe(years.x);
+    expect(age.x - ann.x).toBeCloseTo(120);
+  });
+
+  it('draws header table rows and cells inside content controls and custom XML', async () => {
+    const control = (text: string) => '<w:sdt><w:sdtContent>' + text + '</w:sdtContent></w:sdt>';
+    const custom = (text: string) => '<w:customXml w:element="cell">' + text + '</w:customXml>';
+    const cell = (text: string) => '<w:tc>' + para(text) + '</w:tc>';
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>'
+      + control('<w:tr>' + custom(cell('First')) + cell('Second') + '</w:tr>')
+      + '<w:tr>' + cell('Third') + control(cell('Fourth')) + '</w:tr></w:tbl>';
+    const [page] = await drawnText(await withHeaderAndFooter(table, '', 'Body.'));
+    expect(page.map(run => run.text)).toEqual(['Body.', 'First', 'Second', 'Third', 'Fourth']);
+  });
+
+  it('reads and prepares a shared header once whether referenced again or inherited', async () => {
+    const zip = await JSZip.loadAsync(await withHeaderAndFooter(para('X'.repeat(3000)), '', 'Body.'));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const ref = xml.match(/<w:headerReference[^>]*\/>/)![0];
+    const section = (reference: string) => '<w:p><w:pPr><w:sectPr>' + reference + '</w:sectPr></w:pPr></w:p>';
+    zip.file('word/document.xml', xml.replace('<w:body>', '<w:body>' + section(ref) + section('').repeat(10)));
+    const model = await readDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const headers = model.sections.map(section => section.headers.default);
+    expect(headers).toHaveLength(12);
+    expect(new Set(headers).size).toBe(1);
+    const paragraph = headers[0]![0];
+    if (paragraph.kind !== 'p') throw new Error('Missing header paragraph');
+    const inlines = paragraph.inlines;
+    let reads = 0;
+    Object.defineProperty(paragraph, 'inlines', { get: () => { reads++; return inlines; } });
+    expect((await renderPdf(model)).warnings).toContain(WARNING);
+    // Once in preparation and once to check its size before drawing.
+    expect(reads).toBeLessThanOrEqual(2);
+  });
+
+  // A template's header of 2,000 words, laid out and drawn on each of 200 pages, took 14 s and 2.3 GB
+  it('is left out, with a warning, and a smaller one drawn', async () => {
+    const edited = await withHeaderAndFooter(para('Large ' + 'header '.repeat(300)), para('Small ' + 'footer '.repeat(200)));
+    const pages = await drawnText(edited);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) {
+      expect(page.some(t => t.text.includes('Large'))).toBe(false);
+      expect(page.some(t => t.text.includes('Small'))).toBe(true);
+    }
+    expect((await convertDocxToPdf(edited)).warnings).toContain(WARNING);
+  });
+
+  it('counts a table\'s rows, though they have no cells', async () => {
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' + '<w:tr></w:tr>'.repeat(2500) + '</w:tbl>' + para('');
+    expect((await convertDocxToPdf(await withHeaderAndFooter(table, para('Small')))).warnings).toContain(WARNING);
+  });
+
+  it('counts a paragraph\'s list marker, which lvlText gives', async () => {
+    const edited = await JSZip.loadAsync(await withHeaderAndFooter('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>'.repeat(2), para('Small'), '1. a\n\n' + paragraphs(40)));
+    const numbering = await edited.file('word/numbering.xml')!.async('string');
+    edited.file('word/numbering.xml', numbering.replace(/(<w:abstractNum w:abstractNumId="1"[\s\S]*?<w:lvlText w:val=")[^"]*/, (_all, head: string) => head + 'M'.repeat(MAX_MARKER_LENGTH)));
+    expect((await convertDocxToPdf(await edited.generateAsync({ type: 'uint8array' }))).warnings).toContain(WARNING);
+  });
+});
+
+describe('a template\'s columns', () => {
+  // A template says its page's width too, so a huge page let a huge w:num
+  // through the half-inch check, and each column was laid out
+  it('reads at most 44 columns and footnote columns, however wide the page', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Text.\n', {})).docx);
+    const document = (await zip.file('word/document.xml')!.async('string'))
+      .replace(/<w:pgSz[^>]*\/>/, '<w:pgSz w:w="2000000000000" w:h="15840"/>')
+      .replace(/<w:cols[^>]*\/>/, '<w:cols w:num="30000000" w:space="0"/><w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:val="30000000"/>');
+    zip.file('word/document.xml', document);
+    const section = (await readDocx(await zip.generateAsync({ type: 'uint8array' }))).sections[0];
+    expect(section.columns.length).toBe(44);
+    expect(section.footnoteColumns?.length).toBe(44);
   });
 });
 
@@ -1199,6 +1579,30 @@ function notesMarkdown(names: string[], filler = 0) {
 }
 
 describe('footnote numbering', () => {
+  it('matches footnote and endnote IDs by number when the reference and body spell them differently', async () => {
+    const zip = new JSZip();
+    const ns = ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    zip.file('word/document.xml', '<w:document' + ns + '><w:body><w:p><w:r><w:t>Body</w:t>'
+      + '<w:footnoteReference w:id="+01"/><w:endnoteReference w:id="2"/></w:r></w:p></w:body></w:document>');
+    for (const [name, id] of [['footnote', '1'], ['endnote', '002']]) {
+      zip.file('word/' + name + 's.xml', '<w:' + name + 's' + ns + '><w:' + name + ' w:id="' + id + '">'
+        + '<w:p><w:r><w:' + name + 'Ref/><w:t>' + name + 'body</w:t></w:r></w:p></w:' + name + '></w:' + name + 's>');
+    }
+    const text = (await drawnText(await zip.generateAsync({ type: 'uint8array' }))).flat().map(run => run.text);
+    expect(text).toContain('footnotebody');
+    expect(text).toContain('endnotebody');
+  });
+
+  for (const endnotes of [false, true]) {
+    it('draws ' + (endnotes ? 'endnotes' : 'footnotes') + ' reached only through another note, once each', async () => {
+      const md = (endnotes ? '---\nnotes: endnotes\n---\n\n' : '') + 'Mark alpha[^a].\n\n'
+        + '[^a]: Note alpha. Mark bravo[^b].\n[^b]: Note bravo. Mark charlie[^c].\n[^c]: Note charlie. Mark alpha[^a].\n';
+      const { pages } = await noteMarks((await convertMdToDocx(md)).docx);
+      const names = endnotes ? ['alpha:i', 'bravo:ii', 'charlie:iii'] : ['alpha:1', 'bravo:2', 'charlie:3'];
+      expect(pages).toEqual([{ body: [...names, names[0]], notes: names }]);
+    });
+  }
+
   const exported = async (md: string, footnotePr: string) => (await convertMdToDocx(md, { templateDocx: await templateWith(footnotePr) })).docx;
 
   it("reads each section's numbering, over the document's settings", async () => {
@@ -1378,6 +1782,190 @@ describe('hostile document parts', () => {
     return zip.generateAsync({ type: 'uint8array' });
   }
 
+  it('keeps text after a hidden field end and respects fields around it', async () => {
+    const begin = '<w:fldChar w:fldCharType="begin"/>';
+    const separate = '<w:fldChar w:fldCharType="separate"/>';
+    const end = '<w:fldChar w:fldCharType="end"/>';
+    const page = begin + '<w:instrText>PAGE</w:instrText>' + separate;
+    const hidden = (text: string) => '</w:r><w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r><w:r>';
+    const body = '<w:p><w:r>' + begin + '<w:instrText>REF x</w:instrText>' + page + end + separate
+      + page + '<w:t>cached</w:t>' + hidden(end + '<w:t>hidden</w:t>') + '<w:t>after</w:t>'
+      + hidden(begin) + '<w:t>instruction</w:t>' + separate + '<w:t>result</w:t>' + end + end
+      + '<w:t>outside</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text))
+      .toEqual(['PAGE', 'after', 'result', 'outside']);
+  });
+
+  it('computes a visible page number after a hidden separator and skips hidden results', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const end = '<w:fldChar w:fldCharType="end"/>';
+    const hidden = (text: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r>';
+    const body = '<w:p>' + hidden(page) + '<w:r><w:t>9</w:t></w:r>' + hidden(end)
+      + hidden(page + '<w:t>8</w:t>' + end) + '<w:r><w:t>after</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
+  });
+
+  it('shows a page number a hidden separator left to a legacy page number result', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const hidden = (text: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r>';
+    const body = '<w:p>' + hidden(page) + '<w:r><w:pgNum/></w:r>' + hidden('<w:fldChar w:fldCharType="end"/>') + '<w:r><w:t>after</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
+  });
+
+  it('shows a page number after a hidden separator whose result has no text', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const end = '<w:fldChar w:fldCharType="end"/>';
+    const hidden = (text: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + text + '</w:r>';
+    for (const result of ['<w:r><w:t></w:t></w:r>', '<w:r><w:tab/></w:r>', '']) {
+      const body = '<w:p>' + hidden(page) + result + '<w:r>' + end + '<w:t>after</w:t></w:r></w:p>';
+      const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+      expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['PAGE', 'after']);
+    }
+  });
+
+  it('closes a field whose end is in a hidden run\'s alternate content, and keeps that content hidden', async () => {
+    const page = '<w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/>';
+    const body = '<w:p xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:r><w:rPr><w:vanish/></w:rPr>' + page
+      + '<mc:AlternateContent><mc:Fallback><w:fldChar w:fldCharType="end"/><w:t>hidden</w:t></mc:Fallback></mc:AlternateContent></w:r>'
+      + '<w:r><w:t>after</w:t></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    // All of the field hidden, it shows nothing, and the text after it shows
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind === 'field' ? i.field : i.kind === 'text' && i.text)).toEqual(['after']);
+  });
+
+  it('omits a display equation in field instructions just like inline math', async () => {
+    const body = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+      + '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath/></m:oMathPara>'
+      + '<w:r><w:fldChar w:fldCharType="separate"/><w:t>result</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const p = (await readDocx(await docxOfParts(body))).sections[0].blocks[0];
+    expect(p.kind === 'p' && p.inlines.map(i => i.kind)).toEqual(['text']);
+    expect(p.kind === 'p' && p.displayMath).toBeUndefined();
+  });
+
+  it('reads text inside nested field results without walking the stack for each run', async () => {
+    // Growth, not a time, as CI's runners are some times slower: a check
+    // of every open field for each run grew 256-fold here
+    const field = '<w:fldChar w:fldCharType="begin"/><w:fldChar w:fldCharType="separate"/>';
+    const time = async (n: number) => {
+      const docx = await docxOfParts('<w:p><w:r>' + field.repeat(n) + '<w:t>x</w:t>'.repeat(n)
+        + '<w:fldChar w:fldCharType="end"/>'.repeat(n) + '</w:r></w:p>');
+      const start = performance.now();
+      const p = (await readDocx(docx)).sections[0].blocks[0];
+      const elapsed = performance.now() - start;
+      expect(p.kind === 'p' && p.inlines.length).toBe(n);
+      return elapsed;
+    };
+    expect(await growthOverSixteenfoldAsync(time, 5000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60000);
+
+  it('honors a level without a start and a child that never restarts', async () => {
+    // ECMA-376 Part 1 §17.9.25 and §17.9.10
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">'
+      + '<w:lvl w:ilvl="0"><w:lvlText w:val="%1."/></w:lvl>'
+      + '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%1.%2."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const body = [0, 1, 0, 1].map(l => '<w:p><w:pPr><w:numPr><w:ilvl w:val="' + l + '"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>').join('');
+    const docx = await docxOfParts(body, { 'word/numbering.xml': numbering });
+    const blocks = (await readDocx(docx)).sections[0].blocks;
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['0.', '0.1.', '1.', '1.2.']);
+  });
+
+  it('ignores the restart of a level an override adds', async () => {
+    // [MS-OI29500] 2.1.282 b: Word ignores lvlRestart in an override
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">'
+      + '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/>'
+      + '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%1.%2."/></w:lvl></w:lvlOverride></w:num></w:numbering>';
+    const body = [0, 1, 0, 1].map(l => '<w:p><w:pPr><w:numPr><w:ilvl w:val="' + l + '"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>').join('');
+    const blocks = (await readDocx(await docxOfParts(body, { 'word/numbering.xml': numbering }))).sections[0].blocks;
+    expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['1.', '1.1.', '2.', '2.1.']);
+  });
+
+  it('continues a list across the notes of one notes part', async () => {
+    const paragraph = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:p>';
+    const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">'
+      + '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const docx = await docxOfParts('<w:p/>', {
+      'word/numbering.xml': numbering,
+      'word/footnotes.xml': '<w:footnotes ' + W + '><w:footnote w:id="1">' + paragraph + '</w:footnote><w:footnote w:id="2">' + paragraph + '</w:footnote></w:footnotes>',
+    });
+    const { footnotes } = await readDocx(docx);
+    expect(['1', '2'].map(id => { const p = footnotes.get(id)![0]; return p.kind === 'p' && p.props.numbering?.text; })).toEqual(['1.', '2.']);
+  });
+
+  it('counts a note apart from the body and honors section restarts', async () => {
+    const paragraph = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:p>';
+    const numbering = '<w:numbering ' + W + ' xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">'
+      + '<w:abstractNum w:abstractNumId="1" w15:restartNumberingAfterBreak="1">'
+      + '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>'
+      + '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const docx = await docxOfParts(paragraph + '<w:p><w:pPr>' + SECT + '</w:pPr></w:p>' + paragraph, {
+      'word/numbering.xml': numbering,
+      'word/footnotes.xml': '<w:footnotes ' + W + '><w:footnote w:id="1">' + paragraph + '</w:footnote></w:footnotes>',
+    });
+    const { sections, footnotes } = await readDocx(docx);
+    const items = [sections[0].blocks[0], sections[1].blocks[0], footnotes.get('1')![0]];
+    expect(items.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['1.', '1.', '1.']);
+  });
+
+  it('reads shared list levels once and keeps formatting local while numbering across instances', async () => {
+    const level = (label: string) => '<w:lvl w:ilvl="0"><w:lvlText w:val="' + label + '%1."/></w:lvl>';
+    const time = async (n: number) => {
+      const lists = Array.from({ length: n }, (_, i) => '<w:num w:numId="' + (i + 1) + '"><w:abstractNumId w:val="1"/>'
+        + (i === 0 ? '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/>' + level('A') + '</w:lvlOverride>' : '') + '</w:num>');
+      const numbering = '<w:numbering ' + W + '><w:abstractNum w:abstractNumId="1">' + level('X').repeat(n) + level('B')
+        + '</w:abstractNum>' + lists.join('') + '</w:numbering>';
+      const body = [1, 2, 1, n].map(id => '<w:p><w:pPr><w:numPr><w:numId w:val="' + id + '"/></w:numPr></w:pPr></w:p>').join('');
+      const docx = await docxOfParts(body, { 'word/numbering.xml': numbering });
+      return fastestRunAsync(async () => {
+        const blocks = (await readDocx(docx)).sections[0].blocks;
+        expect(blocks.map(p => p.kind === 'p' && p.props.numbering?.text)).toEqual(['A4.', 'B5.', 'A6.', 'B7.']);
+      });
+    };
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('shares inherited tab stops and applies local clears and replacements only to their paragraph', async () => {
+    const tab = (pos: number | string, align: string) => '<w:tab w:pos="' + pos + '" w:val="' + align + '"/>';
+    const styles = '<w:styles ' + W + '><w:style w:styleId="X"><w:pPr><w:tabs>'
+      + tab(720, 'left') + tab(360, 'right') + '</w:tabs></w:pPr></w:style></w:styles>';
+    const para = (own = '') => '<w:p><w:pPr><w:pStyle w:val="X"/>' + own + '</w:pPr></w:p>';
+    const body = para() + para('<w:tabs>' + tab('0.25in', 'clear') + tab('36pt', 'center') + '</w:tabs>') + para();
+    const { blocks } = (await readDocx(await docxOfParts(body, { 'word/styles.xml': styles }))).sections[0];
+    const tabs = blocks.map(p => p.kind === 'p' && p.props.tabs);
+    expect(tabs[0]).toEqual([{ pos: 18, align: 'right' }, { pos: 36, align: 'left' }]);
+    expect(tabs[1]).toEqual([{ pos: 36, align: 'center' }]);
+    expect(tabs[2]).toBe(tabs[0]);
+  });
+
+  it('indexes tab positions when reading and laying out a long row of stops', async () => {
+    const n = 75000;
+    const stops = Array.from({ length: n }, (_, i) => '<w:tab w:pos="' + i + '" w:val="left"/>').join('');
+    const docx = await docxOfParts('<w:p><w:pPr><w:tabs>' + stops + '</w:tabs></w:pPr><w:r>' + '<w:tab/>'.repeat(500) + '</w:r></w:p>');
+    const start = performance.now();
+    const model = await readDocx(docx);
+    expect(performance.now() - start).toBeLessThan(1500);
+    const p = model.sections[0].blocks[0];
+    if (p.kind !== 'p') throw new Error('Expected a paragraph');
+    expect(p.props.tabs.length).toBe(n);
+    let reads = 0;
+    p.props.tabs = new Proxy(p.props.tabs, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const doc = await PDFDocument.create();
+    const layout = new Layout(doc, new FontSet(doc, undefined, []), model);
+    await layout.prepare();
+    expect(layout.items([p], 468).filter(item => item.type === 'line')).toHaveLength(1);
+    expect(reads).toBeLessThan(500 * 25);
+  }, 30000);
+
   // Each cell's place summed the grid's columns before it: a row of 64,000 took 8 s
   it('lays out a table row of 150,000 cells in linear time', async () => {
     const n = 150000;
@@ -1441,5 +2029,55 @@ describe('hostile document parts', () => {
     expect(await numbered(8)).toBe('1.');
     expect(await numbered(9)).toBeUndefined();
     expect(await numbered(1000000000)).toBeUndefined();
+  });
+
+  // Each paragraph of a list repeats its marker: a template's lvlText of
+  // 7 MB on 10 items took minutes
+  it('draws no list marker longer than MAX_MARKER_LENGTH', async () => {
+    const marker = async (start: number, format: string, text: string) => {
+      const numbering = '<?xml version="1.0"?><w:numbering ' + W + '><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="' + start + '"/>'
+        + '<w:numFmt w:val="' + format + '"/><w:lvlText w:val="' + text + '"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+      const docx = await docxOfParts('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>',
+        { 'word/numbering.xml': numbering });
+      const p = (await readDocx(docx)).sections[0].blocks[0];
+      return p.kind === 'p' ? p.props.numbering?.text : undefined;
+    };
+    expect(await marker(1, 'bullet', 'M'.repeat(MAX_MARKER_LENGTH))).toBe('M'.repeat(MAX_MARKER_LENGTH));
+    expect(await marker(1, 'bullet', 'M'.repeat(MAX_MARKER_LENGTH + 1))).toBe('');
+    // Nor one its numbers make longer: 15,575 is 600 letters
+    expect(await marker(15575, 'lowerLetter', '%1')).toBe('a'.repeat(600));
+    expect(await marker(15575, 'lowerLetter', '%1.%1')).toBe('');
+    // Each number counted as written, not its %n too
+    expect(await marker(1, 'decimal', 'M'.repeat(MAX_MARKER_LENGTH - 1) + '%1')).toBe('M'.repeat(MAX_MARKER_LENGTH - 1) + '1');
+  });
+});
+
+describe('section columns past the most laid out', () => {
+  // The cap of 44 was taken before the half-inch check, which then passed
+  // on the first 44 where the section's own columns were narrower
+  const cols = (xml: string) => parseOrdered('<w:cols xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' + xml)![0];
+  it('reads a section as one column where a declared column past the 44th is narrower than half an inch', () => {
+    const own = '<w:col w:w="800" w:space="0"/>'.repeat(44) + '<w:col w:w="500" w:space="0"/>';
+    expect(readColumns(cols('w:equalWidth="0">' + own + '</w:cols>'), 2000)).toHaveLength(1);
+    // 45 equal columns of 35.2pt in 22 inches, with no space between
+    expect(readColumns(cols('w:num="45" w:space="0"/>'), 1584)).toHaveLength(1);
+    expect(readColumns(cols('w:num="45" w:space="0"/>'), 1700)).toHaveLength(44);
+  });
+});
+
+describe('combining marks in a PDF', () => {
+  it('lays out at most 30 marks in a row, as fontkit places marks in time that grows with the run', async () => {
+    const { docx } = await convertMdToDocx('a' + '́'.repeat(10_000) + ' b́̂ c\n', {});
+    const measured: string[] = [];
+    const { pdf } = await renderPdf(await readDocx(docx), doc => new class extends FontSet {
+      width(face: Parameters<FontSet['width']>[0], text: string, size: number) {
+        measured.push(text);
+        return super.width(face, text, size);
+      }
+    }(doc, undefined, []));
+    expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
+    expect(Math.max(...measured.map(text => [...text].length))).toBeLessThanOrEqual(31);
+    // A letter's few marks are kept
+    expect(measured).toContain('\u0301\u0302');
   });
 });

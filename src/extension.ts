@@ -5,8 +5,9 @@ import {
 	ServerOptions,
 	TransportKind,
 } from 'vscode-languageclient/node';
-import * as changes from './changes';
+import { changeCommands } from './changes';
 import * as formatting from './formatting';
+import { formattingCommands } from './formatting-commands';
 import * as author from './author';
 import { randomBytes } from 'crypto';
 import { BUILT_IN_MERMAID, diagramPageHtml, diagramRequestFromContext, diagramRequestOf, previewDrawsAsExported, type DiagramRequest } from './diagram-view';
@@ -21,10 +22,12 @@ import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx, hasCitations } from './md-to-docx';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isForeignNetworkPath } from './network-path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
 import type { EmbedResolver } from './embed-preprocess';
+import { createEmbedFileCache } from './embed-file-cache';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
-import { shouldAutoTriggerLspSuggest } from './lsp/auto-suggest';
+import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
 	getOutputBasePath,
@@ -33,18 +36,18 @@ import {
 	isSymlink,
 	getSymlinkConflictMessage,
 	getDocxSymlinkConflictMessage,
+	checkNewNameTargets,
 } from './output-conflicts';
 import {
 	VALID_COLOR_IDS,
 	HIGHLIGHT_DECORATION_COLORS,
 	CRITIC_COMMENT_DECORATION,
-	extractAllDecorationRanges,
-	dropRangesInCode,
+	editorDecorations,
 	setDefaultHighlightColor,
 	getDefaultHighlightColor,
 } from './highlight-colors';
 import { setDefaultColorScheme } from './alert-colors';
-import { computeCodeRegions } from './code-regions';
+import { documentCodeRegions } from './lsp/notes-as-text';
 import {
 	resolveBibliographyWritePathForOutput,
 	resolveDocumentBibliography,
@@ -52,7 +55,11 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	mayMergeExistingBibliography,
+	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
+import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
+import { MAX_DOCX_BYTES } from './zip-budget';
 import {
 	buildEmbedPathTargetUri,
 	buildOpenWorksheetCommandUri,
@@ -61,11 +68,12 @@ import {
 } from './embed-link-provider';
 import {
 	FRONTMATTER_MENU_SETTINGS,
+	citationStyleEdit,
 	frontmatterSettingCommand,
 	getFrontmatterSettingEdit,
 } from './frontmatter-settings';
 import { getPostExportAction } from './post-export-action';
-import { isMarkdownLanguageId } from './markdown-language';
+import { isMarkdownLanguageId, markdownLanguageIds } from './markdown-language';
 import { createZoteroLinkPlan, type ZoteroLinkPlan } from './zotero-link';
 import {
 	BIBTEX_ENTRY_TEMPLATES,
@@ -130,36 +138,17 @@ let languageClientDisposables: vscode.Disposable[] = [];
 let cslCacheDir: string = '';
 let previewMd: ManuscriptMarkdownIt | undefined;
 
+// VS Code's built-in preview follows focus only for standard Markdown
+// among our languages. Focusing a Python Markdown editor must not change
+// the fallback for a preview still showing a different file with the same text.
+function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.TextDocument {
+	return doc?.languageId === 'markdown';
+}
+
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by both the preview plugin and md-to-docx conversion.
-const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
-const embedCache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
-// The embeds a preview asked for and couldn't read, which it shows once they can be
-const embedMisses = new Set<string>();
-const embedResolver: EmbedResolver = {
-	readFile(absolutePath: string): Uint8Array | null {
-		try {
-			const now = Date.now();
-			const cached = embedCache.get(absolutePath);
-			// Within the TTL window, return cached content without hitting the filesystem.
-			if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS) return cached.content;
-			const stat = fs.statSync(absolutePath);
-			if (cached && cached.mtime === stat.mtimeMs) {
-				cached.checkedAt = now;
-				return cached.content;
-			}
-			const content = new Uint8Array(fs.readFileSync(absolutePath));
-			embedCache.set(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
-			return content;
-		} catch {
-			embedMisses.add(absolutePath);
-			return null;
-		}
-	},
-	resolveRelative(basePath: string, relativePath: string): string {
-		return path.resolve(path.dirname(basePath), relativePath);
-	},
-};
+const embedFiles = createEmbedFileCache();
+const embedResolver: EmbedResolver = embedFiles.resolver;
 function getConfiguredPreviewMarkup(): PreviewMarkup {
 	return parsePreviewMarkup(vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('previewMarkup'));
 }
@@ -208,6 +197,12 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 		realPath = uri.fsPath;
 	}
 	const readUri = realPath !== uri.fsPath ? vscode.Uri.file(realPath) : uri;
+	// Nor a FIFO or device named .docx, whose read never ends and freezes
+	// the extension host (see regular-file.ts). A virtual document has no
+	// local path to look at.
+	if (uri.scheme === 'file') await assertNotSpecialFile(realPath);
+	// Nor one larger than any .docx export can open, read whole first
+	await assertDocxSize(readUri);
 
 	// Tier 1: VS Code virtual FS (works for normal files and workspace-accessible paths)
 	try {
@@ -244,7 +239,26 @@ async function readDocxFile(uri: vscode.Uri): Promise<Uint8Array> {
 	if (!picks || picks.length === 0) {
 		throw new Error('No file selected');
 	}
+	await assertDocxSize(picks[0]);
 	return await vscode.workspace.fs.readFile(picks[0]);
+}
+
+/** Throws for a .docx at `uri` larger than MAX_DOCX_BYTES, where its size
+ *  can be had, from VS Code or, for a local file, Node, which reads it
+ *  where VS Code can't */
+async function assertDocxSize(uri: vscode.Uri): Promise<void> {
+	let size: number;
+	try {
+		size = (await vscode.workspace.fs.stat(uri)).size;
+	} catch {
+		if (uri.scheme !== 'file') return;
+		try {
+			size = (await fs.promises.stat(uri.fsPath)).size;
+		} catch {
+			return;
+		}
+	}
+	if (size > MAX_DOCX_BYTES) throw new Error('"' + path.basename(uri.fsPath) + '" is larger than ' + MAX_DOCX_BYTES + ' bytes, more than a .docx can hold');
 }
 
 /**
@@ -257,6 +271,12 @@ async function writeFileThroughSymlink(symlinkUri: vscode.Uri, data: Uint8Array)
 		realPath = await fs.promises.realpath(symlinkUri.fsPath);
 	} catch {
 		realPath = symlinkUri.fsPath;
+	}
+	// Not through to a device or FIFO, as /dev/null, which takes the bytes
+	// and keeps none, so export would say it saved what it didn't
+	const target = await fs.promises.stat(realPath).catch(() => undefined);
+	if (target && !target.isFile()) {
+		throw new Error('"' + path.basename(symlinkUri.fsPath) + '" points to something that is not a regular file: ' + realPath);
 	}
 
 	// Tier 1: VS Code virtual FS (works if target is inside the sandbox)
@@ -319,10 +339,10 @@ export function activate(context: vscode.ExtensionContext) {
 			void stopLanguageClient();
 		},
 	});
-	// Register existing navigation commands
+	const changes = changeCommands(vscode);
 	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.nextChange', () => changes.next()),
-		vscode.commands.registerCommand('manuscript-markdown.prevChange', () => changes.prev())
+		vscode.commands.registerCommand('manuscript-markdown.nextChange', changes.next),
+		vscode.commands.registerCommand('manuscript-markdown.prevChange', changes.prev)
 	);
 
 	// Preview markup, as Word's views. The preview's title bar shows the
@@ -355,10 +375,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// Register embed directive link provider (Cmd+Click on file paths)
 	context.subscriptions.push(
 		vscode.languages.registerDocumentLinkProvider(
-			[
-				{ scheme: 'file', language: 'markdown' },
-				{ scheme: 'file', language: 'python-markdown' },
-			],
+			markdownLanguageIds.map(language => ({ scheme: 'file', language })),
 			{
 				provideDocumentLinks(document: vscode.TextDocument): vscode.DocumentLink[] {
 					const text = document.getText();
@@ -402,6 +419,10 @@ export function activate(context: vscode.ExtensionContext) {
 				vscode.window.showErrorMessage('No file path provided');
 				return;
 			}
+			if (onAnotherMachine(filePath)) {
+				vscode.window.showErrorMessage('Not opened, as it is on another machine: ' + filePath);
+				return;
+			}
 			const uri = vscode.Uri.file(filePath);
 			try {
 				await vscode.workspace.fs.stat(uri);
@@ -413,6 +434,10 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('manuscript-markdown.revealBibFile', async (filePath: string) => {
 			if (typeof filePath !== 'string' || !filePath.trim()) {
 				vscode.window.showErrorMessage('No file path provided');
+				return;
+			}
+			if (onAnotherMachine(filePath)) {
+				vscode.window.showErrorMessage('Not opened, as it is on another machine: ' + filePath);
 				return;
 			}
 			const uri = vscode.Uri.file(filePath);
@@ -448,36 +473,10 @@ export function activate(context: vscode.ExtensionContext) {
 			const styleId = picked.description!;
 			const eol = editor.document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
 
+			const edit = citationStyleEdit(text, eol, styleId);
 			await editor.edit(editBuilder => {
-				const fmMatch = text.match(/^---[ \t]*\r?\n(?![ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/);
-				if (fmMatch) {
-					const fmStart = fmMatch.index!;
-					const bodyStart = text.indexOf('\n', fmStart) + 1;
-					const fmBody = fmMatch[1];
-					const cslLineMatch = fmBody.match(/^csl:.*$/m);
-					if (cslLineMatch) {
-						// Replace existing csl: line
-						const lineStart = bodyStart + cslLineMatch.index!;
-						const cslLine = cslLineMatch[0].endsWith('\r')
-							? cslLineMatch[0].slice(0, -1)
-							: cslLineMatch[0];
-						const lineEnd = lineStart + cslLine.length;
-						const range = new vscode.Range(
-							editor.document.positionAt(lineStart),
-							editor.document.positionAt(lineEnd)
-						);
-						editBuilder.replace(range, `csl: ${styleId}`);
-					} else {
-						// Insert csl: line at end of frontmatter body
-						const insertOffset = bodyStart + fmBody.length;
-						const insertPos = editor.document.positionAt(insertOffset);
-						const insertionPrefix = fmBody.length > 0 ? eol : '';
-						editBuilder.insert(insertPos, `${insertionPrefix}csl: ${styleId}`);
-					}
-				} else {
-					// No frontmatter — prepend it
-					editBuilder.insert(new vscode.Position(0, 0), `---${eol}csl: ${styleId}${eol}---${eol}`);
-				}
+				const range = new vscode.Range(editor.document.positionAt(edit.start), editor.document.positionAt(edit.end));
+				editBuilder.replace(range, edit.text);
 			});
 		})
 	);
@@ -570,6 +569,8 @@ export function activate(context: vscode.ExtensionContext) {
 		);
 	}
 
+	const { applyComment, applyCodeBlockFormatting, applyFormatting, applyLineBasedFormatting, applyTableFormatting } = formattingCommands(vscode);
+
 	// Register CriticMarkup annotation commands
 	context.subscriptions.push(
 		vscode.commands.registerCommand('manuscript-markdown.markAddition', () => 
@@ -584,23 +585,19 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('manuscript-markdown.comment', () => {
 			const authorName = author.getFormattedAuthorName();
 			const useIds = vscode.workspace.getConfiguration('manuscriptMarkdown').get<boolean>('alwaysUseCommentIds', false);
-			if (useIds) {
-				applyFormatting((text) => formatting.highlightAndCommentWithId(text, authorName));
-			} else {
-				applyFormatting((text) => formatting.highlightAndComment(text, authorName));
-			}
+			return applyComment(useIds ? formatting.highlightAndCommentWithId : formatting.highlightAndComment, authorName);
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.substituteAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			applyFormatting((text) => formatting.substituteAndComment(text, authorName));
+			return applyComment(formatting.substituteAndComment, authorName);
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.additionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			applyFormatting((text) => formatting.additionAndComment(text, authorName));
+			return applyComment(formatting.additionAndComment, authorName);
 		}),
 		vscode.commands.registerCommand('manuscript-markdown.deletionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
-			applyFormatting((text) => formatting.deletionAndComment(text, authorName));
+			return applyComment(formatting.deletionAndComment, authorName);
 		})
 	);
 
@@ -625,10 +622,10 @@ export function activate(context: vscode.ExtensionContext) {
 			applyFormatting((text) => formatting.wrapSelection(text, '==', '=='))
 		),
 		vscode.commands.registerCommand('manuscript-markdown.formatInlineCode', () => 
-			applyFormatting((text) => formatting.wrapSelection(text, '`', '`'))
+			applyFormatting(formatting.wrapInlineCode)
 		),
 		vscode.commands.registerCommand('manuscript-markdown.formatCodeBlock', () => 
-			applyFormatting((text) => formatting.wrapCodeBlock(text))
+			applyCodeBlockFormatting()
 		),
 		vscode.commands.registerCommand('manuscript-markdown.formatLink', () => 
 			applyFormatting((text) => formatting.formatLink(text))
@@ -725,14 +722,19 @@ export function activate(context: vscode.ExtensionContext) {
 				const existingMdUri = vscode.Uri.file(basePath + '.md');
 				let preferredBibliographyPath: string | undefined;
 				let existingBibtex: string | undefined;
-				if (await fileExists(existingMdUri)) {
-					const existingMarkdown = new TextDecoder().decode(await vscode.workspace.fs.readFile(existingMdUri));
+				// Where existingBibtex was read, for the check before writing
+				let existingBibPath: string | undefined;
+				// A regular file, as the .md beside a .docx can be a FIFO or
+				// /dev/zero, whose read never ends
+				if (await regularFileExists(existingMdUri.fsPath)) {
+					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity);
 					const { metadata } = parseFrontmatter(existingMarkdown);
 					if (metadata.bibliography) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
 						if (resolved !== undefined) {
 							preferredBibliographyPath = metadata.bibliography;
-							existingBibtex = resolved;
+							existingBibtex = resolved.text;
+							existingBibPath = resolved.path;
 						}
 					}
 				}
@@ -742,18 +744,20 @@ export function activate(context: vscode.ExtensionContext) {
 					// conflict dialog, but the cost is a single file read and the
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
-					existingBibtex = await fileExists(existingBibUri)
-						? new TextDecoder().decode(await vscode.workspace.fs.readFile(existingBibUri))
-						: undefined;
+					if (await regularFileExists(existingBibUri.fsPath)) {
+						existingBibtex = readDocumentFile(existingBibUri.fsPath);
+						existingBibPath = existingBibUri.fsPath;
+					}
 				}
-				const result = await convertDocx(data, format, {
+				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
-					existingBibtex,
+					existingBibtex: bibtex,
 					preferredBibliographyPath,
 					pipeTableMaxLineWidthDefault: pipeTableMaxLineWidth,
 					gridTableMaxLineWidthDefault: gridTableMaxLineWidth,
 				});
+				let result = await convert(existingBibtex);
 				let mdUri = vscode.Uri.file(basePath + '.md');
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
@@ -815,6 +819,13 @@ export function activate(context: vscode.ExtensionContext) {
 							? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 							: vscode.Uri.file(selectedBasePath + '.bib');
 						if (hasBibtex && !await confirmBibliographyTarget(bibUri, mdUri)) { return; }
+						const checked = await checkNewNameTargets(mdUri.fsPath, hasBibtex ? bibUri.fsPath : undefined, async (message) =>
+							await vscode.window.showWarningMessage(message, { modal: true }, 'Replace') === 'Replace');
+						if (checked === 'cancel') { return; }
+						if (checked !== 'write') {
+							vscode.window.showErrorMessage(checked.error);
+							return;
+						}
 					} else if (choice === 'Replace Symlink') {
 						unlinkBeforeWrite = true;
 					} else if (choice === 'Replace Target') {
@@ -822,12 +833,37 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				}
 
+				// Nor over a FIFO or a device, whose write waits for a reader, or
+				// writes to the device: something there, or a link's target,
+				// that isn't a regular file, but a link Replace Symlink replaces.
+				// Checked before any link is replaced
+				const targets: [vscode.Uri, boolean][] = [[mdUri, mdIsSymlink], ...(hasBibtex ? [[bibUri, bibIsSymlink] as [vscode.Uri, boolean]] : [])];
+				for (const [target, isLink] of targets) {
+					if (unlinkBeforeWrite && isLink) continue;
+					if (await fileExists(target) && !await regularFileExists(target.fsPath)) {
+						vscode.window.showErrorMessage('Cannot write ' + target.fsPath + ': it is not a regular file. Convert again and choose New Name.');
+						return;
+					}
+				}
+
+				// Converted again without the bibliography read, where it came from
+				// outside the folder and the workspace and isn't the file written
+				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
+					existingBibPath,
+					bibUri.fsPath,
+					unlinkBeforeWrite && bibIsSymlink,
+					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
+				)) {
+					result = await convert(undefined);
+				}
+
 				if (unlinkBeforeWrite) {
 					// Only unlink files that are actually symlinks; non-symlink files
 					// (e.g. when scenario === 'both' but only one is a symlink) are
 					// left in place and overwritten normally.
 					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
-					if (bibIsSymlink) { await fs.promises.unlink(bibUri.fsPath); }
+					// Not where converting again left no bibliography to write
+					if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
 				}
 
 				const mdData = new TextEncoder().encode(result.markdown);
@@ -888,8 +924,8 @@ export function activate(context: vscode.ExtensionContext) {
 				});
 				if (!templateFiles || templateFiles.length === 0) return;
 
-				const templateData = await vscode.workspace.fs.readFile(templateFiles[0]);
-				const templateDocx = new Uint8Array(templateData);
+				// Read as any .docx is: not a FIFO, nor one past MAX_DOCX_BYTES
+				const templateDocx = new Uint8Array(await readDocxFile(templateFiles[0]));
 				await exportMdToDocx(uri, templateDocx);
 			} catch (err: unknown) {
 				const message = err instanceof Error ? err.message : String(err);
@@ -1036,13 +1072,7 @@ export function activate(context: vscode.ExtensionContext) {
 		if (!isMarkdownLanguageId(editor.document.languageId)) { return; }
 		const text = editor.document.getText();
 		const defaultColor = getDefaultHighlightColor();
-		const all = extractAllDecorationRanges(text, defaultColor);
-
-		// Filter out any decoration ranges that fall inside code regions (inline code
-		// spans or fenced code blocks). This is done at the call site so that
-		// extractAllDecorationRanges remains code-region-agnostic and preserves parity
-		// with the standalone extraction functions (extractHighlightRanges, etc.).
-		dropRangesInCode(all, computeCodeRegions(text));
+		const all = editorDecorations(text, defaultColor, documentCodeRegions(text));
 
 		// Clear all decoration types, then set those with ranges
 		for (const [key, decType] of decorationTypes) {
@@ -1138,7 +1168,7 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		const cursor = editor.selection.active;
 		const linePrefix = editor.document.lineAt(cursor.line).text.slice(0, cursor.character);
-		return /\[[^\]\n]*;\s*$/.test(linePrefix) && linePrefix.includes('@');
+		return endsWithCitationSeparator(linePrefix);
 	}
 	context.subscriptions.push({
 		dispose: () => {
@@ -1157,7 +1187,7 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.window.onDidChangeActiveTextEditor(editor => {
 			if (editor) { updateHighlightDecorations(editor); }
 			// Update embed resolver document path for preview preprocessing.
-			if (editor && isMarkdownLanguageId(editor.document.languageId) && previewMd) {
+			if (followedByPreview(editor?.document) && previewMd) {
 				const hadPath = !!previewMd.manuscriptDocumentPath;
 				previewMd.manuscriptDocumentPath = editor.document.uri.fsPath;
 				if (!hadPath) {
@@ -1201,8 +1231,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// save of the document, as auto save does while one types.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,md,dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
-		const missed = embedMisses.delete(uri.fsPath);
-		const embedded = embedCache.delete(uri.fsPath) || missed;
+		const embedded = embedFiles.invalidate(uri.fsPath);
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
@@ -1251,7 +1280,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Set initial document path from active editor
 			const activeDoc = vscode.window.activeTextEditor?.document;
-			if (activeDoc && isMarkdownLanguageId(activeDoc.languageId)) {
+			if (followedByPreview(activeDoc)) {
 				md.manuscriptDocumentPath = activeDoc.uri.fsPath;
 			}
 			
@@ -1260,6 +1289,7 @@ export function activate(context: vscode.ExtensionContext) {
 			// directly to plugins during initialization, nor is it available on `env` 
 			// during the parse phase. We match the source text against all open documents.
 			// Of documents with the same text, the one the preview latched onto.
+			// An explicit markdown.showPreview can render either language.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
 				const active = vscode.window.activeTextEditor?.document;
 				const docs = [...(active ? [active] : []), ...vscode.workspace.textDocuments]
@@ -1277,7 +1307,7 @@ export function activate(context: vscode.ExtensionContext) {
 				const tryResolve = () => {
 					if (md.manuscriptDocumentPath || previewMd !== md) return;
 					const ed = vscode.window.activeTextEditor;
-					if (ed && isMarkdownLanguageId(ed.document.languageId)) {
+					if (followedByPreview(ed?.document)) {
 						md.manuscriptDocumentPath = ed.document.uri.fsPath;
 						vscode.commands.executeCommand('markdown.preview.refresh');
 					}
@@ -1346,10 +1376,8 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 
 	const clientOptions: LanguageClientOptions = {
 		documentSelector: [
-			{ scheme: 'file', language: 'markdown' },
-			{ scheme: 'file', language: 'python-markdown' },
-			{ scheme: 'untitled', language: 'markdown' },
-			{ scheme: 'untitled', language: 'python-markdown' },
+			...markdownLanguageIds.map(language => ({ scheme: 'file', language })),
+			...markdownLanguageIds.map(language => ({ scheme: 'untitled', language })),
 			{ scheme: 'file', language: 'bibtex' },
 			{ scheme: 'untitled', language: 'bibtex' },
 			{ scheme: 'file', pattern: '**/*.bib' },
@@ -1432,162 +1460,6 @@ async function stopLanguageClient(): Promise<void> {
 	}
 }
 
-/**
- * Helper function to apply formatting to the current selection(s)
- * @param formatter - Function that takes text and returns a TextTransformation
- */
-function applyFormatting(formatter: (text: string) => formatting.TextTransformation): void {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	// Store original selections and their transformations before the edit
-	const selectionsData = editor.selections.map(selection => {
-		let effectiveSelection = selection;
-		
-		// If no text is selected (cursor position only), try to expand to word
-		if (selection.isEmpty) {
-			const wordRange = editor.document.getWordRangeAtPosition(selection.active);
-			if (wordRange) {
-				effectiveSelection = new vscode.Selection(wordRange.start, wordRange.end);
-			}
-		}
-		
-		const text = editor.document.getText(effectiveSelection);
-		const transformation = formatter(text);
-		return {
-			selection: effectiveSelection,
-			transformation,
-			text
-		};
-	});
-
-	editor.edit(editBuilder => {
-		// Process each selection (supports multi-cursor)
-		for (const data of selectionsData) {
-			editBuilder.replace(data.selection, data.transformation.newText);
-		}
-	}).then(success => {
-		if (success) {
-			// Handle cursor positioning for commands that need it
-			const newSelections: vscode.Selection[] = [];
-			
-			for (const data of selectionsData) {
-				if (data.transformation.cursorOffset !== undefined) {
-					// Position cursor at the specified offset from the start of the replaced text
-					const newPosition = data.selection.start.translate(0, data.transformation.cursorOffset);
-					newSelections.push(new vscode.Selection(newPosition, newPosition));
-				} else {
-					// Keep the default selection behavior (select the newly inserted text)
-					const endPosition = data.selection.start.translate(0, data.transformation.newText.length);
-					newSelections.push(new vscode.Selection(data.selection.start, endPosition));
-				}
-			}
-			
-			// Update selections if we have any cursor positioning
-			if (newSelections.length > 0) {
-				editor.selections = newSelections;
-			}
-		}
-	});
-}
-
-/**
- * Helper function to apply line-based formatting to the current selection(s)
- * Expands selections to include full lines before applying formatting
- * @param formatter - Function that takes text and returns a TextTransformation
- */
-function applyLineBasedFormatting(formatter: (text: string) => formatting.TextTransformation): void {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	editor.edit(editBuilder => {
-		// Process each selection (supports multi-cursor)
-		for (const selection of editor.selections) {
-			// Expand selection to include full lines
-			const startLine = selection.start.line;
-			const endLine = selection.end.line;
-			const fullLineRange = new vscode.Range(
-				editor.document.lineAt(startLine).range.start,
-				editor.document.lineAt(endLine).range.end
-			);
-			
-			const text = editor.document.getText(fullLineRange);
-			const transformation = formatter(text);
-			editBuilder.replace(fullLineRange, transformation.newText);
-		}
-	});
-}
-
-/**
- * Helper function to apply table formatting
- * If text is selected: applies to all selected lines
- * If no selection: detects table boundaries by looking for empty lines above and below
- * @param formatter - Function that takes text and returns a TextTransformation
- */
-function applyTableFormatting(formatter: (text: string, separatorIndex: number | undefined) => formatting.TextTransformation): void {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return;
-	}
-
-	// The document's tables, read once for all selections, which find their
-	// separators in them
-	const lines: string[] = [];
-	for (let line = 0; line < editor.document.lineCount; line++) lines.push(editor.document.lineAt(line).text);
-	const tables = formatting.documentTables(lines);
-
-	editor.edit(editBuilder => {
-		for (const selection of editor.selections) {
-			let startLine: number;
-			let endLine: number;
-
-			if (selection.isEmpty) {
-				// No selection - detect table boundaries
-				const cursorLine = selection.active.line;
-				
-				// Find start of table (look upward for empty line or document start)
-				startLine = cursorLine;
-				while (startLine > 0) {
-					const lineText = editor.document.lineAt(startLine - 1).text.trim();
-					if (lineText === '') {
-						break;
-					}
-					startLine--;
-				}
-				
-				// Find end of table (look downward for empty line or document end)
-				endLine = cursorLine;
-				const lastLine = editor.document.lineCount - 1;
-				while (endLine < lastLine) {
-					const lineText = editor.document.lineAt(endLine + 1).text.trim();
-					if (lineText === '') {
-						break;
-					}
-					endLine++;
-				}
-			} else {
-				// Text is selected - expand to full lines
-				startLine = selection.start.line;
-				endLine = selection.end.line;
-			}
-
-			const fullLineRange = new vscode.Range(
-				editor.document.lineAt(startLine).range.start,
-				editor.document.lineAt(endLine).range.end
-			);
-			
-			const text = editor.document.getText(fullLineRange);
-			// The table's separator, found from its rows around the selection
-			const transformation = formatter(text, formatting.tableSeparatorIndex(tables, lines, startLine, endLine));
-			editBuilder.replace(fullLineRange, transformation.newText);
-		}
-	});
-}
-
 interface MdExportInput {
 	markdown: string;
 	basePath: string;
@@ -1599,25 +1471,39 @@ function workspaceRootPath(): string | undefined {
 	return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<string | undefined> {
+async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: string): Promise<{ path: string; text: string } | undefined> {
 	const resolved = await resolveExistingBibliographyPath(
 		bibliography,
 		mdDir,
-		async (candidatePath) => fileExists(vscode.Uri.file(candidatePath)),
+		async (candidatePath) => regularFileExists(candidatePath),
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.file(resolved)));
+	return { path: resolved, text: readDocumentFile(resolved) };
+}
+
+/** Whether the symlink at `linkPath` leads to a file inside `dir` or a
+ *  workspace folder, false for one that leads nowhere */
+async function symlinkTargetInside(linkPath: string, dir: string): Promise<boolean> {
+	const target = await canonicalPath(linkPath);
+	return target !== undefined && await insideDocumentFolders(target, dir);
+}
+
+/** Whether the canonical path `target` is inside `dir` or a workspace folder */
+async function insideDocumentFolders(target: string, dir: string): Promise<boolean> {
+	const dirs = (await Promise.all([dir, ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(d => canonicalPath(d))))
+		.filter((d): d is string => d !== undefined);
+	return isPathInsideAny(target, dirs);
 }
 
 /** The .docx being converted chooses where its bibliography is written,
  *  through the bibliography: it carries; before writing it outside the
  *  Markdown's folder and the workspace, ask, naming the full path. */
 async function confirmBibliographyTarget(bibUri: vscode.Uri, mdUri: vscode.Uri): Promise<boolean> {
-	const dirs = (await Promise.all([path.dirname(mdUri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)].map(dir => canonicalPath(dir))))
-		.filter((dir): dir is string => dir !== undefined);
-	const target = await canonicalPath(bibUri.fsPath);
-	if (target !== undefined && isPathInsideAny(target, dirs)) { return true; }
+	// Not looked up before asking on another machine, as the lookup would
+	// connect to it (see isForeignNetworkPath)
+	const target = isForeignNetworkPath(bibUri.fsPath, mdUri.fsPath) ? bibUri.fsPath : await canonicalPath(bibUri.fsPath);
+	if (target !== undefined && await insideDocumentFolders(target, path.dirname(mdUri.fsPath))) { return true; }
 	const choice = await vscode.window.showWarningMessage(
 		target === undefined
 			? 'The converted document puts its bibliography at "' + bibUri.fsPath + '", through a symlink to a file that doesn\'t exist. Write it there?'
@@ -1786,12 +1672,11 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 	const resolved = await resolveDocumentBibliography(
 		metadata.bibliography,
 		basePath,
-		async candidatePath => fileExists(vscode.Uri.file(candidatePath)),
+		async candidatePath => regularFileExists(candidatePath),
 		workspaceRootPath()
 	);
 	if (resolved) {
-		const data = await vscode.workspace.fs.readFile(vscode.Uri.file(resolved.path));
-		bibtex = new TextDecoder().decode(data);
+		bibtex = readDocumentFile(resolved.path);
 	}
 	// A missing *configured* bibliography is worth a warning, but only when
 	// the document actually cites anything; the frontmatter-less fallback
@@ -1836,7 +1721,7 @@ function docxUriForSource(sourceUri: vscode.Uri, format: ExportFormat = 'docx'):
 	return vscode.Uri.file(getOutputBasePath(sourceUri.fsPath) + '.' + format);
 }
 
-async function resolveDocxOutputUri(
+export async function resolveDocxOutputUri(
 	candidate: DocxOutputCandidate,
 	format: ExportFormat = 'docx'
 ): Promise<DocxOutputResolution | undefined> {
@@ -1850,10 +1735,12 @@ async function resolveDocxOutputUri(
 
 	// exportToWordExistingFile skips the dialog below: 'replace' writes a
 	// symlink's target (Replace Target), 'replaceSymlink' unlinks it first;
-	// either overwrites a regular file.
+	// either overwrites a regular file. A workspace's settings can choose
+	// 'replace', so a symlink to a file outside the Markdown's folder and
+	// the workspace still asks, as the repository may have put it there.
 	const existingFile = vscode.workspace.getConfiguration('manuscriptMarkdown')
 		.get<'ask' | 'replace' | 'replaceSymlink'>('exportToWordExistingFile', 'ask');
-	if (existingFile === 'replace') {
+	if (existingFile === 'replace' && !(docxIsSymlink && !await symlinkTargetInside(docxUri.fsPath, path.dirname(basePath)))) {
 		return { uri: docxUri, unlinkSymlink: false, writeThrough: docxIsSymlink };
 	}
 	if (existingFile === 'replaceSymlink') {
@@ -1915,14 +1802,19 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	}
 
 	const siblingDocxUri = docxUriForSource(input.sourceUri);
-	const siblingDocxExists = await fileExists(siblingDocxUri);
+	const siblingDocxIsFile = await isRegularFile(siblingDocxUri);
 
 	// Auto-use existing .docx as style template when no explicit template
-	// is provided; a PDF reuses it too, so it matches the Word export
-	if (!templateDocx && siblingDocxExists) {
+	// is provided; a PDF reuses it too, so it matches the Word export. Only
+	// a regular file: a FIFO there would hold the export forever
+	if (!templateDocx && siblingDocxIsFile) {
 		try {
 			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
-		} catch {
+		} catch (err) {
+			// Too large to read: said, as the export stops for it (see assertDocxSize)
+			if (err instanceof Error && err.message.includes('more than a .docx can hold')) {
+				void vscode.window.showErrorMessage('Export failed: ' + err.message);
+			}
 			// readDocxFile failed (user cancelled the sandbox dialog, or IO error) — abort export
 			return;
 		}
@@ -2044,6 +1936,33 @@ export function deactivate(): Thenable<void> | undefined {
 	return stopLanguageClient();
 }
 
+/** Whether `fsPath` is a regular file, as a bibliography the frontmatter
+ *  names must be before it's read: /dev/zero or a FIFO would never finish. */
+/** The text of a .bib or .md a document names, or that sits beside it: a
+ *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
+ *  takes some 40 times its size, and import must not write over entries it
+ *  never read */
+function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
+	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+}
+
+async function regularFileExists(fsPath: string): Promise<boolean> {
+	try {
+		return (await fs.promises.stat(fsPath)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/** Whether `uri` is a file, or a symlink to one, not a FIFO or device */
+async function isRegularFile(uri: vscode.Uri): Promise<boolean> {
+	try {
+		return ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.File) !== 0;
+	} catch {
+		return false;
+	}
+}
+
 async function fileExists(uri: vscode.Uri): Promise<boolean> {
 	try {
 		await vscode.workspace.fs.stat(uri);
@@ -2089,6 +2008,18 @@ function previewBibliographyActions(extensionId: string): PreviewBibliographyAct
 	};
 }
 
+/** Whether `filePath` is on another machine than every open folder and
+ *  document, which a link to open or reveal it, as a vscode: link from a
+ *  web page or a .bib file's hover, would connect to (see network-path.ts).
+ *  A file on a document's own share is opened, as the preview links it. */
+function onAnotherMachine(filePath: string): boolean {
+	const local = [
+		...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri),
+		...vscode.workspace.textDocuments.map(doc => doc.uri),
+	].filter(uri => uri.scheme === 'file').map(uri => uri.fsPath);
+	return local.length === 0 ? isForeignNetworkPath(filePath, undefined) : local.every(at => isForeignNetworkPath(filePath, at));
+}
+
 /** Runs the command a popup links to (see bibliographyActionUri): open or
  *  reveal an existing file an entry attaches. The link may come from
  *  outside the preview, as any vscode: link, which VS Code confirms first;
@@ -2101,6 +2032,10 @@ async function handleBibliographyActionUri(uri: vscode.Uri): Promise<void> {
 	const action = match?.[1] as BibliographyAction | undefined;
 	if (!action || !path.isAbsolute(filePath)) {
 		vscode.window.showErrorMessage('Not a bibliography link: ' + uri.toString(true));
+		return;
+	}
+	if (onAnotherMachine(filePath)) {
+		vscode.window.showErrorMessage('Not opened, as it is on another machine: ' + filePath);
 		return;
 	}
 	const fileUri = vscode.Uri.file(filePath);
@@ -2221,7 +2156,7 @@ async function resolveCommandBibliography(uri?: vscode.Uri): Promise<vscode.Uri 
 	const resolved = await resolveDocumentBibliographyPath(
 		metadata.bibliography,
 		basePath,
-		async candidatePath => fileExists(vscode.Uri.file(candidatePath)),
+		async candidatePath => regularFileExists(candidatePath),
 		workspaceRootPath()
 	);
 	if (resolved !== undefined) {
@@ -2459,14 +2394,22 @@ async function writeUnmatchedBibliography(
 		d => d.uri.toString() === unmatchedUri.toString()
 	);
 	let existing: 'absent' | 'ours' | 'foreign';
-	try {
-		const bytes = await vscode.workspace.fs.readFile(unmatchedUri);
-		const isOurs = isUnmatchedExportOurs(bytes);
-		existing = isOurs && openDoc?.isDirty !== true ? 'ours' : 'foreign';
-	} catch {
-		// Unreadable is not the same as absent: a file that exists but cannot
-		// be read cannot be proven ours, so it must not be overwritten.
-		existing = (await fileExists(unmatchedUri)) ? 'foreign' : 'absent';
+	// A link there is never ours, though what it points to may be another
+	// bibliography's export, which a write through it would replace; nor is
+	// a file larger than any bibliography read whole to find out
+	const entry = await fs.promises.lstat(unmatchedUri.fsPath).catch(() => undefined);
+	if (entry && (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_BIBLIOGRAPHY_BYTES)) {
+		existing = 'foreign';
+	} else {
+		try {
+			const bytes = await vscode.workspace.fs.readFile(unmatchedUri);
+			const isOurs = isUnmatchedExportOurs(bytes);
+			existing = isOurs && openDoc?.isDirty !== true ? 'ours' : 'foreign';
+		} catch {
+			// Unreadable is not the same as absent: a file that exists but cannot
+			// be read cannot be proven ours, so it must not be overwritten.
+			existing = (await fileExists(unmatchedUri)) ? 'foreign' : 'absent';
+		}
 	}
 
 	if (content === undefined) {

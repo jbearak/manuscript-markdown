@@ -1,9 +1,14 @@
 import { promises as fsp } from 'fs';
 import * as path from 'path';
-import { computeCodeRegions, overlapsCodeRegion } from '../code-regions';
+import { documentEmbeds } from '../embed-link-provider';
+import { extractFootnoteDefinitions } from '../md-to-docx-parse';
+import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
-import { parseEmbedDirective } from '../embed-preprocess';
 import { isMarkdownLanguageId } from '../markdown-language';
+import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES } from '../embed-preprocess';
+import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
+import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
+import { readRegularFileSync } from '../regular-file';
 import {
 	CompletionItem,
 	CompletionItemKind,
@@ -35,7 +40,8 @@ import {
 	WorkspaceSymbolParams,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw, splitAuthorString, tiesAsSpaces } from '../bibtex-parser';
+import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
+import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext } from './crossref-language';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
@@ -61,6 +67,8 @@ import {
 	findBibFileFieldAtLine,
 	findBibKeyAtOffset,
 	findOpenDocumentForPath,
+	MAX_LOOKUP_ATTEMPTS,
+	type OpenDocumentIndex,
 	findCitekeyAtOffset,
 	findRepeatedBibFields,
 	findUncitableBibKeys,
@@ -74,19 +82,20 @@ import {
 	invalidateCanonicalCache,
 	parseBibDataFromText,
 	resolveBibliographyPathAsync,
-	scanCitationUsages,
+	documentCitations,
 	uriToFsPath,
 	escapeMarkdownLinks,
+	LruCache,
 } from './citekey-language';
 import { maxOf } from '../arrays';
 import {
 	findCommentIdAtOffset,
 	findRangeTextForId,
-	stripCriticMarkup,
+	hoverText,
 } from './comment-language';
 import { type Frontmatter, parseFrontmatter, maskFrontmatter } from '../frontmatter';
 import { formatTableNumbers, validateTableNumberFormat } from '../table-number-format';
-import { gridTableSourceAt, preprocessGridTablesWithSourceMap, GRID_TABLE_SEPARATOR_RE } from '../grid-table-preprocess';
+import { gridTableSourceAt, preprocessGridTablesWithSourceMap } from '../grid-table-preprocess';
 import { BUNDLED_STYLE_LABELS, isCslAvailableAsync } from '../csl-loader';
 import {
 	getFrontmatterLocation,
@@ -96,20 +105,29 @@ import {
 } from './frontmatter-language';
 import { toLspFrontmatterCompletionItem } from './frontmatter-completion-adapter';
 import { findBibliographyLink } from './bibliography-link';
+import { isForeignNetworkPath } from '../network-path';
 import {
 	findBibKeyMatches,
+	MAX_WORKSPACE_SYMBOLS,
 	WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION,
 	WORKSPACE_BIB_FILES_REQUEST,
 } from './bib-workspace-symbols';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
+let openDocumentVersion = 0;
+const openDocuments: OpenDocumentIndex = {
+	get membershipVersion() { return openDocumentVersion; },
+};
 
 let workspaceRootPaths: string[] = [];
 
 interface CachedBibData extends ParsedBibData {
 	mtimeMs: number;
 	size: number;
+	/** The bytes read, which the cache weighs: more than `size` where the
+	 *  file grew after its stat */
+	read: number;
 }
 
 interface ResolvedSymbol {
@@ -119,15 +137,33 @@ interface ResolvedSymbol {
 	bibPath?: string;
 }
 
-const bibCache = new Map<string, CachedBibData>();
+/** The most bytes of .bib files bibCache holds the parsed data of: each
+ *  is at most MAX_BIBLIOGRAPHY_BYTES, but a workspace symbol search reads
+ *  every .bib in the workspace, and a workspace can hold hundreds. Parsed,
+ *  a .bib takes some 40 times its size, so no more than one of the largest,
+ *  as parsing one takes anyway */
+const MAX_BIB_CACHE_BYTES = MAX_BIBLIOGRAPHY_BYTES;
+
+// And at most this many, as an empty .bib weighs nothing: a workspace of
+// them, each read by a symbol search, was held whole
+const MAX_BIB_CACHE_ENTRIES = 256;
+
+const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data => data.read, MAX_BIB_CACHE_BYTES);
+
+// A bibliography or CSL notification rechecks every manuscript. These
+// three checks depend only on its text. An edit changes the version and
+// reopening the same URI creates a different TextDocument.
+const textDiagnostics = new WeakMap<TextDocument, {
+	version: number;
+	orientation: Diagnostic[];
+	tableNumbers: Diagnostic[];
+	crossRefs: Diagnostic[];
+}>();
 
 /** Per-source diagnostic maps so validators don't overwrite each other. */
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
 const frontmatterDiagnostics = new Map<string, Diagnostic[]>();
-const orientationDiagnostics = new Map<string, Diagnostic[]>();
 const embedDiagnostics = new Map<string, Diagnostic[]>();
-const tableNumberDiagnostics = new Map<string, Diagnostic[]>();
-const crossRefDiagnostics = new Map<string, Diagnostic[]>();
 // For a .bib document, its keys no citation can cite
 const bibKeyDiagnostics = new Map<string, Diagnostic[]>();
 
@@ -137,22 +173,46 @@ const severityMap: Record<string, DiagnosticSeverity> = {
 	'information': DiagnosticSeverity.Information,
 };
 
+/** Edits mutate a TextDocument in place. A close and reopen can reuse the
+ *  version number. Check both before using offsets from an async lookup. */
+function changedSince(doc: TextDocument, version: number): boolean {
+	return doc.version !== version || documents.get(doc.uri) !== doc;
+}
+
+// Each validator publishes the combined list. Clear the file-dependent
+// results on edit. publishDiagnostics checks the version for the others.
+function clearMarkdownDiagnostics(uri: string): void {
+	citekeyDiagnostics.delete(uri);
+	frontmatterDiagnostics.delete(uri);
+	embedDiagnostics.delete(uri);
+}
+
 function publishDiagnostics(uri: string): void {
 	const citekey = citekeyDiagnostics.get(uri) ?? [];
 	const frontmatter = frontmatterDiagnostics.get(uri) ?? [];
-	const orientation = orientationDiagnostics.get(uri) ?? [];
+	const doc = documents.get(uri);
+	const cached = doc && textDiagnostics.get(doc);
+	const current = cached && cached.version === doc?.version ? cached : undefined;
+	const orientation = current?.orientation ?? [];
 	const embed = embedDiagnostics.get(uri) ?? [];
-	const tableNumbers = tableNumberDiagnostics.get(uri) ?? [];
+	const tableNumbers = current?.tableNumbers ?? [];
 	const bibKeys = bibKeyDiagnostics.get(uri) ?? [];
-	const crossRefs = crossRefDiagnostics.get(uri) ?? [];
+	const crossRefs = current?.crossRefs ?? [];
 	connection.sendDiagnostics({ uri, diagnostics: [...citekey, ...frontmatter, ...orientation, ...embed, ...tableNumbers, ...bibKeys, ...crossRefs] });
+}
+
+interface LocatedBibData extends ParsedBibData {
+	/** Keep the URI with its positions. A second lookup could select another editor. */
+	openUri?: string;
 }
 
 interface OpenDocBibCache {
 	version: number;
-	data: ParsedBibData;
+	data: LocatedBibData;
 }
-const openDocBibCache = new Map<string, OpenDocBibCache>();
+// The same file can have two open paths with independent unsaved edits
+// and identical version numbers. Cache the editor that supplied the text.
+const openDocBibCache = new WeakMap<TextDocument, OpenDocBibCache>();
 
 // canonical bib path → set of markdown doc URIs
 const bibReverseMap = new Map<string, Set<string>>();
@@ -182,14 +242,24 @@ function scheduleValidation(uri: string): void {
 /** Run all validation steps with a single shared frontmatter parse. */
 async function runValidationPipeline(doc: TextDocument): Promise<void> {
 	try {
+		const version = doc.version;
 		const text = doc.getText();
 		const { metadata } = parseFrontmatter(text);
-		await updateBibReverseMap(doc.uri, text, metadata);
+		await updateBibReverseMap(doc, text, metadata);
+		if (changedSince(doc, version)) return;
 		await validateCitekeys(doc, metadata);
+		if (changedSince(doc, version)) return;
 		await validateFrontmatterDiags(doc);
-		validateOrientationDirectives(doc);
-		validateTableNumbers(doc);
-		validateCrossRefs(doc);
+		if (changedSince(doc, version)) return;
+		if (textDiagnostics.get(doc)?.version !== version) {
+			textDiagnostics.set(doc, {
+				version,
+				orientation: validateOrientationDirectives(doc),
+				tableNumbers: validateTableNumbers(doc),
+				crossRefs: validateCrossRefs(doc),
+			});
+			publishDiagnostics(doc.uri);
+		}
 		await validateEmbedDirectives(doc);
 	} catch (error) {
 		connection.console.error(
@@ -198,12 +268,15 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 	}
 }
 
-async function updateBibReverseMap(docUri: string, docText: string, metadata?: Frontmatter): Promise<void> {
+async function updateBibReverseMap(doc: TextDocument, docText: string, metadata?: Frontmatter): Promise<void> {
+	const version = doc.version;
+	const docUri = doc.uri;
 	try {
 		const bibPath = await resolveBibliographyPathAsync(docUri, docText, workspaceRootPaths, metadata);
+		const canonical = bibPath ? await canonicalizeFsPathAsync(bibPath) : undefined;
+		if (changedSince(doc, version)) return;
 		removeBibReverseMapEntry(docUri);
-		if (bibPath) {
-			const canonical = await canonicalizeFsPathAsync(bibPath);
+		if (canonical) {
 			if (!bibReverseMap.has(canonical)) {
 				bibReverseMap.set(canonical, new Set());
 			}
@@ -275,6 +348,9 @@ connection.onDidChangeConfiguration((params) => {
 });
 
 documents.onDidOpen((event) => {
+	openDocumentVersion++;
+	const fsPath = uriToFsPath(event.document.uri);
+	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
 		validateBibKeys(event.document);
 	}
@@ -287,6 +363,7 @@ documents.onDidOpen((event) => {
 
 documents.onDidChangeContent((event) => {
 	if (isBibUri(event.document.uri)) {
+		openDocumentVersion++;
 		scheduleValidation(event.document.uri);
 		invalidateBibCache(event.document.uri);
 		const fsPath = uriToFsPath(event.document.uri);
@@ -298,11 +375,15 @@ documents.onDidChangeContent((event) => {
 		}
 	}
 	if (isMarkdownUri(event.document.uri, event.document.languageId)) {
+		clearMarkdownDiagnostics(event.document.uri);
 		scheduleValidation(event.document.uri);
 	}
 });
 
 documents.onDidClose((event) => {
+	openDocumentVersion++;
+	const fsPath = uriToFsPath(event.document.uri);
+	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
 		const pending = validationTimers.get(event.document.uri);
 		if (pending) {
@@ -312,7 +393,6 @@ documents.onDidClose((event) => {
 		bibKeyDiagnostics.delete(event.document.uri);
 		connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
 		invalidateBibCache(event.document.uri);
-		const fsPath = uriToFsPath(event.document.uri);
 		if (fsPath) {
 			revalidateMarkdownDocsForBib(fsPath).catch(e =>
 				connection.console.error(`revalidateMarkdownDocsForBib error: ${e instanceof Error ? e.message : String(e)}`)
@@ -326,11 +406,7 @@ documents.onDidClose((event) => {
 			validationTimers.delete(event.document.uri);
 		}
 		removeBibReverseMapEntry(event.document.uri);
-		citekeyDiagnostics.delete(event.document.uri);
-		frontmatterDiagnostics.delete(event.document.uri);
-		orientationDiagnostics.delete(event.document.uri);
-		embedDiagnostics.delete(event.document.uri);
-		crossRefDiagnostics.delete(event.document.uri);
+		clearMarkdownDiagnostics(event.document.uri);
 		connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
 	}
 });
@@ -346,17 +422,16 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 			}
 			invalidateBibCache(change.uri);
 			const fsPath = uriToFsPath(change.uri);
-			if (fsPath) {
-				invalidateCanonicalCache(fsPath);
-				revalidateMarkdownDocsForBib(fsPath).catch(e =>
-					connection.console.error(`revalidateMarkdownDocsForBib error: ${e instanceof Error ? e.message : String(e)}`)
-				);
-			}
+			// The debounced pass below checks every open manuscript, including
+			// those whose bibliography has just appeared. Doing that search
+			// here too read each unpaired manuscript once per changed file.
+			if (fsPath) invalidateCanonicalCache(fsPath);
 		}
 		if (change.uri.toLowerCase().endsWith('.csl')) {
 			cslChanged = true;
 		}
 	}
+	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
 	// documents to clear stale frontmatter diagnostics (e.g. "Bibliography
 	// file not found" or CSL warnings).
@@ -374,19 +449,55 @@ connection.onShutdown(() => {
 	validationTimers.clear();
 });
 
+// A parsed bibliography has its own entry map, shared across lookups
+// until an edit, close or reopen. Build the prefix index only on demand.
+// Locale order can put unrelated keys between two matches, so search in
+// lowercase code unit order and sort only the returned items for display.
+const completionIndexes = new WeakMap<ParsedBibData['entries'], { lower: string; entry: BibtexEntry }[]>();
+const MAX_CITATION_COMPLETIONS = 1000;
+
+function citationCompletions(entries: ParsedBibData['entries'], prefix: string) {
+	let index = completionIndexes.get(entries);
+	if (!index) {
+		index = [];
+		for (const entry of entries.values()) {
+			if (isCitableKey(entry.key)) index.push({ lower: entry.key.toLowerCase(), entry });
+		}
+		index.sort((a, b) => a.lower < b.lower ? -1 : a.lower > b.lower ? 1 : 0);
+		completionIndexes.set(entries, index);
+	}
+	let lo = 0, hi = index.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (index[mid].lower < prefix) lo = mid + 1;
+		else hi = mid;
+	}
+	const matches: BibtexEntry[] = [];
+	while (lo < index.length && index[lo].lower.startsWith(prefix) && matches.length < MAX_CITATION_COMPLETIONS) {
+		matches.push(index[lo++].entry);
+	}
+	const more = lo < index.length && index[lo].lower.startsWith(prefix);
+	return { matches: matches.sort((a, b) => a.key.localeCompare(b.key)), more };
+}
+
 connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem[] | CompletionList> => {
 	const doc = await getTextDocument(params.textDocument.uri, 'markdown');
 	if (!doc || !isMarkdownUri(doc.uri, doc.languageId)) {
 		return [];
 	}
 
+	const version = doc.version;
 	const text = doc.getText();
 	const offset = doc.offsetAt(params.position);
+	// A completion can also be requested for a file read from disk.
+	const open = documents.get(doc.uri);
+	const stale = () => doc.version !== version || documents.get(doc.uri) !== open;
 
 	// Frontmatter completions (keys, values, CSL, styles sub-props)
 	const fmLocation = getFrontmatterLocation(text, offset);
 	if (fmLocation.inFrontmatter && fmLocation.kind !== 'outside') {
 			const cachedCslStyles = await getCachedCslStyleNames();
+			if (stale()) return [];
 			const fmItems = getFrontmatterCompletionItems(fmLocation, process.platform, cachedCslStyles);
 			if (fmItems.length > 0) {
 				const isKey = fmLocation.kind === 'key' || fmLocation.kind === 'styles-key' || fmLocation.kind === 'crossref-key';
@@ -426,28 +537,23 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 	}
 
 	const bibPath = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths);
+	if (stale()) return [];
 	if (!bibPath) {
 		return labelItems;
 	}
 
 	const bibData = await getBibDataForPath(bibPath);
+	if (stale()) return [];
 	if (!bibData) {
 		return labelItems;
 	}
 
 	const prefix = completionContext.prefix.toLowerCase();
 	const replaceRange = Range.create(doc.positionAt(completionContext.replaceStart), params.position);
-	const sortedEntries = [...bibData.entries.values()].sort((a, b) => a.key.localeCompare(b.key));
+	const { matches, more } = citationCompletions(bibData.entries, prefix);
 	const items: CompletionItem[] = labelItems;
 
-	for (const entry of sortedEntries) {
-		if (prefix && !entry.key.toLowerCase().startsWith(prefix)) {
-			continue;
-		}
-		// A key no citation can cite, which the .bib file reports
-		if (!isCitableKey(entry.key)) {
-			continue;
-		}
+	for (const entry of matches) {
 		items.push({
 			label: entry.key,
 			kind: CompletionItemKind.Reference,
@@ -463,7 +569,8 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 		});
 	}
 
-	return items;
+	// Ask again as the prefix grows, including for keys beyond this list.
+	return more ? { isIncomplete: true, items } : items;
 });
 
 connection.onDefinition(async (params: DefinitionParams): Promise<Location | null> => {
@@ -494,8 +601,9 @@ connection.onDocumentLinks(async (params: DocumentLinkParams): Promise<DocumentL
 	if (!doc || !isMarkdownUri(doc.uri, doc.languageId)) {
 		return [];
 	}
+	const version = doc.version;
 	const link = await findBibliographyLink(doc.uri, doc.getText(), workspaceRootPaths);
-	if (!link) {
+	if (!link || changedSince(doc, version)) {
 		return [];
 	}
 	return [{
@@ -583,7 +691,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 			const text = doc.getText();
 			const note = findNoteAt(text, doc.offsetAt(params.position));
 			const definition = note?.kind === 'reference' ? scanNoteDefinitions(text).get(note.label) : undefined;
-			const body = definition && stripCriticMarkup(definition.body).trim();
+			const body = definition && hoverText(definition.body);
 			if (note && body) {
 				return {
 					contents: { kind: MarkupKind.Markdown, value: escapeMarkdownLinks(body) },
@@ -633,7 +741,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 				const bibDir = bibFsPath ? path.dirname(bibFsPath) : '';
 				const lines = fileEntries.map(f => {
 					const absPath = resolveFileEntryPath(f.filePath, bibDir);
-					return formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false);
+					return formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false, bibFsPath ?? undefined);
 				});
 				return {
 					contents: {
@@ -655,7 +763,7 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 			if (commentId) {
 				const rangeText = findRangeTextForId(text, commentId);
 				if (rangeText) {
-					const stripped = stripCriticMarkup(rangeText);
+					const stripped = hoverText(rangeText);
 					if (stripped) {
 						return {
 							contents: {
@@ -687,15 +795,7 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
 		return [];
 	}
 
-	// Always create TextDocument from bibData.text so positionAt() offsets
-	// match the same snapshot that bibData.entries and bibData.ranges
-	// operate on. Using documents.get(params.textDocument.uri) would risk a
-	// mismatch when the URI round-trip (uriToFsPath → fsPathToUri) differs
-	// from the original URI (e.g. drive-letter casing on Windows), since
-	// getBibDataForPath may have read from disk while the editor has unsaved edits.
-	const text = bibData.text;
-	const ranges = bibData.ranges;
-	const doc = TextDocument.create(params.textDocument.uri, 'bibtex', 0, text);
+	const { ranges, positions: doc } = bibData;
 	const symbols: DocumentSymbol[] = [];
 
 	for (const r of ranges) {
@@ -719,18 +819,16 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
 connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token): Promise<SymbolInformation[]> => {
 	const symbols: SymbolInformation[] = [];
 	for (const bibPath of await getWorkspaceSymbolBibPaths()) {
-		if (token.isCancellationRequested) {
+		if (token.isCancellationRequested || symbols.length >= MAX_WORKSPACE_SYMBOLS) {
 			break;
 		}
 		const bibData = await getBibDataForPath(bibPath);
 		if (!bibData) {
 			continue;
 		}
-		const uri = (await findOpenDocumentForPath(documents, bibPath))?.uri ?? fsPathToUri(bibPath);
-		// Positions from bibData.text, the snapshot its offsets are into, as
-		// in onDocumentSymbol
-		const doc = TextDocument.create(uri, 'bibtex', 0, bibData.text);
-		for (const match of findBibKeyMatches(bibData, params.query)) {
+		const uri = bibData.openUri ?? fsPathToUri(bibPath);
+		const doc = bibData.positions;
+		for (const match of findBibKeyMatches(bibData, params.query, MAX_WORKSPACE_SYMBOLS - symbols.length)) {
 			symbols.push(SymbolInformation.create(
 				match.key,
 				SymbolKind.Key,
@@ -748,13 +846,18 @@ connection.listen();
 
 async function validateFrontmatterDiags(doc: TextDocument): Promise<void> {
 	try {
+		const version = doc.version;
 		const text = doc.getText();
 		const fsPath = uriToFsPath(doc.uri);
 		const sourceDir = fsPath ? path.dirname(fsPath) : undefined;
 
 		const maxCslSuggestions = 3;
 		const rawDiags = await validateFrontmatterFields(text, {
-			fileExists: async (p) => { try { await fsp.access(p); return true; } catch { return false; } },
+			// Not a path on another machine, which this checks on open
+			fileExists: async (p) => {
+				if (isForeignNetworkPath(p, fsPath)) return false;
+				try { await fsp.access(p); return true; } catch { return false; }
+			},
 			isCslAvailable: (name, opts) => isCslAvailableAsync(name, opts),
 			cslSuggestions: (prefix) => {
 				const lower = prefix.toLowerCase();
@@ -773,6 +876,7 @@ async function validateFrontmatterDiags(doc: TextDocument): Promise<void> {
 			resolveBibliographyPath: () => resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths),
 		});
 
+		if (changedSince(doc, version)) return;
 		frontmatterDiagnostics.set(doc.uri, rawDiags.map(d => ({
 			severity: severityMap[d.severity] ?? DiagnosticSeverity.Warning,
 			range: Range.create(doc.positionAt(d.start), doc.positionAt(d.end)),
@@ -804,7 +908,7 @@ async function getCachedCslStyleNames(): Promise<string[]> {
 	return names;
 }
 
-function validateOrientationDirectives(doc: TextDocument): void {
+function validateOrientationDirectives(doc: TextDocument): Diagnostic[] {
 	const text = maskFrontmatter(doc.getText());
 	const findings = scanOrientationDirectives(text);
 	const diagnostics: Diagnostic[] = [];
@@ -843,12 +947,11 @@ function validateOrientationDirectives(doc: TextDocument): void {
 		});
 	}
 
-	orientationDiagnostics.set(doc.uri, diagnostics);
-	publishDiagnostics(doc.uri);
+	return diagnostics;
 }
 
-function validateTableNumbers(doc: TextDocument): void {
-	const text = doc.getText();
+function validateTableNumbers(doc: TextDocument): Diagnostic[] {
+	const text = normalizeNewlines(doc.getText());
 	const { metadata } = parseFrontmatter(text);
 	const masked = maskFrontmatter(text);
 	const documentFormat = {
@@ -857,160 +960,196 @@ function validateTableNumbers(doc: TextDocument): void {
 		digitGrouping: metadata.tableDigitGrouping,
 	};
 	const documentFormatError = validateTableNumberFormat(documentFormat);
-	const directResult = formatTableNumbers(masked, documentFormat);
-	const gridInput = preprocessGridTablesWithSourceMap(masked);
-	const gridResult = formatTableNumbers(gridInput.output, documentFormat);
-	const gridWarnings = gridResult.warningDetails.flatMap(warning => {
-		const mapping = gridTableSourceAt(gridInput.sourceMap, warning.start, warning.end);
-		return mapping ? [{ message: warning.message, start: mapping.sourceStart, end: mapping.sourceEnd }] : [];
-	});
-	const seen = new Set<string>();
-	const diagnostics = [...directResult.warningDetails, ...gridWarnings].flatMap(warning => {
-		if (warning.message === documentFormatError) return [];
-		const key = warning.message + '\0' + warning.start + '\0' + warning.end;
-		if (seen.has(key)) return [];
-		seen.add(key);
-		return [{
-			severity: DiagnosticSeverity.Warning,
-			range: Range.create(doc.positionAt(warning.start), doc.positionAt(warning.end)),
-			message: warning.message,
-			source: 'manuscript-markdown',
-		}];
-	});
-	tableNumberDiagnostics.set(doc.uri, diagnostics);
-	publishDiagnostics(doc.uri);
+	// As on export, a grid ends an adjacent pipe table and each note
+	// starts at column zero. Map warnings through both transformations.
+	const { cleaned, lines, definitions, starts } = extractFootnoteDefinitions(masked);
+	const written = masked.split('\n');
+	const diagnostics: Diagnostic[] = [];
+	const check = (part: string, original: (line: number) => number, links?: Record<string, unknown>) => {
+		const grid = preprocessGridTablesWithSourceMap(part);
+		const result = formatTableNumbers(grid.output, documentFormat, undefined, links);
+		if (!result.warningDetails.length) return result.linkDefinitions;
+
+		const rows = part.split('\n');
+		const source = TextDocument.create(doc.uri, 'markdown', doc.version, part);
+		const output = grid.sourceMap.length ? TextDocument.create(doc.uri, 'markdown', doc.version, grid.output) : source;
+		const position = (offset: number, inGrid: boolean) => {
+			const pos = (inGrid ? source : output).positionAt(offset);
+			const row = inGrid ? pos.line : grid.lines[pos.line];
+			const line = original(row);
+			// Restore the note label or continuation indent on this line.
+			return Position.create(line, written[line].length - rows[row].length + pos.character);
+		};
+		const seen = new Set<string>();
+		for (const { message, start, end } of result.warningDetails) {
+			if (message === documentFormatError) continue;
+			const key = message + '\0' + start + '\0' + end;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const table = gridTableSourceAt(grid.sourceMap, start, end);
+			const range = Range.create(position(table?.sourceStart ?? start, !!table), position(table?.sourceEnd ?? end, !!table));
+			diagnostics.push({ severity: DiagnosticSeverity.Warning, range, message, source: 'manuscript-markdown' });
+		}
+		return result.linkDefinitions;
+	};
+	const links = check(cleaned, line => lines[line]);
+	for (const [label, body] of definitions) {
+		if (/[|<]/.test(body)) check(body, line => starts.get(label)! + line, links);
+	}
+	return diagnostics;
 }
 
 async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
+	const version = doc.version;
 	const text = doc.getText();
-	const lines = text.split('\n');
-	const codeRegions = computeCodeRegions(text);
 	const diagnostics: Diagnostic[] = [];
 	const docPath = uriToFsPath(doc.uri);
 	if (!docPath) return;
 	const docDir = path.dirname(docPath);
+	// The bytes this check may read, as the preview's embeds may (see
+	// MAX_DOCUMENT_EMBED_INPUT), and each workbook read once: a directive is
+	// a line, and each would read its file again
+	const input = { left: MAX_DOCUMENT_EMBED_INPUT };
+	// What the check uses of each: its sheets' names and its named ranges,
+	// or why it couldn't be read
+	type WorkbookNames = ReturnType<typeof import('../xlsx-parser').workbookNames> | Error;
+	const workbooks = new Map<string, WorkbookNames>();
 
-	let offset = 0;
-	for (let i = 0; i < lines.length; i++) {
-		const trimmed = lines[i].trim();
-		if (!overlapsCodeRegion(offset, offset + lines[i].length, codeRegions)) {
-			const directive = parseEmbedDirective(trimmed);
-			if (directive) {
-				const lineStart = offset;
-				const lineEnd = offset + lines[i].length;
+	const supportedExts = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
+	for (const { directive, line, source, startCol } of documentEmbeds(text)) {
+		const range = Range.create(line, startCol, line, startCol + source.length);
+		// Validate file exists
+		const absPath = path.resolve(docDir, directive.path);
+		const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
 
-				// Validate file exists
-				const absPath = path.resolve(docDir, directive.path);
-				const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
-				const supportedExts = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
+		if (!supportedExts.has(ext)) {
+			diagnostics.push({
+				severity: DiagnosticSeverity.Error,
+				range,
+				message: 'Unsupported embed format: ' + ext,
+				source: 'manuscript-markdown',
+			});
+		} else if (isForeignNetworkPath(absPath, docPath)) {
+			// Not read on open, as reading it would connect to that machine
+			diagnostics.push({
+				severity: DiagnosticSeverity.Warning,
+				range,
+				message: 'Not checked: ' + directive.path + ' is on another machine',
+				source: 'manuscript-markdown',
+			});
+		} else {
+			try {
+				const stat = await fsp.stat(absPath);
+				if (changedSince(doc, version)) return;
+				if (!stat.isFile()) throw new Error('not a file');
+				// Not read whole at any size, as the preview reads none
+				// larger (see MAX_EMBED_FILE_BYTES)
+				const readable = stat.size <= MAX_EMBED_FILE_BYTES;
 
-				if (!supportedExts.has(ext)) {
-					diagnostics.push({
-						severity: DiagnosticSeverity.Error,
-						range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-						message: 'Unsupported embed format: ' + ext,
-						source: 'manuscript-markdown',
-					});
-				} else {
+				// For XLSX, validate sheet and range params
+				if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
 					try {
-						const stat = await fsp.stat(absPath);
-						if (!stat.isFile()) throw new Error('not a file');
-
-						// For XLSX, validate sheet and range params
-						if (ext === '.xlsx' && (directive.sheet || directive.range)) {
+						const { readWorkbook, workbookNames, sheetIndex } = require('../xlsx-parser') as typeof import('../xlsx-parser');
+						let book = workbooks.get(absPath);
+						if (!book) {
 							try {
-								const { readWorkbook } = require('../xlsx-parser') as typeof import('../xlsx-parser');
-								const data = new Uint8Array(await fsp.readFile(absPath));
-								const wb = readWorkbook(data, {});
-
-								if (directive.sheet) {
-									const idx = Number(directive.sheet);
-									if (Number.isInteger(idx) && idx >= 1) {
-										if (idx > wb.SheetNames.length) {
-											diagnostics.push({
-												severity: DiagnosticSeverity.Error,
-												range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-												message: 'Sheet index ' + idx + ' out of range (workbook has ' + wb.SheetNames.length + ' sheets)',
-												source: 'manuscript-markdown',
-											});
-										}
-									} else if (!wb.SheetNames.includes(directive.sheet)) {
-										diagnostics.push({
-											severity: DiagnosticSeverity.Error,
-											range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-											message: 'Sheet "' + directive.sheet + '" not found in workbook',
-											source: 'manuscript-markdown',
-										});
-									}
-								}
-
-								if (directive.range && !/^[A-Z]+\d+:[A-Z]+\d+$/i.test(directive.range.replace(/\$/g, ''))) {
-									// Check if it's a named range
-									const names = wb.Workbook?.Names;
-									const hasNamedRange = Array.isArray(names) && names.some((name: unknown) =>
-										typeof name === 'object' && name !== null && 'Name' in name && name.Name === directive.range
-									);
-									if (!hasNamedRange) {
-										diagnostics.push({
-											severity: DiagnosticSeverity.Error,
-											range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-											message: 'Named range "' + directive.range + '" not found in workbook',
-											source: 'manuscript-markdown',
-										});
-									}
-								}
+								// Read no more than is left, as the file can grow after its stat
+								const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+								// Its sheets' names and the names it defines, which is all
+								// it's checked by, with none of its cells read: SheetJS
+								// reads a sheet at about twenty times its XML in memory
+								const read = readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), { sheets: [] }, input);
+								book = workbookNames(read);
 							} catch (e) {
-								if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
+								book = e instanceof Error ? e : new Error(String(e));
+							}
+							workbooks.set(absPath, book);
+						}
+						if (book instanceof Error) throw book;
+
+						if (directive.sheet) {
+							const idx = sheetIndex(directive.sheet);
+							if (idx !== undefined) {
+								if (idx > book.sheetCount) {
 									diagnostics.push({
 										severity: DiagnosticSeverity.Error,
-										range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-										message: e.message,
+										range,
+										message: 'Sheet index ' + idx + ' out of range (workbook has ' + book.sheetCount + ' sheets)',
 										source: 'manuscript-markdown',
 									});
 								}
-							}
-						}
-
-						// For .md files, check for non-table content
-						if (ext === '.md') {
-							const content = await fsp.readFile(absPath, 'utf-8');
-							const mdLines = content.split('\n');
-							let hasNonTableContent = false;
-							let inTable = false;
-							for (const mdLine of mdLines) {
-								const t = mdLine.trim();
-								if (t === '') continue;
-								if (/^<!--\s*table-(font-size|font|orientation|col-widths):/.test(t)) continue;
-								if (t.startsWith('<table') || t === '<table>') { inTable = true; continue; }
-								if (inTable) { if (t.includes('</table>')) inTable = false; continue; }
-								if (t.startsWith('|') && t.endsWith('|')) continue;
-								if (GRID_TABLE_SEPARATOR_RE.test(t)) continue;
-								hasNonTableContent = true;
-								break;
-							}
-							if (hasNonTableContent) {
+							} else if (!book.hasSheet(directive.sheet)) {
 								diagnostics.push({
-									severity: DiagnosticSeverity.Information,
-									range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-									message: 'Embedded .md file contains non-table content (will be ignored)',
+									severity: DiagnosticSeverity.Error,
+									range,
+									message: 'Sheet "' + directive.sheet + '" not found in workbook',
 									source: 'manuscript-markdown',
 								});
 							}
 						}
-					} catch {
-						diagnostics.push({
-							severity: DiagnosticSeverity.Error,
-							range: Range.create(doc.positionAt(lineStart), doc.positionAt(lineEnd)),
-							message: 'File not found: ' + directive.path,
-							source: 'manuscript-markdown',
-						});
+
+						if (directive.range && !/^[A-Z]+\d+:[A-Z]+\d+$/i.test(directive.range.replace(/\$/g, ''))) {
+							if (!book.rangeRef(directive.range, directive.sheet)) {
+								diagnostics.push({
+									severity: DiagnosticSeverity.Error,
+									range,
+									message: 'Named range "' + directive.range + '" not found in workbook',
+									source: 'manuscript-markdown',
+								});
+							}
+						}
+					} catch (e) {
+						if ((e as NodeJS.ErrnoException).code === 'EFBIG' || (e instanceof Error && e.message === TOO_MUCH_EMBED_INPUT)) {
+							diagnostics.push({
+								severity: DiagnosticSeverity.Information,
+								range,
+								message: 'Not checked: ' + TOO_MUCH_EMBED_INPUT,
+								source: 'manuscript-markdown',
+							});
+						} else if (e instanceof Error && (e.message.includes('Sheet') || e.message.includes('range') || e.message.includes('too large'))) {
+							diagnostics.push({
+								severity: DiagnosticSeverity.Error,
+								range,
+								message: e.message,
+								source: 'manuscript-markdown',
+							});
+						}
 					}
 				}
+
+				// For .md files, check for non-table content
+				let content: string | undefined;
+				if (readable && ext === '.md' && stat.size <= input.left) {
+					// Read no further than is left, as the file can grow after its stat
+					try {
+						const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+						input.left -= data.byteLength;
+						content = data.toString('utf8');
+					} catch (e) {
+						if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
+					}
+				}
+				if (content !== undefined && hasNonTableEmbedContent(content)) {
+					diagnostics.push({
+						severity: DiagnosticSeverity.Information,
+						range,
+						message: 'Embedded .md file contains non-table content. Only tables are displayed.',
+						source: 'manuscript-markdown',
+					});
+				}
+			} catch {
+				if (changedSince(doc, version)) return;
+				diagnostics.push({
+					severity: DiagnosticSeverity.Error,
+					range,
+					message: 'File not found: ' + directive.path,
+					source: 'manuscript-markdown',
+				});
 			}
 		}
-		offset += lines[i].length + 1; // +1 for newline
 	}
 
+	if (changedSince(doc, version)) return;
 	embedDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
@@ -1048,6 +1187,9 @@ function isBibUri(uri: string): boolean {
 	return uri.toLowerCase().endsWith('.bib');
 }
 
+/** The most of a closed document read, as of a .bib (see bibliography-paths) */
+const MAX_CLOSED_DOCUMENT_BYTES = MAX_BIBLIOGRAPHY_BYTES;
+
 async function getTextDocument(uri: string, languageId: string): Promise<TextDocument | undefined> {
 	const open = documents.get(uri);
 	if (open) {
@@ -1060,7 +1202,9 @@ async function getTextDocument(uri: string, languageId: string): Promise<TextDoc
 	}
 
 	try {
-		const text = await fsp.readFile(fsPath, 'utf8');
+		// A regular file, as a .bib's same-named .md can be a FIFO, whose
+		// read waits for a writer that never comes, and no larger than a .bib
+		const text = readRegularFileSync(fsPath, MAX_CLOSED_DOCUMENT_BYTES).toString('utf8');
 		return TextDocument.create(uri, languageId, 0, text);
 	} catch {
 		return undefined;
@@ -1072,7 +1216,6 @@ function invalidateBibCache(uri: string): void {
 	if (fsPath) {
 		const key = canonicalizeFsPath(fsPath);
 		bibCache.delete(key);
-		openDocBibCache.delete(key);
 	}
 }
 
@@ -1101,26 +1244,22 @@ function validateBibKeys(doc: TextDocument): void {
 }
 
 /** The diagnostics of the document's cross-references (see findCrossRefProblems) */
-function validateCrossRefs(doc: TextDocument): void {
-	crossRefDiagnostics.set(doc.uri, findCrossRefProblems(doc.getText()).map(problem => ({
+function validateCrossRefs(doc: TextDocument): Diagnostic[] {
+	return findCrossRefProblems(doc.getText()).map(problem => ({
 		severity: DiagnosticSeverity.Warning,
 		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),
 		message: problem.message,
 		source: 'manuscript-markdown',
-	})));
-	publishDiagnostics(doc.uri);
+	}));
 }
 
 async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Promise<void> {
+	const version = doc.version;
 	const text = doc.getText();
 	const bibPath = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths, metadata);
-	if (!bibPath) {
-		citekeyDiagnostics.set(doc.uri, []);
-		publishDiagnostics(doc.uri);
-		return;
-	}
-
-	const bibData = await getBibDataForPath(bibPath);
+	if (changedSince(doc, version)) return;
+	const bibData = bibPath && await getBibDataForPath(bibPath);
+	if (changedSince(doc, version)) return;
 	if (!bibData) {
 		citekeyDiagnostics.set(doc.uri, []);
 		publishDiagnostics(doc.uri);
@@ -1128,7 +1267,7 @@ async function validateCitekeys(doc: TextDocument, metadata?: Frontmatter): Prom
 	}
 
 	const diagnostics: Diagnostic[] = [];
-	for (const usage of scanCitationUsages(text)) {
+	for (const usage of documentCitations(doc)) {
 		if (!bibData.entries.has(usage.key)) {
 			diagnostics.push({
 				severity: DiagnosticSeverity.Warning,
@@ -1164,13 +1303,16 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 			continue;
 		}
 		try {
+			const version = doc.version;
 			const docText = doc.getText();
 			const { metadata } = parseFrontmatter(docText);
 			const bibPath = await resolveBibliographyPathAsync(doc.uri, docText, workspaceRootPaths, metadata);
 			if (!bibPath || await canonicalizeFsPathAsync(bibPath) !== changedCanonical) {
 				continue;
 			}
-			await updateBibReverseMap(doc.uri, docText, metadata);
+			if (changedSince(doc, version)) continue;
+			await updateBibReverseMap(doc, docText, metadata);
+			if (changedSince(doc, version)) continue;
 			await validateCitekeys(doc, metadata);
 		} catch (error) {
 			connection.console.error(
@@ -1180,32 +1322,44 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 	}
 }
 
-async function getBibDataForPath(bibPath: string): Promise<ParsedBibData | undefined> {
-	const cacheKey = await canonicalizeFsPathAsync(bibPath);
-	const openDoc = await findOpenDocumentForPath(documents, bibPath);
-	if (openDoc) {
-		const cached = openDocBibCache.get(cacheKey);
-		if (cached && cached.version === openDoc.version) {
-			return cached.data;
+async function getBibDataForPath(bibPath: string): Promise<LocatedBibData | undefined> {
+	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
+		const version = openDocumentVersion;
+		const cacheKey = await canonicalizeFsPathAsync(bibPath);
+		const openDoc = await findOpenDocumentForPath(documents, bibPath, openDocuments);
+		if (version !== openDocumentVersion) continue;
+		if (openDoc) {
+			const cached = openDocBibCache.get(openDoc);
+			if (cached && cached.version === openDoc.version) {
+				return cached.data;
+			}
+			const data = { ...parseBibDataFromText(bibPath, openDoc.getText()), openUri: openDoc.uri };
+			openDocBibCache.set(openDoc, { version: openDoc.version, data });
+			return data;
 		}
-		const data = parseBibDataFromText(bibPath, openDoc.getText());
-		openDocBibCache.set(cacheKey, { version: openDoc.version, data });
-		return data;
-	}
 
-	try {
-		const stat = await fsp.stat(bibPath);
-		const cached = bibCache.get(cacheKey);
-		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-			return cached;
+		try {
+			const stat = await fsp.stat(bibPath);
+			// An editor opened during stat takes precedence over the disk.
+			if (version !== openDocumentVersion) continue;
+			// A frontmatter path can name /dev/zero or a FIFO, whose read never ends
+			if (!stat.isFile() || stat.size > MAX_BIBLIOGRAPHY_BYTES) return undefined;
+			const cached = bibCache.get(cacheKey);
+			if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+				return cached;
+			}
+			// Read no further than the cap, as the file can grow after its stat
+			const bytes = readRegularFileSync(bibPath, MAX_BIBLIOGRAPHY_BYTES);
+			const parsed = parseBibDataFromText(bibPath, bytes.toString('utf8'));
+			bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size, read: bytes.length });
+			return parsed;
+		} catch {
+			if (version !== openDocumentVersion) continue;
+			return undefined;
 		}
-		const text = await fsp.readFile(bibPath, 'utf8');
-		const parsed = parseBibDataFromText(bibPath, text);
-		bibCache.set(cacheKey, { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size });
-		return parsed;
-	} catch {
-		return undefined;
 	}
+	// No stable snapshot. A stale result could point into the wrong editor.
+	return undefined;
 }
 
 async function resolveSymbolAtPosition(uri: string, position: Position): Promise<ResolvedSymbol | undefined> {
@@ -1215,7 +1369,7 @@ async function resolveSymbolAtPosition(uri: string, position: Position): Promise
 			return undefined;
 		}
 		const text = doc.getText();
-		const key = findCitekeyAtOffset(text, doc.offsetAt(position));
+		const key = findCitekeyAtOffset(doc, doc.offsetAt(position));
 		if (!key) {
 			return undefined;
 		}
@@ -1237,7 +1391,7 @@ async function resolveSymbolAtPosition(uri: string, position: Position): Promise
 		if (!bibData) {
 			return undefined;
 		}
-		const bibDoc = documents.get(uri) ?? TextDocument.create(uri, 'bibtex', 0, bibData.text);
+		const bibDoc = bibData.positions;
 		const key = findBibKeyAtOffset(bibData, bibDoc.offsetAt(position));
 		if (!key) {
 			return undefined;
@@ -1319,65 +1473,54 @@ async function getDefinitionLocationForKey(key: string, bibPath: string): Promis
 	if (startOffset === undefined) {
 		return undefined;
 	}
-	// Positions from bibData.text, the snapshot its offsets are into (an
-	// open document's, found by path, else the file's), as in onDocumentSymbol
-	const bibUri = (await findOpenDocumentForPath(documents, bibPath))?.uri ?? fsPathToUri(bibPath);
-	const bibDoc = TextDocument.create(bibUri, 'bibtex', 0, bibData.text);
+	const bibUri = bibData.openUri ?? fsPathToUri(bibPath);
+	const bibDoc = bibData.positions;
 	const start = bibDoc.positionAt(startOffset);
 	const end = bibDoc.positionAt(startOffset + key.length);
 	return Location.create(bibUri, Range.create(start, end));
 }
 
-async function findPairedMarkdownUris(bibPath: string): Promise<string[]> {
-  const urisByCanonicalPath = new Map<string, string>();
-
-  // 1. Same-basename: paper.bib → paper.md
-  const dir = path.dirname(bibPath);
-  const base = path.basename(bibPath, path.extname(bibPath));
-  const sameBaseMd = path.join(dir, base + '.md');
-  try {
-    await fsp.stat(sameBaseMd);
-    const canonical = await canonicalizeFsPathAsync(sameBaseMd);
-    urisByCanonicalPath.set(canonical, fsPathToUri(sameBaseMd));
-  } catch { /* file doesn't exist */ }
-
-  // 2. Open docs from reverse map
-  const bibCanonical = await canonicalizeFsPathAsync(bibPath);
-  for (const docUri of getMarkdownUrisForBib(bibCanonical)) {
-    const fsPath = uriToFsPath(docUri);
-    if (fsPath) {
-      const canonical = await canonicalizeFsPathAsync(fsPath);
-      if (!urisByCanonicalPath.has(canonical)) {
-        urisByCanonicalPath.set(canonical, docUri);
-      }
-    }
-  }
-
-  return [...urisByCanonicalPath.values()];
-}
-
-
 async function findReferencesForKey(key: string, targetBibPath: string): Promise<Location[]> {
-	const markdownUris = await findPairedMarkdownUris(targetBibPath);
-	const locations: Location[] = [];
-
-	for (const uri of markdownUris) {
-		const doc = await getTextDocument(uri, 'markdown');
-		if (!doc) {
-			continue;
-		}
-		const text = doc.getText();
-
-		for (const usage of findUsagesForKey(text, key)) {
-			locations.push(
-				Location.create(
-					uri,
-					Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))
-				)
-			);
-		}
+	// The same-named manuscript is a candidate even when closed. Prefer the
+	// editor's copy, including an unsaved edit or a differently encoded URI.
+	const sameBase = targetBibPath.replace(/\.bib$/i, '.md');
+	const openSame = await findOpenDocumentForPath(documents, sameBase, openDocuments);
+	const same = openSame ?? await getTextDocument(fsPathToUri(sameBase), 'markdown');
+	const fromDisk = !openSame && same && !documents.get(same.uri) ? same : undefined;
+	const candidates = new Set<TextDocument>();
+	if (same) candidates.add(same);
+	const target = await canonicalizeFsPathAsync(targetBibPath);
+	for (const uri of getMarkdownUrisForBib(target)) {
+		const doc = documents.get(uri);
+		if (doc) candidates.add(doc);
+	}
+	// A change of bibliography can precede the debounced reverse-map update.
+	for (const uri of validationTimers.keys()) {
+		const doc = documents.get(uri);
+		if (doc && isMarkdownUri(uri, doc.languageId)) candidates.add(doc);
 	}
 
+	const locations: Location[] = [];
+	for (const doc of candidates) {
+		// An edit while pairing awaits changes the document in place, so its
+		// offsets would be the old text's: read it again, a few times at most
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const version = doc.version;
+			const text = doc.getText();
+			// Use the same pairing as Go to Definition. An explicit bibliography
+			// that resolves wins over a same-name file even if both have this key.
+			const paired = await resolveBibliographyPathAsync(doc.uri, text, workspaceRootPaths);
+			const pairs = !!paired && await canonicalizeFsPathAsync(paired) === target;
+			if (documents.get(doc.uri) !== (doc === fromDisk ? undefined : doc)) break;
+			if (doc.version !== version) continue;
+			if (pairs) {
+				for (const usage of findUsagesForKey(doc === fromDisk ? text : doc, key)) {
+					locations.push(Location.create(doc.uri, Range.create(doc.positionAt(usage.keyStart), doc.positionAt(usage.keyEnd))));
+				}
+			}
+			break;
+		}
+	}
 	return locations;
 }
 
@@ -1408,22 +1551,19 @@ function getLocationPathKey(uri: string): string {
 	return canonicalizeFsPath(fsPath);
 }
 
+// Outlines, workspace symbols and completions all show the same credit.
+// An entry belongs to a single immutable parse of its bibliography.
+const entryDetails = new WeakMap<BibtexEntry, string>();
+
 function getEntryDetail(entry: BibtexEntry): string | undefined {
-	const author = entry.fields.get('author');
-	const institution = bibtexFieldAsPlainText(entry, 'institution');
+	const cached = entryDetails.get(entry);
+	if (cached !== undefined) return cached;
+	const names = entry.fields.get('author') && joinAuthorNames(parseBibAuthorNames(entry));
+	const displayName = names || bibtexFieldAsPlainText(entry, 'institution');
 	const year = entry.fields.get('year');
-	const formatted = author ? formatBibAuthorsPlain(author) : undefined;
-	const displayName = formatted || institution;
-	if (displayName && year) {
-		return `${displayName} (${year})`;
-	}
-	if (displayName) {
-		return displayName;
-	}
-	if (year) {
-		return year;
-	}
-	return undefined;
+	const detail = displayName && year ? displayName + ' (' + year + ')' : displayName || year;
+	if (detail) entryDetails.set(entry, detail);
+	return detail || undefined;
 }
 
 function getEntryDocumentation(entry: BibtexEntry): string | undefined {
@@ -1439,12 +1579,13 @@ function getEntryDocumentation(entry: BibtexEntry): string | undefined {
 	return parts.join('\n\n');
 }
 
-/** Split BibTeX author string, as the export splits it, and flip each
- *  "Last, First" to "First Last". */
-function parseBibAuthorNames(raw: string): string[] {
-	return splitAuthorString(raw).map(name => tiesAsSpaces(name, true)).map(a => {
-		const parts = a.split(',').map(p => p.trim());
-		return parts.length >= 2 ? `${parts[1]} ${parts[0]}` : a.trim();
+// The same names as Word and preview. A comma inside a group is part of
+// the name, and in “Family, Jr., Given” the given name follows the suffix.
+function parseBibAuthorNames(entry: BibtexEntry): string[] {
+	return entryNames(entry, 'author').map(name => {
+		if (name.literal !== undefined) return name.literal;
+		const full = [name.given, name['dropping-particle'], name.family].filter(Boolean).join(' ');
+		return name.suffix ? full + ', ' + name.suffix : full;
 	});
 }
 
@@ -1454,15 +1595,10 @@ function joinAuthorNames(names: string[]): string {
 	return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
 }
 
-/** Plain-text author string for completion detail. */
-function formatBibAuthorsPlain(raw: string): string {
-	return joinAuthorNames(parseBibAuthorNames(raw));
-}
-
 /** Markdown author string with first author bold, for hover. */
-function formatBibAuthors(raw: string): string {
-	const names = parseBibAuthorNames(raw).map(escapeMarkdownLinks);
-	if (names.length === 0) return escapeMarkdownLinks(raw);
+function formatBibAuthors(entry: BibtexEntry): string {
+	const names = parseBibAuthorNames(entry).map(escapeMarkdownLinks);
+	if (names.length === 0) return '';
 	names[0] = `**${names[0]}**`;
 	return joinAuthorNames(names);
 }
@@ -1477,7 +1613,7 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 	const institution = institutionText && escapeMarkdownLinks(institutionText);
 	const yearText = entry.fields.get('year');
 	const year = yearText && escapeMarkdownLinks(yearText);
-	const formattedAuthors = author ? formatBibAuthors(author) : undefined;
+	const formattedAuthors = author ? formatBibAuthors(entry) : undefined;
 	const displayName = formattedAuthors || institution;
 	if (displayName && year) {
 		lines.push(`${displayName} (${year})`);
@@ -1517,7 +1653,7 @@ function formatBibEntryHover(entry: BibtexEntry, bibPath?: string): string {
 		const fileEntries = getFileEntriesForEntry(entry);
 		for (const f of fileEntries) {
 			const absPath = resolveFileEntryPath(f.filePath, bibDir);
-			allLinks.push(formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false));
+			allLinks.push(formatFileEntryMarkdown(fileEntryDisplayName(f), absPath, settings.revealFiles !== false, bibPath));
 		}
 	}
 

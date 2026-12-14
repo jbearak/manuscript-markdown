@@ -16,9 +16,50 @@ import {
  *  and gigabytes to embed */
 export const MAX_EMBED_CELLS = 100_000;
 
+// Each line break becomes a Word run. Count them across the table before
+// splitting a field or expanding a shared workbook string or value label.
+export function embedLineBreaks() {
+  let breaks = 0;
+  return (text: string) => {
+    const newline = /\r\n?|\n/g;
+    while (newline.test(text)) {
+      if (++breaks > MAX_EMBED_CELLS) throw new Error('The table has too many line breaks to embed (limit ' + MAX_EMBED_CELLS + ')');
+    }
+  };
+}
+
+/** Most bytes all of a document's embeds may read, each time one is read
+ *  again: a workbook's as it inflates. A table's cells are bounded, but a
+ *  directive is a line, so one can repeat a file that costs seconds to read
+ *  and gives few cells (a range of one), or none (an error), thousands of
+ *  times. Twice the largest embed file (MAX_EMBED_FILE_BYTES) */
+export const MAX_DOCUMENT_EMBED_INPUT = 128 * 1_048_576;
+
+/** Why an embed past MAX_DOCUMENT_EMBED_INPUT isn't read */
+export const TOO_MUCH_EMBED_INPUT = 'the document\u2019s embeds would read more than ' + (MAX_DOCUMENT_EMBED_INPUT / 1_048_576) + ' MB';
+
+/** Most characters of cell text all of a document's embeds may write,
+ *  before escaping. A workbook's shared string, or a .dta value label, is
+ *  stored once but written in each cell that names it, so a small file
+ *  within MAX_EMBED_CELLS could otherwise write gigabytes. As much as the
+ *  largest embed file (MAX_EMBED_FILE_BYTES) holds, near enough */
+export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
+
+/** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
+export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
+
+// Spreadsheet indentation and tabs belong to the data. Mark just the
+// cells that need them, so the preview and Word keep the same whitespace
+// without expanding every space in a shared string to a character reference.
+const EMBED_WHITESPACE = 'white-space: pre-wrap';
+export function embedWhitespaceStyle(html: string): string {
+  return /\t| {2}|^ | $| <br>|<br> /.test(html) ? ' style="' + EMBED_WHITESPACE + '"' : '';
+}
+
 export interface HtmlTableRun {
-  type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment'; // paragraph: the gap between two of a cell's <p>s
+  type: 'text' | 'softbreak' | 'hardbreak' | 'paragraph' | 'html_comment' | 'footnote_ref'; // paragraph: the gap between two of a cell's <p>s
   text: string;
+  note?: { label: string; offset: number; inLink: boolean }; // offset in the original HTML block, before whitespace and entities change
   html?: string; // a text run's text as the HTML writes it, where a character reference makes the two differ, but for a <pre>'s
   bold?: boolean;
   italic?: boolean;
@@ -102,6 +143,29 @@ const RAW_TEXT_NAME = '(?:script|style|textarea|title|xmp|iframe|noembed|noframe
 const RAW_TEXT_START = '<(' + RAW_TEXT_NAME + ')(?=[\\s/>])' + HTML_ATTRS + '>';
 
 const COMMENT_AT = new RegExp(HTML_COMMENT, 'y');
+
+// A tag's attributes, each its name and its value, quoted or not
+// (an unquoted value to the next space or >, an = in it too, as a browser reads it)
+const HTML_ATTR_RE = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
+// The schemes markdown-it's validateLink refuses a link, but an image's data
+const BAD_LINK_RE = /^(?:vbscript|javascript|file|data):/;
+const GOOD_DATA_RE = /^data:image\/(?:gif|png|jpeg|webp);/;
+
+/** The href of an <a> whose attributes are `attrs`, as an attribute of that
+ *  name, not one whose name ends with it, as data-href, where its scheme is
+ *  one a Markdown link may have, as markdown-it's validateLink reads it */
+function linkHref(attrs: string): string | undefined {
+  for (const attr of attrs.matchAll(HTML_ATTR_RE)) {
+    if (attr[1].toLowerCase() !== 'href') continue;
+    const value = attr[2] ?? attr[3] ?? attr[4];
+    if (value === undefined) return undefined;
+    const href = decodeHtmlAttribute(value);
+    // Without the tabs and line ends a browser drops from a URL
+    const scheme = href.replace(/[\t\n\r]/g, '').trim().toLowerCase();
+    return BAD_LINK_RE.test(scheme) && !GOOD_DATA_RE.test(scheme) ? undefined : href;
+  }
+  return undefined;
+}
 const RAW_TEXT_AT = new RegExp(RAW_TEXT_START + '[\\s\\S]*?<\\/\\1\\s*>', 'iy');
 const RAW_TEXT_START_AT = new RegExp(RAW_TEXT_START, 'iy');
 const TAG_AT = new RegExp(HTML_TAG, 'y');
@@ -128,40 +192,71 @@ export function htmlPieceAt(html: string, at: number): { end: number; kind: 'com
   return { end: at + 1, kind: 'text' };
 }
 
-/** The elements whose start tags `name` finds in `html`, past the pieces
- *  between them (see htmlPieceAt), with the comments among those in
- *  `comments`: each one's name, attributes and content, to its end tag, or
- *  else to the end, where a piece in it with no end runs to it, and where
- *  it starts and ends. One with neither is none. A search for the end goes
- *  piece by piece, so its cost is the content's length, and one that found
- *  none past a point finds none past a later one. */
-function htmlElements(html: string, name: RegExp, comments?: string[]): Array<{ name: string; attrs: string; content: string; start: number; end: number }> {
-  const elements: Array<{ name: string; attrs: string; content: string; start: number; end: number }> = [];
-  // Where a search for each end tag found none from
-  const noEndFrom = new Map<string, number>();
+// A cell, row or header group can end at the next one's start or
+// the end of its parent. A row also ends where its row group ends.
+const NEXT_CELL = /^<t[dh](?=[\s/>])/i;
+const NEXT_ROW = /^<(?:tr|\/?t(?:head|body|foot))(?=[\s/>])/i;
+const NEXT_GROUP = /^<t(?:body|foot)(?=[\s/>])/i;
+const END_TAG = /^<\/(table|thead|tr|th|td)[ \t\n\r\f]*>$/i;
+
+/** The end of a flat table starting at `start` in an embedded Markdown
+ *  file. As in htmlElements, a comment or a quoted attribute may contain
+ *  </table> without ending the table. */
+export function htmlTableEnd(html: string, start: number): number | undefined {
+  for (let at = start; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'tag' && END_TAG.exec(html.slice(at, piece.end))?.[1].toLowerCase() === 'table') return piece.end;
+    at = piece.end;
+  }
+  return undefined;
+}
+
+interface HtmlElement { name: string; attrs: string; content: string; start: number; from: number; end: number }
+
+/** Read one level of a flat table in order. Only tags that htmlPieceAt
+ *  reads on their own can end an element, so a <td> in a comment, a
+ *  script or a quoted attribute starts no new cell. A table itself still
+ *  needs its end tag unless a comment or raw text runs to the end. */
+function htmlElements(html: string, name: RegExp, comments?: string[], implicitEnd?: RegExp): HtmlElement[] {
+  const elements: HtmlElement[] = [];
+  let open: { name: string; start: number; from: number } | undefined;
+  const close = (to: number, end: number) => {
+    if (!open) return;
+    const { name, start, from } = open;
+    elements.push({ name, attrs: html.slice(start + 1 + name.length, from - 1), content: html.slice(from, to), start, from, end });
+    open = undefined;
+  };
   for (let at = 0; at < html.length;) {
     const start = at;
     const piece = htmlPieceAt(html, at);
     at = piece.end;
-    if (piece.kind === 'comment') comments?.push(html.slice(start, at));
-    const tag = piece.kind === 'tag' ? name.exec(html.slice(start, at)) : null;
-    if (!tag || at >= (noEndFrom.get(tag[1].toLowerCase()) ?? Infinity)) continue;
-    const endTag = '</' + tag[1].toLowerCase() + '>';
-    for (let k = at; k < html.length;) {
-      const inner = htmlPieceAt(html, k);
-      if (inner.rest || inner.kind === 'tag' && html.slice(k, inner.end).toLowerCase() === endTag) {
-        elements.push({ name: tag[1], attrs: html.slice(start + 1 + tag[1].length, at - 1), content: html.slice(at, inner.rest ? html.length : k), start, end: inner.end });
-        at = inner.end;
-        break;
-      }
-      k = inner.end;
+    if (open && piece.rest) {
+      close(at, at);
+      break;
     }
-    if (elements[elements.length - 1]?.start !== start) noEndFrom.set(tag[1].toLowerCase(), at);
+    if (!open && piece.kind === 'comment') comments?.push(html.slice(start, at));
+    if (piece.kind !== 'tag') continue;
+    const tag = html.slice(start, at);
+    if (open) {
+      if (END_TAG.exec(tag)?.[1].toLowerCase() === open.name.toLowerCase()) {
+        close(start, at);
+        continue;
+      }
+      if (!implicitEnd?.test(tag)) continue;
+      close(start, start);
+    }
+    const match = name.exec(tag);
+    if (match) open = { name: match[1], start, from: at };
   }
+  if (implicitEnd) close(html.length, html.length);
   return elements;
 }
 
-export function extractHtmlTables(html: string): HtmlTableMeta[] {
+// Only manuscript source has notes. Readers of data and rendered HTML
+// (including the spreadsheet bundles) need no Markdown parser.
+type CellNoteReader = (text: string, start: number) => { label: string; end: number } | undefined;
+
+export function extractHtmlTables(html: string, readNote?: CellNoteReader): HtmlTableMeta[] {
   const tables: HtmlTableMeta[] = [];
   // Regex-based extraction intentionally does not support nested <table> blocks.
   // This parser targets simple manuscript tables (<table>/<tr>/<th>/<td>).
@@ -171,73 +266,52 @@ export function extractHtmlTables(html: string): HtmlTableMeta[] {
   for (const table of htmlElements(html, /^<(table)(?=[\s/>])/i)) {
     const attrs = table.attrs;
     const comments: string[] = [];
-    const rows = extractHtmlTableRows(table.content, comments);
+    // A spreadsheet or other embed holds data, even when it looks like a note.
+    const embed = extractAttr(attrs, 'data-embed-idx')?.trim();
+    const embedIdx = embed && /^\d+$/.test(embed) && Number.isSafeInteger(Number(embed)) ? Number(embed) : undefined;
+    const rows = extractHtmlTableRows(table.content, comments, table.from, embedIdx === undefined ? readNote : undefined);
     // Invariant: only tables with rows are returned to callers, or with
     // comments that hide all of them, which a caller can't drop unseen.
     if (rows.length > 0 || comments.length > 0) {
       const meta: HtmlTableMeta = { rows, start: table.start, end: table.end };
       if (comments.length > 0) meta.comments = comments;
-      const fontSizeMatch = attrs.match(/data-font-size\s*=\s*["']?(\d+(?:\.\d+)?)["']?/i);
-      if (fontSizeMatch) {
-        const n = parseFloat(fontSizeMatch[1]);
-        if (isFinite(n) && n > 0) meta.fontSize = n;
-      }
-      // data-font regex: separate double-quoted and single-quoted branches so that
-      // apostrophes inside double-quoted values (e.g. "O'Brien Sans") are preserved.
-      // After extraction the value is HTML-entity-decoded and whitespace-normalized.
-      const fontMatch = attrs.match(/data-font\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"]+))/i);
-      const fontVal = fontMatch ? (fontMatch[1] ?? fontMatch[2] ?? fontMatch[3]) : undefined;
-      if (fontVal) {
-        const normalized = decodeHtmlAttribute(fontVal).trim().replace(/\s+/g, ' ');
-        if (normalized) meta.font = normalized;
-      }
-      // data-orientation: "landscape" or "portrait"
-      // Uses separate quote branches (like data-font) so whitespace-padded values are handled.
-      const orientMatch = attrs.match(/data-orientation\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"]+))/i);
-      const orientVal = (orientMatch?.[1] ?? orientMatch?.[2] ?? orientMatch?.[3])?.trim().toLowerCase();
-      if (orientVal === 'landscape' || orientVal === 'portrait') meta.orientation = orientVal;
-      // data-col-widths: "2,1,1", "equal", "auto", etc.
-      const colWidthsMatch = attrs.match(/data-col-widths\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"]+))/i);
-      const colWidthsVal = (colWidthsMatch?.[1] ?? colWidthsMatch?.[2] ?? colWidthsMatch?.[3])?.trim();
-      if (colWidthsVal) {
-        const parsed = parseColWidthsAttr(colWidthsVal);
-        if (parsed) meta.colWidths = parsed;
-      }
-      // data-embed-idx: integer index set by embed preprocessing for round-trip
-      const embedIdxMatch = attrs.match(/data-embed-idx\s*=\s*["']?(\d+)["']?/i);
-      if (embedIdxMatch) {
-        const idx = parseInt(embedIdxMatch[1], 10);
-        if (Number.isFinite(idx)) meta.embedIdx = idx;
-      }
-      const digitsMatch = attrs.match(/data-digits\s*=\s*["']?([^\s"'>]+)["']?/i);
-      if (digitsMatch) {
-        const parsed = parseTableDigits(digitsMatch[1]);
-        if (parsed !== undefined) meta.digits = parsed;
-      }
-      const decimalMatch = attrs.match(/data-decimal-mark\s*=\s*["']?([^\s"'>]+)["']?/i);
-      if (decimalMatch) {
-        const parsed = parseTableDecimalMark(decimalMatch[1]);
-        if (parsed) meta.decimalMark = parsed;
-      }
-      const groupingMatch = attrs.match(/data-digit-grouping\s*=\s*["']?([^\s"'>]+)["']?/i);
-      if (groupingMatch) {
-        const parsed = parseTableDigitGrouping(groupingMatch[1]);
-        if (parsed) meta.digitGrouping = parsed;
-      }
+      const attr = (name: string) => extractAttr(attrs, name);
+      const size = Number(/^\d+(?:\.\d+)?/.exec(attr('data-font-size')?.trim() ?? '')?.[0]);
+      if (Number.isFinite(size) && size > 0) meta.fontSize = size;
+      const font = attr('data-font')?.trim().replace(/\s+/g, ' ');
+      if (font) meta.font = font;
+      const orientation = attr('data-orientation')?.trim().toLowerCase();
+      if (orientation === 'landscape' || orientation === 'portrait') meta.orientation = orientation;
+      const widths = attr('data-col-widths')?.trim();
+      const parsed = widths && parseColWidthsAttr(widths);
+      if (parsed) meta.colWidths = parsed;
+      if (embedIdx !== undefined) meta.embedIdx = embedIdx;
+      const digits = parseTableDigits(attr('data-digits') ?? '');
+      if (digits !== undefined) meta.digits = digits;
+      const decimal = parseTableDecimalMark(attr('data-decimal-mark') ?? '');
+      if (decimal) meta.decimalMark = decimal;
+      const grouping = parseTableDigitGrouping(attr('data-digit-grouping') ?? '');
+      if (grouping) meta.digitGrouping = grouping;
       tables.push(meta);
     }
   }
   return tables;
 }
 
-function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableRow[] {
+function extractHtmlTableRows(tableHtml: string, comments: string[], base: number, readNote?: CellNoteReader): HtmlTableRow[] {
   const rows: HtmlTableRow[] = [];
+  let spanEnd = 0;
+  // Where the table's <thead> groups are, whose rows are its header rows
+  // though a merge leaves one no cells of its own to say so
+  const heads = htmlElements(tableHtml, /^<(thead)(?=[\s/>])/i, undefined, NEXT_GROUP);
   // Similarly, nested <tr> structures are out of scope for this lightweight parser.
   // Not one in a comment, as for a table (see extractHtmlTables).
-  for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments)) {
-    const cells = extractHtmlTableCells(row.content, comments);
-    // Invariant: rows with no cells are skipped.
-    if (cells.length > 0) {
+  for (const row of htmlElements(tableHtml, /^<(tr)(?=[\s/>])/i, comments, NEXT_ROW)) {
+    const cells = extractHtmlTableCells(row.content, comments, base + row.from, readNote);
+    // A row with no cells of its own still counts toward a rowspan.
+    // Dropping it would move the merge into the following row.
+    if (cells.length > 0 || rows.length < spanEnd) {
+      for (const cell of cells) if (cell.rowspan) spanEnd = Math.max(spanEnd, rows.length + cell.rowspan);
       rows.push({
         cells: cells.map(cell => ({
           runs: cell.runs,
@@ -246,21 +320,31 @@ function extractHtmlTableRows(tableHtml: string, comments: string[]): HtmlTableR
           ...(cell.rowspan && cell.rowspan > 1 ? { rowspan: cell.rowspan } : {}),
           ...(cell.align ? { align: cell.align } : {}),
         })),
-        header: cells.some(c => c.isHeader)
+        header: cells.some(c => c.isHeader) || cells.length === 0 && heads.some(head => head.start <= row.start && row.end <= head.end)
       });
     }
+  }
+  // A row a merge covers entirely, between header rows, is a header row
+  // too, so the header rows stay together and Word repeats them all
+  for (let i = 1; i < rows.length - 1; i++) {
+    if (rows[i].cells.length > 0 || !rows[i - 1].header) continue;
+    let next = i + 1;
+    while (next < rows.length && rows[next].cells.length === 0) next++;
+    if (rows[next]?.header) for (let k = i; k < next; k++) rows[k].header = true;
+    i = next - 1;
   }
   return rows;
 }
 
-function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlTableCell & { isHeader: boolean }> {
+function extractHtmlTableCells(rowHtml: string, comments: string[], base: number, readNote?: CellNoteReader): Array<HtmlTableCell & { isHeader: boolean }> {
   const cells: Array<HtmlTableCell & { isHeader: boolean }> = [];
   // Nested table-cell tags are not supported; this matches flat <th>/<td> content only.
   // Not one in a comment, as for a table (see extractHtmlTables).
-  for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments)) {
+  for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments, NEXT_CELL)) {
     const isHeader = cell.name.toLowerCase() === 'th';
     const attrs = cell.attrs;
-    const runs = parseHtmlCellRuns(cell.content);
+    const style = extractAttr(attrs, 'style');
+    const runs = parseHtmlCellRuns(cell.content, style === EMBED_WHITESPACE, base + cell.from, readNote);
     const colspan = parseInt(extractAttr(attrs, 'colspan') ?? '', 10) || undefined;
     const rowspan = parseInt(extractAttr(attrs, 'rowspan') ?? '', 10) || undefined;
     const kind = parseHtmlTableCellSourceKind(extractAttr(attrs, 'data-mm-kind'));
@@ -270,7 +354,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
     // A text-align style, as markdown-it writes one, or else an align
     // attribute, which the style overrides in HTML: the last declaration,
     // as CSS reads it, but an !important one over the others
-    const declarations = [...(extractAttr(attrs, 'style') ?? '').matchAll(/(?:^|;)\s*text-align\s*:\s*([^;!]*?)\s*(!\s*important\s*)?(?=;|$)/gi)];
+    const declarations = [...(style ?? '').matchAll(/(?:^|;)\s*text-align\s*:\s*([^;!]*?)\s*(!\s*important\s*)?(?=;|$)/gi)];
     const declaration = declarations.filter(d => d[2]).pop() ?? declarations.pop();
     const alignMatch = declaration
       ? /^(left|center|right)$/i.exec(declaration[1])
@@ -287,7 +371,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[]): Array<HtmlT
   return cells;
 }
 
-function extractAttr(attrs: string, name: string): string | undefined {
+export function extractAttr(attrs: string, name: string): string | undefined {
   // Attribute by attribute, so a name is a whole one, not the end of
   // another's, as data-align's, nor in another's value
   for (const match of attrs.matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
@@ -341,16 +425,19 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
   return span && { opener: span[0], closer: span[1], type: span[2] };
 }
 
-export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
+export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base = 0, readNote?: CellNoteReader): HtmlTableRun[] {
   const runs: HtmlTableRun[] = [];
-  let bold = false;
-  let italic = false;
-  let underline = false;
-  let strikethrough = false;
-  let code = false;
-  let superscript = false;
-  let subscript = false;
+  // Count tags that give the same format, so </b> inside <strong>
+  // leaves the rest of the strong text bold.
+  let bold = 0;
+  let italic = 0;
+  let underline = 0;
+  let strikethrough = 0;
+  let code = 0;
+  let superscript = 0;
+  let subscript = 0;
   let href: string | undefined;
+  let inLink = false;
   // Whether the next text starts an <a>
   let linkStart = false;
 
@@ -369,7 +456,7 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
   let pre = false;
   let preStart = false;
   const preformatted = new Set<HtmlTableRun>();
-  const keepsWhitespace = (run: HtmlTableRun | undefined) => !!run && (!!run.code || preformatted.has(run));
+  const keepsWhitespace = (run: HtmlTableRun | undefined) => !!run && (preserveSpaces || !!run.code || preformatted.has(run));
   // The index of the last run that shows, before any comments after it,
   // which don't, kept as each run is added, as a cell can hold many comments
   let shown = -1;
@@ -395,35 +482,53 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
     atParagraphStart = false;
   };
   const formatting = (): Partial<HtmlTableRun> => ({
-    ...(bold ? { bold } : {}),
-    ...(italic ? { italic } : {}),
-    ...(underline ? { underline } : {}),
-    ...(strikethrough ? { strikethrough } : {}),
-    ...(code ? { code } : {}),
-    ...(superscript ? { superscript } : {}),
-    ...(subscript ? { subscript } : {}),
+    ...(bold ? { bold: true } : {}),
+    ...(italic ? { italic: true } : {}),
+    ...(underline ? { underline: true } : {}),
+    ...(strikethrough ? { strikethrough: true } : {}),
+    ...(code ? { code: true } : {}),
+    ...(superscript ? { superscript: true } : {}),
+    ...(subscript ? { subscript: true } : {}),
   });
-  const emitText = (rawText: string) => {
+  const emitText = (rawText: string, note?: HtmlTableRun['note']) => {
     if (pre) {
       emitPreformatted(rawText);
       return;
     }
-    let text = code ? rawText : collapseHtmlWhitespace(rawText);
+    let text = code || preserveSpaces ? rawText : collapseHtmlWhitespace(rawText);
     // Whitespace runs together with a space the text before ends with, as
     // HTML has it, past tags and comments, which show nothing
     const before = runs[shown];
-    if (!code && (paragraphClosed || atParagraphStart || before?.type === 'softbreak' || before?.type === 'text' && !keepsWhitespace(before) && before.text.endsWith(' '))) {
+    if (!code && !preserveSpaces && (paragraphClosed || atParagraphStart || before?.type === 'softbreak' || before?.type === 'text' && !keepsWhitespace(before) && before.text.endsWith(' '))) {
       text = text.replace(/^ /, '');
     }
     if (!text) return;
     startContent();
     pushRun({
-      type: 'text', text,
+      type: note ? 'footnote_ref' : 'text', text,
+      ...(note ? { note } : {}),
       ...formatting(),
       ...(href ? { href } : {}),
       ...(href && linkStart ? { linkStart: true as const } : {}),
     });
     linkStart = false;
+  };
+  // Read notes only in ordinary cell text, before decoding entities. Raw
+  // elements, comments and attributes never pass here. Split before trimming
+  // so the spaces on either side belong to their respective text runs.
+  const emitCellText = (from: number, end: number) => {
+    const text = cellHtml.slice(from, end);
+    let last = 0;
+    if (readNote && !code && !pre) {
+      for (let at = text.indexOf('[^'); at !== -1; at = text.indexOf('[^', at + 2)) {
+        const ref = readNote(text, at);
+        if (!ref) continue;
+        if (last < at) emitText(text.slice(last, at));
+        emitText(text.slice(at, ref.end), { label: ref.label, offset: base + from + at, inLink });
+        last = ref.end;
+      }
+    }
+    if (last < text.length) emitText(text.slice(last));
   };
   // A line break, in the formatting around it, as text, which Word shows on
   // it, as an underline, as export reads a line break in Markdown, and in an
@@ -464,7 +569,7 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
 
   while ((match = tagRegex.exec(cellHtml)) !== null) {
     // Emit any text before this tag
-    if (match.index > lastIndex) emitText(cellHtml.slice(lastIndex, match.index));
+    if (match.index > lastIndex) emitCellText(lastIndex, match.index);
     lastIndex = match.index + match[0].length;
     preStart = false;
 
@@ -480,29 +585,30 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
       continue;
     }
     const isClose = match[3] === '/';
+    const change = isClose ? -1 : 1;
     const tag = match[4].toLowerCase();
     const attrs = match[5];
 
     if (tag === 'br') {
       pushLineBreak();
     } else if (tag === 'b' || tag === 'strong') {
-      bold = !isClose;
+      bold = Math.max(0, bold + change);
     } else if (tag === 'i' || tag === 'em') {
-      italic = !isClose;
+      italic = Math.max(0, italic + change);
     } else if (tag === 'u') {
-      underline = !isClose;
+      underline = Math.max(0, underline + change);
     } else if (tag === 's' || tag === 'del' || tag === 'strike') {
-      strikethrough = !isClose;
+      strikethrough = Math.max(0, strikethrough + change);
     } else if (tag === 'code') {
-      code = !isClose;
+      code = Math.max(0, code + change);
     } else if (tag === 'sup') {
-      superscript = !isClose;
+      superscript = Math.max(0, superscript + change);
     } else if (tag === 'sub') {
-      subscript = !isClose;
+      subscript = Math.max(0, subscript + change);
     } else if (tag === 'a') {
+      inLink = !isClose;
       if (!isClose) {
-        const hrefMatch = attrs.match(/href\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-        href = hrefMatch ? decodeHtmlAttribute(hrefMatch[1] ?? hrefMatch[2]) : undefined;
+        href = linkHref(attrs);
         linkStart = true;
       } else {
         href = undefined;
@@ -534,7 +640,7 @@ export function parseHtmlCellRuns(cellHtml: string): HtmlTableRun[] {
   }
 
   // Emit any trailing text
-  if (lastIndex < cellHtml.length) emitText(cellHtml.slice(lastIndex));
+  if (lastIndex < cellHtml.length) emitCellText(lastIndex, cellHtml.length);
 
   // Trim leading/trailing whitespace from the run sequence. Runs hold the
   // source text until here, so whitespace written as a character reference,

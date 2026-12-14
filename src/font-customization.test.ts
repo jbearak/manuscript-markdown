@@ -11,7 +11,7 @@ import {
   type FontOverrides,
 } from './md-to-docx';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
-import { fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 import { orderPPr } from './md-to-docx-citations';
 import { extractHtmlTables } from './html-table-parser';
 
@@ -532,6 +532,27 @@ describe('Font customization unit tests', () => {
   // 10. Per-table directive comment parsing in parseMd
   // ---------------------------------------------------------------
   describe('per-table directive parsing', () => {
+    it('looks past a run of comments only once when no table follows', () => {
+      const growth = growthOverSixteenfold(n => {
+        const source = '<!-- table-font: Arial -->\n\n'.repeat(n) + 'End.\n';
+        return fastestRun(() => expect(parseMd(source)).toHaveLength(n + 1));
+      }, 1500);
+      expect(growth).toBeLessThan(GROWTH_LIMIT);
+    }, 30_000);
+
+    it('keeps a per-table font name within the same limit as a document font', () => {
+      for (const size of [64, 65]) {
+        const font = 'F'.repeat(size);
+        for (const source of [
+          '<!-- table-font: ' + font + ' -->\n\n| A |\n|---|\n| 1 |',
+          '<table data-font="' + font + '"><tr><td>A</td></tr></table>',
+        ]) {
+          const table = parseMd(source).find(token => token.type === 'table')!;
+          expect(table.tableFont).toBe(size === 64 ? font : undefined);
+        }
+      }
+    });
+
     it('transfers table-font-size directive to table token', () => {
       const tokens = parseMd('<!-- table-font-size: 8 -->\n\n| A | B |\n|---|---|\n| 1 | 2 |');
       const tables = tokens.filter(t => t.type === 'table');
@@ -3134,6 +3155,27 @@ describe('heading and title styles based on another style', () => {
     expect((await convertDocx(again)).markdown).toBe(markdown);
   });
 
+  it.each([
+    ['every line sets Georgia', ['Georgia']],
+    ['one line inherits the style', undefined],
+  ] as const)('title-font round-trips over a two-font Title style when %s', async (_name, expected) => {
+    const { convertDocx } = await import('./converter');
+    const template = await withStyles(['Title', '<w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Arial"/><w:sz w:val="56"/></w:rPr>']);
+    const zip = await JSZip.loadAsync((await convertMdToDocx('---\ntitle: [A, B]\ntitle-font: Georgia\n---\n\nText.\n')).docx);
+    zip.file('word/styles.xml', await stylesPart(template));
+    if (!expected) {
+      const xml = await zip.file('word/document.xml')!.async('string');
+      zip.file('word/document.xml', xml.replace(named('Georgia'), ''));
+    }
+    const original = await zip.generateAsync({ type: 'uint8array' });
+    const { markdown } = await convertDocx(original);
+    const { metadata } = parseFrontmatter(markdown);
+    expect(metadata.title).toEqual(['A', 'B']);
+    expect(metadata.titleFont).toEqual(expected);
+    const again = (await convertMdToDocx(markdown, { templateDocx: original })).docx;
+    expect((await convertDocx(again)).markdown).toBe(markdown);
+  });
+
   // Export gives code-font to code blocks and inline code alike (CodeBlock
   // and CodeChar), so import gives a code block's theme font, by its
   // typeface, only where inline code shows it too, and else none, as main,
@@ -3194,9 +3236,7 @@ describe('heading and title styles based on another style', () => {
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return fastestRunAsync(async () => expect(parseFrontmatter((await convertDocx(docx)).markdown).metadata.font).toBe('Georgia'));
     };
-    await time(250);
-    const small = await time(1000);
-    expect(await time(4000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   // Each style along a heading's w:basedOn is found from the styles read
@@ -3224,9 +3264,7 @@ describe('heading and title styles based on another style', () => {
       }
       return fastestRunAsync(async () => expect(extractStyleBlock(await stylesPart((await convertMdToDocx(md, { templateDocx })).docx), 'Heading2')).toContain('<w:sz w:val="24"/>'));
     };
-    await time(250);
-    const small = await time(1000);
-    expect(await time(4000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   // Export's font is the Latin text's, w:ascii and w:hAnsi, in place of a

@@ -10,7 +10,7 @@ import {
 } from './zotero-link';
 import { parseBibtex } from './bibtex-parser';
 import { GROUP_URI_BASE as GROUP, zoteroItem as item } from './zotero-link.fixtures';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 
 /** The single decision for an entry, by citation key. */
@@ -812,6 +812,36 @@ describe('matching tiers', () => {
     ).toBe('no-match');
   });
 
+  it('keeps metadata matches in catalog order, counting a four-field match only once', () => {
+    const bib = '@article{k1,title={Study},author={Doe},journal={Science},year=2024}';
+    const exact = { title: 'Study', author: 'Doe', containerTitle: 'Science', year: '2024' };
+    const catalog = [
+      item('AAAAAAAA', { ...exact, year: '2023' }),
+      item('BBBBBBBB', { ...exact, author: undefined }),
+      item('CCCCCCCC', exact),
+      item('DDDDDDDD', { ...exact, title: 'Other' }),
+      item('EEEEEEEE', { ...exact, containerTitle: undefined }),
+    ];
+    const plan = createZoteroLinkPlan(bib, catalog);
+    const decision = decisionWithOutcome(plan.decisions, 'k1', 'ambiguous');
+    expect(decision.candidates.map(c => c.key)).toEqual(catalog.map(c => c.key));
+    const single = createZoteroLinkPlan(bib, [catalog[2]]);
+    expect(decisionWithOutcome(single.decisions, 'k1', 'update').evidence)
+      .toEqual(['title', 'author', 'container-title', 'year']);
+  });
+
+  it('avoids comparing every entry without identifiers to the entire library', () => {
+    const growth = growthOverSixteenfold(n => {
+      const catalog = Array.from({ length: n * 5 }, (_, i) => item(String(i).padStart(8, 'A'), {
+        title: 'Study' + i, author: 'Smith' + i, containerTitle: 'Journal', year: '2024',
+      }));
+      const bib = Array.from({ length: n }, (_, i) =>
+        '@article{key' + i + ',title={Study' + i + '},author={Smith' + i + ', Jane},journal={Journal},year=2024}\n').join('');
+      return fastestRun(() => expect(createZoteroLinkPlan(bib, catalog).summary.updatesByTier.metadata).toBe(n));
+    }, 160);
+    expect(growth).toBeLessThan(GROWTH_LIMIT);
+  });
+
   it('reports multiple three-field metadata matches as ambiguous', () => {
     const bib =
       '@article{k1,\n  title = {Shared title},\n  author = {Doe, Jane},\n  year = {2020}\n}\n';
@@ -1297,4 +1327,20 @@ describe('summary', () => {
     expect(plan.summary.totalEntries).toBe(0);
     expect(plan.changed).toBe(false);
   });
+});
+
+describe('family names in metadata matches', () => {
+  for (const [written, family, other] of [
+    ['Gabriel {García Márquez}', 'García Márquez', 'Márquez'],
+    ['Jane~Doe', 'Doe', 'Janedoe'],
+    ['van~der Berg, Jane', 'van der Berg', 'Vander'],
+    ['{World~Health Organization}', 'World Health Organization', 'Worldhealth'],
+  ]) {
+    it('matches ' + written + ' to ' + family + ' when the year and title agree with both records', () => {
+      const bib = '@book{study, author={' + written + '}, title={Studies}, year={2020}}';
+      const plan = createZoteroLinkPlan(bib, [other, family].map((author, k) =>
+        item(k ? 'BBBBBBBB' : 'AAAAAAAA', { author, title: 'Studies', year: '2020' })));
+      expect(decisionWithOutcome(plan.decisions, 'study', 'update').target.key).toBe('BBBBBBBB');
+    });
+  }
 });

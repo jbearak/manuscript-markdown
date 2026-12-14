@@ -11,12 +11,16 @@
 // Units: everything here is in points (twips / 20, half-points / 2,
 // eighths of a point / 8, EMUs / 12700).
 
+import { canonicalPrefixes } from '../import-prefixes';
+import { symbolFontCharacter } from '../symbol-font';
+import { readsAsText } from '../zip-budget';
 import JSZip from 'jszip';
 import { posix } from 'path';
 import { pushAll } from '../arrays';
 import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
-import { MAX_STYLE_CHAIN, xmlTwips } from '../xml-elements';
+import { MAX_STYLE_CHAIN, xmlNumberId, xmlOn, xmlTwips } from '../xml-elements';
+import { wordListCounter, type NumberingInstances, type WordListCounter } from '../word-list-counter';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -74,7 +78,9 @@ export type Inline =
   | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: ImageFormat; name?: string; fallback?: { data: Uint8Array; format: ImageFormat } }
   | { kind: 'noteRef'; id: string; note: 'footnote' | 'endnote'; props: RunProps; mark?: boolean }
   | { kind: 'math'; node: XmlNode; props: RunProps }
-  | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps };
+  // decimal: a legacy page number block (w:pgNum), which shows the page
+  // in decimal whatever the section's page number format
+  | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps; decimal?: boolean };
 
 export interface Paragraph {
   kind: 'p';
@@ -96,7 +102,7 @@ export interface Cell {
   margins: { top: number; left: number; bottom: number; right: number };
 }
 
-export interface Row { cells: Cell[]; header: boolean; cantSplit: boolean; height?: { value: number; rule: 'atLeast' | 'exact' } }
+export interface Row { cells: Cell[]; gridBefore?: number; gridAfter?: number; header: boolean; cantSplit: boolean; height?: { value: number; rule: 'atLeast' | 'exact' } }
 
 export interface Table {
   kind: 'table';
@@ -157,6 +163,23 @@ const kids = (node: XmlNode): XmlNode[] => (node[nameOf(node)] as XmlNode[] | un
 const elements = (node: XmlNode) => kids(node).filter(n => !isText(n) && !nameOf(n).startsWith('?'));
 const child = (node: XmlNode | undefined, name: string) => node ? elements(node).find(n => local(nameOf(n)) === name) : undefined;
 const childrenNamed = (node: XmlNode | undefined, name: string) => node ? elements(node).filter(n => local(nameOf(n)) === name) : [];
+
+/** A header or footer table can wrap a row or cell in a content control
+ *  or custom XML. Descend only through those wrappers so a nested table
+ *  stays in its cell. */
+function* tableChildren(node: XmlNode, name: 'tr' | 'tc'): Iterable<XmlNode> {
+  const pending = elements(node).reverse();
+  while (pending.length) {
+    const el = pending.pop()!;
+    const tag = local(nameOf(el));
+    if (tag === name) yield el;
+    else {
+      const content = tag === 'sdt' ? child(el, 'sdtContent') : tag === 'customXml' ? el : undefined;
+      if (content) pushAll(pending, elements(content).reverse());
+    }
+  }
+}
+
 function attr(node: XmlNode | undefined, name: string): string | undefined {
   const attrs = node?.[':@'];
   if (!attrs) return undefined;
@@ -176,7 +199,8 @@ const on = (node: XmlNode | undefined) => !!node && !/^(0|false|off|none)$/i.tes
 
 function parse(xml: string | undefined): XmlNode | undefined {
   if (!xml) return undefined;
-  const nodes = parseOrdered(xml);
+  let nodes = parseOrdered(xml);
+  if (nodes && xml.includes('AlternateContent')) nodes = canonicalPrefixes(nodes);
   return nodes?.find(n => !isText(n) && !nameOf(n).startsWith('?'));
 }
 
@@ -236,6 +260,31 @@ function readBorder(el: XmlNode | undefined): Border | null | undefined {
   };
 }
 
+// A style's stops are shared by all paragraphs inheriting the same set.
+// Keep only the last combination for a given XML element. A paragraph
+// with its own stops builds a new array, leaving the style's intact.
+const tabSets = new WeakMap<XmlNode, { inherited: TabStop[]; stops: TabStop[] }>();
+
+function tabStops(el: XmlNode, inherited: TabStop[]): TabStop[] {
+  const known = tabSets.get(el);
+  if (known && (known.inherited === inherited || !known.inherited.length && !inherited.length)) return known.stops;
+  // Positions in points, compared exactly after conversion from whole
+  // twips. A stop at 0.25in replaces one at 360, including a clear.
+  const byPosition = new Map<number, TabStop>();
+  for (const tab of inherited) byPosition.set(tab.pos, tab);
+  for (const tab of childrenNamed(el, 'tab')) {
+    const twips = xmlTwips(attr(tab, 'pos'), true);
+    if (twips === undefined || !Number.isFinite(twips)) continue;
+    const pos = twips / 20;
+    const v = attr(tab, 'val');
+    if (v === 'clear') byPosition.delete(pos);
+    else byPosition.set(pos, { pos, align: v === 'center' || v === 'right' || v === 'decimal' ? v : v === 'end' ? 'right' : 'left' });
+  }
+  const stops = [...byPosition.values()].sort((a, b) => a.pos - b.pos);
+  tabSets.set(el, { inherited, stops });
+  return stops;
+}
+
 function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
   if (!pPr) return;
   for (const el of elements(pPr)) {
@@ -282,51 +331,46 @@ function applyPPr(props: ParaProps, pPr: XmlNode | undefined): void {
         break;
       }
       case 'shd': { const fill = attr(el, 'fill'); props.shading = fill && fill !== 'auto' ? hexColor(fill) : undefined; break; }
-      case 'tabs': {
-        const tabs = [...props.tabs];
-        for (const tab of childrenNamed(el, 'tab')) {
-          const pos = num(attr(tab, 'pos'));
-          if (pos === undefined) continue;
-          const v = attr(tab, 'val');
-          const align: TabStop['align'] = v === 'center' || v === 'right' || v === 'decimal' || v === 'clear' ? v : v === 'end' ? 'right' : 'left';
-          const at = tabs.findIndex(t => Math.abs(t.pos - pos / 20) < 0.01);
-          if (at >= 0) tabs.splice(at, 1);
-          tabs.push({ pos: pos / 20, align });
-        }
-        props.tabs = tabs.filter(t => t.align !== 'clear').sort((a, b) => a.pos - b.pos);
-        break;
-      }
+      case 'tabs': props.tabs = tabStops(el, props.tabs); break;
     }
   }
 }
 
 // --- Numbering ---
 
-interface Level { start: number; format: string; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
+interface Level { start: number; restart?: number; format: string; legal: boolean; text: string; jc: string; pPr?: XmlNode; rPr?: XmlNode; suffix: 'tab' | 'space' | 'nothing' }
 
 /** Whether `ilvl` is a list level Word has, 0 to 8: Numbering.next counts
  *  every level up to a paragraph's, and one of 3 × 10^8 took 7 s and 4 GB */
 const isListLevel = (ilvl: number) => Number.isInteger(ilvl) && ilvl >= 0 && ilvl <= 8;
 
-function readLevels(abstract: XmlNode): Map<number, Level> {
-  const levels = new Map<number, Level>();
+function readLevels(abstract: XmlNode): Map<string, Level> {
+  const levels = new Map<string, Level>();
   for (const lvl of childrenNamed(abstract, 'lvl')) {
     const ilvl = num(attr(lvl, 'ilvl')) ?? 0;
-    if (isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
+    if (isListLevel(ilvl)) levels.set(String(ilvl), readLevel(lvl));
   }
   return levels;
 }
 
-function readLevel(lvl: XmlNode): Level {
+// An instance can override just the number format, leaving the marker
+// text and other settings to the abstract level. Word ignores a start in
+// the override's level. Only startOverride changes it (see templateListLevels).
+function readLevel(lvl: XmlNode, base?: Level, override = false): Level {
   const suff = attr(child(lvl, 'suff'), 'val');
+  const legal = child(lvl, 'isLgl');
   return {
-    start: num(attr(child(lvl, 'start'), 'val')) ?? 1,
-    format: attr(child(lvl, 'numFmt'), 'val') ?? 'decimal',
-    text: attr(child(lvl, 'lvlText'), 'val') ?? '',
-    jc: attr(child(lvl, 'lvlJc'), 'val') ?? 'left',
-    pPr: child(lvl, 'pPr'),
-    rPr: child(lvl, 'rPr'),
-    suffix: suff === 'space' || suff === 'nothing' ? suff : 'tab',
+    start: base?.start ?? num(attr(child(lvl, 'start'), 'val')) ?? 0,
+    // Word ignores lvlRestart in an override ([MS-OI29500] 2.1.282 b),
+    // one that adds a level the abstract hasn't too
+    restart: override ? base?.restart : num(attr(child(lvl, 'lvlRestart'), 'val')),
+    format: attr(child(lvl, 'numFmt'), 'val') ?? base?.format ?? 'decimal',
+    legal: legal ? on(legal) : base?.legal ?? false,
+    text: attr(child(lvl, 'lvlText'), 'val') ?? base?.text ?? '',
+    jc: attr(child(lvl, 'lvlJc'), 'val') ?? base?.jc ?? 'left',
+    pPr: child(lvl, 'pPr') ?? base?.pPr,
+    rPr: child(lvl, 'rPr') ?? base?.rPr,
+    suffix: suff === 'space' || suff === 'nothing' || suff === 'tab' ? suff : base?.suffix ?? 'tab',
   };
 }
 
@@ -361,51 +405,106 @@ export function formatNumber(n: number, format: string): string {
 // Private-use bullets of the Symbol and Wingdings fonts, as Unicode
 const SYMBOL_BULLETS: Record<string, string> = { '': '•', '': '▪', '': 'o', '': '➢', '': '✓', '': '❖' };
 
-class Numbering {
-  private nums = new Map<string, { levels: Map<number, Level>; starts: Map<number, number> }>();
-  private counters = new Map<string, number[]>();
+/** The longest list marker drawn, far past any Word writes; one longer is
+ *  left out */
+export const MAX_MARKER_LENGTH = 1000;
 
-  constructor(root: XmlNode | undefined) {
+class Numbering {
+  private nums = new Map<string, Map<string, Level>>();
+  private instances: NumberingInstances = new Map();
+
+  counter(): WordListCounter {
+    return wordListCounter(this.nums, this.instances);
+  }
+
+  constructor(root: XmlNode | undefined, styles: Styles) {
     if (!root) return;
     const abstracts = new Map<string, XmlNode>();
-    for (const a of childrenNamed(root, 'abstractNum')) abstracts.set(attr(a, 'abstractNumId') ?? '', a);
-    for (const n of childrenNamed(root, 'num')) {
-      const abstract = abstracts.get(attr(child(n, 'abstractNumId'), 'val') ?? '');
+    const levelsByAbstract = new Map<XmlNode, Map<string, Level>>();
+    const links = new Map<XmlNode, string>();
+    const definitions = new Map<string, XmlNode>();
+    for (const a of childrenNamed(root, 'abstractNum')) {
+      abstracts.set(xmlNumberId(attr(a, 'abstractNumId') ?? ''), a);
+      const link = attr(child(a, 'numStyleLink'), 'val');
+      const style = attr(child(a, 'styleLink'), 'val');
+      if (link) links.set(a, link);
+      if (style && !definitions.has(style)) definitions.set(style, a);
+    }
+    const instances = childrenNamed(root, 'num').map(node => ({
+      node, id: xmlNumberId(attr(node, 'numId') ?? ''),
+      abstract: abstracts.get(xmlNumberId(attr(child(node, 'abstractNumId'), 'val') ?? '')),
+    }));
+
+    // Word's built-in lists can name a numbering style instead of
+    // declaring levels. Follow its instance to the definition, falling
+    // back to styleLink as import does in parseNumberingDefinitions.
+    const byId = new Map(instances.map(i => [i.id, i.abstract]));
+    for (const [a, style] of links) {
+      const props = styles.byId.get(style)?.pPr;
+      const id = attr(child(child(props, 'numPr'), 'numId'), 'val');
+      const target = id && byId.get(xmlNumberId(id));
+      const definition = target && !links.has(target) ? target : definitions.get(style);
+      if (!definition || links.has(definition)) continue;
+      let levels = levelsByAbstract.get(definition);
+      if (!levels) levelsByAbstract.set(definition, levels = readLevels(definition));
+      levelsByAbstract.set(a, levels);
+    }
+    for (const { node: n, id, abstract } of instances) {
       if (!abstract) continue;
-      const levels = readLevels(abstract);
-      const starts = new Map<number, number>();
+      // Read each definition once. Only the nine possible levels carry
+      // over to an instance, which can replace any of them independently.
+      let base = levelsByAbstract.get(abstract);
+      if (!base) levelsByAbstract.set(abstract, base = readLevels(abstract));
+      const levels = new Map(base);
+      const overrides = new Map<string, number>();
       for (const override of childrenNamed(n, 'lvlOverride')) {
         const ilvl = num(attr(override, 'ilvl')) ?? 0;
+        if (!isListLevel(ilvl)) continue;
+        const key = String(ilvl);
         const start = num(attr(child(override, 'startOverride'), 'val'));
-        if (start !== undefined) starts.set(ilvl, start);
+        if (start !== undefined) overrides.set(key, start);
         const lvl = child(override, 'lvl');
-        if (lvl && isListLevel(ilvl)) levels.set(ilvl, readLevel(lvl));
+        if (lvl) levels.set(key, readLevel(lvl, base.get(key), true));
       }
-      this.nums.set(attr(n, 'numId') ?? '', { levels, starts });
+      this.nums.set(id, levels);
+      this.instances.set(id, {
+        abstractNumId: xmlNumberId(attr(abstract, 'abstractNumId') ?? ''),
+        restartsAfterBreak: xmlOn(attr(abstract, 'restartNumberingAfterBreak')),
+        overrides,
+      });
     }
   }
 
   level(numId: string, ilvl: number): Level | undefined {
-    return this.nums.get(numId)?.levels.get(ilvl);
+    return this.nums.get(numId)?.get(String(ilvl));
   }
 
   /** The marker of the next paragraph in list `numId` at level `ilvl` */
-  next(numId: string, ilvl: number): string | undefined {
-    const list = this.nums.get(numId);
-    const level = list?.levels.get(ilvl);
-    if (!list || !level) return undefined;
-    let counts = this.counters.get(numId);
-    if (!counts) { counts = []; this.counters.set(numId, counts); }
-    for (let l = 0; l <= ilvl; l++) {
-      if (counts[l] === undefined) counts[l] = (list.starts.get(l) ?? list.levels.get(l)?.start ?? 1) - (l === ilvl ? 1 : 0);
-    }
-    counts[ilvl]++;
-    counts.length = ilvl + 1;
-    if (level.format === 'bullet') return [...level.text].map(c => SYMBOL_BULLETS[c] ?? c).join('');
-    return level.text.replace(/%([1-9])/g, (_, d: string) => {
+  next(numId: string, ilvl: number, count: WordListCounter): string | undefined {
+    const level = this.level(numId, ilvl);
+    if (!level || !count(numId, ilvl)) return undefined;
+    // None longer than MAX_MARKER_LENGTH, built no further than that: each
+    // paragraph of the list repeats it, and a template's lvlText of 7 MB on
+    // 10 items took minutes
+    if (level.format === 'bullet') return level.text.length > MAX_MARKER_LENGTH ? '' : [...level.text].map(c => SYMBOL_BULLETS[c] ?? c).join('');
+    // Its text but its %ns, then each number they give: a text of twice
+    // the most is past it even if half of it is %ns
+    if (level.text.length > 2 * MAX_MARKER_LENGTH) return '';
+    let length = level.text.replace(/%[1-9]/g, '').length;
+    const text = level.text.replace(/%([1-9])/g, (_, d: string) => {
+      if (length > MAX_MARKER_LENGTH) return '';
       const l = Number(d) - 1;
-      return formatNumber(counts![l] ?? list.levels.get(l)?.start ?? 1, list.levels.get(l)?.format ?? 'decimal');
+      const referenced = this.level(numId, l);
+      // ISO/IEC 29500-1 §17.9.4 and [MS-OI29500] §2.1.278. Legal
+      // numbering changes every number in this marker to decimal,
+      // except a suppressed number. Other markers keep their own format.
+      const format = referenced?.format ?? 'decimal';
+      const n = referenced ? formatNumber(count.current(numId, l) ?? referenced.start,
+        level.legal && format !== 'none' ? 'decimal' : format) : '1';
+      length += n.length;
+      return n;
     });
+    return length > MAX_MARKER_LENGTH ? '' : text;
   }
 }
 
@@ -472,12 +571,22 @@ function defaultParaProps(): ParaProps {
 
 /** A field being read: its instruction, then its result, which a page
  *  number field's (computed) replaces */
-interface FieldFrame { phase: 'instr' | 'result'; instr: string; computed: boolean }
+interface FieldFrame {
+  phase: 'instr' | 'result' | 'computed';
+  instr: string;
+  outerVisible: boolean;
+  /** A hidden separator leaves a page number to the first visible result run. */
+  pending?: 'PAGE' | 'NUMPAGES';
+}
 
-const COMPUTED_FIELD = /^\s*(PAGE|NUMPAGES)\b/;
+function computedField(instruction: string): 'PAGE' | 'NUMPAGES' | undefined {
+  const name = /^\s*(PAGE|NUMPAGES)\b/i.exec(instruction)?.[1].toUpperCase();
+  return name === 'PAGE' || name === 'NUMPAGES' ? name : undefined;
+}
 
 class Reader {
-  fields: FieldFrame[] = [];
+  private fields: FieldFrame[] = [];
+  readonly count: WordListCounter;
 
   constructor(
     private styles: Styles,
@@ -485,8 +594,23 @@ class Reader {
     private theme: Theme,
     private media: Map<string, Uint8Array>,
     /** The relationships of the part being read: a drawing's r:embed is one of its own part's */
-    public rels: Map<string, string>,
-  ) {}
+    private rels: Map<string, string>,
+    count?: WordListCounter,
+  ) {
+    this.count = count ?? numbering.counter();
+  }
+
+  /** A list counter of its own, as for the notes of one notes part */
+  listCounter(): WordListCounter {
+    return this.numbering.counter();
+  }
+
+  /** Fields belong to the story that contains them, and list counters
+   *  too, but where `count` is shared, as Word counts a list's items
+   *  across all the notes of a part */
+  partBlocks(part: Part, node: XmlNode = part.node, count?: WordListCounter): Block[] {
+    return new Reader(this.styles, this.numbering, this.theme, this.media, part.rels, count).blocks(node);
+  }
 
   baseRun(): RunProps {
     const props = defaultRunProps();
@@ -533,7 +657,7 @@ class Reader {
     // Numbering: the style's or the paragraph's own
     let numPr = child(pPr, 'numPr');
     if (!numPr) for (const s of chain) numPr = child(s.pPr, 'numPr') ?? numPr;
-    const numId = attr(child(numPr, 'numId'), 'val');
+    const numId = xmlNumberId(attr(child(numPr, 'numId'), 'val') ?? '');
     const ilvl = num(attr(child(numPr, 'ilvl'), 'val')) ?? 0;
     const level = numId && numId !== '0' ? this.numbering.level(numId, ilvl) : undefined;
     if (level) applyPPr(props, level.pPr);
@@ -543,7 +667,7 @@ class Reader {
     applyRPr(markProps, child(pPr, 'rPr'), this.theme);
 
     if (level && numId) {
-      const text = this.numbering.next(numId, ilvl);
+      const text = this.numbering.next(numId, ilvl, this.count);
       if (text !== undefined) {
         const numProps = { ...run };
         applyRPr(numProps, level.rPr, this.theme);
@@ -557,8 +681,10 @@ class Reader {
     return paragraph;
   }
 
-  private visible(frames = this.fields): boolean {
-    return frames.every(f => f.phase === 'result' && !f.computed);
+  private visible(): boolean {
+    // The enclosing fields cannot change while this one is open.
+    const frame = this.fields.at(-1);
+    return !frame || frame.outerVisible && frame.phase === 'result';
   }
 
   private inlines(container: XmlNode, paraRun: RunProps, paragraph: Paragraph, change: 'ins' | 'del' | undefined): void {
@@ -567,12 +693,12 @@ class Reader {
         case 'r': this.run(el, paraRun, paragraph, change); break;
         case 'fldSimple': {
           // A page number field is computed; any other shows its result
-          const field = COMPUTED_FIELD.exec(attr(el, 'instr') ?? '');
+          const field = computedField(attr(el, 'instr') ?? '');
           if (field) {
             // Shown as its result run is formatted
             const result = childrenNamed(el, 'r')[0];
             const props = this.runProps(result, paraRun);
-            if (this.visible() && !props.hidden) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props });
+            if (this.visible() && !props.hidden) paragraph.inlines.push({ kind: 'field', field, props });
           } else {
             this.inlines(el, paraRun, paragraph, change);
           }
@@ -587,6 +713,7 @@ class Reader {
           if (this.visible()) paragraph.inlines.push({ kind: 'math', node: el, props: { ...paraRun } });
           break;
         case 'oMathPara': {
+          if (!this.visible()) break;
           const jc = attr(child(child(el, 'oMathParaPr'), 'jc'), 'val');
           paragraph.displayMath = { jc: jc === 'left' ? 'left' : jc === 'right' ? 'right' : 'center' };
           for (const math of childrenNamed(el, 'oMath')) {
@@ -616,13 +743,31 @@ class Reader {
 
   private run(r: XmlNode, paraRun: RunProps, paragraph: Paragraph, change: 'ins' | 'del' | undefined): void {
     const props = this.runProps(r, paraRun);
-    if (props.hidden) return;
     const push = (inline: Inline) => { if (this.visible()) paragraph.inlines.push(inline); };
     for (const el of elements(r)) {
-      switch (local(nameOf(el))) {
+      const tag = local(nameOf(el));
+      // Hidden runs can still open or close a field. Skipping an end
+      // would hide everything after a computed field in the same story.
+      // So can a run's alternate content, read with the run's properties
+      if (props.hidden && tag !== 'fldChar' && tag !== 'instrText' && tag !== 'AlternateContent') continue;
+      switch (tag) {
         case 't': case 'delText': {
           const text = textOf(el);
-          if (text) push({ kind: 'text', text, props, change });
+          const frame = this.fields.at(-1);
+          if (text && frame?.pending) {
+            paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
+            frame.pending = undefined;
+          } else if (text) push({ kind: 'text', text, props, change });
+          break;
+        }
+        case 'pgNum': {
+          // A page number a hidden separator left to its result, where
+          // this is that result, as for a result's text
+          const frame = this.fields.at(-1);
+          if (frame?.pending) {
+            paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
+            frame.pending = undefined;
+          } else push({ kind: 'field', field: 'PAGE', props, decimal: true });
           break;
         }
         case 'tab': case 'ptab': push({ kind: 'tab', props }); break;
@@ -633,15 +778,19 @@ class Reader {
         }
         case 'noBreakHyphen': push({ kind: 'text', text: '‑', props, change }); break;
         case 'sym': {
-          const code = parseInt(attr(el, 'char') ?? '', 16);
+          const char = attr(el, 'char') ?? '';
+          const code = parseInt(char, 16);
           if (isFinite(code)) {
-            const c = String.fromCharCode(code >= 0xF000 ? code : code);
-            push({ kind: 'text', text: SYMBOL_BULLETS[c] ?? (code >= 0xF000 ? String.fromCharCode(code - 0xF000) : c), props, change });
+            const text = symbolFontCharacter(attr(el, 'font') ?? '', char)
+              ?? SYMBOL_BULLETS[String.fromCharCode(code)] ?? String.fromCharCode(code >= 0xF000 ? code - 0xF000 : code);
+            push({ kind: 'text', text, props, change });
           }
           break;
         }
         case 'footnoteReference': case 'endnoteReference': {
-          const id = attr(el, 'id');
+          // Both ends use ST_DecimalNumber (ISO/IEC 29500-1 §§17.11.2,
+          // 17.11.7, 17.11.10, 17.11.14 and 17.18.10). Match by value.
+          const id = xmlNumberId(attr(el, 'id') ?? '');
           if (id) push({ kind: 'noteRef', id, note: local(nameOf(el)) === 'footnoteReference' ? 'footnote' : 'endnote', props });
           break;
         }
@@ -664,16 +813,19 @@ class Reader {
         case 'fldChar': {
           const type = attr(el, 'fldCharType');
           if (type === 'begin') {
-            this.fields.push({ phase: 'instr', instr: '', computed: false });
+            this.fields.push({ phase: 'instr', instr: '', outerVisible: this.visible() });
           } else if (type === 'separate' || type === 'end') {
             const frame = type === 'end' ? this.fields.pop() : this.fields[this.fields.length - 1];
-            if (!frame || frame.phase === 'result') break;
-            frame.phase = 'result';
-            const field = COMPUTED_FIELD.exec(frame.instr);
-            if (field) {
-              frame.computed = true;
-              const outer = type === 'end' ? this.fields : this.fields.slice(0, -1);
-              if (this.visible(outer)) paragraph.inlines.push({ kind: 'field', field: field[1] as 'PAGE' | 'NUMPAGES', props });
+            // A page number a hidden separator left to a result with no
+            // text, at the field's end where that shows, as a field all
+            // hidden shows nothing
+            if (type === 'end' && frame?.pending && !props.hidden) paragraph.inlines.push({ kind: 'field', field: frame.pending, props });
+            if (!frame || frame.phase !== 'instr') break;
+            const field = computedField(frame.instr);
+            frame.phase = field ? 'computed' : 'result';
+            if (field && frame.outerVisible) {
+              if (props.hidden) frame.pending = field;
+              else paragraph.inlines.push({ kind: 'field', field, props });
             }
           }
           break;
@@ -685,7 +837,9 @@ class Reader {
         }
         case 'AlternateContent': {
           const branch = child(el, 'Fallback') ?? child(el, 'Choice');
-          if (branch) this.run({ r: elements(branch) } as unknown as XmlNode, paraRun, paragraph, change);
+          // With this run's properties, so a hidden run's content stays
+          // hidden, and its field characters still open and close fields
+          if (branch) this.run({ r: elements(branch) } as unknown as XmlNode, props, paragraph, change);
           break;
         }
       }
@@ -708,7 +862,10 @@ class Reader {
     const read = (el: XmlNode | undefined) => {
       const target = this.rels.get(attr(el, 'embed') ?? '');
       const data = target ? this.media.get(target) : undefined;
-      const format = data ? imageFormat(data, target?.split('.').pop()) : undefined;
+      const detected = data ? imageFormat(data, target?.split('.').pop()) : undefined;
+      // No SVG, read as text, in a part a template's budget counted as
+      // binary (see readsAsText)
+      const format = detected === 'svg' && target !== undefined && !readsAsText(target) ? undefined : detected;
       return { target, data: format ? data : undefined, format };
     };
     const main = read(blip);
@@ -746,17 +903,19 @@ class Reader {
     }
     const grid = childrenNamed(child(tbl, 'tblGrid'), 'gridCol').map(g => (num(attr(g, 'w')) ?? 0) / 20);
     const rows: Row[] = [];
-    for (const tr of childrenNamed(tbl, 'tr')) {
+    for (const tr of tableChildren(tbl, 'tr')) {
       const trPr = child(tr, 'trPr');
       const heightEl = child(trPr, 'trHeight');
       const hv = num(attr(heightEl, 'val'));
       const row: Row = {
         cells: [],
+        gridBefore: Math.max(0, Math.trunc(num(attr(child(trPr, 'gridBefore'), 'val')) ?? 0)),
+        gridAfter: Math.max(0, Math.trunc(num(attr(child(trPr, 'gridAfter'), 'val')) ?? 0)),
         header: on(child(trPr, 'tblHeader')),
         cantSplit: on(child(trPr, 'cantSplit')),
         height: hv ? { value: hv / 20, rule: attr(heightEl, 'hRule') === 'exact' ? 'exact' : 'atLeast' } : undefined,
       };
-      for (const tc of childrenNamed(tr, 'tc')) {
+      for (const tc of tableChildren(tr, 'tc')) {
         const tcPr = child(tc, 'tcPr');
         const vMerge = child(tcPr, 'vMerge');
         const tcBorders = child(tcPr, 'tcBorders');
@@ -790,21 +949,7 @@ class Reader {
   }
 }
 
-interface Part { node: XmlNode; rels: Map<string, string> }
-
-/** The blocks of a part other than the document, read with its own relationships */
-function partBlocks(reader: Reader, part: Part, node: XmlNode = part.node): Block[] {
-  const outer = reader.rels, outerFields = reader.fields;
-  reader.rels = part.rels;
-  // Each story has its own fields: one left open in a header ends with it
-  reader.fields = [];
-  try {
-    return reader.blocks(node);
-  } finally {
-    reader.rels = outer;
-    reader.fields = outerFields;
-  }
-}
+interface Part { node: XmlNode; rels: Map<string, string>; blocks?: Block[] }
 
 /** How a section numbers its notes, `name` footnotePr or endnotePr
  *  (ECMA-376 Part 1 §17.11.11, §17.11.17 to §17.11.20): each property its
@@ -840,7 +985,10 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
     for (const ref of childrenNamed(sectPr, name)) {
       const type = attr(ref, 'type') ?? 'default';
       const part = parts(attr(ref, 'id') ?? '');
-      if (part && (type === 'default' || type === 'first' || type === 'even')) target[type] = partBlocks(reader, part);
+      if (part && (type === 'default' || type === 'first' || type === 'even')) {
+        part.blocks ??= reader.partBlocks(part);
+        target[type] = part.blocks;
+      }
     }
   }
   const pgNumType = child(sectPr, 'pgNumType');
@@ -859,6 +1007,11 @@ function readSection(sectPr: XmlNode | undefined, reader: Reader, parts: (rId: s
   };
 }
 
+/** The most columns a section has: Word's widest page, 22 inches, holds 44
+ *  half an inch wide, and a template's page width is its own to say, so a
+ *  huge w:num on a huge page would be as many columns to lay out */
+const MAX_COLUMNS = 44;
+
 /**
  * A section's columns in a text `width`, as Word reads w:cols (see
  * fitColumns in md-to-docx-sections.ts): each w:col's width and the space
@@ -871,17 +1024,23 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
   const own = childrenNamed(cols, 'col');
   const out: Column[] = [];
   if (own.length && /^(0|false|off)$/i.test(attr(cols, 'equalWidth') ?? '')) {
+    // Each declared column checked for its width, though only the first
+    // MAX_COLUMNS are laid out, so one past them narrower than half an inch
+    // still makes the section one column
     let x = 0;
     for (const col of own) {
       const w = Math.max(0, xmlTwips(attr(col, 'w')) ?? 0) / 20;
-      out.push({ x, width: w });
+      if (w < 36) return one;
+      if (out.length < MAX_COLUMNS) out.push({ x, width: w });
       x += w + Math.max(0, xmlTwips(attr(col, 'space')) ?? 0) / 20;
     }
   } else {
-    const n = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
+    // As many as declared for the width, then no more than MAX_COLUMNS
+    const declared = Math.max(1, Math.floor(num(attr(cols, 'num')) ?? 1));
     const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
-    const w = (width - (n - 1) * space) / n;
-    if (n === 1 || w < 36) return one;
+    const w = (width - (declared - 1) * space) / declared;
+    if (declared === 1 || w < 36) return one;
+    const n = Math.min(MAX_COLUMNS, declared);
     for (let i = 0; i < n; i++) out.push({ x: i * (w + space), width: w });
   }
   return out.length > 1 && out.every(c => c.width >= 36) ? out : one;
@@ -893,11 +1052,13 @@ export function readColumns(cols: XmlNode | undefined, width: number): Column[] 
  *  half an inch by default), or one, the text's width, where they'd be
  *  narrower than Word's narrowest, half an inch */
 function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode | undefined, width: number): Column[] | undefined {
-  const n = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
-  if (!(n >= 1)) return undefined;
+  // The width as many as declared would have, then no more than MAX_COLUMNS
+  const declared = Math.floor(num(attr(footnoteColumns, 'val')) ?? 0);
+  if (!(declared >= 1)) return undefined;
   const space = Math.max(0, xmlTwips(attr(cols, 'space')) ?? 720) / 20;
-  const w = (width - (n - 1) * space) / n;
-  if (n === 1 || w < 36) return [{ x: 0, width }];
+  const w = (width - (declared - 1) * space) / declared;
+  if (declared === 1 || w < 36) return [{ x: 0, width }];
+  const n = Math.min(MAX_COLUMNS, declared);
   return Array.from({ length: n }, (_, i) => ({ x: i * (w + space), width: w }));
 }
 
@@ -944,16 +1105,25 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const theme: Theme = { minor: findTheme(themeRoot, 'minorFont') || 'Calibri', major: findTheme(themeRoot, 'majorFont') || 'Calibri Light' };
 
   const styles = new Styles(parse(await text('word/styles.xml')));
-  const numbering = new Numbering(parse(await text('word/numbering.xml')));
+  const numbering = new Numbering(parse(await text('word/numbering.xml')), styles);
   const settings = parse(await text('word/settings.xml'));
   const defaultTab = (num(attr(child(settings, 'defaultTabStop'), 'val')) ?? 720) / 20;
 
   const reader = new Reader(styles, numbering, theme, media, rels);
+  // One story per part, even when several relationships or sections
+  // name it. Page numbers are filled in later, when the page is drawn.
   const partXml = new Map<string, Part>();
+  const byPath = new Map<string, Part | undefined>();
   for (const [id, target] of rels) {
-    if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '')) continue;
-    const node = parse(await text(target));
-    if (node) partXml.set(id, { node, rels: await readRels(target) });
+    // Not a part a template copied that its budget counted as binary (see
+    // readsAsText), which XML reads whatever bytes come first
+    if (!/\/relationships\/(header|footer)$/.test(relTypes.get(id) ?? '') || !readsAsText(target)) continue;
+    if (!byPath.has(target)) {
+      const node = parse(await text(target));
+      byPath.set(target, node ? { node, rels: await readRels(target) } : undefined);
+    }
+    const part = byPath.get(target);
+    if (part) partXml.set(id, part);
   }
 
   const body = child(document, 'body');
@@ -970,6 +1140,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
       const sectPr = child(child(el, 'pPr'), 'sectPr');
       if (sectPr && blocks.length > before) {
         sections.push({ ...readSection(sectPr, reader, id => partXml.get(id), settings), blocks });
+        reader.count.sectionBreak();
         blocks = [];
       }
     }
@@ -988,10 +1159,11 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
     const root = parse(await text(part));
     if (!root) return map;
     const own: Part = { node: root, rels: await readRels(part) };
+    const count = reader.listCounter();
     for (const note of childrenNamed(root, name)) {
       const type = attr(note, 'type');
       if (type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice') continue;
-      map.set(attr(note, 'id') ?? '', partBlocks(reader, own, note));
+      map.set(xmlNumberId(attr(note, 'id') ?? ''), reader.partBlocks(own, note, count));
     }
     return map;
   };

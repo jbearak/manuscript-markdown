@@ -1,19 +1,23 @@
+import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
-import { loadZipWithinBudget } from './zip-budget';
-import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, symbolFontCharacter, type XmlNode } from './omml';
+import { loadZipWithinBudget, readsAsText } from './zip-budget';
+import { symbolFontCharacter } from './symbol-font';
+import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
+import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
-import { FRONTMATTER_OPENING_RE, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
+import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
+import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
+import { footnoteRefAt } from './inline-syntax';
 import { criticPayloadRanges } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
@@ -23,7 +27,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { parseEmbedDirective } from './embed-preprocess';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -90,6 +94,9 @@ export interface Comment {
   text: string;
   date: string;
   paraId?: string;         // w14:paraId from <w:p> in comments.xml
+  /** Whether its author or text held a comment's opener or closer, which
+   *  inertCommentMarkers broke */
+  markersBroken?: boolean;
   replies?: CommentReply[];
   consecutiveReplies?: boolean; // true when original MD used consecutive {>>...<<} format for replies
 }
@@ -105,7 +112,7 @@ export async function extractBlockquotePreContentBlankLineMapping(data: Uint8Arr
       // Preserve sentinel -1 (used when non-blockquote content exists between
       // groups in source) in addition to non-negative blank-line counts.
       if (isNaN(groupIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < -1) continue;
-      mapping.set(groupIdx, count);
+      mapping.set(groupIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -146,7 +153,7 @@ export async function extractBlockquotePostContentBlankLineMapping(data: Uint8Ar
     for (const [key, count] of Object.entries(parsedJson)) {
       const groupIdx = parseInt(key, 10);
       if (isNaN(groupIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < -1) continue;
-      mapping.set(groupIdx, count);
+      mapping.set(groupIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -969,6 +976,16 @@ export class RunsAfter {
     return this.prefix[0] ?? this.index.text[this.from] ?? '';
   }
 
+  /** Whether nothing but spaces and tabs comes after, which the block's
+   *  end trims. Stops at the first other character, so it reads only the
+   *  spaces it's asked about */
+  get blank(): boolean {
+    if (!/^[ \t]*$/.test(this.prefix)) return false;
+    const { text } = this.index;
+    for (let i = this.from; i < text.length; i++) if (text[i] !== ' ' && text[i] !== '\t') return false;
+    return true;
+  }
+
   /** Whether an inline equation comes first, past empty runs, before which
    *  a letter or digit at the end of the run before goes as a reference
    *  (see textNextToMath) */
@@ -1195,9 +1212,8 @@ function hostsIn(markdown: string, text: string, own: RunFormatting, limit: numb
  *  `text` from the [ at `open` to the ] at `close`, where its items, as
  *  export writes a citation whose key is missing as its text, give that
  *  text back; undefined where they don't, as for [@a,p. 2]. Export runs a
- *  prefix's spaces together, and keeps one locator and one - for each key,
- *  the last, so [see  also @a] and [@a, p. 1; @a, p. 2] don't, nor does
- *  one with a line break in it. */
+ *  prefix's spaces together and writes each item's own locator and author
+ *  setting, so [see  also @a] doesn't, nor does one with a line break. */
 function citationKeyRanges(text: string, open: number, close: number): Array<[number, number]> | undefined {
   const inner = text.slice(open + 1, close);
   // A line break, which export would read as a backslash and a line's end,
@@ -1206,18 +1222,14 @@ function citationKeyRanges(text: string, open: number, close: number): Array<[nu
   // would read as a prefix's text
   if (/[\n\r]/.test(inner)) return undefined;
   const raw: Array<[number, number]> = [];
-  const locators = new Map<string, string>();
-  const suppressed = new Set<string>();
   // An item with nothing after its @ is none, so the text, which has it,
   // isn't the one written from the items
   const items = readCitationItems(inner).map(item => {
     if (item.markStart !== -1) raw.push([open + 1 + item.itemStart + item.markStart, open + 1 + item.itemEnd]);
-    if (item.locator !== undefined) locators.set(item.key, item.locator);
-    if (item.suppressed) suppressed.add(item.key);
-    return { prefix: item.prefix.replace(/\s+/g, ' '), key: item.key };
+    const prefix = item.prefix.replace(/\s+/g, ' ');
+    return (prefix ? prefix + ' ' : '') + (item.suppressed ? '-@' : '@') + item.key + (item.locator ? ', ' + item.locator : '');
   });
-  return '[' + items.map(({ prefix, key }) => (prefix ? prefix + ' ' : '') + (suppressed.has(key) ? '-@' : '@') + key
-    + (locators.get(key) ? ', ' + locators.get(key) : '')).join('; ') + ']' === text.slice(open, close + 1) ? raw : undefined;
+  return items.join('; ') === inner ? raw : undefined;
 }
 
 /** Whether a key of the citation from the [ at `open` to the ] at `close`
@@ -1290,8 +1302,12 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
         if (equalsOpensHighlight(text, i, length, after)) for (let k = 0; k < length; k += 2) escaped.add(i + k);
       }
     } else if (c === '{') {
-      // CriticMarkup, or a comment's range
-      if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/)/.test(text.slice(i + 1, i + 3))) escaped.add(i);
+      // CriticMarkup, or a comment's range. At the end, where what comes
+      // next isn't known, it's escaped, and so where only spaces follow it
+      // and nothing after them, which the block's end trims, so that the
+      // text reads back the same each time
+      if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/)/.test(text.slice(i + 1, i + 3))
+        || /^[ \t]+$/.test(text.slice(i + 1)) && (!after || after.blank)) escaped.add(i);
     } else if (c === '<') {
       // An HTML comment, which export hides, or an autolink
       COMMENT_OR_AUTOLINK_AT.lastIndex = i;
@@ -1739,6 +1755,8 @@ interface NoteBodyContext {
   replyIds?: Set<string>;
   /** See extractDocumentContent's */
   commentBodies?: ReadonlySet<string>;
+  /** See extractDocumentContent's */
+  narrowedComments?: Set<string>;
   styleLayouts?: StyleLayouts;
   /** Bookmark name → "noteKind:noteId", for a NOTEREF field in a note */
   footnoteCrossRefMap?: Map<string, string>;
@@ -2027,6 +2045,54 @@ function firstValue<T>(properties: (XmlNode[] | undefined)[], read: (properties:
 export interface CellPlace { row: number; rows: number; col: number; span: number; cols: number; look: TableLook }
 export interface TableLook { firstRow: boolean; lastRow: boolean; firstColumn: boolean; lastColumn: boolean; noHBand: boolean; noVBand: boolean }
 
+/** Word can wrap rows or cells in content controls or custom XML. Expose
+ *  them in document order before counting columns, reading styles or
+ *  converting the table. Stop at cells so a nested table stays in its cell. */
+/** The widest gap a row's gridBefore or gridAfter is given a cell per
+ *  column for (see tableStructure); a wider one is one cell spanning it */
+const MOST_GAP_CELLS = 16;
+
+function tableStructure(children: XmlNode[]): XmlNode[] {
+  function unwrap(nodes: XmlNode[]): XmlNode[] {
+    if (!nodes.some(n => n['w:sdt'] !== undefined || n['w:customXml'] !== undefined)) return nodes;
+    const result: XmlNode[] = [];
+    function visit(items: XmlNode[]) {
+      for (const item of items) {
+        if (item['w:sdt'] !== undefined) {
+          const content = asXmlNodes(item['w:sdt']).find(c => c['w:sdtContent'] !== undefined);
+          if (content) visit(asXmlNodes(content['w:sdtContent']));
+        } else if (item['w:customXml'] !== undefined) {
+          visit(asXmlNodes(item['w:customXml']));
+        } else if (item['w:customXmlPr'] === undefined) {
+          result.push(item);
+        }
+      }
+    }
+    visit(nodes);
+    return result;
+  }
+  return unwrap(children).map(node => {
+    if (node['w:tr'] === undefined) return node;
+    const row = asXmlNodes(node['w:tr']);
+    const cells = unwrap(row);
+    // A row can omit grid columns at either edge. Give each gap one
+    // empty cell spanning it, so styles and vertical merges see the same
+    // columns as Word without allocating a cell per declared column.
+    const props = asXmlNodes(cells.find(c => c['w:trPr'] !== undefined)?.['w:trPr']);
+    // A small gap as cells of one column each, as a span would read as a
+    // merge, which only an HTML table can hold, where an equation is text
+    const gap = (name: string): XmlNode[] => {
+      const span = xmlInteger(getAttr(props.find(c => c[name] !== undefined), 'val'));
+      if (!span || span < 1 || !Number.isSafeInteger(span)) return [];
+      if (span <= MOST_GAP_CELLS) return Array.from({ length: span }, () => ({ 'w:tc': [{ 'w:p': [] }] }));
+      return [{ 'w:tc': [{ 'w:tcPr': [{ 'w:gridSpan': [], ':@': { '@_w:val': String(span) } }] }, { 'w:p': [] }] }];
+    };
+    const before = gap('w:gridBefore'), after = gap('w:gridAfter');
+    if (before.length || after.length) return { ...node, 'w:tr': [...before, ...cells, ...after] };
+    return cells === row ? node : { ...node, 'w:tr': cells };
+  });
+}
+
 /** How many grid columns a table has, from its tblGrid, or else its widest row */
 function tableColumnCount(tblChildren: XmlNode[]): number {
   const grid = tblChildren.find(c => c['w:tblGrid'] !== undefined);
@@ -2280,8 +2346,46 @@ const parserOptions = {
  *  titleXml), each value written as the parser read it (see xmlBuilder) */
 const titleBuilder = xmlBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', preserveOrder: true, suppressEmptyNode: true });
 
+/** An attribute's value written for HTML between double quotes: a line
+ *  break too as a reference, as a blank line in it, as in a link's target
+ *  or a picture's alt text from a .docx, ends Markdown's HTML block, after
+ *  which the rest, as # Injected, is read as Markdown of its own */
 function escapeHtmlAttr(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\r/g, '&#13;').replace(/\n/g, '&#10;');
+}
+
+/** Longest hyperlink target or image path import reads from a part's
+ *  relationships, far more than Word's own limit for a link (2,083
+ *  characters): a longer link is dropped and its text kept as text, and a
+ *  longer image path dropped, as each picture of it would read it again */
+export const MAX_LINK_TARGET_LENGTH = 8192;
+
+/** Most characters of hyperlink targets and image paths the items one
+ *  import reads may carry. Each is stored once, in the relationships or a
+ *  field, but written at each run of a link to it, each piece of one a
+ *  comment range splits and each picture of it, so a few KB of .docx could
+ *  otherwise make hundreds of MB of Markdown */
+export const MAX_LINK_TARGET_TEXT = 16 * 1024 * 1024;
+
+/** Charge the targets of `items`' links and the paths of their images, and
+ *  their diagrams' sources, at each item that carries one, as each is
+ *  written, to `budget`, and refuse
+ *  the import past it */
+function chargeLinkTargets(items: ContentItem[], budget: { left: number }): void {
+  for (const item of items) {
+    if (item.type === 'table') {
+      for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) chargeLinkTargets(para, budget);
+      continue;
+    }
+    if ('href' in item && typeof item.href === 'string') budget.left -= item.href.length;
+    if (item.type === 'image') budget.left -= item.src.length;
+    // A diagram's source, which each picture of one SVG writes again
+    if (item.type === 'image' && item.diagramFence) budget.left -= item.diagramFence.info.length + item.diagramFence.code.length;
+    if (budget.left < 0) {
+      throw new Error('The document\u2019s links and pictures are too large to import: their targets, paths and diagram sources would make more than ' + MAX_LINK_TARGET_TEXT + ' characters of Markdown');
+    }
+  }
 }
 
 export async function parseRelationships(
@@ -2299,7 +2403,9 @@ export async function parseRelationships(
     const targetMode = getAttr(node, 'TargetMode');
 
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
-      relationships.set(id, target);
+      // An empty one for a longer one, which still takes the place of the
+      // document's of the ID, as a note's own does
+      relationships.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     }
   }
 
@@ -2320,9 +2426,9 @@ export async function parseDocumentRelationships(
     const target = getAttr(node, 'Target');
     const targetMode = getAttr(node, 'TargetMode');
     if (type.endsWith('/hyperlink') && targetMode === 'External') {
-      hyperlinks.set(id, target);
+      hyperlinks.set(id, target.length <= MAX_LINK_TARGET_LENGTH ? target : '');
     } else if (type.endsWith('/image')) {
-      images.set(id, target);
+      if (target.length <= MAX_LINK_TARGET_LENGTH) images.set(id, target);
     }
   }
   return { hyperlinks, images };
@@ -2336,6 +2442,8 @@ export async function extractNoteImageFormatMapping(data: Uint8Array | JSZip): P
   return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_NOTE_IMAGE_FORMATS');
 }
 
+export { wordListCounter, type NumberingInstances, type WordListCounter };
+
 export interface NumberingLevelDef {
   type: 'bullet' | 'ordered' | 'none'; // none: Word shows no number (w:numFmt none)
   start?: number; // w:start, where the level's count begins
@@ -2345,74 +2453,6 @@ export interface NumberingLevelDef {
 
 export type NumberingDefs = Map<string, Map<string, NumberingLevelDef>>;
 export type NumberingStartOverrides = Map<string, Map<string, number>>; // numId → ilvl → start
-/** numId → its abstract numbering and all its start overrides, 1 included;
- *  restartsAfterBreak when the abstract numbering has
- *  w15:restartNumberingAfterBreak */
-export type NumberingInstances = Map<string, { abstractNumId: string; overrides: Map<string, number>; restartsAfterBreak?: boolean }>;
-
-export interface WordListCounter {
-  /** The number Word shows for the next list paragraph, in document order,
-   *  and whether its level's numbering starts over there */
-  (numId: string, ilvl: number): { number: number; starts: boolean } | undefined;
-  /** Starts over the lists Word restarts after a section break */
-  sectionBreak(): void;
-}
-
-/**
- * Counts list paragraphs as Word numbers them. The instances of an abstract
- * numbering share one count, so a list goes on across the paragraphs between
- * its parts, even in two w:num elements, and an instance's start override
- * starts that count over for all of them: ECMA-376 Part 1 §17.9.26 numbers
- * numIds 5, 5, 6, 5, where 6 starts level 0 over at 1, as 1, 2, 1, 2. An
- * override applies once, at the instance's first paragraph at its level, as
- * [MS-DOC] 2.4.6.4 has it (step 10, which only paragraphs at the level
- * reach), and as docx4j and LibreOffice apply it; later paragraphs of the
- * instance at that level go on. A level starts
- * over after any higher level, or as its w:lvlRestart has it: after the
- * level it gives or a higher one, or never for 0 ([MS-OI29500] 2.1.282; one
- * that gives a lower level is ignored, ECMA-376 Part 1 §17.9.10). A
- * higher level with no count, as before a list's first paragraph at it,
- * counts from its start there, or the instance's override for it, as if a
- * paragraph had used it, so that its next paragraph is one more: Word
- * numbers a list of 1.1, 1.2 and a top-level item as 1.1, 1.2, 2, where the
- * instance starts both levels at 1 (tdf#153104).
- */
-export function wordListCounter(defs: NumberingDefs, instances: NumberingInstances): WordListCounter {
-  // abstractNumId → its count by level; numId:level where an instance has
-  // had a paragraph at a level, which used its start override there
-  const lists = new Map<string, { levels: number[]; restartsAfterBreak: boolean }>();
-  const used = new Set<string>();
-  const count = (numId: string, ilvl: number): { number: number; starts: boolean } | undefined => {
-    const instance = instances.get(numId);
-    if (!instance) return undefined;
-    let list = lists.get(instance.abstractNumId);
-    if (!list) lists.set(instance.abstractNumId, list = { levels: [], restartsAfterBreak: false });
-    if (instance.restartsAfterBreak) list.restartsAfterBreak = true;
-    const override = (level: number) => used.has(numId + ':' + level) ? undefined : instance.overrides.get(String(level));
-    // A level with no w:start starts at 0, as Word numbers it (ECMA-376
-    // 17.9.25)
-    const start = (level: number) => override(level) ?? defs.get(numId)?.get(String(level))?.start ?? 0;
-    const { levels } = list;
-    for (let level = 0; level < ilvl; level++) {
-      if (levels[level] !== undefined) continue;
-      levels[level] = start(level);
-      used.add(numId + ':' + level);
-    }
-    const starts = levels[ilvl] === undefined || override(ilvl) !== undefined;
-    levels[ilvl] = starts ? start(ilvl) : levels[ilvl] + 1;
-    used.add(numId + ':' + ilvl);
-    for (let level = ilvl + 1; level < levels.length; level++) {
-      const restart = defs.get(numId)?.get(String(level))?.restart;
-      if (restart === undefined || restart > level || ilvl < restart) delete levels[level];
-    }
-    return { number: levels[ilvl], starts };
-  };
-  return Object.assign(count, {
-    sectionBreak: () => {
-      for (const [abstractNumId, list] of lists) if (list.restartsAfterBreak) lists.delete(abstractNumId);
-    },
-  });
-}
 
 /** A list level's kind, by its w:numFmt: bullets, no number, which Word
  *  shows for none (ECMA-376 Part 1 §17.18.59), or else numbers */
@@ -2423,32 +2463,89 @@ function levelType(numFmt: string): NumberingLevelDef['type'] {
 /** The numbering instance and level a w:numPr gives, where it gives them */
 interface NumberingReference { numId?: string; ilvl?: string }
 
-/** A style's numbering: the numId and ilvl of its w:numPr, each its own or
- *  else its base's, as Word inherits them one by one, and the IDs of the
- *  style and its bases, nearest first, read as they're needed, so that each
- *  style doesn't hold a list of its whole chain */
-interface StyleNumberingEntry { reference: NumberingReference; lineage: Iterable<string> }
+/** A style's inherited numbering and its place in a depth-first walk
+ *  from each base to the styles based on it. Its descendants occupy
+ *  [start, end), including the style itself. */
+interface StyleNumberingEntry {
+  reference: NumberingReference;
+  start: number;
+  end: number;
+  depth: number;
+  cycle?: { start: number; end: number; length: number };
+}
 
 /** Each style's numbering, by style ID, and the default paragraph style */
 export interface StyleNumbering { styles: Map<string, StyleNumberingEntry>; defaultStyle?: string }
 
-/** The first of `levels` linked to the nearest style of `lineage` that one
- *  is linked to (w:pStyle) */
-function nearestLinkedLevel(lineage: Iterable<string> | undefined, levels: Map<string, NumberingLevelDef>): string | undefined {
-  const linked = new Map<string, string>();
-  for (const [ilvl, def] of levels) if (def.style !== undefined && !linked.has(def.style)) linked.set(def.style, ilvl);
-  if (linked.size === 0) return undefined;
-  for (const id of lineage ?? []) {
-    const ilvl = linked.get(id);
-    if (ilvl !== undefined) return ilvl;
+/** Index the basedOn chains once. Looking up a level by walking from each
+ *  paragraph's style to its base took quadratic time even for one list. */
+function indexNumberingStyles(own: Map<string, { basedOn: string; reference?: NumberingReference }>): Map<string, StyleNumberingEntry> {
+  const references = resolveBasedOn(own, style => style.reference ?? {}, (base, reference) => ({ ...base, ...reference }), {});
+  const children = new Map<string, string[]>();
+  for (const [id, { basedOn }] of own) {
+    let derived = children.get(basedOn);
+    if (!derived) children.set(basedOn, derived = []);
+    derived.push(id);
   }
-  return undefined;
+  const indexed = new Map<string, StyleNumberingEntry>();
+  for (const id of own.keys()) {
+    if (indexed.has(id)) continue;
+    // Start at the root of this whole component. If the chain loops,
+    // cut it at the first repeated style and remember which styles can
+    // also be reached by going around the loop (see baseDistance).
+    let root = id;
+    const path = new Map<string, number>();
+    while (!path.has(root) && own.has(own.get(root)!.basedOn)) {
+      path.set(root, path.size);
+      root = own.get(root)!.basedOn;
+    }
+    const loop = path.get(root);
+    const cycle = loop === undefined ? undefined : { start: indexed.size, end: 0, length: path.size - loop };
+    const stack = [{ id: root, depth: 0 }];
+    while (stack.length) {
+      const { id: at, depth } = stack[stack.length - 1];
+      const entry = indexed.get(at);
+      if (entry) {
+        entry.end = indexed.size;
+        stack.pop();
+        continue;
+      }
+      indexed.set(at, {
+        reference: references.get(at)!, start: indexed.size, end: 0, depth,
+        ...(loop !== undefined && (path.get(at) ?? -1) >= loop ? { cycle } : {}),
+      });
+      for (const child of children.get(at) ?? []) if (child !== root) stack.push({ id: child, depth: depth + 1 });
+    }
+    if (cycle) cycle.end = indexed.size;
+  }
+  return indexed;
 }
 
-/** Whether `id` is a style of `lineage` */
-function inLineage(lineage: Iterable<string> | undefined, id: string): boolean {
-  for (const style of lineage ?? []) if (style === id) return true;
-  return false;
+/** Distance along basedOn, or Infinity for an unrelated style. A cycle
+ *  member outside the direct path is reached via the root, which is at
+ *  depth zero, then around the cycle in the direction of the bases. */
+function baseDistance(styles: StyleNumbering, style: StyleNumberingEntry, id: string): number {
+  const base = styles.styles.get(id);
+  if (!base) return Infinity;
+  if (base.start <= style.start && style.start < base.end) return style.depth - base.depth;
+  if (base.cycle && style.start >= base.cycle.start && style.start < base.cycle.end) {
+    return style.depth + base.cycle.length - base.depth;
+  }
+  return Infinity;
+}
+
+/** Check Word's at most nine levels, keeping the first at equal distance. */
+function nearestLinkedLevel(styles: StyleNumbering, style: StyleNumberingEntry, levels: Map<string, NumberingLevelDef>): string | undefined {
+  let nearest: string | undefined, distance = Infinity;
+  for (const [ilvl, def] of levels) {
+    if (def.style === undefined) continue;
+    const d = baseDistance(styles, style, def.style);
+    if (d < distance) {
+      nearest = ilvl;
+      distance = d;
+    }
+  }
+  return nearest;
 }
 
 function numberingReference(pPrChildren: XmlNode[]): NumberingReference | undefined {
@@ -2476,19 +2573,7 @@ async function parseStyleNumbering(zip: JSZip): Promise<StyleNumbering> {
     // A style without a type is a paragraph style
     if ((getAttr(node, 'type') || 'paragraph') === 'paragraph' && xmlOn(getAttr(node, 'default'))) numbering.defaultStyle ??= id;
   }
-  const references = resolveBasedOn(own, style => style.reference ?? {}, (base, reference) => ({ ...base, ...reference }), {});
-  // The style and those along its chain, to one styles.xml doesn't have or
-  // one that comes back around
-  const lineage = (id: string): Iterable<string> => ({
-    *[Symbol.iterator]() {
-      const seen = new Set<string>();
-      for (let at: string | undefined = id; at !== undefined && own.has(at) && !seen.has(at); at = own.get(at)!.basedOn) {
-        seen.add(at);
-        yield at;
-      }
-    },
-  });
-  for (const id of own.keys()) numbering.styles.set(id, { reference: references.get(id)!, lineage: lineage(id) });
+  numbering.styles = indexNumberingStyles(own);
   return numbering;
 }
 
@@ -2524,6 +2609,7 @@ export async function parseNumberingDefinitions(zip: JSZip): Promise<{ defs: Num
       if (lvl.length === 0) continue;
 
       const ilvl = xmlNumberId(getAttr(lvlNode, 'ilvl'));
+      if (!LIST_LEVELS.has(ilvl)) continue;
       // A level with no w:numFmt is decimal (ECMA-376 17.9.17), as Word
       // numbers it
       const numFmtNodes = findAllDeep(lvl, 'w:numFmt');
@@ -2586,6 +2672,7 @@ export async function parseNumberingDefinitions(zip: JSZip): Promise<{ defs: Num
     // a template's (see templateListLevels in md-to-docx.ts)
     for (const lvlOverrideNode of findAllDeep(num, 'w:lvlOverride')) {
       const ilvl = xmlNumberId(getAttr(lvlOverrideNode, 'ilvl'));
+      if (!LIST_LEVELS.has(ilvl)) continue;
       const lvlOverride = asXmlNodes(lvlOverrideNode['w:lvlOverride']);
       const starts = lvlOverride.every(node => '#text' in node) ? [0]
         : findAllDeep(lvlOverride, 'w:startOverride').map(startNode => xmlInteger(getAttr(startNode, 'val')) ?? NaN);
@@ -2618,6 +2705,12 @@ export async function parseNumberingDefinitions(zip: JSZip): Promise<{ defs: Num
   return { defs: numberingDefs, startOverrides, instances, styles };
 }
 
+/** The levels a paragraph's w:ilvl may name, 0 to 8, as Word's lists have
+ *  nine (see parseListMeta): a definition or an override of another is never
+ *  shown, and each override copied every level its abstract numbering
+ *  declared, as many as the part held, for each instance */
+const LIST_LEVELS: ReadonlySet<string> = new Set(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
+
 export function parseHeadingLevel(pPrChildren: XmlNode[]): number | undefined {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return undefined;
@@ -2632,27 +2725,34 @@ export function parseHeadingLevel(pPrChildren: XmlNode[]): number | undefined {
   return undefined;
 }
 
+/** The first stored name of each ID, as export takes the first definition
+ *  when several names give one ID. Build once for all the paragraphs. */
+function storedStyleNames(styles?: Record<string, CustomStyleDef>): Map<string, string> | undefined {
+  if (!styles) return undefined;
+  const names = new Map<string, string>();
+  for (const name of Object.keys(styles)) {
+    const id = customStyleId(name);
+    if (!names.has(id)) names.set(id, name);
+  }
+  return names;
+}
+
 /** Detect a custom style (MsCustomXxx) and return the user-facing name, or
  *  undefined: the one of `knownStyles` whose ID it is, or else the name
  *  `names` gives its ID (see customStyleNames), or else one from the ID.
  *  A custom style under an ID Word gave it takes the name `renamed` gives
  *  that ID (see StyleLayouts.renamedCustomStyles). */
-export function parseCustomStyleName(pPrChildren: XmlNode[], knownStyles?: Record<string, CustomStyleDef>, names?: ReadonlyMap<string, string>,
+export function parseCustomStyleName(pPrChildren: XmlNode[], knownStyles?: Record<string, CustomStyleDef> | Map<string, string>, names?: ReadonlyMap<string, string>,
   renamed?: ReadonlyMap<string, string>): string | undefined {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return undefined;
   const val = getAttr(pStyleElement, 'val');
   // By the ID's lowercase, as Word matches a style's ID whatever its case
   if (!val.startsWith('MsCustom')) return renamed?.get(val.toLowerCase());
-  // Reverse-lookup: if we have the known styles map, find the name whose customStyleId matches
-  if (knownStyles) {
-    for (const name of Object.keys(knownStyles)) {
-      if (customStyleId(name) === val) return name;
-    }
-  }
+  const stored = knownStyles instanceof Map ? knownStyles : storedStyleNames(knownStyles);
   // The styles part's name, which the frontmatter's styles take where
   // there are no custom properties, as R&D, which an ID drops the & of
-  const named = names?.get(val);
+  const named = stored?.get(val) ?? names?.get(val);
   if (named !== undefined) return named;
   // Fallback: derive name from PascalCase by lowering and inserting hyphens
   const suffix = val.slice('MsCustom'.length);
@@ -2663,6 +2763,7 @@ export function parseCustomStyleName(pPrChildren: XmlNode[], knownStyles?: Recor
  *  notes' alike (see extractDocumentContent's options, which have these) */
 interface CustomStyleReading {
   customStyles?: Record<string, CustomStyleDef>;
+  storedStyleNames?: Map<string, string>;
   customStyleNames?: ReadonlyMap<string, string>;
   renamedCustomStyleNames?: ReadonlyMap<string, string>;
   unwritableCustomStyles?: ReadonlyMap<string, string>;
@@ -2671,13 +2772,13 @@ interface CustomStyleReading {
 
 /** The name of the custom style of the paragraph whose properties are
  *  `pPrChildren`, which a directive can hold, or undefined (see
- *  parseCustomStyleName). No directive of a name with a -->, which would
+ *  parseCustomStyleName). No directive of a name with a --> or --!>, which would
  *  end its comment, whatever gives the name, and a warning where the
  *  paragraph loses its style (see lostCustomStyles) */
 function readCustomStyle(pPrChildren: XmlNode[], reading: CustomStyleReading): string | undefined {
-  const customStyle = parseCustomStyleName(pPrChildren, reading.customStyles, reading.customStyleNames, reading.renamedCustomStyleNames);
+  const customStyle = parseCustomStyleName(pPrChildren, reading.storedStyleNames, reading.customStyleNames, reading.renamedCustomStyleNames);
   const unwritable = reading.unwritableCustomStyles?.get(getAttr(pPrChildren.find(child => child['w:pStyle'] !== undefined), 'val').toLowerCase());
-  if (customStyle?.includes('-->')) {
+  if (customStyle !== undefined && !commentSafe(customStyle)) {
     reading.lostCustomStyles?.add(customStyle);
     return undefined;
   }
@@ -2724,11 +2825,19 @@ function parseParagraphLeftIndentTwips(pPrChildren: XmlNode[]): number | undefin
   return !isNaN(left) && left > 0 ? left : undefined;
 }
 
+/** The deepest blockquote import writes. A paragraph's left indent sets
+ *  the level, and each level is a `> ` at each of its lines: 2 KB of .docx
+ *  wrote 277 MB. markdown-it, which export reads with, nests at most 100
+ *  deep, quotes, lists and the paragraph together, so this leaves room for
+ *  the paragraph in a quote in lists, which export would drop past it. */
+const MAX_BLOCKQUOTE_LEVEL = 64;
+
 function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUnitTwips?: 240 | 720; style?: BlockquoteStyle } {
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return {};
   const val = getAttr(pStyleElement, 'val').toLowerCase();
-  const isAlertStyle = ALERT_STYLE_TO_TYPE[val] !== undefined;
+  // Its own, not one Object.prototype has, as constructor
+  const isAlertStyle = Object.hasOwn(ALERT_STYLE_TO_TYPE, val);
   const isGithubBlockquoteStyle = val === 'github' || val === 'githubblockquote';
   if (val !== 'quote' && val !== 'intensequote' && !isGithubBlockquoteStyle && !isAlertStyle) return {};
   // The blockquote-style export writes the quote in; an alert has its own
@@ -2740,7 +2849,7 @@ function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUn
   const left = parseParagraphLeftIndentTwips(pPrChildren);
   if (left !== undefined) {
     if (left > 0) {
-      return { level: Math.max(1, Math.round(left / indentUnitTwips)), indentUnitTwips, style };
+      return { level: Math.min(MAX_BLOCKQUOTE_LEVEL, Math.max(1, Math.round(left / indentUnitTwips))), indentUnitTwips, style };
     }
   }
   return { level: 1, indentUnitTwips, style };
@@ -2758,7 +2867,8 @@ export function parseAlertType(pPrChildren: XmlNode[]): GfmAlertType | undefined
   const pStyleElement = pPrChildren.find(child => child['w:pStyle'] !== undefined);
   if (!pStyleElement) return undefined;
   const val = getAttr(pStyleElement, 'val').toLowerCase();
-  return ALERT_STYLE_TO_TYPE[val];
+  // Its own names only, as a style named constructor isn't one
+  return Object.hasOwn(ALERT_STYLE_TO_TYPE, val) ? ALERT_STYLE_TO_TYPE[val] : undefined;
 }
 
 export function parseCodeBlockStyle(pPrChildren: XmlNode[]): boolean {
@@ -2802,7 +2912,7 @@ export function parseListMeta(pPrChildren: XmlNode[], numberingDefs: NumberingDe
   // mammoth reads it. Else at level 0, as LibreOffice and docx4j read it,
   // where ECMA-376 gives no default
   const ilvl = reference.ilvl
-    || nearestLinkedLevel(style?.lineage, levels)
+    || (style && nearestLinkedLevel(styleNumbering!, style, levels))
     || '0';
 
   const def = levels.get(ilvl);
@@ -2810,7 +2920,7 @@ export function parseListMeta(pPrChildren: XmlNode[], numberingDefs: NumberingDe
   // Word neither numbers nor counts a paragraph its style puts at a level
   // linked to another style, one that isn't the paragraph's or a base of it,
   // as docx4j measured Word; its own numId always numbers it
-  if (own?.numId === undefined && def.style !== undefined && !inLineage(style?.lineage, def.style)) return undefined;
+  if (own?.numId === undefined && def.style !== undefined && (!style || baseDistance(styleNumbering!, style, def.style) === Infinity)) return undefined;
 
   // Word won't open a file that defines a level above 8 ([MS-OI29500] on
   // Part 1 §17.9.6), so a paragraph at one has none it numbers by, and
@@ -2872,8 +2982,24 @@ async function loadZip(data: Uint8Array): Promise<JSZip> {
 /** A part's text, in the encoding its BOM or declaration names, as UTF-16,
  *  which some tools write, or else UTF-8; or undefined for no such part */
 async function readZipText(zip: JSZip, path: string): Promise<string | undefined> {
-  const file = zip.file(path);
+  // None the budget counted as binary (see readsAsText)
+  const file = readsAsText(path) ? zip.file(path) : null;
   return file ? decodeXml(await file.async('uint8array')) : undefined;
+}
+
+/** A .docx's custom properties, read and parsed once per package however
+ *  many readers ask: import asks some sixty, at once, and each read
+ *  inflated the part, as large as the package's limit lets it be, anew.
+ *  Readers only read the nodes, and no caller writes the part of a package
+ *  it has read: one that did would read the part as it first was */
+const customPropsByZip = new WeakMap<JSZip, Promise<XmlNode[] | null>>();
+function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
+  let parsed = customPropsByZip.get(zip);
+  if (!parsed) {
+    parsed = readZipXml(zip, 'docProps/custom.xml');
+    customPropsByZip.set(zip, parsed);
+  }
+  return parsed;
 }
 
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
@@ -2884,9 +3010,13 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   // space as XML reads it (see xmlParser), and each equation's tracked
   // changes as Word writes them read as one change around what each holds
   // (see normalizeTrackedMath)
-  const nodes = asXmlNodes(xmlParser(parserOptions).parse(text));
-  if (text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
-  return text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
+  // Each name under the prefix import reads it by, where the part binds
+  // its namespace to another (see canonicalPrefixes)
+  const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
+  const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
+  const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
+  return renamed || text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
 }
 
 /**
@@ -3030,9 +3160,9 @@ function symbolCharacter(node: XmlNode): string | undefined {
   return symbolFontCharacter(getAttr(node, 'font'), getAttr(node, 'char'));
 }
 
-// A run's elements that are characters, which export writes back as them
+// Markdown keeps a positional tab's separation as an ordinary tab.
 const RUN_CHARACTERS: Record<string, string> = {
-  'w:tab': '\t', 'w:noBreakHyphen': '\u2011', 'w:softHyphen': '\u00AD',
+  'w:tab': '\t', 'w:ptab': '\t', 'w:noBreakHyphen': '\u2011', 'w:softHyphen': '\u00AD',
 };
 
 /**
@@ -3048,7 +3178,7 @@ const RUN_CHARACTERS: Record<string, string> = {
  * Word shows one choice of, this can't tell.
  */
 export const RUN_CONTENT: Record<string, string | null | 'object'> = {
-  ...RUN_CHARACTERS, 'w:ptab': '\t', 'w:br': '\n', 'w:cr': '\n',
+  ...RUN_CHARACTERS, 'w:br': '\n', 'w:cr': '\n',
   'w:fldChar': '', 'w:instrText': '', 'w:delInstrText': '', 'w:commentReference': '', 'w:annotationRef': '', 'w:lastRenderedPageBreak': '',
   'w:footnoteReference': null, 'w:endnoteReference': null, 'w:footnoteRef': null, 'w:endnoteRef': null, 'w:pgNum': null,
   'w:dayShort': null, 'w:dayLong': null, 'w:monthShort': null, 'w:monthLong': null, 'w:yearShort': null, 'w:yearLong': null,
@@ -3064,16 +3194,49 @@ export function runContentShows(tag: string): boolean {
   return content === null || content === 'object' || content !== undefined && /[^\s\u00AD]/.test(content);
 }
 
-/** A run's children with each w:tab, non-breaking hyphen, optional hyphen
+// Read the selected branch as part of its run, so its tabs, symbols and
+// field characters go through the same readers as the ones beside it.
+function runContent(children: XmlNode[]): XmlNode[] {
+  if (!children.some(child => child['mc:AlternateContent'] !== undefined || child['w:drawing'] !== undefined)) return children;
+  const out: XmlNode[] = [];
+  // Word also stores text boxes as legacy pictures in the fallback.
+  // Lift boxes out of direct and alternate drawings for the text reader, leaving
+  // pictures outside them for drawingImages. A picture inside a text
+  // box belongs to that box alone.
+  function withoutBoxes(node: XmlNode): XmlNode {
+    if (node['w:txbxContent'] !== undefined) {
+      out.push(node);
+      return { 'w:txbxContent': [] };
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (Array.isArray(value)) return { ...node, [key]: value.map(withoutBoxes) };
+    }
+    return node;
+  }
+  function append(child: XmlNode) {
+    if (child['mc:AlternateContent'] === undefined) {
+      const content = child['w:drawing'] !== undefined ? withoutBoxes(child) : child;
+      out.push(content);
+      return;
+    }
+    for (const branch of asXmlNodes(child['mc:AlternateContent'])) {
+      for (const item of asXmlNodes(branch['mc:Choice'] ?? branch['mc:Fallback'])) append(item);
+    }
+  }
+  for (const child of children) append(child);
+  return out;
+}
+
+/** A run's children with each tab, non-breaking hyphen, optional hyphen
  *  or Symbol font character as the text of its character, and a carriage
  *  return as the line
  *  break it is. A w:tab outside a run, in w:tabs, is a tab stop, not text. */
 function withCharactersAsText(runChildren: XmlNode[]): XmlNode[] {
   const tag = (child: XmlNode) => Object.keys(child).find(key => key !== ':@') ?? '';
-  return runChildren.some(child => tag(child) in RUN_CHARACTERS || tag(child) === 'w:cr' || tag(child) === 'w:sym')
+  return runChildren.some(child => Object.hasOwn(RUN_CHARACTERS, tag(child)) || tag(child) === 'w:cr' || tag(child) === 'w:sym')
     ? runChildren.map(child => {
       if (tag(child) === 'w:cr') return { 'w:br': [] };
-      const character = tag(child) === 'w:sym' ? symbolCharacter(child) : RUN_CHARACTERS[tag(child)];
+      const character = tag(child) === 'w:sym' ? symbolCharacter(child) : Object.hasOwn(RUN_CHARACTERS, tag(child)) ? RUN_CHARACTERS[tag(child)] : undefined;
       return character !== undefined ? { 'w:t': [{ '#text': character }] } : child;
     })
     : runChildren;
@@ -3801,6 +3964,25 @@ function equalsAsReferences(markdown: string): string {
   return out + markdown.slice(from);
 }
 
+export function inlineCodeMarkdown(text: string): string {
+  // Find the longest run of consecutive backticks in the text
+  let maxRun = 0;
+  const backtickRuns = text.match(/`+/g);
+  if (backtickRuns) {
+    for (const run of backtickRuns) {
+      if (run.length > maxRun) maxRun = run.length;
+    }
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  // Add padding space if content starts/ends with a backtick, or if
+  // content has both leading and trailing spaces and isn't all spaces
+  // (CommonMark §6.1 would strip one space from each end, losing the
+  // original whitespace, as of ' \t ', and keeps spaces alone as they are).
+  const hasLeadingTrailingSpaces = text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text);
+  const needsPadding = text.startsWith('`') || text.endsWith('`') || hasLeadingTrailingSpaces;
+  return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
 /** A run's Markdown, as wrapWithFormatting writes it, with its outermost
  *  bold, italic or strikethrough marked for resolveEmphasis, and its
  *  highlight around the rest where `highlightOuter` (see joinsHighlight).
@@ -3840,22 +4022,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
         .map(part => wrapHighlight(markedFormatting(part, code), color) + (color === 'yellow' ? '{yellow}' : '')).join('');
       return wrapFormatting(spans, { ...fmt, superscript: false, subscript: false, highlight: false });
     }
-    // Find the longest run of consecutive backticks in the text
-    let maxRun = 0;
-    const backtickRuns = result.match(/`+/g);
-    if (backtickRuns) {
-      for (const run of backtickRuns) {
-        if (run.length > maxRun) maxRun = run.length;
-      }
-    }
-    const fence = '`'.repeat(maxRun + 1);
-    // Add padding space if content starts/ends with a backtick, or if
-    // content has both leading and trailing spaces and isn't all spaces
-    // (CommonMark §6.1 would strip one space from each end, losing the
-    // original whitespace, as of ' \t ', and keeps spaces alone as they are).
-    const hasLeadingTrailingSpaces = result.startsWith(' ') && result.endsWith(' ') && /[^ ]/.test(result);
-    const needsPadding = result.startsWith('`') || result.endsWith('`') || hasLeadingTrailingSpaces;
-    result = needsPadding ? `${fence} ${result} ${fence}` : `${fence}${result}${fence}`;
+    result = inlineCodeMarkdown(text);
     return wrapFormatting(result, fmt, highlightOuter);
   }
 
@@ -3922,6 +4089,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
 function htmlCellRun(text: string, fmt: RunFormatting, joins = false): string {
   let html = text.split('\\\n').map((line, k, lines) => line.replace(/[^ ]/g, (c, i: number) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
+      : c === '[' && footnoteRefAt(line, i) ? '&#91;'
       : c === '{' ? '&#123;' : c === '}' ? '&#125;' : c === '~' ? '&#126;' : c === '`' ? '&#96;'
         : c === '=' && (fmt.highlight || line[i - 1] === '=' || line[i + 1] === '=' || k === 0 && i === 0 || k === lines.length - 1 && i === line.length - 1) ? '&#61;' : c,
   )).join('<br>');
@@ -3964,7 +4132,9 @@ function keepHtmlCellSpaces(html: string): string {
       out += lineStart || afterSpace ? '&#32;' : ' ';
       afterSpace = true;
     } else {
-      out += token;
+      // A run ending in a backslash can meet a note in the next run.
+      // Only in text, leaving comments and attributes as written.
+      out += token.startsWith('<') ? token : token.replace(/\\(?=\[\^)/g, '&#92;');
       if (token === '<br>') lineStart = true;
       if (token === '<br>' || !/^<(?:!--|\/?[a-z]+[ >])/i.test(token)) afterSpace = false;
       if (token !== '<br>' && !/^<(?:!--|\/?[a-z]+[ >])/i.test(token)) lineStart = false;
@@ -4263,11 +4433,23 @@ function resolveEmphasis(markdown: string, track?: { positions: number[]; resolv
  *  character reference, as markdown-it's unescapeAll reads one, numbers of
  *  up to eight digits included, which Markdown decodes, are escaped. In <>, where
  *  spaces, parentheses or brackets, or a < at its start, put it, so are a <
- *  and a >, which would end it. */
-function formatHrefForMarkdown(href: string): string {
+ *  and a >, which would end it. A line break, \r or \n, which ends a
+ *  destination even in <> (a line separator doesn't), is percent-encoded,
+ *  so that what follows it in a link's target from a document can't be
+ *  read as Markdown of its own: a heading, an image or a fence that holds
+ *  the rest. */
+function formatHrefForMarkdown(target: string): string {
+  const href = target.replace(/[\r\n]/g, encodeURIComponent);
   const escaped = href.replace(/\\(?=[!-\/:-@[-`{-~]|$)/g, '\\\\')
     .replace(/&(?=[A-Za-z#][A-Za-z\d]{1,31};)/g, '\\&');
   return /[()[\]\s]|^</.test(href) ? '<' + escaped.replace(/[<>]/g, c => '\\' + c) + '>' : escaped;
+}
+
+function markdownLink(text: string, href: string): string {
+  // In an HTML table's cell, which export reads as HTML, its tag, as
+  // renderHtmlCellParagraph writes it
+  if (!readsMarkdown) return '<a href="' + escapeHtmlAttr(href) + '">' + text + '</a>';
+  return inlineLinkMarkdown(text, href);
 }
 
 /** A link of Markdown `text` to `href`, with a @ that starts the text,
@@ -4277,10 +4459,7 @@ function formatHrefForMarkdown(href: string): string {
  *  text as one where a key's @ comes after a space, as in [see @a\]](u),
  *  whose @ is escaped then, as one escaped starts no key. A key in code
  *  stays as it is, where a backslash would be text. */
-function markdownLink(text: string, href: string): string {
-  // In an HTML table's cell, which export reads as HTML, its tag, as
-  // renderHtmlCellParagraph writes it
-  if (!readsMarkdown) return '<a href="' + escapeHtmlAttr(href) + '">' + text + '</a>';
+export function inlineLinkMarkdown(text: string, href: string): string {
   const url = formatHrefForMarkdown(href);
   const label = escapeTagLeftOpen(text.replace(/^(-?)@/, (_m, dash: string) => dash + '\\@'), url);
   const close = label.indexOf(']');
@@ -4366,7 +4545,7 @@ function commentParagraphRuns(nodes: XmlNode[]): string {
     for (const key of Object.keys(node)) {
       if (key === 'w:t') {
         text += nodeText(asXmlNodes(node[key]));
-      } else if (key in RUN_CHARACTERS) {
+      } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
         text += RUN_CHARACTERS[key];
       } else if (key === 'w:sym') {
         text += symbolCharacter(node) ?? '';
@@ -4420,9 +4599,28 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
       const first = pNodes[0]?.[':@']?.['@_w14:paraId'];
       paraId = first === undefined ? undefined : xmlHexId(first);
     }
-    comments.set(id, { author, text, date, paraId });
+    // The date too, which goes as it is where it's no date (see formatDateSuffix)
+    const inertAuthor = inertCommentMarkers(author), inertText = inertCommentMarkers(text), inertDate = inertCommentMarkers(date);
+    const markersBroken = inertAuthor !== author || inertText !== text || inertDate !== date;
+    comments.set(id, { author: inertAuthor, text: inertText, date: inertDate, paraId, ...markersBroken ? { markersBroken } : {} });
   }
   return comments;
+}
+
+/** How many comments' ranges may be open at once. Each item import reads
+ *  holds the comments open over it, so a paragraph of thousands of nested
+ *  ranges took memory in the square of their number: 8,000 took 9.6 GB.
+ *  One past this is read as a point where its range ends */
+const MOST_OPEN_COMMENT_RANGES = 64;
+
+/** A comment's author or text with a zero-width space after the { of each
+ *  comment's opener, {>> or {#id>>, and before the } of each <<}. Import
+ *  writes a comment's body as its text, with no escapes, which export reads
+ *  back as it is, so a <<} in Word's text closed the comment early and the
+ *  rest became the body's Markdown: tracked changes, citations and HTML
+ *  the document never had, and an opener took a closer from the next */
+export function inertCommentMarkers(text: string): string {
+  return text.replace(/\{(?=(?:#[\w-]+)?>>)/g, '{\u200B').replace(/<<\}/g, '<<\u200B}');
 }
 
 /** Parse word/commentsExtended.xml and return paraId→parentParaId map for reply comments. */
@@ -4461,6 +4659,37 @@ export function groupCommentThreads(
     }
   }
 
+  // Each paraId's root: the first paraId up its thread that replies to
+  // none, or, in a malformed DOCX's cycle, the first paraId the walk comes
+  // to again, which is the paraId itself for one in the cycle. Kept for
+  // each paraId a walk passes, as walking each reply of a chain of n
+  // afresh took n² / 2 steps: 40,000 took 27 s.
+  const roots = new Map<string, string>();
+  const rootOf = (start: string): string => {
+    const path: string[] = [];
+    const onPath = new Map<string, number>();
+    let at = start;
+    let root: string;
+    for (;;) {
+      const known = roots.get(at);
+      if (known !== undefined) { root = known; break; }
+      if (!threads.has(at)) { root = at; break; }
+      const seen = onPath.get(at);
+      if (seen !== undefined) {
+        // A cycle from path[seen]: its paraIds are their own roots, and
+        // those before it come to it
+        for (let i = seen; i < path.length; i++) roots.set(path[i], path[i]);
+        for (let i = 0; i < seen; i++) roots.set(path[i], at);
+        return roots.get(start)!;
+      }
+      onPath.set(at, path.length);
+      path.push(at);
+      at = threads.get(at)!;
+    }
+    for (const paraId of path) roots.set(paraId, root);
+    return root;
+  };
+
   // Attach replies to parents, flattening deeper chains to the root parent.
   // Word UI only produces flat reply lists, but third-party generators could
   // create deeper chains (reply-to-reply). We resolve these by walking up
@@ -4469,14 +4698,7 @@ export function groupCommentThreads(
     const childId = paraIdToCommentId.get(childParaId);
     if (!childId) continue;
 
-    // Walk up to the root parent (with cycle detection for malformed DOCX)
-    let resolvedParaId = parentParaId;
-    const visited = new Set<string>();
-    while (threads.has(resolvedParaId)) {
-      if (visited.has(resolvedParaId)) break;
-      visited.add(resolvedParaId);
-      resolvedParaId = threads.get(resolvedParaId)!;
-    }
+    const resolvedParaId = rootOf(parentParaId);
     const parentId = paraIdToCommentId.get(resolvedParaId);
     if (!parentId) continue;
 
@@ -4504,7 +4726,7 @@ export function groupCommentThreads(
 
 export async function extractZoteroPrefs(data: Uint8Array | JSZip): Promise<ZoteroDocPrefs | undefined> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return undefined;
 
   // Find ZOTERO_PREF_* properties and concatenate in order
@@ -4604,15 +4826,19 @@ async function seqFieldCountsOf(zip: JSZip): Promise<Map<string, number>> {
   const paths = new Set(Object.keys(zip.files).filter(path => /^word\/(?:document|footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(path)));
   for (const path of await relatedPartPaths(zip, 'word/document.xml', ['header', 'footer', 'footnotes', 'endnotes'])) paths.add(path);
   for (const path of paths) {
-    const part = zip.file(path);
+    const part = readsAsText(path) ? zip.file(path) : null;
     if (part) countSeqFields(asUtf8(decodeXml(await part.async('uint8array'))), counts);
   }
   return counts;
 }
 
+/** At most 100 blank lines for any count export stored: the count is the
+ *  file's to say, and a billion would be a gigabyte of line ends */
+const MAX_STORED_BLANK_LINES = 100;
+
 async function extractChunkedCustomProp(data: Uint8Array | JSZip, propPrefix: string): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const strict = propPrefix.endsWith('_');
@@ -4724,7 +4950,9 @@ async function extractIdMappingFromCustomXml(
     if (!parsedJson || typeof parsedJson !== 'object') return null;
     const mapping = new Map<string, string>();
     for (const [numericId, originalId] of Object.entries(parsedJson)) {
-      if (typeof originalId !== 'string' || !originalId) continue;
+      // Each a value export wrote on one line, where import writes it: a
+      // line end of a .docx's own would start a Markdown block of its own
+      if (typeof originalId !== 'string' || !originalId || /[\r\n]/.test(originalId)) continue;
       mapping.set(String(numericId), originalId);
     }
     return mapping.size > 0 ? mapping : null;
@@ -4779,16 +5007,39 @@ export async function extractTableColWidthsMapping(data: Uint8Array | JSZip): Pr
   return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_COL_WIDTHS');
 }
 
+/** `mapping` with only the values `keep` takes, or null if none */
+function keptValues(mapping: Map<string, string> | null, keep: (value: string) => boolean): Map<string, string> | null {
+  if (!mapping) return null;
+  for (const [key, value] of mapping) if (!keep(value)) mapping.delete(key);
+  return mapping.size > 0 ? mapping : null;
+}
+
+/** Whether `value` can go in an HTML comment import writes, as a table's
+ *  number format or font, or a style's name, and not end it there: at -->,
+ *  or at --!>, which the browser reads as an end too */
+function commentSafe(value: string): boolean {
+  return !/--!?>/.test(value);
+}
+
+/** Whether `comment` is one HTML comment, whole, as the browser reads it,
+ *  which ends one at --!> too */
+const isOneComment = (comment: string) => {
+  const piece = htmlPieceAt(comment, 0);
+  return piece.kind === 'comment' && !piece.rest && piece.end === comment.length;
+};
+
+
+
 export async function extractTableDigitsMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGITS');
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGITS'), commentSafe);
 }
 
 export async function extractTableDecimalMarkMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DECIMAL_MARKS');
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DECIMAL_MARKS'), commentSafe);
 }
 
 export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS');
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS'), commentSafe);
 }
 
 /** Each HTML table's HTML before and after it in its block, which Word
@@ -4829,12 +5080,18 @@ export async function extractTableIdentities(data: Uint8Array | JSZip): Promise<
 }
 
 export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Promise<Map<string, string> | null> {
-  return extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES');
+  // Each one embed directive, as export wrote it (after its occurrence's
+  // number and a tab), which import writes as the table's Markdown: nothing
+  // after it, which would be Markdown of the .docx's own
+  return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_EMBED_DIRECTIVES'), raw => {
+    const directive = raw.slice(raw.indexOf('\t') + 1).trim();
+    return parseEmbedDirective(directive) !== null && isOneComment(directive);
+  });
 }
 
 export async function extractDefaultTableColWidths(data: Uint8Array | JSZip): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
   const propertyNodes = findAllDeep(parsed, 'property');
   for (const propNode of propertyNodes) {
@@ -4947,7 +5204,7 @@ export async function extractCustomStyles(data: Uint8Array | JSZip): Promise<Rec
 
 export async function extractListIndent(data: Uint8Array | JSZip): Promise<'tab' | 'spaces' | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -4968,7 +5225,7 @@ export async function extractListIndent(data: Uint8Array | JSZip): Promise<'tab'
 
 export async function extractConsecutiveReplyParaIds(data: Uint8Array | JSZip): Promise<Set<string> | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -4989,7 +5246,7 @@ export async function extractConsecutiveReplyParaIds(data: Uint8Array | JSZip): 
 
 export async function extractFrontmatterBlankLines(data: Uint8Array | JSZip): Promise<number | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5002,7 +5259,7 @@ export async function extractFrontmatterBlankLines(data: Uint8Array | JSZip): Pr
       if (child['vt:lpwstr'] !== undefined) {
         const raw = nodeText(asXmlNodes(child['vt:lpwstr'])).trim();
         const n = parseInt(raw, 10);
-        if (!isNaN(n) && n >= 0) return n;
+        if (!isNaN(n) && n >= 0) return Math.min(n, MAX_STORED_BLANK_LINES);
       }
     }
   }
@@ -5019,7 +5276,7 @@ export async function extractHtmlCommentAfterGapMapping(data: Uint8Array | JSZip
     for (const [key, count] of Object.entries(parsedJson)) {
       const commentIdx = parseInt(key, 10);
       if (isNaN(commentIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
-      mapping.set(commentIdx, count);
+      mapping.set(commentIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -5054,7 +5311,7 @@ export async function extractSentinelGapMapping(data: Uint8Array | JSZip): Promi
     if (!parsed || typeof parsed !== 'object') return null;
     const result: Record<string, number> = {};
     for (const [key, val] of Object.entries(parsed)) {
-      if (typeof val === 'number' && Number.isInteger(val) && val >= 0) result[key] = val;
+      if (typeof val === 'number' && Number.isInteger(val) && val >= 0) result[key] = Math.min(val, MAX_STORED_BLANK_LINES);
     }
     return Object.keys(result).length > 0 ? result : null;
   } catch {
@@ -5096,7 +5353,7 @@ export async function extractFrontmatterLayout(data: Uint8Array | JSZip): Promis
 
 export async function extractExplicitTableFontSize(data: Uint8Array | JSZip): Promise<boolean> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return false;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5110,7 +5367,7 @@ export async function extractExplicitTableFontSize(data: Uint8Array | JSZip): Pr
 
 export async function extractTableBorders(data: Uint8Array | JSZip): Promise<'horizontal' | 'solid' | 'none' | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5148,7 +5405,7 @@ export async function extractBibData(data: Uint8Array | JSZip): Promise<string |
 
 export async function extractBibliographyPath(data: Uint8Array | JSZip): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5169,7 +5426,7 @@ export async function extractBibliographyPath(data: Uint8Array | JSZip): Promise
 
 export async function extractPipeTableMaxLineWidth(data: Uint8Array | JSZip): Promise<number | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5191,7 +5448,7 @@ export async function extractPipeTableMaxLineWidth(data: Uint8Array | JSZip): Pr
 
 export async function extractGridTableMaxLineWidth(data: Uint8Array | JSZip): Promise<number | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
 
   const propertyNodes = findAllDeep(parsed, 'property');
@@ -5213,7 +5470,7 @@ export async function extractGridTableMaxLineWidth(data: Uint8Array | JSZip): Pr
 
 async function extractStringCustomProp(data: Uint8Array | JSZip, propName: string): Promise<string | null> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
-  const parsed = await readZipXml(zip, 'docProps/custom.xml');
+  const parsed = await readCustomPropsXml(zip);
   if (!parsed) return null;
   const propertyNodes = findAllDeep(parsed, 'property');
   for (const propNode of propertyNodes) {
@@ -5362,7 +5619,7 @@ export async function extractBlockquoteGapMapping(data: Uint8Array | JSZip): Pro
     for (const [key, count] of Object.entries(parsedJson)) {
       const groupIdx = parseInt(key, 10);
       if (isNaN(groupIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < -1) continue;
-      mapping.set(groupIdx, count);
+      mapping.set(groupIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -5382,7 +5639,7 @@ export async function extractHtmlCommentGapMapping(data: Uint8Array | JSZip): Pr
     for (const [key, count] of Object.entries(parsedJson)) {
       const commentIdx = parseInt(key, 10);
       if (isNaN(commentIdx) || typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
-      mapping.set(commentIdx, count);
+      mapping.set(commentIdx, Math.min(count, MAX_STORED_BLANK_LINES));
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -5416,11 +5673,18 @@ async function extractNotes(
 
   for (const node of findAllDeep(parsed, tagName)) {
     const id = xmlNumberId(getAttr(node, 'id'));
-    if (!id || id === '-1' || id === '0') continue;
+    if (!id) continue;
 
-    // Skip separator and continuationSeparator types
+    // Word usually assigns -1 and 0 to the separators. Other writers
+    // can use either ID for a normal note. Only the type distinguishes them.
     const noteType = getAttr(node, 'type');
-    if (noteType === 'separator' || noteType === 'continuationSeparator') continue;
+    if (noteType === 'separator' || noteType === 'continuationSeparator' || noteType === 'continuationNotice') {
+      // Its citations are in the file's list too, which the next note's
+      // would read in their place
+      const skipped = node[tagName];
+      if (context?.zoteroCitations.length && Array.isArray(skipped)) citationCounter.idx += extractZoteroCitationsFromParsed(skipped).length;
+      continue;
+    }
 
     const noteChildren = node[tagName];
     if (!Array.isArray(noteChildren)) continue;
@@ -6038,28 +6302,24 @@ const IMAGE_ALT_AFTER = new RunsAfter(indexText('\u0001$\u0001=='), 0, ']', true
  *  own and keeps only its text. A < is escaped, as export would keep a tag's
  *  or comment's Markdown as it is, escapes and all, and a line break, which
  *  would be a soft break's space there, goes as a reference. Each goes in as
- *  a character the text doesn't have, which escapeMarkdownChars reads as text
+ *  a private-use character, which escapeMarkdownChars reads as text
  *  that is no space, as the reference is, and a \ before one, which it
  *  leaves alone, as no punctuation follows, is escaped after. A $ or ==
  *  that the Markdown `after` it could close is escaped too, as export reads
  *  math or a highlight from one in the brackets past their ]. */
 export function imageAltMarkdown(alt: string, after = IMAGE_ALT_AFTER): string {
-  const stands = new Map<string, string>();
-  let next = 0xE000;
-  const standIn = (markdown: string) => {
-    while (alt.includes(String.fromCharCode(next))) next++;
-    const c = String.fromCharCode(next++);
-    stands.set(c, markdown);
-    return c;
-  };
-  const lt = standIn('\\<');
-  const lf = standIn('&#10;');
-  const cr = standIn('&#13;');
-  const escaped = escapeMarkdownChars(alt.replace(/[<\n\r]/g, c => c === '<' ? lt : c === '\n' ? lf : cr), false, after);
-  return escaped.replace(/(\\*)([\uE000-\uF8FF])/g, (match, backslashes: string, c: string) => {
-    const markdown = stands.get(c);
-    if (markdown === undefined) return match;
-    return backslashes + (backslashes.length % 2 === 1 ? '\\' : '') + markdown;
+  // Escaping inserts backslashes but keeps the marks in order. Read
+  // their originals in that order too, including any literal marks.
+  const originals = /[<\n\r\uE000]/g;
+  const escaped = escapeMarkdownChars(alt.replace(/[<\n\r]/g, '\uE000'), false, after);
+  return escaped.replace(/\uE000/g, (mark, at: number) => {
+    const c = originals.exec(alt)![0];
+    if (c === mark) return mark;
+    // Count backslashes only at a mark. Looking for a mark after each
+    // backslash scanned a long run of them once per character.
+    let start = at;
+    while (start > 0 && escaped[start - 1] === '\\') start--;
+    return ((at - start) % 2 ? '\\' : '') + (c === '<' ? '\\<' : c === '\n' ? '&#10;' : '&#13;');
   });
 }
 
@@ -6269,8 +6529,10 @@ function parseNoteBody(
   // As in extractDocumentContent: a tracked paragraph mark, for breakRevision
   let trackedParaMark: { revision: RevisionInfo; target: ContentItem[]; end: number } | undefined;
   // As in extractDocumentContent: the comments whose ranges are open, but
-  // not replies or those without a body
+  // not replies or those without a body, and those that started past the
+  // most, which are read where they end (see MOST_OPEN_COMMENT_RANGES)
   const activeComments = new Set<string>();
+  const narrowed = new Set<string>();
   const commentStartTargetIndex = new Map<string, { target: ContentItem[]; index: number }>();
   // The starts of the ranges that ended, for dropUnshownPageBreaks
   const endedRanges = new Map<string, EndedRange>();
@@ -6318,6 +6580,11 @@ function parseNoteBody(
         } else if (key === 'w:commentRangeStart') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
+            if (!activeComments.has(id) && activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+              narrowed.add(id);
+              context?.narrowedComments?.add(id);
+              continue;
+            }
             activeComments.add(id);
             commentStartTargetIndex.set(id, { target, index: target.length });
             if ((inCitationField && currentCitation) || noterefInfo) resultComments.start(id);
@@ -6325,7 +6592,17 @@ function parseNoteBody(
         } else if (key === 'w:commentRangeEnd') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if ((inCitationField && currentCitation) || noterefInfo) {
+            if (narrowed.delete(id)) {
+              // A point, after the field where it ends in one's result
+              if ((inCitationField && currentCitation) || noterefInfo) {
+                resultComments.start(id);
+                resultComments.end(id);
+              } else {
+                activeComments.add(id);
+                commentStartTargetIndex.set(id, { target, index: target.length });
+                endComment(id, target);
+              }
+            } else if ((inCitationField && currentCitation) || noterefInfo) {
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);
           }
@@ -6417,7 +6694,7 @@ function parseNoteBody(
           // A reference to another note, as export writes one only notes
           // refer to (see convertDocx)
           const noteId = xmlNumberId(getAttr(node, 'id'));
-          if (noteId && noteId !== '0' && noteId !== '-1') {
+          if (noteId) {
             target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
@@ -6438,7 +6715,7 @@ function parseNoteBody(
         // --- Tables ---
         } else if (key === 'w:tbl' && context && !inTableCell) {
           const markBefore = trackedParaMark;
-          const tblChildren = asXmlNodes(node[key]);
+          const tblChildren = tableStructure(asXmlNodes(node[key]));
           const rawRows: Parameters<typeof computeRowspans>[0] = [];
           // Where each cell is, for its table style's parts
           const look = tableLook(tblChildren);
@@ -6689,7 +6966,7 @@ function parseNoteBody(
           }
         } else if (key === 'w:r') {
           let runFormatting = currentFormatting;
-          const runChildren = withCharactersAsText(asXmlNodes(node[key]));
+          const runChildren = withCharactersAsText(runContent(asXmlNodes(node[key])));
           let rPrChildren: XmlNode[] | undefined;
           for (const child of runChildren) {
             if (child['w:rPr']) {
@@ -6852,7 +7129,12 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
         // Extract citation-key (CSL standard field) for round-trip preservation
         if (d['citation-key'] != null) {
           const ck = String(d['citation-key']).trim();
-          if (ck) {
+          // Only a key BibTeX reads whole in an entry's header: one with a
+          // space, a comma, a brace or an @ would end the header early, and
+          // what follows it in a field from a document would be read as
+          // more fields and entries of the .bib import writes. Another gets
+          // a key of its own.
+          if (ck && keptCitationKey(ck)) {
             result.citationKey = ck;
           }
         }
@@ -6938,7 +7220,9 @@ export function generateCitationKey(
   const clean = (s: string) => s.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   const cleanSurname = clean(surname);
   const cleanYear = year.replace(/[^0-9]/g, '');
-  if (format === 'authorYear') { return `${cleanSurname}${cleanYear}`; }
+  // An undated work whose author has no ASCII letters would get an
+  // empty key and disappear from both the citation and the bibliography.
+  if (format === 'authorYear') return cleanSurname + cleanYear || 'unknown';
   if (format === 'numeric') { return ''; }
   const words = title.toLowerCase().match(/\b[a-zA-Z]+\b/g) ?? [];
   const firstWord = words.find(w => !['the', 'a', 'an'].includes(w)) ?? 'unknown';
@@ -6950,15 +7234,35 @@ export function generateCitationKey(
 export function buildCitationKeyMap(
   allCitations: ZoteroCitation[],
   format: CitationKeyFormat = 'authorYearTitle',
+  storedKeys?: ReadonlySet<string>,
+  // The stored entries' keys by the Zotero URI each records (see
+  // generateBibTeX's zotero-uri), whose item a new field may cite again
+  storedKeyByUri?: ReadonlyMap<string, string>,
 ): Map<string, string> {
   const keyMap = new Map<string, string>(); // itemId -> citationKey
+  const items = citedItems(allCitations);
+  // A new field in Word can come before an old one or reuse an uncited
+  // entry's key. Layer 1 keeps that entry verbatim, so a generated key
+  // must not take it. An explicit key still refers to its own entry.
+  const explicit = new Set<string>();
+  if (format !== 'numeric') for (const item of items) if (item.citationKey) explicit.add(item.citationKey);
   const seen = new Set<string>();
+  // The suffix each base key's next probe starts at: those below it are
+  // taken, as keys are never given back, and probing from 2 for each item
+  // of a base key took time in the square of their number
+  const nextSuffix = new Map<string, number>();
   let numericCounter = 1;
 
-  for (const { meta, ids, citationKey } of citedItems(allCitations)) {
+  for (const { meta, ids, citationKey, uris } of items) {
     let key: string;
-    if (format === 'numeric') {
-      key = String(numericCounter++);
+    // A field added in Word that cites an item the stored .bib already has
+    // an entry for, by its URI, cites that entry, not a new one
+    const stored = citationKey ? undefined : [...uris].map(uri => storedKeyByUri?.get(uri)).find(k => k !== undefined && !seen.has(k));
+    if (stored !== undefined) {
+      key = stored;
+    } else if (format === 'numeric') {
+      // Nor one another item took, as a stored entry's key through its URI
+      do { key = String(numericCounter++); } while (seen.has(key) || (key !== citationKey && storedKeys?.has(key)));
     } else if (citationKey && !seen.has(citationKey)) {
       // Prefer stored citation-key from round-trip or Zotero
       key = citationKey;
@@ -6966,8 +7270,9 @@ export function buildCitationKeyMap(
       const surname = getSurname(meta);
       const baseKey = generateCitationKey(surname, meta.year, meta.title, format);
       key = baseKey;
-      let counter = 2;
-      while (seen.has(key)) { key = `${baseKey}${counter++}`; }
+      let counter = nextSuffix.get(baseKey) ?? 2;
+      while (seen.has(key) || explicit.has(key) || storedKeys?.has(key)) { key = baseKey + counter++; }
+      nextSuffix.set(baseKey, counter);
     }
     seen.add(key);
     for (const id of ids) keyMap.set(id, key);
@@ -6982,7 +7287,7 @@ export function buildCitationKeyMap(
  *  Each comes with its fields' identifiers, the first citation key one has,
  *  and the field whose data its key and .bib entry take: the one with the
  *  most, the first of those, as a field can have less, or none. */
-function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata; ids: Set<string>; citationKey?: string }> {
+function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata; ids: Set<string>; citationKey?: string; uris: Set<string> }> {
   // A field's item's names: each of its URIs, else its identifier
   const names = (meta: CitationMetadata) => meta.zoteroUris?.length ? meta.zoteroUris.map(uri => 'uri:' + uri) : [itemIdentifier(meta)];
   // Union-find over the names, which the fields that list two join
@@ -6999,15 +7304,17 @@ function citedItems(citations: ZoteroCitation[]): Array<{ meta: CitationMetadata
     for (const name of [first, ...rest]) if (!parent.has(name)) parent.set(name, name);
     for (const name of rest) parent.set(find(name), find(first));
   }
-  const items = new Map<string, { meta: CitationMetadata; ids: Set<string>; citationKey?: string }>();
+  // uris: every URI the item's fields list, as one may list one another doesn't
+  const items = new Map<string, { meta: CitationMetadata; ids: Set<string>; citationKey?: string; uris: Set<string> }>();
   for (const meta of fields) {
     const root = find(names(meta)[0]);
     const item = items.get(root);
     if (!item) {
-      items.set(root, { meta, ids: new Set([itemIdentifier(meta)]), citationKey: meta.citationKey });
+      items.set(root, { meta, ids: new Set([itemIdentifier(meta)]), citationKey: meta.citationKey, uris: new Set(meta.zoteroUris) });
       continue;
     }
     item.ids.add(itemIdentifier(meta));
+    for (const uri of meta.zoteroUris ?? []) item.uris.add(uri);
     item.citationKey ??= meta.citationKey;
     if (itemDataSize(meta) > itemDataSize(item.meta)) item.meta = meta;
   }
@@ -7160,7 +7467,10 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
 /** A relationship's media target as its path in the package */
 function mediaZipPath(target: string): string {
   const resolved: string[] = [];
-  for (const part of (target.startsWith('word/') ? target : 'word/' + target).split('/')) {
+  // A target from the package's root, as /word/media/image1.png, which some
+  // tools write, is no part's under word/
+  const path = target.startsWith('/') ? target.slice(1) : target.startsWith('word/') ? target : 'word/' + target;
+  for (const part of path.split('/')) {
     if (part === '..') resolved.pop();
     else if (part !== '.') resolved.push(part);
   }
@@ -8009,6 +8319,10 @@ export async function extractDocumentContent(
      *  {==a==}, which export writes as one, and which whitespace decisions
      *  such as dropBlankParagraphText's would count as commented text. */
     commentBodies?: ReadonlySet<string>;
+    /** The comments whose ranges started while MOST_OPEN_COMMENT_RANGES
+     *  were open, each read as a point where its range ends, which import
+     *  warns of */
+    narrowedComments?: Set<string>;
     imageRelationships?: Map<string, string>;
     imageFolder?: string;
     /** The image files the conversion writes, which the notes' images share */
@@ -8023,6 +8337,7 @@ export async function extractDocumentContent(
     /** The last section, by the number of breaks before it, where its landscape page is the template's, which no fence set */
     templatePageSections?: Set<number>;
     customStyles?: Record<string, CustomStyleDef>;
+    storedStyleNames?: Map<string, string>;
     /** The custom styles' names by their IDs, from the styles part, where
      *  there are no customStyles (see customStyleNames) */
     customStyleNames?: ReadonlyMap<string, string>;
@@ -8030,7 +8345,7 @@ export async function extractDocumentContent(
      *  (see StyleLayouts.renamedCustomStyles), whether or not there are
      *  customStyles */
     renamedCustomStyleNames?: ReadonlyMap<string, string>;
-    /** The custom styles whose names in the styles part have a -->, by
+    /** The custom styles whose names in the styles part have a --> or --!>, by
      *  their IDs, which no directive can hold (see lostCustomStyles) */
     unwritableCustomStyles?: ReadonlyMap<string, string>;
     /** The names of the custom styles whose paragraphs lost them, as no
@@ -8064,6 +8379,8 @@ export async function extractDocumentContent(
   const imageRelMap = options?.imageRelationships ?? new Map<string, string>();
   const imageFolder = options?.imageFolder ?? '';
   const styleLayouts = options?.styleLayouts ?? await parseStyleLayouts(zip);
+  const styleReading = options?.customStyles && !options.storedStyleNames
+    ? { ...options, storedStyleNames: storedStyleNames(options.customStyles) } : options ?? {};
   useBuiltInStyleIds(parsed, styleLayouts.builtInIds);
   const imageFiles: ImageFiles = options?.imageFiles ?? { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
 
@@ -8073,8 +8390,10 @@ export async function extractDocumentContent(
   const content: ContentItem[] = [];
   const captionParagraphs = new Map<ContentItem, CaptionParagraph>();
   // The comments whose ranges are open, but not replies or those without a
-  // body (see commentBodies)
+  // body (see commentBodies), and those that started past the most, which
+  // are read where they end (see MOST_OPEN_COMMENT_RANGES)
   const activeComments = new Set<string>();
+  const narrowed = new Set<string>();
   const commentStartTargetIndex = new Map<string, { target: ContentItem[], index: number }>();
   // The starts of the ranges that ended, for dropUnshownPageBreaks
   const endedRanges = new Map<string, EndedRange>();
@@ -8382,6 +8701,11 @@ export async function extractDocumentContent(
         } else if (key === 'w:commentRangeStart') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
+            if (!activeComments.has(id) && activeComments.size >= MOST_OPEN_COMMENT_RANGES) {
+              narrowed.add(id);
+              options?.narrowedComments?.add(id);
+              continue;
+            }
             activeComments.add(id);
             commentStartTargetIndex.set(id, { target, index: target.length });
             if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) resultComments.start(id);
@@ -8389,20 +8713,24 @@ export async function extractDocumentContent(
         } else if (key === 'w:commentRangeEnd') {
           const id = xmlNumberId(getAttr(node, 'id'));
           if (hasRange(id)) {
-            if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
+            if (narrowed.delete(id)) {
+              // A point, after the field where it ends in one's result
+              if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
+                resultComments.start(id);
+                resultComments.end(id);
+              } else {
+                activeComments.add(id);
+                commentStartTargetIndex.set(id, { target, index: target.length });
+                endComment(id, target);
+              }
+            } else if ((inCitationField && currentCitation) || (inNoterefField && noterefInfo)) {
               if (resultComments.end(id)) activeComments.delete(id);
             } else endComment(id, target);
           }
-        } else if (key === 'w:footnoteReference') {
+        } else if (key === 'w:footnoteReference' || key === 'w:endnoteReference') {
           const noteId = xmlNumberId(getAttr(node, 'id'));
-          if (noteId && noteId !== '0' && noteId !== '-1') {
-            target.push({ type: 'footnote_ref', noteId, noteKind: 'footnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
-              ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
-          }
-        } else if (key === 'w:endnoteReference') {
-          const noteId = xmlNumberId(getAttr(node, 'id'));
-          if (noteId && noteId !== '0' && noteId !== '-1') {
-            target.push({ type: 'footnote_ref', noteId, noteKind: 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
+          if (noteId) {
+            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
         } else if (key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) {
@@ -8418,7 +8746,7 @@ export async function extractDocumentContent(
           currentLink = prevLink;
         } else if (key === 'w:tbl' && !inTableCell) {
           const markBefore = trackedParaMark;
-          const tblChildren = asXmlNodes(node[key]);
+          const tblChildren = tableStructure(asXmlNodes(node[key]));
           const rawRows: Parameters<typeof computeRowspans>[0] = [];
           // Where each cell is, for its table style's parts
           const look = tableLook(tblChildren);
@@ -8476,7 +8804,7 @@ export async function extractDocumentContent(
         } else if (key === 'w:r') {
           // Process run - extract formatting from w:rPr
           let runFormatting = currentFormatting;
-          const runChildren = withCharactersAsText(asXmlNodes(node[key]));
+          const runChildren = withCharactersAsText(runContent(asXmlNodes(node[key])));
           let rPrChildren: XmlNode[] | undefined;
           for (const child of runChildren) {
             if (child['w:rPr']) {
@@ -8601,7 +8929,11 @@ export async function extractDocumentContent(
                   const lineRule = getAttr(spacingNode, 'lineRule');
                   const pBdrChildren = asXmlNodes(pBdrNode['w:pBdr']);
                   const hasLeftBorder = pBdrChildren.some((c) => c['w:left'] !== undefined);
-                  if (xmlTwips(lineVal, true) === 1 && lineRule === 'exact' && hasLeftBorder) {
+                  // Word can leave the spacer's formatting on an edited
+                  // paragraph. Keep its content, comment ranges and breaks.
+                  if (xmlTwips(lineVal, true) === 1 && lineRule === 'exact' && hasLeftBorder
+                      && !paragraphCarriesContent(paraChildren) && !holdsCommentRange(paraChildren)
+                      && !pPrChildren.some(c => c['w:sectPr'] !== undefined)) {
                     isSpacerParagraph = true;
                     break;
                   }
@@ -8652,7 +8984,7 @@ export async function extractDocumentContent(
               alertType = parseAlertType(pPrChildren);
               isCodeBlock = parseCodeBlockStyle(pPrChildren);
               generatedListContinuation = parseListContinuationStyle(pPrChildren);
-              customStyle = readCustomStyle(pPrChildren, options ?? {});
+              customStyle = readCustomStyle(pPrChildren, styleReading);
               paragraphLeftIndentTwips = parseParagraphLeftIndentTwips(pPrChildren);
               spacerShaped = pPrChildren.length === 1 && pPrChildren[0]['w:spacing'] !== undefined
                 && Object.keys(pPrChildren[0][':@'] ?? {}).join() === '@_w:after' && xmlTwips(getAttr(pPrChildren[0], 'after')) === 0;
@@ -9027,7 +9359,7 @@ function captionParagraphOf(paraChildren: XmlNode[]): CaptionParagraph | undefin
         style = getAttr(node, 'val') === 'Caption';
       } else if (key === 'w:t') {
         text(nodeText(children));
-      } else if (key in RUN_CHARACTERS) {
+      } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
         text(RUN_CHARACTERS[key]);
       } else if (key === 'w:fldChar') {
         const type = getAttr(node, 'fldCharType');
@@ -9436,13 +9768,21 @@ function readCaptions(
 
   // Their labels, and the captions' paragraphs out, from the last
   const used = new Set<string>();
+  // The suffix to try first for each label, past those used already, as
+  // trying each from -2 for each of n captions of one label took n² / 2
+  const nextSuffix = new Map<string, number>();
   const labelOf = (candidate: Candidate, n: number, prefix: 'fig' | 'tbl'): string => {
     const pattern = prefix === 'fig' ? FIGURE_LABEL_RE : TABLE_LABEL_RE;
     let label = candidate.paragraph.bookmarks.map(name => labelsByBookmark?.get(name) ?? labelOfBookmark(name))
       .find((found): found is string => found !== undefined && pattern.test(found));
     label ??= captionSlug(candidate.caption.map(item => item.type === 'text' ? item.text : ' ').join(''), n + 1, prefix);
     const base = label;
-    for (let k = 2; used.has(label); k++) label = base + '-' + k;
+    if (used.has(label)) {
+      let k = nextSuffix.get(base) ?? 2;
+      for (; used.has(base + '-' + k); k++);
+      label = base + '-' + k;
+      nextSuffix.set(base, k + 1);
+    }
     used.add(label);
     return label;
   };
@@ -10753,9 +11093,12 @@ function isSubstitutionItem(item: ContentItem | undefined): item is Substitution
   return !!item && (item.type === 'text' || item.type === 'citation' || item.type === 'math' || item.type === 'footnote_ref');
 }
 
-/** A note reference as Markdown, under the label import assigned its note. */
+/** A note reference as Markdown, under the label import assigned its note,
+ *  or, for a reference to no note, its Word ID with each character a label
+ *  can't hold (see footnoteRefAt) as _, so no markup or HTML comes of it,
+ *  in text or in an HTML cell */
 function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabels?: Map<string, string>): string {
-  return '[^' + (noteLabels?.get(item.noteKind + ':' + item.noteId) ?? item.noteId) + ']';
+  return '[^' + (noteLabels?.get(item.noteKind + ':' + item.noteId) ?? (item.noteId.replace(/[^a-zA-Z0-9_-]/g, '_') || '_')) + ']';
 }
 
 /** A citation as Markdown, its keys in brackets, as export reads it there
@@ -12729,7 +13072,7 @@ function renderInlineRangeWithIds(
   comments: Map<string, Comment>,
   opts?: InlineRangeOpts,
   commentIdRemap?: Map<string, string>,
-  emittedIdCommentBodies?: Set<string>,
+  emittedIdCommentBodies?: EmittedCommentBodies,
   noteLabels?: Map<string, string>,
   imageFormatMapping?: Map<string, string>,
   timezone?: string,
@@ -13048,15 +13391,15 @@ function renderInlineRangeWithIds(
 
 /**
  * A cell paragraph's text items as the HTML of a <p>, or undefined if it
- * holds what a cell can't: a cell takes HTML formatting only (see HTML
- * Tables in the specification), so a comment, a tracked change, a
- * highlight, a citation, a note, math or an image would export as literal
+ * holds what a cell can't: a cell takes HTML formatting and note references
+ * (see HTML Tables in the specification), so a comment, a tracked change,
+ * a highlight, a citation, math or an image would export as literal
  * text. Whitespace HTML collapses or trims is written as references. An HTML
  * comment, which a cell hides, stays one.
  */
-function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
+function renderHtmlCellParagraph(items: ContentItem[], noteLabels?: Map<string, string>): string | undefined {
   type TextItem = Extract<ContentItem, { type: 'text' }>;
-  type TextPiece = { text: string; item: TextItem; html: string; raw?: boolean; br?: boolean };
+  type TextPiece = { text: string; item: TextItem; html: string; note?: boolean; raw?: boolean; br?: boolean };
   // The paragraph's text, with each line break as the item it's in, but
   // one in formatting Word shows on it, which goes in that as a piece of
   // its own (`br`, see showsOnBreak)
@@ -13076,6 +13419,13 @@ function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
       pieces.push({ text: '', item: { type: 'text', text: '', commentIds: item.commentIds, formatting: DEFAULT_FORMATTING }, html, raw: true });
       continue;
     }
+    if (item.type === 'footnote_ref' && !item.revision && !item.commentIds.size && !item.formatting?.highlight) {
+      // A reference counts as visible text for whitespace and belongs to
+      // its hyperlink, but its brackets must survive the escaping below.
+      const text = footnoteRefText(item, noteLabels);
+      pieces.push({ text, html: text, note: true, item: { ...item, type: 'text', text, formatting: DEFAULT_FORMATTING } });
+      continue;
+    }
     if (item.type !== 'text' || item.revision || item.commentIds.size > 0 || item.formatting.highlight) return undefined;
     item.text.split('\\\n').forEach((text, k) => {
       if (k > 0) pieces.push(showsOnBreak(item.formatting) ? { text: '', item, html: '<br>', br: true } : { lineBreak: item });
@@ -13092,7 +13442,7 @@ function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
     let at = 0;
     for (const piece of line) {
       const html = characters.slice(at, at += piece.text.length).join('');
-      if (!piece.raw) piece.html = html;
+      if (!piece.raw && !piece.note) piece.html = html;
     }
     k = end;
   }
@@ -13184,7 +13534,11 @@ function renderHtmlCellParagraph(items: ContentItem[]): string | undefined {
  *  substitution's sides there as they do the rest of its CriticMarkup. */
 function htmlLineCharacters(line: string, endsParagraph = false): string[] {
   const lead = /^[ \t\u00a0]*/.exec(line)![0].length;
+  // Word text like [^n] must stay text, even when it came from a <pre>.
+  // A literal backslash before a real reference must not escape it.
   const characters = line.split('').map((c, i) => c === '&' ? '&amp;'
+    : c === '[' && footnoteRefAt(line, i) ? '&#91;'
+    : c === '\\' && line.startsWith('[^', i + 1) ? '&#92;'
     : c === '<' ? (line.startsWith('<}', i + 1) || line[i - 1] === '<' && line[i + 1] === '}' ? c : '&lt;')
       : c === '>' ? (line[i - 1] === '~' || line[i - 1] === '{' && line[i + 1] === '>' || line.startsWith('{>', i - 2) ? c : '&gt;')
         : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
@@ -13291,7 +13645,7 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
             ? { ...item, formatting: { ...item.formatting, bold: false } }
             : item)
           : runs, true), false);
-        const html = renderHtmlCellParagraph(items);
+        const html = renderHtmlCellParagraph(items, renderOpts?.noteLabels);
         if (html !== undefined) {
           paragraphs.push(html);
           continue;
@@ -13410,7 +13764,12 @@ function tableHtmlAroundIndex(mapping: Map<string, [string, string, string, stri
   return index;
 }
 
-type RenderOpts = { alwaysUseCommentIds?: boolean; commentIdRemap?: Map<string, string>; forceIdCommentIds?: Set<string>; emittedIdCommentBodies?: Set<string>; noteLabels?: Map<string, string>; imageFormatMapping?: Map<string, string>; noteImageFormatMapping?: Map<string, string>; tableFormatMapping?: Map<string, string>; pipeTableAlignedMapping?: Map<string, string>; gridSourceColWidthsMapping?: Map<string, string>; tableFontSizeMapping?: Map<string, string>; tableFontMapping?: Map<string, string>; tableColWidthsMapping?: Map<string, string>; tableDigitsMapping?: Map<string, string>; tableDecimalMarkMapping?: Map<string, string>; tableDigitGroupingMapping?: Map<string, string>; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]>; tablesWrittenAt?: (number | undefined)[]; usedTableHtmlAround?: Set<string>; tablesAlike?: Map<string, number>; tablesAlikeRendered?: Map<string, number>; landscapeTableIndices?: Set<number>; portraitTableIndices?: Set<number>; embedDirectiveMapping?: Map<string, string>; timezone?: string; breaks?: boolean; openIdComments?: Set<string>; lastCommentItem?: Map<string, ContentItem>; htmlCells?: boolean; cellRangeComments?: Set<string>; aroundTable?: { open: Set<string>; lastItems?: Map<string, ContentItem> }; tableSizeHp?: number; tableFontName?: string };
+interface EmittedCommentBodies {
+  has(id: string): boolean;
+  add(id: string): void;
+}
+
+type RenderOpts = { alwaysUseCommentIds?: boolean; commentIdRemap?: Map<string, string>; forceIdCommentIds?: Pick<Set<string>, 'has'>; emittedIdCommentBodies?: EmittedCommentBodies; noteLabels?: Map<string, string>; imageFormatMapping?: Map<string, string>; noteImageFormatMapping?: Map<string, string>; tableFormatMapping?: Map<string, string>; pipeTableAlignedMapping?: Map<string, string>; gridSourceColWidthsMapping?: Map<string, string>; tableFontSizeMapping?: Map<string, string>; tableFontMapping?: Map<string, string>; tableColWidthsMapping?: Map<string, string>; tableDigitsMapping?: Map<string, string>; tableDecimalMarkMapping?: Map<string, string>; tableDigitGroupingMapping?: Map<string, string>; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]>; tablesWrittenAt?: (number | undefined)[]; usedTableHtmlAround?: Set<string>; tablesAlike?: Map<string, number>; tablesAlikeRendered?: Map<string, number>; landscapeTableIndices?: Set<number>; portraitTableIndices?: Set<number>; embedDirectiveMapping?: Map<string, string>; timezone?: string; breaks?: boolean; openIdComments?: Set<string>; lastCommentItem?: Map<string, ContentItem>; htmlCells?: boolean; cellRangeComments?: Set<string>; aroundTable?: { open: Set<string>; lastItems?: Map<string, ContentItem> }; tableSizeHp?: number; tableFontName?: string };
 
 /**
  * The ranges of comments over more than one paragraph (see
@@ -13451,9 +13810,19 @@ function tableCommentRanges(rows: TableRow[], renderOpts?: RenderOpts): Map<stri
  * empty cell's too, and changes only the ranges that end in that cell, as
  * a table can have a range in each of thousands of rows.
  */
-function cellCommentRanges(rows: TableRow[], renderOpts?: RenderOpts): { renderOpts?: RenderOpts; cell: () => void } {
+function cellCommentRanges(rows: TableRow[], renderOpts?: RenderOpts) {
+  // Keep only the bodies this layout would add. A failed attempt leaves
+  // them for the next layout. Copying all earlier IDs here, and the
+  // document's forced IDs below, made many annotated tables quadratic.
+  const emitted = renderOpts?.emittedIdCommentBodies;
+  const pending = new Set<string>();
+  const commit = () => { for (const id of pending) emitted?.add(id); };
+  const options: RenderOpts = emitted ? { ...renderOpts, emittedIdCommentBodies: {
+    has: id => pending.has(id) || emitted.has(id),
+    add: id => pending.add(id),
+  } } : renderOpts ?? {};
   const ranges = tableCommentRanges(rows, renderOpts);
-  if (ranges.size === 0) return { renderOpts, cell: () => {} };
+  if (ranges.size === 0) return { renderOpts: options, cell: () => {}, commit };
   // An item no cell holds, which a range's last item is till its last cell,
   // so the range stays open past each cell before it (see
   // renderInlineRangeWithIds)
@@ -13471,7 +13840,11 @@ function cellCommentRanges(rows: TableRow[], renderOpts?: RenderOpts): { renderO
   const open = new Set([...renderOpts?.aroundTable?.open ?? []].filter(id => ranges.has(id)));
   let at = 0;
   return {
-    renderOpts: { ...renderOpts, forceIdCommentIds: new Set([...renderOpts?.forceIdCommentIds ?? [], ...ranges.keys()]), openIdComments: open, lastCommentItem, aroundTable: undefined },
+    renderOpts: {
+      ...options, openIdComments: open, lastCommentItem, aroundTable: undefined,
+      forceIdCommentIds: { has: (id: string) => ranges.has(id) || !!renderOpts?.forceIdCommentIds?.has(id) },
+    },
+    commit,
     cell: () => {
       for (const id of endIn.get(at++) ?? []) lastCommentItem.delete(id);
     },
@@ -13504,6 +13877,26 @@ function commentsOpenAfterTable(rows: TableRow[], open: Set<string>, renderOpts?
  * one pass so that renderInlineSegment side-effects (e.g. emittedIdCommentBodies)
  * are not duplicated.
  */
+/** Whether padding each row to the table's widest, as a pipe or grid table
+ *  does, would write far more cells than the table has, as a row of
+ *  thousands of cells over thousands of rows of one does: an 18 KB .docx
+ *  took 1.9 GB so. Such a table goes as HTML, which writes the cells it
+ *  has */
+export function paddingOutgrowsCells(rows: { cells: unknown[] }[], numCols: number): boolean {
+  let cells = 0;
+  for (const row of rows) cells += row.cells.length;
+  // A million padded cells take about 250 MB; a table of tens of columns
+  // over thousands of rows of fewer cells, which the grid's padding holds,
+  // keeps its form, and its notes, which an HTML cell holds as text
+  return rows.length * numCols > 1_000_000 + 4 * cells;
+}
+
+/** The most characters a table's lines may take padded to its columns'
+ *  widths: each line is padded to the widest cell in each column, so one
+ *  long cell over thousands of short rows would pad every row to its width.
+ *  A table past it is written unaligned, or as HTML, neither of which pads */
+export const MAX_PADDED_TABLE_CHARS = 64_000_000;
+
 function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {
   if (maxLineWidth <= 0) return null;
   const rows = table.rows;
@@ -13519,25 +13912,15 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
   }
 
   const numCols = maxOf(rows.map(r => r.cells.length));
+  // A row of n cells is at least 3n + 1 characters wide, | and a space on
+  // each side of each, whose width it checks after it renders every cell
+  if (3 * numCols + 1 > maxLineWidth || paddingOutgrowsCells(rows, numCols)) return null;
 
   // GFM pipe tables have exactly one header row (the first), which export
   // makes the Word table's header, in bold. Bail out if the DOCX marks no
   // row as header, more than one, or a row but the first.
   const explicitHeaderRows = rows.reduce((n, r) => n + (r.isHeader ? 1 : 0), 0);
   if (explicitHeaderRows !== 1 || !rows[0].isHeader) return null;
-
-  // Snapshot emittedIdCommentBodies so we can restore on fallback.
-  // renderInlineSegment marks deferred comment bodies as emitted; if we
-  // bail out after rendering (newline or width), the HTML path must be
-  // able to re-render them.
-  const emittedSnapshot = renderOpts?.emittedIdCommentBodies
-    ? new Set(renderOpts.emittedIdCommentBodies) : undefined;
-  const rollback = () => {
-    if (emittedSnapshot && renderOpts?.emittedIdCommentBodies) {
-      renderOpts.emittedIdCommentBodies.clear();
-      for (const v of emittedSnapshot) renderOpts.emittedIdCommentBodies.add(v);
-    }
-  };
 
   // Render all cell contents (single pass — side effects happen here)
   const rendered: { text: string; deferred: string[] }[][] = [];
@@ -13569,7 +13952,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
           from = start;
         }
         text += r.text.slice(from);
-        if (text.includes('\n')) { rollback(); return null; }
+        if (text.includes('\n')) return null;
         // Comments that start the cell, as a paragraph's (see
         // withoutLeadingCommentSpace), which its line reads inline, as
         // after text
@@ -13597,7 +13980,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
     for (const c of rowCells) {
       width += 1 + getDisplayWidth(c.text) + 1 + 1; // space + content + space + |
     }
-    if (width > maxLineWidth) { rollback(); return null; }
+    if (width > maxLineWidth) return null;
   }
 
   // A column's alignment as colons at the ends of its dashes
@@ -13614,7 +13997,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
   // and 3 chars around them
   let separatorWidth = 1;
   for (let ci = 0; ci < numCols; ci++) separatorWidth += dashes(ci, 3).length + 3;
-  if (separatorWidth > maxLineWidth) { rollback(); return null; }
+  if (separatorWidth > maxLineWidth) return null;
 
   // Build pipe table lines
   const lines: string[] = [];
@@ -13630,6 +14013,8 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
         if (w > colWidths[ci]) colWidths[ci] = w;
       }
     }
+    // Unaligned where padding would take more than MAX_PADDED_TABLE_CHARS
+    if (colWidths.reduce((sum, w) => sum + w + 3, 1) * (rendered.length + 1) > MAX_PADDED_TABLE_CHARS) colWidths = undefined;
   }
 
   const formatPipeRow = (cells: { text: string; deferred: string[] }[]): string => {
@@ -13670,6 +14055,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
     for (const c of rowCells) pushAll(deferredAll, c.deferred);
   }
 
+  ranges.commit();
   let result = lines.join('\n');
   if (deferredAll.length > 0) {
     // A line right after the table could read as part of it
@@ -13769,6 +14155,10 @@ function cellsTakeNoRanges(table: TableItem, renderOpts: RenderOpts, tableIndex:
     || !!renderOpts.embedDirectiveMapping?.get(String(tableIndex));
 }
 
+/** The most a grid table's stored source widths pad each of its lines by
+ *  past its cells' own widths (see tryRenderGridTable) */
+const MAX_GRID_SOURCE_PADDING = 1000;
+
 function tryRenderGridTable(
   table: { rows: TableRow[] },
   comments: Map<string, Comment>,
@@ -13783,16 +14173,7 @@ function tryRenderGridTable(
   if (!gridHoldsTableShape(rows)) return null;
 
   const numCols = maxOf(rows.map(r => r.cells.length));
-
-  // Snapshot emittedIdCommentBodies for rollback
-  const emittedSnapshot = renderOpts?.emittedIdCommentBodies
-    ? new Set(renderOpts.emittedIdCommentBodies) : undefined;
-  const rollback = () => {
-    if (emittedSnapshot && renderOpts?.emittedIdCommentBodies) {
-      renderOpts.emittedIdCommentBodies.clear();
-      for (const v of emittedSnapshot) renderOpts.emittedIdCommentBodies.add(v);
-    }
-  };
+  if (paddingOutgrowsCells(rows, numCols)) return null;
 
   // Render all cells: a cell's line breaks → multiple lines
   const rendered: { lines: string[]; deferred: string[] }[][] = [];
@@ -13872,16 +14253,6 @@ function tryRenderGridTable(
     // sourceColWidths are inner widths (between +...+), which include 2 padding spaces;
     // colWidths here are content widths (the renderer adds padding), so subtract 2.
     const colWidths: number[] = Array(numCols).fill(3);
-    let validSourceWidths = false;
-    if (sourceColWidths && sourceColWidths.length === numCols) {
-      validSourceWidths = sourceColWidths.every(w => Number.isFinite(w) && w >= 0);
-    }
-    if (validSourceWidths) {
-      for (let c = 0; c < numCols; c++) {
-        const contentWidth = sourceColWidths![c] - 2;
-        if (contentWidth > colWidths[c]) colWidths[c] = contentWidth;
-      }
-    }
     for (const rowCells of rendered) {
       for (let c = 0; c < numCols; c++) {
         for (const line of rowCells[c].lines) {
@@ -13890,12 +14261,25 @@ function tryRenderGridTable(
         }
       }
     }
+    // The source's widths where wider, unless they pad each line by more
+    // than MAX_GRID_SOURCE_PADDING: a .docx stores them, and one of a
+    // billion would pad every line of the table with it
+    if (sourceColWidths && sourceColWidths.length === numCols && sourceColWidths.every(w => Number.isFinite(w) && w >= 0)) {
+      const padding = colWidths.reduce((sum, w, c) => sum + Math.max(0, sourceColWidths[c] - 2 - w), 0);
+      if (padding <= MAX_GRID_SOURCE_PADDING) {
+        for (let c = 0; c < numCols; c++) colWidths[c] = Math.max(colWidths[c], sourceColWidths[c] - 2);
+      }
+    }
 
     // Check width limit (separator line is always the widest)
     if (maxLineWidth !== undefined && Number.isFinite(maxLineWidth)) {
       const totalWidth = colWidths.reduce((s, w) => s + w + 3, 1);
       if (totalWidth > maxLineWidth) return null;
     }
+    // Every line is as wide as the separator: HTML, where they'd take more
+    // than MAX_PADDED_TABLE_CHARS
+    const lineCount = rendered.reduce((n, rowCells) => n + 1 + maxOf(rowCells.map(cell => cell.lines.length)), 1);
+    if (colWidths.reduce((s, w) => s + w + 3, 1) * lineCount > MAX_PADDED_TABLE_CHARS) return null;
 
     // Build separator line; each column's alignment goes as colons at the
     // ends of its line under the header, or the top line without one
@@ -13936,7 +14320,6 @@ function tryRenderGridTable(
       }
     }
 
-    // If something went wrong with rendering, rollback
     return lines.length <= 2 ? null : lines;
   };
 
@@ -13955,11 +14338,9 @@ function tryRenderGridTable(
   // written is padded by characters, which does (see gridLineCells)
   let lines = layOut(getDisplayWidth);
   if (lines && !readsBack(lines)) lines = layOut(text => text.length);
-  if (!lines || !readsBack(lines)) {
-    rollback();
-    return null;
-  }
+  if (!lines || !readsBack(lines)) return null;
 
+  ranges.commit();
   let result = lines.join('\n');
   if (deferredAll.length > 0) {
     // A line right after the table could read as part of it
@@ -14048,7 +14429,7 @@ function buildTableDirectivePrefix(
     const font = tableFontName(renderOpts, tableIndex, shown.textFont);
     if (fontSize) fontPrefix += '<!-- table-font-size: ' + fontSize + ' -->\n';
     if (font) {
-      if (font.includes('-->')) {
+      if (!commentSafe(font)) {
         commentUnsafeFont = true;
       } else {
         fontPrefix += '<!-- table-font: ' + font + ' -->\n';
@@ -14056,7 +14437,7 @@ function buildTableDirectivePrefix(
     }
     const colWidths = renderOpts.tableColWidthsMapping?.get(String(tableIndex));
     if (colWidths) {
-      if (colWidths.includes('-->')) {
+      if (!commentSafe(colWidths)) {
         commentUnsafeFont = true;
       } else {
         fontPrefix += '<!-- table-col-widths: ' + colWidths + ' -->\n';
@@ -14248,7 +14629,7 @@ function asImportedParagraph(markdown: string): string {
     // As import reads one export hid between zero-width spaces, which it
     // couldn't embed
     else if (run.type === 'image' && run.imageSource !== undefined) {
-      items.push({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown: run.imageSource + '\u200B' });
+      items.push({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown: imageSourceText(run) + '\u200B' });
     } else return markdown;
   }
   if (items.length === 0) return markdown;
@@ -14669,7 +15050,7 @@ function renderTableOrFallback(
 }
 
 const PARAGRAPH_CONTENT_ELEMENTS = new Set([
-  'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', 'w:tab', 'w:br',
+  'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', ...Object.keys(RUN_CHARACTERS), 'w:br', 'w:cr',
   'w:footnoteReference', 'w:endnoteReference', 'w:fldChar', 'w:fldSimple',
 ]);
 const PARAGRAPH_TEXT_ELEMENTS = new Set(['w:t', 'w:delText', 'w:instrText']);
@@ -14804,7 +15185,7 @@ function* listBlockPlaces(content: ContentItem[]): Generator<[ParaItem, number, 
  *  items, and the spacers around code blocks, tables and quotes taken out.
  *  Returns the quotes' spacing the spacers gave. Export repeats it on its
  *  own document (see listPlacesOf) */
-function structureBody(content: ContentItem[], blockquotePlaces: Map<number, BlockquotePlace> | null): ReturnType<typeof annotateStructuralParagraphMetadata> {
+export function structureBody(content: ContentItem[], blockquotePlaces: Map<number, BlockquotePlace> | null): ReturnType<typeof annotateStructuralParagraphMetadata> {
   // A task item is a list item, which the code block's spacer goes before
   markTaskListItems(content);
   dropCodeBlockSeparators(content);
@@ -14812,10 +15193,7 @@ function structureBody(content: ContentItem[], blockquotePlaces: Map<number, Blo
   const derived = annotateStructuralParagraphMetadata(content, blockquotePlaces);
   // Spacer markers have served their sole purpose as grouping boundaries; remove
   // them before all later structural scans and Markdown rendering.
-  for (let i = content.length - 1; i >= 0; i--) {
-    const item = content[i];
-    if (item.type === 'para' && item.isBlockquoteSpacer) content.splice(i, 1);
-  }
+  retainContent(content, item => item.type !== 'para' || !item.isBlockquoteSpacer);
   return derived;
 }
 
@@ -14826,7 +15204,8 @@ function structureBody(content: ContentItem[], blockquotePlaces: Map<number, Blo
  *  where a template's styles number paragraphs, as import reads the blocks
  *  then by Word's numbering, and keys its records of the lists by them */
 export async function listPlacesOf(zip: JSZip, paraIds: ReadonlySet<string>): Promise<Map<string, [number, number]>> {
-  const { zoteroCitations, keyMap, options, blockquotePlaces } = await documentContentInputs(zip);
+  const { zoteroCitations, allCitations, options, blockquotePlaces } = await documentContentInputs(zip);
+  const keyMap = buildCitationKeyMap(allCitations);
   const { content } = await extractDocumentContent(zip, zoteroCitations, keyMap, { ...options, paraIdsOf: paraIds });
   structureBody(content, blockquotePlaces);
   const places = new Map<string, [number, number]>();
@@ -15064,6 +15443,17 @@ function codeBlockFence(content: ContentItem[], start: number, lang: string): { 
   return { block: fence + (lang.startsWith(fenceChar) ? ' ' : '') + lang + '\n' + codeLines.join('\n') + '\n' + fence, end: i };
 }
 
+/** Remove spacers in one pass, without moving the remaining document
+ *  once per spacer. At index i the items after it are still in place. */
+function retainContent(content: ContentItem[], keep: (item: ContentItem, i: number) => boolean): void {
+  let out = 0;
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
+    if (keep(item, i)) content[out++] = item;
+  }
+  content.length = out;
+}
+
 /**
  * Export spaces a code block from what follows with an empty paragraph. A
  * plain paragraph after it fills that paragraph with its text; a heading,
@@ -15074,25 +15464,23 @@ function codeBlockFence(content: ContentItem[], start: number, lang: string): { 
  */
 function dropCodeBlockSeparators(content: ContentItem[]): void {
   let afterCodeBlock = false;
-  for (let i = 0; i < content.length; i++) {
-    const item = content[i];
+  retainContent(content, (item, i) => {
     if (item.type !== 'para') {
       // Only the code block's own text keeps it the last block
       if (item.type !== 'text') afterCodeBlock = false;
-      continue;
+      return true;
     }
     const next = content[i + 1];
     if (afterCodeBlock && item.spacerShaped && isPlainEmptyParagraph(item) && item.emptyParagraphCount === 1
         && next?.type === 'para' && (next.headingLevel || next.listMeta || next.horizontalRule)) {
       // One of spaces and tabs alone, which export numbered, still counts
       if (item.blankParagraphs) next.blankParagraphs = (next.blankParagraphs ?? 0) + item.blankParagraphs;
-      content.splice(i, 1);
-      i--;
       afterCodeBlock = false;
-      continue;
+      return false;
     }
     afterCodeBlock = !!item.isCodeBlock;
-  }
+    return true;
+  });
 }
 
 /**
@@ -15105,14 +15493,17 @@ function dropCodeBlockSeparators(content: ContentItem[]): void {
  * the next paragraph's (see blankParagraphs).
  */
 function dropTableSeparators(content: ContentItem[], plain: (item: Extract<ContentItem, { type: 'para' }>) => boolean): void {
-  for (let i = 1; i + 1 < content.length; i++) {
-    const item = content[i];
-    if (content[i - 1].type === 'table' && content[i + 1].type === 'table' && item.type === 'para' && plain(item)) {
-      const next = item.blankParagraphs ? content.slice(i + 1).find(after => after.type === 'para') : undefined;
-      if (next?.type === 'para') next.blankParagraphs = (next.blankParagraphs ?? 0) + item.blankParagraphs!;
-      content.splice(i, 1);
+  let blanks = 0;
+  retainContent(content, (item, i) => {
+    if (item.type !== 'para') return true;
+    if (content[i - 1]?.type === 'table' && content[i + 1]?.type === 'table' && plain(item)) {
+      blanks += item.blankParagraphs ?? 0;
+      return false;
     }
-  }
+    if (blanks) item.blankParagraphs = (item.blankParagraphs ?? 0) + blanks;
+    blanks = 0;
+    return true;
+  });
 }
 
 /** Whether export numbers a paragraph of this kind among the body's, for
@@ -15216,7 +15607,7 @@ function inferListContinuationForBlockquote(
     if (adjustedIndent < unit || adjustedIndent % unit !== 0) continue;
     const inferredLevel = adjustedIndent / unit;
     if (!Number.isInteger(inferredLevel) || inferredLevel < 1) continue;
-    return { blockquoteLevel: inferredLevel, listContinuation: continuationOf(context, listContexts) };
+    return { blockquoteLevel: Math.min(MAX_BLOCKQUOTE_LEVEL, inferredLevel), listContinuation: continuationOf(context, listContexts) };
   }
 
   return fallback;
@@ -15231,9 +15622,11 @@ function recordedBlockquotePlace(
 ): { blockquoteLevel: number; listContinuation?: ListContinuation } | undefined {
   const unit = item.blockquoteIndentUnitTwips;
   if (unit === undefined || item.paragraphLeftIndentTwips !== unit * level + 720 * listLevel) return undefined;
-  if (listLevel === 0) return { blockquoteLevel: level };
+  // As deep as an indent can make it (see MAX_BLOCKQUOTE_LEVEL)
+  const quoteLevel = Math.min(MAX_BLOCKQUOTE_LEVEL, level);
+  if (listLevel === 0) return { blockquoteLevel: quoteLevel };
   const context = listContexts.get(listLevel - 1);
-  return context && { blockquoteLevel: level, listContinuation: continuationOf(context, listContexts) };
+  return context && { blockquoteLevel: quoteLevel, listContinuation: continuationOf(context, listContexts) };
 }
 
 function alertGlyphForType(alertType: GfmAlertType): string | undefined {
@@ -16826,7 +17219,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -16924,6 +17317,19 @@ function buildMarkdownOnce(
     ? new Set(writtenAt.flatMap((at, index) => at !== undefined && tables.has(at) ? [index] : []))
     : tables ?? undefined;
   const embedDirectiveMapping = settingsRead(options?.embedDirectiveMapping);
+  // Restoring the directive omits any note Word added to the embedded
+  // data. Keep its definition and tell the author which reference was lost.
+  const notes = options?.notes;
+  if (check && notes?.lostInEmbeds && embedDirectiveMapping) {
+    for (const index of embedDirectiveMapping.keys()) {
+      const table = tablesRead[Number(index)];
+      if (!table) continue;
+      for (const ref of noteReferences([{ type: 'table', rows: table.rows }])) {
+        const label = notes.assignedLabels.get(ref.noteKind + ':' + ref.noteId);
+        if (label) notes.lostInEmbeds.add(label);
+      }
+    }
+  }
   // How many tables the body and each note have with each first row and
   // text, which the HTML export wrote around one goes to no other while
   // it's there (see renderTableOrFallback), but one written as its embed
@@ -19255,9 +19661,9 @@ function buildMarkdownOnce(
     // their relationship IDs are that part's, not the document's, but where
     // there is none, as before export wrote one, the document's held them
     const noteMapping = renderOpts.noteImageFormatMapping;
-    const noteRenderOptsByKind = Object.fromEntries((['footnote', 'endnote'] as const).map(kind => [kind, noteMapping
+    const noteRenderOptsByKind = Object.fromEntries<RenderOpts>((['footnote', 'endnote'] as const).map(kind => [kind, noteMapping
       ? { ...renderOpts, imageFormatMapping: noteImageFormats(noteMapping, kind === 'endnote' ? 'endnotes' : 'footnotes') }
-      : renderOpts])) as Record<'footnote' | 'endnote', RenderOpts>;
+      : renderOpts]));
     citationsNoted = false;
     for (const entry of noteEntries) {
       const noteRenderOpts = noteRenderOptsByKind[entry.noteKind];
@@ -19695,6 +20101,22 @@ const VERBATIM_CSL_FIELDS: ReadonlySet<string> = new Set([
   'DOI', 'URL', 'ISBN', 'ISSN',
 ]);
 
+/** A verbatim value (see VERBATIM_CSL_FIELDS) as it is written inside a
+ *  field's braces: a { or } in it, which would end the field early or
+ *  late, and a backslash, which would escape the }, percent-encoded, as a
+ *  URL writes them, so a value from a document can't end its entry and
+ *  write fields or entries of its own. */
+function bibtexVerbatim(value: string): string {
+  return value.replace(/[{}\\]/g, encodeURIComponent);
+}
+
+/** Whether a CSL citation-key is kept as the item's key: one with no
+ *  space, comma or @, which end a key in an entry's header (see
+ *  readEntryKey), and no brace, which would end the entry or leave it open.
+ *  One no citation can cite is kept (see the tests of keys no citation can
+ *  cite) so the item stays associated with its stored entry. */
+const keptCitationKey = (key: string) => !/[\s,@{}]/.test(key);
+
 /** CSL-JSON field → BibTeX field mapping (for fields stored in fullItemData). */
 const CSL_TO_BIBTEX: Record<string, string> = {
   'editor': 'editor',
@@ -19750,7 +20172,7 @@ export function generateBibTeX(
     if (meta.volume) { fields.push(`  volume = {${escapeBibtexField(meta.volume, 'volume')}}`); alreadyEmitted.add('volume'); }
     if (meta.pages) { fields.push(`  pages = {${escapeBibtexField(meta.pages, 'pages')}}`); alreadyEmitted.add('page'); }
     if (meta.year) { fields.push(`  year = {${escapeBibtex(meta.year)}}`); alreadyEmitted.add('issued'); }
-    if (meta.doi) { fields.push(`  doi = {${meta.doi}}`); alreadyEmitted.add('DOI'); }
+    if (meta.doi) { fields.push(`  doi = {${bibtexVerbatim(meta.doi)}}`); alreadyEmitted.add('DOI'); }
 
     // Editor from fullItemData
     const editorData = meta.fullItemData?.editor;
@@ -19783,14 +20205,14 @@ export function generateBibTeX(
       const val = meta.fullItemData?.[cslField];
       if (val != null && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')) {
         const strVal = String(val);
-        const written = VERBATIM_CSL_FIELDS.has(cslField) ? strVal : escapeBibtexField(strVal, bibtexField);
+        const written = VERBATIM_CSL_FIELDS.has(cslField) ? bibtexVerbatim(strVal) : escapeBibtexField(strVal, bibtexField);
         fields.push(`  ${bibtexField} = {${cslField === 'status' ? pubstateAsWritten(written) : written}}`);
         alreadyEmitted.add(cslField);
       }
     }
 
-    if (meta.zoteroKey) { fields.push(`  zotero-key = {${meta.zoteroKey}}`); }
-    if (meta.zoteroUri) { fields.push(`  zotero-uri = {${meta.zoteroUri}}`); }
+    if (meta.zoteroKey) { fields.push(`  zotero-key = {${bibtexVerbatim(meta.zoteroKey)}}`); }
+    if (meta.zoteroUri) { fields.push(`  zotero-uri = {${bibtexVerbatim(meta.zoteroUri)}}`); }
 
     const entryStr = `@${entryType}{${key},\n${fields.join(',\n')},\n}`;
     entries.push(entryStr);
@@ -19927,7 +20349,6 @@ export function extractTitleLines(content: ContentItem[], paragraphs: string[] =
     titleAt ??= i;
 
     // Collect text runs following this title para marker
-    const startIdx = i;
     i++;
     const lineRuns: TitleRun[][] = [[]];
     while (i < content.length && content[i].type === 'text') {
@@ -19946,10 +20367,9 @@ export function extractTitleLines(content: ContentItem[], paragraphs: string[] =
     const own = shown.length > 0 ? shown : [titleLineMarkdown(lineRuns.flat())];
     pushAll(titles, own);
     for (let k = 1; k < own.length; k++) paragraphs.push(item.titleXml ?? '');
-    // Remove extracted items
-    content.splice(startIdx, i - startIdx);
-    i = startIdx;
   }
+  // The extracted paragraphs are consecutive. Move the body only once.
+  if (titleAt !== undefined) content.splice(titleAt, i - titleAt);
 
   // Not those still on the body's items, in a table's cells too
   const keepOn = (items: ContentItem[]): void => {
@@ -19992,12 +20412,12 @@ type AwaitedRecord<T extends Record<string, PromiseLike<unknown>>> = {
  *  quotes with (`blockquotePlaces`). Export's read-back of
  *  its own document (listPlacesOf) takes them here too, so its items, and
  *  the structure import reads from them, are convertDocx's. Only what names
- *  the files and keys an item writes can differ there: `format`, which
- *  names the citations' keys, and `imageFolder`, which names the images'
+ *  the files and keys an item writes can differ there: buildCitationKeyMap,
+ *  which names the citations' keys, and `imageFolder`, which names the images'
  *  files. convertDocx uses the rest of what this returns besides: the
  *  comments, whose bodies it writes, the notes' citations, and the custom
  *  styles, which go in the frontmatter */
-async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'authorYearTitle', imageFolder?: string) {
+async function documentContentInputs(zip: JSZip, imageFolder?: string) {
   const { comments, threads, zoteroCitations, footnoteCitations, endnoteCitations, footnoteCrossRefMapping, storedCustomStyles, sections, numbering, rels, styleLayouts, blockquotePlaces } = await allNamed({
     comments: extractComments(zip),
     threads: extractCommentThreads(zip),
@@ -20018,7 +20438,6 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
   // One key for each item, wherever it's cited, and a .bib entry for it: the
   // body's items take theirs first, then the footnotes', then the endnotes'
   const allCitations = [...zoteroCitations, ...footnoteCitations, ...endnoteCitations];
-  const keyMap = buildCitationKeyMap(allCitations, format);
   // One set of image files for the document and its notes, whose images'
   // relationships are each part's own
   const imageFiles: ImageFiles = { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
@@ -20047,16 +20466,18 @@ async function documentContentInputs(zip: JSZip, format: CitationKeyFormat = 'au
     imageFiles,
     ...sections,
     customStyles: storedCustomStyles ?? undefined,
+    storedStyleNames: storedStyleNames(storedCustomStyles ?? undefined),
     customStyleNames: namesStyles ? names : undefined,
     renamedCustomStyleNames: renamed && names
       ? new Map([...names].filter(([id]) => renamed.has(id)).map(([id, name]) => [id.toLowerCase(), name] as const)) : undefined,
     unwritableCustomStyles: stylesXml === undefined ? undefined
-      : new Map(customStyleEntries(styleElementsOf(stylesXml)).filter(([, name]) => name.includes('-->')).map(([id, name]) => [id.toLowerCase(), name] as const)),
+      : new Map(customStyleEntries(styleElementsOf(stylesXml)).filter(([, name]) => !commentSafe(name)).map(([id, name]) => [id.toLowerCase(), name] as const)),
     lostCustomStyles: new Set<string>(),
+    narrowedComments: new Set<string>(),
     footnoteCrossRefMap: footnoteCrossRefMapping ?? undefined,
     styleLayouts,
   };
-  return { zoteroCitations, keyMap, options, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles };
+  return { zoteroCitations, options, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles };
 }
 
 /** The records of the document's sections that export writes in custom
@@ -20115,20 +20536,6 @@ const HALF_POINTS_PER_UNIT: Record<string, readonly [bigint, bigint]> = { pt: [2
  *  which may be in either case) */
 function xmlHexId(value: string): string {
   return value.trim().toUpperCase();
-}
-
-/**
- * An ID or index an attribute holds as an integer (see xmlInteger), as a
- * list's w:numId, w:abstractNumId and w:ilvl, or a note's or a comment's
- * w:id, in one spelling for each number: its digits, with no leading
- * zeros, plus sign or whitespace, as `12` for ` +012 `, as Word reads them
- * as numbers. One that's no integer stays as it is. Every such ID import
- * matches, looks up or compares, on both sides, goes through this, so the
- * numbers that are one match whatever their spelling, and the IDs export
- * stores, which it writes so, match them too.
- */
-function xmlNumberId(value: string): string {
-  return xmlInteger(value) === undefined ? value : String(BigInt(value.trim()));
 }
 
 /** A size in half-points, as an ST_HpsMeasure, a w:sz's or w:szCs's, holds
@@ -20275,7 +20682,7 @@ async function commentCustomStyles(zip: JSZip, styleLayouts: StyleLayouts, readi
       const pPr = asXmlNodes(paragraph['w:p']).find(child => child['w:pPr'] !== undefined);
       if (!pPr) continue;
       const pPrChildren = asXmlNodes(pPr['w:pPr']);
-      const name = parseCustomStyleName(pPrChildren, reading.customStyles, reading.customStyleNames, reading.renamedCustomStyleNames);
+      const name = parseCustomStyleName(pPrChildren, reading.storedStyleNames, reading.customStyleNames, reading.renamedCustomStyleNames);
       const unwritable = reading.unwritableCustomStyles?.get(getAttr(pPrChildren.find(child => child['w:pStyle'] !== undefined), 'val').toLowerCase());
       const named = name !== undefined && Object.hasOwn(reading.customStyles ?? {}, name) ? name : unwritable ?? name;
       if (named !== undefined) names.add(named);
@@ -20583,7 +20990,7 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
    * writes a title's font style so (see generateDocumentXml in md-to-docx.ts),
    * on and off, as the Title style's may differ.
    */
-  function titleOwnProperties(paragraph: string): { rPr: string; pPr: string } {
+  function titleOwnProperties(paragraph: string) {
     // As Word shows it
     const live = withoutFormatChanges(paragraph);
     // Its pPr's but its mark's rPr
@@ -20599,16 +21006,31 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
       if (xmlStartTag(run.content, 'w:t')) shownRuns.push(run.content);
       else if (xmlStartTag(run.content, 'w:delText')) deletedRuns.push(run.content);
     }
-    const runs = shownRuns.length > 0 ? shownRuns : deletedRuns;
+    const runs = (shownRuns.length > 0 ? shownRuns : deletedRuns).map(run => xmlElement(run, 'w:rPr')?.content ?? '');
+    // A title line takes one font and size. Direct formatting overrides
+    // the shared Title style (ECMA-376 Part 1 §§17.7.8, 17.3.2.26, 17.3.2.38).
+    // Only use a property all its text runs set alike, as export does.
+    function uniform<T>(read: (properties: string) => T | undefined): T | undefined {
+      if (!runs.length) return undefined;
+      const first = read(runs[0]);
+      return first !== undefined && runs.every((run, i) => !i || read(run) === first) ? first : undefined;
+    }
+    const font = uniform(properties => {
+      const tag = xmlStartTag(properties, 'w:rFonts')?.tag;
+      if (!tag) return undefined;
+      const [ascii, hAnsi] = latinFonts(tag);
+      return ascii && ascii === hAnsi && ascii.length <= MAX_NAME_LENGTH && extractFont(tag) === ascii ? ascii : undefined;
+    });
+    const sizeHp = uniform(extractSizeHp);
     const rPr = FONT_STYLE_TOGGLES.map(tag => {
       const on = runs.map(run => {
-        const found = xmlStartTag(xmlElement(run, 'w:rPr')?.content ?? '', tag)?.tag;
+        const found = xmlStartTag(run, tag)?.tag;
         return found === undefined ? undefined : extractStyle(found.replace(/\s*\/?>$/, '/>')) !== 'normal';
       });
       if (on.length === 0 || on.some(value => value === undefined || value !== on[0])) return '';
       return on[0] ? '<' + tag + '/>' : tag === 'w:u' ? '<w:u w:val="none"/>' : '<' + tag + ' w:val="0"/>';
     }).join('');
-    return { rPr, pPr };
+    return { rPr, pPr, font, sizeHp };
   }
 
   // Extract Normal (body) font for comparison
@@ -20697,14 +21119,42 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
   // Title extraction
   const titleRpr = getStyleRPr('Title');
   if (titleRpr !== null) {
-    // With a body font, which export gives a title without one, the font it
-    // shows, a theme font too
-    const tFont = inheritedFont('Title', result.font !== undefined);
-    if (tFont && tFont !== unsetFont && oneLatinFont('Title')) result.titleFont = [tFont];
-    const tSizeHp = inheritedSizeHp('Title');
-    if (tSizeHp !== undefined && tSizeHp !== exportedSizeHp(56)) result.titleFontSize = [tSizeHp / 2];
-    // Each title's, or else the style's
-    const tStyles = opts?.titleParagraphs?.length ? opts.titleParagraphs.map(paragraph => inheritedStyle('Title', titleOwnProperties(paragraph))) : [inheritedStyle('Title')];
+    const styleFont = inheritedFont('Title', true) ?? unsetFont;
+    const styleSize = inheritedSizeHp('Title') ?? exportedSizeHp(56);
+    // Each line of a multiline title has the same paragraph XML. Read
+    // its runs once, keeping a slot for every line in each setting.
+    const tStyles: string[] = [];
+    const tFonts: string[] = [];
+    const tSizes: number[] = [];
+    let usesStyleFont = !opts?.titleParagraphs?.length;
+    let previous: string | undefined;
+    let own: ReturnType<typeof titleOwnProperties> | undefined;
+    for (const paragraph of opts?.titleParagraphs ?? []) {
+      if (paragraph !== previous) own = titleOwnProperties(paragraph);
+      tStyles.push(paragraph === previous ? tStyles[tStyles.length - 1] : inheritedStyle('Title', own));
+      if (own?.font === undefined) usesStyleFont = true;
+      tFonts.push(own?.font ?? styleFont);
+      tSizes.push(own?.sizeHp || styleSize);
+      previous = paragraph;
+    }
+    if (!tStyles.length) {
+      tStyles.push(inheritedStyle('Title'));
+      tFonts.push(styleFont);
+      tSizes.push(styleSize);
+    }
+    // As for headings, leave theme fonts alone unless a named font
+    // requires filling the other slots. A template may set two Latin fonts.
+    const named = inheritedFont('Title', result.font !== undefined);
+    // A split or oversized style font can't fill a slot, but a direct
+    // font on every line overrides both Latin slots of the style.
+    const usableStyleFont = styleFont.length <= MAX_NAME_LENGTH && oneLatinFont('Title');
+    const needsFont = tFonts.some(f => f !== styleFont) || (named && named !== unsetFont);
+    if (usableStyleFont ? needsFont : !usesStyleFont) {
+      result.titleFont = trimTrailing(tFonts);
+    }
+    if (tSizes.some(size => size !== exportedSizeHp(56) || size !== styleSize)) {
+      result.titleFontSize = trimTrailing(tSizes).map(size => size / 2);
+    }
     if (tStyles.some(style => style !== 'normal')) result.titleFontStyle = trimTrailing(tStyles);
   }
 
@@ -20803,17 +21253,21 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
 const FORMAT_CHANGES = ['rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'trPrChange', 'tcPrChange', 'tblGridChange', 'numberingChange'];
 
 // A record's start tag or a text box's, with its attributes as XML may
-// spell them, or the end tag of a paragraph's properties or a text box
-const FORMAT_CHANGE_TAGS = new RegExp('<(w:(?:' + FORMAT_CHANGES.join('|') + '|txbxContent))' + XML_TAG_ATTRIBUTES + '(/?)>|</(w:(?:pPr|txbxContent))\\s*>');
+// spell them, or the end tag of a paragraph's properties or a text box,
+// and the drawings and alternate content around a text box, which say
+// whether import reads it (see runContent)
+const FORMAT_CHANGE_TAGS = new RegExp('<(w:(?:' + FORMAT_CHANGES.join('|') + '|txbxContent|drawing)|mc:(?:AlternateContent|Choice|Fallback))'
+  + XML_TAG_ATTRIBUTES + '(/?)>|</(w:(?:pPr|txbxContent|drawing)|mc:(?:AlternateContent|Choice|Fallback))\\s*>');
 
 /**
  * The tracked formatting changes in a part's XML (see FORMAT_CHANGES), in
  * order, each as the author it names, or undefined for none: one for each
  * record, as Word shows them, in a deleted or inserted run as in any other,
  * each read as an XML parser reads it, not in a comment, a CDATA section
- * or a processing instruction (see xmlMatches). Not one in a text box,
- * which import doesn't read, and whose text Word writes twice, for readers
- * that know its drawing and for those that don't. Nor one in the
+ * or a processing instruction (see xmlMatches). One in a text box only
+ * where import reads the box, in a drawing (see runContent), and not in
+ * the fallback after a choice, where Word writes the box's text again for
+ * readers that don't know its drawing, nor in a legacy picture's. Nor one in the
  * properties of the document's last section, which come after every
  * paragraph's properties, as a section break's are in its paragraph's:
  * export keeps a template's (see template-sections.ts), so a round trip
@@ -20825,16 +21279,46 @@ export function trackedFormatChanges(xml: string): Array<string | undefined> {
   // ended, which are a section break's where another paragraph's end after
   // them
   let section: Array<string | undefined> = [];
-  let textBoxes = 0;
+  // Text boxes open, each whether import skips it, of which `unread` skip
+  const boxes: boolean[] = [];
+  let unread = 0;
+  let drawings = 0;
+  // Each alternate content open, whether it had a choice, and so whether
+  // its fallback is the copy import doesn't read
+  const alternates: Array<{ choice: boolean; skipping: boolean }> = [];
+  let skipping = 0;
   for (const [tag, name, empty, end] of xmlMatches(xml, FORMAT_CHANGE_TAGS)) {
     if (end === 'w:pPr') {
       pushAll(authors, section);
       section = [];
     } else if (end === 'w:txbxContent') {
-      textBoxes = Math.max(0, textBoxes - 1);
+      if (boxes.pop()) unread--;
+    } else if (end === 'w:drawing') {
+      drawings = Math.max(0, drawings - 1);
+    } else if (end === 'mc:Fallback') {
+      const alternate = alternates[alternates.length - 1];
+      if (alternate?.skipping) { alternate.skipping = false; skipping--; }
+    } else if (end === 'mc:AlternateContent') {
+      if (alternates.pop()?.skipping) skipping--;
+    } else if (end) {
+      // mc:Choice
     } else if (name === 'w:txbxContent') {
-      if (!empty) textBoxes++;
-    } else if (textBoxes === 0) {
+      if (!empty) {
+        const skips = drawings === 0 || skipping > 0;
+        boxes.push(skips);
+        if (skips) unread++;
+      }
+    } else if (name === 'w:drawing') {
+      if (!empty) drawings++;
+    } else if (name === 'mc:AlternateContent') {
+      if (!empty) alternates.push({ choice: false, skipping: false });
+    } else if (name === 'mc:Choice') {
+      const alternate = alternates[alternates.length - 1];
+      if (alternate) alternate.choice = true;
+    } else if (name === 'mc:Fallback') {
+      const alternate = alternates[alternates.length - 1];
+      if (!empty && alternate?.choice && !alternate.skipping) { alternate.skipping = true; skipping++; }
+    } else if (unread === 0) {
       (name === 'w:sectPrChange' ? section : authors).push(xmlAttribute(tag, 'w:author'));
     }
   }
@@ -21235,7 +21719,7 @@ export async function convertDocx(
     defaultTableDigitGrouping,
     formatChanges,
   } = await allNamed({
-    inputs: documentContentInputs(zip, format, options?.imageFolder),
+    inputs: documentContentInputs(zip, options?.imageFolder),
     zoteroPrefs: extractZoteroPrefs(zip),
     author: extractAuthor(zip),
     commentIdMapping: extractCommentIdMapping(zip),
@@ -21314,7 +21798,15 @@ export async function convertDocx(
 
   // The inputs extractDocumentContent reads the body with, which export's
   // read-back of its own document reads with too
-  const { zoteroCitations, keyMap, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
+  const { zoteroCitations, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
+  const storedEntries = storedBibData ? parseBibtex(storedBibData) : undefined;
+  const storedKeys = new Set(storedEntries?.keys() ?? []);
+  const storedKeyByUri = new Map<string, string>();
+  for (const [key, entry] of storedEntries ?? []) {
+    const uri = entry.fields.get('zotero-uri');
+    if (uri && !storedKeyByUri.has(uri)) storedKeyByUri.set(uri, key);
+  }
+  const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
   // Mark parent comments whose replies were originally in consecutive format
@@ -21336,10 +21828,13 @@ export async function convertDocx(
   const fnRelsMerged = new Map([...docRels, ...fnRelsParsed.hyperlinks]);
   const enRelsMerged = new Map([...docRels, ...enRelsParsed.hyperlinks]);
   const imageFolder = options?.imageFolder ?? '';
-  const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
-  const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
+  const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
+  const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
 
   const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, contentOptions);
+  // Before anything copies the items or writes text from them
+  const linkTargetBudget = { left: MAX_LINK_TARGET_TEXT };
+  chargeLinkTargets(docContent, linkTargetBudget);
   // The figures' and tables' captions, which go with their pictures and
   // tables, before anything counts the body's paragraphs (see readCaptions)
   const exportedFigureLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_FIG_CAP_LOCATION') : undefined;
@@ -21409,6 +21904,7 @@ export async function convertDocx(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
+  for (const note of [...footnotes.values(), ...endnotes.values()]) chargeLinkTargets(note.content, linkTargetBudget);
 
   for (const note of [...footnotes.values(), ...endnotes.values()]) dropTableSeparators(note.content, item => !item.isCodeBlock && !item.breakRevision);
   const {
@@ -21508,7 +22004,10 @@ export async function convertDocx(
     const source = ref.noteKind === 'footnote' ? footnotes : endnotes;
     const body = source.get(ref.noteId);
     if (!body) return;
-    const mappedLabel = footnoteIdMapping?.get(ref.noteId);
+    // A stored label is used only where it reads back as one (see
+    // footnoteRefAt), which also keeps HTML out of a reference in a cell
+    const stored = footnoteIdMapping?.get(ref.noteId);
+    const mappedLabel = stored && /^[a-zA-Z0-9_-]+$/.test(stored) ? stored : undefined;
     let label: string;
     if (mappedLabel) {
       if (usedLabels.has(mappedLabel)) {
@@ -21583,6 +22082,7 @@ export async function convertDocx(
   // comments are on code
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
+  const lostInEmbeds = new Set<string>();
   let markdown = buildMarkdown(docContent, comments, {
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
@@ -21598,14 +22098,14 @@ export async function convertDocx(
     // export couldn't write, as a deleted one
     citationKeys: new Set([
       ...keyMap.values(),
-      ...storedBibData ? parseBibtex(storedBibData).keys() : [],
+      ...storedKeys,
       ...options?.existingBibtex ? parseBibtex(options.existingBibtex).keys() : [],
     ]),
     alwaysUseCommentIds: options?.alwaysUseCommentIds,
     pipeTableMaxLineWidth: resolvedPipeTableMaxLineWidth,
     gridTableMaxLineWidth: resolvedGridTableMaxLineWidth,
     commentIdMapping,
-    notes: notesMap.size > 0 ? { map: notesMap, assignedLabels } : undefined,
+    notes: notesMap.size > 0 ? { map: notesMap, assignedLabels, lostInEmbeds } : undefined,
     codeBlockLangs: codeBlockLangMapping,
     noteCodeBlockStarts,
     blockquoteGaps: byReadGroup(blockquoteGapMapping, quoteGroups, 'between', derivedBlockquoteGaps) ?? derivedBlockquoteGaps,
@@ -21838,7 +22338,6 @@ export async function convertDocx(
   if (storedBibData) {
     // Layer 1: stored .bib is authoritative — preserve verbatim.
     // Only append genuinely new Zotero entries (citations added in Word).
-    const storedKeys = new Set(parseBibtex(storedBibData).keys());
     const generated = generateBibTeX(allCitations, keyMap);
     // Let the parser delimit the entries.  Splitting on blank lines would cut
     // an entry in half the moment a field value contains one — `abstract` and
@@ -21869,12 +22368,19 @@ export async function convertDocx(
   let images: Map<string, Uint8Array> | undefined;
   if (imageFiles.entries.length > 0) {
     images = new Map();
+    // Each media part inflated once, however many names its pictures have:
+    // a file can give thousands of pictures of one large part each a name
+    const inflated = new Map<string, Uint8Array>();
     for (const entry of imageFiles.entries) {
       const mediaPath = mediaZipPath(entry.mediaPath);
-      const file = zip.file(mediaPath);
-      if (file) {
-        images.set(entry.outputFilename, await file.async('uint8array'));
+      let data = inflated.get(mediaPath);
+      if (!data) {
+        const file = zip.file(mediaPath);
+        if (!file) continue;
+        data = await file.async('uint8array');
+        inflated.set(mediaPath, data);
       }
+      images.set(entry.outputFilename, data);
     }
     if (images.size === 0) images = undefined;
   }
@@ -21886,6 +22392,11 @@ export async function convertDocx(
   markdown = markdown.slice(0, end) + '\n';
 
   return { markdown, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+    ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
+    ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
+      + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
+    ...[...inputs.comments.values()].some(comment => comment.markersBroken)
+      ? ['A comment\'s author or text held {>> or <<}, which would end its comment in Markdown; import put a zero-width space in each.'] : [],
     ...[...await commentCustomStyles(zip, styleLayouts, contentOptions)].map(name => 'Custom style "' + name + '" is on a comment\'s paragraph, '
       + 'which a comment can\'t keep, as it holds no style directive; import drops it there.')] };
 }

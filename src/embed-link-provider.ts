@@ -1,5 +1,7 @@
-import { parseEmbedDirective } from './embed-preprocess';
-import { computeCodeRegions, overlapsCodeRegion } from './code-regions';
+import { embedOptionStart, embedReader, parseEmbedDirective, type EmbedDirective } from './embed-preprocess';
+import { maskFrontmatter } from './frontmatter';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { normalizeNewlines } from './newlines';
 
 // ---------------------------------------------------------------------------
 // Pure helper — testable without VS Code
@@ -31,185 +33,112 @@ export interface EmbedSheetRange {
   endCol: number;
 }
 
-/**
- * Regex to locate the path before any key=value options after `embed:`.
- * inside a validated embed directive line.  Captures:
- *   [1] double-quoted path  OR
- *   [2] single-quoted path  OR
- *   [3] unquoted path
- */
-const PATH_RE = /<!--\s*embed:\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)/;
+const PATH_OPEN_RE = /<!--\s*embed:\s*/;
+
+/** Whether `\s+[\w-]+=` or `\s*-->` matches at `at` */
+function endsPathAt(text: string, at: number): boolean {
+  let i = at;
+  while (i < text.length && /\s/.test(text[i])) i++;
+  if (text.startsWith('-->', i)) return true;
+  if (i === at) return false;
+  let k = i;
+  while (k < text.length && /[\w-]/.test(text[k])) k++;
+  return k > i && text[k] === '=';
+}
+
+/** Where `-->` first ends a path in `text` at or after `from`: the start of
+ *  the whitespace before it, but not before `from`, or -1 */
+function closeStart(text: string, from: number): number {
+  const close = text.indexOf('-->', from);
+  if (close < 0) return -1;
+  let i = close;
+  while (i > from && /\s/.test(text[i - 1])) i--;
+  return i;
+}
 
 /**
- * Scan document text and return the location of each embed-directive file path.
- * Skips directives inside fenced code blocks / inline code spans.
+ * The path text of an embed directive line, before any key=value options,
+ * and its column: a quoted path's text within its quotes, as
+ * `<!--\s*embed:\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)`
+ * reads it, but in one pass, where that regex retries the lookahead at each
+ * character of a long whitespace run or key
  */
+function embedPathSpan(line: string): { text: string; start: number } | null {
+  const open = PATH_OPEN_RE.exec(line);
+  if (!open) return null;
+  const bodyStart = open.index + open[0].length;
+  const quote = line[bodyStart];
+  if (quote === '"' || quote === "'") {
+    const end = line.indexOf(quote, bodyStart + 1);
+    if (end > bodyStart + 1 && endsPathAt(line, end + 1)) {
+      return { text: line.slice(bodyStart + 1, end), start: bodyStart + 1 };
+    }
+  }
+  // The first end past one character of path
+  const option = embedOptionStart(line, bodyStart + 1), close = closeStart(line, bodyStart + 1);
+  if (option < 0 && close < 0) return null;
+  const end = option < 0 ? close : close < 0 ? option : Math.min(option, close);
+  // Nor past a line terminator, which the regex's . doesn't match
+  const terminator = line.slice(bodyStart, end).search(/[\r\u2028\u2029]/);
+  if (terminator >= 0) return null;
+  return { text: line.slice(bodyStart, end), start: bodyStart };
+}
+
+interface DocumentEmbed {
+  directive: EmbedDirective;
+  line: number;
+  startCol: number;
+  source: string;
+}
+
+/** For links and diagnostics, read the body and each note separately as
+ * export does. Restore the label or indent removed from a note's line
+ * when locating the directive in the editor. */
+export function documentEmbeds(text: string): DocumentEmbed[] {
+  if (!text.includes('embed:')) return [];
+  const markdown = maskFrontmatter(normalizeNewlines(text));
+  const written = markdown.split('\n');
+  const { cleaned, lines, definitions, starts } = extractFootnoteDefinitions(markdown);
+  const embeds: DocumentEmbed[] = [];
+  const scan = (part: string, original: (index: number) => number) => {
+    if (!part.includes('embed:')) return;
+    const rows = part.split('\n');
+    const read = embedReader(rows);
+    rows.forEach((source, index) => {
+      const directive = read(index);
+      if (!directive) return;
+      const line = original(index);
+      embeds.push({ directive, line, source, startCol: written[line].length - source.length });
+    });
+  };
+  scan(cleaned, i => lines[i]);
+  for (const [label, body] of definitions) scan(body, i => starts.get(label)! + i);
+  return embeds.sort((a, b) => a.line - b.line);
+}
+
 export function findEmbedPathRanges(text: string): EmbedPathRange[] {
   const results: EmbedPathRange[] = [];
-  const codeRegions = computeCodeRegions(text);
-  const lines = text.split('\n');
-
-  let offset = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const lineEnd = offset + line.length;
-
-    if (!overlapsCodeRegion(offset, lineEnd, codeRegions)) {
-      const trimmed = line.trim();
-      const directive = parseEmbedDirective(trimmed);
-      if (directive) {
-        const m = line.match(PATH_RE);
-        if (m) {
-          // Determine which capture group matched
-          const pathText = m[1] ?? m[2] ?? m[3];
-          if (pathText) {
-            // The path is always a suffix of m[0] (possibly followed by a
-            // closing quote).  lastIndexOf reliably finds the rightmost
-            // occurrence, which is the actual path position.
-            const startCol = m.index! + m[0].lastIndexOf(pathText);
-            const endCol = startCol + pathText.length;
-            results.push({
-              path: directive.path,
-              sheet: directive.sheet,
-              line: i,
-              startCol,
-              endCol,
-            });
-          }
-        }
-      }
-    }
-
-    offset = lineEnd + 1; // +1 for newline
+  for (const { directive, line, source, startCol } of documentEmbeds(text)) {
+    const span = embedPathSpan(source);
+    if (!span?.text) continue;
+    const start = startCol + span.start;
+    results.push({ path: directive.path, sheet: directive.sheet, line, startCol: start, endCol: start + span.text.length });
   }
-
   return results;
 }
 
-interface SourceToken {
-  value: string;
-  start: number;
-  end: number;
-  /** Source ranges for quoted portions, excluding their quote characters. */
-  quotedParts: Array<{ start: number; end: number }>;
-}
-
-/**
- * Tokenize a directive body while retaining source locations. This mirrors the
- * embed parser's space-delimited, quote-aware grammar, but rejects an
- * unterminated quoted value so malformed directives do not become links.
- */
-function tokenizeWithRanges(body: string, bodyStart: number): SourceToken[] | null {
-  const tokens: SourceToken[] = [];
-  let i = 0;
-
-  while (i < body.length) {
-    while (i < body.length && body[i] === ' ') i++;
-    if (i >= body.length) break;
-
-    const start = i;
-    let value = '';
-    const quotedParts: Array<{ start: number; end: number }> = [];
-
-    while (i < body.length && body[i] !== ' ') {
-      if (body[i] === '"' || body[i] === "'") {
-        const quote = body[i];
-        i++;
-        const quotedStart = i;
-        while (i < body.length && body[i] !== quote) {
-          value += body[i];
-          i++;
-        }
-        if (i >= body.length) return null;
-        quotedParts.push({
-          start: bodyStart + quotedStart,
-          end: bodyStart + i,
-        });
-        i++;
-      } else {
-        value += body[i];
-        i++;
-      }
-    }
-
-    if (value) {
-      tokens.push({ value, start: bodyStart + start, end: bodyStart + i, quotedParts });
-    }
-  }
-
-  return tokens;
-}
-
-/**
- * Scan document text and return source ranges for worksheet names in embed
- * directives. Only the value text is ranged, so quotes remain ordinary text.
- */
+/** The worksheet names without quotes, each at its own occurrence. */
 export function findEmbedSheetRanges(text: string): EmbedSheetRange[] {
   const results: EmbedSheetRange[] = [];
-  const codeRegions = computeCodeRegions(text);
-  const lines = text.split('\n');
-
-  let offset = 0;
-  for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
-    const line = lines[lineNumber];
-    const lineEnd = offset + line.length;
-
-    if (!overlapsCodeRegion(offset, lineEnd, codeRegions)) {
-      const directive = parseEmbedDirective(line.trim());
-      const prefix = /<!--\s*embed:\s*/.exec(line);
-      const close = line.lastIndexOf('-->');
-
-      if (directive?.path && /\.xlsx$/i.test(directive.path) && prefix?.index !== undefined && close >= 0) {
-        const bodyStart = prefix.index + prefix[0].length;
-        const bodyEnd = close;
-        const body = line.slice(bodyStart, bodyEnd).trimEnd();
-        const tokens = tokenizeWithRanges(body, bodyStart);
-
-        // tokens[0] is the workbook path; remaining tokens are parameters.
-        for (const token of tokens?.slice(1) ?? []) {
-          const equalIndex = token.value.indexOf('=');
-          if (equalIndex <= 0 || token.value.slice(0, equalIndex).toLowerCase() !== 'sheet') {
-            continue;
-          }
-
-          const sheetName = token.value.slice(equalIndex + 1);
-          // Numeric selectors are 1-based worksheet indexes in embed syntax,
-          // while Table Viewer's public command resolves exact sheet names.
-          if (!sheetName || /^\d+$/.test(sheetName)) continue;
-
-          const source = line.slice(token.start, token.end);
-          const sourceEqualIndex = source.indexOf('=');
-          if (sourceEqualIndex < 0) continue;
-
-          const valueStart = token.start + sourceEqualIndex + 1;
-          const quotedValue = token.quotedParts.find((part) => part.start === valueStart + 1);
-          // Quotes are supported only when they wrap the whole value, matching
-          // the documented sheet="Sheet Name" form. Reject ambiguous partial
-          // quoting instead of producing a misleading source range.
-          if (
-            token.quotedParts.length > 0 &&
-            (!quotedValue || token.quotedParts.length !== 1 || quotedValue.end !== token.end - 1)
-          ) {
-            continue;
-          }
-          const startCol = quotedValue?.start ?? valueStart;
-          const endCol = quotedValue?.end ?? token.end;
-          if (startCol >= endCol) continue;
-
-          results.push({
-            path: directive.path,
-            sheetName,
-            line: lineNumber,
-            startCol,
-            endCol,
-          });
-        }
-      }
-    }
-
-    offset = lineEnd + 1;
+  for (const { directive, line, source, startCol } of documentEmbeds(text)) {
+    if (!/\.xlsx$/i.test(directive.path)) continue;
+    const sheets: Array<Pick<EmbedSheetRange, 'sheetName' | 'startCol' | 'endCol'>> = [];
+    parseEmbedDirective(source, sheets);
+    for (const sheet of sheets) results.push({
+      path: directive.path, line, sheetName: sheet.sheetName,
+      startCol: startCol + sheet.startCol, endCol: startCol + sheet.endCol,
+    });
   }
-
   return results;
 }
 

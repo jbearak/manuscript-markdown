@@ -1,13 +1,42 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import type { HtmlTableMeta, HtmlTableRun } from './html-table-parser';
-import { LineMap, type LineMapSegment } from './preview/line-map';
-import { preprocessGridTables, gridColumnAlign, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { isForeignNetworkPath } from './network-path';
+import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
+import { realpathSync } from 'fs';
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
+import { LruCache } from './lru-cache';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true });
+// An embedded grid cell reads ordinary inline Markdown like a pipe cell,
+// but each line break starts a new line. Keep the generated HTML on one
+// line even for consecutive breaks, which would end its Markdown block.
+sharedMarkdownIt.renderer.rules.softbreak = sharedMarkdownIt.renderer.rules.hardbreak = () => '<br>';
+// Word's HTML table reader has no image runs. Keep a pipe or grid
+// cell's Markdown visible, including the image's alt text and path.
+sharedMarkdownIt.core.ruler.push('embed_image_cells', state => {
+  for (const token of state.tokens) {
+    if (token.type !== 'inline' || !token.children?.some(child => child.type === 'image')) continue;
+    const source = new state.Token('html_inline', '', 0);
+    source.content = escapeHtml(token.content).replace(/\n/g, '<br>');
+    token.children = [source];
+  }
+});
+
+interface TableEnvironment {
+  references?: Record<string, unknown>;
+  linkCharsLeft: number;
+}
+
+// One short reference can copy a long URL and title into every cell.
+// Charge those attributes before the renderer escapes and copies them.
+sharedMarkdownIt.renderer.rules.link_open = (tokens, idx, options, env: TableEnvironment, renderer) => {
+  for (const [, value] of tokens[idx].attrs ?? []) env.linkCharsLeft -= value.length;
+  if (env.linkCharsLeft < 0) throw new Error(TOO_MUCH_EMBED_TEXT);
+  return renderer.renderToken(tokens, idx, options);
+};
 
 // The .xlsx and .dta readers, with SheetJS and @jbearak/dta-parser, load the
 // first time a workbook or .dta file is embedded, not with the extension or
@@ -35,118 +64,124 @@ export interface EmbedDirective {
   headers?: number;
 }
 
+/** The most bytes an embedded file may have, which is read whole: more than
+ *  a table of MAX_DOCUMENT_EMBED_CELLS needs, but not a file of any size a
+ *  document names */
+export const MAX_EMBED_FILE_BYTES = 64 * 1_048_576;
+
 export interface EmbedResolver {
-  readFile(absolutePath: string): Uint8Array | null;
+  /** The file's bytes, or null where it can't be read, but throws an error
+   *  whose code is EFBIG, as readRegularFileSync's, for a file larger than
+   *  `maxBytes`, which it doesn't read */
+  readFile(absolutePath: string, maxBytes?: number): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
 }
 
 export interface EmbedOptions {
   maxDtaFileSize?: number;
+  /** The cells the document's embeds may still write, shared by each call
+   *  for one document, as export makes one for its body and one for each
+   *  note; MAX_DOCUMENT_EMBED_CELLS for each call where not given */
+  cellBudget?: EmbedBudget;
 }
+
+/** What a document's embeds may still do: write `left` cells and line
+ *  breaks, read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given),
+ *  and write `text` characters of cell text (MAX_DOCUMENT_EMBED_TEXT) */
+export interface EmbedBudget {
+  left: number;
+  input?: number;
+  text?: number;
+}
+
+/** The most cells, and line breaks in them, all of a document's embeds
+ *  write: each embed may hold
+ *  MAX_EMBED_CELLS, but a directive is a line, so a document could repeat
+ *  one a file at that limit thousands of times */
+export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
 
 // ---------------------------------------------------------------------------
 // Directive parsing
 // ---------------------------------------------------------------------------
 
-const EMBED_RE = /^<!--\s*embed:\s*([\s\S]+?)\s*-->$/;
+// The directive's opening, read from its start. Its body runs to the closing
+// `-->`, sliced rather than matched: a lazy body before `\s*-->$` retries the
+// whitespace run at each of its characters, quadratic in a long one
+const EMBED_OPEN_RE = /^<!--\s*embed:\s*/;
+
+const isOptionKeyChar = (c: string): boolean => /[\w-]/.test(c);
+
+/** Where an option begins in `text` at or after `from`: the start of a
+ *  whitespace run followed by `key=`, or -1. As `/\s+(?=[\w-]+=)/` reads it,
+ *  but in one pass, where that regex retries each run and key from each of
+ *  their characters */
+export function embedOptionStart(text: string, from = 0): number {
+  let i = from;
+  while (i < text.length) {
+    if (!/\s/.test(text[i])) { i++; continue; }
+    const runStart = i;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    let k = i;
+    while (k < text.length && isOptionKeyChar(text[k])) k++;
+    if (k > i && text[k] === '=') return runStart;
+    i = k > i ? k : i;
+  }
+  return -1;
+}
 
 /**
  * Parse an embed directive from an HTML comment string.
  * Returns null if the string is not an embed directive.
  */
-export function parseEmbedDirective(comment: string): EmbedDirective | null {
-  const m = comment.trim().match(EMBED_RE);
-  if (!m) return null;
+export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName: string; startCol: number; endCol: number }>): EmbedDirective | null {
+  const trimmed = comment.trim();
+  const open = EMBED_OPEN_RE.exec(trimmed);
+  if (!open || !trimmed.endsWith('-->') || trimmed.length - 3 < open[0].length) return null;
 
-  const body = m[1].trim();
+  const body = trimmed.slice(open[0].length, trimmed.length - 3).trim();
   if (!body) return null;
 
   // A bare path ends at the first key=value option, not at its first space.
   // Quote paths containing text that itself looks like an option.
   const quotedPath = body[0] === '"' || body[0] === "'";
-  const optionStart = body.search(/\s+(?=[\w-]+=)/);
-  const tokens = quotedPath ? tokenize(body) : [
-    (optionStart < 0 ? body : body.slice(0, optionStart)).trim(),
-    ...tokenize(optionStart < 0 ? '' : body.slice(optionStart).trim()),
-  ];
-  if (tokens.length === 0) return null;
-
-  const path = tokens[0];
+  const end = quotedPath ? body.indexOf(body[0], 1) : embedOptionStart(body);
+  const path = body.slice(quotedPath ? 1 : 0, end < 0 ? body.length : end);
   if (!path) return null;
 
   const result: EmbedDirective = { path };
-
-  for (let i = 1; i < tokens.length; i++) {
-    const kv = tokens[i];
-    const eqIdx = kv.indexOf('=');
-    if (eqIdx === -1) continue;
-    const key = kv.slice(0, eqIdx).toLowerCase();
-    const val = unquote(kv.slice(eqIdx + 1));
-
-    switch (key) {
-      case 'sheet':
-        result.sheet = val;
-        break;
-      case 'range':
-        result.range = val;
-        break;
-      case 'headers': {
-        if (/^\d+$/.test(val)) {
-          result.headers = Number(val);
-        }
-        break;
-      }
-    }
-  }
-
-  return result;
-}
-
-/**
- * Tokenize a directive body, respecting quoted values.
- * "my file.csv" sheet="Sheet One" → ["my file.csv", "sheet=Sheet One"]
- */
-function tokenize(body: string): string[] {
-  const tokens: string[] = [];
-  let i = 0;
-
+  if (end < 0) return result;
+  const bodyStart = comment.length - comment.trimStart().length + open[0].length;
+  let i = quotedPath ? end + 1 : end;
   while (i < body.length) {
-    // Skip whitespace
-    while (i < body.length && body[i] === ' ') i++;
-    if (i >= body.length) break;
-
-    let token = '';
-
-    // Check for key=value where value might be quoted
-    // Or a standalone quoted or unquoted value
-    while (i < body.length && body[i] !== ' ') {
-      if (body[i] === '"' || body[i] === "'") {
-        const quote = body[i];
-        i++; // skip opening quote
-        while (i < body.length && body[i] !== quote) {
-          token += body[i];
-          i++;
-        }
-        if (i < body.length) i++; // skip closing quote
-      } else {
-        token += body[i];
-        i++;
+    while (i < body.length && /\s/.test(body[i])) i++;
+    const keyStart = i;
+    while (i < body.length && !/[\s=]/.test(body[i])) i++;
+    if (body[i] !== '=') continue;
+    const key = body.slice(keyStart, i).toLowerCase();
+    i++;
+    // Quotes wrap a whole value. An apostrophe inside a bare worksheet
+    // name such as O'Brien is part of the name, even before another option.
+    const quote = body[i] === '"' || body[i] === "'" ? body[i++] : undefined;
+    const start = i;
+    while (i < body.length && (quote ? body[i] !== quote : !/\s/.test(body[i]))) i++;
+    const value = body.slice(start, i);
+    const closed = !quote || i < body.length;
+    if (quote && closed) i++;
+    const whole = i === body.length || /\s/.test(body[i]);
+    if (key === 'sheet') {
+      result.sheet = value;
+      // A link covers just the name. Skip malformed or partially quoted
+      // selectors and leave numeric indexes to the workbook path link.
+      if (sheets && value && closed && whole && (quote || !value.includes('"')) && !/^\d+$/.test(value)) {
+        sheets.push({ sheetName: value, startCol: bodyStart + start, endCol: bodyStart + start + value.length });
       }
-    }
-
-    if (token) tokens.push(token);
-  }
-
-  return tokens;
-}
-
-function unquote(s: string): string {
-  if (s.length >= 2) {
-    if ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'")) {
-      return s.slice(1, -1);
+    } else if (key === 'range') {
+      result.range = value;
+    } else if (key === 'headers' && /^\d+$/.test(value)) {
+      result.headers = Number(value);
     }
   }
-  return s;
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -154,34 +189,52 @@ function unquote(s: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Render HtmlTableMeta as an HTML <table> string.
+ * Render HtmlTableMeta as an HTML <table> string. Its cells' text is
+ * checked against `text` first, and a table with more than is left throws
+ * (see MAX_DOCUMENT_EMBED_TEXT): a workbook's shared string is one string
+ * in each cell's run until it's written.
  */
-export function renderHtmlTable(meta: HtmlTableMeta): string {
+export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): string {
+  const countBreaks = embedLineBreaks();
+  let chars = 0;
+  if (text) {
+    for (const row of meta.rows) {
+      for (const cell of row.cells) {
+        for (const run of cell.runs) chars += run.text.length;
+        chars += cell.source?.sourceFormat?.length ?? 0;
+      }
+    }
+    if (chars > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+  }
   const headerRows = meta.rows.filter(r => r.header);
   const bodyRows = meta.rows.filter(r => !r.header);
+  // HTML ends a rowspan at its row group's boundary. Keep the th cells
+  // in the same group as the data where an Excel merge crosses that line.
+  const sharedGroup = bodyRows.length > 0 && headerRows.some((row, i) =>
+    row.cells.some(cell => i + (cell.rowspan ?? 1) > headerRows.length));
 
   let html = '<table>';
 
   if (headerRows.length > 0) {
-    html += '<thead>';
+    html += sharedGroup ? '<tbody>' : '<thead>';
     for (const row of headerRows) {
       html += '<tr>';
       for (const cell of row.cells) {
-        const attrs = cellAttrs(cell);
-        html += '<th' + attrs + '>' + renderRuns(cell.runs) + '</th>';
+        const content = renderRuns(cell.runs, countBreaks);
+        html += '<th' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</th>';
       }
       html += '</tr>';
     }
-    html += '</thead>';
+    if (!sharedGroup) html += '</thead>';
   }
 
   if (bodyRows.length > 0) {
-    html += '<tbody>';
+    if (!sharedGroup) html += '<tbody>';
     for (const row of bodyRows) {
       html += '<tr>';
       for (const cell of row.cells) {
-        const attrs = cellAttrs(cell);
-        html += '<td' + attrs + '>' + renderRuns(cell.runs) + '</td>';
+        const content = renderRuns(cell.runs, countBreaks);
+        html += '<td' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</td>';
       }
       html += '</tr>';
     }
@@ -189,6 +242,7 @@ export function renderHtmlTable(meta: HtmlTableMeta): string {
   }
 
   html += '</table>';
+  if (text) text.left -= chars;
   return html;
 }
 
@@ -205,7 +259,7 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   return attrs;
 }
 
-function renderRuns(runs: HtmlTableRun[]): string {
+function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): string {
   let html = '';
   for (const run of runs) {
     if (run.type === 'hardbreak' || run.type === 'softbreak') {
@@ -213,7 +267,8 @@ function renderRuns(runs: HtmlTableRun[]): string {
     } else if (run.type === 'paragraph') {
       html += '<br><br>';
     } else {
-      html += escapeHtml(run.text);
+      countBreaks(run.text);
+      html += escapeHtml(run.text).replace(/\r\n?|\n/g, '<br>');
     }
   }
   return html;
@@ -224,6 +279,7 @@ function renderRuns(runs: HtmlTableRun[]): string {
 // ---------------------------------------------------------------------------
 
 const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
+const TABLE_START = /^<table(?=[\s>]|$)/i;
 
 /**
  * Preprocess embed directives in markdown source.
@@ -250,6 +306,57 @@ export function preprocessEmbeds(markdown: string, resolver: EmbedResolver, docu
 }
 
 /**
+ * Tag every table from the same directive with its index and count the
+ * cells and breaks it adds. A tag in a comment or an attribute is text:
+ * inserting the index there could even close the attribute's quotes.
+ */
+function tagEmbeddedTables(html: string, index: number, path: string): { output: string; cells: number } {
+  const attribute = ' data-embed-idx="' + index + '"';
+  // The other readers write one table with all text and attributes
+  // escaped. Count its tags directly, without parsing every cell again.
+  if (!/\.md$/i.test(path)) {
+    return {
+      output: html.replace(/^<table>/, '<table' + attribute + '>'),
+      cells: html.match(/<(?:t[dh]|br)[ >]/g)?.length ?? 0,
+    };
+  }
+  let cells = 0, from = 0;
+  let output = '';
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'tag') {
+      const tag = html.slice(at, piece.end);
+      if (TABLE_START.test(tag)) {
+        const end = at + '<table'.length;
+        output += html.slice(from, end) + attribute;
+        from = end;
+      } else if (/^<(?:t[dh]|br)[\s>/]/i.test(tag)) cells++;
+    }
+    at = piece.end;
+  }
+  return { output: output + html.slice(from), cells };
+}
+
+/** Read only directives export expands. A standalone comment can be an
+ * embed, one in a code or HTML block cannot (CommonMark §§4.4–4.6).
+ * In a list the expansion must leave the following blocks in place. */
+export function embedReader(lines: string[]) {
+  let literal: LiteralLines | undefined;
+  return (line: number) => {
+    const directive = parseEmbedDirective(lines[line]);
+    if (!directive) return null;
+    literal ??= literalLines(lines);
+    const where = literal.at(line);
+    return (where === undefined || where === 'alone') && literal.inPlace(line) ? directive : null;
+  };
+}
+
+interface CachedWorkbook {
+  table: ReturnType<typeof import('./xlsx-parser').openXlsx>;
+  bytes: number;
+}
+
+/**
  * Preprocess embeds and track which directives were expanded.
  * Each expanded table gets a `data-embed-idx` attribute for round-trip tracking.
  */
@@ -262,29 +369,30 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   const embedDirectives: string[] = [];
   let i = 0;
   let embedIdx = startIdx;
-  // The code blocks markdown-it reads and the HTML blocks export writes as
-  // text, whose lines hold no directive, found once, at the first line that
-  // reads as one (see literalLines)
-  let literal: LiteralLines | undefined;
-
+  const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
+  const read = embedReader(lines);
+  // Only this synchronous pass shares workbooks. A new preview or export
+  // reads fresh files. SheetJS can take twenty times the inflated bytes,
+  // so keep at most 4 MiB of input here, even across many small ranges.
+  const workbooks: LruCache<string, CachedWorkbook> = new LruCache(8, book => book.bytes, 4 * 1_048_576);
   while (i < lines.length) {
-    // Check for embed directive
-    const trimmed = lines[i].trim();
-    const directive = parseEmbedDirective(trimmed);
-    // A directive is an HTML block of its own, which export would write as
-    // a comment. Not one in a list item an embed would end before a block
-    // that only the item's end closes, which would go on past it
-    const where = directive && (literal ??= literalLines(lines)).at(i);
-    if (directive && (where === undefined || where === 'alone') && literal!.inPlace(i)) {
+    const directive = read(i);
+    if (directive) {
+      const trimmed = lines[i].trim();
       embedDirectives.push(trimmed);
+      const textBefore = budget.text;
       // A file's line ends as markdown-it reads them, as \n, as the document
       // around it has them
-      let expanded = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options));
-
-      // Tag all <table> elements in the expanded content with data-embed-idx for round-trip tracking.
-      // .md embeds may produce multiple tables; all must map back to the same directive.
-      expanded = expanded.replace(/<table(?=[\s>])/g, '<table data-embed-idx="' + embedIdx + '"');
-      embedIdx++;
+      const html = normalizeNewlines(resolveEmbed(directive, resolver, documentPath, options, budget, workbooks));
+      const { output, cells } = tagEmbeddedTables(html, embedIdx++, directive.path);
+      let expanded = output;
+      if (cells > budget.left) {
+        // We read the file, but none of its rendered text enters the document.
+        budget.text = textBefore;
+        expanded = '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 the document\u2019s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks</strong></p>';
+      } else {
+        budget.left -= cells;
+      }
 
       // Ensure blank line before
       if (result.length > 0 && result[result.length - 1].trim() !== '') {
@@ -313,38 +421,100 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   return { output: result.join('\n'), embedDirectives, lines: [...sourceLines, lines.length] };
 }
 
-function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options?: EmbedOptions): string {
+const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
+
+function resolveEmbed(directive: EmbedDirective, resolver: EmbedResolver, documentPath: string, options: EmbedOptions | undefined, budget: EmbedBudget, workbooks: LruCache<string, CachedWorkbook>): string {
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
-  const data = resolver.readFile(absolutePath);
+  // Not a file on another machine, whose read would connect to it (see
+  // isForeignNetworkPath)
+  if (isForeignNetworkPath(absolutePath, documentPath)) {
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it is on another machine</strong></p>';
+  }
+  const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
+  // Not read in a format none reads
+  if (!EMBED_FORMATS.has(ext)) {
+    return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
+  }
+  // Nor through a symlink to a file of another format: the folder a
+  // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
+  // text reads as a table of one column, shown and exported
+  if (linksToOtherFormat(absolutePath, ext)) {
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 it links to a file that isn\u2019t ' + escapeHtml(ext) + '</strong></p>';
+  }
+  const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, options?.maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
+  // Each read charged, before it's parsed, whatever it gives, a workbook as
+  // it inflates (see readWorkbook), and none read past what's left: twice
+  // the largest .dta, where a setting allows a larger one
+  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (options?.maxDtaFileSize ?? 0)) };
+  const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
+  // Each range still pays the full input cost. If it doesn't fit, use
+  // the normal read to distinguish a file too large to read from one
+  // that runs out of space partway through inflation.
+  const cached = ext === '.xlsx' ? workbooks.get(absolutePath) : undefined;
+  let data: Uint8Array | CachedWorkbook | null;
+  try {
+    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
+    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 '
+      + (input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)') + '</strong></p>';
+  }
 
   if (!data) {
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file not found</strong></p>';
   }
 
-  const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
-
   try {
+    if ('table' in data) {
+      input.left -= data.bytes;
+      return renderHtmlTable(data.table(directive), text);
+    }
+    if (ext !== '.xlsx') {
+      if (data.byteLength > input.left) throw new Error(TOO_MUCH_EMBED_INPUT);
+      input.left -= data.byteLength;
+    }
     switch (ext) {
       case '.csv':
-        return resolveDelimited(data, ',', directive);
+        return resolveDelimited(data, ',', directive, text);
       case '.tsv':
-        return resolveDelimited(data, '\t', directive);
-      case '.xlsx':
-        return resolveXlsx(data, directive);
+        return resolveDelimited(data, '\t', directive, text);
+      case '.xlsx': {
+        const before = input.left;
+        const table = xlsxParser().openXlsx(data, input);
+        workbooks.set(absolutePath, { table, bytes: before - input.left });
+        return renderHtmlTable(table(directive), text);
+      }
       case '.md':
-        return resolveMd(data);
+        return resolveMd(data, text);
       case '.dta':
-        return dtaParser().parseDta(data, directive, options?.maxDtaFileSize);
+        return dtaParser().parseDta(data, directive, options?.maxDtaFileSize, text);
       default:
         return '<p><strong>Error: unsupported embed format: ' + escapeHtml(ext) + '</strong></p>';
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 ' + escapeHtml(msg) + '</strong></p>';
+  } finally {
+    budget.input = input.left;
+    budget.text = text.left;
   }
 }
 
-function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedDirective): string {
+/** Whether `absolutePath` resolves, through symlinks, to a file whose
+ *  extension isn't `ext`. Not where it can't be resolved, as one that's
+ *  missing, which its read reports */
+function linksToOtherFormat(absolutePath: string, ext: string): boolean {
+  let target: string;
+  try {
+    target = realpathSync(absolutePath);
+  } catch {
+    return false;
+  }
+  const name = target.replace(/^.*[\\/]/, '').toLowerCase();
+  return !name.endsWith(ext);
+}
+
+function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedDirective, text: { left: number }): string {
   const content = new TextDecoder().decode(data);
   const rows = parseCsv(content, delimiter);
   if (rows.length === 0) {
@@ -352,16 +522,7 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   }
   const headerCount = directive.headers ?? 1;
   const meta = csvToHtmlTableMeta(rows, headerCount);
-  return renderHtmlTable(meta);
-}
-
-function resolveXlsx(data: Uint8Array, directive: EmbedDirective): string {
-  const meta = xlsxParser().parseXlsx(data, {
-    sheet: directive.sheet,
-    range: directive.range,
-    headers: directive.headers,
-  });
-  return renderHtmlTable(meta);
+  return renderHtmlTable(meta, text);
 }
 
 /**
@@ -371,7 +532,7 @@ function resolveXlsx(data: Uint8Array, directive: EmbedDirective): string {
  *
  * Returns a string of directive comments and HTML tables.
  */
-function resolveMd(data: Uint8Array): string {
+function resolveMd(data: Uint8Array, text: { left: number }): string {
   // Its line ends as markdown-it reads them, as \n, so each line splits
   // where markdown-it's would
   const content = normalizeNewlines(new TextDecoder().decode(data));
@@ -379,14 +540,19 @@ function resolveMd(data: Uint8Array): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const blocks = extractTableBlocks(content);
+  const { blocks, references } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
+  // CommonMark §§4.7 and 6.3. A definition anywhere in the embedded
+  // file can supply a cell's link, even after the last table.
+  const env: TableEnvironment = { references, linkCharsLeft: text.left };
   const outputParts: string[] = [];
   for (const block of blocks) {
-    // Convert the table content to HTML
-    const html = tableContentToHtml(block.tableLines.join('\n'));
+    if (GRID_TABLE_SEPARATOR_RE.test(block.tableLines[0].trim()) && gridPaddingOutgrowsContent(block.tableLines)) {
+      throw new Error('too many empty grid cells');
+    }
+    const html = tableContentToHtml(block.tableLines.join('\n'), env);
     if (html) {
       // Only emit directives when the block produced a valid table
       if (block.directives.length > 0) {
@@ -396,6 +562,7 @@ function resolveMd(data: Uint8Array): string {
     }
   }
 
+  text.left = env.linkCharsLeft;
   return outputParts.join('\n\n');
 }
 
@@ -417,26 +584,48 @@ function resolveMd(data: Uint8Array): string {
  *  HTML blocks. And whether an embed, at a line's start, in place of a
  *  line, which ends the list the line is in, leaves the code and HTML
  *  blocks after it as they are (see endsListInPlace) */
-function literalLines(lines: string[]): LiteralLines {
+function literalLines(lines: string[], includeTables = false): LiteralLines {
   const text = lines.join('\n');
   const regions = computeMarkdownRegions(text,
-    { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, exportQuotes: true });
+    { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, includeTables, exportQuotes: true,
+      gridBorder: includeTables ? GRID_TABLE_SEPARATOR_RE : undefined });
   const { blockCodeRegions, literalHtmlRegions } = regions;
   const starts = [0];
   for (const line of lines) starts.push(starts[starts.length - 1] + line.length + 1);
   const at = (line: number): Literal => {
     if (isInsideCodeRegion(starts[line], blockCodeRegions)) return 'code';
     const region = regionAt(starts[line], literalHtmlRegions);
-    if (region && lines[line].trim().startsWith('<table')) {
-      if (!region.endsAtItsEnd && !text.slice(starts[line], region.end).includes('</table>')) return 'table';
+    if (region && TABLE_START.test(lines[line].trim())) {
+      // An end tag as the table reader finds one, not one in a comment
+      if (!region.endsAtItsEnd && htmlTableEnd(text.slice(starts[line], region.end), 0) === undefined) return 'table';
     }
     return !region ? undefined : region.start === starts[line] && region.end <= starts[line + 1] ? 'alone' : 'within';
   };
-  return { at, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
+  // The outer pipes are optional on each row. Use the table markdown-it
+  // already read, up to a grid table, whose border it reads as a row too.
+  const pipeTableEnd = (line: number): number => {
+    const table = regionAt(starts[line], regions.tableRegions);
+    if (!table || table.start !== starts[line]) return line;
+    let end = line + 2;
+    while (starts[end] < table.end && !GRID_TABLE_SEPARATOR_RE.test(lines[end].trim())) end++;
+    return end;
+  };
+  const pastHtmlTable = (line: number): number => {
+    const end = htmlTableEnd(text, starts[line]) ?? text.length;
+    while (starts[line] < end) line++;
+    return line;
+  };
+  return { at, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
-interface LiteralLines { at: (line: number) => Literal; inPlace: (line: number) => boolean }
+interface LiteralLines {
+  references?: Record<string, unknown>;
+  at: (line: number) => Literal;
+  inPlace: (line: number) => boolean;
+  pipeTableEnd: (line: number) => number;
+  pastHtmlTable: (line: number) => number;
+}
 
 interface TableBlock {
   directives: string[];
@@ -446,11 +635,12 @@ interface TableBlock {
 /**
  * Scan markdown content and extract table blocks with their preceding directives.
  */
-function extractTableBlocks(content: string): TableBlock[] {
+function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
   const lines = content.split('\n');
   const blocks: TableBlock[] = [];
   let pendingDirectives: string[] = [];
-  const literal = literalLines(lines);
+  const literal = literalLines(lines, true);
+  let hasNonTableContent = false;
   let i = 0;
 
   while (i < lines.length) {
@@ -460,6 +650,7 @@ function extractTableBlocks(content: string): TableBlock[] {
     // a block holds only part of, which the HTML table's case below reads
     const where = literal.at(i);
     if (where === 'code' || where === 'within' || (where === 'alone' && !TABLE_DIRECTIVE_RE.test(lines[i].trim()))) {
+      if (lines[i].trim()) hasNonTableContent = true;
       pendingDirectives = [];
       i++;
       continue;
@@ -481,74 +672,57 @@ function extractTableBlocks(content: string): TableBlock[] {
     }
 
     // HTML table block
-    if (trimmed.startsWith('<table') || trimmed === '<table>') {
-      const tableLines: string[] = [];
-      while (i < lines.length) {
-        tableLines.push(lines[i]);
-        if (lines[i].trim().includes('</table>')) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      blocks.push({ directives: pendingDirectives, tableLines });
+    if (TABLE_START.test(trimmed)) {
+      const end = literal.pastHtmlTable(i);
+      blocks.push({ directives: pendingDirectives, tableLines: lines.slice(i, end) });
+      i = end;
       pendingDirectives = [];
       continue;
     }
 
     // Grid table (starts with +---+)
     if (GRID_TABLE_SEPARATOR_RE.test(trimmed)) {
-      const tableLines: string[] = [];
-      while (i < lines.length) {
-        const t = lines[i].trim();
-        if (GRID_TABLE_SEPARATOR_RE.test(t) || (t.startsWith('|') && t.endsWith('|'))) {
-          tableLines.push(lines[i]);
-          i++;
-        } else {
-          break;
-        }
-      }
+      const start = i;
+      i = gridTableEnd(lines, start, line => literal.pipeTableEnd(line) > line);
+      const tableLines = lines.slice(start, i);
       if (tableLines.length >= 3) {
         blocks.push({ directives: pendingDirectives, tableLines });
         pendingDirectives = [];
+      } else {
+        hasNonTableContent = true;
       }
       continue;
     }
 
-    // Pipe table (starts and ends with |)
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      const tableLines: string[] = [];
-      while (i < lines.length) {
-        const t = lines[i].trim();
-        if (t.startsWith('|') && t.endsWith('|')) {
-          tableLines.push(lines[i]);
-          i++;
-        } else {
-          break;
-        }
-      }
-      if (tableLines.length >= 2) {
-        blocks.push({ directives: pendingDirectives, tableLines });
-        pendingDirectives = [];
-      }
+    const end = literal.pipeTableEnd(i);
+    if (end > i) {
+      blocks.push({ directives: pendingDirectives, tableLines: lines.slice(i, end) });
+      pendingDirectives = [];
+      i = end;
       continue;
     }
 
     // Non-table content — discard any pending directives
+    hasNonTableContent = true;
     pendingDirectives = [];
     i++;
   }
 
-  return blocks;
+  return { blocks, references: literal.references, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
+}
+
+/** Use the same table boundaries for the editor's diagnostic and the embed. */
+export function hasNonTableEmbedContent(content: string): boolean {
+  return extractTableBlocks(normalizeNewlines(content)).hasNonTableContent;
 }
 
 /**
  * Convert table content (pipe, grid, or HTML) to an HTML <table> string.
  * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
  */
-function tableContentToHtml(tableContent: string): string | null {
+function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
   // If already HTML, return as-is
-  if (tableContent.trim().startsWith('<table')) {
+  if (TABLE_START.test(tableContent.trim())) {
     return tableContent.trim();
   }
 
@@ -557,25 +731,24 @@ function tableContentToHtml(tableContent: string): string | null {
 
   // Check if a grid table placeholder was generated
   const placeholderMatch = processed.match(new RegExp(GRID_TABLE_PLACEHOLDER_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([A-Za-z0-9+/=]+)\\s*-->'));
-  if (placeholderMatch) {
-    // Decode the grid table data and render to HTML
-    const json = Buffer.from(placeholderMatch[1], 'base64').toString('utf-8');
-    const data: GridTableData = JSON.parse(json);
-    return gridTableDataToHtml(data);
-  }
+  // Decode the grid table data and render to HTML
+  const data = placeholderMatch ? decodeGridPlaceholder(placeholderMatch[1]) : null;
+  if (data) return gridTableDataToHtml(data, env);
 
   // Must be a pipe table — render via markdown-it
-  const html = sharedMarkdownIt.render(processed);
+  const html = sharedMarkdownIt.render(processed, env);
 
-  // Extract <table>...</table> from the rendered HTML
-  const tableMatch = html.match(/<table>[\s\S]*?<\/table>/i);
-  return tableMatch ? tableMatch[0] : null;
+  // A cell's inline HTML may include </table> in a comment or a
+  // quoted value, just as in an embedded HTML table.
+  const start = html.indexOf('<table>');
+  const end = start < 0 ? undefined : htmlTableEnd(html, start);
+  return end === undefined ? null : html.slice(start, end);
 }
 
 /**
  * Convert GridTableData to an HTML <table> string.
  */
-function gridTableDataToHtml(data: GridTableData): string {
+function gridTableDataToHtml(data: GridTableData, env: TableEnvironment): string {
   const alignAttr = (ci: number) => gridColumnAlign(data, ci) ? ' align="' + gridColumnAlign(data, ci) + '"' : '';
   const headerRows = data.rows.filter(r => r.header);
   const bodyRows = data.rows.filter(r => !r.header);
@@ -587,7 +760,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of headerRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = escapeHtml(cell).replace(/\n/g, '<br>');
+        const formatted = sharedMarkdownIt.renderInline(cell, env);
         html += '<th' + alignAttr(ci) + '>' + formatted + '</th>';
       }
       html += '</tr>';
@@ -600,7 +773,7 @@ function gridTableDataToHtml(data: GridTableData): string {
     for (const row of bodyRows) {
       html += '<tr>';
       for (const [ci, cell] of row.cells.entries()) {
-        const formatted = escapeHtml(cell).replace(/\n/g, '<br>');
+        const formatted = sharedMarkdownIt.renderInline(cell, env);
         html += '<td' + alignAttr(ci) + '>' + formatted + '</td>';
       }
       html += '</tr>';
@@ -610,89 +783,4 @@ function gridTableDataToHtml(data: GridTableData): string {
 
   html += '</table>';
   return html;
-}
-
-// ---------------------------------------------------------------------------
-// WithMap variant for preview scroll sync
-// ---------------------------------------------------------------------------
-
-/**
- * Preprocess embeds and return a LineMap tracking the line expansion.
- * Uses the same buildMapFromLines approach as other preprocessors.
- */
-export function preprocessEmbedsWithMap(
-  src: string,
-  resolver: EmbedResolver,
-  documentPath: string,
-  options?: EmbedOptions,
-): { output: string; map: LineMap } {
-  const output = preprocessEmbeds(src, resolver, documentPath, options);
-  if (output === src) return { output, map: LineMap.identity() };
-
-  const origLines = src.split('\n');
-  const outLines = output.split('\n');
-  return { output, map: buildMapFromLines(origLines, outLines) };
-}
-
-/**
- * Build a LineMap by comparing original and output line arrays.
- * Mirrors the implementation in preprocess-with-map.ts.
- */
-function buildMapFromLines(origLines: string[], outLines: string[]): LineMap {
-  if (origLines.length === outLines.length) {
-    let allMatch = true;
-    for (let i = 0; i < origLines.length; i++) {
-      if (origLines[i] !== outLines[i]) { allMatch = false; break; }
-    }
-    if (allMatch) return LineMap.identity();
-  }
-
-  const segments: LineMapSegment[] = [];
-  let oi = 0;
-  let pi = 0;
-
-  while (oi < origLines.length && pi < outLines.length) {
-    if (origLines[oi] === outLines[pi]) {
-      const segStart = pi;
-      const origStart = oi;
-      while (oi < origLines.length && pi < outLines.length && origLines[oi] === outLines[pi]) {
-        oi++;
-        pi++;
-      }
-      segments.push({ preprocessedStart: segStart, originalStart: origStart, length: pi - segStart });
-      continue;
-    }
-
-    let foundAnchor = false;
-    const origIndex = new Map<string, number>();
-    for (let oScan = oi; oScan < origLines.length; oScan++) {
-      const line = origLines[oScan];
-      if (line.trim() !== '' && !origIndex.has(line)) {
-        origIndex.set(line, oScan);
-      }
-    }
-    for (let pScan = pi; pScan < outLines.length; pScan++) {
-      if (outLines[pScan].trim() === '') continue;
-      const oMatch = origIndex.get(outLines[pScan]);
-      if (oMatch !== undefined) {
-        oi = oMatch;
-        pi = pScan;
-        foundAnchor = true;
-        break;
-      }
-    }
-
-    if (!foundAnchor) break;
-  }
-
-  if (segments.length === 0) {
-    // No unchanged anchors found — anchor all output lines to the first
-    // non-empty original line (typically the embed directive itself).
-    let anchorLine = 0;
-    for (let k = 0; k < origLines.length; k++) {
-      if (origLines[k].trim() !== '') { anchorLine = k; break; }
-    }
-    return LineMap.fromSegments([{ preprocessedStart: 0, originalStart: anchorLine, length: outLines.length }]);
-  }
-  return LineMap.fromSegments(segments);
 }

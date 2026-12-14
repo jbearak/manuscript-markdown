@@ -19,6 +19,7 @@ import {
 } from './zotero-local-api';
 import { resolveCollection, runZoteroCli } from './zotero-cli';
 import { parseAuthors } from './md-to-docx-citations';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 // A slice of Zotero 10's /api/schema: the types these tests use.
 const field = (name: string, baseField?: string) => (baseField ? { field: name, baseField } : { field: name });
@@ -320,6 +321,40 @@ describe('createZoteroPushPlan', () => {
     const noDoi = { ...FLATO, DOI: undefined } as unknown as ZoteroItemJson;
     const p = plan(FLATO_BIB.replace('10.1007/s13524-017-0638-3', '10.x/'), [noDoi]);
     expect(p.actions[0]).toMatchObject({ kind: 'unchanged', notPushed: [{ field: 'doi', reason: 'unreadable-doi' }] });
+  });
+
+  it('groups items sharing a generated citation key without copying the group for each item', () => {
+    const bibText = '@article{noauthor_report_nodate-5, title={Other}}';
+    const decisions = createZoteroLinkPlan(bibText, []).decisions;
+    const growth = growthOverSixteenfold(n => {
+      const items = new Map<string, ZoteroItemJson>();
+      for (let i = 0; i < n; i++) {
+        const key = String(i).padStart(8, '0');
+        items.set(key, item(key, { title: 'Report ' + i }));
+      }
+      const input = { bibText, decisions, items, schema: SCHEMA, collectionKey: COLLECTION,
+        mode: 'add' as const, keySalt: TEST_SALT, takenKeys: new Set(items.keys()) };
+      let result: ReturnType<typeof createZoteroPushPlan>;
+      const ms = fastestRun(() => { result = createZoteroPushPlan(input); });
+      expect(result!.actions[0]).toMatchObject({ kind: 'skip', reason: 'citation-key-conflict', detail: [...items.keys()].join(', ') });
+      return ms;
+    }, 2048);
+    expect(growth).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('reads the Extra field mappings once for the plan and checks each item separately', () => {
+    let reads = 0;
+    const schema = { ...SCHEMA, csl: { fields: { get text() { reads++; return { periodical: ['publicationTitle'] }; } } } };
+    const items = Array.from({ length: 100 }, (_, i) => item(String(i).padStart(8, '0'), {
+      citationKey: 'k' + i, extra: 'Periodical: Journal', collections: [], publicationTitle: i % 2 ? 'J' : '',
+    }));
+    const bibText = items.map((_, i) => '@article{k' + i + ', title={Report}}').join('\n');
+    const decisions = createZoteroLinkPlan(bibText, catalogOf(items)).decisions;
+    const result = createZoteroPushPlan({ bibText, decisions, items: new Map(items.map(i => [i.key, i])), schema,
+      collectionKey: COLLECTION, mode: 'add', keySalt: TEST_SALT, takenKeys: new Set(items.map(i => i.key)) });
+    expect(result.summary).toMatchObject({ added: 50, skipped: 50 });
+    expect(result.actions[0]).toMatchObject({ reason: 'extra-would-migrate', detail: 'Periodical' });
+    expect(reads).toBe(1);
   });
 
   it('reads Type: lines by CSL names too, and legacy {:field:value} lines', () => {

@@ -1,8 +1,70 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { readRegularFileSync } from './regular-file';
+import { MAX_DOCX_BYTES } from './zip-budget';
+import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
+import { isForeignNetworkPath } from './network-path';
+
+/** The text of the .bib at `p`, if it's a regular file: a path the
+ *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
+ *  Missing is none; a file there that can't be read, or is larger than
+ *  MAX_BIBLIOGRAPHY_BYTES, is an error, as
+ *  before, so a forced import doesn't write over entries it never read */
+export function readBibIfRegular(p: string): string | undefined {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
+    throw err;
+  }
+  return stat.isFile() ? readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES).toString('utf8') : undefined;
+}
+
+function isSymlinkSync(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Write an output file. --force replaces a symlink at `target` with the
+ *  file, as one a folder holds can point anywhere, and writing through it
+ *  would write over that file instead; O_NOFOLLOW refuses a link that
+ *  appears in between, where the platform has it. Not over a FIFO or a
+ *  device, whose open waits for a reader, or writes to the device */
+/** Throws where writeOutputFile would refuse `target`: something there
+ *  that is neither a regular file nor a symlink. Returns what's there */
+export function assertWritableOutput(target: string): fs.Stats | undefined {
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (stat && !stat.isSymbolicLink() && !stat.isFile()) throw new Error('Output is not a regular file: ' + target);
+  return stat;
+}
+
+export function writeOutputFile(target: string, data: string | Uint8Array): void {
+  const stat = assertWritableOutput(target);
+  if (stat?.isSymbolicLink()) fs.unlinkSync(target);
+  // With O_NOFOLLOW, but on Windows, where Bun's open refuses numeric
+  // flags (EINVAL) and the lstat above is what keeps a symlink from being
+  // written through
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
+  const fd = process.platform === 'win32' ? fs.openSync(target, 'w', 0o666)
+    : fs.openSync(target, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0), 0o666);
+  try {
+    fs.writeFileSync(fd, data);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
@@ -207,6 +269,18 @@ export function deriveDocxToMdPaths(inputPath: string, outputPath?: string): { m
     : path.join(inputDir, inputBase);
   return { mdPath: basePath + '.md', bibPath: basePath + '.bib' };
 }
+/** Whether a path names a file or a symlink, a dangling one too, which
+ *  fs.existsSync reads as nothing, as it follows it, so that writing there
+ *  would make the file it points to, wherever that is */
+export function outputExists(target: string): boolean {
+  try {
+    fs.lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function findDocxToMdConflicts(
   mdPath: string,
   bibPath: string,
@@ -214,8 +288,8 @@ export function findDocxToMdConflicts(
 ): string[] {
   const { checkMd = true, checkBib = true } = checks;
   const conflicts: string[] = [];
-  if (checkMd && fs.existsSync(mdPath)) conflicts.push(mdPath);
-  if (checkBib && fs.existsSync(bibPath)) conflicts.push(bibPath);
+  if (checkMd && outputExists(mdPath)) conflicts.push(mdPath);
+  if (checkBib && outputExists(bibPath)) conflicts.push(bibPath);
   return conflicts;
 }
 
@@ -234,7 +308,8 @@ export function assertNoDocxToMdConflicts(
 
 async function runDocxToMd(options: CliOptions) {
   const { convertDocx } = await import('./converter');
-  const data = new Uint8Array(fs.readFileSync(options.inputPath));
+  // Not a FIFO or device, whose read never ends (see regular-file.ts)
+  const data = new Uint8Array(readRegularFileSync(options.inputPath, MAX_DOCX_BYTES));
 
   const { mdPath, bibPath } = deriveDocxToMdPaths(options.inputPath, options.outputPath);
   // Check output conflicts up-front so dual conflicts are reported together.
@@ -243,7 +318,10 @@ async function runDocxToMd(options: CliOptions) {
   // When --force is set and a .bib already exists, read it so Layer 3
   // can preserve uncited entries and original ordering during overwrite.
   // (Without --force, assertNoDocxToMdConflicts above would have thrown.)
-  const existingBibtex = fs.existsSync(bibPath) ? fs.readFileSync(bibPath, 'utf-8') : undefined;
+  // Not through a symlink, which writeOutputFile replaces with a regular
+  // file: merged into it, the text of whatever the link leads to would be
+  // copied, verbatim, into the folder the .docx came in
+  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
@@ -255,11 +333,15 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
-  fs.writeFileSync(mdPath, result.markdown);
+  // Both checked before either is written, so a .bib refused after the
+  // .md is written leaves no .md without it
+  assertWritableOutput(mdPath);
+  if (result.bibtex) assertWritableOutput(bibPath);
+  writeOutputFile(mdPath, result.markdown);
   console.log(mdPath);
 
   if (result.bibtex) {
-    fs.writeFileSync(bibPath, result.bibtex);
+    writeOutputFile(bibPath, result.bibtex);
     console.log(bibPath);
   }
 
@@ -281,7 +363,7 @@ export function resolveAuthor(authorFlag?: string): string {
 }
 
 export function assertNoMdToDocxConflict(docxPath: string, force: boolean) {
-  if (!force && fs.existsSync(docxPath)) {
+  if (!force && outputExists(docxPath)) {
     throw new Error(`Output file already exists: ${docxPath}\nUse --force to overwrite`);
   }
 }
@@ -301,32 +383,37 @@ async function runMdToDocx(options: CliOptions) {
 
   if (options.bibPath) {
     // Explicit --bib flag: hard error if missing
-    if (!fs.existsSync(options.bibPath)) {
+    // Read as any other bibliography, so a device or a file past the limit
+    // is an error and not a read that never ends
+    const explicit = readBibIfRegular(options.bibPath);
+    if (explicit === undefined) {
       throw new Error(`BibTeX file not found: ${options.bibPath}`);
     }
-    bibtex = fs.readFileSync(options.bibPath, 'utf8');
+    bibtex = explicit;
   } else {
     const { metadata } = parseFrontmatter(markdown);
     if (metadata.bibliography) {
       const bibFile = normalizeBibPath(metadata.bibliography);
       const candidates: string[] = [];
       if (path.isAbsolute(bibFile)) {
-        candidates.push(bibFile);
+        // Not one on another machine, which reading would connect to (see
+        // isForeignNetworkPath)
+        if (!isForeignNetworkPath(bibFile, mdDir)) candidates.push(bibFile);
       } else {
         candidates.push(path.join(mdDir, bibFile));
       }
       let found = false;
       for (const c of candidates) {
-        if (fs.existsSync(c)) {
-          bibtex = fs.readFileSync(c, 'utf8');
+        bibtex = readBibIfRegular(c);
+        if (bibtex !== undefined) {
           found = true;
           break;
         }
       }
       if (!found) {
         // Fallback to default
-        if (fs.existsSync(defaultBibPath)) {
-          bibtex = fs.readFileSync(defaultBibPath, 'utf8');
+        bibtex = readBibIfRegular(defaultBibPath);
+        if (bibtex !== undefined) {
           if (hasCitations(markdown)) {
             console.error(`Warning: Bibliography "${metadata.bibliography}" not found; using ${inputBase}.bib`);
           }
@@ -334,8 +421,8 @@ async function runMdToDocx(options: CliOptions) {
           console.error(`Warning: Bibliography "${metadata.bibliography}" not found and no default .bib file exists`);
         }
       }
-    } else if (fs.existsSync(defaultBibPath)) {
-      bibtex = fs.readFileSync(defaultBibPath, 'utf8');
+    } else {
+      bibtex = readBibIfRegular(defaultBibPath);
     }
   }
 
@@ -353,9 +440,12 @@ async function runMdToDocx(options: CliOptions) {
     if (!fs.existsSync(options.templatePath)) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
-    templateDocx = new Uint8Array(fs.readFileSync(options.templatePath));
+    templateDocx = new Uint8Array(readRegularFileSync(options.templatePath, MAX_DOCX_BYTES));
   } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
-    templateDocx = new Uint8Array(fs.readFileSync(templateCandidate));
+    // Only a regular file: the .docx beside the source can be a FIFO,
+    // whose read never ends, and its conflict check comes after
+    try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate, MAX_DOCX_BYTES)); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict
   assertNoMdToDocxConflict(outPath, options.force);
@@ -363,9 +453,9 @@ async function runMdToDocx(options: CliOptions) {
   const authorName = resolveAuthor(options.authorName);
 
   const embedResolver: import('./embed-preprocess').EmbedResolver = {
-    readFile(absolutePath: string): Uint8Array | null {
-      try { return new Uint8Array(fs.readFileSync(absolutePath)); }
-      catch { return null; }
+    readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
+      try { return new Uint8Array(readRegularFileSync(absolutePath, maxBytes)); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
     },
     resolveRelative(basePath: string, relativePath: string): string {
       return path.resolve(path.dirname(basePath), relativePath);
@@ -389,10 +479,10 @@ async function runMdToDocx(options: CliOptions) {
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
-    fs.writeFileSync(outPath, pdf.pdf);
+    writeOutputFile(outPath, pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else {
-    fs.writeFileSync(outPath, result.docx);
+    writeOutputFile(outPath, result.docx);
   }
   console.log(outPath);
 

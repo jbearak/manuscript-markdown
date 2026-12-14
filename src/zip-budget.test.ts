@@ -1,7 +1,8 @@
 import { describe, test, expect } from 'bun:test';
 import JSZip from 'jszip';
 import { deflateRawSync } from 'zlib';
-import { checkZipWithinBudgetSync, loadZipWithinBudget } from './zip-budget';
+import { checkZipWithinBudgetSync, loadZipWithinBudget, MAX_ZIP_ENTRIES, readsAsText, type ZipBudget } from './zip-budget';
+import { convertMdToDocx } from './md-to-docx';
 
 async function zipOf(parts: Record<string, Uint8Array | string>): Promise<Uint8Array> {
   const zip = new JSZip();
@@ -10,28 +11,86 @@ async function zipOf(parts: Record<string, Uint8Array | string>): Promise<Uint8A
 }
 
 describe('loadZipWithinBudget', () => {
+  const budget = (b: Partial<ZipBudget>): ZipBudget => ({ total: 1 << 30, text: 1 << 30, ratio: Infinity, ratioFrom: 0, ...b });
+
   test('loads an archive within its limits', async () => {
     const data = await zipOf({ 'word/document.xml': '<w:document/>', 'word/media/a.png': new Uint8Array(1000) });
-    const zip = await loadZipWithinBudget(data, { total: 10_000, part: 2_000 });
+    const zip = await loadZipWithinBudget(data, budget({ total: 10_000, text: 2_000 }));
     expect(await zip.file('word/document.xml')!.async('string')).toBe('<w:document/>');
   });
 
-  test('rejects a part that inflates past the part limit, stopping early', async () => {
+  test('rejects parts read as text that inflate past their limit, stopping early', async () => {
     // 64 MiB of zeros compresses to about 64 KiB
     const data = await zipOf({ 'word/document.xml': new Uint8Array(64 * 1024 * 1024) });
     expect(data.length).toBeLessThan(200_000);
-    await expect(loadZipWithinBudget(data, { total: 1 << 30, part: 1 << 20 })).rejects.toThrow(/too large/);
+    await expect(loadZipWithinBudget(data, budget({ text: 1 << 20 }))).rejects.toThrow(/too large/);
+    // In all, though each is within it
+    const two = await zipOf({ 'word/document.xml': new Uint8Array(600_000), 'word/styles.xml': new Uint8Array(600_000) });
+    await expect(loadZipWithinBudget(two, budget({ text: 1_000_000 }))).rejects.toThrow(/too large/);
   });
 
   test('rejects parts that together inflate past the total limit', async () => {
     const data = await zipOf({ 'word/media/a.bin': new Uint8Array(600_000), 'word/media/b.bin': new Uint8Array(600_000) });
-    await expect(loadZipWithinBudget(data, { total: 1_000_000, part: 1 << 30 })).rejects.toThrow(/too large/);
+    await expect(loadZipWithinBudget(data, budget({ total: 1_000_000 }))).rejects.toThrow(/too large/);
   });
 
-  test('media parts count only toward the total', async () => {
-    const data = await zipOf({ 'word/media/big.bin': new Uint8Array(3_000_000) });
-    await loadZipWithinBudget(data, { total: 5_000_000, part: 1_000_000 });
+  test('reads as text every part but a binary one, by its extension, which readers of XML follow no relationship to', () => {
+    for (const name of ['word/document.xml', 'word/_rels/document.xml.rels', 'word/media/d.svg', 'word/header-cover.dat', 'customXml/item1']) expect(readsAsText(name)).toBe(true);
+    for (const name of ['word/media/a.PNG', 'word/embeddings/s.xlsx', 'word/fonts/f.odttf', 'docProps/thumbnail.jpeg', 'word/header1.bin']) expect(readsAsText(name)).toBe(false);
   });
+
+  test('binary parts outside word/media/ count only toward the total', async () => {
+    const data = await zipOf({ 'word/embeddings/sheet.xlsx': new Uint8Array(3_000_000), 'docProps/thumbnail.jpeg': new Uint8Array(1_000) });
+    await loadZipWithinBudget(data, budget({ total: 5_000_000, text: 1_000_000 }));
+  });
+
+  test('media parts count only toward the total, but for an SVG, which import reads as text', async () => {
+    const data = await zipOf({ 'word/media/big.bin': new Uint8Array(3_000_000) });
+    await loadZipWithinBudget(data, budget({ total: 5_000_000, text: 1_000_000 }));
+    const svg = await zipOf({ 'word/media/big.svg': new Uint8Array(3_000_000) });
+    await expect(loadZipWithinBudget(svg, budget({ total: 5_000_000, text: 1_000_000 }))).rejects.toThrow(/too large/);
+  });
+
+  test('rejects XML that inflates past its ratio to its compressed size, once past a size', async () => {
+    const data = await zipOf({ 'word/document.xml': '<w:p/>'.repeat(500_000) });
+    await expect(loadZipWithinBudget(data, budget({ ratio: 200, ratioFrom: 1 << 20 }))).rejects.toThrow(/times its compressed size/);
+    await loadZipWithinBudget(data, budget({ ratio: 200, ratioFrom: 4 << 20 }));
+  });
+
+  test('the default budget loads a long manuscript export wrote, but not dense XML a few hundred kilobytes inflate to', async () => {
+    // A table of 20,000 rows of one digit, the most repetitive XML export
+    // writes, inflates to 80 times its size
+    const rows = '| a | b | c | d |\n|---|---|---|---|\n' + '| 0 | 0 | 0 | 0 |\n'.repeat(20_000);
+    const { docx } = await convertMdToDocx(rows);
+    await loadZipWithinBudget(docx);
+    const dense = await zipOf({ 'word/document.xml': '<w:p/>'.repeat(2_000_000) });
+    expect(dense.length).toBeLessThan(100_000);
+    await expect(loadZipWithinBudget(dense)).rejects.toThrow(/times its compressed size/);
+  }, 30_000);
+});
+
+describe('the parts of an archive', () => {
+  // JSZip keeps an object for each, which no inflation counts: a 90 MB
+  // archive of a million empty parts took 3.4 GB to load
+  const archive = async (parts: number) => {
+    const zip = new JSZip();
+    for (let i = 0; i < parts; i++) zip.file('p' + i, '');
+    return zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+  };
+
+  test('loads one of 50,000 and refuses one of more before reading it', async () => {
+    expect(Object.keys((await loadZipWithinBudget(await archive(MAX_ZIP_ENTRIES))).files).length).toBe(MAX_ZIP_ENTRIES);
+    await expect(loadZipWithinBudget(await archive(MAX_ZIP_ENTRIES + 1))).rejects.toThrow('The document has more than 50000 parts');
+  }, 60000);
+
+  test('refuses one whose count says fewer than it holds, as JSZip reads them all', async () => {
+    const data = await archive(MAX_ZIP_ENTRIES + 1);
+    const eocd = data.length - 22;
+    expect([data[eocd], data[eocd + 1], data[eocd + 2], data[eocd + 3]]).toEqual([0x50, 0x4b, 0x05, 0x06]);
+    data[eocd + 8] = data[eocd + 10] = 1;
+    data[eocd + 9] = data[eocd + 11] = 0;
+    await expect(loadZipWithinBudget(data)).rejects.toThrow('more than 50000 parts');
+  }, 60000);
 });
 
 describe('checkZipWithinBudgetSync', () => {

@@ -4,6 +4,25 @@ import { isCslAvailable } from '../csl-loader';
 import { fastestRun } from '../test-timing';
 
 describe('getCslCompletionContext', () => {
+	test('keeps CSL offsets across mixed line endings', () => {
+		const text = '---\r\ntitle: Test\rcsl: apa\r---\rBody';
+		const valueStart = text.indexOf('apa');
+		expect(getCslCompletionContext(text, valueStart + 1)).toEqual({ prefix: 'a', valueStart, valueEnd: valueStart + 3 });
+	});
+
+	test('ignores a csl example after empty frontmatter', () => {
+		const text = '---\n---\nAn example\ncsl: literal\n---\nBody';
+		expect(getCslCompletionContext(text, text.indexOf('literal'))).toBeUndefined();
+		expect(getCslFieldInfo(text)).toBeUndefined();
+	});
+
+	test('keeps CSL offsets after a BOM and blank line', () => {
+		const text = '\uFEFF\r\n---\r\ntitle: Draft\r\ncsl: apa\r\n---\r\nBody';
+		const valueStart = text.indexOf('apa');
+		expect(getCslCompletionContext(text, valueStart + 1)).toEqual({ prefix: 'a', valueStart, valueEnd: valueStart + 3 });
+		expect(getCslFieldInfo(text)).toEqual({ value: 'apa', valueStart, valueEnd: valueStart + 3 });
+	});
+
 	test('returns context when cursor is after "csl: " in frontmatter', () => {
 		const text = '---\ncsl: apa\n---\n\nBody text.';
 		const offset = text.indexOf('apa') + 3; // end of "apa"
@@ -108,6 +127,14 @@ describe('getCslCompletionContext', () => {
 		expect(text.charAt(ctx!.valueStart - 1)).toBe('\"');
 		expect(text.charAt(ctx!.valueEnd)).toBe('\"');
 	});
+});
+
+test('checks and completes a quoted style before trailing spaces at its actual offsets', () => {
+	const text = '---\r\ncsl: "apa"  \r\n---\r\n';
+	const start = text.indexOf('apa');
+	const bounds = { valueStart: start, valueEnd: start + 3 };
+	expect(getCslFieldInfo(text)).toEqual({ value: 'apa', ...bounds });
+	expect(getCslCompletionContext(text, start + 2)).toEqual({ prefix: 'ap', ...bounds });
 });
 
 describe('getCslFieldInfo', () => {

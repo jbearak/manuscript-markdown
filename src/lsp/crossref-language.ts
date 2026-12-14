@@ -11,14 +11,16 @@
 // image's alt text, and a citation's brackets over lines are read as export
 // reads them.
 
+import { documentCodeRegions, noteLinks, readDocumentParts } from './notes-as-text';
 import MarkdownIt from 'markdown-it';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import type Token from 'markdown-it/lib/token.mjs';
 import { deLazifyBlockquotesWithLines } from '../block-preprocess';
-import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
+import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
 import { maskFrontmatter } from '../frontmatter';
 import { CROSS_REF_AFTER_RE, crossRefLabel } from '../citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from '../math-delimiters';
+import { LruCache } from '../lru-cache';
 import { normalizeNewlines } from '../newlines';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from '../preview/manuscript-markdown-plugin';
 
@@ -44,7 +46,7 @@ export interface CrossRefUsage {
 /** `text` with its code and frontmatter as spaces, its offsets kept */
 function scannable(text: string): string {
 	const masked = maskFrontmatter(text);
-	const regions = computeCodeRegions(masked);
+	const regions = documentCodeRegions(masked);
 	if (regions.length === 0) return masked;
 	let out = '';
 	let at = 0;
@@ -83,6 +85,8 @@ let parser: MarkdownIt | undefined;
 
 /** The document's parse, as export reads its blocks */
 interface DocumentParse {
+	source: string;
+	offset: (at: number) => number;
 	tokens: Token[];
 	/** For each line the parser read, the document's line it comes from */
 	lines: number[];
@@ -90,72 +94,47 @@ interface DocumentParse {
 	lineStarts: number[];
 }
 
-// The last text parsed, which the language server asks of again and again
-let lastParse: { text: string; parse: DocumentParse } | undefined;
-
-// A note's definition's label, at the start of its line
-const NOTE_DEFINITION_RE = /^\[\^[a-zA-Z0-9_-]+\]:/;
-
-/**
- * `text`, whose line ends are \n, with each note's definition text, as
- * export reads it (see extractFootnoteDefinitions in md-to-docx.ts): its
- * label, as `[^1]:`, and the note's indent of each line of it that starts
- * a block of it, after a blank line, as no-break spaces, which markdown-it
- * reads as text, not a link's definition or code, after the line's own
- * indent, as code's. Each line keeps its length.
- */
-function notesAsText(text: string): string {
-	if (!/^\[\^[a-zA-Z0-9_-]+\]:/m.test(text)) return text;
-	const lines = text.split('\n');
-	let inNote = false;
-	for (let i = 0; i < lines.length; i++) {
-		const definition = NOTE_DEFINITION_RE.exec(lines[i]);
-		if (definition) {
-			lines[i] = '\u00A0'.repeat(definition[0].length) + lines[i].slice(definition[0].length);
-			inNote = true;
-			continue;
-		}
-		if (!inNote) continue;
-		const indent = /^(?: {4}|\t)/.exec(lines[i]);
-		if (indent) {
-			// Its indent past the note's, as code's, then the note's
-			if (i > 0 && lines[i - 1].trim() === '') {
-				const rest = lines[i].slice(indent[0].length);
-				const own = /^[ \t]*/.exec(rest)![0];
-				lines[i] = own + '\u00A0'.repeat(indent[0].length) + rest.slice(own.length);
-			}
-			continue;
-		}
-		// A blank line goes on in the note where an indented line is next
-		if (lines[i].trim() === '') {
-			let next = i + 1;
-			while (next < lines.length && lines[next].trim() === '') next++;
-			if (next < lines.length && /^(?: {4}|\t)/.test(lines[next])) continue;
-		}
-		inNote = false;
-	}
-	return lines.join('\n');
-}
+// A scan of labels, references and notes shares the same token trees.
+// Keep two recent texts for switches between chapters. A large manuscript
+// takes the whole cache, so subsequent lookups in it still share a parse.
+const PARSE_CACHE_CHARS = 2 * 1024 * 1024;
+const recentParses = new LruCache<string, { length: number; parts: DocumentParse[] }>(2,
+	entry => Math.min(entry.length, PARSE_CACHE_CHARS), PARSE_CACHE_CHARS);
 
 /** `text` parsed by the preview's parser, with its frontmatter masked, its
- *  notes' definitions read as their text (see notesAsText), and its quotes
+ *  notes read separately (see readDocumentParts), and its quotes
  *  ended before a line with no >, as export ends them (see
  *  deLazifyBlockquotesWithLines in block-preprocess.ts), where markdown-it
  *  would go on with them */
-function parseOf(text: string): DocumentParse {
-	if (lastParse?.text === text) return lastParse.parse;
+function parseOf(text: string): DocumentParse[] {
+	const cached = recentParses.get(text);
+	if (cached) return cached.parts;
 	if (!parser) {
 		const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true });
 		// Where cross-references are, not what citations show
 		md.manuscriptCitations = false;
 		parser = md.use(manuscriptMarkdownPlugin);
 		parser.inline.ruler.before('emphasis', 'export_equation', equationRule);
+		// As in the preview's footnoteDefinitionRule, the note's blocks
+		// are one level down (an image there can't be a figure), and
+		// references look up local definitions before the body's.
+		parser.core.ruler.before('inline', 'note_context', state => {
+			if (state.env.manuscriptPart !== 'note') return;
+			for (const token of state.tokens) token.level++;
+			state.env.references = noteLinks(state.env.references, state.env.documentLinks);
+		});
 	}
-	const quotes = deLazifyBlockquotesWithLines(notesAsText(normalizeNewlines(maskFrontmatter(text))));
-	const lineStarts = [0];
-	for (const end of text.matchAll(/\r\n?|\n/g)) lineStarts.push(end.index + end[0].length);
-	const parse = { tokens: parser.parse(quotes.output, {}), lines: quotes.lines, lineStarts };
-	lastParse = { text, parse };
+	const parse: DocumentParse[] = [];
+	let documentLinks: Record<string, unknown> | undefined;
+	readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
+		if (inNote && !source.includes('@') && !source.includes('[^')) return;
+		const quotes = deLazifyBlockquotesWithLines(normalizeNewlines(source));
+		const env = { gridSources: new Map(), manuscriptPart: inNote ? 'note' : 'body', documentLinks, references: undefined };
+		const tokens = parser!.parse(quotes.output, env);
+		if (!inNote) documentLinks = env.references;
+		parse.push({ source, offset, tokens, lines: quotes.lines, lineStarts: computeLineStarts(source) });
+	});
+	recentParses.set(text, { length: text.length, parts: parse });
 	return parse;
 }
 
@@ -169,8 +148,7 @@ function documentLines(parse: DocumentParse, map: [number, number]): [number, nu
 /** The lines of each paragraph that's a figure or a table's caption, as
  *  the preview and export read them, from its first to past its last, by
  *  its label */
-function captionLines(text: string): Map<string, Array<[number, number]>> {
-	const parse = parseOf(text);
+function captionLines(parse: DocumentParse): Map<string, Array<[number, number]>> {
 	const lines = new Map<string, Array<[number, number]>>();
 	parse.tokens.forEach((token, at) => {
 		const label = token.type === 'paragraph_open' ? token.attrGet('id') : null;
@@ -191,9 +169,10 @@ function captionLines(text: string): Map<string, Array<[number, number]>> {
  *  sentence. Of a caption's paragraph, its last, as a figure's alt text
  *  or a caption's text comes before its label. */
 export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
-	const captions = captionLines(text);
+	const [body] = parseOf(text);
+	const captions = captionLines(body);
 	if (captions.size === 0) return [];
-	const scan = scannable(text);
+	const scan = scannable(body.source);
 	const labels: CrossRefLabelDefinition[] = [];
 	// The caption each of them is of
 	const of: Array<[number, number]> = [];
@@ -214,32 +193,27 @@ export function scanCrossRefLabels(text: string): CrossRefLabelDefinition[] {
 	};
 	// The line each match is on, counted on from the last
 	let line = 0;
-	// The first line end not counted yet, kept, as a search for it from the
-	// line's start at each match went quadratic on a long line of them
-	let newline = scan.indexOf('\n');
+	const { lineStarts } = body;
 	for (const match of scan.matchAll(LABEL_RE)) {
-		while (newline !== -1 && newline < match.index) {
-			line++;
-			newline = scan.indexOf('\n', newline + 1);
-		}
+		while (line + 1 < lineStarts.length && lineStarts[line + 1] <= match.index) line++;
 		const caption = captionAt(match[1], line);
 		if (!caption) continue;
 		if (of[of.length - 1] === caption) {
 			labels.pop();
 			of.pop();
 		}
-		labels.push({ label: match[1], start: match.index + 2, end: match.index + 2 + match[1].length });
+		labels.push({ label: match[1], start: body.offset(match.index + 2), end: body.offset(match.index + 2 + match[1].length) });
 		of.push(caption);
 	}
-	const diagrams = diagramLabels(text);
+	const diagrams = diagramLabels(body);
 	return diagrams.length === 0 ? labels : [...labels, ...diagrams].sort((a, b) => a.start - b.start);
 }
 
 /** The labels of the Mermaid diagrams that are figures, as the preview's
  *  parser reads them (see mermaidFigureTokens there), each where its
  *  `%%| label:` line has it */
-function diagramLabels(text: string): CrossRefLabelDefinition[] {
-	const parse = parseOf(text);
+function diagramLabels(parse: DocumentParse): CrossRefLabelDefinition[] {
+	const text = parse.source;
 	const labels: CrossRefLabelDefinition[] = [];
 	for (const token of parse.tokens) {
 		const at = token.type === 'paragraph_open' ? token.meta?.mermaidLabelLine : undefined;
@@ -250,7 +224,7 @@ function diagramLabels(text: string): CrossRefLabelDefinition[] {
 		const start = line === undefined ? undefined : parse.lineStarts[line];
 		if (start === undefined) continue;
 		const lead = /^[ \t]*%%\|[ \t]*label[ \t]*:[ \t]*['"]?/.exec(text.slice(start, start + 200));
-		if (lead && text.startsWith(label, start + lead[0].length)) labels.push({ label, start: start + lead[0].length, end: start + lead[0].length + label.length });
+		if (lead && text.startsWith(label, start + lead[0].length)) labels.push({ label, start: parse.offset(start + lead[0].length), end: parse.offset(start + lead[0].length + label.length) });
 	}
 	return labels;
 }
@@ -262,6 +236,8 @@ interface InlineLines {
 	map: [number, number];
 	starts: number[];
 	shifts: Array<number | null | undefined>;
+	cellOffsets?: number[];
+	grid?: { line: number; columns: number[] };
 }
 
 /** A cross-reference the parser read, with its source as written and where
@@ -332,39 +308,56 @@ class SourceFinder {
 	 * Where inline token `inline`'s text, whose lines are `lines`, is in
 	 * the document, where it's on one line, which more than one may share,
 	 * as a table row's cells do, or a heading's text with closing #s: the
-	 * end of the line, or else its text first after the last such token's
-	 * on the line, as the cells are in order. Each such token comes here,
+	 * end of the line for a paragraph, the first match after the previous
+	 * cell for a pipe table. An earlier cell may be identical to the end
+	 * of the row where there's no trailing pipe. Each such token comes here,
 	 * whether it has a cross-reference or not, so each is found after
 	 * those before it.
 	 */
-	place(inline: Token, lines: InlineLines): void {
+	place(inline: Token, lines: InlineLines, hasReferences: boolean): void {
 		if (lines.starts.length !== 1 || lines.map[1] - lines.map[0] !== 1) return;
-		lines.shifts[0] = this.shift(inline, lines, 0);
+		lines.shifts[0] = inline.map ? this.shift(inline, lines, 0) : null;
 		const line = this.parse.lines[lines.map[0]];
 		const lineStart = line === undefined ? undefined : this.parse.lineStarts[line];
 		if (lineStart === undefined) return;
 		const from = this.placed.get(line!) ?? lineStart;
+		// markdown-it removes one backslash before each pipe in a cell.
+		// Search only this row, even if the preview rewrote the cell.
+		const escaped = !inline.map && inline.content.includes('|');
+		const source = escaped ? inline.content.replace(/\|/g, '\\|') : inline.content;
 		let at = lines.shifts[0] ?? -1;
 		if (at < from) {
-			at = inline.content ? this.text.indexOf(inline.content, from) : -1;
-			if (at === -1 || at >= this.lineEnd(line!)) {
-				lines.shifts[0] = null;
-				return;
-			}
-			lines.shifts[0] = at;
+			const index = source ? this.text.slice(from, this.lineEnd(line!)).indexOf(source) : -1;
+			lines.shifts[0] = index < 0 ? null : from + index;
+			if (index < 0) return;
+			at = from + index;
 		}
-		this.placed.set(line!, at + inline.content.length);
+		if (escaped && hasReferences) {
+			lines.cellOffsets = [];
+			for (let i = 0, pos = at; i < inline.content.length; i++) {
+				if (inline.content[i] === '|') pos++;
+				lines.cellOffsets.push(pos++);
+			}
+		}
+		this.placed.set(line!, at + source.length);
 	}
 
 	/** Where offset `offset` of inline token `inline`'s text is in the
 	 *  document, or undefined, each line's shift found once */
 	private mapped(inline: Token, lines: InlineLines, offset: number): number | undefined {
+		if (lines.cellOffsets) return lines.cellOffsets[offset];
 		let low = 0;
 		let high = lines.starts.length - 1;
 		while (low < high) {
 			const mid = (low + high + 1) >> 1;
 			if (lines.starts[mid] <= offset) low = mid;
 			else high = mid - 1;
+		}
+		if (lines.grid) {
+			const line = this.parse.lines[lines.grid.line + low];
+			const column = lines.grid.columns[low];
+			if (line === undefined || column === undefined) return undefined;
+			return this.parse.lineStarts[line] + column + offset - lines.starts[low];
 		}
 		if (lines.shifts[low] === undefined) lines.shifts[low] = this.shift(inline, lines, low);
 		const shift = lines.shifts[low];
@@ -378,9 +371,10 @@ class SourceFinder {
 		if (!this.text.startsWith(lines[0], start)) return -1;
 		let at = start + lines[0].length;
 		for (let k = 1; k < lines.length; k++) {
-			if (this.text.charAt(at) === '\r') at++;
-			if (this.text.charAt(at) !== '\n') return -1;
-			at++;
+			// CommonMark §2.1: CR, LF and CRLF each end one line.
+			if (this.text.charAt(at) === '\r') at += this.text.charAt(at + 1) === '\n' ? 2 : 1;
+			else if (this.text.charAt(at) === '\n') at++;
+			else return -1;
 			while (/[ \t>]/.test(this.text.charAt(at))) at++;
 			const line = lines[k].replace(/^[ \t]+/, '');
 			if (!this.text.startsWith(line, at)) return -1;
@@ -403,6 +397,16 @@ class SourceFinder {
 	/** Where `ref`, of inline token `inline`, whose text's lines are
 	 *  `lines`, is, from its start to its end */
 	find(ref: ParsedCrossRef, inline: Token, lines: InlineLines | undefined): [number, number] | undefined {
+		// Grid cells are parsed column by column. The next reference can
+		// be on an earlier source line. Never search ahead for a copy.
+		if (lines?.grid) {
+			if (ref.offset === undefined || !inline.content.startsWith(ref.source, ref.offset)) return undefined;
+			const start = this.mapped(inline, lines, ref.offset);
+			const last = this.mapped(inline, lines, ref.offset + ref.source.length - 1);
+			return start !== undefined && last !== undefined ? [start, last + 1] : undefined;
+		}
+		// A literal citation can itself contain an escaped cell pipe.
+		if (lines?.cellOffsets && ref.source.includes('|')) ref = { ...ref, source: ref.source.replace(/\|/g, '\\|') };
 		const [first, past] = lines ? documentLines(this.parse, lines.map) : [0, this.parse.lineStarts.length];
 		const window = first + ':' + past;
 		if (ref.offset !== undefined && lines) {
@@ -438,27 +442,32 @@ class SourceFinder {
  *  as the preview's parser reads the document (see parseOf), are in it,
  *  each with where it starts and ends, in the order the parser read them */
 function locateParsed(text: string, pick: (children: Token[] | null) => ParsedCrossRef[]): Array<{ ref: ParsedCrossRef; start: number; end: number }> {
-	const parse = parseOf(text);
-	const finder = new SourceFinder(text, parse);
+	return parseOf(text).flatMap(part => locatePart(part, pick));
+}
+
+function locatePart(parse: DocumentParse, pick: (children: Token[] | null) => ParsedCrossRef[]) {
+	const finder = new SourceFinder(parse.source, parse);
 	const located: Array<{ ref: ParsedCrossRef; start: number; end: number }> = [];
 	// The line of the last block on one, as a pipe table's row, whose
 	// cells' inline tokens have none of their own. Not a grid table's, whose
 	// rows have none, nor the table's lines, which a grid table's aren't.
 	let blockMap: [number, number] | null = null;
 	for (const token of parse.tokens) {
-		if (token.type !== 'inline') {
+		if (token.type !== 'inline' && !(token.type === 'html_block' && token.children)) {
 			if (token.map) blockMap = token.map[1] - token.map[0] === 1 ? token.map : null;
 			continue;
 		}
-		const map = token.map ?? blockMap;
+		const grid: InlineLines['grid'] = token.meta?.gridSource;
+		const map: [number, number] | null = grid ? [grid.line, grid.line + grid.columns.length] : token.map ?? blockMap;
 		// Where each line of its text starts
-		const lines: InlineLines | undefined = map ? { map, starts: [0], shifts: [] } : undefined;
+		const lines: InlineLines | undefined = map ? { map, starts: [0], shifts: [], grid } : undefined;
 		if (lines) for (let at = token.content.indexOf('\n'); at !== -1; at = token.content.indexOf('\n', at + 1)) lines.starts.push(at + 1);
-		if (lines) finder.place(token, lines);
-		for (const ref of pick(token.children)) {
+		const refs = pick(token.children);
+		if (lines && !grid) finder.place(token, lines, refs.length > 0);
+		for (const ref of refs) {
 			// Else, of a token with no lines of its own, anywhere
-			const found = finder.find(ref, token, lines) ?? (!token.map && lines ? finder.find(ref, token, undefined) : undefined);
-			if (found) located.push({ ref, start: found[0], end: found[1] });
+			const found = finder.find(ref, token, lines) ?? (!token.map && lines && !grid ? finder.find(ref, token, undefined) : undefined);
+			if (found) located.push({ ref, start: parse.offset(found[0]), end: parse.offset(found[1]) });
 		}
 	}
 	return located;
@@ -506,8 +515,8 @@ export interface NoteReference {
 
 /** The document's notes' references, in order, as export reads them (see
  *  footnoteRefRule in md-to-docx-parse.ts), in its text and its notes', as
- *  the preview's parser reads them (see parseOf), so none in code, HTML or
- *  an equation, and not a note's definition's label */
+ *  the preview's parser reads them (see parseOf), including HTML cell text, outside
+ *  code and equations, and excluding a note's definition's label */
 export function scanNoteReferences(text: string): NoteReference[] {
 	if (!text.includes('[^')) return [];
 	return locateParsed(text, children => parsedNoteRefs(children, []))
@@ -561,7 +570,7 @@ export function getCrossRefCompletionContext(text: string, offset: number): Cros
 	if (!begun || text.charAt(replaceStart - 1) !== '@') return undefined;
 	const before = text.charAt(replaceStart - 2);
 	if (before !== '[' && CROSS_REF_AFTER_RE.test(before)) return undefined;
-	if (isInsideCodeRegion(replaceStart - 1, computeCodeRegions(text))) return undefined;
+	if (isInsideCodeRegion(replaceStart - 1, documentCodeRegions(text))) return undefined;
 	return { replaceStart, prefix };
 }
 
@@ -580,10 +589,35 @@ export function crossRefCompletions(text: string, context: CrossRefCompletionCon
 	return labels;
 }
 
+// Keep the positions for a few open documents, without retaining their
+// entire token trees. Only look up captions when a reference is selected.
+const recentReferences = new LruCache<string, {
+	usages: CrossRefUsage[];
+	definitions?: Map<string, CrossRefLabelDefinition>;
+}>(4);
+
 /** The label the cross-reference at `offset` refers to, where one is, and
  *  where its first figure or table gives it, or undefined */
 export function findCrossRefDefinition(text: string, offset: number): CrossRefLabelDefinition | undefined {
-	const usage = scanCrossRefs(text).find(found => found.form !== 'literal' && offset >= found.start && offset <= found.end);
-	if (!usage) return undefined;
-	return scanCrossRefLabels(text).find(definition => definition.label === usage.label);
+	let refs = recentReferences.get(text);
+	if (!refs) {
+		refs = { usages: scanCrossRefs(text).filter(usage => usage.form !== 'literal') };
+		recentReferences.set(text, refs);
+	}
+	const { usages } = refs;
+	let lo = 0, hi = usages.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (usages[mid].end < offset) lo = mid + 1;
+		else hi = mid;
+	}
+	const usage = usages[lo];
+	if (!usage || usage.start > offset) return undefined;
+	if (!refs.definitions) {
+		refs.definitions = new Map();
+		for (const def of scanCrossRefLabels(text)) {
+			if (!refs.definitions.has(def.label)) refs.definitions.set(def.label, def);
+		}
+	}
+	return refs.definitions.get(usage.label);
 }

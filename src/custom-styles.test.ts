@@ -6,12 +6,61 @@ import {
   customStyleId,
 } from './md-to-docx';
 import { parseFrontmatter, serializeFrontmatter, type CustomStyleDef } from './frontmatter';
-import { convertDocx } from './converter';
+import { convertDocx, extractDocumentContent } from './converter';
 import { styleFence } from './style-fence';
+import { customOwnStyle, templateWithFontOverrides, withStylesOnce } from './md-to-docx-styles';
 import { renderWithPlugin } from './test-helpers';
-import { fastestRun, fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
 const twoStyles = '---\nstyles:\n  box:\n    font-style: italic\n  note:\n    font-style: bold\n---\n\n';
+
+it('looks up stored custom styles across paragraphs without reading every name again', async () => {
+  const JSZip = (await import('jszip')).default;
+  const zip = new JSZip();
+  const paragraph = '<w:p><w:pPr><w:pStyle w:val="MsCustomPullQuote"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>';
+  zip.file('word/document.xml', '<w:document><w:body>' + paragraph.repeat(200) + '</w:body></w:document>');
+  let reads = 0;
+  // Two spellings give the same ID. The first definition wins, as in export.
+  const customStyles = new Proxy({ 'Pull Quote': {}, 'pull-quote': {} }, {
+    ownKeys(target) { reads++; return Reflect.ownKeys(target); },
+  });
+  const { content } = await extractDocumentContent(zip, [], new Map(), { customStyles });
+  expect(content.filter(item => item.type === 'para' && item.customStyleName === 'Pull Quote')).toHaveLength(200);
+  expect(reads).toBeLessThan(5);
+});
+
+it('replaces and adds custom styles without rescanning the template for each', () => {
+  const time = (n: number) => {
+    const names = Array.from({ length: n }, (_, i) => 'Book Style ' + i);
+    const styles = Object.fromEntries(names.map(name => [name, { fontStyle: 'bold' }]));
+    const template = '<w:styles>' + names.map((name, i) =>
+      '<w:style w:styleId="' + (i % 2 ? 'other' + i : customStyleId(name)) + '"><w:name w:val="old' + i + '"/></w:style>'
+    ).join('') + '</w:styles>';
+    const bytes = new TextEncoder().encode(template);
+    let xml = '';
+    const elapsed = fastestRun(() => { xml = templateWithFontOverrides(bytes, {}, styles).xml; });
+    expect(xml.match(/<w:b\/>/g)).toHaveLength(n);
+    expect(xml).toContain('<w:name w:val="old1"/>');
+    expect(xml).not.toContain('<w:name w:val="old0"/>');
+    return elapsed;
+  };
+  expect(growthOverSixteenfold(time, 50)).toBeLessThan(GROWTH_LIMIT);
+});
+
+it('matches custom styles saved under other IDs without comparing every pair', () => {
+  let reads = 0;
+  const own = Array.from({ length: 200 }, (_, i) => new Proxy(customOwnStyle('Label ' + i), {
+    get(style, key) { reads++; return Reflect.get(style, key); },
+  }));
+  const xml = '<w:styles>' + own.map((style, i) =>
+    '<w:style w:styleId="Label' + i + '"><w:name w:val="' + style.name + '"/></w:style>'
+  ).join('') + '</w:styles>';
+  const result = withStylesOnce(xml, own);
+  expect(result.ids.size).toBe(own.length);
+  expect(result.ids.get('paragraph Label199')).toBe('MsCustomLabel199');
+  expect(reads).toBeLessThan(own.length * 30);
+});
+
 /** Each paragraph's style and text in the document of `docx` */
 const paragraphStyles = async (docx: Uint8Array) => {
   const JSZip = (await import('jszip')).default;
@@ -444,12 +493,14 @@ describe('Custom Styles — Round-Trip', () => {
   });
 
   it('parses many indent directives before a style block on one line in linear time', () => {
-    // Four times as many take about four times as long, not sixteen. The
-    // scan for each directive's paragraph parsed the block's text again,
+    // The scan for each directive's paragraph parsed the block's text again,
     // and read each directive after it
     const md = (n: number) => '<!-- indent -->\n'.repeat(n) + '<!-- style: box -->' + '**b** '.repeat(n) + '<!-- /style -->\n';
-    const [small, large] = [md(1000), md(4000)];
-    expect(fastestRun(() => parseMd(large)) / fastestRun(() => parseMd(small))).toBeLessThan(8);
+    const time = (n: number) => {
+      const text = md(n);
+      return fastestRun(() => parseMd(text));
+    };
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('single style wrapping one paragraph', async () => {
@@ -1340,13 +1391,15 @@ describe('Custom Styles — List items', () => {
   });
 
   it('parses style blocks in many list items in linear time', () => {
-    // Four times as many take about four times as long, not sixteen. The
-    // search of the source for each fence in an item, for the comments
+    // The search of the source for each fence in an item, for the comments
     // after it, started at the first line, and each fence took the list's
     // lines as its own, which the spacing of quotes compared in full for each
     const md = (n: number) => Array.from({ length: n }, (_, k) => '- i' + k + '\n\n  <!-- style: box -->\n  p' + k + '\n  <!-- /style -->\n').join('\n');
-    const [small, large] = [md(2000), md(8000)];
-    expect(fastestRun(() => parseMd(large)) / fastestRun(() => parseMd(small))).toBeLessThan(8);
+    const time = (n: number) => {
+      const text = md(n);
+      return fastestRun(() => parseMd(text));
+    };
+    expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('drops a one-line style block in a list item, with a warning', async () => {
@@ -1913,10 +1966,12 @@ describe('Custom Styles — Blocks Word can\'t style', () => {
   });
 
   it('finds the quotes last of what import writes of the body in linear time', () => {
-    // Four times as many take about four times as long, not sixteen
     const md = (n: number) => Array.from({ length: n }, (_, k) => 'x {#c' + k + '}a{/c' + k + '}\n\n<!-- style: box -->\n> q\n<!-- /style -->\n\n{#c' + k + '>>@A | b<<}\n').join('\n') + '\n[l]: http://x.org\n';
-    const [small, large] = [md(1000), md(4000)];
-    expect(fastestRun(() => parseMd(large)) / fastestRun(() => parseMd(small))).toBeLessThan(8);
+    const time = (n: number) => {
+      const text = md(n);
+      return fastestRun(() => parseMd(text));
+    };
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it.each([
@@ -2120,22 +2175,25 @@ describe('Custom Styles — Blocks Word can\'t style', () => {
   });
 
   it('imports many style blocks with no blank line around their fences in linear time', async () => {
-    // Four times as many take about four times as long, not sixteen. The
-    // check for an HTML block before each fence read the output back to its
+    // The check for an HTML block before each fence read the output back to its
     // start, where no blank line parts the blocks
     const md = (n: number) => '<!-- style: box -->\np\n<!-- /style -->\n<!-- style: note -->\nq\n<!-- /style -->\n'.repeat(n);
-    const [small, large] = await Promise.all([md(250), md(1000)].map(async text => (await convertMdToDocx(twoStyles + text)).docx));
-    expect(await fastestRunAsync(() => convertDocx(large)) / await fastestRunAsync(() => convertDocx(small))).toBeLessThan(8);
+    const time = async (n: number) => {
+      const { docx } = await convertMdToDocx(twoStyles + md(n));
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(time, 62)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it.each([
     ['in a block', (n: number) => '<!-- style: box -->\n\np\n\n' + '```\na\n```\n\n> q\n\n'.repeat(n) + 'q\n\n<!-- /style -->\n'],
     ['in blocks and out', (n: number) => '<!-- style: box -->\n\np\n\n```\na\n```\n\n<!-- /style -->\n\n> q\n\n'.repeat(n)],
   ])('imports many such blocks %s in linear time', async (_name, md) => {
-    // Four times as many take about four times as long, not sixteen: import
-    // reads each run of them once
-    const [small, large] = await Promise.all([md(500), md(2000)].map(async text => (await convertMdToDocx(twoStyles + text)).docx));
-    expect(await fastestRunAsync(() => convertDocx(large)) / await fastestRunAsync(() => convertDocx(small))).toBeLessThan(8);
+    const time = async (n: number) => {
+      const { docx } = await convertMdToDocx(twoStyles + md(n));
+      return fastestRunAsync(() => convertDocx(docx));
+    };
+    expect(await growthOverSixteenfoldAsync(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -2187,6 +2245,22 @@ describe('Custom Styles — Preview Plugin', () => {
     expect(html).toContain('font-family: "Georgia"');
     expect(html).toContain('font-size: 14pt');
     expect(html).toContain('margin-top: 12pt');
+  });
+
+  it('writes a font name as a CSS string that ends neither the declaration nor the <style>', () => {
+    const md = [
+      '---',
+      'styles:',
+      '  pullquote:',
+      // Within the 64 characters a font's name may have (see MAX_NAME_LENGTH)
+      '    font: Evil"; } body { display: none } </style><a>x</a><style>',
+      '---',
+      '',
+      'Hello',
+    ].join('\n');
+    const html = renderWithPlugin(md, 'github');
+    const style = html.slice(html.indexOf('.ms-custom-style-pullquote'));
+    expect(style.slice(0, style.indexOf('</style>'))).toMatch(/^\.ms-custom-style-pullquote p \{ font-family: "Evil[^"<;{}]*"; \}\n$/);
   });
 
   it('generates zero text-indent for paragraph-indent: none', () => {

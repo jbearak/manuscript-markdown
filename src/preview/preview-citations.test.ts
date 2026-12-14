@@ -2,14 +2,14 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { clearPreviewCitationCaches, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { citationHtml, citationPopups, clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
 import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
-import { citationShown } from '../citation-engine';
+import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, generateFallbackText, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
 
 const BIB = `@article{smith2020,
@@ -225,6 +225,12 @@ Note first[^a], then [@doe2019] and [@smith2020].
 });
 
 describe('preview citations', () => {
+  test('a popup links to the key’s line across CR, LF and CRLF in the bibliography', () => {
+    const bib = '@misc{a, title={One}}\r\n\r@misc{b, title={Two}}\n@misc{\rc, title={Three}}';
+    const html = render('[@a; @b; @c]', citationOptions(bib));
+    for (const line of [1, 3, 5]) expect(html).toContain('data-href="refs/paper%20refs.bib#L' + line + '"');
+  });
+
   test('a citation shows the engine\'s text, with a popup of its entry and a link to its line in the .bib file', () => {
     const html = render('See [@doe2019, p. 3].\n');
     expect(html).toContain('<span class="manuscript-markdown-citation" data-citekeys="doe2019">(Doe, 2019, p. 3)');
@@ -442,6 +448,25 @@ describe('preview citations', () => {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();
     }
+  });
+});
+
+describe('the popups a document\'s citations hold', () => {
+  // Each citation held a copy of its entry: one of 100,000 characters
+  // cited 400 times wrote 40 million
+  test('show none past 16 million characters, and each citation\'s text still', () => {
+    const bib = '@book{long,\n  author = {Doe, Jane},\n  title = {' + 'word '.repeat(20_000) + '},\n  year = {2019}\n}\n';
+    const html = render('[@long] '.repeat(400) + '\n', citationOptions(bib));
+    const popups = html.match(/manuscript-markdown-citation-popup/g)?.length ?? 0;
+    expect(popups).toBeGreaterThan(100);
+    expect(popups).toBeLessThan(200);
+    expect(html.match(/<span class="manuscript-markdown-citation" /g)?.length).toBe(400);
+    expect(html.length).toBeLessThan(20_000_000);
+  });
+
+  test('show each of a short entry\'s citations', () => {
+    const html = render('[@doe2019] '.repeat(400) + '\n');
+    expect(html.match(/manuscript-markdown-citation-popup/g)?.length).toBe(400);
   });
 });
 
@@ -689,4 +714,107 @@ describe('a style read from a .csl file', () => {
       clearPreviewCitationCaches();
     }
   });
+});
+
+describe('citation text budget', () => {
+  // A style that prints the title in each citation, with a long title
+  const title = 't'.repeat(100_000);
+  const bib = '@article{a,\n author={A B},\n title={' + title + '},\n journal={J},\n year={2020}\n}\n';
+  // With a key the .bib hasn't, which shows as written after the field
+  const markdown = '---\ncsl: chicago-notes-bibliography\n---\n' + '[@a; @nope] '.repeat(200) + '\n';
+
+  test('the preview and export show at most MAX_DOCUMENT_CITATION_TEXT of citations, then each as written', async () => {
+    const html = render(markdown, citationOptions(bib));
+    // The citations' text and their popups' (see MAX_DOCUMENT_POPUP_CHARS)
+    expect(html.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + MAX_DOCUMENT_POPUP_CHARS + 4_000_000);
+    expect(html).toContain(title.slice(1));
+    expect(html).toContain('>[@a] [@nope]<');
+    expect(html).not.toContain('[@a; @nope]');
+
+    const { docx, warnings } = await convertMdToDocx(markdown, { bibtex: bib });
+    expect(warnings).toContain(CITATION_TEXT_WARNING);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('[@a]');
+    expect(xml).not.toContain('[@a; @nope]');
+    // The citations' text, again in each field's code as Zotero's
+    // formattedCitation, their item data (see MAX_CITATION_ITEM_DATA) and
+    // the bibliography
+    expect(xml.length).toBeLessThan(2 * MAX_DOCUMENT_CITATION_TEXT + 32_000_000 + 8_000_000);
+    // About 2 s here, and CI's runners take several times as long
+  }, 60_000);
+
+  test('does not render or cache a field after the budget runs out, even when its locator changes', () => {
+    clearPreviewCitationCaches();
+    const citations = previewCitations('[@doe2019]', DOC_PATH, citationOptions());
+    const popups = citationPopups();
+    popups.text.left = 0;
+    const renderCluster = spyOn(citations.engine!, 'makeCitationCluster');
+    try {
+      const cluster = { keys: ['doe2019', 'missing'], text: '', modifiers: [{ locator: 'p. 2' }, {}] };
+      expect(citationHtml(cluster, citations, popups)).toContain('>[@doe2019, p. 2] [@missing]<');
+      expect(renderCluster).not.toHaveBeenCalled();
+      expect(citationHtml(cluster, citations)).toContain('Doe, 2019');
+      expect(renderCluster).toHaveBeenCalledTimes(1);
+    } finally {
+      renderCluster.mockRestore();
+      clearPreviewCitationCaches();
+    }
+  });
+
+  test('evicts long fields edited away even when the same keys stay registered', () => {
+    clearPreviewCitationCaches();
+    const citations = previewCitations('[@doe2019]', DOC_PATH, citationOptions());
+    const renderCluster = spyOn(citations.engine!, 'makeCitationCluster').mockReturnValue('x'.repeat(MAX_DOCUMENT_CITATION_TEXT / 2));
+    try {
+      const cite = (page: string) => citations.shown({ keys: ['doe2019'], text: '', modifiers: [{ locator: page }] });
+      cite('1');
+      cite('2');
+      cite('2');
+      cite('1');
+      expect(renderCluster).toHaveBeenCalledTimes(3);
+    } finally {
+      renderCluster.mockRestore();
+      clearPreviewCitationCaches();
+    }
+  });
+
+  test('the bibliography holds entries up to MAX_DOCUMENT_CITATION_TEXT', () => {
+    const entry = '<div class="csl-entry">' + 'x'.repeat(1_000_000) + '</div>';
+    const engine = { makeBibliography: () => [{ entry_ids: Array.from({ length: 40 }, (_, i) => ['k' + i]) }, Array(40).fill(entry)] } as unknown as CiteprocEngine;
+    let omitted = 0;
+    const shown = bibliographyShown(engine, entries => { omitted = entries; })!;
+    expect(shown.length).toBe(Math.floor(MAX_DOCUMENT_CITATION_TEXT / entry.length));
+    // Which export says
+    expect(omitted).toBe(40 - shown.length);
+  });
+
+  test('builds no fallback text past MAX_DOCUMENT_CITATION_TEXT, as a key cited again repeats its institution', () => {
+    // A 1 MB institution, cited 100 times in one citation, built 100 MB
+    const entries = parseBibtex('@misc{a, institution={' + 'I'.repeat(1_000_000) + '}}\n');
+    const text = generateFallbackText(Array(100).fill('a'), entries);
+    expect(text.length).toBeLessThan(MAX_DOCUMENT_CITATION_TEXT + 2_000_000);
+    expect(text.length).toBeGreaterThan(MAX_DOCUMENT_CITATION_TEXT);
+  });
+});
+
+describe('a key cited again in one citation', () => {
+  test('writes a long locator only where given, in export and the preview', async () => {
+    const locator = 'p. ' + '1'.repeat(10_000);
+    const markdown = '[@smith2020, ' + locator + '; ' + Array(200).fill('@smith2020').join('; ') + ']\n';
+    const html = render(markdown);
+    expect(html.split(locator).length - 1).toBeLessThanOrEqual(2);
+    const { docx } = await convertMdToDocx(markdown, { bibtex: BIB });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(200_000);
+  });
+});
+
+test('preview and Word distinguish the pages of a repeated citation in successive groups', async () => {
+  const markdown = 'See [@doe2019, p. 1; -@doe2019, p. 2].\n\nSee [@doe2019, p. 3; -@doe2019, p. 2].';
+  const preview = previewParts(render(markdown));
+  expect(preview.paragraphs).toEqual((await wordParts(markdown)).paragraphs);
+  expect(preview.paragraphs[0]).toContain('p. 1');
+  expect(preview.paragraphs[0]).toContain('p. 2');
+  expect(preview.paragraphs[1]).toContain('p. 3');
+  expect(preview.paragraphs[1]).toContain('p. 2');
 });

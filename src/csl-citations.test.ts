@@ -1,4 +1,5 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
+import JSZip from 'jszip';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 import {
   createCiteprocEngine,
@@ -22,7 +23,8 @@ import {
 import { parseBibtex } from './bibtex-parser';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'fs';
+import { styleMacroExpansion } from './citation-engine';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -296,8 +298,8 @@ describe('renderCitationText', () => {
     const entries = parseBibtex(SAMPLE_BIBTEX);
     const engine = createCiteprocEngine(entries, 'apa');
 
-    const locators = new Map([['smith2020effects', 'p. 15']]);
-    const text = renderCitationText(engine, ['smith2020effects'], locators);
+    const modifiers = [{ locator: 'p. 15' }];
+    const text = renderCitationText(engine, ['smith2020effects'], modifiers);
     expect(text).toBeDefined();
     expect(text).toContain('15');
   });
@@ -307,7 +309,7 @@ describe('renderCitationText', () => {
     const engine = createCiteprocEngine(entries, 'apa');
     const keys = ['smith2020effects', 'jones2019urban'];
 
-    const prefixed = renderCitationText(engine, keys, undefined, undefined, ['e.g.,', '']);
+    const prefixed = renderCitationText(engine, keys, [{ prefix: 'e.g.,' }, {}]);
     expect(prefixed).toBe('(e.g., Smith, 2020; Jones &#38; Lee, 2019)');
     // The engine's own sort is restored for later clusters.
     expect(renderCitationText(engine, keys)).toBe('(Jones &#38; Lee, 2019; Smith, 2020)');
@@ -376,7 +378,6 @@ describe('generateCitation with citeproc', () => {
 
     const run = {
       keys: ['smith2020effects'],
-      locators: new Map<string, string>(),
       text: 'smith2020effects',
     };
 
@@ -393,7 +394,6 @@ describe('generateCitation with citeproc', () => {
 
     const run = {
       keys: ['smith2020effects'],
-      locators: new Map<string, string>(),
       text: 'smith2020effects',
     };
 
@@ -1274,6 +1274,47 @@ describe('A source\'s publication state', () => {
 });
 
 describe('forgetStyleFiles', () => {
+  test('drops old local styles before the cache grows past the largest file it reads', async () => {
+    const files = await import('./regular-file');
+    const { forgetStyleFiles } = await import('./csl-loader');
+    const dir = mkdtempSync(join(tmpdir(), 'csl-cache-'));
+    const paths = Array.from({ length: 9 }, (_, i) => join(dir, i + '.csl'));
+    const read = spyOn(files, 'readRegularFileSync');
+    try {
+      forgetStyleFiles();
+      const xml = '<style><!--' + 's'.repeat(1_000_000) + '--></style>';
+      for (const path of paths) {
+        writeFileSync(path, xml);
+        loadStyle(path);
+      }
+      loadStyle(paths[8]);
+      expect(read).toHaveBeenCalledTimes(9);
+      loadStyle(paths[0]);
+      expect(read).toHaveBeenCalledTimes(10);
+    } finally {
+      read.mockRestore();
+      forgetStyleFiles();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a style saved in the cache directory is read from it, not downloaded again', async () => {
+    const { loadStyleAsync, forgetStyleFiles } = await import('./csl-loader');
+    const dir = mkdtempSync(join(tmpdir(), 'csl-saved-'));
+    const fetched = spyOn(globalThis, 'fetch').mockImplementation((() => Promise.reject(new Error('offline'))) as unknown as typeof fetch);
+    try {
+      forgetStyleFiles();
+      const xml = '<style xmlns="http://purl.org/net/xbiblio/csl"><!-- saved --></style>';
+      writeFileSync(join(dir, 'saved-style.csl'), xml);
+      expect(await loadStyleAsync('saved-style', dir)).toBe(xml);
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      fetched.mockRestore();
+      forgetStyleFiles();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('a downloaded style, cached by its name, is read again from the cache directory once forgotten', async () => {
     const { downloadStyle, forgetStyleFiles, loadStyle } = await import('./csl-loader');
     const dir = mkdtempSync(join(tmpdir(), 'csl-forget-'));
@@ -1293,4 +1334,246 @@ describe('forgetStyleFiles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// citeproc's XML reader took time quadratic in a style's open comments, in
+// a tag's length and in its empty terms: seconds to minutes for tens of
+// kilobytes, and hours for the most a .csl file may be read
+describe('a style citeproc would read in quadratic time', () => {
+  const head = '<?xml version="1.0" encoding="utf-8"?><style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>E</title></info><citation><layout><text variable="title"/></layout></citation>';
+  const terms = (body: string) => head + '<locale><terms>' + body + '</terms></locale></style>';
+
+  test('is refused at once, as one that can\'t be read', () => {
+    const cases = [
+      head + '<!--'.repeat(20_000) + '</style>',
+      // A comment its removal makes
+      head + '<!<!---->--'.repeat(2) + '</style>',
+      terms('<term ' + 'x'.repeat(80_000) + '/>'),
+      terms('<term name="a" ' + 'a="b" '.repeat(40_000) + '/>'),
+      terms('<term name="a"></term>'.repeat(80_000)),
+      terms('<term name="a"><single></single><multiple></multiple></term>'.repeat(30_000)),
+      // Text it reads with a regular expression quadratic in its >s
+      terms('<term name="a">a<' + '>'.repeat(80_000) + '</term>'),
+      // Or that an empty term joins
+      terms('<term name="a"></term>a' + '>'.repeat(80_000) + '<term name="b"/>'),
+      // Single forms, each of which joins the next and all it joined
+      terms('<term name="a">' + '<single>'.repeat(2_000) + '<term name="b"/></term>'),
+      // A tag of many attributes padded with spaces before its />, which
+      // each attribute's read scans from the end
+      terms('<term name="a" ' + 'a="b" '.repeat(100) + ' '.repeat(6_500) + '/>'),
+      // An attribute name it makes a regular expression of
+      head.replace('<text variable="title"/>', '<text variable="title" (x+x+)+y="1" ' + 'x'.repeat(40) + '/>') + '</style>',
+    ];
+    for (const style of cases) {
+      const start = performance.now();
+      expect(styleMacroExpansion(style)).toBe(Infinity);
+      expect(performance.now() - start).toBeLessThan(500);
+    }
+  });
+
+  test('reads a style with comments, long tags and empty terms short of that', () => {
+    // The comments taken out, as citeproc takes them out
+    expect(styleMacroExpansion(head + '<!-- a --><!-- <text/> --></style>')).toBe(styleMacroExpansion(head + '</style>'));
+    expect(styleMacroExpansion(terms('<term ' + 'x'.repeat(7_900) + '/>'))).toBe(8);
+    expect(styleMacroExpansion(terms('<term name="a"></term>'.repeat(1_000)))).toBe(1_007);
+    // Names with -, : and letters past ASCII, and values with any characters
+    expect(styleMacroExpansion(head.replace('<text variable="title"/>', '<text variable="title" xmlns:é="urn:x" é:a·b="c" \u200Cx\u200D="d" \u{10000}="e"/>') + '</style>')).toBe(5);
+    expect(styleMacroExpansion(head.replace('<text variable="title"/>', '<text variable="title" et-al-min="3" xml:lang="en" prefix=" (x+x+)+y=" suffix=\'")\'/>') + '</style>')).toBe(5);
+  });
+});
+
+describe('a style whose macros expand without end', () => {
+  // citeproc writes each macro call out in place, so macros that each call
+  // the one before twice took time doubling at each level
+  const doubling = (depth: number) => {
+    let macros = '<macro name="m0"><text variable="title"/></macro>';
+    for (let i = 1; i <= depth; i++) macros += '<macro name="m' + i + '"><text macro="m' + (i - 1) + '"/><text macro=\'m' + (i - 1) + '\'/></macro>';
+    return '<?xml version="1.0" encoding="utf-8"?><style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>E</title><id>e</id><updated>2020-01-01T00:00:00+00:00</updated></info>'
+      + macros + '<citation><layout><text macro="m' + depth + '"/></layout></citation><bibliography><layout><text macro="m' + depth + '"/></layout></bibliography></style>';
+  };
+
+  test('counts a style\'s expanded macro calls as citeproc reads them, a cycle as without end', () => {
+    // m3 expands to 37 elements, once in the citation and once in the
+    // bibliography, with the 10 of the style's own
+    expect(styleMacroExpansion(doubling(3))).toBe(84);
+    expect(styleMacroExpansion('<style><macro name="a"><text macro="b"/></macro><macro name="b"><text macro="a"/></macro></style>')).toBe(Infinity);
+    // A name in character references, and a comment that holds </macro>
+    expect(styleMacroExpansion('<style><macro name="m&#49;"><!-- </macro> --><text macro="m0"/><text macro="m0"/></macro><macro name="m0"/></style>')).toBe(5);
+    // Each call in a layout writes its macro out again
+    const calls = '<text macro="m3"/>'.repeat(10);
+    expect(styleMacroExpansion(doubling(3).replace('<citation><layout>', '<citation><layout>' + calls))).toBe(84 + 10 * 38);
+    // Each element of a macro counts each time it's called: a thousand
+    // calls of a thousand-element macro took 10 s
+    const wide = '<style><macro name="b">' + '<text variable="title"/>'.repeat(1000) + '</macro><citation><layout>' + '<text macro="b"/>'.repeat(1000) + '</layout></citation></style>';
+    expect(styleMacroExpansion(wide)).toBeGreaterThan(100_000);
+    // Of a choose, only its largest branch, which is all it writes
+    const branches = '<choose>' + '<if variable="title"><text macro="b"/></if>'.repeat(1000) + '</choose>';
+    expect(styleMacroExpansion(wide.replace('<citation><layout>' + '<text macro="b"/>'.repeat(1000), '<citation><layout>' + branches))).toBe(3 + 1003); // citation, layout, choose, and one branch: if, text, b's 1,001
+    // A name defined twice, whichever citeproc writes out
+    expect(styleMacroExpansion('<style><macro name="a"/><macro name="a"><text macro="b"/></macro><macro name="b"/></style>')).toBe(Infinity);
+    // Not a style as JSON, which citeproc reads too, with names of any type
+    expect(styleMacroExpansion(JSON.stringify({ name: 'style', attrs: {}, children: [
+      { name: 'macro', attrs: { name: 1 }, children: [] },
+      { name: 'citation', attrs: {}, children: [{ name: 'text', attrs: { macro: 1 }, children: [] }] },
+    ] }))).toBe(Infinity);
+    for (const file of readdirSync(join(__dirname, 'csl-styles')).filter(f => f.endsWith('.csl'))) {
+      expect(styleMacroExpansion(readFileSync(join(__dirname, 'csl-styles', file), 'utf8'))).toBeLessThan(20_000);
+    }
+  });
+
+  test('refuses expanded literals, suffixes, terms and delimiters below the element limit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-text-'));
+    try {
+      const path = join(dir, 's.csl');
+      const literal = 'x'.repeat(5000);
+      const entries = parseBibtex('@article{a, title={' + literal + '}}');
+      const repeated = '<text macro="m2"/>'.repeat(100);
+      for (const [element, section] of [
+        ['<text value="' + literal + '"/>', 'bibliography'],
+        ['<text value="X" suffix="' + literal.slice(0, 3000) + '"/>', 'citation'],
+        ['<text term="and"/>', 'bibliography'],
+        ['<group delimiter="' + literal + '"><text value="a"/><text value="b"/></group>', 'citation'],
+      ]) {
+        const style = '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>S</title><id>s</id></info>'
+          + (element.includes('term=') ? '<locale><terms><term name="and">' + literal + '</term></terms></locale>' : '')
+          + '<macro name="m">' + element + '</macro><macro name="m2">' + '<text macro="m"/>'.repeat(element.startsWith('<group') ? 100 : 300) + '</macro>'
+          + '<citation><layout>' + (section === 'citation' ? repeated : '<text variable="title"/>') + '</layout></citation>'
+          + '<bibliography><layout>' + (section === 'bibliography' ? repeated : '<text variable="title"/>') + '</layout></bibliography></style>';
+        writeFileSync(path, style);
+        expect(styleMacroExpansion(style), element.slice(0, 28)).toBeLessThan(100_000);
+        expect(createCiteprocEngine(entries, path)).toBeUndefined();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('charges the titles of registered items and of repeated keys in a cluster before rendering', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-fields-'));
+    try {
+      const path = join(dir, 'fields.csl');
+      writeFileSync(path, doubling(8));
+      const title = 't'.repeat(40_000);
+      const entries = parseBibtex('@misc{a, title={' + title + '}}\n@misc{b, title={' + title + '}}\n@misc{c, title={Short}}');
+      const engine = createCiteprocEngine(entries, path)!;
+      engine.updateItems(['a', 'b']);
+      expect(engine.registrationRefused).toBe(true);
+      expect(renderBibliography(engine)).toBeUndefined();
+      engine.updateItems(['c']);
+      expect(renderBibliography(engine)!.entries[0]).toContain('Short');
+      expect(renderCitationText(engine, ['a', 'a'])).toBeFalsy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('charges both a given and a family name\'s affixes for each author', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-name-parts-'));
+    try {
+      const path = join(dir, 'parts.csl');
+      const affix = 'p'.repeat(3000);
+      writeFileSync(path, '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>S</title><id>s</id></info>'
+        + '<macro name="n"><names variable="author"><name><name-part name="given" prefix="' + affix + '"/><name-part name="family" prefix="' + affix + '"/></name></names></macro>'
+        + '<citation><layout><text variable="title"/></layout></citation>'
+        + '<bibliography><layout>' + '<text macro="n"/>'.repeat(100) + '</layout></bibliography></style>');
+      const authors = Array.from({ length: 30 }, (_, i) => 'F' + i + ', G').join(' and ');
+      const engine = createCiteprocEngine(parseBibtex('@misc{a, title={T}, author={' + authors + '}}'), path)!;
+      engine.updateItems(['a']);
+      expect(engine.registrationRefused).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('charges a journal abbreviation when the style asks for the short form', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-short-'));
+    try {
+      writeFileSync(join(dir, 'short.csl'), doubling(8).replace('<text variable="title"/>', '<text variable="container-title" form="short"/>'));
+      const bibtex = '@article{a, title={T}, journal={Full}, container-title-short={' + 'X'.repeat(70_000) + '}}';
+      const { warnings } = await convertMdToDocx('---\ncsl: short.csl\n---\n\nSee [@a].\n', { bibtex, sourceDir: dir });
+      expect(warnings.join(' ')).toContain('past the citation text limit');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('export refuses at once a style whose layout calls a large macro many times', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-macros-'));
+    try {
+      writeFileSync(join(dir, 'evil.csl'), doubling(14).replace('<citation><layout>', '<citation><layout>' + '<text macro="m14"/>'.repeat(200)));
+      const start = performance.now();
+      const { warnings } = await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      expect(performance.now() - start).toBeLessThan(5000);
+      // Said, not dropped without a word
+      expect(warnings.some(warning => warning.includes('couldn\'t be read'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('export refuses such a style at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-macros-'));
+    try {
+      writeFileSync(join(dir, 'evil.csl'), doubling(30));
+      const start = performance.now();
+      await convertMdToDocx('---\ncsl: evil.csl\n---\n\nSee [@a].\n', { bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n', sourceDir: dir });
+      expect(performance.now() - start).toBeLessThan(5000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a style on another machine', () => {
+  // On Windows a read of \\host\share\... connects to that host. Export
+  // looked again, by the download path, for one it hadn't found
+  test('export neither reads it nor asks to download it', async () => {
+    const asked: string[] = [];
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const { warnings } = await convertMdToDocx('---\ncsl: //evil/share/x.csl\n---\n\nSee [@a].\n', {
+        bibtex: '@article{a, author={Doe, Jane}, title={T}, year={2020}}\n',
+        sourceDir: tmpdir(),
+        onStyleNotFound: async (name) => { asked.push(name); return true; },
+      });
+      expect(asked).toEqual([]);
+      expect(warnings.join('\n')).toContain('is on another machine');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});
+
+describe('the item data an export\'s citations hold', () => {
+  // Each field held its entry's whole item data: an entry of 5 MB cited a
+  // thousand times ran out of memory
+  test('holds an entry cited past 32 million characters by its key, and import reads all of it back', async () => {
+    const title = 'Word '.repeat(20_000).trim();
+    const bibtex = '@article{long2020,\n  author = {Smith, Alice},\n  title = {' + title + '},\n  journal = {J},\n  year = {2020}\n}\n'
+      + '@article{short2021,\n  author = {Lee, Kim},\n  title = {Short},\n  journal = {J},\n  year = {2021}\n}\n';
+    const md = '---\ncsl: apa\n---\n\n' + 'See [@long2020]. '.repeat(400) + 'And [@short2021].\n';
+    const { docx, warnings } = await convertMdToDocx(md, { bibtex });
+    expect(warnings.filter(w => w.includes('hold only their keys for Zotero'))).toHaveLength(1);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.length).toBeLessThan(40_000_000);
+    const fields = xml.match(/ADDIN ZOTERO_ITEM CSL_CITATION/g)?.length;
+    expect(fields).toBe(401);
+    const full = xml.split(title).length - 1;
+    expect(full).toBeGreaterThan(200);
+    expect(full).toBeLessThan(400);
+    // Not built again past the budget, only to be dropped
+    const engine = await import('./citation-engine');
+    const build = spyOn(engine, 'buildItemData');
+    try {
+      await convertMdToDocx(md, { bibtex });
+      expect(build.mock.calls.filter(([entry]) => entry.key === 'long2020').length).toBeLessThan(400);
+    } finally {
+      build.mockRestore();
+    }
+    const { markdown, bibtex: read } = await convertDocx(docx);
+    expect(markdown.match(/\[@long2020\]/g)?.length).toBe(400);
+    expect(read).toContain(title);
+    expect(read).toContain('Short');
+  }, 60000);
 });

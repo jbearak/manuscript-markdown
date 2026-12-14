@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import fc from 'fast-check';
 import { convertDocx } from '../converter';
 import { convertMdToDocx } from '../md-to-docx';
@@ -198,14 +199,11 @@ describe('radar charts: reading', () => {
   });
 
   it('reads many unclosed directive openings in linear time', () => {
-    const time = (n: number) => {
-      const t = performance.now();
-      error('radar-beta\n  axis a\n' + '%%{\n'.repeat(n) + '  curve c{1}');
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(3000), large = time(12_000);
-    expect(large).toBeLessThan(8 * small + 20);
+    let sample = 0;
+    const time = (n: number) => fastestRun(() => {
+      error('radar-beta\n  axis a\n' + '%%{\n'.repeat(n) + '  curve c{1}' + ' '.repeat(sample++));
+    });
+    expect(growthOverSixteenfold(time, 750)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('reads many unclosed accDescr braces in linear time', () => {
@@ -223,23 +221,17 @@ describe('radar charts: reading', () => {
       return best;
     };
     // Within the 50,000 characters a diagram may have
-    time(250);
-    const small = time(1000), large = time(4000);
-    expect(large).toBeLessThan(8 * small + 5);
+    expect(growthOverSixteenfold(time, 250)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
   it('reads a long run of digits in linear time', () => {
     // Zeros are read one at a time, and a decimal tried from each scanned
     // the rest of the run for its point
-    const time = (n: number) => {
-      const t = performance.now();
-      for (const src of ['radar-beta\n  axis a\n  ticks ' + '0'.repeat(n), 'radar-beta\n  axis a\n  curve c{' + '0'.repeat(n) + '}', 'radar-beta\n  axis a\n  max ' + '0'.repeat(n) + '.']) error(src);
-      return performance.now() - t;
-    };
-    time(1000);
-    const small = time(12_000), large = time(48_000);
-    // Four times the length: about four times the time where it's linear
-    expect(large).toBeLessThan(8 * small + 20);
+    let sample = 0;
+    const time = (n: number) => fastestRun(() => {
+      for (const src of ['radar-beta\n  axis a\n  ticks ' + '0'.repeat(n), 'radar-beta\n  axis a\n  curve c{' + '0'.repeat(n) + '}', 'radar-beta\n  axis a\n  max ' + '0'.repeat(n) + '.']) error(src + ' '.repeat(sample++));
+    });
+    expect(growthOverSixteenfold(time, 3000)).toBeLessThan(GROWTH_LIMIT);
     // Read as before: a decimal, and a number that a point follows
     expect(parse('\n  axis a\n  curve c{00.5}').curves[0].values).toEqual([0.5]);
     expect(error('radar-beta\n  axis a\n  ticks 12.')).toMatch(/\(line 3\)$/);

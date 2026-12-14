@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { commentEnds, linearInlineComments } from './inline-html-comments';
 import { parseMd } from './md-to-docx';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
-import { fastestRun } from './test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 // The text after <!-- of markdown-it's comment regex (see html_re.mjs)
 const COMMENT_TEXT_RE = /^(?:[^-]|-[^-]|--[^>])*-->/;
@@ -43,8 +43,6 @@ describe('comments in a paragraph\'s text', () => {
       const text = ('a <!-- ---> ' + '*b* `c` [d](e) '.repeat(4)).repeat(n) + '\n';
       return fastestRun(() => read(text));
     };
-    time(500);
-    const small = time(500);
-    expect(time(2000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 125)).toBeLessThan(GROWTH_LIMIT);
   }, 120000);
 });

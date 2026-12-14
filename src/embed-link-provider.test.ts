@@ -248,3 +248,34 @@ describe('findAvailableEmbedSheetRanges', () => {
     expect(findAvailableEmbedSheetRanges(text, false)).toEqual([]);
   });
 });
+
+it.each(["O'Brien", 'Data'])('links the exact worksheet name %s in a tab-separated directive', sheet => {
+  const text = '  <!-- embed: "a.xlsx"\tsheet=' + sheet + '\trange=B2:B2 -->';
+  const ranges = findEmbedSheetRanges(text);
+  expect(ranges.map(r => [r.sheetName, text.slice(r.startCol, r.endCol)])).toEqual([[sheet, sheet]]);
+  expect(findEmbedPathRanges(text)[0].sheet).toBe(sheet);
+});
+
+it.each(['\n', '\r\n', '\r'])('links the embeds export reads, including notes, with %j line endings', async newline => {
+  const lines = [
+    '---', 'title: Example', '<!-- embed: title.xlsx sheet=A -->', '---',
+    '<pre>', '<!-- embed: example.xlsx sheet=B -->', '</pre>', '',
+    'See[^a] and [^b].', '',
+    '[^a]: <!-- embed: first.xlsx sheet=First -->', '',
+    '[^b]: Details', '', '    <!-- embed: next.xlsx sheet="Next one" -->', '',
+    '        <!-- embed: code.xlsx sheet=C -->', '',
+    '<!-- embed: last.xlsx sheet=Last -->',
+  ];
+  const text = lines.join(newline);
+  const value = ({ line, startCol, endCol }: { line: number; startCol: number; endCol: number }) => lines[line].slice(startCol, endCol);
+  const paths = findEmbedPathRanges(text);
+  expect(paths.map(value)).toEqual(['first.xlsx', 'next.xlsx', 'last.xlsx']);
+  expect(findEmbedSheetRanges(text).map(value)).toEqual(['First', 'Next one', 'Last']);
+  const { convertMdToDocx } = await import('./md-to-docx');
+  const reads: string[] = [];
+  await convertMdToDocx(text, { documentPath: '/doc/file.md', embedResolver: {
+    resolveRelative: (_base, file) => '/doc/' + file,
+    readFile(file) { reads.push(file); return null; },
+  } });
+  expect(reads.sort()).toEqual(paths.map(entry => '/doc/' + entry.path).sort());
+});

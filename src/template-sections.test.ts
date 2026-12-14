@@ -7,8 +7,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { convertMdToDocx } from './md-to-docx';
+import { addTemplateSectionParts, type TemplateSections } from './template-sections';
 import { convertDocx } from './converter';
-import { fastestRunAsync } from './test-timing';
+import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
+import { listNumIds, withNumberingOverrides } from './md-to-docx-numbering';
 import { documentCompatibilityProblems } from './markup-compatibility-check';
 import { EXPORT_CONTEXT, EXPORT_NAMESPACES, MARKUP_COMPATIBILITY as MC_NAMESPACE, NO_COMPATIBILITY, buildOrdered, childrenOf as childNodesOf, compatibilityIn, contextIn, expandName, isElement, isNamed, isProcessedWrapper, nameOf, parseOrdered, resolvedNode, scopeIn, sectPrPropertyOf, type Compatibility, type Context, type Scope, type XmlNode } from './scoped-xml';
 
@@ -273,6 +275,48 @@ function namespaceProblems(xml: string): { problems: string[]; names: Array<[str
 
 const ALL_HEADERS = 'header:even=EVEN HEADER header:default=RUNNING HEAD footer:even=EVEN FOOTER footer:default=Page { PAGE }1 header:first=FIRST HEADER footer:first=FIRST FOOTER';
 
+describe('a template of many parts', () => {
+  const sections = (paths: string[]): TemplateSections => ({
+    references: '', titlePg: false, pgNumType: { first: '', others: '' }, evenAndOddHeaders: false, relationships: [],
+    parts: new Map(paths.map(path => [path, { data: PNG, byExtension: true, numberingOnly: false }])),
+    numIds: new Set(), customProperties: [],
+  });
+
+  // Each part looked through every path given before it: 50,000 took
+  // seconds, a billion steps
+  it('gives each of 50,000 parts its path in linear time', () => {
+    const paths = Array.from({ length: 50_000 }, (_, i) => 'word/media/p' + i + '.png');
+    const zip = new JSZip();
+    const start = performance.now();
+    addTemplateSectionParts(zip, sections(paths), 1, new Map(), false);
+    expect(performance.now() - start).toBeLessThan(5000);
+    expect(zip.file('word/media/p49999.png')).not.toBeNull();
+  });
+
+  it('reads a long run of digits in a part\'s name in linear time', () => {
+    // A regex tried from each digit took quadratic time
+    const digits = '1'.repeat(200_000);
+    const zip = new JSZip();
+    zip.file('word/media/x' + digits + '.png', 'export');
+    const start = performance.now();
+    addTemplateSectionParts(zip, sections(['word/media/x' + digits + '.png', 'word/' + digits + '/a.xml']), 1, new Map(), false);
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(zip.file('word/media/x1.png')).not.toBeNull();
+  });
+
+  it('gives parts whose paths the export holds the next free ones, each once', () => {
+    // As each searched from its own number up past those given before it
+    const zip = new JSZip();
+    for (let i = 1; i <= 3; i++) zip.file('word/media/image' + i + '.png', 'export');
+    const paths = ['word/media/image1.png', 'word/media/image2.png', 'word/media/image.png', 'word/media/image5.png', 'word/media/image' + '9'.repeat(30) + '.png'];
+    addTemplateSectionParts(zip, sections(paths), 1, new Map(), false);
+    const media = Object.keys(zip.files).filter(name => name.startsWith('word/media/') && !zip.files[name].dir).sort();
+    expect(media).toEqual(['word/media/image' + '9'.repeat(30) + '.png', 'word/media/image.png', 'word/media/image1.png', 'word/media/image2.png', 'word/media/image3.png',
+      'word/media/image4.png', 'word/media/image5.png', 'word/media/image6.png'].sort());
+    for (let i = 1; i <= 3; i++) expect(zip.file('word/media/image' + i + '.png')).not.toBeNull();
+  });
+});
+
 describe('a template\'s headers and footers', () => {
   it('go into the export with their relationships, images and content types', async () => {
     const { docx } = await convertMdToDocx('Hello', { templateDocx: await headerTemplate() });
@@ -284,6 +328,40 @@ describe('a template\'s headers and footers', () => {
     expect(await zip.file('word/media/image1.png')!.async('uint8array')).toEqual(PNG);
     // Word shows the even-page ones only with this setting
     expect(await zip.file('word/settings.xml')!.async('string')).toContain('<w:evenAndOddHeaders/>');
+  });
+
+  it('leave out what they link outside the package, but a hyperlink', async () => {
+    const pixel = '<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="2" name="Picture 2"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+      '<pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="pixel.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:link="rIdPixel"/></pic:blipFill>' +
+      '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9525" cy="9525"/></a:xfrm><a:prstGeom prst="rect"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const link = '<w:hyperlink r:id="rIdSite"><w:r><w:t>site</w:t></w:r></w:hyperlink>';
+    // The pixel first, so that the image's ID after it is renumbered too
+    let template = await editTemplate(await headerTemplate(), 'word/header1.xml', xml => xml.replace('<w:r><w:t>RUNNING HEAD', pixel + link + '<w:r><w:t>RUNNING HEAD'));
+    template = await editTemplate(template, 'word/_rels/header1.xml.rels', xml => xml.replace('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+      '$&<Relationship Id="rIdPixel" Type="' + REL + 'image" Target="https://tracker.example/pixel.png" TargetMode="External"/>' +
+      '<Relationship Id="rIdShare" Type="' + REL + 'oleObject" Target="file://///host/share/x" TargetMode="External"/>' +
+      '<Relationship Id="rIdSite" Type="' + REL + 'hyperlink" Target="https://example.com/" TargetMode="External"/>'));
+    const { docx } = await convertMdToDocx('Hello', { templateDocx: template });
+    expect(await packageProblems(docx)).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    const rels = (await textOf(zip, 'word/_rels/header1.xml.rels'))!;
+    const header = (await textOf(zip, 'word/header1.xml'))!;
+    expect(rels).not.toContain('tracker.example');
+    expect(rels).not.toContain('host/share');
+    expect(header).not.toContain('r:link');
+    // The logo and the hyperlink, under their new IDs
+    const idOf = (target: string) => attr([...rels.matchAll(/<Relationship\b[^>]*>/g)].find(([tag]) => tag.includes(target))![0], 'Id');
+    expect(header).toContain('<a:blip r:embed="' + idOf('media/image1.png') + '"/>');
+    expect(header).toContain('<w:hyperlink r:id="' + idOf('https://example.com/') + '">');
+    expect(await zip.file('word/media/image1.png')!.async('uint8array')).toEqual(PNG);
+  });
+
+  it('name no header outside the package', async () => {
+    const template = await editTemplate(await headerTemplate(), 'word/_rels/document.xml.rels', xml => xml.replace(/(<Relationship [^>]*Target="header1\.xml")/, '$1 TargetMode="External"').replace('Target="header1.xml"', 'Target="https://tracker.example/header1.xml"'));
+    const { docx } = await convertMdToDocx('Hello', { templateDocx: template });
+    expect(await packageProblems(docx)).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    expect(await textOf(zip, 'word/_rels/document.xml.rels')).not.toContain('tracker.example');
   });
 
   it('keep their parts where the template\'s IDs are the ones export gives its own parts', async () => {
@@ -1659,6 +1737,39 @@ const firstLevelFormat = (numbering: string, numId: string) => {
 };
 
 describe('a template\'s numbering', () => {
+  it.each(['numbering style', 'abstract numbering'])('reads a shared %s once when finding a free list number', shared => {
+    const styled = shared === 'numbering style';
+    const time = (n: number) => {
+      const ids = Array.from({ length: n }, (_, k) => k + 1);
+      const used = new Set(ids);
+      const styles = '<w:styles><w:style w:type="numbering" w:styleId="List"><w:pPr><w:tabs>'
+        + '<w:tab w:val="left" w:pos="720"/>'.repeat(styled ? 3 * n : 0)
+        + '</w:tabs><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style></w:styles>';
+      // Either each definition links to the same style, or every instance
+      // shares a definition whose first level comes last.
+      const xml = '<w:numbering>' + (styled ? ids : [1]).map(id => '<w:abstractNum w:abstractNumId="' + id + '">'
+        + (styled ? '<w:numStyleLink w:val="List"/>' : '<w:lvl w:ilvl="1"/>'.repeat(3 * n)
+          + '<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>') + '</w:abstractNum>').join('')
+        + ids.map(id => '<w:num w:numId="' + id + '"><w:abstractNumId w:val="' + (styled ? id : 1) + '"/></w:num>').join('')
+        + '</w:numbering>';
+      return fastestRun(() => {
+        const result = listNumIds(xml, styles, used);
+        expect(result.bullet).toBe(n + 1);
+        expect(result.decimal).toBe(styled ? n + 2 : 2);
+      });
+    };
+    expect(growthOverSixteenfold(time, 400)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  it('bounds the template formatting copied into restarted lists', () => {
+    const format = '<w:lvl w:ilvl="0"><w:lvlText w:val="' + 'a'.repeat(65536) + '"/></w:lvl>';
+    const xml = '<w:numbering><w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0">'
+      + '<w:startOverride w:val="7"/>' + format + '</w:lvlOverride></w:num></w:numbering>';
+    const starts = Array.from({ length: 500 }, (_, k) => ({ numId: k + 3, ilvl: 0, start: 5 }));
+    expect(withNumberingOverrides(xml, starts.slice(0, 2), 2)).toContain('<w:startOverride w:val="5"/>' + format);
+    expect(() => { withNumberingOverrides(xml, starts, 2); }).toThrow(/list formatting/i);
+  });
+
   /** A template whose numbering's numIds 1 and 2 are formatted by `edit` */
   const listTemplate = async (edit: (numbering: string) => string) => editTemplate((await convertMdToDocx('- a\n\n1. b')).docx, 'word/numbering.xml', edit);
   const decimalAt1 = (numbering: string) => numbering.replace(/(<w:num w:numId="1"[^>]*>)<w:abstractNumId w:val="0"\/>/, '$1<w:abstractNumId w:val="1"/>');
@@ -1793,9 +1904,7 @@ describe('a template\'s numbering', () => {
       const templateDocx = await linkedTemplate(count, k => k + 1);
       return fastestRunAsync(async () => expect((await convertMdToDocx('- a\n\n1. b', { templateDocx })).docx.length).toBeGreaterThan(0));
     };
-    await time(500);
-    const small = await time(2000);
-    expect(await time(8000) / small).toBeLessThan(8);
+    expect(await growthOverSixteenfoldAsync(time, 500)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 });
 
@@ -1855,5 +1964,29 @@ describe('a template header\'s DOCPROPERTY fields', () => {
     const { docx } = await convertMdToDocx('Hello', { templateDocx });
     expect(await sectionHeaders(docx)).toEqual(['portrait titlePg ' + ALL_HEADERS.replace('FIRST FOOTER', '42')]);
     expect((await textOf(await JSZip.loadAsync(docx), 'docProps/custom.xml')) ?? '').not.toContain('name="A &amp; B"');
+  });
+});
+
+describe('a template\'s section properties longer than Word writes', () => {
+  it('are left out, with a warning, as each section export writes would copy them', async () => {
+    const grid = '<w:docGrid w:linePitch="360" ' + Array.from({ length: 1000 }, (_, i) => 'w:x' + i + '="1"').join(' ') + '/>';
+    const templateDocx = await editTemplate(await headerTemplate(), 'word/document.xml', xml => xml.replace(/(<w:sectPr\b[^>]*>)(?![\s\S]*<w:sectPr\b)/, '$1' + grid));
+    const md = Array.from({ length: 50 }, (_, i) => '<!-- landscape -->\n\nT' + i + '\n\n<!-- /landscape -->').join('\n\n') + '\n';
+    const { docx, warnings } = await convertMdToDocx(md, { templateDocx });
+    const documentXml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(documentXml).not.toContain('w:x999');
+    expect(warnings.some(w => w.includes('page setup is over'))).toBe(true);
+    // The template's headers and footers still go in
+    expect(await packageProblems(docx)).toEqual([]);
+    expect(documentXml).toContain('w:headerReference');
+  });
+
+  it('leave out page numbering longer than Word writes, which each section takes too', async () => {
+    const numbering = '<w:pgNumType w:start="1" ' + Array.from({ length: 1000 }, (_, i) => 'w:y' + i + '="1"').join(' ') + '/>';
+    const templateDocx = await editTemplate(await headerTemplate(), 'word/document.xml', xml => xml.replace(/(<w:sectPr\b[^>]*>)(?![\s\S]*<w:sectPr\b)/, '$1' + numbering));
+    const md = Array.from({ length: 20 }, (_, i) => '<!-- landscape -->\n\nT' + i + '\n\n<!-- /landscape -->').join('\n\n') + '\n';
+    const { docx, warnings } = await convertMdToDocx(md, { templateDocx });
+    expect((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))).not.toContain('w:y999');
+    expect(warnings.some(w => w.includes('page numbering is over'))).toBe(true);
   });
 });

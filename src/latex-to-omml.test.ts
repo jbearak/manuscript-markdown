@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import { latexToOmml } from './latex-to-omml';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
+import { convertDocxToPdf } from './pdf-export';
 import { GREEK_LETTERS, roundTrip } from './test-omml-helpers';
 
 describe('latexToOmml', () => {
@@ -751,4 +752,71 @@ describe('Greek letters', () => {
     expect(xml).not.toContain('varepsilon');
     expect(await markdownBack(md)).toBe(md);
   });
+});
+
+describe('equations nested past the limit', () => {
+  test('write their LaTeX as text, quickly, and the rest of the export as before', async () => {
+    // 10,000 unclosed braces overflowed the parser's stack, which failed
+    // the whole export, and unclosed brackets were each looked for to the end
+    const start = performance.now();
+    for (const latex of ['{a'.repeat(12000), '\\sqrt[a'.repeat(8000) + ']'.repeat(8000) + 'x', '\\sin('.repeat(8000) + 'x', '\\left('.repeat(20000) + 'x']) {
+      const commands: string[] = [];
+      const omml = latexToOmml(latex, command => commands.push(command));
+      expect(omml).toStartWith('<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>' + latex.slice(0, 20).replace(/</g, '&lt;'));
+      expect(commands).toEqual(['nesting deeper than 256 levels']);
+    }
+    const { docx, warnings } = await convertMdToDocx('Before.\n\n$$' + '{a'.repeat(12000) + '$$\n\nAfter.\n');
+    expect(performance.now() - start).toBeLessThan(2000);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('After.');
+    expect(warnings).toContain('Equation uses unsupported LaTeX "nesting deeper than 256 levels"; Word shows it as literal text.');
+  });
+
+  test('count no bracket of a group that has closed', () => {
+    // Each \text{(}'s bracket counted toward the next's depth
+    const omml = latexToOmml('\\text{(}'.repeat(300) + '\\alpha');
+    expect(omml).toContain('α');
+    expect(omml).not.toContain('\\text{(}');
+  });
+
+  test('look for a function\'s bracket a bounded way on, not to the end each time', () => {
+    // [0,1) nests nothing, but each \sin[ read to the end for its ]
+    const start = performance.now();
+    latexToOmml('\\sin[0,1)'.repeat(50000) + 'x');
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
+  test('keep a highlight in an equation of the most nesting', async () => {
+    // Its tracking group made one more level, which wrote it untracked
+    const { docx, warnings } = await convertMdToDocx('A $' + '{'.repeat(256) + '{==x==}' + '}'.repeat(256) + '$ b.\n');
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('w:highlight');
+    expect(warnings.join('\n')).not.toContain('nesting deeper');
+  });
+
+  test('nest as before up to it, brackets of either kind closing each other', () => {
+    const deep = '{'.repeat(250) + 'x' + '}'.repeat(250);
+    expect(latexToOmml(deep)).toBe(latexToOmml('x'));
+    expect(latexToOmml('[0,1)'.repeat(400))).not.toContain('m:sty m:val="p"/></m:rPr><m:t>[0,1)[0,1)');
+    // \left( is one level, not two; past 256 the parser doesn't read it
+    const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
+    const commands: string[] = [];
+    expect(latexToOmml(pairs(257), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(commands).toEqual(['nesting deeper than 256 levels']);
+  });
+
+  test('write as LaTeX one whose OMML nests deeper than a .docx reader takes', async () => {
+    // Two elements a level: 50 levels wrote a .docx that import and PDF export refused
+    const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
+    expect(latexToOmml(pairs(31))).toContain('<m:d>');
+    const commands: string[] = [];
+    expect(latexToOmml(pairs(32), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(commands).toEqual(['nesting deeper than 32 levels']);
+    const fraction = (n: number) => Array.from({ length: n }).reduce<string>(inner => '\\frac{1}{' + inner + '}', 'x');
+    for (const latex of [fraction(31), fraction(50), '\\sum_{i=0}^{n}'.repeat(50) + 'x']) {
+      const { docx } = await convertMdToDocx('| A |\n| - |\n| $' + latex + '$ |\n\nAfter.[^1]\n\n[^1]: $$' + latex + '$$\n');
+      expect((await convertDocx(docx)).markdown).toContain('After.');
+      expect((await convertDocxToPdf(docx)).pdf.length).toBeGreaterThan(0);
+    }
+  }, 60000);
 });

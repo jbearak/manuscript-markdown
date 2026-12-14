@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import * as fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
-import { documentPathWithSource, frontmatterYamlForPreview, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
+import { COMMENT_NOT_SHOWN, documentPathWithSource, frontmatterYamlForPreview, MAX_DOCUMENT_COMMENT_CHARS, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
 import type { EmbedResolver } from '../embed-preprocess';
 import { VALID_COLOR_IDS, setDefaultHighlightColor, getDefaultHighlightColor } from '../highlight-colors';
 import {
@@ -18,7 +18,7 @@ import {
 } from '../test-helpers';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, matchCriticHeadingPrefix } from '../critic-markup';
 import { parseMd } from '../md-to-docx';
-import { fastestRun } from '../test-timing';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from '../grid-table-preprocess';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -82,6 +82,97 @@ function renderWithEmbedSetup(
 }
 
 describe('Manuscript Markdown Plugin Property Tests', () => {
+  it('ends a style at its first closing fence and leaves a stray closer alone', () => {
+    const html = renderWithPlugin('<!-- style: X -->\n\ninside\n\n<!-- /style -->\n\noutside\n\n<!-- /style -->');
+    expect(html).toMatch(/inside<\/p>\s*<\/div>\s*<p>outside<\/p>/);
+    expect(html.slice(html.indexOf('outside'))).toContain('<!-- /style -->');
+  });
+
+  it.each([
+    ['table captions', 'manuscript_figures', '|a|\n|---|\n|b|\n\n: Cap {#tbl-test}\n\n', 'manuscript-markdown-table-caption'],
+    ['Mermaid figures', 'manuscript_figures', '```mermaid\n%%| label: fig-x\ngraph TD\nA-->B\n```\n\n', 'manuscript-markdown-figure'],
+    ['missing citation notes', 'manuscript_citations', 'Citation data for @x was not found in the bibliography file.\n\nyes\n\n', 'yes'],
+  ])('processes %s without shifting the rest of the document for each paragraph', (_name, rule, input, kept) => {
+    const md = createMarkdownItWithPlugin();
+    let reads = 0;
+    let length = 0;
+    let counting = false;
+    md.core.ruler.before(rule, 'count_reads', state => {
+      length = state.tokens.length;
+      counting = true;
+      state.tokens = new Proxy(state.tokens, {
+        get(target, key, receiver) {
+          if (counting && typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    });
+    md.core.ruler.after(rule, 'stop_counting', () => { counting = false; });
+    const tokens = md.parse(input.repeat(150), {});
+    expect(tokens.filter(token => token.attrGet('class') === kept || token.content === kept)).toHaveLength(150);
+    expect(tokens.some(token => token.content.startsWith('Citation data for'))).toBe(false);
+    expect(reads).toBeLessThan(12 * length);
+  });
+
+  it('maps successive alerts in one paragraph without recounting earlier line breaks', () => {
+    const md = createMarkdownItWithPlugin();
+    let reads = 0;
+    md.core.ruler.before('manuscript_markdown_alert_blockquote', 'count_breaks', state => {
+      const inline = state.tokens.find(token => token.type === 'inline')!;
+      inline.children = new Proxy(inline.children!, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    });
+    const tokens = md.parse('> [!TIP] marker\n> body\n'.repeat(150), {});
+    const alerts = tokens.filter(token => token.type === 'blockquote_open');
+    expect(alerts.map(token => token.map?.[0])).toEqual(Array.from({ length: 150 }, (_, i) => i * 2));
+    expect(reads).toBeLessThan(150 * 40);
+  });
+
+  it('checks style blocks once when rendering many Mermaid fences from cached tokens', () => {
+    const md = createMarkdownItWithPlugin();
+    const fence = '```mermaid\nx\n```\n';
+    const inside = '```mermaid\ninside\n```\n';
+    const tokens = md.parse('<!-- style: X -->\n\n' + inside + '\n<!-- /style -->\n\n' + fence.repeat(100), {});
+    let draws = 0;
+    const drawn: string[] = [];
+    md.manuscriptDiagrams = (source: string) => { draws++; drawn.push(source); return { ok: false, error: 'example' }; };
+    let reads = 0;
+    const counted = new Proxy(tokens, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    md.renderer.render(counted, md.options, {});
+    expect(draws).toBe(100);
+    expect(drawn.some(source => source.includes('inside'))).toBe(false);
+    expect(reads).toBeLessThan(10 * tokens.length);
+  });
+
+  it('pairs a style\'s closer only in its own container', () => {
+    const html = renderWithPlugin('<!-- style: X -->\n\nfirst\n\n> <!-- /style -->\n\nsecond\n\n<!-- /style -->\n\nafter');
+    expect(html).toMatch(/second<\/p>\s*<\/div>\s*<p>after<\/p>/);
+    const quote = html.slice(html.indexOf('<blockquote'), html.indexOf('</blockquote>'));
+    expect(quote).toContain('<!-- /style -->');
+  });
+
+  it('keeps an alert marker literal in formatting from the line before', () => {
+    const html = renderWithPlugin('> *`x`\n> [!NOTE] body*');
+    expect(html).toContain('[!NOTE]');
+    expect(html).not.toContain('markdown-alert');
+  });
+
+  it('gives an alert split from a quote the line of its marker', () => {
+    const md = createMarkdownItWithPlugin();
+    const tokens = md.parse('> Plain.\n> [!NOTE] body', {});
+    const quotes = tokens.filter(token => token.type === 'blockquote_open');
+    expect(quotes.map(quote => quote.map?.[0])).toEqual([0, 1]);
+  });
+
   describe('GFM alerts', () => {
     it('renders NOTE alert with title row and strips marker text', () => {
       const html = renderWithPlugin('> [!NOTE]\n> Useful information.');
@@ -204,6 +295,21 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
       expect(html).toContain('markdown-alert-note');
     });
 
+    it('starts a single alert after the plain part of a quote and handles nested alerts independently', () => {
+      const html = renderWithPlugin('> Plain.\n> [!NOTE] body\n> > [!TIP] nested');
+      expect(html).toMatch(/Plain\.<\/p>\s*<\/blockquote>\s*<blockquote [^>]*markdown-alert-note/);
+      expect(html).toContain('markdown-alert-tip');
+      expect(html).not.toContain('[!TIP]');
+    });
+
+    it('leaves marker text in headings and lists inside a quote, and splits at a following paragraph', () => {
+      const html = renderWithPlugin('> # [!NOTE] heading\n>\n> - [!TIP] a\n> - [!TIP] b\n>\n> [!WARNING] body');
+      expect(html).toContain('[!NOTE] heading');
+      expect(html).toContain('<li>[!TIP] a</li>');
+      expect(html).toContain('<li>[!TIP] b</li>');
+      expect(html).toMatch(/<\/ul>\s*<\/blockquote>\s*<blockquote [^>]*markdown-alert-warning/);
+    });
+
     it('adds color-scheme-guttmacher class when frontmatter has colors: guttmacher', () => {
       const html = renderWithPlugin('---\ncolors: guttmacher\n---\n\n> [!NOTE]\n> Useful information.');
       expect(html).toContain('color-scheme-guttmacher');
@@ -244,20 +350,11 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
       md.use(manuscriptMarkdownPlugin);
       const quotes = (n: number) => '> [!NOTE]\n> a\n> [!TIP]\n> b\n\n'.repeat(n);
       expect(md.render(quotes(3)).match(/class="markdown-alert markdown-alert-(?:note|tip)/g)).toHaveLength(6);
-      const time = (text: string) => {
-        const start = performance.now();
-        md.render(text);
-        return performance.now() - start;
+      const time = (n: number) => {
+        const text = quotes(n);
+        return fastestRun(() => md.render(text), 5);
       };
-      // The fastest of five runs of each, by turns
-      const [small, large] = [quotes(2000), quotes(8000)];
-      let smallTime = Infinity;
-      let largeTime = Infinity;
-      for (let k = 0; k < 5; k++) {
-        largeTime = Math.min(largeTime, time(large));
-        smallTime = Math.min(smallTime, time(small));
-      }
-      expect(largeTime / smallTime).toBeLessThan(8);
+      expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
     }, 60000);
   });
 
@@ -713,6 +810,15 @@ describe('Manuscript Markdown Plugin Property Tests', () => {
 });
 
 describe('GFM behavior in preview plugin', () => {
+  for (const linkify of [false, true]) {
+    it('keeps balanced URL parentheses and leaves surrounding punctuation outside with linkify ' + linkify, () => {
+      const md = new MarkdownIt({ html: true, linkify }).use(manuscriptMarkdownPlugin);
+      for (const url of ['https://example.org/wiki/Function_(mathematics)', 'https://example.org/wiki/Model_(test_(A))']) {
+        expect(md.render('(See ' + url + ').')).toContain('<a href="' + url + '">' + url + '</a>).');
+      }
+    });
+  }
+
   it('renders bare URLs as links', () => {
     const output = renderWithPlugin('See https://example.com now.');
     expect(output).toContain('<a href="https://example.com">https://example.com</a>');
@@ -791,6 +897,43 @@ describe('GFM behavior in preview plugin', () => {
     expect(output).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(output).not.toContain('<script>alert(1)</script>');
   });
+
+  it('escapes a GFM-disallowed tag inside an HTML block, not only its first tag', () => {
+    const output = renderWithPlugin('<div><textarea>x</textarea><script>alert(1)</script></div>');
+    expect(output).toContain('<div>&lt;textarea>x&lt;/textarea>&lt;script>alert(1)&lt;/script></div>');
+  });
+
+  it('gives linkify\'s own scans at most 2048 characters of a long run of unclosed URLs', () => {
+    // linkify-it's search, from each scheme to the run's end, made a run of
+    // http://a.b/( over and over take 8 s for 24 KB. Its length is checked,
+    // not its time, which Bun's regular expressions, not VS Code's, make long.
+    // linkify-it's own, which the plugin's wrappers take when installed
+    const own = Object.getPrototypeOf(new MarkdownIt().linkify) as Record<'test' | 'match' | 'matchAtStart', (text: string) => unknown>;
+    const longest = { test: 0, match: 0, matchAtStart: 0 };
+    const saved = { ...longest, test: own.test, match: own.match, matchAtStart: own.matchAtStart };
+    let md: MarkdownIt;
+    try {
+      for (const name of ['test', 'match', 'matchAtStart'] as const) {
+        own[name] = function (this: unknown, text: string) {
+          longest[name] = Math.max(longest[name], text.length);
+          return saved[name].call(this, text);
+        };
+      }
+      md = new MarkdownIt({ html: true, linkify: true }).use(manuscriptMarkdownPlugin);
+      md.linkify.set({ fuzzyLink: false });
+      md.render('http://a.b/('.repeat(400));
+    } finally {
+      own.test = saved.test;
+      own.match = saved.match;
+      own.matchAtStart = saved.matchAtStart;
+    }
+    expect(longest.test).toBeGreaterThan(0);
+    expect(longest.matchAtStart).toBeGreaterThan(0);
+    expect(Math.max(longest.test, longest.match, longest.matchAtStart)).toBeLessThanOrEqual(2048);
+    // Nor does a link a piece's cut parts throw, which linkify's test found
+    // where its match, in pieces, found none
+    for (let k = 2040; k < 2050; k++) expect(() => md.render('('.repeat(k) + 'a@b.com)')).not.toThrow();
+  }, 30000);
 });
 
 describe('Preview color suffix parsing edge cases', () => {
@@ -1876,6 +2019,28 @@ describe('Comment association in preview', () => {
   });
 
   describe('ID-based comment ranges', () => {
+    it('pairs ranges that end in the order they started in linear time', () => {
+      const input = (n: number) => {
+        let ranges = '', comments = '';
+        for (let i = 0; i < n; i++) ranges = '{#c' + i + '}' + ranges + '{/c' + i + '}';
+        for (let i = 0; i < n; i++) comments += '{#c' + i + '>>a<<}';
+        // The starts in order, the ends in the same order: each end's start
+        // the earliest still open
+        let starts = '', ends = '';
+        for (let i = 0; i < n; i++) { starts += '{#c' + i + '}'; ends += '{/c' + i + '}'; }
+        return starts + 'x' + ends + '\n\n' + comments + '\n\n' + ranges;
+      };
+      // Searching back through every open start for each end, and taking
+      // its start out of the middle, took time in the square of their number
+      expect(growthOverSixteenfold(n => { const text = input(n); return fastestRun(() => renderLikePreview(text)); }, 2000)).toBeLessThan(GROWTH_LIMIT);
+    }, 60000);
+
+    it('ends a range at the start of its ID that came last', () => {
+      const output = renderLikePreview('{#a}one {#b}two {#a}three{/a} four{/b} five{/a}\n\n{#a>>A<<}{#b>>B<<}');
+      const span = (comment: string) => '<span class="manuscript-markdown-comment-range" data-comment="' + comment + '">';
+      expect(output).toContain(span('A') + 'one ' + span('B') + 'two ' + span('A') + 'three</span> four</span> five</span>');
+    });
+
     it('should create comment range span with data-comment for ID-based comments', () => {
       const output = renderLikePreview('{#1}text{/1}{#1>>comment<<}');
       expect(output).toContain('manuscript-markdown-comment-range');
@@ -2319,9 +2484,21 @@ describe('Grid table preview', () => {
     const withHeader = fastestRun(() => renderWithPlugin(headed), 1);
     const withoutHeader = fastestRun(() => { html = renderWithPlugin(headerless); }, 1);
     expect(withoutHeader).toBeLessThan(2 * withHeader + 200);
-    expect(html.split('<th>').length - 1).toBe(1);
-    expect(html.split('<td>').length - 1).toBe(199999);
+    expect(html).not.toContain('<th>');
+    expect(html.split('<td>').length - 1).toBe(200000);
   }, 120000);
+
+  it('a grid table placeholder the document writes that holds no table stays a comment', () => {
+    // One with no rows, or a cell that isn't text, threw out of the render
+    // nor one whose widths aren't one a column, which export wrote as NaN
+    for (const data of [{}, { rows: 5 }, { rows: [{ cells: [1], header: false }] }, { rows: [{ header: true }] },
+      { rows: [] }, { rows: [{ cells: [], header: false }] }, { rows: [{ cells: ['a'], header: false }], colWidths: [] }]) {
+      const placeholder = GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
+      const html = renderWithPlugin('Before\n\n' + placeholder + '\n\nAfter');
+      expect(html).toContain('<p>After</p>');
+      expect(html).not.toContain('<table');
+    }
+  });
 
   it('renders runs of three dollars, among others, in time linear in their number', () => {
     // Each run's last two looked for a display equation's close, a run of
@@ -2334,6 +2511,14 @@ describe('Grid table preview', () => {
     expect(renderWithPlugin('a ' + d(1) + 'x' + d(1) + ' b')).toContain('x');
   }, 120000);
 
+  it('keeps explicit line breaks and code text in grid cells as Word reads them', () => {
+    const grid = ['+-----------+', '| A\\        |', '| B         |', '+===========+',
+      '| `A        |', '| B`        |', '|           |', '| C         |', '+-----------+'].join('\n');
+    const html = renderWithPlugin(grid);
+    expect(html).toContain('<th>A<br>\nB</th>');
+    expect(html).toContain('<td><code>A B</code><br>\n<br>\nC</td>');
+  });
+
   it('renders grid table without header', () => {
     const gridMd = [
       '+------+------+',
@@ -2344,8 +2529,9 @@ describe('Grid table preview', () => {
     ].join('\n');
     const html = renderWithPlugin(gridMd);
     expect(html).toContain('<table>');
-    expect(html).toContain('A');
-    expect(html).toContain('D');
+    expect(html).not.toContain('<th>');
+    expect(html).toContain('<td>A</td>');
+    expect(html).toContain('<td>D</td>');
   });
 
   it('renders a grid table\'s alignment', () => {
@@ -2422,6 +2608,14 @@ describe('Embed preview document resolution', () => {
   it('renders an image whose bare path contains spaces', () => {
     const html = renderWithPlugin('![description of some image](my figures/some image.png)');
     expect(html).toContain('<img src="my%20figures/some%20image.png" alt="description of some image"');
+  });
+
+  it('reads a long run of spaces in an image\'s bare path in linear time', () => {
+    // Each space of the run scanned the rest of it for a title
+    const t0 = performance.now();
+    const html = renderWithPlugin('![x](a' + ' '.repeat(100_000) + 'b.png "t")');
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(html).toContain('title="t"');
   });
 
   it('uses state.env.currentDocument to resolve embed paths', () => {
@@ -2747,9 +2941,7 @@ describe('text after a display equation\'s closing fence', () => {
       const text = input(n);
       return fastestRun(() => render(text));
     };
-    time(8000);
-    const small = time(8000);
-    expect(time(32000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -3003,7 +3195,7 @@ describe('Citations in the preview', () => {
     ['a link around it', '[see [@a<b>]](x)', '<a href="x">see [@a&lt;b&gt;]</a>'],
     ['a reference link around it', '[see [@a]][r]\n\n[r]: x', '<a href="x">see [@a]</a>'],
     // Whose source, a placeholder, has no @, which showed none as <>
-    ['a grid table around it, the only one', '+---------------+\n| [@smith2020]  |\n+---------------+\n', '<th>[@smith2020]</th>'],
+    ['a grid table around it, the only one', '+---------------+\n| [@smith2020]  |\n+---------------+\n', '<td>[@smith2020]</td>'],
   ])('shows a citation with %s', (_name, md, html) => {
     expect(withoutCitationMarkup(renderWithPlugin(md, 'github'))).toContain(html);
   });
@@ -3024,12 +3216,43 @@ describe('Citations in the preview', () => {
   });
 
   it('reads a long run of [ with no ] in linear time', () => {
-    // Each [ searched to the end of the text for its ]
+    // Each [ searched to the end for its ]. Give the openers a long
+    // common suffix so rescanning it dominates the cost of rendering.
+    const time = (n: number) => {
+      const input = '[@a '.repeat(n) + 'x'.repeat(24 * n);
+      let html = '';
+      const ms = fastestRun(() => { html = renderWithPlugin(input, 'github'); });
+      expect(withoutCitationMarkup(html)).toContain(input);
+      return ms;
+    };
+    expect(growthOverSixteenfold(time, 2048)).toBeLessThan(GROWTH_LIMIT);
+  }, 20000);
+
+  it('writes ranges that all cross in HTML linear in their number', () => {
+    // Each span another's end crossed closed and opened again: 1,000
+    // ranges wrote 36 MB. At most 64 are open at once, as import reads them
+    const ranges = (n: number) => {
+      const ids = Array.from({ length: n }, (_, i) => 'a' + i);
+      return ids.map(id => '{#' + id + '}').join('') + 'x' + ids.map(id => '{/' + id + '}').join('') + ids.map(id => '{#' + id + '>>c<<}').join('');
+    };
+    const spans = (html: string) => html.match(/class="manuscript-markdown-comment-range"/g)?.length;
+    // 64 crossing ranges: each end reopens the spans opened after it
+    expect(spans(renderWithPlugin(ranges(64)))).toBe(64 * 65 / 2);
+    const many = renderWithPlugin(ranges(1000));
+    expect(many.length).toBeLessThan(1_000_000);
+    expect(spans(many)).toBe(64 * 65 / 2);
+    // Each range past them keeps its comment's indicator
+    expect(many.match(/class="manuscript-markdown-comment-indicator"/g)?.length).toBe(1000 - 64);
+  });
+
+  it('reads comments nested thousands deep in bounded memory', () => {
+    // Each level parsed its body again, which took gigabytes at 3,000
     const start = performance.now();
-    expect(withoutCitationMarkup(renderWithPlugin('[@a '.repeat(200000), 'github'))).toContain('[@a [@a');
-    // Some 450 ms here, over a second on a slower runner, and three
-    // seconds here searched again from each [
+    const html = renderWithPlugin('{>>'.repeat(5000) + 'x' + '<<}'.repeat(5000));
+    expect(html).toContain('x');
     expect(performance.now() - start).toBeLessThan(3000);
+    // Shallow nesting is read as before
+    expect(renderWithPlugin('{>>a {>>b {>>c<<}<<}<<}')).toContain('data-comment="a\nb {&gt;&gt;c&lt;&lt;}"');
   });
 
   describe('with an equation or code from a prefix past its ]', () => {
@@ -3090,9 +3313,7 @@ describe('Citations in the preview', () => {
         const text = input(n);
         return fastestRun(() => render(text));
       };
-      time(8000);
-      const small = time(8000);
-      expect(time(32000) / small).toBeLessThan(8);
+      expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
     }, 60000);
 
     it.each([
@@ -3128,9 +3349,7 @@ describe('CriticMarkup without its closers in the preview', () => {
       const text = input(n);
       return fastestRun(() => render(text));
     };
-    time(10000);
-    const small = time(10000);
-    expect(time(40000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('renders ==} repeated, highlights\' closers without their {==, in time linear in their number', () => {
@@ -3144,9 +3363,7 @@ describe('CriticMarkup without its closers in the preview', () => {
       const text = input(n);
       return fastestRun(() => render(text));
     };
-    time(1500);
-    const small = time(1500);
-    expect(time(6000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 375)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 });
 
@@ -3183,6 +3400,22 @@ describe('a number and a no-break space at the start of an inline equation', () 
 });
 
 describe('frontmatter for VS Code\'s preview table', () => {
+  it('looks ahead past comments without copying the rest of the frontmatter for each title', () => {
+    const yaml = 'title: a\n'.repeat(120000) + '# comment\n\nfont: X';
+    const start = performance.now();
+    const result = frontmatterYamlForPreview(yaml);
+    expect(result.startsWith('title:\n  - "a"')).toBe(true);
+    expect(result.endsWith('# comment\n\nfont: X')).toBe(true);
+    expect(performance.now() - start).toBeLessThan(2500);
+  }, 30000);
+
+  it('skips anchor lookups in frontmatter without a possible alias', () => {
+    const yaml = 'text: a&b\n'.repeat(100000);
+    const start = performance.now();
+    expect(frontmatterYamlForPreview(yaml)).toBe(yaml);
+    expect(performance.now() - start).toBeLessThan(1000);
+  }, 30000);
+
   it('writes a title of several lines as one key holding a list', () => {
     expect(frontmatterYamlForPreview('title: A {--b--}\ntitle: {++C++}\nfont: X'))
       .toBe('title:\n  - "A {--b--}"\n  - "{++C++}"\nfont: X');
@@ -3771,9 +4004,7 @@ describe('a paragraph mark a change tracks, in the resolved previews', () => {
       const text = 'w{--\n\n--}'.repeat(marks) + 'end';
       return fastestRun(() => render('none', text));
     };
-    time(8_000);
-    const small = time(8_000);
-    expect(time(32_000) / small).toBeLessThan(8);
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
   it('shows a comment on the change, or on text either side, once', () => {
@@ -3857,4 +4088,39 @@ describe('a cross-reference\'s source offset in a paragraph split at a change\'s
       expect(refs.map(([source]) => source)).toEqual(['@fig-map', '@fig-map']);
     }
   });
+});
+
+describe('comment text budget', () => {
+  it('writes a comment used by many ranges at most MAX_DOCUMENT_COMMENT_CHARS in all, at each render', () => {
+    // A comment is written in full at each range that uses its ID
+    const body = 'w'.repeat(200_000);
+    const src = '{#1}x{/1}'.repeat(100) + '\n\n{#1>>' + body + '<<}\n';
+    const md = new MarkdownIt();
+    md.use(manuscriptMarkdownPlugin);
+    for (const _ of [0, 1]) {
+      const html = md.render(src);
+      expect(html.length).toBeLessThan(MAX_DOCUMENT_COMMENT_CHARS + 1_000_000);
+      expect(html).toContain(body);
+      expect(html).toContain(COMMENT_NOT_SHOWN);
+    }
+  });
+});
+
+it('reads embeds in each note independently of frontmatter and an unfinished body fence', () => {
+  const text = [
+    '---', 'title: |', '  <!-- embed: example.csv -->', '---', '',
+    'See[^a] and [^b].', '',
+    '[^a]: <!-- embed: first.csv -->', '',
+    '[^b]: Second', '', '    <!-- embed: next.csv -->', '',
+    '~~~', 'draft',
+  ].join('\r\n');
+  const resolver = makeEmbedResolver({
+    '/doc/example.csv': 'Example', '/doc/first.csv': 'First', '/doc/next.csv': 'Next',
+  });
+  const html = renderWithEmbedSetup(text, resolver, undefined, '/doc/a.md');
+  expect(html).not.toContain('<th>Example</th>');
+  expect(html).toContain('data-line="7"><table data-embed-idx="0"');
+  expect(html).toContain('data-line="11"><table data-embed-idx="1"');
+  expect(html).toContain('<th>First</th>');
+  expect(html).toContain('<th>Next</th>');
 });

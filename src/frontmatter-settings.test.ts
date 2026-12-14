@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	FRONTMATTER_MENU_SETTINGS,
+	citationStyleEdit,
 	frontmatterSettingCommand,
 	getFrontmatterSettingEdit,
 } from './frontmatter-settings';
@@ -128,5 +129,30 @@ describe('getFrontmatterSettingEdit', () => {
 			selectionStart: 12,
 			selectionEnd: 12,
 		});
+	});
+});
+
+describe('Set Citation Style', () => {
+	function setStyle(text: string) {
+		const edit = citationStyleEdit(text, text.includes('\r') ? '\r\n' : '\n', 'nature');
+		return text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+	}
+
+	test('updates existing metadata after blank lines or a BOM', () => {
+		const text = '\uFEFF\r\n---\r\ntitle: Draft\r\ncsl: apa\r\n---\r\nBody';
+		expect(setStyle(text)).toBe(text.replace('apa', 'nature'));
+	});
+
+	test('keeps a line of the body that looks like a style after empty frontmatter', () => {
+		const text = '---\n---\nAn example\ncsl: literal\n---\nBody';
+		expect(setStyle(text)).toBe('---\ncsl: nature\n---\nAn example\ncsl: literal\n---\nBody');
+	});
+
+	test.each([
+		['Body', '---\ncsl: nature\n---\nBody'],
+		['---\ncsl:\n---\nBody', '---\ncsl: nature\n---\nBody'],
+		['---\ntitle: Draft\n---\nBody', '---\ntitle: Draft\ncsl: nature\n---\nBody'],
+	])('writes a missing style in %s', (text, expected) => {
+		expect(setStyle(text)).toBe(expected);
 	});
 });

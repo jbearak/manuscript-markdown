@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'bun:test';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
-import { parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import * as XLSX from '@e965/xlsx';
+import { checkZipWithinBudgetSync } from './zip-budget';
+import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -124,6 +127,85 @@ function makeTestResolver(files: Record<string, string | Uint8Array>): EmbedReso
 }
 
 describe('preprocessEmbeds', () => {
+  it('reads no file of a format none reads, nor one larger than its limit', () => {
+    const asked: Array<[string, number | undefined]> = [];
+    const resolver: EmbedResolver = {
+      readFile(absolutePath, maxBytes) {
+        asked.push([absolutePath, maxBytes]);
+        if (absolutePath.endsWith('big.csv')) throw Object.assign(new Error('too large'), { code: 'EFBIG' });
+        return new TextEncoder().encode('a,b\n1,2');
+      },
+      resolveRelative: (base, rel) => base.replace(/\/[^/]*$/, '') + '/' + rel,
+    };
+    const unsupported = preprocessEmbeds('<!-- embed: archive.bin -->', resolver, '/doc/file.md');
+    expect(unsupported).toContain('unsupported embed format: .bin');
+    expect(asked).toEqual([]);
+    const big = preprocessEmbeds('<!-- embed: big.csv -->', resolver, '/doc/file.md');
+    expect(big).toContain('file exceeds maximum size (64.0 MB)');
+    expect(asked).toEqual([['/doc/big.csv', MAX_EMBED_FILE_BYTES]]);
+  });
+
+  it.each(['xlsx', 'dta'])('keeps line breaks and following rows in a .%s cell in HTML and Word', async ext => {
+    const { writeDta } = await import('@jbearak/dta-parser');
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const values = ['North & West\n\nSouth', 'East'];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['region'], ...values.map(v => [v])]), 'S');
+    const data = ext === 'xlsx' ? new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+      : writeDta({ variables: [{ name: 'region', type: 'str30', values }] });
+    const resolver: EmbedResolver = { readFile: () => data, resolveRelative: (_base, rel) => '/doc/' + rel };
+    const md = '<!-- embed: data.' + ext + ' -->';
+    const documentPath = '/doc/test.md';
+    const html = preprocessEmbeds(md, resolver, documentPath);
+    expect(html).toContain('North &amp; West<br><br>South');
+    expect(preprocessEmbeds(md, resolver, documentPath, { cellBudget: { left: 4 } })).toContain('cells and line breaks');
+    const { docx } = await convertMdToDocx(md, { embedResolver: resolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tr>/g)).toHaveLength(3);
+    expect(xml.match(/<w:br\/>/g)).toHaveLength(2);
+    expect(xml).toMatch(/North &amp; West.*South.*East.*<\/w:tbl>/s);
+  });
+
+  it.each(['xlsx', 'dta'])('keeps numeric-looking text and multiline labels in a formatted .%s embed', async ext => {
+    const { writeDta } = await import('@jbearak/dta-parser');
+    const { formatTableNumbers } = await import('./table-number-format');
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['group', 'id', 'value'], ['12\n34', '94501', 3.75]]), 'S');
+    const data = ext === 'xlsx' ? new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+      : writeDta({
+        valueLabels: { group: new Map([[1, '12\n34']]) },
+        variables: [
+          { name: 'group', type: 'byte', valueLabels: 'group', values: [1] },
+          { name: 'id', type: 'str5', values: ['94501'] },
+          { name: 'value', type: 'double', values: [3.75] },
+        ],
+      });
+    const md = '<!-- table-digits: 1 -->\n<!-- embed: data.' + ext + ' -->';
+    const embedResolver = makeTestResolver({ ['/doc/data.' + ext]: data });
+    const documentPath = '/doc/test.md';
+    const html = formatTableNumbers(preprocessEmbeds(md, embedResolver, documentPath)).output;
+    expect(html).toContain('>94501</td>');
+    expect(html).toContain('>12<br>34</td>');
+    expect(html).toContain('>3.8</td>');
+    const { docx } = await convertMdToDocx(md, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toMatch(/>12<.*<w:br\/>.*>34<.*>94501<.*>3\.8</s);
+  });
+
+  it('limits line breaks across shared workbook strings without charging a refused table', () => {
+    const wb = XLSX.utils.book_new();
+    const values = Array.from({ length: 5 }, () => ['a' + '\n'.repeat(25000)]);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(values), 'S');
+    const data = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', bookSST: true }));
+    const resolver: EmbedResolver = { readFile: () => data, resolveRelative: () => '/doc/data.xlsx' };
+    const cellBudget = { left: 200000, text: 200000 };
+    expect(preprocessEmbeds('<!-- embed: data.xlsx -->', resolver, '/doc/test.md', { cellBudget })).toContain('too many line breaks');
+    expect(cellBudget.text).toBe(200000);
+  });
+
   it('replaces a CSV embed with an HTML table', () => {
     const resolver = makeTestResolver({
       '/doc/data.csv': 'Name,Age\nAlice,30\nBob,25',
@@ -280,6 +362,190 @@ describe('preprocessEmbeds', () => {
 // ---------------------------------------------------------------------------
 
 describe('preprocessEmbeds — .md embed formats', () => {
+  it('keeps the last table and its extra column when a grid separates two pipe tables', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const { renderWithPlugin } = await import('./test-helpers');
+    const JSZip = (await import('jszip')).default;
+    const source = '| A |\n|---|\n| 1 |\n+---+\n| B |\n+---+\n| C | D |\n|---|---|\n| 3 | 4 |';
+    const embedResolver = makeTestResolver({ '/doc/a.md': source });
+    const documentPath = '/doc/file.md';
+    const directive = '<!-- embed: a.md -->';
+    for (const html of [renderWithPlugin(source), preprocessEmbeds(directive, embedResolver, documentPath)]) {
+      expect(html.match(/<table\b/g)).toHaveLength(3);
+      expect(html).toContain('<td>4</td>');
+    }
+    for (const input of [source, directive]) {
+      const { docx } = await convertMdToDocx(input + '\n\nAfter.', { embedResolver, documentPath });
+      const zip = await JSZip.loadAsync(docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      expect(xml.match(/<w:tbl>/g)).toHaveLength(3);
+      expect(xml).toContain('>4</w:t>');
+      zip.file('word/document.xml', xml.replace('After.', 'Edited.'));
+      const back = await convertDocx(await zip.generateAsync({ type: 'nodebuffer' }));
+      expect(back.markdown).toContain('Edited.');
+      if (input === directive) expect(back.markdown.trim()).toBe(directive + '\n\nEdited.');
+      else expect(renderWithPlugin(back.markdown)).toContain('<td>4</td>');
+    }
+  });
+
+  it('keeps a grid immediately before a pipe table in embeds, preview and Word', async () => {
+    const { parseMd } = await import('./md-to-docx');
+    const { renderWithPlugin } = await import('./test-helpers');
+    const source = '+-----+\n| foo |\n+-----+\n| A | B |\n|---|---|\n| 1 | 2 |';
+    const resolver = makeTestResolver({ '/doc/a.md': source });
+    const html = preprocessEmbeds('<!-- embed: a.md -->', resolver, '/doc/file.md');
+    expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
+    expect(html).toContain('<td>foo</td>');
+    expect(html).toContain('<td>2</td>');
+    expect(renderWithPlugin(source).match(/<table\b/g)).toHaveLength(2);
+    expect(parseMd(source).map(token => token.type)).toEqual(['table', 'table']);
+  });
+
+  it('uses each embedded file’s link definitions in pipe and grid tables', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const JSZip = (await import('jszip')).default;
+    const tables = '| Key |\n| --- |\n| [Data][src] |\n\n+-------------+\n| [Data][src] |\n+-------------+';
+    const embedResolver = makeTestResolver({
+      '/doc/a.md': tables + '\n\n[src]: https://example.org/refs',
+      '/doc/b.md': '[SRC]: https://example.org/other\n\n' + tables,
+    });
+    const documentPath = '/doc/file.md';
+    const source = '<!-- embed: a.md -->\n\n<!-- embed: b.md -->\n\nAfter.';
+    const html = preprocessEmbeds(source, embedResolver, documentPath);
+    for (const path of ['refs', 'other']) {
+      expect(html.split('<a href="https://example.org/' + path + '">Data</a>')).toHaveLength(3);
+    }
+    const { docx } = await convertMdToDocx(source, { embedResolver, documentPath });
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:hyperlink /g)).toHaveLength(4);
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    for (const path of ['refs', 'other']) expect(rels).toContain('Target="https://example.org/' + path + '"');
+    zip.file('word/document.xml', xml.replace('After.', 'Edited.'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'nodebuffer' }));
+    expect(back.markdown.trim()).toBe(source.replace('After.', 'Edited.'));
+  });
+
+  it('bounds repeated link destinations before rendering and leaves the allowance for later embeds', () => {
+    const resolver = makeTestResolver({
+      '/doc/a.md': '| Key |\n| --- |\n' + '| [src] |\n'.repeat(50) + '\n[src]: https://example.org/' + 'a'.repeat(1024),
+      '/doc/b.md': '+-------+\n| [src] |\n+-------+\n\n[src]: https://example.org/b',
+    });
+    const cellBudget = { left: 1000, text: 8192 };
+    const html = preprocessEmbeds('<!-- embed: a.md -->\n\n<!-- embed: b.md -->', resolver, '/doc/file.md', { cellBudget });
+    expect(html).toContain('Error: could not embed a.md');
+    expect(html).toContain('<a href="https://example.org/b">src</a>');
+    expect(cellBudget.text).toBe(8192 - 'https://example.org/b'.length);
+  });
+
+  it('reports only the content outside embedded tables and their directives', () => {
+    const tables = '<!-- table-digits: 2 -->\r\nName | Age\r\n--- | ---\r\nAlice | 30\r\n\r\n<TABLE><tr><td>End</td></tr></TABLE>';
+    expect(hasNonTableEmbedContent(tables)).toBe(false);
+    expect(hasNonTableEmbedContent(tables + '\r\n\r\nAfter.')).toBe(true);
+    expect(hasNonTableEmbedContent('Left | Right')).toBe(true);
+  });
+
+  it('keeps the grid table immediately after a pipe table separate', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': 'A | B\n--- | ---\n1 | 2\n+---+---+\n| C | D |\n+===+===+\n| 3 | 4 |\n+---+---+',
+    });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
+    expect(html).toContain('<th>C</th>');
+    expect(html).not.toContain('+---');
+  });
+
+  it('embeds pipe tables and rows without outer pipes', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': 'Intro.\n\n<!-- table-font-size: 10 -->\n\nName | Age\n--- | ---\nAlice | 30\n\n| Name | Age |\n|---|---|\nBob | 25\n| Eve | 40 |\n\nAfter.',
+    });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html.match(/<table data-embed-idx="0">/g)).toHaveLength(2);
+    expect(html).toContain('<!-- table-font-size: 10 -->');
+    for (const name of ['Alice', 'Bob', 'Eve']) expect(html).toContain('<td>' + name + '</td>');
+    expect(html).not.toContain('Intro.');
+    expect(html).not.toContain('After.');
+  });
+
+  it.each([
+    '<table>\n<!-- remove later: </table> -->\n<tr><td>First</td></tr>\n</table>',
+    '<table>\n<tr><td title="</table>">First</td></tr>\n</table>',
+    '<table>\n<tr><td>First</td></tr>\n</table >',
+    '<table>\n<tr><td>First</td></tr>\n</table\n>',
+    // A blank line ends markdown-it's HTML block before the real end tag
+    '<table>\n<!-- </table > -->\n\n<tr><td>First</td></tr>\n</table>',
+  ])('ends an embedded HTML table at its closing tag in %s', table => {
+    const source = table + '\n\nSkip this.\n\nName | Age\n---|---\nAlice | 30\n\n';
+    const resolver = makeTestResolver({ '/doc/table.md': source });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html).toContain('First</td></tr>');
+    expect(html).toContain('<td>Alice</td>');
+    expect(html).not.toContain('Skip this.');
+    expect(hasNonTableEmbedContent(source)).toBe(true);
+    expect(hasNonTableEmbedContent(table)).toBe(false);
+  });
+
+  it('embeds mixed-case HTML tables and stops at their closing tags', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': '<TABLE class="data">\n\n<TR><TD>First</TD></TR>\n</Table>\n\nSkip this.\n\n<table><tr><td>Second</td></tr></TABLE>\n\nSkip that.',
+    });
+    const html = preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md');
+    expect(html.match(/data-embed-idx="0"/g)).toHaveLength(2);
+    expect(html).toContain('First');
+    expect(html).toContain('Second');
+    expect(html).not.toContain('Skip');
+  });
+
+  it.each(['<!-- was </table> -->', '<span title="</table>"></span>'])('keeps a pipe table past %s in a cell', async markup => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const embedResolver = makeTestResolver({
+      '/doc/table.md': '|Key|Reading|\n|---|---|\n|A|2 ' + markup + ' kg|\n|B|3 kg|',
+    });
+    const directive = '<!-- embed: table.md -->';
+    const documentPath = '/doc/file.md';
+    const html = preprocessEmbeds(directive, embedResolver, documentPath);
+    expect(html).toContain(markup + ' kg</td>');
+    expect(html).toContain('<td>3 kg</td>');
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tr>/g)).toHaveLength(3);
+    expect(xml).toContain('3 kg');
+  });
+
+  it('tags only real tables in an embed and counts only real cells and breaks', () => {
+    const cell = '<td title="Use <table> here">One<!-- <table><tr><td><br></td></tr></table> --></td>';
+    const resolver = makeTestResolver({ '/doc/table.md': '<TABLE><tr>' + cell + '</tr></TABLE>' });
+    const embed = (left: number) => preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md', { cellBudget: { left } });
+    expect(embed(10)).toContain(cell);
+    expect(embed(1)).toBe('<TABLE data-embed-idx="0"><tr>' + cell + '</tr></TABLE>');
+  });
+
+  it('exports both tables and recovers their shared embed directive once', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertDocx } = await import('./converter');
+    const JSZip = (await import('jszip')).default;
+    const embedResolver = makeTestResolver({
+      '/doc/table.md': 'Name | Age\n--- | ---\nAlice | 30\n\n<TABLE>\n<TR><TD>First cell</TD></TR>\n</Table>',
+    });
+    const directive = '<!-- embed: table.md -->';
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath: '/doc/file.md' });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tbl>/g)).toHaveLength(2);
+    expect(xml).toContain('Alice');
+    expect(xml).toContain('First cell');
+    expect((await convertDocx(docx)).markdown.trim()).toBe(directive);
+  });
+
+  it('reports a grid that would need millions of empty cell lines in a Markdown embed', () => {
+    const border = '+---'.repeat(1100) + '+';
+    const grid = [border, ...Array(1100).fill('| a |'), border].join('\n');
+    const resolver = makeTestResolver({ '/doc/table.md': grid });
+    expect(preprocessEmbeds('<!-- embed: table.md -->', resolver, '/doc/file.md')).toContain('too many empty grid cells');
+  });
+
   it('converts an embedded pipe table to HTML', () => {
     const resolver = makeTestResolver({
       '/doc/table.md': '| Name | Age |\n|------|-----|\n| Alice | 30 |\n| Bob | 25 |',
@@ -292,6 +558,40 @@ describe('preprocessEmbeds — .md embed formats', () => {
     expect(result).toContain('Alice');
     expect(result).toContain('Bob');
     expect(result).not.toContain('|');
+  });
+
+  it('keeps Markdown images in embedded pipe cells in Word, as in grid cells', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const source = '| Chart | Value |\n| --- | --- |\n| ![North](north.png) | **12** |';
+    const embedResolver = makeTestResolver({ '/doc/table.md': source });
+    const directive = '<!-- embed: table.md -->';
+    const documentPath = '/doc/file.md';
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:t>![North](north.png)</w:t>');
+    expect(xml).toContain('<w:t>12</w:t>');
+    expect(preprocessEmbeds(directive, embedResolver, documentPath)).toContain('<td><strong>12</strong></td>');
+  });
+
+  it('renders ordinary Markdown in embedded grid cells with their line breaks', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const JSZip = (await import('jszip')).default;
+    const source = ['+-------------+', '| *Area*      |', '+=============+',
+      '| **North**\\  |', '| A &amp; B   |', '| [map](m)    |', '+-------------+', '| ![A](a.png) |', '+-------------+'].join('\n');
+    const embedResolver = makeTestResolver({ '/doc/table.md': source });
+    const directive = '<!-- embed: table.md -->';
+    const documentPath = '/doc/file.md';
+    const html = preprocessEmbeds(directive, embedResolver, documentPath);
+    expect(html).toContain('<th><em>Area</em></th>');
+    expect(html).toContain('<strong>North</strong><br>A &amp; B<br><a href="m">map</a>');
+    const { docx } = await convertMdToDocx(directive, { embedResolver, documentPath });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:t>![A](a.png)</w:t>');
+    expect(xml).toContain('<w:t>North</w:t>');
+    expect(xml).toContain('<w:t>A &amp; B</w:t>');
+    expect(xml.match(/<w:br\/>/g)).toHaveLength(2);
+    expect(xml).toContain('<w:hyperlink ');
   });
 
   it('converts an embedded grid table to HTML', () => {
@@ -572,4 +872,308 @@ describe('preprocessEmbeds — .dta embeds', () => {
     expect(result).toContain('<th>Apple</th>');
     expect(result).not.toContain('<th>Fruit</th>');
   });
+});
+
+describe('the cells a document embeds', () => {
+  // A directive is a line, so a document could repeat an embed of a file
+  // at the cell limit thousands of times: 20 copies took gigabytes
+  const csv = Array.from({ length: 300 }, (_, r) => Array.from({ length: 100 }, (_, c) => r + '.' + c).join(',')).join('\n') + '\n';
+  const resolver: EmbedResolver = {
+    readFile: () => new TextEncoder().encode(csv),
+    resolveRelative: (_base, rel) => '/docs/' + rel,
+  };
+  const copies = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.csv -->').join('\n\n') + '\n';
+  const tables = (html: string) => html.match(/<table/g)?.length ?? 0;
+  const refused = (html: string) => html.match(/would hold more than 200000 cells and line breaks/g)?.length ?? 0;
+
+  it('embeds up to 200,000 cells, and none past them', () => {
+    // 30,000 cells each: six fit
+    const out = preprocessEmbeds(copies(20), resolver, '/docs/paper.md');
+    expect([tables(out), refused(out)]).toEqual([6, 14]);
+  });
+
+  it('counts an embedded .md\'s HTML cells in any case', () => {
+    const md: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('<table>\n<TR><TD>a</TD><Th>b</Th></TR>\n</table>\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds('<!-- embed: t.md -->\n\n<!-- embed: t.md -->\n', md, '/docs/paper.md', { cellBudget: { left: 3 } });
+    expect(refused(out)).toBe(1);
+  });
+
+  it('counts the bytes a document\'s embeds read, and parses none past them', () => {
+    // One cell each, but a long one: each copy would read all of it again
+    const long: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n' + 'x'.repeat(1000) + '\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(5), long, '/docs/paper.md', { cellBudget: { left: 1000, input: 2500 } });
+    expect([tables(out), out.match(/embeds would read more than 128 MB/g)?.length]).toEqual([2, 3]);
+  });
+
+  it('asks for no more bytes than the document has left', () => {
+    const asked: number[] = [];
+    const sized: EmbedResolver = {
+      readFile: (_p, maxBytes = Infinity) => {
+        asked.push(maxBytes);
+        const data = new TextEncoder().encode('h\n' + 'x'.repeat(1000) + '\n');
+        if (data.byteLength > maxBytes) throw Object.assign(new Error('too large'), { code: 'EFBIG' });
+        return data;
+      },
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(3), sized, '/docs/paper.md', { cellBudget: { left: 1000, input: 2500 } });
+    expect(asked).toEqual([2500, 1497, 494]);
+    expect([tables(out), out.match(/embeds would read more than 128 MB/g)?.length]).toEqual([2, 1]);
+  });
+
+  it('counts a file\'s bytes where it gives no table', () => {
+    // A refused cell charged nothing, so each copy split it again
+    const breaks: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n"' + 'a\n'.repeat(100_001) + '"\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(3), breaks, '/docs/paper.md', { cellBudget: { left: 1000, input: 300_000 } });
+    expect(out.match(/too many line breaks/g)?.length).toBe(1);
+    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(2);
+  });
+
+  it('reads each workbook once for successive ranges and refreshes both on the next render', () => {
+    const book = (label: string) => {
+      const wb = XLSX.utils.book_new();
+      for (const name of ['East', 'West']) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[label + name], ['total']]), name);
+      }
+      wb.Workbook = { Names: wb.SheetNames.map((name, Sheet) => ({ Name: 'Region', Sheet, Ref: name + '!A1' })) };
+      return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    };
+    const data = new Map<string, Uint8Array>();
+    let reads = 0;
+    const resolver: EmbedResolver = {
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+      readFile: path => { reads++; return data.get(path)!; },
+    };
+    const source = Array.from({ length: 64 }, (_, i) => [
+      '<!-- embed: a.xlsx sheet=' + (i % 2 ? 'West' : 'East') + ' range=Region -->',
+      '<!-- embed: b.xlsx sheet=2 range=A1:A2 headers=0 -->',
+    ]).flat().join('\n\n');
+    for (const version of ['old', 'new']) {
+      reads = 0;
+      for (const name of ['a', 'b']) data.set('/docs/' + name + '.xlsx', book(version + name));
+      const out = preprocessEmbeds(source, resolver, '/docs/paper.md');
+      expect(tables(out)).toBe(128);
+      expect(out.split(version + 'aEast')).toHaveLength(33);
+      expect(out.split(version + 'aWest')).toHaveLength(33);
+      expect(out.split(version + 'bWest')).toHaveLength(65);
+      expect(out.split('total')).toHaveLength(65);
+      expect(reads).toBe(2);
+    }
+  });
+
+  it('counts a workbook\'s bytes as it inflates, at each range of one', () => {
+    // A range of one cell charged one cell, so a document could read a
+    // workbook that takes a second to inflate thousands of times
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: 2000 }, (_, r) => ['x'.repeat(50) + r])), 'S');
+    const book = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }));
+    const xlsx: EmbedResolver = { readFile: () => book, resolveRelative: (_base, rel) => '/docs/' + rel };
+    const ranges = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.xlsx range=A1:A1 headers=0 -->').join('\n\n') + '\n';
+    // Room for two ranges including a cache hit, and many times the
+    // compressed size. A third range still has to fit inflated.
+    const inflated = checkZipWithinBudgetSync(book, 128 * 1_048_576);
+    expect(inflated).toBeGreaterThan(4 * book.byteLength);
+    const out = preprocessEmbeds(ranges(4), xlsx, '/docs/paper.md', { cellBudget: { left: 1000, input: 2.5 * inflated } });
+    expect(tables(out)).toBe(2);
+    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(2);
+  });
+
+  it('refuses a cell of more line breaks than the cell limit, before splitting it', () => {
+    // Each line break is two runs: one quoted cell of 32 MB of them took 4.5 GB
+    const breaks: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n"' + 'a\n'.repeat(100_001) + '"\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds('<!-- embed: a.csv -->\n', breaks, '/docs/paper.md');
+    expect(out).toContain('too many line breaks to embed');
+    expect(tables(out)).toBe(0);
+  });
+
+  it('counts the line breaks in a document\'s embeds with its cells', () => {
+    const breaks: EmbedResolver = {
+      readFile: () => new TextEncoder().encode('h\n"' + 'a\n'.repeat(60_000) + '"\n'),
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+    };
+    const out = preprocessEmbeds(copies(5).replace(/a\.csv/g, 'b.csv'), breaks, '/docs/paper.md');
+    expect([tables(out), refused(out)]).toEqual([3, 2]);
+  });
+
+  it('counts the body\'s and the notes\' embeds alike in export', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const markdown = copies(4) + '\nNote[^1].\n\n[^1]: Text.\n\n    ' + copies(4).trim().split('\n\n').join('\n\n    ') + '\n';
+    const { docx } = await convertMdToDocx(markdown, { embedResolver: resolver, documentPath: '/docs/paper.md' });
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = (await zip.file('word/document.xml')!.async('string')) + (await zip.file('word/footnotes.xml')?.async('string') ?? '');
+    expect(xml.match(/would hold more than 200000 cells and line breaks/g)?.length).toBe(2);
+  }, 60000);
+});
+
+describe('the text a document embeds', () => {
+  // A workbook stores a string once and names it from each cell, so a small
+  // file within the cell limit could write gigabytes
+  const shared = (cells: number, length: number) => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: cells }, () => ['x'.repeat(length)])), 'S');
+    return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true, bookSST: true }));
+  };
+  const tables = (html: string) => html.match(/<table/g)?.length ?? 0;
+  const refused = (html: string) => html.match(/embeds would write more than 64 million characters/g)?.length ?? 0;
+
+  it.each(['md', 'csv', 'tsv', 'xlsx', 'dta'] as const)('keeps only input charges for a .%s embed rejected by the cell limit', async ext => {
+    const { writeDta } = await import('@jbearak/dta-parser');
+    const files = {
+      md: '| Key |\n| --- |\n| [src] |\n\n[src]: https://example.org/a',
+      csv: 'a,b',
+      tsv: 'a\tb',
+      xlsx: shared(2, 5),
+      dta: writeDta({ variables: [{ name: 'region', type: 'str5', values: ['East'] }] }),
+    };
+    const last = 'z'.repeat(64);
+    const resolver = makeTestResolver({
+      '/doc/first.csv': 'ok',
+      ['/doc/large.' + ext]: files[ext],
+      '/doc/last.csv': last,
+    });
+    const doc = '<!-- embed: first.csv -->\n\n<!-- embed: large.' + ext + ' -->\n\n<!-- embed: last.csv -->';
+    const cellBudget = { left: 2, text: 66, input: 100_000 };
+    const out = preprocessEmbeds(doc, resolver, '/doc/paper.md', { cellBudget });
+    expect(out).toContain('cells and line breaks');
+    expect(out).toContain(last);
+    expect(cellBudget.left).toBe(0);
+    expect(cellBudget.text).toBe(0);
+    expect(cellBudget.input).toBeLessThan(100_000 - 66);
+  });
+
+  it('refuses a workbook whose shared string fills more than 64 million characters', () => {
+    // 2,100 cells of one 32,000-character string: 67 million
+    const book = shared(2100, 32_000);
+    expect(book.byteLength).toBeLessThan(1_048_576);
+    const xlsx: EmbedResolver = { readFile: () => book, resolveRelative: (_base, rel) => '/docs/' + rel };
+    const out = preprocessEmbeds('<!-- embed: a.xlsx headers=0 -->\n', xlsx, '/docs/paper.md');
+    expect([tables(out), refused(out)]).toEqual([0, 1]);
+    expect(out.length).toBeLessThan(1000);
+  });
+
+  it('counts the text of all of a document\'s embeds, and charges none refused', () => {
+    // 60,000 characters each: one fits, the next doesn't, a smaller one does
+    const book = shared(60, 1000);
+    const small = shared(2, 1000);
+    const xlsx: EmbedResolver = { readFile: (p) => (p.endsWith('small.xlsx') ? small : book), resolveRelative: (_base, rel) => '/docs/' + rel };
+    const doc = '<!-- embed: a.xlsx headers=0 -->\n\n<!-- embed: a.xlsx headers=0 -->\n\n<!-- embed: small.xlsx headers=0 -->\n';
+    const budget = { left: 1000, text: 100_000 };
+    const out = preprocessEmbeds(doc, xlsx, '/docs/paper.md', { cellBudget: budget });
+    expect([tables(out), refused(out)]).toEqual([2, 1]);
+    // Each cell's text and its format, General
+    expect(budget.text).toBe(100_000 - 62 * (1000 + 'General'.length));
+  });
+
+  it('counts a delimited file\'s text too', () => {
+    const csv: EmbedResolver = { readFile: () => new TextEncoder().encode('h\n' + 'y'.repeat(500) + '\n'), resolveRelative: (_base, rel) => '/docs/' + rel };
+    const out = preprocessEmbeds('<!-- embed: a.csv -->\n\n<!-- embed: a.csv -->\n', csv, '/docs/paper.md', { cellBudget: { left: 1000, text: 800 } });
+    expect([tables(out), refused(out)]).toEqual([1, 1]);
+  });
+});
+
+describe('an embed on another machine', () => {
+  // On Windows a read of \\host\share\... connects to that host, which
+  // can ask for the user's credentials
+  it('is not read on Windows, but one on the document\'s own share is', () => {
+    const read: string[] = [];
+    const resolver: EmbedResolver = {
+      readFile: (p) => { read.push(p); return new TextEncoder().encode('a,b\n1,2\n'); },
+      resolveRelative: (_base, rel) => rel,
+    };
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const out = preprocessEmbeds('<!-- embed: \\\\evil\\s\\a.csv -->\n\n<!-- embed: \\\\team\\docs\\b.csv -->\n', resolver, '\\\\team\\docs\\paper.md');
+      expect(out).toContain('could not embed \\\\evil\\s\\a.csv \u2014 it is on another machine');
+      expect(read).toEqual(['\\\\team\\docs\\b.csv']);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('an embed through a symlink', () => {
+  // A folder a document comes in can hold data.csv linking to a key or a
+  // credentials file, whose text reads as a table of one column
+  const resolver: EmbedResolver = {
+    readFile: (p) => { try { return new Uint8Array(readFileSync(p)); } catch { return null; } },
+    resolveRelative: (base, rel) => join(base, '..', rel),
+  };
+
+  it('embeds a link to a file of its format, and refuses one to a file of another', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'embed-link-'));
+    try {
+      writeFileSync(join(dir, 'secret'), 'TOKEN=abc123\n');
+      writeFileSync(join(dir, 'real.CSV'), 'h\nvalue\n');
+      symlinkSync(join(dir, 'secret'), join(dir, 'data.csv'));
+      symlinkSync(join(dir, 'real.CSV'), join(dir, 'ok.csv'));
+      symlinkSync(join(dir, 'gone.csv'), join(dir, 'dangling.csv'));
+      const doc = join(dir, 'paper.md');
+      const refused = preprocessEmbeds('<!-- embed: data.csv -->\n', resolver, doc);
+      expect(refused).toContain('could not embed data.csv \u2014 it links to a file that isn\u2019t .csv');
+      expect(refused).not.toContain('abc123');
+      expect(preprocessEmbeds('<!-- embed: ok.csv -->\n', resolver, doc)).toContain('<td>value</td>');
+      expect(preprocessEmbeds('<!-- embed: dangling.csv -->\n', resolver, doc)).toContain('file not found');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('worksheet selectors', () => {
+  it('keeps an apostrophe in a bare worksheet name when another sheet lacks it', () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Wrong']]), 'OBrien');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Right']]), "O'Brien");
+    const resolver = makeTestResolver({ '/dir/a.xlsx': XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) });
+    const output = preprocessEmbeds("<!-- embed: a.xlsx sheet=O'Brien -->", resolver, '/dir/paper.md');
+    expect(output).toContain('Right');
+    expect(output).not.toContain('Wrong');
+  });
+
+  it('reads options separated by tabs after a quoted path', () => {
+    expect(parseEmbedDirective('<!-- embed: "a.xlsx"\tsheet=OBrien\trange=B2:B2\theaders=0 -->'))
+      .toEqual({ path: 'a.xlsx', sheet: 'OBrien', range: 'B2:B2', headers: 0 });
+  });
+});
+
+it('keeps indentation, repeated spaces and tabs in embedded data, including after line breaks', async () => {
+  const { writeDta } = await import('@jbearak/dta-parser');
+  const { convertMdToDocx } = await import('./md-to-docx');
+  const JSZip = (await import('jszip')).default;
+  const text = '  East  branch \n South\tA & B ';
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Group'], [text]]), 'Data');
+  const embedResolver = makeTestResolver({
+    '/doc/data.csv': 'Group\n"' + text + '"',
+    '/doc/data.tsv': 'Group\n"' + text + '"',
+    '/doc/data.xlsx': new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })),
+    '/doc/data.dta': writeDta({ variables: [{ name: 'Group', type: 'strL', values: [text] }] }),
+  });
+  const documentPath = '/doc/file.md';
+  const markdown = 'Before\n\n' + ['csv', 'tsv', 'xlsx', 'dta'].map(ext => '<!-- embed: data.' + ext + ' -->').join('\n\n');
+  const { docx } = await convertMdToDocx(markdown, { embedResolver, documentPath });
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  for (const part of ['>  East  branch </w:t>', '> South</w:t>', '<w:tab/>', '>A &amp; B </w:t>']) {
+    expect(xml.split(part)).toHaveLength(5);
+  }
+  expect(preprocessEmbeds(markdown, embedResolver, documentPath).match(/white-space: pre-wrap/g)).toHaveLength(4);
+  zip.file('word/document.xml', xml.replace('Before', 'Edited'));
+  const { convertDocx } = await import('./converter');
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.markdown.trim()).toBe(markdown.replace('Before', 'Edited'));
 });
