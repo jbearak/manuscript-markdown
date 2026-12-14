@@ -25,6 +25,7 @@ import {
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, gridColumnAlign, type GridSources } from '../grid-table-preprocess';
 import { preprocessEmbedsWithMap, formatTableNumbersWithMap, preprocessGridTablesWithMap, wrapBareLatexEnvironmentsWithMap, preprocessCriticMarkupWithMap } from './preprocess-with-map';
 import { LineMap } from './line-map';
+import { previewSectionPaths, sectionReferenceLinks, type SectionFolders } from '../markdown-embed-paths';
 import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
 import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
@@ -94,6 +95,11 @@ interface PreviewEnvironment {
   colorScheme?: ColorScheme;
   currentDocument?: string | { fsPath?: unknown };
   lineMap?: LineMap;
+  /** Applied only at scroll sync. Internally two paragraphs in a section
+   * must still have distinct lines, e.g. when hiding missing-key notes. */
+  parentLines?: LineMap;
+  folders?: SectionFolders;
+  sectionFolderAt?: (line: number) => string | undefined;
   /** Requested by the language server, which parses without embeds or moving notes. */
   gridSources?: GridSources;
   /** The language server has already extracted the notes. A definition
@@ -2860,6 +2866,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // Before criticBreaksEndLinks, which wraps it, as in export
   md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
+  md.use(sectionReferenceLinks);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
@@ -2890,7 +2897,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     state.src = normalizeNewlines(state.src);
     // Parse frontmatter to extract color scheme before preprocessing.
     // Priority: frontmatter > md.manuscriptColors (set by extension) > module-level default
-    const { metadata, body } = parseFrontmatter(state.src);
+    const { metadata } = parseFrontmatter(state.src);
     const defaultScheme = md.manuscriptColors ?? getDefaultColorScheme();
     const env = getPreviewEnvironment(state);
     env.calloutLabels = metadata.calloutLabels ?? true;
@@ -2898,25 +2905,22 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     env.diagramFont = metadata.diagramFont;
     env.colorScheme = metadata.colors || defaultScheme;
     md.set({ breaks: metadata.breaks ?? false });
-    // The document's citations, as export reads them from the source as written
+    const assembled = md.manuscriptEmbedResolver && docPath
+      ? preprocessEmbedsWithMap(state.src, md.manuscriptEmbedResolver, docPath, md.manuscriptEmbedOptions)
+      : { output: state.src, map: LineMap.identity() };
+    state.src = assembled.output;
+    env.parentLines = assembled.map;
+    env.folders = assembled.folders;
+    // The document's citations, including those in its Markdown sections
     try {
       env.citations = md.manuscriptCitations === false ? undefined : previewCitations(state.src, docPath, md.manuscriptCitationOptions ?? {});
     } catch {
       // Citations show as written, as before, where they can't be read
       env.citations = undefined;
     }
-    // Embed preprocessing runs first so embedded .md files with grid tables get
-    // processed by the subsequent grid table preprocessor.
-    // Notes' definitions go after the body first, as export takes them out
-    // of it before anything else (see preview-footnotes.ts)
     (env as { manuscriptFootnotes?: FootnoteEnvironment }).manuscriptFootnotes = { endnotes: metadata.notes === 'endnotes' };
     const rNotes = env.manuscriptPart ? { output: state.src, map: LineMap.identity() } : preprocessFootnotesWithMap(state.src);
-    const embedResolver = md.manuscriptEmbedResolver;
-    const embedOptions = md.manuscriptEmbedOptions;
-    const r0 = (embedResolver && docPath)
-      ? preprocessEmbedsWithMap(rNotes.output, embedResolver, docPath, embedOptions, state.src.length - body.length)
-      : { output: rNotes.output, map: LineMap.identity() };
-    const r1 = preprocessGridTablesWithMap(r0.output, env.gridSources);
+    const r1 = preprocessGridTablesWithMap(rNotes.output, env.gridSources);
     // The language server needs source columns. Formatting a number in
     // one HTML cell would shift every reference after it on that line.
     const rNumber = env.manuscriptPart ? { output: r1.output, map: LineMap.identity() } : formatTableNumbersWithMap(r1.output, {
@@ -2927,7 +2931,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const r2 = wrapBareLatexEnvironmentsWithMap(rNumber.output);
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;
-    env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(rNotes.map, r0.map), r1.map), rNumber.map), r2.map), r3.map);
+    env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(rNotes.map, r1.map), rNumber.map), r2.map), r3.map);
+    env.sectionFolderAt = env.folders ? line => env.folders!.get(env.lineMap!.remap(line)) : undefined;
   });
 
   // The frontmatter VS Code's preview reads, as YAML it can parse (see
@@ -3091,9 +3096,15 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
 
   // Figures and tables' captions, before the style blocks' fences are divs
   md.core.ruler.after('manuscript_markdown_alert_blockquote', 'manuscript_figures', captionsRule);
+  // After diagram captions get their links, before footnotes record
+  // character offsets in HTML tables that a longer URL would shift.
+  md.core.ruler.after('manuscript_figures', 'manuscript_section_paths', state => {
+    const { sectionFolderAt } = getPreviewEnvironment(state);
+    if (sectionFolderAt) previewSectionPaths(state.tokens, sectionFolderAt);
+  });
 
   // Core rule: wrap <!-- style: X -->...<!-- /style --> blocks in <div class="ms-custom-style ms-custom-style-{name}">
-  md.core.ruler.after('manuscript_figures', 'manuscript_custom_style_wrap', (state: StateCore) => {
+  md.core.ruler.after('manuscript_section_paths', 'manuscript_custom_style_wrap', (state: StateCore) => {
     const tokens = state.tokens;
     // Pair each close with the nearest unmatched opener. Searching all
     // closes in reverse took quadratic time and let a stray later close
@@ -3276,12 +3287,13 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // source line numbers so VS Code's data-line scroll sync attributes are correct.
   // Must run after all other core rules that create or modify tokens.
   md.core.ruler.push('manuscript_scroll_sync_remap', (state: StateCore) => {
-    const lineMap = getPreviewEnvironment(state).lineMap;
-    if (!lineMap || lineMap.isIdentity) return;
+    const { lineMap, parentLines } = getPreviewEnvironment(state);
+    if (!lineMap || !parentLines || (lineMap.isIdentity && parentLines.isIdentity)) return;
+    const combined = LineMap.chain(parentLines, lineMap);
     for (const token of state.tokens) {
-      if (token.map && !token.meta?.manuscriptMapIsOriginal) {
-        token.map = [lineMap.remap(token.map[0]), lineMap.remap(token.map[1])];
-      }
+      if (!token.map) continue;
+      const map = token.meta?.manuscriptMapIsOriginal ? parentLines : combined;
+      token.map = [map.remap(token.map[0]), map.remap(token.map[1])];
     }
   });
 

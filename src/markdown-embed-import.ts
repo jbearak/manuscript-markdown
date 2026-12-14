@@ -1,0 +1,334 @@
+// Word edits the assembled manuscript. Split the Markdown only after
+// conversion so citations, captions, tracked changes and notes all use the
+// same document-wide numbering and the same readers as a one-file paper.
+import { dirname, join, posix, resolve } from 'path';
+import { lstatSync, mkdirSync, writeFileSync } from 'fs';
+import { MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, type MarkdownEmbeds } from './embed-preprocess';
+import type { ContentItem } from './converter';
+import { inSection } from './markdown-embed-paths';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { tableCaptionSource } from './captions';
+
+export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
+
+interface Restored {
+  markdown: string;
+  /** Portable paths, relative to the directory of the parent manuscript. */
+  markdownFiles?: Map<string, string>;
+  warnings: string[];
+}
+
+const UUID = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
+const sectionKey = new RegExp('^' + UUID + '$');
+export const SECTION_MARKER = new RegExp('^<!-- /?mm-section-' + UUID + ' -->$');
+
+function readSections(stored: string): MarkdownEmbeds | undefined {
+  try {
+    const value = JSON.parse(stored);
+    const labels = (list: unknown) => Array.isArray(list) && list.every(label => typeof label === 'string' && /^[\w-]+$/.test(label));
+    if (!labels(value?.parentNotes) || !Array.isArray(value.sections) || !value.sections.length || value.sections.length > MAX_MARKDOWN_EMBEDS) return;
+    if (value.beforeCaptions !== undefined && (!Array.isArray(value.beforeCaptions) || value.beforeCaptions.length > 2 * value.sections.length)) return;
+    for (const section of value.sections) {
+      const text = section?.directive;
+      if (typeof text !== 'string' || !labels(section.notes) || typeof section.id !== 'string' || !sectionKey.test(section.id)) return;
+      const directive = storedEmbedDirective(text);
+      if (!directive || !isMarkdownEmbed(directive)) return;
+    }
+    return value;
+  } catch {
+    return;
+  }
+}
+
+/** Interpret both slash styles on every platform. A document can name
+ * files outside its folder on export, but cannot choose such a destination
+ * for import. Check the joined path, so parts/a.md may include ../b.md. */
+function sectionPath(directory: string, relative: string): string | undefined {
+  const path = relative.replace(/\\/g, '/');
+  if (path.startsWith('/') || !/\.md$/i.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
+  const name = posix.join(directory, path);
+  if (name.length > 1024 || name.split('/').some(part =>
+    part.startsWith('.') || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
+  return name;
+}
+
+// Word writes notes after the document, regardless of where the definition
+// was. Put their *edited* definitions back with the files that defined them.
+function* linesWithNotes(markdown: string, sections: MarkdownEmbeds['sections'], markers: Map<string, Marker>) {
+  const owners = new Map<string, number>();
+  sections.forEach((section, i) => {
+    for (const label of section.notes) owners.set(label, i);
+  });
+  const lines = markdown.split('\n');
+  // Word puts each caption beside its table. Move the file boundaries
+  // that used to be between them back in front of the edited caption.
+  for (let line = 0; line < lines.length; line++) {
+    if (!markers.get(lines[line])?.beforeCaption) continue;
+    let caption = line - 1;
+    while (caption >= 0 && !lines[caption]) caption--;
+    if (caption < 1 || lines[caption - 1] || !tableCaptionSource(lines[caption])) continue;
+    // Keep each marker's gaps, even between consecutive directives.
+    // The blank line Word put before the caption now ends its paragraph.
+    let next = line + 1;
+    while (next < lines.length && (!lines[next] || markers.get(lines[next])?.beforeCaption)) next++;
+    const text = lines[caption];
+    lines.copyWithin(caption - 1, caption + 1, next);
+    lines[next - 2] = text;
+    lines[next - 1] = '';
+    line = next - 1;
+  }
+  const moved = new Map<number, number>();
+  const notes = new Map<number, string[][]>();
+  if (owners.size) {
+    extractFootnoteDefinitions(markdown, (label, body, line) => {
+      const index = owners.get(label);
+      if (index === undefined) return;
+      const end = line + body.split('\n').length;
+      const parts = notes.get(index) ?? [];
+      parts.push(lines.slice(line, end));
+      notes.set(index, parts);
+      moved.set(line > 0 && !lines[line - 1] ? line - 1 : line, end);
+    });
+  }
+  for (let i = 0; i < lines.length;) {
+    const next = moved.get(i);
+    if (next !== undefined) { i = next; continue; }
+    const line = lines[i++];
+    const marker = markers.get(line);
+    if (marker?.close) {
+      // A note can itself include another Markdown file. Feed its lines
+      // to the same section reader instead of pasting its markers verbatim.
+      const parts = notes.get(marker.index);
+      if (parts) {
+        for (const part of parts) {
+          if (lines[i - 2]) yield '';
+          yield* part;
+          yield '';
+        }
+      }
+    }
+    yield line;
+  }
+}
+
+function asFile(lines: string[]): string {
+  let first = 0;
+  while (first < lines.length && !lines[first]) first++;
+  while (lines.length > first && !lines[lines.length - 1]) lines.pop();
+  return first === lines.length ? '' : lines.slice(first).join('\n') + '\n';
+}
+
+interface Marker { index: number; close: boolean; beforeCaption?: boolean }
+interface Note { label: string; body: ContentItem[] }
+
+/** Find the file each pair of hidden comments surrounds before rendering
+ * the runs as Markdown. This is where a link or a picture is still a path,
+ * without escaping, width attributes or the punctuation of a table. */
+export function prepareMarkdownImport(
+  stored: string | null, content: ContentItem[], notes: ReadonlyMap<string, Note>, available?: MarkdownFileAvailable,
+  rebaseCaption?: (item: ContentItem, folder: string) => void,
+): ((markdown: string) => Restored) | undefined {
+  // Some editors and document-inspection tools strip custom properties
+  // but keep the hidden paragraphs. Keep the edited text in that case.
+  if (!stored) {
+    const marked = (items: ContentItem[]) => items.some(item => item.type === 'html_comment' && SECTION_MARKER.test(item.text.trim()));
+    if (!marked(content) && ![...notes.values()].some(note => marked(note.body))) return;
+  }
+  const metadata = stored && readSections(stored);
+  const markers = new Map<string, Marker>();
+  const combined = (reason: string) => (markdown: string): Restored => ({
+    markdown: markdown.split('\n').flatMap(line => {
+      // A note's opening marker can share its line with the label.
+      const label = /^\[\^[\w-]+\]:/.exec(line)?.[0] ?? '';
+      if (!SECTION_MARKER.test(line.slice(label.length).trim())) return [line];
+      return label ? [label] : [];
+    }).join('\n'),
+    warnings: [reason + ' The imported manuscript keeps the sections inline.'],
+  });
+  if (!metadata) return combined('The Markdown section information could not be read.');
+  const { sections } = metadata;
+  sections.forEach(({ id }, index) => {
+    for (const close of [false, true]) markers.set(sectionMarker(id, close), { index, close });
+  });
+  for (const text of metadata.beforeCaptions ?? []) {
+    const marker = markers.get(text);
+    if (marker) marker.beforeCaption = true;
+  }
+
+  const missing = 'The Word document has missing or mismatched Markdown section markers.';
+  const files = new Map<number, string>();
+  const defined = new Set(metadata.parentNotes);
+  for (const section of sections) for (const label of section.notes) defined.add(label);
+  const noteFolders = new Map<string, string>();
+  const links = new Map<ContentItem, string>();
+  function collect(item: ContentItem, folder: string, index: number) {
+    if (item.type === 'table') {
+      if (item.caption) links.set(item, folder);
+      for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) {
+        for (const child of para) collect(child, folder, index);
+      }
+      return;
+    }
+    if (folder !== '.' && (item.type === 'image' || 'href' in item && item.href)) links.set(item, folder);
+    if (item.type === 'footnote_ref') {
+      // A new Word note belongs with its first reference. Existing notes
+      // stay in the file that defined them, even if referenced elsewhere.
+      const label = notes.get(item.noteKind + ':' + item.noteId)?.label;
+      if (label && !defined.has(label)) {
+        defined.add(label);
+        if (index >= 0) {
+          sections[index].notes.push(label);
+          noteFolders.set(label, folder);
+        }
+      }
+    }
+  }
+  function scan(items: ContentItem[], base: string): string | undefined {
+    const stack = [{ index: -1, folder: base }];
+    let table: ContentItem | undefined;
+    for (const item of items) {
+      const current = stack[stack.length - 1];
+      const marker = item.type === 'html_comment' ? markers.get(item.text.trim()) : undefined;
+      if (!marker) {
+        if (item.type === 'table') table = item;
+        collect(item, current.folder, current.index);
+      } else if (marker.close) {
+        if (marker.index !== current.index) return missing;
+        stack.pop();
+      } else {
+        const { index } = marker;
+        if (files.has(index)) return missing;
+        const section = sections[index];
+        const file = sectionPath(current.folder, parseEmbedDirective(section.directive)!.path);
+        if (!file) return 'A Markdown section has a path outside the output folder or an unsupported filename.';
+        if (available?.(file) === 'blocked') return 'Cannot safely create ' + file + ' in the output folder.';
+        files.set(index, file);
+        const folder = posix.dirname(file);
+        for (const label of section.notes) noteFolders.set(label, folder);
+        stack.push({ index, folder });
+      }
+      // The table's cells stay put. Its caption follows the boundaries
+      // that linesWithNotes moves back in front of it.
+      if (marker?.beforeCaption && table) links.set(table, stack[stack.length - 1].folder);
+    }
+    return stack.length > 1 ? missing : undefined;
+  }
+  let problem = scan(content, '.');
+  for (const note of notes.values()) problem ??= scan(note.body, noteFolders.get(note.label) ?? '.');
+  if (problem || files.size !== sections.length) return combined(problem ?? missing);
+  for (const [item, folder] of links) {
+    if (folder === '.') continue;
+    if ('href' in item && item.href) item.href = inSection(folder, item.href, true);
+    if (item.type === 'image' && item.src) item.src = inSection(folder, item.src, false);
+    if (item.type === 'image' || item.type === 'table') rebaseCaption?.(item, folder);
+  }
+
+  return markdown => splitSections(markdown, metadata, markers, files, available)
+    ?? combined(missing)(markdown);
+}
+
+/** A repeated file with different edits gets distinct copies. */
+function splitSections(
+  markdown: string, metadata: MarkdownEmbeds, markers: Map<string, Marker>, paths: Map<number, string>,
+  available?: MarkdownFileAvailable,
+): Restored | undefined {
+  const { sections } = metadata;
+  const lines = linesWithNotes(markdown, sections, markers);
+  const files = new Map<string, string>();
+  const names = new Set<string>();
+  const warnings: string[] = [];
+  const seen = new Set<number>();
+  const root: string[] = [];
+  const stack = [{ index: -1, file: '', lines: root, prefix: '' }];
+  for (const line of lines) {
+    const frame = stack[stack.length - 1];
+    const prefix = /^(?:\[\^[\w-]+\]:[ \t]?| {4})(?=<!-- )/.exec(line)?.[0] ?? '';
+    const marker = markers.get(line.slice(prefix.length));
+    if (!marker) {
+      frame.lines.push(frame.prefix && line.startsWith('    ') ? line.slice(4) : line);
+      continue;
+    }
+    const { index, close } = marker;
+    const { directive } = sections[index];
+    if (!close) {
+      if (seen.has(index)) return;
+      seen.add(index);
+      const file = paths.get(index)!;
+      stack.push({ index, file, lines: [], prefix });
+      continue;
+    }
+    if (frame.index !== index) return;
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    const body = asFile(frame.lines);
+    let file = frame.file;
+    let occurrence = 0;
+    while (files.get(file) !== body) {
+      const free = !names.has(file.toLowerCase()) && (available?.(file) ?? true);
+      if (free === 'blocked') return;
+      if (free) break;
+      if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
+      file = frame.file.slice(0, -3) + '.imported' + (occurrence > 1 ? '-' + occurrence : '') + '.md';
+    }
+    files.set(file, body);
+    names.add(file.toLowerCase());
+    // A note indents its whole body once, even through nested includes.
+    // Only the outermost directive goes back into that indented body.
+    const indent = parent.prefix ? '' : frame.prefix;
+    if (file !== frame.file) {
+      warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
+      const relative = posix.relative(posix.dirname(parent.file), file);
+      const path = parseEmbedDirective(directive)!.path;
+      const at = directive.indexOf(path, directive.indexOf(':') + 1);
+      parent.lines.push(indent + directive.slice(0, at) + relative + directive.slice(at + path.length));
+    } else {
+      parent.lines.push(indent + directive);
+    }
+  }
+  if (stack.length !== 1 || seen.size !== sections.length) return;
+  return { markdown: root.join('\n'), markdownFiles: files, warnings };
+}
+
+/** The CLI and VS Code both choose names before replacing the parent.
+ * Never overwrite a section, even on --force. A directory symlink can
+ * put a nominally relative file outside the output tree. Check every
+ * directory again when writing, and create the file exclusively. */
+export function markdownFileOutput(parent: string) {
+  const output = resolve(parent).normalize().toLowerCase();
+  const root = dirname(resolve(parent));
+  const check = (relative: string, create = false): boolean | 'blocked' => {
+    if (sectionPath('', relative) !== relative) return 'blocked';
+    const target = join(root, relative);
+    if (target.normalize().toLowerCase() === output) return false;
+    let folder = root;
+    for (const part of relative.split('/').slice(0, -1)) {
+      folder = join(folder, part);
+      if (folder.normalize().toLowerCase() === output) return 'blocked';
+      const stat = lstatSync(folder, { throwIfNoEntry: false });
+      if (!stat) {
+        if (!create) return true;
+        mkdirSync(folder);
+      } else if (!stat.isDirectory()) {
+        return 'blocked';
+      }
+    }
+    return !lstatSync(target, { throwIfNoEntry: false });
+  };
+  return {
+    available(relative: string): boolean | 'blocked' {
+      // Invalid or inaccessible names must not prevent reading the paper.
+      try { return check(relative); }
+      catch { return 'blocked'; }
+    },
+    write(files?: ReadonlyMap<string, string>): string[] {
+      const written: string[] = [];
+      for (const [relative, text] of files ?? []) {
+        const target = join(root, relative);
+        if (check(relative, true) !== true) throw new Error('Cannot create Markdown section without overwriting a file or following a link: ' + target);
+        writeFileSync(target, text, { flag: 'wx' });
+        written.push(target);
+      }
+      return written;
+    },
+  };
+}

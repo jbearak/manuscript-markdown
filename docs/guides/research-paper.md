@@ -28,6 +28,57 @@ csl: apa
 - `line-spacing`: Line spacing (`single`, `1.5`, `double`). Any non-`single` value other than the default 1.15 causes paragraphs to be automatically indented instead of separated by space — the standard academic manuscript format. Related keys: `paragraph-indent` (override the indent size in inches) and `bibliography-hanging-indent` (hanging indent for bibliography entries). See [Specification](../specification.md#line-spacing-and-paragraph-indent) for details.
 - Text style customization: see [Configuration](../configuration.md) for options like fonts and spacing.
 
+### Writing a paper in separate files
+
+Keep the paper’s settings in `paper.md` and put each section in its own file. For example, this parent includes an introduction and results in that order.
+
+```markdown
+---
+title: Pollinator counts
+bibliography: paper.bib
+csl: apa
+---
+
+<!-- include: intro.md -->
+
+<!-- include: parts/results.md -->
+```
+
+Write the headings and text in the section files. In `intro.md`, you can refer to a table that appears later in the paper.
+
+```markdown
+# Introduction
+
+We counted visits to two gardens. See @tbl-visits.
+```
+
+In `parts/results.md`, give that table a label.
+
+```markdown
+# Results
+
+| Garden | Visits |
+| --- | --- |
+| North | 18 |
+| South | 24 |
+
+: Visits by garden {#tbl-visits}
+```
+
+Preview or export **the parent** to see the whole paper. The sections share one bibliography, footnote numbering, and figure and table numbering. Use unique note and caption labels across the paper. Only the parent’s YAML applies. A section can have its own YAML for use when you open it alone.
+
+In VS Code, keep the parent open to get figure and table label suggestions and reference checks across sections. Lock the preview to the parent while you edit a section. Preview and export both pick up unsaved edits.
+
+`<!-- embed: intro.md -->` does the same thing as `<!-- include: intro.md -->`. To take just the tables from a Markdown file, use `<!-- embed: parts/results.md tables-only=true -->`.
+
+### Bringing Word edits back
+
+Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, Manuscript Markdown restores the directives in the parent and puts the edited text in separate Markdown files. The section files contain the body only. The original section YAML stays in the original files.
+
+Import into an empty folder to recover the original relative filenames. When the folder already contains `intro.md`, import keeps it, saves the reviewed introduction as `intro.imported.md`, and updates the imported parent to point there. This also applies when you choose **Replace** for the parent or pass `--force` to the CLI.
+
+If you move the paper to a new folder, keep linked files such as figures and spreadsheets at the same relative paths. Import recreates the section Markdown and preserves its links.
+
 ## Citations and Bibliography
 
 Citations use standard [BibTeX](https://www.bibtex.org/) format, so you don't need to use Zotero at all. If you do use Zotero, the converter translates between BibTeX and Zotero field codes when importing and exporting Word documents.

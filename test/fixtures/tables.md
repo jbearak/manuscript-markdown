@@ -49,7 +49,7 @@
 
 ### Markdown file
 
-<!-- embed: tables/embed.md -->
+<!-- embed: tables/embed.md tables-only=true -->
 
 ### Stata dataset
 

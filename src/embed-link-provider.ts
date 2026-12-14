@@ -1,7 +1,4 @@
-import { embedOptionStart, embedReader, parseEmbedDirective, type EmbedDirective } from './embed-preprocess';
-import { maskFrontmatter } from './frontmatter';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
-import { normalizeNewlines } from './newlines';
+import { documentEmbeds, embedOptionStart, parseEmbedDirective } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // Pure helper — testable without VS Code
@@ -33,7 +30,7 @@ export interface EmbedSheetRange {
   endCol: number;
 }
 
-const PATH_OPEN_RE = /<!--\s*embed:\s*/;
+const PATH_OPEN_RE = /<!--\s*(?:embed|include):\s*/;
 
 /** Whether `\s+[\w-]+=` or `\s*-->` matches at `at` */
 function endsPathAt(text: string, at: number): boolean {
@@ -59,7 +56,7 @@ function closeStart(text: string, from: number): number {
 /**
  * The path text of an embed directive line, before any key=value options,
  * and its column: a quoted path's text within its quotes, as
- * `<!--\s*embed:\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)`
+ * `<!--\s*(?:embed|include):\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)`
  * reads it, but in one pass, where that regex retries the lookahead at each
  * character of a long whitespace run or key
  */
@@ -82,38 +79,6 @@ function embedPathSpan(line: string): { text: string; start: number } | null {
   const terminator = line.slice(bodyStart, end).search(/[\r\u2028\u2029]/);
   if (terminator >= 0) return null;
   return { text: line.slice(bodyStart, end), start: bodyStart };
-}
-
-interface DocumentEmbed {
-  directive: EmbedDirective;
-  line: number;
-  startCol: number;
-  source: string;
-}
-
-/** For links and diagnostics, read the body and each note separately as
- * export does. Restore the label or indent removed from a note's line
- * when locating the directive in the editor. */
-export function documentEmbeds(text: string): DocumentEmbed[] {
-  if (!text.includes('embed:')) return [];
-  const markdown = maskFrontmatter(normalizeNewlines(text));
-  const written = markdown.split('\n');
-  const { cleaned, lines, definitions, starts } = extractFootnoteDefinitions(markdown);
-  const embeds: DocumentEmbed[] = [];
-  const scan = (part: string, original: (index: number) => number) => {
-    if (!part.includes('embed:')) return;
-    const rows = part.split('\n');
-    const read = embedReader(rows);
-    rows.forEach((source, index) => {
-      const directive = read(index);
-      if (!directive) return;
-      const line = original(index);
-      embeds.push({ directive, line, source, startCol: written[line].length - source.length });
-    });
-  };
-  scan(cleaned, i => lines[i]);
-  for (const [label, body] of definitions) scan(body, i => starts.get(label)! + i);
-  return embeds.sort((a, b) => a.line - b.line);
 }
 
 export function findEmbedPathRanges(text: string): EmbedPathRange[] {

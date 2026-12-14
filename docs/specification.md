@@ -374,7 +374,7 @@ For a single table, use the `data-orientation` attribute or a comment directive:
 Embed tables from external files using an HTML comment directive:
 
 ```markdown
-<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] -->
+<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [tables-only=true] -->
 ```
 
 File paths are resolved relative to the markdown file. Values support optional single or double quotes for paths with spaces.
@@ -384,8 +384,9 @@ File paths are resolved relative to the markdown file. Values support optional s
 | `sheet` | .xlsx | First sheet | Sheet name or 1-based index |
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
 | `headers` | .csv, .tsv, .xlsx | `1` | Number of header rows |
+| `tables-only` | .md | `false` | Include only the tables and their formatting directives |
 
-Supported file types: `.csv`, `.tsv`, `.xlsx`, and `.md` (tables only). Table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`) placed before the embed comment apply to the resulting table, same as with inline tables.
+Table embeds support `.csv`, `.tsv`, `.xlsx`, `.dta`, and `.md`. Table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`) placed before the embed comment apply to the resulting table, just as with inline tables.
 
 See [Embedded Tables](embedded-tables.md) for file-type details, a worked example, error diagnostics, and round-trip behavior.
 
@@ -551,6 +552,26 @@ bibliography-hanging-indent: false
 ```
 
 All three settings are preserved through DOCX round-trips via custom properties in `docProps/custom.xml`.
+
+## Including Markdown files
+
+Place a directive on its own line where the section belongs. `include:` and `embed:` are synonyms for all supported formats.
+
+```markdown
+<!-- include: intro.md -->
+
+<!-- embed: "parts/study results.md" -->
+```
+
+A `.md` directive inserts the file’s body as Markdown. Preview, Word export and PDF export read the assembled document using only the parent’s YAML frontmatter. Headings keep their levels. Citations, notes, captions, cross-references, comments and tracked changes work across the assembled paper. Use distinct labels for distinct notes and captions.
+
+Paths are relative to the file containing the directive. Sections may include other Markdown files and data tables. A directive in frontmatter, a code example or a literal HTML block stays inactive. The preview reports missing files and circular includes at the directive. Export warns and keeps the unresolved directive for import. Nesting is limited to 32 levels and a manuscript may include up to 4,096 Markdown sections.
+
+All included files share the document’s limits of 64 million characters and 200,000 table cells and line breaks combined. A line break in a Markdown section counts toward the latter limit.
+
+Word import restores the parent directives and writes the edited sections separately, keeping existing files. Import warns and keeps the manuscript together in one file if the section markers are incomplete, a path leads outside the output folder, or a file or directory name starts with a dot. See [Writing a paper in separate files](guides/research-paper.md#writing-a-paper-in-separate-files) for an example.
+
+**Migrating existing table embeds.** Older releases extracted only the tables from `.md` files. To keep that behavior in an existing Markdown manuscript, add `tables-only=true` to those directives. Import adds the option automatically for old Word table embeds.
 
 ## Standard Markdown
 
@@ -741,7 +762,7 @@ DOCX import reads Word's table captions back so (see [Figure and Table Captions]
 
 ### Embedded Tables
 
-Tables can also be embedded from external `.csv`, `.tsv`, `.xlsx`, and `.md` files using the `<!-- embed: -->` directive. Embedded tables support the same formatting directives as inline tables and are expanded into full tables on Word export. See [Embedded Tables](embedded-tables.md) for syntax, parameters, and examples.
+Use `<!-- embed: data.csv -->` for data files and `<!-- embed: table.md tables-only=true -->` to select just the tables in a Markdown file. The spelling `include:` works too. Embedded tables support the same formatting directives as inline tables and are expanded into full tables on Word export. See [Embedded Tables](embedded-tables.md) for syntax, parameters, and examples.
 
 ## Citations
 

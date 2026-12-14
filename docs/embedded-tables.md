@@ -4,8 +4,10 @@ Tables can be written directly in your document as [pipe tables](specification.m
 
 ## Syntax
 
+`include:` and `embed:` are interchangeable. For a Markdown file, add `tables-only=true` to extract its tables. Both spellings otherwise [include the whole section](specification.md#including-markdown-files).
+
 ```markdown
-<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] -->
+<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [tables-only=true] -->
 ```
 
 File paths are resolved relative to the markdown file containing the directive. All values (including the file path) support optional single or double quotes to allow spaces:
@@ -23,6 +25,7 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `sheet` | .xlsx | First sheet | Sheet name or 1-based index |
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
 | `headers` | .csv, .tsv, .xlsx, .dta | `1` (.csv/.tsv/.xlsx) or variable names (.dta) | Number of header rows. For .dta files, replaces variable names. |
+| `tables-only` | .md | `false` | Extract just the tables and their formatting directives. |
 
 ## File Types
 
@@ -31,7 +34,7 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `.xlsx` | A worksheet, cell range, or named range; merged cells are preserved |
 | `.csv` | Comma-separated rows, with configurable header rows |
 | `.tsv` | Tab-separated rows, with configurable header rows |
-| `.md` | Pipe, Pandoc grid, and HTML tables from another Markdown file |
+| `.md` with `tables-only=true` | Pipe, Pandoc grid, and HTML tables from another Markdown file |
 | `.dta` | A Stata dataset with variable names, value labels, display formats, and missing values |
 
 ### CSV and TSV
@@ -62,13 +65,13 @@ Embed a sheet (or part of a sheet) from an Excel workbook:
 
 ### Markdown
 
-Embed tables from another markdown file:
+Use the following form for a shared table file, including in manuscripts written before whole Markdown sections were supported.
 
 ```markdown
-<!-- embed: shared/standard-table.md -->
+<!-- embed: shared/standard-table.md tables-only=true -->
 ```
 
-Only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. A link in a pipe or grid cell can use a reference definition anywhere in the embedded file ([CommonMark §4.7](https://spec.commonmark.org/0.31.2/#link-reference-definitions)). Only the tables appear in the document. The editor reports other content, including reference definitions, as information. Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables. If a pipe or grid cell contains a Markdown image, the preview and Word export show the cell’s Markdown, including the alt text and image path. Word export cannot place images in embedded HTML tables.
+With `tables-only=true`, only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. A link in a pipe or grid cell can use a reference definition anywhere in the embedded file ([CommonMark §4.7](https://spec.commonmark.org/0.31.2/#link-reference-definitions)). Only the tables appear in the document. The editor reports other content, including reference definitions, as information. Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables. If a pipe or grid cell contains a Markdown image, the preview and Word export show the cell’s Markdown, including the alt text and image path. Word export cannot place images in embedded HTML tables.
 
 Each use of a Markdown link in an embedded table counts its destination and title toward the document’s limit of 64 million characters of embedded text.
 
@@ -264,7 +267,7 @@ See [Specification: Custom Styles](specification.md#custom-styles) for the front
 
 When you export to Word, embed directives are expanded into full tables — the resulting DOCX contains the actual table data, not a reference to an external file. The original directive is preserved internally so that re-importing the DOCX recovers the embed reference rather than inlining the table as Markdown.
 
-If the external file changes between export and re-import, the next export picks up the updated data. The embedded file is always the source of truth.
+If the external file changes between export and re-import, the next export picks up the updated data. For these table embeds the external file remains the source of truth. [Whole Markdown sections](guides/research-paper.md#bringing-word-edits-back) instead return with their Word edits.
 
 ## Errors and Diagnostics
 
@@ -278,7 +281,7 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Named range not found (XLSX) | Error | `range '<name>' not found in <path>` |
 | Invalid parameter syntax | Error | `invalid embed parameter: <detail>` |
 | File produces no table rows | Warning | `<path> produced an empty table` |
-| Embedded .md has non-table content | Info | `non-table content in <path> was ignored` |
+| A Markdown file included with `tables-only=true` has other content | Info | `This tables-only embed omits non-table content. Remove tables-only=true to include the whole file.` |
 | .dta file exceeds size limit | Error | `.dta file exceeds maximum size (<limit>)` |
 | Unsupported .dta format version | Error | `unsupported .dta format` |
-| The document's embeds hold more than 200,000 cells in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells` |
+| The document's embeds exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |

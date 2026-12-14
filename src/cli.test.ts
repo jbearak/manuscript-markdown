@@ -558,3 +558,98 @@ test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside th
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }, 60000);
+
+test('Word import restores nested Markdown files and keeps existing files even with --force', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sections-'));
+  const { error } = console;
+  const warnings: string[] = [];
+  try {
+    const paper = path.join(dir, 'paper.md');
+    const word = path.join(dir, 'paper.docx');
+    const parts = path.join(dir, 'parts');
+    fs.mkdirSync(parts);
+    const source = '<!-- include: "parts/intro text.md" -->\n\n<!-- embed: results.md -->\n';
+    const intro = '---\ntitle: Local only\n---\n\n# Introduction\n\n<!-- embed: methods.md -->\n';
+    fs.writeFileSync(paper, source);
+    fs.writeFileSync(path.join(parts, 'intro text.md'), intro);
+    fs.writeFileSync(path.join(parts, 'methods.md'), 'Original.\n');
+    fs.writeFileSync(path.join(dir, 'results.md'), 'Results.\n');
+    await runCli([paper]);
+    const zip = await JSZip.loadAsync(fs.readFileSync(word));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace('Original.', 'Edited.').replace('Results.', 'Revised.'));
+    fs.writeFileSync(word, await zip.generateAsync({ type: 'uint8array' }));
+
+    const fresh = path.join(dir, 'fresh');
+    fs.mkdirSync(fresh);
+    await runCli([word, '--output', path.join(fresh, 'paper.md')]);
+    expect(fs.readFileSync(path.join(fresh, 'paper.md'), 'utf8')).toBe(source);
+    expect(fs.readFileSync(path.join(fresh, 'parts', 'intro text.md'), 'utf8')).toBe('# Introduction\n\n<!-- embed: methods.md -->\n');
+    expect(fs.readFileSync(path.join(fresh, 'parts', 'methods.md'), 'utf8')).toBe('Edited.\n');
+
+    console.error = message => { warnings.push(message); };
+    fs.writeFileSync(path.join(dir, 'results.imported.md'), 'A different draft.\n');
+    const written = await runCli([word, '--force']);
+    expect(fs.readFileSync(path.join(parts, 'intro text.md'), 'utf8')).toBe(intro);
+    expect(fs.readFileSync(path.join(parts, 'methods.md'), 'utf8')).toBe('Original.\n');
+    expect(fs.readFileSync(path.join(dir, 'results.md'), 'utf8')).toBe('Results.\n');
+    expect(fs.readFileSync(path.join(dir, 'results.imported.md'), 'utf8')).toBe('A different draft.\n');
+    expect(fs.readFileSync(paper, 'utf8')).toBe('<!-- include: "parts/intro text.imported.md" -->\n\n<!-- embed: results.imported-2.md -->\n');
+    expect(fs.readFileSync(path.join(parts, 'intro text.imported.md'), 'utf8')).toContain('<!-- embed: methods.imported.md -->');
+    expect(fs.readFileSync(path.join(parts, 'methods.imported.md'), 'utf8')).toBe('Edited.\n');
+    expect(fs.readFileSync(path.join(dir, 'results.imported-2.md'), 'utf8')).toBe('Revised.\n');
+    expect(written).toContain(path.join(parts, 'intro text.imported.md'));
+    expect(warnings.join('\n')).toContain('results.imported-2.md');
+
+    const next = path.join(dir, 'again.docx');
+    await runCli([paper, '--output', next]);
+    const again = await JSZip.loadAsync(fs.readFileSync(next));
+    const second = await again.file('word/document.xml')!.async('string');
+    expect(second).toContain('Edited.');
+    expect(second).toContain('Revised.');
+    expect(second).not.toContain('Original.');
+  } finally {
+    console.error = error;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('a section path through a directory symlink stays inline on import', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-section-link-'));
+  const { error } = console;
+  const warnings: string[] = [];
+  try {
+    const root = path.join(dir, 'import');
+    fs.mkdirSync(root);
+    fs.mkdirSync(path.join(dir, 'parts'));
+    fs.writeFileSync(path.join(dir, 'parts', 'intro.md'), 'Keep this text.\n');
+    fs.writeFileSync(path.join(dir, 'paper.md'), '<!-- include: parts/intro.md -->\n');
+    await runCli([path.join(dir, 'paper.md')]);
+    fs.symlinkSync(dir, path.join(root, 'parts'));
+    console.error = message => { warnings.push(message); };
+    await runCli([path.join(dir, 'paper.docx'), '--output', path.join(root, 'paper.md'), '--force']);
+    expect(fs.existsSync(path.join(dir, 'intro.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'paper.md'), 'utf8')).toContain('Keep this text.');
+    expect(warnings.join('\n')).toContain('inline');
+  } finally {
+    console.error = error;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the configured bibliography warning sees citations in Markdown sections', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-section-cite-'));
+  const { error } = console;
+  const warnings: string[] = [];
+  try {
+    fs.writeFileSync(path.join(dir, 'paper.md'), '---\nbibliography: missing.bib\n---\n\n<!-- include: intro.md -->\n');
+    fs.writeFileSync(path.join(dir, 'intro.md'), '---\nbibliography: unused.bib\n---\n\nSee [@example].\n');
+    console.error = message => { warnings.push(message); };
+    await runCli([path.join(dir, 'paper.md')]);
+    expect(warnings.join('\n')).toContain('Bibliography "missing.bib" not found');
+    expect(warnings.join('\n')).not.toContain('unused.bib');
+  } finally {
+    console.error = error;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

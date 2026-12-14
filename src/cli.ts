@@ -308,6 +308,7 @@ export function assertNoDocxToMdConflicts(
 
 async function runDocxToMd(options: CliOptions) {
   const { convertDocx } = await import('./converter');
+  const { markdownFileOutput } = await import('./markdown-embed-import');
   // Not a FIFO or device, whose read never ends (see regular-file.ts)
   const data = new Uint8Array(readRegularFileSync(options.inputPath, MAX_DOCX_BYTES));
 
@@ -322,7 +323,9 @@ async function runDocxToMd(options: CliOptions) {
   // file: merged into it, the text of whatever the link leads to would be
   // copied, verbatim, into the folder the .docx came in
   const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath);
+  const sections = markdownFileOutput(mdPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
+    markdownFileAvailable: sections.available,
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
     existingBibtex,
@@ -337,8 +340,10 @@ async function runDocxToMd(options: CliOptions) {
   // .md is written leaves no .md without it
   assertWritableOutput(mdPath);
   if (result.bibtex) assertWritableOutput(bibPath);
+  const written = sections.write(result.markdownFiles);
   writeOutputFile(mdPath, result.markdown);
   console.log(mdPath);
+  for (const file of written) console.log(file);
 
   if (result.bibtex) {
     writeOutputFile(bibPath, result.bibtex);
@@ -369,13 +374,14 @@ export function assertNoMdToDocxConflict(docxPath: string, force: boolean) {
 }
 
 async function runMdToDocx(options: CliOptions) {
-  const { convertMdToDocx, hasCitations } = await import('./md-to-docx');
+  const { convertMdToDocx } = await import('./md-to-docx');
   // Each line end as markdown-it reads it, as \n, as export reads the file,
   // so its frontmatter names the bibliography here too
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
 
   // Resolve bib file: --bib flag > frontmatter bibliography > auto-detect {base}.bib
   let bibtex: string | undefined;
+  let configuredBibliographyMissing = false;
   const mdDir = path.dirname(options.inputPath);
   const inputExt = path.extname(options.inputPath);
   const inputBase = path.basename(options.inputPath, inputExt);
@@ -413,13 +419,7 @@ async function runMdToDocx(options: CliOptions) {
       if (!found) {
         // Fallback to default
         bibtex = readBibIfRegular(defaultBibPath);
-        if (bibtex !== undefined) {
-          if (hasCitations(markdown)) {
-            console.error(`Warning: Bibliography "${metadata.bibliography}" not found; using ${inputBase}.bib`);
-          }
-        } else if (hasCitations(markdown)) {
-          console.error(`Warning: Bibliography "${metadata.bibliography}" not found and no default .bib file exists`);
-        }
+        configuredBibliographyMissing = true;
       }
     } else {
       bibtex = readBibIfRegular(defaultBibPath);
@@ -464,6 +464,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const result = await convertMdToDocx(markdown, {
     bibtex,
+    configuredBibliographyMissing,
     authorName,
     templateDocx,
     cslCacheDir: options.cslCacheDir,

@@ -4892,7 +4892,7 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     const files: Record<string, string> = { 'data.csv': 'a,b\n1,2\n', 't.md': file + '\n' };
     const resolver = { resolveRelative: (_document: string, path: string) => path, readFile: (path: string) => path in files ? new TextEncoder().encode(files[path]) : null };
     const { convertDocx } = await import('./converter');
-    const back = (await convertDocx((await convertMdToDocx('<!-- embed: t.md -->\n', { embedResolver: resolver, documentPath: 'doc.md' })).docx)).markdown;
+    const back = (await convertDocx((await convertMdToDocx('<!-- embed: t.md tables-only=true -->\n', { embedResolver: resolver, documentPath: 'doc.md' })).docx)).markdown;
     const table = file.slice(file.indexOf('<table>'), file.indexOf('</table>') + '</table>'.length);
     expect(back).toBe(await roundTrip(table.replace('<table', '<table data-embed-idx="0"') + '\n'));
     expect(back).toContain('<td>1.25</td>');
@@ -4911,7 +4911,7 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     const { preprocessEmbeds } = await import('./embed-preprocess');
     const files: Record<string, string> = { 't.md': file + '\n' };
     const resolver = { resolveRelative: (_document: string, path: string) => path, readFile: (path: string) => path in files ? new TextEncoder().encode(files[path]) : null };
-    expect(preprocessEmbeds('<!-- embed: t.md -->\n', resolver, 'doc.md')).not.toContain('data-embed-idx');
+    expect(preprocessEmbeds('<!-- embed: t.md tables-only=true -->\n', resolver, 'doc.md')).not.toContain('data-embed-idx');
   });
 
   // A grid table or an embed ends the list item it's in, as export writes

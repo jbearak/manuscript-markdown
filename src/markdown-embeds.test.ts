@@ -1,0 +1,546 @@
+import { describe, expect, test } from 'bun:test';
+import JSZip from 'jszip';
+import { posix } from 'path';
+import { convertDocx } from './converter';
+import { parseEmbedDirective, preprocessEmbeds, type EmbedResolver } from './embed-preprocess';
+import { findEmbedPathRanges } from './embed-link-provider';
+import { convertMdToDocx } from './md-to-docx';
+import { createMarkdownItWithPlugin } from './test-helpers';
+import { crossRefCompletions, findCrossRefProblems, scanCrossRefLabels } from './lsp/crossref-language';
+
+const documentPath = '/paper/paper.md';
+const bibtex = '@book{doe, author={Doe, Jane}, title={Evidence}, year={2024}}';
+function manuscript(files: Record<string, string>) {
+  const reads: string[] = [];
+  const embedResolver: EmbedResolver = {
+    resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file),
+    readFile: path => {
+      reads.push(path);
+      const source = files[posix.relative('/paper', path)];
+      return source === undefined ? null : new TextEncoder().encode(source);
+    },
+  };
+  const md = createMarkdownItWithPlugin();
+  md.manuscriptEmbedResolver = embedResolver;
+  md.manuscriptCitationOptions = { readBibliography: (_doc, path) => path === 'paper.bib' ? { path: '/paper/paper.bib', text: bibtex } : undefined };
+  return {
+    reads,
+    expand: (source: string, markdownOnly = false) => preprocessEmbeds(source, embedResolver, documentPath, { markdownOnly }),
+    preview: (source: string) => md.render(source, { currentDocument: documentPath }),
+    tokens: (source: string) => md.parse(source, { currentDocument: documentPath }),
+    export: (source: string) => convertMdToDocx(source, { documentPath, embedResolver, bibtex: source.includes('paper.bib') ? bibtex : undefined }),
+  };
+}
+
+const parent = [
+  '---', 'title: A paper', 'bibliography: paper.bib', 'notes: endnotes', 'table-digits: 1', '---', '',
+  'Before.[^root]', '', '<!-- include: "parts/intro text.md" -->', '', '<!-- embed: results.md -->', '', 'After.', '', '[^root]: Parent note.', '',
+].join('\n');
+
+const sections = {
+  'parts/intro text.md': '\uFEFF---\r\ntitle: Wrong title\r\nbibliography: other.bib\r\nnotes: footnotes\r\n---\r\n\r\n# Introduction\r\n\r\n*Original* [@doe].[^a] See @tbl-data.\r\n\r\n[^a]: Child note.\r\n',
+  'results.md': '---\ntitle: Another title\ntable-digits: 3\n---\n\n# Results\n\n{++New++} result.\n\n| Data |\n| --- |\n| 1.23 |\n\n: Example {#tbl-data}\n',
+};
+
+describe('Markdown sections', () => {
+  test('the editor checks and completes labels across sections without reading data files', () => {
+    const intro = 'See @tbl-visits and @tbl-absent.';
+    const source = '<!-- include: intro.md -->\n\n<!-- embed: results.md -->\n\nSee @tbl-visits.';
+    const doc = manuscript({
+      'intro.md': intro,
+      'results.md': '<!-- include: table.md -->\n\n<!-- embed: data.xlsx -->\n\n<!-- include: other.md tables-only=true -->',
+      'table.md': '| Visits |\n| --- |\n| 18 |\n\n: Counts {#tbl-visits}',
+    });
+    const labels = new Set(scanCrossRefLabels(doc.expand(source, true)).map(def => def.label));
+    expect(findCrossRefProblems(source, labels)).toEqual([]);
+    expect(findCrossRefProblems(intro, labels).map(p => intro.slice(p.start, p.end))).toEqual(['@tbl-absent']);
+    expect(crossRefCompletions(intro, { replaceStart: 5, prefix: 'tbl-' }, labels)).toEqual(['tbl-visits']);
+    expect(doc.reads).toEqual(['/paper/intro.md', '/paper/results.md', '/paper/table.md']);
+  });
+
+  test.each(['embed', 'include'])('%s accepts the same options, links, and explicit table-only mode', keyword => {
+    const one = '<!-- ' + keyword + ': "file one.MD" -->';
+    const tables = '<!-- ' + keyword + ': "file one.MD" tables-only=true -->';
+    expect(parseEmbedDirective(tables)).toEqual({ path: 'file one.MD', tablesOnly: true });
+    expect(findEmbedPathRanges(one + '\n' + tables).map(r => r.path)).toEqual(['file one.MD', 'file one.MD']);
+    const file = manuscript({ 'file one.MD': '---\ntitle: Ignored\n---\n\n# Heading\n\n| Data |\n| --- |\n| 9 |' });
+    expect(file.expand(one)).toContain('# Heading');
+    expect(file.expand(one)).not.toContain('Ignored');
+    expect(file.expand(tables)).not.toContain('Heading');
+    expect(file.expand(tables)).toContain('<table data-embed-idx="0">');
+  });
+
+  test('preview reads the whole paper once, using the parent settings and original line numbers', () => {
+    const doc = manuscript(sections);
+    const html = doc.preview(parent);
+    expect(doc.reads).toEqual(['/paper/parts/intro text.md', '/paper/results.md']);
+    expect(html).toContain('<h1>Introduction</h1>');
+    expect(html).toContain('<em>Original</em>');
+    expect(html).toContain('data-citekeys="doe"');
+    expect(html).toContain('Evidence');
+    expect(html).toContain('href="#mm-fn-a">ii</a>');
+    expect(html).toContain('Child note.');
+    expect(html).toContain('<td>1.2</td>');
+    expect(html).toContain('Table 1');
+    expect(html).not.toContain('Wrong title');
+    expect(html).not.toContain('other.bib');
+    const tokens = doc.tokens(parent);
+    for (const [title, at] of [['Introduction', 9], ['Results', 11], ['After.', 13]] as const) {
+      expect(tokens.find(t => t.type === 'inline' && t.content === title)?.map?.[0]).toBe(at);
+    }
+  });
+
+  test('Word gets normal editable paragraphs, notes, fields and tables, and returns the edits to their sections', async () => {
+    const { docx, warnings } = await manuscript(sections).export(parent);
+    expect(warnings).toEqual([]);
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('A paper');
+    expect(xml).toContain('Introduction');
+    expect(xml).toContain('ZOTERO_ITEM');
+    expect(xml).toContain('Results');
+    expect(xml).toContain('<w:ins ');
+    expect(xml).toContain('>1.2</w:t>');
+    expect(xml).not.toContain('Wrong title');
+    expect(xml).not.toContain('Another title');
+    expect(xml).not.toContain('other.bib');
+    const notes = await zip.file('word/endnotes.xml')!.async('string');
+    zip.file('word/endnotes.xml', notes.replace('Child note.', 'Edited note.'));
+    zip.file('word/document.xml', xml.replace('Before.', 'Earlier.').replace('Original', 'Revised').replace('>1.2<', '>9.7<'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.warnings).toEqual([]);
+    expect(back.markdown).toBe(parent.replace('Before.', 'Earlier.'));
+    const intro = back.markdownFiles!.get('parts/intro text.md')!;
+    expect(intro).toContain('# Introduction');
+    expect(intro).toContain('*Revised* [@doe].[^a] See @tbl-data.');
+    expect(intro).toContain('[^a]: Edited note.');
+    expect(intro).not.toContain('title:');
+    const results = back.markdownFiles!.get('results.md')!;
+    expect(results).toContain('# Results');
+    expect(results).toContain('{++New++}');
+    expect(results).toContain('9.7');
+    expect(results).toContain('{#tbl-data}');
+    const next = manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown);
+    expect(next).toContain('Edited note.');
+    expect(next).toContain('<td>9.7</td>');
+  });
+
+  test('nested directives use their own file as base and literal examples stay put', async () => {
+    const body = '<!-- include: part/section.md -->\n';
+    const section = '# Section\n\n<!-- embed: data.csv -->\n\n<!-- include: more/note.md -->\n';
+    const note = 'Example\n\n~~~md\n<!-- embed: example.md -->\n~~~\n';
+    const doc = manuscript({ 'part/section.md': section, 'part/data.csv': 'Name\nAda', 'part/more/note.md': note });
+    const html = doc.preview(body);
+    expect(doc.reads).toEqual(['/paper/part/section.md', '/paper/part/data.csv', '/paper/part/more/note.md']);
+    expect(html).toContain('<td>Ada</td>');
+    expect(html).toContain('Example');
+    const back = await convertDocx((await doc.export(body)).docx);
+    expect(back.markdown).toBe(body);
+    expect(back.markdownFiles?.get('part/section.md')).toBe(section);
+    expect(back.markdownFiles?.get('part/more/note.md')).toContain('<!-- embed: example.md -->');
+  });
+
+  test('a recursive include ends with a useful error and does not block the next section', () => {
+    const source = '<!-- embed: a.md -->\n<!-- include: b.md -->';
+    const doc = manuscript({ 'a.md': '<!-- include: ./paper.md -->', 'b.md': 'Last.' });
+    const html = doc.preview(source);
+    expect(html).toMatch(/circular|cycle/i);
+    expect(html).toContain('Last.');
+    expect(doc.reads).toEqual(['/paper/a.md', '/paper/b.md']);
+  });
+});
+
+describe('section boundaries', () => {
+  test.each(['', '---\ntitle: Local\n---', '---\ntitle: Local\n---\n'])('an empty section still round-trips, including a YAML-only file %j', async text => {
+    const doc = manuscript({ 'part.md': text });
+    const source = '<!-- include: part.md -->\n';
+    expect(doc.preview(source)).not.toContain('<hr>');
+    const result = await convertDocx((await doc.export(source)).docx);
+    expect(result.markdown).toBe(source);
+    expect(result.markdownFiles?.get('part.md')).toBe('');
+  });
+
+  test.each(['~~~md\nExample', '<pre>\nExample', '<!-- An unfinished comment'])('an unfinished block ends with its own file: %s', async text => {
+    const doc = manuscript({ 'part.md': text });
+    const source = '<!-- include: part.md -->\n\nAfter.\n';
+    expect(doc.preview(source)).toContain('<p>After.</p>');
+    const result = await convertDocx((await doc.export(source)).docx);
+    expect(result.markdown).toBe(source);
+    expect(result.markdownFiles?.get('part.md')).not.toContain('After.');
+  });
+
+  test('the same file twice, with different Word edits, saves both versions', async () => {
+    const doc = manuscript({ 'data.md': 'First.\n' });
+    const first = '<!-- embed: data.md -->';
+    const second = '<!-- include: data.md -->';
+    const zip = await JSZip.loadAsync((await doc.export(first + '\n\n' + second)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const extra = '<w:p><w:r><w:t>Another paragraph.</w:t></w:r></w:p>';
+    const end = xml.indexOf('</w:p>', xml.indexOf('First.')) + '</w:p>'.length;
+    zip.file('word/document.xml', xml.slice(0, end) + extra + xml.slice(end));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).toBe(first + '\n\n<!-- include: data.imported.md -->\n');
+    expect(back.markdownFiles?.get('data.md')).toBe('First.\n\nAnother paragraph.\n');
+    expect(back.markdownFiles?.get('data.imported.md')).toBe('First.\n');
+  });
+
+  test('a lost marker keeps the full edited manuscript inline', async () => {
+    const doc = manuscript({ 'part.md': 'First.\n' });
+    const zip = await JSZip.loadAsync((await doc.export('Start.\n\n<!-- embed: part.md -->\n\nEnd.')).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const at = xml.indexOf('/mm-section-');
+    expect(at).toBeGreaterThan(0);
+    zip.file('word/document.xml', xml.slice(0, xml.lastIndexOf('</w:p>', at) + 6).replace('First.', 'Edited.') + xml.slice(xml.indexOf('</w:p>', at) + 6));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(result.warnings.join(' ')).toContain('inline');
+    expect(result.markdownFiles).toBeUndefined();
+    expect(result.markdown).toContain('Edited.');
+    expect(result.markdown).toContain('End.');
+    expect(result.markdown).not.toContain('mm-section');
+  });
+
+  test.each(['[^a]: ', '[^a]: Before.\n\n    '])('imports a section inside a note after %j', async prefix => {
+    const doc = manuscript({ 'note.md': 'A note.\n\nMore.' });
+    const source = 'Read[^a].\n\n' + prefix + '<!-- embed: note.md -->\n';
+    const back = await convertDocx((await doc.export(source)).docx);
+    expect(back.warnings).toEqual([]);
+    expect(back.markdown).toBe(source);
+    expect(back.markdownFiles?.get('note.md')).toBe('A note.\n\nMore.\n');
+  });
+
+  test('frontmatter, code and literal HTML never trigger file reads', () => {
+    const doc = manuscript({ 'part.md': '---\ntitle: |\n  <!-- embed: other.md -->\n---\nText.' });
+    const source = [
+      '---', 'title: |', '  <!-- include: title.md -->', '---', '',
+      '<pre>', '<!-- include: html.md -->', '</pre>', '',
+      '~~~md', '<!-- embed: fence.md -->', '~~~', '', '    <!-- include: example.md -->', '',
+      '<!-- include: part.md -->',
+    ].join('\r\n');
+    expect(doc.preview(source)).toContain('<p>Text.</p>');
+    expect(doc.reads).toEqual(['/paper/part.md']);
+  });
+});
+
+test('images and links in a subfolder resolve in the section, with code and remote URLs unchanged', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const root = mkdtempSync(join(tmpdir(), 'mm-section-image-'));
+  try {
+    mkdirSync(join(root, 'my parts'));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+eUG4GAAAAABJRU5ErkJggg==', 'base64');
+    writeFileSync(join(root, 'my parts', 'map.png'), png);
+    const section = [
+      '# A map', '![Our map [Guide][g] and [local](notes.md)](map.png){#fig-map}', '[data](data.csv) and [web](https://example.org).',
+      '[archive](archive/) and [notes](../../notes.md#first).',
+      'Example \x60[link](notes)\x60. See [heading](#title).',
+    ].join('\n\n');
+    const source = '[g]: guide.md\n\n<!-- include: "my parts/figures.md" -->\n';
+    const doc = manuscript({ 'my parts/figures.md': section });
+    const html = doc.preview(source);
+    expect(html).toContain('src="my%20parts/map.png"');
+    expect(html).toContain('href="guide.md">Guide</a>');
+    expect(html).toContain('href="my%20parts/notes.md">local</a>');
+    expect(html).toContain('href="my%20parts/data.csv"');
+    expect(html).toContain('href="my%20parts/archive/"');
+    expect(html).toContain('href="../notes.md#first"');
+    expect(html).toContain('href="https://example.org"');
+    expect(html).toContain('<code>[link](notes)</code>');
+    expect(html).toContain('href="#title"');
+    const { createEmbedFileCache } = await import('./embed-file-cache');
+    writeFileSync(join(root, 'my parts', 'figures.md'), section);
+    const result = await convertMdToDocx(source, {
+      documentPath: join(root, 'paper.md'), sourceDir: root, embedResolver: createEmbedFileCache().resolver,
+    });
+    expect(result.warnings).toEqual([]);
+    const zip = await JSZip.loadAsync(result.docx);
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('<w:drawing>');
+    expect(await zip.file('word/_rels/document.xml.rels')!.async('string')).toContain('Target="my%20parts/data.csv"');
+    const back = await convertDocx(result.docx);
+    const file = back.markdownFiles?.get('my parts/figures.md');
+    expect(file).toContain('![Our map [Guide](../guide.md) and [local](notes.md)](map.png)');
+    expect(file).toContain('[data](data.csv)');
+    expect(file).toContain('[archive](archive/)');
+    expect(file).toContain('[notes](../../notes.md#first)');
+    expect(file).toContain('[web](https://example.org)');
+    expect(file).toContain('[heading](#title)');
+    expect(back.images?.get('my parts/map.png')).toEqual(new Uint8Array(png));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('older Word documents retain their table-only semantics on import', async () => {
+  const { docx } = await manuscript({ 'data.md': '| A |\n|---|\n| 2 |\n' }).export('<!-- embed: data.md tables-only=true -->');
+  const zip = await JSZip.loadAsync(docx);
+  const props = await zip.file('docProps/custom.xml')!.async('string');
+  zip.file('docProps/custom.xml', props.replace(' tables-only=true', ''));
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.markdown).toBe('<!-- embed: data.md tables-only=true -->\n');
+  expect(back.markdownFiles).toBeUndefined();
+});
+
+test('Word import recovers a missing section directive without creating a file from the error', async () => {
+  const doc = manuscript({});
+  const source = '<!-- include: missing.md -->\n';
+  expect(doc.preview(source)).toContain('file not found');
+  const result = await doc.export(source);
+  expect(result.warnings.join(' ')).toContain('missing.md');
+  const back = await convertDocx(result.docx);
+  expect(back.markdown).toBe(source);
+  expect(back.markdownFiles).toBeUndefined();
+});
+
+test('both spellings work for a data file and for a table-only Markdown file', async () => {
+  const doc = manuscript({ 'data.csv': 'A\n2', 'table.md': 'Not included.\n\n| B |\n| --- |\n| 3 |\n' });
+  const source = '<!-- include: data.csv -->\n\n<!-- include: table.md tables-only=true -->\n';
+  const html = doc.preview(source);
+  expect(html).toContain('<td>2</td>');
+  expect(html).toContain('<td>3</td>');
+  expect(html).not.toContain('Not included.');
+  const back = await convertDocx((await doc.export(source)).docx);
+  expect(back.markdown).toBe(source);
+  expect(back.markdownFiles).toBeUndefined();
+});
+
+test('consecutive directives stay consecutive on import', async () => {
+  const doc = manuscript({ 'intro.md': '# Introduction\n', 'results.md': '# Results\n' });
+  const parent = '<!-- include: intro.md -->\n<!-- embed: results.md -->\n';
+  const back = await convertDocx((await doc.export(parent)).docx);
+  expect(back.markdown).toBe(parent);
+});
+
+test('table formatting stays on its own side of a section marker', async () => {
+  const table = '| Total |\n| --- |\n| 12 |\n';
+  const section = '<!-- table-font-size: 10 -->\n' + table;
+  const parent = '<!-- include: results.md -->\n\n<!-- table-font-size: 11 -->\n' + table;
+  const doc = manuscript({ 'results.md': section });
+  const back = await convertDocx((await doc.export(parent)).docx);
+  expect(back.markdown).toBe(parent);
+  expect(back.markdownFiles?.get('results.md')).toBe(section);
+});
+
+test('a file inside an unused note does not prevent restoring the rest of the paper', async () => {
+  const doc = manuscript({
+    'intro.md': 'First.\n\n[^unused]: <!-- include: detail.md -->\n',
+    'detail.md': 'A note.\n\n<!-- include: more.md -->\n',
+    'more.md': 'More.\n',
+    'results.md': 'Last.\n',
+  });
+  const source = '<!-- embed: intro.md -->\n\n<!-- include: results.md -->\n';
+  const exported = await doc.export(source);
+  expect(exported.warnings.join(' ')).toContain('no matching reference');
+  const back = await convertDocx(exported.docx);
+  expect(back.warnings).toEqual([]);
+  expect(back.markdown).toBe(source);
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.md': 'First.\n', 'results.md': 'Last.\n' });
+});
+
+test('only parent YAML is active when a section starts with a rule after its own YAML', async () => {
+  const section = '---\ntitle: Section metadata\n---\n\n---\nbibliography: hidden.bib\n---\n\nReading [@doe].';
+  const source = '<!-- include: body.md -->\n';
+  const bibs: (string | undefined)[] = [];
+  const md = createMarkdownItWithPlugin();
+  md.manuscriptEmbedResolver = { resolveRelative: (_base, file) => file, readFile: () => new TextEncoder().encode(section) };
+  md.manuscriptCitationOptions = { readBibliography: (_path, bib) => { bibs.push(bib); return undefined; } };
+  md.render(source, { currentDocument: documentPath });
+  expect(bibs).toEqual([undefined]);
+});
+
+test('loss of the section properties keeps the Word text together without internal markers', async () => {
+  const doc = manuscript({ 'part.md': '# Section\n\nAn *edit*.' });
+  const zip = await JSZip.loadAsync((await doc.export('Before.\n\n<!-- include: part.md -->\n\nAfter.')).docx);
+  zip.remove('docProps/custom.xml');
+  const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(result.markdownFiles).toBeUndefined();
+  expect(result.warnings.join(' ')).toContain('inline');
+  expect(result.markdown).not.toContain('mm-section');
+  expect(result.markdown).toContain('An *edit*.');
+  expect(result.markdown).toContain('After.');
+});
+
+test.each(['../outside.md', '/tmp/moved.md', 'C:\\other.md'])('import never chooses an external section output %s', async file => {
+  const source = '<!-- embed: "' + file + '" -->';
+  const { docx } = await convertMdToDocx(source, {
+    documentPath,
+    embedResolver: { resolveRelative: (_base, name) => name, readFile: () => new TextEncoder().encode('Keep me.') },
+  });
+  const imported = await convertDocx(docx);
+  expect(imported.markdown).toContain('Keep me.');
+  expect(imported.markdown).not.toContain('mm-section');
+  expect(imported.markdownFiles).toBeUndefined();
+  expect(imported.warnings.join(' ')).toContain('inline');
+});
+
+test('a section in a child’s note returns with the note to that child', async () => {
+  const doc = manuscript({
+    'parts/one.md': 'In the paper.[^x]\n\n[^x]: <!-- include: long-note.md -->\n',
+    'parts/long-note.md': 'The text of the note.\n',
+  });
+  const source = '<!-- include: parts/one.md -->\n';
+  const back = await convertDocx((await doc.export(source)).docx);
+  expect(back.warnings).toEqual([]);
+  expect(back.markdown).toBe(source);
+  expect(back.markdownFiles?.get('parts/one.md')).toBe('In the paper.[^x]\n\n[^x]: <!-- include: long-note.md -->\n');
+  expect(back.markdownFiles?.get('parts/long-note.md')).toBe('The text of the note.\n');
+});
+
+test('a raw HTML picture and an inline link use the section folder without changing other attributes', () => {
+  const doc = manuscript({ 'figures/results.md': [
+    '<img data-src="other.png" title="src=example" src="map.png" alt="Map">',
+    'See <a href="notes.html">notes</a>.',
+    '<!-- <img src="example.png"> -->',
+    '<table><tr><td><a href="guide.md">Guide</a>[^n]</td></tr></table>',
+    '[^n]: Table note.',
+  ].join('\n\n') });
+  const html = doc.preview('<!-- include: figures/results.md -->');
+  expect(html).toContain('data-src="other.png" title="src=example" src="figures/map.png"');
+  expect(html).toContain('<a href="figures/notes.html">notes</a>');
+  expect(html).toContain('<!-- <img src="example.png"> -->');
+  expect(html).toContain('<a href="figures/guide.md">Guide</a><sup');
+  expect(html).toContain('href="#mm-fn-n">1</a>');
+  expect(html).not.toContain('[^n]');
+});
+
+test('a note added in Word stays with the edited section and a shared definition stays in the parent', async () => {
+  const doc = manuscript({ 'intro.md': 'A fact.[^shared]\n' });
+  const parent = '<!-- include: intro.md -->\n\n[^shared]: Shared note.\n';
+  const zip = await JSZip.loadAsync((await doc.export(parent)).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace('<w:footnoteReference w:id="1"/>',
+    '<w:footnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:id="2"/>'));
+  const notes = await zip.file('word/footnotes.xml')!.async('string');
+  zip.file('word/footnotes.xml', notes.replace('</w:footnotes>',
+    '<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Added in Word.</w:t></w:r></w:p></w:footnote></w:footnotes>'));
+  const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(result.markdown).toBe(parent);
+  expect(result.markdownFiles?.get('intro.md')).toMatch(/^A fact\.\[\^shared\]\[\^(\d+)\]\n\n\[\^\1\]: Added in Word\.\n$/);
+});
+
+test('a file included in a note resolves its own links and still reads as a note if properties are lost', async () => {
+  const doc = manuscript({ 'parts/note.md': 'Read [the data](data.csv).\n' });
+  const source = 'Read[^a].\n\n[^a]: <!-- include: parts/note.md -->\n';
+  expect(doc.preview(source)).toContain('href="parts/data.csv"');
+  const { docx } = await doc.export(source);
+  const zip = await JSZip.loadAsync(docx);
+  expect(await zip.file('word/_rels/footnotes.xml.rels')!.async('string')).toContain('Target="parts/data.csv"');
+  const back = await convertDocx(docx);
+  expect(back.markdown).toBe(source);
+  expect(back.markdownFiles?.get('parts/note.md')).toBe('Read [the data](data.csv).\n');
+  zip.remove('docProps/custom.xml');
+  const combined = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(combined.markdown).not.toContain('mm-section');
+  expect(combined.markdown).toContain('[the data](parts/data.csv)');
+  expect(doc.preview(combined.markdown)).toContain('href="parts/data.csv"');
+});
+
+test.each(['\n', '\n\n'])('a parent caption after %j still labels the included table', async gap => {
+  const table = '| Count |\n| --- |\n| 12 |\n';
+  const doc = manuscript({ 'table.md': table });
+  const parent = '<!-- include: table.md -->' + gap + ': Observations {#tbl-data}\n\nSee @tbl-data.\n';
+  expect(doc.preview(parent)).toContain('href="#tbl-data"');
+  const exported = await doc.export(parent);
+  expect(exported.warnings).toEqual([]);
+  const zip = await JSZip.loadAsync(exported.docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  expect(xml).toContain(' SEQ ');
+  expect(xml).toContain(' REF ');
+  zip.file('word/document.xml', xml.replace('Observations', 'Edited caption'));
+  const imported = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(imported.markdown).toBe(parent.replace('Observations', 'Edited caption'));
+  expect(imported.markdownFiles?.get('table.md')).toBe(table);
+  const again = manuscript(Object.fromEntries(imported.markdownFiles!));
+  expect((await again.export(imported.markdown)).warnings).toEqual([]);
+});
+
+test.each([['1.', 1], ['1)', 2]] as const)('an ordered list followed by %s across sections keeps its numbering', async (marker, lists) => {
+  const doc = manuscript({ 'one.md': '1. First.\n', 'two.md': marker + ' Second.\n' });
+  const parent = '<!-- include: one.md -->\n\n<!-- embed: two.md -->\n';
+  expect(doc.preview(parent).match(/<ol\b/g)).toHaveLength(lists);
+  const { docx } = await doc.export(parent);
+  const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+  const numbers = [...xml.matchAll(/<w:numId w:val="(\d+)"/g)].map(m => m[1]);
+  expect(numbers).toHaveLength(2);
+  expect(new Set(numbers).size).toBe(lists);
+  const back = await convertDocx(docx);
+  expect(back.markdown).toBe(parent);
+  expect(back.markdownFiles?.get('one.md')).toContain('First.');
+  expect(back.markdownFiles?.get('two.md')).toContain('Second.');
+  expect(manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown).match(/<ol\b/g)).toHaveLength(lists);
+});
+
+test('a list continuation after a section stays in the same list on import', async () => {
+  const doc = manuscript({ 'start.md': '1. First.\n' });
+  const source = '<!-- include: start.md -->\n\n    Continuation.\n\n2. Next.\n';
+  expect(doc.preview(source).match(/<ol\b/g)).toHaveLength(1);
+  const back = await convertDocx((await doc.export(source)).docx);
+  expect(back.markdown).toMatch(/\n {3,4}Continuation\./);
+  expect(manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown).match(/<ol\b/g)).toHaveLength(1);
+});
+
+test.each([true, false])('table caption links stay relative to the file with the caption (separate table: %s)', async separate => {
+  const table = '| Count |\n| --- |\n| 1 |\n';
+  const caption = ': [Guide](guide.md) {#tbl-data}\n';
+  const doc = manuscript({ 'other/table.md': table, 'parts/results.md': (separate ? '' : table + '\n') + caption });
+  const source = (separate ? '<!-- include: other/table.md -->\n\n' : '') + '<!-- include: parts/results.md -->\n\nSee @tbl-data.\n';
+  expect(doc.preview(source)).toContain('href="parts/guide.md"');
+  const back = await convertDocx((await doc.export(source)).docx);
+  expect(back.markdownFiles?.get('parts/results.md')).toContain(caption);
+  expect(manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown)).toContain('href="parts/guide.md"');
+});
+
+test('a nested directive in a note remains active when its section is restored', async () => {
+  const source = 'Note.[^a]\n\n[^a]: <!-- include: a.md -->\n';
+  const nested = '<!-- include: b.md -->\n';
+  const doc = manuscript({ 'a.md': nested, 'b.md': 'Nested text.\n' });
+  const { docx } = await doc.export(source);
+  const notes = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
+  const paragraphs = notes.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!;
+  expect(paragraphs.find(p => p.includes('<w:footnoteRef/>'))).toContain('Nested text.');
+  for (const p of paragraphs.filter(p => p.includes('mm-section-'))) expect(p).toContain('w:line="1"');
+  const back = await convertDocx(docx);
+  expect(back.markdown).toBe(source);
+  expect(back.markdownFiles?.get('a.md')).toBe(nested);
+  expect(back.markdownFiles?.get('b.md')).toBe('Nested text.\n');
+  const result = manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown);
+  expect(result).toContain('Nested text.');
+  expect(result).not.toContain('<pre>');
+});
+
+test('a diagram caption keeps distinct local and parent links across repeated imports', async () => {
+  const figure = '~~~mermaid\n%%| label: fig-flow\n%%| fig-cap: "See [local](guide.md) and [parent][p]"\ngraph LR\n  A --> B\n~~~\n';
+  let doc = manuscript({ 'parts/figure.md': figure });
+  let source = '[p]: guide.md\n\n<!-- include: parts/figure.md -->\n';
+  for (let i = 0; i < 2; i++) {
+    const html = doc.preview(source);
+    expect(html).toContain('href="parts/guide.md">local</a>');
+    expect(html).toContain('href="guide.md">parent</a>');
+    const { docx } = await doc.export(source);
+    const rels = await (await JSZip.loadAsync(docx)).file('word/_rels/document.xml.rels')!.async('string');
+    for (const url of ['guide.md', 'parts/guide.md']) expect(rels).toContain('Target="' + url + '"');
+    const back = await convertDocx(docx);
+    expect(back.markdownFiles?.get('parts/figure.md')).toContain('See [local](guide.md) and [parent](../guide.md)');
+    doc = manuscript(Object.fromEntries(back.markdownFiles!));
+    source = back.markdown;
+  }
+});
+
+test('reference links use the definition folder while inline links use the paragraph folder', async () => {
+  const doc = manuscript({
+    'parts/intro.md': '[Guide][guide] and [local](guide.md).\n\n![Plan][picture]\n\n[other]: files/notes.md\n',
+  });
+  const parent = '[guide]: guide.md\n[picture]: missing.png\n\n<!-- embed: parts/intro.md -->\n\n[Read][other].\n';
+  const html = doc.preview(parent);
+  expect(html).toContain('href="guide.md">Guide</a>');
+  expect(html).toContain('href="parts/guide.md">local</a>');
+  expect(html).toContain('href="parts/files/notes.md">Read</a>');
+  expect(html).toContain('src="missing.png"');
+  const { docx, warnings } = await doc.export(parent);
+  expect(warnings).toEqual(['Image not found: missing.png']);
+  const rels = await (await JSZip.loadAsync(docx)).file('word/_rels/document.xml.rels')!.async('string');
+  for (const path of ['guide.md', 'parts/guide.md', 'parts/files/notes.md']) expect(rels).toContain('Target="' + path + '"');
+  const back = await convertDocx(docx);
+  expect(back.markdown).toContain('[Read](parts/files/notes.md)');
+  expect(back.markdownFiles?.get('parts/intro.md')).toContain('[Guide](../guide.md) and [local](guide.md).');
+  expect(back.markdownFiles?.get('parts/intro.md')).toContain('![Plan](../missing.png)');
+});

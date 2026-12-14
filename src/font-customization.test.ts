@@ -1324,7 +1324,7 @@ describe('Font customization unit tests', () => {
         ['a CSV', '<!-- table-font-size: 11 -->\n<!-- embed: t.csv headers=1 -->\n', Infinity, '7'],
         ['a CSV in a note', 'A[^1].\n\n[^1]: Note.\n\n    <!-- table-font-size: 11 -->\n    <!-- embed: t.csv headers=1 -->\n', Infinity, '7'],
         // Export gives the directive to the first table only
-        ['a file of two tables, on the first, which the directive is for', '<!-- table-font-size: 11 -->\n<!-- embed: two.md -->\n', 1, '7'],
+        ['a file of two tables, on the first, which the directive is for', '<!-- table-font-size: 11 -->\n<!-- embed: two.md tables-only=true -->\n', 1, '7'],
       ])('writes the size Word set on the table of %s embedded with a size of its own', async (_name, markdown, tables, size) => {
         // An embed's directive took the size export stored, as its table's
         // size went unread

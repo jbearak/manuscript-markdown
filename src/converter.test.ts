@@ -12951,9 +12951,9 @@ describe('HTML around a table in its block', () => {
     // Export kept the embedded table's HTML, which import, writing its
     // embed directive, left for the table alike it
     const resolver = { readFile: () => new TextEncoder().encode('<table><tr><td>a</td></tr></table><p>Embedded note</p>\n'), resolveRelative: (_base: string, relative: string) => relative };
-    const md = '<!-- embed: t.md -->\n\n' + after;
+    const md = '<!-- embed: t.md tables-only=true -->\n\n' + after;
     const { docx } = await convertMdToDocx(md, { embedResolver: resolver, documentPath: '/doc/paper.md' });
-    expect(strip((await convertDocx(docx)).markdown)).toBe('<!-- embed: t.md -->\n\n' + expected);
+    expect(strip((await convertDocx(docx)).markdown)).toBe('<!-- embed: t.md tables-only=true -->\n\n' + expected);
   });
 
   test('keeps the HTML around a table off one Word adds before it with its text in other cells', async () => {
