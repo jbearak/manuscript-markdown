@@ -280,9 +280,9 @@ describe('section boundaries', () => {
   });
 
   test('moving unresolved includes and pictures in Word keeps them relative to their original folder', async () => {
-    const parent = '<!-- include: parts/a.md -->\n\n<!-- include: other/sub/b.md -->\n';
+    const parent = '<!-- include: "my parts/a.md" -->\n\n<!-- include: other/sub/b.md -->\n';
     const files = {
-      'parts/a.md': 'First.\n\n<!-- include: missing.md -->\n\n![Pic](missing.png "Photo")\n\n<img src="missing.jpg">\n',
+      'my parts/a.md': 'First.\n\n<!-- include: missing.md -->\n\n![Pic](missing.png "Photo")\n\n<img src="missing.jpg">\n',
       'other/sub/b.md': 'Second.\n',
     };
     const zip = await JSZip.loadAsync((await manuscript(files).export(parent)).docx);
@@ -294,11 +294,14 @@ describe('section boundaries', () => {
     zip.file('word/document.xml', rest.slice(0, at) + moved + rest.slice(at));
     const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
     const file = back.markdownFiles?.get('other/sub/b.md');
-    expect(file).toContain('<!-- include: ../../parts/missing.md -->');
-    expect(file).toContain('![Pic](../../parts/missing.png "Photo")');
-    expect(file).toContain('<img src="../../parts/missing.jpg">');
-    expect(manuscript({ ...Object.fromEntries(back.markdownFiles!), 'parts/missing.md': 'Now available.' }).preview(back.markdown))
-      .toContain('Now available.');
+    expect(file).toContain('<!-- include: ../../my parts/missing.md -->');
+    expect(file).toContain('![Pic](../../my%20parts/missing.png "Photo")');
+    expect(file).toContain('<img src="../../my%20parts/missing.jpg">');
+    const next = manuscript({ ...Object.fromEntries(back.markdownFiles!), 'my parts/missing.md': 'Now available.' });
+    expect(next.preview(back.markdown)).toContain('Now available.');
+    expect((await next.export(back.markdown)).warnings).toEqual([
+      'Image not found: my parts/missing.png', 'Image not found: my parts/missing.jpg',
+    ]);
   });
 
   test.each(['++', '--'])('a tracked %s paragraph break stays in the section that ends with it', async sign => {

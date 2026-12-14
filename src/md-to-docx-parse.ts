@@ -4085,10 +4085,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         break;
 
       case 'image': {
-        // markdown-it URL-encodes destinations, including literal path spaces.
-        const encodedSrc = token.attrGet?.('src') || '';
-        let src = encodedSrc;
-        try { src = decodeURIComponent(encodedSrc); } catch { /* Keep malformed escapes literal. */ }
+        const src = imageFilePath(token.attrGet?.('src') || '');
         // Its text, a soft break a space as in a paragraph and a hard break
         // a line break
         const alt = token.children?.map(child => child.type === 'softbreak' ? ' '
@@ -4526,15 +4523,22 @@ export function decodeXmlText(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/** Markdown and HTML both use URLs, including when import has moved a
+ * picture to another folder. Decode once, only for the file lookup. */
+function imageFilePath(src: string): string {
+  try { return decodeURIComponent(src); }
+  catch { return src; } // Keep malformed escapes literal.
+}
+
 /** Read a single tag's own attributes, as for table cells. An apostrophe
  *  in double quotes is text, and data-src or a title containing "width="
  *  specifies neither the image's path nor its size. */
 function htmlImageRun(tag: string): MdRun | undefined {
   const attrs = tag.slice(4, tag.endsWith('/>') ? -2 : -1);
-  const imageSrc = extractAttr(attrs, 'src');
-  if (!imageSrc) return undefined;
+  const src = extractAttr(attrs, 'src');
+  if (!src) return undefined;
   return {
-    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc,
+    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc: imageFilePath(src),
     imageAlt: extractAttr(attrs, 'alt') ?? '',
     imageWidth: parseImageDimension(extractAttr(attrs, 'width') ?? ''),
     imageHeight: parseImageDimension(extractAttr(attrs, 'height') ?? ''),
