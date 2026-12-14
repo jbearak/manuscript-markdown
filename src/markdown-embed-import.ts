@@ -24,8 +24,11 @@ interface Restored {
 const UUID = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const sectionKey = new RegExp('^' + UUID + '$');
 export const SECTION_MARKER = new RegExp('^<!-- /?mm-section-' + UUID + ' -->$');
+const inlineMarker = new RegExp('\\\\?(<!-- /?mm-section-' + UUID + ' -->)', 'g');
 
-function readSections(stored: string): MarkdownEmbeds | undefined {
+/** null when absent, undefined when present but unreadable. */
+export function readMarkdownSections(stored: string | null): MarkdownEmbeds | null | undefined {
+  if (stored === null) return null;
   try {
     const value = JSON.parse(stored);
     const labels = (list: unknown) => Array.isArray(list) && list.every(label => typeof label === 'string' && /^[\w-]+$/.test(label));
@@ -41,6 +44,12 @@ function readSections(stored: string): MarkdownEmbeds | undefined {
   } catch {
     return;
   }
+}
+
+export function sectionNoteLabels(metadata: MarkdownEmbeds): Set<string> {
+  const labels = new Set(metadata.parentNotes);
+  for (const section of metadata.sections) for (const label of section.notes) labels.add(label);
+  return labels;
 }
 
 /** Interpret both slash styles on every platform. A document can name
@@ -124,30 +133,64 @@ function asFile(lines: string[]): string {
 interface Marker { index: number; close: boolean; beforeCaption?: boolean }
 interface Note { label: string; body: ContentItem[] }
 
+/** Keep the spelling, quoting and options of the original directive. */
+function withPath(directive: string, relative: string): string {
+  const path = parseEmbedDirective(directive)!.path;
+  const at = directive.indexOf(path, directive.indexOf(':') + 1);
+  return directive.slice(0, at) + relative + directive.slice(at + path.length);
+}
+
+// Each table in a multi-table embed has the same occurrence number. Word
+// can reorder or remove them, so use that number rather than table order.
+function inlineTables(mapping: Map<string, string>, paths?: string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!Array.isArray(paths)) return result;
+  for (const [key, raw] of mapping) {
+    const tab = raw.indexOf('\t');
+    const path = tab < 0 ? undefined : paths[Number(raw.slice(0, tab))];
+    if (path === '') result.set(key, raw);
+    else if (typeof path === 'string') {
+      const comment = withPath(raw.slice(tab + 1), path);
+      const parsed = storedEmbedDirective(comment);
+      if (parsed?.path === path && !isMarkdownEmbed(parsed)) result.set(key, raw.slice(0, tab + 1) + comment);
+    }
+  }
+  return result;
+}
+
 /** Find the file each pair of hidden comments surrounds before rendering
  * the runs as Markdown. This is where a link or a picture is still a path,
  * without escaping, width attributes or the punctuation of a table. */
-export function prepareMarkdownImport(
-  stored: string | null, content: ContentItem[], notes: ReadonlyMap<string, Note>, available?: MarkdownFileAvailable,
-  rebaseCaption?: (item: ContentItem, folder: string) => void,
-): ((markdown: string) => Restored) | undefined {
+export function restoreMarkdownSections(
+  metadata: MarkdownEmbeds | null | undefined, content: ContentItem[], notes: ReadonlyMap<string, Note>,
+  render: (tables: Map<string, string> | null) => string, tables: Map<string, string> | null,
+  available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void,
+): Restored | undefined {
   // Some editors and document-inspection tools strip custom properties
   // but keep the hidden paragraphs. Keep the edited text in that case.
-  if (!stored) {
+  if (metadata === null) {
     const marked = (items: ContentItem[]) => items.some(item => item.type === 'html_comment' && SECTION_MARKER.test(item.text.trim()));
     if (!marked(content) && ![...notes.values()].some(note => marked(note.body))) return;
   }
-  const metadata = stored && readSections(stored);
   const markers = new Map<string, Marker>();
-  const combined = (reason: string) => (markdown: string): Restored => ({
-    markdown: markdown.split('\n').flatMap(line => {
+  const combined = (reason: string): Restored => {
+    const inline = tables && inlineTables(tables, metadata?.tablePaths);
+    const warnings = [reason + ' The imported manuscript keeps the sections inline.'];
+    if (inline && inline.size !== tables?.size) {
+      warnings.push('Some embedded tables have no reliable source path. The imported manuscript keeps their Word contents.');
+    }
+    const markdown = render(inline).split('\n').flatMap(line => {
       // A note's opening marker can share its line with the label.
       const label = /^\[\^[\w-]+\]:/.exec(line)?.[0] ?? '';
-      if (!SECTION_MARKER.test(line.slice(label.length).trim())) return [line];
-      return label ? [label] : [];
-    }).join('\n'),
-    warnings: [reason + ' The imported manuscript keeps the sections inline.'],
-  });
+      if (SECTION_MARKER.test(line.slice(label.length).trim())) return label ? [label] : [];
+      // Earlier exports could put the marker inside tracked text. Remove
+      // only IDs recorded in this document, including Markdown's escape.
+      if (!line.includes('mm-section-')) return [line];
+      const text = line.replace(inlineMarker, (raw, marker) => markers.has(marker) ? '' : raw);
+      return text ? [text] : [];
+    }).join('\n');
+    return { markdown, warnings };
+  };
   if (!metadata) return combined('The Markdown section information could not be read.');
   const { sections } = metadata;
   sections.forEach(({ id }, index) => {
@@ -160,8 +203,7 @@ export function prepareMarkdownImport(
 
   const missing = 'The Word document has missing or mismatched Markdown section markers.';
   const files = new Map<number, string>();
-  const defined = new Set(metadata.parentNotes);
-  for (const section of sections) for (const label of section.notes) defined.add(label);
+  const defined = sectionNoteLabels(metadata);
   const noteFolders = new Map<string, string>();
   const links = new Map<ContentItem, string>();
   function collect(item: ContentItem, folder: string, index: number) {
@@ -219,15 +261,33 @@ export function prepareMarkdownImport(
   let problem = scan(content, '.');
   for (const note of notes.values()) problem ??= scan(note.body, noteFolders.get(note.label) ?? '.');
   if (problem || files.size !== sections.length) return combined(problem ?? missing);
+  // A destination can turn out to be unavailable only after rendering,
+  // when we know which repeated sections require separate names.
+  const undo: Array<() => void> = [];
   for (const [item, folder] of links) {
     if (folder === '.') continue;
-    if ('href' in item && item.href) item.href = inSection(folder, item.href, true);
-    if (item.type === 'image' && item.src) item.src = inSection(folder, item.src, false);
+    if ('href' in item && item.href) {
+      const href = item.href;
+      undo.push(() => { item.href = href; });
+      item.href = inSection(folder, href, true);
+    }
+    if (item.type === 'image' && item.src) {
+      const src = item.src;
+      undo.push(() => { item.src = src; });
+      item.src = inSection(folder, src, false);
+    }
+    const caption = item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined;
+    if (caption) {
+      const text = caption.caption;
+      undo.push(() => { caption.caption = text; });
+    }
     if (item.type === 'image' || item.type === 'table') rebaseCaption?.(item, folder);
   }
 
-  return markdown => splitSections(markdown, metadata, markers, files, available)
-    ?? combined(missing)(markdown);
+  const restored = splitSections(render(tables), metadata, markers, files, available);
+  if (restored) return restored;
+  for (const restore of undo) restore();
+  return combined(missing);
 }
 
 const pathKey = (file: string) => file.normalize().toLowerCase();
@@ -241,9 +301,11 @@ function splitSections(
   const lines = linesWithNotes(markdown, sections, markers);
   const files = new Map<string, string>();
   const names = new Set<string>();
-  // A newly chosen name such as intro.imported.md may already be the
-  // directory of a later section, even when neither exists on disk.
+  // An alternate name such as intro.imported.md may be another section
+  // or its directory. Only repeated uses of the same file can share it.
+  const requested = new Set<string>();
   for (const file of paths.values()) {
+    requested.add(pathKey(file));
     for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
   }
   const warnings: string[] = [];
@@ -273,10 +335,14 @@ function splitSections(
     const body = asFile(frame.lines);
     let file = frame.file;
     let occurrence = 0;
-    while (files.get(file) !== body) {
-      const free = !names.has(pathKey(file)) && (available?.(file) ?? true);
-      if (free === 'blocked') return;
-      if (free) break;
+    for (;;) {
+      const key = pathKey(file);
+      if (!occurrence || !requested.has(key)) {
+        if (files.get(file) === body) break;
+        const free = !names.has(key) && (available?.(file) ?? true);
+        if (free === 'blocked') return;
+        if (free) break;
+      }
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
       file = frame.file.slice(0, -3) + '.imported' + (occurrence > 1 ? '-' + occurrence : '') + '.md';
     }
@@ -288,9 +354,7 @@ function splitSections(
     if (file !== frame.file) {
       warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
       const relative = posix.relative(posix.dirname(parent.file), file);
-      const path = parseEmbedDirective(directive)!.path;
-      const at = directive.indexOf(path, directive.indexOf(':') + 1);
-      parent.lines.push(indent + directive.slice(0, at) + relative + directive.slice(at + path.length));
+      parent.lines.push(indent + withPath(directive, relative));
     } else {
       parent.lines.push(indent + directive);
     }

@@ -5948,11 +5948,14 @@ export async function convertMdToDocx(
     }
     pushAll(customProps, embedDirectiveProps(state.embedDirectiveMap));
     if (manuscript) {
-      // Word contains only referenced notes. Never ask import to find
-      // section markers in a note we didn't write.
-      const sections = manuscript.sections.filter(section => !section.inNote || madeNotes.has(section.inNote));
+      // Word contains only referenced notes. An unused definition has
+      // neither boundaries to restore nor a claim on a new Word note.
+      const writtenNotes = (labels: string[]) => labels.filter(label => madeNotes.has(label));
+      const parentNotes = writtenNotes(manuscript.parentNotes);
+      const sections = manuscript.sections.filter(section => !section.inNote || madeNotes.has(section.inNote))
+        .map(section => ({ ...section, notes: writtenNotes(section.notes) }));
       const beforeCaptions = [...markers].filter(([, marker]) => marker.beforeCaption).map(([text]) => text);
-      if (sections.length) pushAll(customProps, chunkCustomProps('MANUSCRIPT_MARKDOWN_EMBEDS_', JSON.stringify({ ...manuscript, sections, beforeCaptions })));
+      if (sections.length) pushAll(customProps, chunkCustomProps('MANUSCRIPT_MARKDOWN_EMBEDS_', JSON.stringify({ ...manuscript, parentNotes, sections, beforeCaptions })));
     }
     pushAll(customProps, landscapeTableProps(state.landscapeTables));
     pushAll(customProps, portraitTableProps(state.portraitTables));

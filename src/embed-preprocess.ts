@@ -5,9 +5,11 @@ import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTable
 import MarkdownIt from 'markdown-it';
 import { createHash } from 'crypto';
 import { realpathSync } from 'fs';
-import { dirname, relative, resolve, sep } from 'path';
+import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
+import { criticSpanStarts } from './critic-markup';
+import { criticSpanAt } from './inline-syntax';
 import { closingBlockAtEnd, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
@@ -387,7 +389,7 @@ export function documentEmbeds(text: string): DocumentEmbed[] {
   return embedsInBody(maskFrontmatter(normalizeNewlines(text)));
 }
 
-function embedsInBody(markdown: string, noteLabels?: string[]): DocumentEmbed[] {
+function embedsInBody(markdown: string, noteLabels?: Map<number, string>): DocumentEmbed[] {
   const hasNotes = markdown.includes('[^');
   if (!HAS_EMBED.test(markdown) && !(noteLabels && hasNotes)) return [];
   const written = markdown.split('\n');
@@ -410,7 +412,7 @@ function embedsInBody(markdown: string, noteLabels?: string[]): DocumentEmbed[] 
   const { cleaned, lines, definitions, starts } = extractFootnoteDefinitions(markdown);
   scan(cleaned, i => lines[i]);
   for (const [label, body] of definitions) {
-    noteLabels?.push(label);
+    noteLabels?.set(starts.get(label)!, label);
     scan(body, i => starts.get(label)! + i, label);
   }
   return embeds.sort((a, b) => a.line - b.line);
@@ -435,6 +437,9 @@ export const MAX_MARKDOWN_EMBEDS = 4096;
 export interface MarkdownEmbeds {
   parentNotes: string[];
   sections: { id: string; directive: string; notes: string[]; inNote?: string }[];
+  /** Table paths from the parent, by embed occurrence, for inline recovery
+   * even if Word removed a file boundary. Empty means no change of base. */
+  tablePaths?: string[];
   /** Visible text of the generated references, to recognize an unlinked Word field. */
   bibliographyHash?: string;
   /** File boundaries that fall between a table and its caption. */
@@ -452,6 +457,75 @@ export function sectionMarker(id: string, end = false): string {
   return '<!-- ' + (end ? '/' : '') + 'mm-section-' + id + ' -->';
 }
 
+/** Keep a change spanning an include on the corresponding text in each
+ * file. A boundary is between lines in preview and a hidden line of its
+ * own in Word. Joining that line into the revision would print its ID.
+ * Keep all line ends for preview scroll sync and file-relative links. */
+function changesAcrossSections(src: string, lines: string[], boundaries: number[], tracked: boolean): string {
+  if (!boundaries.length || !src.includes('{')) return src;
+  const state = { src: maskFrontmatter(src), posMax: src.length };
+  const starts = criticSpanStarts(state.src);
+  if (!starts.length) return src;
+  let line = 0, offset = 0;
+  const cuts = boundaries.map(i => {
+    while (line < i) offset += lines[line++].length + 1;
+    return { start: offset, end: offset + (tracked ? lines[i].length : 0) };
+  });
+  let next = 0, copied = 0;
+  const output: string[] = [];
+  let comment = 0;
+  for (const start of starts) {
+    const span = criticSpanAt(state, start);
+    if (!span || !('contentStart' in span) || start < copied) continue;
+    while (next < cuts.length && cuts[next].start < span.contentStart) next++;
+    if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
+
+    const parts: { from: number; to: number }[] = [];
+    let from = span.contentStart;
+    const part = (end: number) => {
+      const text = src.slice(from, end);
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const at = from + text.length - text.trimStart().length;
+      parts.push({ from: from === span.contentStart ? from : at, to: end === span.contentEnd ? end : at + trimmed.length });
+    };
+    while (next < cuts.length && cuts[next].start < span.contentEnd) {
+      part(cuts[next].start);
+      from = cuts[next++].end;
+    }
+    part(span.contentEnd);
+    output.push(src.slice(copied, start));
+    copied = span.contentStart;
+    // A comment on a highlight has a single range across all its files.
+    // Use the existing multi-paragraph syntax to keep the whole selection.
+    const body = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
+    let id: string | undefined;
+    if (body && body.kind === 'comment' && !body.id) {
+      do { id = String(++comment); } while (src.includes('{#' + id + '}') || src.includes('{#' + id + '>>') || src.includes('{/' + id + '}'));
+    }
+    for (const piece of parts) {
+      output.push(src.slice(copied, piece.from));
+      const text = src.slice(piece.from, piece.to);
+      if (id) {
+        output.push(piece === parts[0] ? '{#' + id + '}' : '', text, piece === parts[parts.length - 1] ? '{/' + id + '}' : '');
+      } else {
+        // A one-sided substitution reads as a deletion or insertion.
+        const separator = span.kind === 'substitution' ? span.separator : undefined;
+        output.push(src.slice(start, span.contentStart), separator !== undefined && separator < piece.from ? '~>' : '',
+          text, separator !== undefined && separator >= piece.to ? '~>' : '', src.slice(span.contentEnd, span.end));
+      }
+      copied = piece.to;
+    }
+    output.push(src.slice(copied, span.contentEnd));
+    copied = span.end;
+    if (id && body && 'contentStart' in body) {
+      output.push('{#' + id + '>>');
+      copied = body.contentStart;
+    }
+  }
+  return copied ? output.join('') + src.slice(copied) : src;
+}
+
 function fileIdentity(path: string): string | undefined {
   try { return realpathSync(path); }
   catch { return undefined; } // virtual files, or a file the resolver will report missing
@@ -466,6 +540,7 @@ function fileIdentity(path: string): string | undefined {
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
   const sourceLines: number[] = [];
+  const boundaries: number[] = [];
   const folderOf = (file: string) => relative(dirname(documentPath), dirname(file)).split(sep).join('/');
   const push = (line: string, from: number, folder?: string) => {
     if (folder) (folders ??= new Map()).set(result.length, folder);
@@ -473,6 +548,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     sourceLines.push(from);
   };
   const embedDirectives: string[] = [];
+  const tablePaths: string[] = [];
   const warnings: string[] = [];
   let metadata: MarkdownEmbeds | undefined;
   let folders: SectionFolders | undefined;
@@ -487,14 +563,24 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   };
 
   const parentNotes: string[] = [];
+  const noteOwners = new Map<string, string[]>();
+  const duplicates = new Set<string>();
   const append = (source: string, path: string, notes: string[], parent?: { line: number; indent: string; note?: string }) => {
     const { line: parentLine, indent = '' } = parent ?? {};
     const lines = source.split('\n');
     const folder = parentLine === undefined ? '' : folderOf(path);
-    const embeds = embedsInBody(parentLine === undefined ? maskFrontmatter(source) : source, options?.trackMarkdown ? notes : undefined);
+    const labels = options?.trackMarkdown ? new Map<number, string>() : undefined;
+    const embeds = embedsInBody(parentLine === undefined ? maskFrontmatter(source) : source, labels);
     let next = 0;
     for (let i = 0; i < lines.length; i++) {
       const from = parentLine ?? i;
+      // The assembled paper reads the last definition. Record its owner
+      // in that order, including parent definitions after a directive.
+      const label = labels?.get(i);
+      if (label) {
+        if (noteOwners.has(label)) duplicates.add(label);
+        noteOwners.set(label, notes);
+      }
       if (embeds[next]?.line !== i) {
         push(indent + lines[i], from, folder);
         continue;
@@ -518,11 +604,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       if ('markdown' in loaded) {
         const { absolutePath, identity, markdown: child } = loaded;
         const begin = result.length;
+        boundaries.push(begin);
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
-          metadata ??= { parentNotes, sections: [] };
+          metadata ??= { parentNotes, sections: [], tablePaths };
           metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote });
           push(continuation + sectionMarker(id), from);
           push('', from);
@@ -530,10 +617,9 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         context.active.add(identity);
         append(child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote });
         context.active.delete(identity);
-        if (id) {
-          if (result[result.length - 1].trim()) push('', from);
-          push(continuation + sectionMarker(id, true), from);
-        }
+        if (id && result[result.length - 1].trim()) push('', from);
+        boundaries.push(result.length);
+        if (id) push(continuation + sectionMarker(id, true), from);
         if (startCol) result[begin] = prefix + result[begin].slice(continuation.length);
       } else {
         let expanded: string;
@@ -544,6 +630,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           expanded = full && options?.trackMarkdown ? comment : errorHtml(loaded.error);
         } else {
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
+          if (options?.trackMarkdown) tablePaths[index] = folder && !isAbsolute(directive.path)
+            ? posix.join(folder, directive.path.split(sep).join('/')) : '';
           const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
           if (cells > budget.left) {
             // None of this file's rendered text enters the document.
@@ -562,8 +650,10 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   };
   const source = normalizeNewlines(markdown);
   append(source, documentPath, parentNotes);
+  for (const [label, owner] of noteOwners) owner.push(label);
+  for (const label of duplicates) warnings.push('The paper defines [^' + label + '] more than once. Only the last definition is used.');
   sourceLines.push(lineCount(source));
-  let output = result.join('\n');
+  let output = changesAcrossSections(result.join('\n'), result, boundaries, !!options?.trackMarkdown);
   // An initial thematic break from a section can look like YAML once
   // another section supplies a closing rule. Four dashes stay a rule.
   if (!frontmatterRange(source)) {

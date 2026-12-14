@@ -30,7 +30,7 @@ import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
-import { prepareMarkdownImport, SECTION_MARKER, type MarkdownFileAvailable } from './markdown-embed-import';
+import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -12747,6 +12747,12 @@ function renderInlineRange(
 
   // Determine if we should use ID-based syntax for this inline segment only
   const segmentEnd = computeSegmentEnd(segment, startIndex, opts);
+  // A comment can span files. Its range starts and ends on the text,
+  // never the hidden paragraph between files. Leave open ranges alone.
+  const first = segment[startIndex];
+  if (first?.type === 'html_comment' && segmentEnd === startIndex + 1 && isSectionMarker(first)) {
+    return { text: first.text, nextIndex: segmentEnd, deferredComments: [] };
+  }
   const forceIdCommentIds = renderOpts?.forceIdCommentIds;
   const hasForcedIdCommentInSegment = !!forceIdCommentIds && [...segment.slice(startIndex, segmentEnd)].some(item => (
     (item.type === 'text' || item.type === 'citation' || item.type === 'footnote_ref' || item.type === 'math' || item.type === 'html_comment' || item.type === 'image') &&
@@ -16867,7 +16873,9 @@ function joinTrackedParagraphBreaks(content: ContentItem[], marks: () => Tracked
     const container = breakContainer(para, 'after');
     // Not to a paragraph with an indent override, or that is a thematic
     // break, which the break's text in its place can't hold
-    const joins = !!container && breakContainer(opening, 'before') === container
+    // A tracked final break belongs to the preceding file. Its hidden
+    // boundary must still be a paragraph of its own when files are split.
+    const joins = !sectionMarkerParagraph(content, k) && !!container && breakContainer(opening, 'before') === container
       && !para.indentOverride && !para.horizontalRule && !!after?.content;
     // Else the break ends its paragraph, though not code's or a title's
     if (!joins && (opening?.isCodeBlock || opening?.isTitle)) continue;
@@ -22058,6 +22066,10 @@ export async function convertDocx(
 
   const assignedLabels = new Map<string, string>(); // "kind:noteId" -> label
   const usedLabels = new Set<string>();
+  // A new note may precede an original numeric note in Word. Its number
+  // must not take that note's label (and with it, the file that owns it).
+  const sections = readMarkdownSections(markdownEmbeds);
+  const reservedLabels = sections ? sectionNoteLabels(sections) : new Set(footnoteIdMapping?.values());
   const addNote = (ref: { noteId: string; noteKind: 'footnote' | 'endnote' }, reached: boolean) => {
     const key = ref.noteKind + ':' + ref.noteId;
     if (assignedLabels.has(key)) return;
@@ -22066,18 +22078,15 @@ export async function convertDocx(
     if (!body) return;
     // A stored label is used only where it reads back as one (see
     // footnoteRefAt), which also keeps HTML out of a reference in a cell
-    const stored = footnoteIdMapping?.get(ref.noteId);
+    // Export omits the mapping when all original labels equal Word IDs.
+    const stored = footnoteIdMapping ? footnoteIdMapping.get(ref.noteId)
+      : reservedLabels.has(ref.noteId) ? ref.noteId : undefined;
     const mappedLabel = stored && /^[a-zA-Z0-9_-]+$/.test(stored) ? stored : undefined;
     let label: string;
-    if (mappedLabel) {
-      if (usedLabels.has(mappedLabel)) {
-        while (usedLabels.has(String(noteCounter))) noteCounter++;
-        label = String(noteCounter++);
-      } else {
-        label = mappedLabel;
-      }
+    if (mappedLabel && !usedLabels.has(mappedLabel)) {
+      label = mappedLabel;
     } else {
-      while (usedLabels.has(String(noteCounter))) noteCounter++;
+      while (usedLabels.has(String(noteCounter)) || reservedLabels.has(String(noteCounter))) noteCounter++;
       label = String(noteCounter++);
     }
     usedLabels.add(label);
@@ -22143,8 +22152,7 @@ export async function convertDocx(
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
   const lostInEmbeds = new Set<string>();
-  const restoreSections = prepareMarkdownImport(markdownEmbeds, docContent, notesMap, options?.markdownFileAvailable, captionsRead.rebaseCaption);
-  let markdown = buildMarkdown(docContent, comments, {
+  const renderOptions: Parameters<typeof buildMarkdown>[2] = {
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
     tableFontName: tableTextDefaultFont(documentFonts),
@@ -22195,16 +22203,17 @@ export async function convertDocx(
     tableIdentities,
     landscapeTableIndices: landscapeTableMapping,
     portraitTableIndices: portraitTableMapping,
-    embedDirectiveMapping,
     listIndent: storedListIndent ?? 'spaces',
     htmlCommentGaps: htmlCommentGapMapping,
     htmlCommentAfterGaps: htmlCommentAfterGapMapping,
     sentinelGaps: sentinelGapMapping,
-  });
-  markdown = restoreCrossRefs(markdown, crossRefPlaceholders);
-
-  const restored = restoreSections?.(markdown);
-  if (restored) markdown = restored.markdown;
+  };
+  const render = (mapping: Map<string, string> | null) => {
+    lostInEmbeds.clear();
+    return restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping: mapping }), crossRefPlaceholders);
+  };
+  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, embedDirectiveMapping, options?.markdownFileAvailable, captionsRead.rebaseCaption);
+  let markdown = restored?.markdown ?? render(embedDirectiveMapping);
 
   // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
   // from a line not indented, as in a note, or in an HTML block, as the
