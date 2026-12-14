@@ -73,6 +73,7 @@ import {
 	getFrontmatterSettingEdit,
 } from './frontmatter-settings';
 import { getPostExportAction } from './post-export-action';
+import { isMarkdownLanguageId, markdownLanguageIds } from './markdown-language';
 import { createZoteroLinkPlan, type ZoteroLinkPlan } from './zotero-link';
 import {
 	BIBTEX_ENTRY_TEMPLATES,
@@ -136,6 +137,13 @@ let languageClient: LanguageClient | undefined;
 let languageClientDisposables: vscode.Disposable[] = [];
 let cslCacheDir: string = '';
 let previewMd: ManuscriptMarkdownIt | undefined;
+
+// VS Code's built-in preview follows focus only for standard Markdown
+// among our languages. Focusing a Python Markdown editor must not change
+// the fallback for a preview still showing a different file with the same text.
+function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.TextDocument {
+	return doc?.languageId === 'markdown';
+}
 
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by both the preview plugin and md-to-docx conversion.
@@ -367,7 +375,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// Register embed directive link provider (Cmd+Click on file paths)
 	context.subscriptions.push(
 		vscode.languages.registerDocumentLinkProvider(
-			{ scheme: 'file', language: 'markdown' },
+			markdownLanguageIds.map(language => ({ scheme: 'file', language })),
 			{
 				provideDocumentLinks(document: vscode.TextDocument): vscode.DocumentLink[] {
 					const text = document.getText();
@@ -456,7 +464,7 @@ export function activate(context: vscode.ExtensionContext) {
 			if (!picked) return;
 
 			const editor = vscode.window.activeTextEditor;
-			if (!editor || editor.document.languageId !== 'markdown') {
+			if (!editor || !isMarkdownLanguageId(editor.document.languageId)) {
 				vscode.window.showErrorMessage('No active Markdown file');
 				return;
 			}
@@ -537,7 +545,7 @@ export function activate(context: vscode.ExtensionContext) {
 		context.subscriptions.push(
 			vscode.commands.registerCommand(frontmatterSettingCommand(setting.key), async () => {
 				const editor = vscode.window.activeTextEditor;
-				if (!editor || editor.document.languageId !== 'markdown') {
+				if (!editor || !isMarkdownLanguageId(editor.document.languageId)) {
 					vscode.window.showErrorMessage('No active Markdown file');
 					return;
 				}
@@ -1061,7 +1069,7 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(substitutionNewDecType);
 
 	function updateHighlightDecorations(editor: vscode.TextEditor) {
-		if (editor.document.languageId !== 'markdown') { return; }
+		if (!isMarkdownLanguageId(editor.document.languageId)) { return; }
 		const text = editor.document.getText();
 		const defaultColor = getDefaultHighlightColor();
 		const all = editorDecorations(text, defaultColor, documentCodeRegions(text));
@@ -1120,7 +1128,7 @@ export function activate(context: vscode.ExtensionContext) {
 		}, 150);
 	}
 	function shouldTriggerLspSuggest(editor: vscode.TextEditor, event: vscode.TextDocumentChangeEvent): boolean {
-		if (editor.document.languageId !== 'markdown') {
+		if (!isMarkdownLanguageId(editor.document.languageId)) {
 			return false;
 		}
 		if (editor.selections.length !== 1 || !editor.selection.isEmpty) {
@@ -1143,7 +1151,7 @@ export function activate(context: vscode.ExtensionContext) {
 		editor: vscode.TextEditor,
 		event: vscode.TextDocumentChangeEvent
 	): boolean {
-		if (editor.document.languageId !== 'markdown') {
+		if (!isMarkdownLanguageId(editor.document.languageId)) {
 			return false;
 		}
 		if (editor.selections.length !== 1 || !editor.selection.isEmpty) {
@@ -1179,7 +1187,7 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.window.onDidChangeActiveTextEditor(editor => {
 			if (editor) { updateHighlightDecorations(editor); }
 			// Update embed resolver document path for preview preprocessing.
-			if (editor?.document.languageId === 'markdown' && previewMd) {
+			if (followedByPreview(editor?.document) && previewMd) {
 				const hadPath = !!previewMd.manuscriptDocumentPath;
 				previewMd.manuscriptDocumentPath = editor.document.uri.fsPath;
 				if (!hadPath) {
@@ -1272,7 +1280,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			// Set initial document path from active editor
 			const activeDoc = vscode.window.activeTextEditor?.document;
-			if (activeDoc?.languageId === 'markdown') {
+			if (followedByPreview(activeDoc)) {
 				md.manuscriptDocumentPath = activeDoc.uri.fsPath;
 			}
 			
@@ -1281,10 +1289,11 @@ export function activate(context: vscode.ExtensionContext) {
 			// directly to plugins during initialization, nor is it available on `env` 
 			// during the parse phase. We match the source text against all open documents.
 			// Of documents with the same text, the one the preview latched onto.
+			// An explicit markdown.showPreview can render either language.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
 				const active = vscode.window.activeTextEditor?.document;
 				const docs = [...(active ? [active] : []), ...vscode.workspace.textDocuments]
-					.filter(doc => doc.languageId === 'markdown')
+					.filter(doc => isMarkdownLanguageId(doc.languageId))
 					.map(doc => ({ path: doc.uri.fsPath, text: () => doc.getText() }));
 				return documentPathWithSource(src, docs, md.manuscriptDocumentPath);
 			};
@@ -1298,7 +1307,7 @@ export function activate(context: vscode.ExtensionContext) {
 				const tryResolve = () => {
 					if (md.manuscriptDocumentPath || previewMd !== md) return;
 					const ed = vscode.window.activeTextEditor;
-					if (ed?.document.languageId === 'markdown') {
+					if (followedByPreview(ed?.document)) {
 						md.manuscriptDocumentPath = ed.document.uri.fsPath;
 						vscode.commands.executeCommand('markdown.preview.refresh');
 					}
@@ -1367,8 +1376,8 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 
 	const clientOptions: LanguageClientOptions = {
 		documentSelector: [
-			{ scheme: 'file', language: 'markdown' },
-			{ scheme: 'untitled', language: 'markdown' },
+			...markdownLanguageIds.map(language => ({ scheme: 'file', language })),
+			...markdownLanguageIds.map(language => ({ scheme: 'untitled', language })),
 			{ scheme: 'file', language: 'bibtex' },
 			{ scheme: 'untitled', language: 'bibtex' },
 			{ scheme: 'file', pattern: '**/*.bib' },
@@ -1620,7 +1629,7 @@ async function previewedOrActiveMarkdown(
 			: input instanceof vscode.TabInputCustom && isStaticPreviewViewType(input.viewType)
 				? await vscode.workspace.openTextDocument(input.uri)
 				: vscode.window.activeTextEditor?.document;
-	if (!doc || doc.languageId !== 'markdown') {
+	if (!doc || !isMarkdownLanguageId(doc.languageId)) {
 		vscode.window.showErrorMessage(previews.length > 1
 			? refusals.several
 			: previews.length === 1 || uri
@@ -2126,13 +2135,13 @@ async function resolveCommandBibliography(uri?: vscode.Uri): Promise<vscode.Uri 
 		// Same tiers as export had: active editor, any visible Markdown
 		// editor, then any open Markdown document.
 		mdDoc =
-			active !== undefined && active.languageId === 'markdown' && active.uri.scheme === 'file'
+			active !== undefined && isMarkdownLanguageId(active.languageId) && active.uri.scheme === 'file'
 				? active
 				: (vscode.window.visibleTextEditors.find(
-					e => e.document.languageId === 'markdown' && e.document.uri.scheme === 'file'
+					e => isMarkdownLanguageId(e.document.languageId) && e.document.uri.scheme === 'file'
 				)?.document ??
 				vscode.workspace.textDocuments.find(
-					d => d.languageId === 'markdown' && d.uri.scheme === 'file'
+					d => isMarkdownLanguageId(d.languageId) && d.uri.scheme === 'file'
 				));
 	}
 	if (!mdDoc || mdDoc.uri.scheme !== 'file') {

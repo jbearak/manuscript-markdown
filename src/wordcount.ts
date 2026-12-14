@@ -3,6 +3,7 @@ import { criticSpanStarts } from './critic-markup';
 import { type CriticSpan, criticSpanAt } from './inline-syntax';
 import { isEscapedAt } from './math-delimiters';
 import { normalizeNewlines } from './newlines';
+import { isMarkdownLanguageId } from './markdown-language';
 import { frontmatterRange } from './frontmatter';
 
 // The count as written reads each character once and allocates nothing, as
@@ -190,22 +191,23 @@ export function countAcceptedWords(text: string): number {
 }
 
 /**
- * Checks if the given document is a text document (markdown or plaintext).
+ * Checks if the given document is a text document (Markdown or plaintext).
  *
  * This function determines whether a document should display word count information
- * based on its language ID. Only markdown and plaintext documents are considered
+ * based on its language ID. Only supported Markdown and plaintext documents are considered
  * text documents for word counting purposes.
  *
  * @param document - An object with a languageId property
- * @returns true if the document's languageId is "markdown" or "plaintext", false otherwise
+ * @returns true if the document's languageId is a supported Markdown ID or "plaintext", false otherwise
  *
  * @example
  * isTextDocument({ languageId: "markdown" }) // returns true
+ * isTextDocument({ languageId: "python-markdown" }) // returns true
  * isTextDocument({ languageId: "plaintext" }) // returns true
  * isTextDocument({ languageId: "typescript" }) // returns false
  */
 export function isTextDocument(document: { languageId: string }): boolean {
-  return document.languageId === "markdown" || document.languageId === "plaintext";
+  return isMarkdownLanguageId(document.languageId) || document.languageId === "plaintext";
 }
 
 /** The status bar item's command, which turns counting with changes accepted on or off */

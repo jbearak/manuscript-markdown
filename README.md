@@ -22,6 +22,7 @@ A specification, converter, and VS Code extension for roundtrip research paper a
 
 Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) or [OpenVSX Registry](https://open-vsx.org/extension/jbearak/manuscript-markdown). Alternatively, download the `.vsix` package from the [releases page](https://github.com/jbearak/manuscript-markdown/releases), or [build from source](https://github.com/jbearak/manuscript-markdown/blob/main/docs/development.md).
 
+The extension works with both `markdown` and `python-markdown` (used by Zensical Studio).
 
 ### Usage
 

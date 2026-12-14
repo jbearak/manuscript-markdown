@@ -12,10 +12,13 @@ describe('Toolbar Configuration Property-Based Tests', () => {
     return JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
   };
 
+  const markdownWhen = 'editorLangId =~ /^(markdown|python-markdown)$/';
+  const toolbarWhen = markdownWhen + ' && !isInDiffEditor';
+
   // The Bibliography menu's commands find the .bib file from the editor's
   // file (vscode-remote in the workbench of a remote window), so an
   // untitled editor, or a local file in a remote window, doesn't get the menu
-  const bibliographyWhen = 'editorLangId == markdown && ((resourceScheme == file && !remoteName) || resourceScheme == vscode-remote) && !isInDiffEditor';
+  const bibliographyWhen = markdownWhen + ' && ((resourceScheme == file && !remoteName) || resourceScheme == vscode-remote) && !isInDiffEditor';
 
   // Helper to get Manuscript Markdown-related toolbar entries
   const getManuscriptMarkdownToolbarEntries = (packageJson: any) => {
@@ -23,7 +26,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
     
     return editorTitleMenu.filter((entry: any) => {
       // Only include entries with the markdown-editor when clause
-      if (entry.when !== 'editorLangId == markdown && !isInDiffEditor' && entry.when !== bibliographyWhen) {
+      if (entry.when !== toolbarWhen && entry.when !== bibliographyWhen) {
         return false;
       }
       // Check if it's a Manuscript Markdown command
@@ -48,8 +51,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
    * Validates: Requirements 1.1, 1.3, 1.4, 2.1, 2.3, 2.4
    * 
    * For any toolbar button entry in the editor/title menu, the when clause should be
-   * editorLangId == markdown && !isInDiffEditor to ensure buttons appear only in
-   * markdown files outside diff editor mode.
+   * restricted to supported Markdown editors outside diff editor mode.
    */
   describe('Property 1: Toolbar button visibility configuration', () => {
     it('should validate when clause for all Manuscript Markdown toolbar entries', () => {
@@ -67,7 +69,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
               expect(entry.when).toBeDefined();
               expect(entry.when).toBe(entry.submenu === 'markdown.bibliography'
                 ? bibliographyWhen
-                : 'editorLangId == markdown && !isInDiffEditor');
+                : toolbarWhen);
             }
             
             return true;
@@ -94,7 +96,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
       expect(exportSubmenu).toBeDefined();
       
       // Verify when clauses
-      const expectedWhen = 'editorLangId == markdown && !isInDiffEditor';
+      const expectedWhen = toolbarWhen;
       expect(formattingSubmenu.when).toBe(expectedWhen);
       expect(annotationsSubmenu.when).toBe(expectedWhen);
     });
@@ -282,7 +284,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
         const menuEntry = submenu.find((entry: any) => entry.command === commandId);
 
         expect(command?.title).toBe(setting.label);
-        expect(menuEntry?.when).toBe('editorLangId == markdown');
+        expect(menuEntry?.when).toBe(markdownWhen);
       }
 
       // The submenus may also carry non-setting commands (Sync Bibliography

@@ -4,6 +4,7 @@ import { documentEmbeds } from '../embed-link-provider';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
+import { isMarkdownLanguageId } from '../markdown-language';
 import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES } from '../embed-preprocess';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
@@ -1176,7 +1177,7 @@ function extractWorkspaceRoots(params: InitializeParams): string[] {
 }
 
 function isMarkdownUri(uri: string, languageId?: string): boolean {
-	if (languageId === 'markdown') {
+	if (isMarkdownLanguageId(languageId)) {
 		return true;
 	}
 	return uri.toLowerCase().endsWith('.md');

@@ -222,7 +222,7 @@ describe('Word Count Property Tests', () => {
   // Feature: word-count-status-bar, Property 2: Text document detection
   // Validates: Requirements 1.7
   describe('Property 2: Text document detection', () => {
-    it('should return true if and only if languageId is "markdown" or "plaintext"', () => {
+    it('should return true if and only if the language is supported Markdown or plaintext', () => {
       fc.assert(
         fc.property(
           fc.string({ minLength: 1, maxLength: 20 }),
@@ -231,8 +231,7 @@ describe('Word Count Property Tests', () => {
             const mockDocument = { languageId } as any;
             const result = isTextDocument(mockDocument);
             
-            // Should return true only for "markdown" or "plaintext"
-            const expected = languageId === "markdown" || languageId === "plaintext";
+            const expected = ['markdown', 'python-markdown', 'plaintext'].includes(languageId);
             return result === expected;
           }
         ),
@@ -245,6 +244,7 @@ describe('Word Count Property Tests', () => {
         fc.property(
           fc.constantFrom(
             'markdown',
+            'python-markdown',
             'plaintext',
             'typescript',
             'javascript',
@@ -269,8 +269,7 @@ describe('Word Count Property Tests', () => {
             const mockDocument = { languageId } as any;
             const result = isTextDocument(mockDocument);
             
-            // Should return true only for "markdown" or "plaintext"
-            const expected = languageId === "markdown" || languageId === "plaintext";
+            const expected = ['markdown', 'python-markdown', 'plaintext'].includes(languageId);
             return result === expected;
           }
         ),

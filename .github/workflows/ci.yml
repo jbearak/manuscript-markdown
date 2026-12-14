@@ -34,7 +34,7 @@ jobs:
               - 'test/**'
               - '.vscodeignore'
               - 'language-configuration.json'
-              - 'snippets.json'
+              - 'manuscript-markdown.code-snippets'
               - 'syntaxes/**'
               - 'media/**'
               - '.github/actions/setup/**'

@@ -376,7 +376,7 @@ describe('Syntax grammar comment closer', () => {
 
   it('is injected into markdown', () => {
     const entry = packageJson.contributes.grammars.find((g: { path: string }) => g.path === './syntaxes/manuscript-markdown-comment-closer.json');
-    expect(entry).toEqual({ path: './syntaxes/manuscript-markdown-comment-closer.json', scopeName: closer.scopeName, injectTo: ['text.html.markdown'] });
+    expect(entry).toEqual({ path: './syntaxes/manuscript-markdown-comment-closer.json', scopeName: closer.scopeName, injectTo: ['text.html.markdown', 'text.html.markdown.python'] });
   });
 
   // and in an indented code block or an HTML comment, which the main
