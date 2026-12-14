@@ -12,14 +12,15 @@ import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-
 import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
-import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlPieceAt } from './html-table-parser';
+import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
+import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination.mjs';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, referencesInChange } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
@@ -195,6 +196,7 @@ export interface MdRun {
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
   imageSource?: string | ((folder?: string) => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
+  imageFolder?: string;
   diagram?: { svg: string; scene: Scene; size?: DiagramSize }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
@@ -207,7 +209,39 @@ export interface MdRun {
  *  each use of a reference image holds its definition's URL and title, so
  *  making it at each, before export knows it needs it, took gigabytes */
 export function imageSourceText(run: MdRun): string | undefined {
-  return typeof run.imageSource === 'function' ? run.imageSource() : run.imageSource;
+  const text = typeof run.imageSource === 'function' ? run.imageSource() : run.imageSource;
+  return text && run.imageFolder ? imageWithFolder(text, run.imageFolder) : text;
+}
+
+/** A missing picture stays relative to the parent if import has to
+ * keep the section inline. Remove only the folder prefix on a successful
+ * split, preserving the original URL spelling, title and attributes. */
+export function imageWithFolder(source: string, folder: string, remove = false): string {
+  let at: number;
+  let destination: string;
+  if (source.startsWith('<')) {
+    const src = htmlAttribute(source, 'src');
+    if (!src) return source;
+    const leading = /^[^=]*=\s*["']?/.exec(source.slice(src.start, src.end));
+    if (!leading) return source;
+    at = src.start + leading[0].length;
+    destination = src.value;
+  } else {
+    const end = imageLabelEnd(source);
+    if (end < 0 || source[end + 1] !== '(') return source;
+    const start = end + 2 + /^\s*/.exec(source.slice(end + 2))![0].length;
+    at = source[start] === '<' ? start + 1 : start;
+    destination = parseLinkDestination(source, start, source.length).str;
+  }
+  const prefix = folder.split('/').map(encodeURIComponent).join('/').replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16)) + '/';
+  const path = source.slice(at);
+  if (remove && path.startsWith(prefix)) return source.slice(0, at) + path.slice(prefix.length);
+  // An entity or URL escape can stand for a slash or scheme delimiter.
+  // Classify the path as export reads it, but edit only the raw prefix.
+  if (/^[)>]/.test(path) || /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(imageFilePath(destination || path))) return source;
+  // Word moved this picture to a different section. Reach the parent
+  // from its new folder without rewriting the URL, title or attributes.
+  return source.slice(0, at) + (remove ? '../'.repeat(folder.split('/').length) : prefix) + path;
 }
 
 /** An image's Markdown: as written, or for a reference, inline, with its
@@ -322,6 +356,7 @@ type CriticTokenType = 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_high
 
 interface ManuscriptToken extends Token {
   criticType?: CriticTokenType;
+  references?: Record<string, unknown>;
   oldText?: string;
   newText?: string;
   author?: string;
@@ -462,6 +497,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     token.markup = state.src.slice(start, span.contentStart);
     token.content = content;
     token.criticType = type;
+    token.references = state.env.references;
 
     if (span.kind === 'substitution') {
       const sepPos = content.indexOf('~>');
@@ -1386,10 +1422,10 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
 }
 
 /** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
-function parseCriticInnerRuns(content: string): MdRun[] {
+function parseCriticInnerRuns(content: string, references?: Record<string, unknown>): MdRun[] {
   if (!content) return [];
   const md = getCriticInnerMarkdownIt();
-  const tokens = md.parseInline(content, {});
+  const tokens = md.parseInline(content, { references: referencesInChange(content, references) });
   return normalizeCriticInnerRuns(convertInlineTokens(tokens));
 }
 
@@ -3906,8 +3942,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
             type: 'critic_sub',
             text: oldText,
             newText,
-            oldRuns: parseCriticInnerRuns(oldText),
-            newRuns: parseCriticInnerRuns(newText),
+            oldRuns: parseCriticInnerRuns(oldText, token.references),
+            newRuns: parseCriticInnerRuns(newText, token.references),
             ...formatStack,
             href: currentHref
           });
@@ -3954,7 +3990,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           runs.push({
             type: criticType,
             text,
-            innerRuns: parseCriticInnerRuns(text),
+            innerRuns: parseCriticInnerRuns(text, token.references),
             author: token.author,
             date: token.date,
             highlight: innerHighlight,
@@ -4056,10 +4092,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         break;
 
       case 'image': {
-        // markdown-it URL-encodes destinations, including literal path spaces.
-        const encodedSrc = token.attrGet?.('src') || '';
-        let src = encodedSrc;
-        try { src = decodeURIComponent(encodedSrc); } catch { /* Keep malformed escapes literal. */ }
+        const src = imageFilePath(token.attrGet?.('src') || '');
         // Its text, a soft break a space as in a paragraph and a hard break
         // a line break
         const alt = token.children?.map(child => child.type === 'softbreak' ? ' '
@@ -4497,15 +4530,22 @@ export function decodeXmlText(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/** Markdown and HTML both use URLs, including when import has moved a
+ * picture to another folder. Decode once, only for the file lookup. */
+function imageFilePath(src: string): string {
+  try { return decodeURIComponent(src); }
+  catch { return src; } // Keep malformed escapes literal.
+}
+
 /** Read a single tag's own attributes, as for table cells. An apostrophe
  *  in double quotes is text, and data-src or a title containing "width="
  *  specifies neither the image's path nor its size. */
 function htmlImageRun(tag: string): MdRun | undefined {
   const attrs = tag.slice(4, tag.endsWith('/>') ? -2 : -1);
-  const imageSrc = extractAttr(attrs, 'src');
-  if (!imageSrc) return undefined;
+  const src = extractAttr(attrs, 'src');
+  if (!src) return undefined;
   return {
-    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc,
+    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc: imageFilePath(src),
     imageAlt: extractAttr(attrs, 'alt') ?? '',
     imageWidth: parseImageDimension(extractAttr(attrs, 'width') ?? ''),
     imageHeight: parseImageDimension(extractAttr(attrs, 'height') ?? ''),

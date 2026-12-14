@@ -127,7 +127,13 @@ export function wordSectionPaths(tokens: MdToken[], folderAt: (line: number) => 
       if (run.imageSrc) {
         run.imageSrc = relativeTo(folder, run.imageSrc, false);
         const source = run.imageSource;
-        if (folder && typeof source === 'function') run.imageSource = () => source(folder);
+        // Missing images travel as hidden Markdown. A reference's URL
+        // already uses the parent's base. For a file outside the output
+        // tree import can only keep that URL inline.
+        if (folder && source && !(typeof source === 'function' && (folder === '..' || folder.startsWith('../')))) {
+          run.imageFolder = folder;
+          if (typeof source === 'function') run.imageSource = () => source(folder);
+        }
       }
       if (run.href) run.href = relativeTo(folder, run.href, true);
       if (run.innerRuns) visit(run.innerRuns, folder);

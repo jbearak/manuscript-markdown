@@ -202,6 +202,217 @@ describe('section boundaries', () => {
     expect(result.markdown).not.toContain('mm-section');
   });
 
+  test.each(['../parts', 'parts'])('inline recovery keeps the data from %s, even beside a different CSV of the same name', async folder => {
+    const doc = manuscript({
+      [folder + '/results.md']: '<!-- embed: counts.csv -->\n',
+      [folder + '/counts.csv']: 'Patients\n42\n',
+      'counts.csv': 'Patients\n7\n',
+    });
+    let { docx } = await doc.export('<!-- include: ' + folder + '/results.md -->\n');
+    if (folder === 'parts') {
+      const zip = await JSZip.loadAsync(docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      const at = xml.indexOf('/mm-section-');
+      zip.file('word/document.xml', xml.slice(0, xml.lastIndexOf('<w:p ', at)) + xml.slice(xml.indexOf('</w:p>', at) + 6));
+      docx = await zip.generateAsync({ type: 'uint8array' });
+    }
+    const back = await convertDocx(docx);
+    expect(back.warnings.join(' ')).toContain('inline');
+    expect(back.markdownFiles).toBeUndefined();
+    expect(back.markdown).toContain('<!-- embed: ' + folder + '/counts.csv -->');
+    expect(doc.preview(back.markdown)).toContain('<td>42</td>');
+    const next = await JSZip.loadAsync((await doc.export(back.markdown)).docx);
+    expect(await next.file('word/document.xml')!.async('string')).toContain('>42</w:t>');
+  });
+
+  test('older sections recovered inline keep the Word table when its source folder is unknown', async () => {
+    const doc = manuscript({ '../parts/results.md': '<!-- embed: n.csv -->', '../parts/n.csv': 'N\n42' });
+    const zip = await JSZip.loadAsync((await doc.export('<!-- include: ../parts/results.md -->')).docx);
+    const props = await zip.file('docProps/custom.xml')!.async('string');
+    zip.file('docProps/custom.xml', props.replace('"parentPaths"', '"oldProperty"'));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown).toContain('42');
+    expect(back.markdown).not.toContain('embed:');
+    expect(back.warnings.join(' ')).toContain('Word contents');
+  });
+
+  test('a blocked alternate name restores parent-relative links, captions and quoted table paths', async () => {
+    const doc = manuscript({
+      'my parts/part.md': '[Study](source.md)\n\n| Sample |\n|---|\n| 2 |\n\n: [Caption](info.md) {#tbl-data}\n\n<!-- embed: "counts.csv" headers=1 -->\n',
+      'my parts/counts.csv': 'Name\nJane\n',
+    });
+    const { docx } = await doc.export('<!-- include: "my parts/part.md" -->');
+    const back = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: file => file.endsWith('.imported.md') ? 'blocked' : false });
+    expect(back.markdownFiles).toBeUndefined();
+    expect(back.markdown).toContain('[Study](my%20parts/source.md)');
+    expect(back.markdown).toContain('[Caption](my%20parts/info.md)');
+    expect(back.markdown).toContain('<!-- embed: "my parts/counts.csv" headers=1 -->');
+  });
+
+  test('moving a Word table between sections keeps its CSV, even if both folders have a counts.csv', async () => {
+    const parent = '<!-- include: first/report.md -->\n\n<!-- include: second/intro.md -->\n';
+    const files = {
+      'first/report.md': 'First section.\n\n<!-- embed: counts.csv -->\n', 'first/counts.csv': 'Patients\n42\n',
+      'second/intro.md': 'Other section.\n', 'second/counts.csv': 'Patients\n7\n',
+    };
+    const zip = await JSZip.loadAsync((await manuscript(files).export(parent)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const table = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    const moved = xml.replace(table, '');
+    const at = moved.indexOf('</w:p>', moved.indexOf('Other section.')) + 6;
+    zip.file('word/document.xml', moved.slice(0, at) + table + moved.slice(at));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdownFiles?.get('second/intro.md')).toContain('<!-- embed: ../first/counts.csv -->');
+    expect(manuscript({ ...files, ...Object.fromEntries(back.markdownFiles!) }).preview(back.markdown)).toContain('<td>42</td>');
+  });
+
+  test('an unresolved include or picture recovered inline cannot pick up the parent’s unrelated files', async () => {
+    const section = '<!-- include: missing.md -->\n\n![Pic](photo.png "Photo")\n\n<img src="image.png">\n\n![Map][m]\n\n[m]: map.png\n';
+    const doc = manuscript({ '../parts/a.md': section, 'missing.md': 'Wrong paper.' });
+    const back = await convertDocx((await doc.export('<!-- include: ../parts/a.md -->')).docx);
+    expect(back.markdown).toContain('<!-- include: ../parts/missing.md -->');
+    const html = doc.preview(back.markdown);
+    expect(html).not.toContain('Wrong paper.');
+    for (const name of ['photo', 'image', 'map']) expect(html).toContain('src="../parts/' + name + '.png"');
+    const local = manuscript({ 'parts/a.md': section });
+    const restored = await convertDocx((await local.export('<!-- include: parts/a.md -->')).docx);
+    expect(restored.markdownFiles?.get('parts/a.md')).toBe(section.replace('![Map][m]\n\n[m]: map.png', '![Map](map.png)'));
+  });
+
+  test('encoded absolute image paths keep their spelling on section import and inline recovery', async () => {
+    const images = [
+      '<img src="&#47;plots/missing.png">',
+      '![Plot](&#47;plots/missing.png "Title")',
+      '<img src="https&#58;//example.org/plot.png">',
+      '![Plot](<%2Fplots/missing picture.png> "100%")',
+    ];
+    const section = [...images, '![Local](%29plot.png)', '<img src="plot.png">'].join('\n\n') + '\n';
+    const doc = manuscript({ 'parts/a.md': section });
+    const { docx } = await doc.export('<!-- include: parts/a.md -->');
+    expect((await convertDocx(docx)).markdownFiles?.get('parts/a.md')).toBe(section);
+    const inline = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: () => 'blocked' });
+    expect(inline.markdown.trim()).toBe([...images, '![Local](parts/%29plot.png)', '<img src="parts/plot.png">'].join('\n\n'));
+  });
+
+  test('moving unresolved includes and pictures in Word keeps them relative to their original folder', async () => {
+    const parent = '<!-- include: "my parts/a.md" -->\n\n<!-- include: other/sub/b.md -->\n';
+    const files = {
+      'my parts/a.md': 'First.\n\n<!-- include: missing.md -->\n\n![Pic](missing.png "Photo")\n\n<img src="missing.jpg">\n',
+      'other/sub/b.md': 'Second.\n',
+    };
+    const zip = await JSZip.loadAsync((await manuscript(files).export(parent)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const paragraphs = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!;
+    const moved = paragraphs.filter(p => p.includes('missing.')).join('');
+    const rest = xml.replace(moved, '');
+    const at = rest.indexOf('</w:p>', rest.indexOf('Second.')) + 6;
+    zip.file('word/document.xml', rest.slice(0, at) + moved + rest.slice(at));
+    const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const file = back.markdownFiles?.get('other/sub/b.md');
+    expect(file).toContain('<!-- include: ../../my parts/missing.md -->');
+    expect(file).toContain('![Pic](../../my%20parts/missing.png "Photo")');
+    expect(file).toContain('<img src="../../my%20parts/missing.jpg">');
+    const next = manuscript({ ...Object.fromEntries(back.markdownFiles!), 'my parts/missing.md': 'Now available.' });
+    expect(next.preview(back.markdown)).toContain('Now available.');
+    expect((await next.export(back.markdown)).warnings).toEqual([
+      'Image not found: my parts/missing.png', 'Image not found: my parts/missing.jpg',
+    ]);
+  });
+
+  test.each(['++', '--'])('a tracked %s paragraph break stays in the section that ends with it', async sign => {
+    const parent = '<!-- include: parts/a.md -->\n\n<!-- include: b.md -->\n';
+    const files = { 'parts/a.md': '[Methods](../notes/n.md)\n', 'b.md': '{' + sign + 'Final words.\n\n' + sign + '}\n' };
+    const back = await convertDocx((await manuscript(files).export(parent)).docx);
+    expect(back.warnings).toEqual([]);
+    expect(back.markdown).toBe(parent);
+    expect(Object.fromEntries(back.markdownFiles!)).toEqual(files);
+  });
+
+  test.each(['++', '--', '==', '~~'])('a %s span around an included paragraph keeps section markers out of the text', async sign => {
+    const include = '<!-- include: parts/intro.md -->';
+    const source = '{' + sign + 'Before.\n\n' + include + '\n\nAfter.' + (sign === '~~' ? '~>New.' : '') + sign + '}\n';
+    const doc = manuscript({ 'parts/intro.md': 'Section text.\n' });
+    const { docx } = await doc.export(source);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const markers = xml.match(/<w:r\b[^>]*>[\s\S]*?<\/w:r>/g)!.filter(run => run.includes('mm-section-'));
+    expect(markers).toHaveLength(2);
+    for (const marker of markers) expect(marker).toContain('<w:vanish');
+    const back = await convertDocx(docx);
+    expect(back.warnings).toEqual([]);
+    expect(back.markdown).toContain(include);
+    expect(back.markdownFiles?.get('parts/intro.md')).toContain('Section text.');
+    const html = manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown);
+    const tag = sign === '++' ? 'ins' : sign === '==' ? 'mark' : 'del';
+    expect(html).toContain('Section text.</' + tag + '>');
+    if (sign === '~~') expect(html).toContain('New.</ins>');
+  });
+
+  test('a comment crossing files keeps a single range around the entire selection and a section-local link', async () => {
+    const parent = '{#1}Other.{/1}{#1>>Earlier<<}\n\n{==Start.\n\n<!-- include: parts/a.md -->\n\nEnd.==}{>>Check<<}\n';
+    const doc = manuscript({ 'parts/a.md': '[Study](study.md).\n' });
+    const { docx } = await doc.export(parent);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.lastIndexOf('<w:commentRangeStart')).toBeLessThan(xml.indexOf('>Start.<'));
+    expect(xml.lastIndexOf('<w:commentRangeEnd')).toBeGreaterThan(xml.indexOf('>End.<'));
+    const back = await convertDocx(docx);
+    expect(back.markdownFiles?.get('parts/a.md')).toBe('[Study](study.md).\n');
+    for (const html of [doc.preview(parent), manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown)]) {
+      expect(html).toContain('data-comment="Earlier"');
+      expect(html.match(/data-comment="Check"/g)).toHaveLength(3);
+      expect(html).toContain('href="parts/study.md"');
+    }
+  });
+
+  test('a comment on just the included text leaves the hidden markers on their own lines', async () => {
+    const include = '<!-- include: parts/a.md -->';
+    const parent = '{#r}\n\n' + include + '\n\n{/r}{#r>>Check<<}\n';
+    const doc = manuscript({ 'parts/a.md': 'Observations.\n' });
+    const back = await convertDocx((await doc.export(parent)).docx);
+    expect(back.markdown).toContain(include);
+    const html = manuscript(Object.fromEntries(back.markdownFiles!)).preview(back.markdown);
+    expect(html).toContain('data-comment="Check">Observations.');
+  });
+
+  test('a change across files tracks the prose and keeps headings, references, notes and embedded tables intact', async () => {
+    const parent = '[g]: guide.md\n\n{++Before.\n\n<!-- include: parts/a.md -->\n\nAfter.++}\n';
+    const section = '# Results #\n\nSee [Guide][g] and [local][l].[^1]\n\n<!-- embed: data.csv -->\n\n[l]: guide.md\n\n[^1]: Note text.\n';
+    const doc = manuscript({ 'parts/a.md': section, 'parts/data.csv': 'Patients\n42\n' });
+    const { docx } = await doc.export(parent);
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:tbl>');
+    expect(xml).not.toContain('&lt;table data-embed-idx');
+    const back = await convertDocx(docx);
+    expect(back.warnings).toEqual([]);
+    const file = back.markdownFiles?.get('parts/a.md');
+    expect(file).toContain('# {++Results++}');
+    expect(file).toContain('[Guide](../guide.md) and [local](guide.md)');
+    expect(file).toContain('<!-- embed: data.csv -->');
+    expect(file).toContain('[^1]: Note text.');
+    const next = manuscript({ ...Object.fromEntries(back.markdownFiles!), 'parts/data.csv': 'Patients\n42\n' });
+    for (const html of [doc.preview(parent), next.preview(back.markdown)]) {
+      expect(html).toContain('<h1><ins');
+      expect(html).toContain('href="guide.md">Guide</a>');
+      expect(html).toContain('href="parts/guide.md">local</a>');
+      expect(html).toContain('<td>42</td>');
+      expect(html).toContain('Note text.');
+    }
+  });
+
+  test('a quoted link definition cannot swallow a tracked note when resolving section links', async () => {
+    const parent = '[g]: guide.md\n\n> [^n]: https://example.org\n\n{++Start.\n\n<!-- include: parts/a.md -->\n\nEnd.++}\n\nOutside [link][^n].\n';
+    const doc = manuscript({ 'parts/a.md': '[Guide][g] and [see @doe][^n].\n\n[^n]: Study note.\n' });
+    const preview = doc.preview(parent);
+    expect(preview).toContain('Study note.');
+    expect(preview).toContain('href="guide.md">Guide</a>');
+    expect(preview).toContain('href="https://example.org">link</a>');
+    const back = await convertDocx((await doc.export(parent)).docx);
+    const file = back.markdownFiles?.get('parts/a.md');
+    expect(file).toContain('[Guide](../guide.md)');
+    expect(file).toContain('[^n]: Study note.');
+    expect(back.markdown).toContain('Outside [link](https://example.org).');
+  });
+
   test.each(['[^a]: ', '[^a]: Before.\n\n    '])('imports a section inside a note after %j', async prefix => {
     const doc = manuscript({ 'note.md': 'A note.\n\nMore.' });
     const source = 'Read[^a].\n\n' + prefix + '<!-- embed: note.md -->\n';
@@ -345,6 +556,26 @@ test('an alternate section name leaves room for a directory needed by a later se
   const back = await convertDocx((await doc.export(parent)).docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'intro.md' });
   expect(back.markdown).toBe(parent.replace('intro.md', 'intro.imported-2.md'));
   expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'First.\n', 'intro.imported.md/note.md': 'Later.\n' });
+});
+
+test('an alternate filename never combines two distinct files with the same contents', async () => {
+  const doc = manuscript({ 'intro.md': 'Same.', 'intro.imported.md': 'Same.' });
+  const parent = '<!-- include: intro.md -->\n\n<!-- include: intro.imported.md -->\n';
+  const back = await convertDocx((await doc.export(parent)).docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'intro.md' });
+  expect(back.markdown).toBe(parent.replace('intro.md', 'intro.imported-2.md'));
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'Same.\n', 'intro.imported.md': 'Same.\n' });
+});
+
+test('a repeated file shares one portable name and reports the conflict only once', async () => {
+  const doc = manuscript({ 'parts\\a.md': 'Text.\n' });
+  const parent = '<!-- include: parts\\a.md -->\n\n<!-- embed: parts\\a.md -->\n';
+  const { docx } = await doc.export(parent);
+  const back = await convertDocx(docx);
+  expect(back.markdown).toBe(parent.replaceAll('\\', '/'));
+  expect(back.markdownFiles?.get('parts/a.md')).toBe('Text.\n');
+  const conflict = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'parts/a.md' });
+  expect(conflict.warnings).toHaveLength(1);
+  expect(conflict.markdownFiles?.size).toBe(1);
 });
 
 test('a failed parent write reports the section files already saved', async () => {
@@ -509,6 +740,44 @@ test('a note added in Word stays with the edited section and a shared definition
   const result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
   expect(result.markdown).toBe(parent);
   expect(result.markdownFiles?.get('intro.md')).toMatch(/^A fact\.\[\^shared\]\[\^(\d+)\]\n\n\[\^\1\]: Added in Word\.\n$/);
+});
+
+test.each(['', '\n[^2]: Unused note.\n'])('a new Word note before a numeric note stays in its section, with unused definitions %j', async unused => {
+  const results = 'Last.[^1]\n\n[^1]: Original note.\n';
+  const doc = manuscript({ 'intro.md': 'First.\n', 'results.md': results + unused });
+  const parent = '<!-- include: intro.md -->\n\n<!-- include: results.md -->\n';
+  const zip = await JSZip.loadAsync((await doc.export(parent)).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace('First.</w:t></w:r>', 'First.</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r>'));
+  const notes = await zip.file('word/footnotes.xml')!.async('string');
+  zip.file('word/footnotes.xml', notes.replace('</w:footnotes>',
+    '<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Added in Word.</w:t></w:r></w:p></w:footnote></w:footnotes>'));
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.markdownFiles?.get('intro.md')).toBe('First.[^2]\n\n[^2]: Added in Word.\n');
+  expect(back.markdownFiles?.get('results.md')).toBe(results);
+});
+
+test('duplicate note labels warn and the winning definition stays with the file that supplied it', async () => {
+  const parent = 'Parent.[^1]\n\n<!-- include: child.md -->\n\n[^1]: Parent note.\n';
+  const doc = manuscript({ 'child.md': 'Child.[^1]\n\n[^1]: Child note.\n' });
+  const { docx, warnings } = await doc.export(parent);
+  expect(warnings.join(' ')).toContain('[^1]');
+  const back = await convertDocx(docx);
+  expect(back.markdown).toBe(parent);
+  expect(back.markdownFiles?.get('child.md')).toBe('Child.[^1]\n');
+});
+
+test.each([
+  ['Same', 'Same', false],
+  ['Same {>>Reply<<}', 'Same {>>Reply<<}', false],
+  ['One', 'Two', true],
+  ['@A | Same', '@B | Same', true],
+  ['@A (2025-01-01) | Same', '@A (2025-01-02) | Same', true],
+  ['Same {>>First<<}', 'Same {>>Second<<}', true],
+] as const)('comment ID 1 in two sections with %j and %j warns only for different bodies', async (a, b, warn) => {
+  const doc = manuscript({ 'a.md': '{#1}First{/1}.{#1>>' + a + '<<}\n', 'b.md': '{#1}Second{/1}.{#1>>' + b + '<<}\n' });
+  const { warnings } = await doc.export('<!-- include: a.md -->\n\n<!-- include: b.md -->');
+  expect(warnings.filter(message => message.includes('comment ID 1'))).toHaveLength(warn ? 1 : 0);
 });
 
 test('a file included in a note resolves its own links and still reads as a note if properties are lost', async () => {

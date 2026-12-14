@@ -41,7 +41,7 @@ import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitation
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt } from '../inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange } from '../inline-syntax';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
@@ -1085,7 +1085,9 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
       state.md.inline.tokenize(inner);
       for (const rule of state.md.inline.ruler2.getRules('')) rule(inner);
     } else {
-      state.md.inline.parse(content, state.md, state.env, childTokens);
+      const references = referencesInChange(content, state.env.references);
+      const inner = references === state.env.references ? state.env : { ...state.env, references };
+      state.md.inline.parse(content, state.md, inner, childTokens);
     }
   } finally {
     if (previousSourceBase === undefined) delete env.manuscriptInlineSourceBase;

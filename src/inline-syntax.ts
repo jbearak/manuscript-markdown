@@ -6,6 +6,7 @@
 // one thing in the preview and wrote another to Word, so neither side reads
 // these spans any other way (see syntax-parity.test.ts).
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import { isCaptionLabelId } from './captions';
 import { citationEnd, crossRefAt, type CrossRefSource } from './citation-syntax';
 import { criticCloserSearchOf } from './critic-markup';
@@ -43,6 +44,22 @@ export function footnoteRefAt(src: string, start: number, max = src.length): { l
   const end = idEnd(src, start + 2, max);
   if (end >= max || end === start + 2 || src[end] !== ']') return undefined;
   return { label: src.slice(start + 2, end), end: end + 1 };
+}
+
+/** A tracked change can use the paper's reference links. Keep its notes
+ * as notes even when a blockquote defines a link named ^n, which would
+ * turn [text][^n] into a single link before the note reader sees it.
+ * Shadow just those labels for this change, without copying every link. */
+export function referencesInChange(src: string, references?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!references) return;
+  let local: Record<string, unknown> | undefined;
+  for (let at = src.indexOf('[^'); at !== -1; at = src.indexOf('[^', at + 2)) {
+    const note = footnoteRefAt(src, at);
+    if (!note) continue;
+    const key = normalizeReference('^' + note.label);
+    if (references[key]) (local ??= Object.create(references))[key] = undefined;
+  }
+  return local ?? references;
 }
 
 /** The CriticMarkup span, range marker or comment body with an ID at
