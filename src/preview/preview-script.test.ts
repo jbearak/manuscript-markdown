@@ -11,8 +11,19 @@ const SCRIPT = readFileSync(join(import.meta.dir, '../../media/manuscript-markdo
 function page(body: string) {
   const { window, document } = parseHTML('<html><body>' + body + '</body></html>');
   const raf = (cb: () => void) => setTimeout(cb, 0);
-  new Function('window', 'document', 'MutationObserver', 'requestAnimationFrame', SCRIPT)(window, document, window.MutationObserver, raf);
+  // Run pending dismissals on demand, without sleeping through the hover delay.
+  const timers = new Set<() => void>();
+  const schedule = (cb: () => void) => { timers.add(cb); return cb; };
+  const runTimers = () => { for (const cb of timers) cb(); timers.clear(); };
+  new Function('window', 'document', 'MutationObserver', 'requestAnimationFrame', 'setTimeout', 'clearTimeout', SCRIPT)(
+    window, document, window.MutationObserver, raf, schedule, (cb: () => void) => timers.delete(cb));
   const hover = (selector: string) => document.querySelector(selector)!.dispatchEvent(new window.Event('mouseover', { bubbles: true }));
+  const move = (from: string, to: string) => {
+    document.querySelector(from)!.dispatchEvent(Object.assign(new window.Event('mouseout', { bubbles: true }), {
+      relatedTarget: document.querySelector(to),
+    }));
+    hover(to);
+  };
   const shown = (selector: string) => {
     const el = document.querySelector(selector) as HTMLElement | null;
     return el && el.style.display !== 'none' ? el.textContent ?? '' : undefined;
@@ -31,7 +42,7 @@ function page(body: string) {
     document.querySelector(selector)!.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { window, document, hover, click, focused: () => focused, scrolledTo, tooltip: () => shown('.manuscript-markdown-tooltip'), popup: () => shown('.manuscript-markdown-citation-hover'), menu: () => shown('.manuscript-markdown-footnote-menu') };
+  return { window, document, hover, move, click, runTimers, focused: () => focused, scrolledTo, tooltip: () => shown('.manuscript-markdown-tooltip'), popup: () => shown('.manuscript-markdown-citation-hover'), menu: () => shown('.manuscript-markdown-footnote-menu') };
 }
 
 // A note with two references, as the plugin writes them (see preview-footnotes.ts)
@@ -44,6 +55,8 @@ const NOTES = '<p>First claim<sup class="manuscript-markdown-footnote-ref" id="m
   + '</section>';
 
 const POPUP = '<span class="manuscript-markdown-citation-popup"><span class="manuscript-markdown-citation-item">Doe, J. (2019). A book.</span></span>';
+const COMMENTED_NOTE = '<p><mark data-comment="Check the source">Claim<sup class="manuscript-markdown-footnote-ref" data-footnote="note">1</sup></mark></p>'
+  + '<div id="note"><div class="manuscript-markdown-footnote-body"><mark data-comment="Check the link"><a href="#source">Source</a></mark></div></div>';
 
 describe('preview hover script', () => {
   test('a citation popup shows the comment on a highlight of the citation', () => {
@@ -70,6 +83,43 @@ describe('preview hover script', () => {
     const p = page('<p><mark data-comment="Plain note">text</mark></p>');
     p.hover('mark');
     expect(p.tooltip()).toBe('Plain note');
+  });
+
+  test('the pointer can cross the gap to a comment and leave it again', () => {
+    const p = page('<p><mark data-comment="Plain note">text</mark></p>');
+    const tooltip = p.document.querySelector('.manuscript-markdown-tooltip') as HTMLElement;
+    p.hover('mark');
+    p.move('mark', 'p');
+    expect(p.tooltip()).toBe('Plain note');
+    expect(tooltip.style.pointerEvents).not.toBe('none');
+    p.move('p', '.manuscript-markdown-tooltip');
+    p.runTimers();
+    expect(p.tooltip()).toBe('Plain note');
+    p.move('.manuscript-markdown-tooltip', 'p');
+    p.runTimers();
+    expect(p.tooltip()).toBeUndefined();
+  });
+
+  test('the pointer can cross a commented highlight to reach its footnote popup', () => {
+    const p = page(COMMENTED_NOTE);
+    p.hover('sup');
+    p.move('sup', 'mark');
+    p.move('mark', '.manuscript-markdown-citation-hover');
+    p.runTimers();
+    expect(p.popup()).toContain('Source');
+    expect(p.tooltip()).toBeUndefined();
+  });
+
+  test('following a link in a note closes the comment on the link too', () => {
+    const p = page(COMMENTED_NOTE);
+    const link = '.manuscript-markdown-citation-hover a';
+    p.hover('sup');
+    p.move('sup', link);
+    expect(p.tooltip()).toBe('Check the link');
+    p.click(link);
+    p.runTimers();
+    expect(p.popup()).toBeUndefined();
+    expect(p.tooltip()).toBeUndefined();
   });
 });
 
