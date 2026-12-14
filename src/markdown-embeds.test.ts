@@ -279,6 +279,21 @@ describe('section boundaries', () => {
     expect(restored.markdownFiles?.get('parts/a.md')).toBe(section.replace('![Map][m]\n\n[m]: map.png', '![Map](map.png)'));
   });
 
+  test('encoded absolute image paths keep their spelling on section import and inline recovery', async () => {
+    const images = [
+      '<img src="&#47;plots/missing.png">',
+      '![Plot](&#47;plots/missing.png "Title")',
+      '<img src="https&#58;//example.org/plot.png">',
+      '![Plot](<%2Fplots/missing picture.png> "100%")',
+    ];
+    const section = [...images, '![Local](%29plot.png)', '<img src="plot.png">'].join('\n\n') + '\n';
+    const doc = manuscript({ 'parts/a.md': section });
+    const { docx } = await doc.export('<!-- include: parts/a.md -->');
+    expect((await convertDocx(docx)).markdownFiles?.get('parts/a.md')).toBe(section);
+    const inline = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: () => 'blocked' });
+    expect(inline.markdown.trim()).toBe([...images, '![Local](parts/%29plot.png)', '<img src="parts/plot.png">'].join('\n\n'));
+  });
+
   test('moving unresolved includes and pictures in Word keeps them relative to their original folder', async () => {
     const parent = '<!-- include: "my parts/a.md" -->\n\n<!-- include: other/sub/b.md -->\n';
     const files = {
@@ -752,10 +767,17 @@ test('duplicate note labels warn and the winning definition stays with the file 
   expect(back.markdownFiles?.get('child.md')).toBe('Child.[^1]\n');
 });
 
-test('export warns about different comment bodies with the same ID across files', async () => {
-  const doc = manuscript({ 'a.md': '{#1}First{/1}.{#1>>One<<}\n', 'b.md': '{#1}Second{/1}.{#1>>Two<<}\n' });
+test.each([
+  ['Same', 'Same', false],
+  ['Same {>>Reply<<}', 'Same {>>Reply<<}', false],
+  ['One', 'Two', true],
+  ['@A | Same', '@B | Same', true],
+  ['@A (2025-01-01) | Same', '@A (2025-01-02) | Same', true],
+  ['Same {>>First<<}', 'Same {>>Second<<}', true],
+] as const)('comment ID 1 in two sections with %j and %j warns only for different bodies', async (a, b, warn) => {
+  const doc = manuscript({ 'a.md': '{#1}First{/1}.{#1>>' + a + '<<}\n', 'b.md': '{#1}Second{/1}.{#1>>' + b + '<<}\n' });
   const { warnings } = await doc.export('<!-- include: a.md -->\n\n<!-- include: b.md -->');
-  expect(warnings.join(' ')).toContain('comment ID 1');
+  expect(warnings.filter(message => message.includes('comment ID 1'))).toHaveLength(warn ? 1 : 0);
 });
 
 test('a file included in a note resolves its own links and still reads as a note if properties are lost', async () => {

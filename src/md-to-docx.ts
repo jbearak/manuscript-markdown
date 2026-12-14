@@ -5,6 +5,7 @@ import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { dirname, resolve } from 'path';
+import { isDeepStrictEqual } from 'util';
 import type { SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
@@ -556,9 +557,9 @@ export interface DocxGenState {
   // none of, as a range in a note, whose ID registers after (see
   // addIdCommentBody)
   deferredCommentBodies?: MdRun[];
-  // The IDs of the comments' bodies in the text and its notes, without one
-  // of which a range writes nothing (see prescanCommentIds)
-  commentBodyIds?: ReadonlySet<string>;
+  // A range writes nothing without a body of its ID in the text or
+  // its notes (see prescanCommentIds).
+  commentBodiesById?: ReadonlyMap<string, MdRun>;
   relationships: Map<string, string>; // URL -> rId
   nextRId: number;
   rIdOffset: number; // reserved rIds for fixed relationships (styles, numbering, comments, theme, settings)
@@ -3476,7 +3477,7 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   // heading ID's in `# Intro {#intro}`, are of no range Word gets, and
   // write nothing, so that Word gets no range marker without its comment
   // and its other end
-  const bodies = state.commentBodyIds ?? commentBodyIdsIn(tokens);
+  const bodies = state.commentBodiesById ?? commentBodiesIn(tokens);
   // The markers of each ID, with the paragraph or cell each is in and
   // where it is among them all
   const markers = new Map<string, Array<{ run: MdRun; owner: { runs: MdRun[] }; at: number }>>();
@@ -3542,15 +3543,17 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   }
 }
 
-/** The IDs of the comments' bodies, `{#id>>...<<}`, in `tokens`, in their
- *  table cells and revisions' and highlights' text too, added to `ids` */
-function commentBodyIdsIn(tokens: MdToken[], ids = new Set<string>(), duplicates?: Set<string>): Set<string> {
+/** A multi-paragraph comment can repeat its body. Only different bodies
+ * for the same ID lose information when Word keeps the first one. */
+function commentBodiesIn(tokens: MdToken[], bodies = new Map<string, MdRun>(), conflicts?: Set<string>): Map<string, MdRun> {
   const collect = (runs: MdRun[] = []) => {
     for (const run of runs) {
       if (run.type === 'comment_body_with_id') {
         const id = run.commentId || '';
-        if (ids.has(id)) duplicates?.add(id);
-        ids.add(id);
+        const first = bodies.get(id);
+        if (!first) bodies.set(id, run);
+        else if (conflicts && (first.commentText !== run.commentText || first.author !== run.author
+          || first.date !== run.date || !isDeepStrictEqual(first.replies, run.replies))) conflicts.add(id);
       }
       collect(run.innerRuns);
       collect(run.oldRuns);
@@ -3561,7 +3564,7 @@ function commentBodyIdsIn(tokens: MdToken[], ids = new Set<string>(), duplicates
     collect(token.runs);
     for (const row of token.rows ?? []) for (const cell of row.cells) collect(cell.runs);
   }
-  return ids;
+  return bodies;
 }
 
 /**
@@ -5490,7 +5493,7 @@ export async function convertMdToDocx(
   // each its ID. All are parsed before the body is written, and before any
   // note is made, so that a comment's range in one registers before its
   // body in another, whatever their order, and a range's markers know
-  // whether a body of their ID is anywhere (see commentBodyIds).
+  // whether a body of their ID is anywhere (see commentBodiesById).
   const noteQueue = [...footnoteDefs.keys()].filter(label => firstReferences.has(label))
     .sort((a, b) => compareNoteLabels(a, b) || firstReferences.get(a)! - firstReferences.get(b)!);
   const queuedNotes = new Set(noteQueue);
@@ -5511,13 +5514,13 @@ export async function convertMdToDocx(
       }
     }
   }
-  const duplicateIds = manuscript ? new Set<string>() : undefined;
-  const commentBodyIds = commentBodyIdsIn(tokens, new Set(), duplicateIds);
-  for (const { tokens: noteBody } of parsedNotes.values()) commentBodyIdsIn(noteBody, commentBodyIds, duplicateIds);
-  for (const id of duplicateIds ?? []) {
+  const conflictingIds = manuscript ? new Set<string>() : undefined;
+  const bodies = commentBodiesIn(tokens, new Map(), conflictingIds);
+  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, bodies, conflictingIds);
+  for (const id of conflictingIds ?? []) {
     state.warnings.push('More than one comment uses comment ID ' + id + '. Give each comment a distinct ID across the paper to keep both in Word.');
   }
-  state.commentBodyIds = commentBodyIds;
+  state.commentBodiesById = bodies;
 
   // A body whose range is in a note waits for the notes' ranges, which
   // register after the body is written, so that the body's IDs, and the

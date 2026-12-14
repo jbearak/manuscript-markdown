@@ -565,7 +565,7 @@ Place a directive on its own line where the section belongs. `include:` and `emb
 
 A `.md` directive inserts the file’s body as Markdown. Preview, Word export and PDF export read the assembled document using only the parent’s YAML frontmatter. Headings keep their levels. Citations, notes, captions, cross-references, comments and tracked changes work across the assembled paper.
 
-Use distinct note labels, caption labels and comment IDs across files. Export warns if two files define the same note label or comment ID. Only the last note definition is used. Give the comments separate IDs before sharing the paper so Word keeps both.
+Use distinct note labels, caption labels and comment IDs across files. Export warns when two files define the same note label or use one ID for different comments. Only the last note definition is used. A comment spanning several paragraphs can repeat its body with the same ID.
 
 Paths are relative to the file containing the directive. Sections may include other Markdown files and data tables. A directive in frontmatter, a code example or a literal HTML block stays inactive. The preview reports missing files and circular includes at the directive. Export warns and keeps the unresolved directive for import. Nesting is limited to 32 levels and a manuscript may include up to 4,096 Markdown sections.
 

@@ -16,6 +16,7 @@ import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr,
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
+import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination.mjs';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
@@ -217,21 +218,27 @@ export function imageSourceText(run: MdRun): string | undefined {
  * split, preserving the original URL spelling, title and attributes. */
 export function imageWithFolder(source: string, folder: string, remove = false): string {
   let at: number;
+  let destination: string;
   if (source.startsWith('<')) {
     const src = htmlAttribute(source, 'src');
     if (!src) return source;
     const leading = /^[^=]*=\s*["']?/.exec(source.slice(src.start, src.end));
     if (!leading) return source;
     at = src.start + leading[0].length;
+    destination = src.value;
   } else {
     const end = imageLabelEnd(source);
     if (end < 0 || source[end + 1] !== '(') return source;
-    at = end + 2 + /^\s*<?/.exec(source.slice(end + 2))![0].length;
+    const start = end + 2 + /^\s*/.exec(source.slice(end + 2))![0].length;
+    at = source[start] === '<' ? start + 1 : start;
+    destination = parseLinkDestination(source, start, source.length).str;
   }
   const prefix = folder.split('/').map(encodeURIComponent).join('/').replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16)) + '/';
   const path = source.slice(at);
   if (remove && path.startsWith(prefix)) return source.slice(0, at) + path.slice(prefix.length);
-  if (/^(?:[a-z][a-z0-9+.-]*:|[\\/#?)>])/i.test(path)) return source;
+  // An entity or URL escape can stand for a slash or scheme delimiter.
+  // Classify the path as export reads it, but edit only the raw prefix.
+  if (/^[)>]/.test(path) || /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(imageFilePath(destination || path))) return source;
   // Word moved this picture to a different section. Reach the parent
   // from its new folder without rewriting the URL, title or attributes.
   return source.slice(0, at) + (remove ? '../'.repeat(folder.split('/').length) : prefix) + path;
