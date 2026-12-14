@@ -69,10 +69,13 @@ th.manuscript-markdown-changed::before {
   display: none;
 }
 
-/* Comment indicator for standalone comments (not associated with annotated text) */
-.manuscript-markdown-comment-indicator {
-  cursor: help;
+/* Commented text and standalone indicators share the bubble cursor.
+   A comment inside a link keeps the link's pointing hand. */
+[data-comment]:not(a[href], a[href] *) {
+  cursor: url("./comment-cursor.svg") 2 2, auto;
 }
+
+/* Comment indicator for standalone comments (not associated with annotated text) */
 .manuscript-markdown-comment-indicator::after {
   content: "\1F4AC";
   font-size: 0.7em;
@@ -82,14 +85,12 @@ th.manuscript-markdown-changed::before {
 
 /* ID-based comment range */
 .manuscript-markdown-comment-range {
-  cursor: help;
   border-bottom: 1px dotted var(--vscode-descriptionForeground);
 }
 
 /* Citation: its text as Word shows it, its popup hidden in the page, which
    the preview script shows a copy of on hover */
 .manuscript-markdown-citation {
-  cursor: help;
   border-bottom: 1px dotted color-mix(in srgb, var(--vscode-textLink-foreground, currentColor) 60%, transparent);
 }
 .manuscript-markdown-citation-popup {
@@ -308,11 +309,6 @@ th.manuscript-markdown-changed::before {
 .manuscript-markdown-bibliography-hanging .manuscript-markdown-bibliography-entry {
   padding-left: 0.5in;
   text-indent: -0.5in;
-}
-
-/* Hover cursor on any element with a comment tooltip */
-[data-comment] {
-  cursor: help;
 }
 
 /* Highlight - grey background for CriticMarkup {==text==} */

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import * as fc from 'fast-check';
+import { parseHTML } from 'linkedom';
 import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
 import { COMMENT_NOT_SHOWN, documentPathWithSource, frontmatterYamlForPreview, MAX_DOCUMENT_COMMENT_CHARS, manuscriptMarkdownPlugin } from './manuscript-markdown-plugin';
@@ -2449,6 +2450,22 @@ describe('Stylesheet declaration', () => {
     expect(cssContent).toContain('.manuscript-markdown-substitution');
     expect(cssContent).toContain('.manuscript-markdown-comment');
     expect(cssContent).toContain('.manuscript-markdown-highlight');
+  });
+
+  it('uses the bubble cursor for comments and leaves links and plain citations alone', () => {
+    const media = path.join(__dirname, '..', '..', 'media');
+    const css = fs.readFileSync(path.join(media, 'manuscript-markdown.css'), 'utf8');
+    const body = renderWithPlugin('The {==highlight==}{>>one<<} uses {#a}a range{/a}{#a>>two<<}. {>>three<<}\n\n'
+      + 'A [{==link==}{>>four<<}](#section) and [@cite].');
+    const { document } = parseHTML('<html><head><style>' + css + '</style></head><body>' + body + '</body></html>');
+    const rules = Array.from(document.querySelector('style')!.sheet!.cssRules).filter((rule): rule is CSSStyleRule => 'selectorText' in rule);
+    const bubble = rules.find(rule => rule.style.cursor?.includes('comment-cursor.svg'));
+    expect(bubble).toBeDefined();
+    expect(fs.existsSync(path.join(media, 'comment-cursor.svg'))).toBe(true);
+    const targets = [...document.querySelectorAll(bubble!.selectorText)];
+    expect(targets.map(el => el.getAttribute('data-comment'))).toEqual(['one', 'two', 'three']);
+    const citation = document.querySelector('.manuscript-markdown-citation')!;
+    expect(rules.some(rule => rule.style.cursor === 'help' && citation.matches(rule.selectorText))).toBe(false);
   });
 });
 
