@@ -340,8 +340,7 @@ async function runDocxToMd(options: CliOptions) {
   // .md is written leaves no .md without it
   assertWritableOutput(mdPath);
   if (result.bibtex) assertWritableOutput(bibPath);
-  const written = sections.write(result.markdownFiles);
-  writeOutputFile(mdPath, result.markdown);
+  const written = await sections.write(result.markdownFiles, () => writeOutputFile(mdPath, result.markdown));
   console.log(mdPath);
   for (const file of written) console.log(file);
 
@@ -381,7 +380,7 @@ async function runMdToDocx(options: CliOptions) {
 
   // Resolve bib file: --bib flag > frontmatter bibliography > auto-detect {base}.bib
   let bibtex: string | undefined;
-  let configuredBibliographyMissing = false;
+  let bibliographyFallback: string | null | undefined;
   const mdDir = path.dirname(options.inputPath);
   const inputExt = path.extname(options.inputPath);
   const inputBase = path.basename(options.inputPath, inputExt);
@@ -419,7 +418,7 @@ async function runMdToDocx(options: CliOptions) {
       if (!found) {
         // Fallback to default
         bibtex = readBibIfRegular(defaultBibPath);
-        configuredBibliographyMissing = true;
+        bibliographyFallback = bibtex === undefined ? null : path.basename(defaultBibPath);
       }
     } else {
       bibtex = readBibIfRegular(defaultBibPath);
@@ -464,7 +463,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const result = await convertMdToDocx(markdown, {
     bibtex,
-    configuredBibliographyMissing,
+    bibliographyFallback,
     authorName,
     templateDocx,
     cslCacheDir: options.cslCacheDir,

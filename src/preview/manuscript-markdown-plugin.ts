@@ -99,7 +99,7 @@ interface PreviewEnvironment {
    * must still have distinct lines, e.g. when hiding missing-key notes. */
   parentLines?: LineMap;
   folders?: SectionFolders;
-  sectionFolderAt?: (line: number) => string | undefined;
+  sectionFolderAt?: (line: number, original?: boolean) => string | undefined;
   /** Requested by the language server, which parses without embeds or moving notes. */
   gridSources?: GridSources;
   /** The language server has already extracted the notes. A definition
@@ -2932,7 +2932,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const r3 = preprocessCriticMarkupWithMap(r2.output);
     state.src = r3.output;
     env.lineMap = LineMap.chain(LineMap.chain(LineMap.chain(LineMap.chain(rNotes.map, r1.map), rNumber.map), r2.map), r3.map);
-    env.sectionFolderAt = env.folders ? line => env.folders!.get(env.lineMap!.remap(line)) : undefined;
+    env.sectionFolderAt = env.folders ? (line, original) => env.folders!.get(original ? line : env.lineMap!.remap(line)) : undefined;
   });
 
   // The frontmatter VS Code's preview reads, as YAML it can parse (see

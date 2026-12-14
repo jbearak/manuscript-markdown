@@ -1,8 +1,10 @@
 // Word edits the assembled manuscript. Split the Markdown only after
 // conversion so citations, captions, tracked changes and notes all use the
 // same document-wide numbering and the same readers as a one-file paper.
-import { dirname, join, posix, resolve } from 'path';
+import { dirname, join, posix, relative, resolve, sep } from 'path';
 import { lstatSync, mkdirSync, writeFileSync } from 'fs';
+import { readlink, realpath } from 'fs/promises';
+import { canonicalPath } from './bibliography-paths';
 import { MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, type MarkdownEmbeds } from './embed-preprocess';
 import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
@@ -227,6 +229,8 @@ export function prepareMarkdownImport(
     ?? combined(missing)(markdown);
 }
 
+const pathKey = (file: string) => file.normalize().toLowerCase();
+
 /** A repeated file with different edits gets distinct copies. */
 function splitSections(
   markdown: string, metadata: MarkdownEmbeds, markers: Map<string, Marker>, paths: Map<number, string>,
@@ -236,6 +240,11 @@ function splitSections(
   const lines = linesWithNotes(markdown, sections, markers);
   const files = new Map<string, string>();
   const names = new Set<string>();
+  // A newly chosen name such as intro.imported.md may already be the
+  // directory of a later section, even when neither exists on disk.
+  for (const file of paths.values()) {
+    for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
+  }
   const warnings: string[] = [];
   const seen = new Set<number>();
   const root: string[] = [];
@@ -264,14 +273,14 @@ function splitSections(
     let file = frame.file;
     let occurrence = 0;
     while (files.get(file) !== body) {
-      const free = !names.has(file.toLowerCase()) && (available?.(file) ?? true);
+      const free = !names.has(pathKey(file)) && (available?.(file) ?? true);
       if (free === 'blocked') return;
       if (free) break;
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
       file = frame.file.slice(0, -3) + '.imported' + (occurrence > 1 ? '-' + occurrence : '') + '.md';
     }
     files.set(file, body);
-    names.add(file.toLowerCase());
+    names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.
     // Only the outermost directive goes back into that indented body.
     const indent = parent.prefix ? '' : frame.prefix;
@@ -294,16 +303,17 @@ function splitSections(
  * put a nominally relative file outside the output tree. Check every
  * directory again when writing, and create the file exclusively. */
 export function markdownFileOutput(parent: string) {
-  const output = resolve(parent).normalize().toLowerCase();
+  const outputs = [pathKey(resolve(parent))];
   const root = dirname(resolve(parent));
   const check = (relative: string, create = false): boolean | 'blocked' => {
     if (sectionPath('', relative) !== relative) return 'blocked';
     const target = join(root, relative);
-    if (target.normalize().toLowerCase() === output) return false;
+    const key = pathKey(target);
+    if (outputs.some(output => output === key || output.startsWith(key + sep))) return false;
+    if (outputs.some(output => key.startsWith(output + sep))) return 'blocked';
     let folder = root;
     for (const part of relative.split('/').slice(0, -1)) {
       folder = join(folder, part);
-      if (folder.normalize().toLowerCase() === output) return 'blocked';
       const stat = lstatSync(folder, { throwIfNoEntry: false });
       if (!stat) {
         if (!create) return true;
@@ -315,18 +325,34 @@ export function markdownFileOutput(parent: string) {
     return !lstatSync(target, { throwIfNoEntry: false });
   };
   return {
+    // Replace Target can write through a dangling link. Reserve where
+    // that write will land even though no file exists there yet.
+    async reserveLinkTarget(link: string): Promise<void> {
+      const target = await canonicalPath(resolve(dirname(link), await readlink(link)));
+      if (target === undefined) throw new Error('Cannot determine the destination of ' + link + '. Choose New Name or Replace Symlink.');
+      outputs.push(pathKey(resolve(root, relative(await realpath(root), target))));
+    },
     available(relative: string): boolean | 'blocked' {
       // Invalid or inaccessible names must not prevent reading the paper.
       try { return check(relative); }
       catch { return 'blocked'; }
     },
-    write(files?: ReadonlyMap<string, string>): string[] {
+    async write(files: ReadonlyMap<string, string> | undefined, writeParent: () => void | Promise<void>): Promise<string[]> {
       const written: string[] = [];
-      for (const [relative, text] of files ?? []) {
-        const target = join(root, relative);
-        if (check(relative, true) !== true) throw new Error('Cannot create Markdown section without overwriting a file or following a link: ' + target);
-        writeFileSync(target, text, { flag: 'wx' });
-        written.push(target);
+      try {
+        for (const [relative, text] of files ?? []) {
+          const target = join(root, relative);
+          if (check(relative, true) !== true) throw new Error('Cannot create Markdown section without overwriting a file or following a link: ' + target);
+          writeFileSync(target, text, { flag: 'wx' });
+          written.push(target);
+        }
+        await writeParent();
+      } catch (error) {
+        if (!written.length) throw error;
+        // Another program could have edited or replaced these files.
+        // Tell the user where the recovered text is instead of deleting it.
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(message + '\nThese section files were saved before the error.\n' + written.join('\n'), { cause: error });
       }
       return written;
     },

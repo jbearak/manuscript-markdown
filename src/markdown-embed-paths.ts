@@ -100,7 +100,7 @@ function previewHtml(html: string, folder: string): string {
 
 /** The preview asks for a URL from the parent document. A cell with
  * no source map of its own belongs to the preceding row or table. */
-export function previewSectionPaths(tokens: Token[], folderAt: (line: number) => string | undefined): void {
+export function previewSectionPaths(tokens: Token[], folderAt: (line: number, original?: boolean) => string | undefined): void {
   let folder: string | undefined;
   const visit = (children: Token[], folder: string) => {
     for (const child of children) {
@@ -114,7 +114,7 @@ export function previewSectionPaths(tokens: Token[], folderAt: (line: number) =>
     }
   };
   for (const token of tokens) {
-    if (token.map) folder = folderAt(token.map[0]);
+    if (token.map) folder = folderAt(token.map[0], token.meta?.manuscriptMapIsOriginal);
     if (folder && token.type === 'html_block') token.content = previewHtml(token.content, folder);
     if (token.children) visit(token.children, folder ?? '');
   }

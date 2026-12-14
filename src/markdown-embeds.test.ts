@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { posix } from 'path';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, posix } from 'path';
 import { convertDocx } from './converter';
 import { parseEmbedDirective, preprocessEmbeds, type EmbedResolver } from './embed-preprocess';
 import { findEmbedPathRanges } from './embed-link-provider';
+import { markdownFileOutput } from './markdown-embed-import';
 import { convertMdToDocx } from './md-to-docx';
 import { createMarkdownItWithPlugin } from './test-helpers';
 import { crossRefCompletions, findCrossRefProblems, scanCrossRefLabels } from './lsp/crossref-language';
@@ -222,9 +225,6 @@ describe('section boundaries', () => {
 });
 
 test('images and links in a subfolder resolve in the section, with code and remote URLs unchanged', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('fs');
-  const { tmpdir } = await import('os');
-  const { join } = await import('path');
   const root = mkdtempSync(join(tmpdir(), 'mm-section-image-'));
   try {
     mkdirSync(join(root, 'my parts'));
@@ -278,6 +278,80 @@ test('older Word documents retain their table-only semantics on import', async (
   const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
   expect(back.markdown).toBe('<!-- embed: data.md tables-only=true -->\n');
   expect(back.markdownFiles).toBeUndefined();
+});
+
+test('only a trailing Sources bibliography in the parent is removed after separating the sections', async () => {
+  const section = '# Sources\n\nSurvey design.\n';
+  const doc = manuscript({ 'part.md': section, 'note.md': 'Important note.\n' });
+  const parent = '# Sources\n\nField records.[^a]\n\n<!-- include: part.md -->\n';
+  const note = '\n[^a]: <!-- include: note.md -->\n';
+  const back = await convertDocx((await doc.export(parent + '\n# Sources\n\nDoe, J. 2020.\n' + note)).docx);
+  expect(back.markdown).toBe(parent + note);
+  expect(back.markdownFiles?.get('part.md')).toBe(section);
+  expect(back.markdownFiles?.get('note.md')).toBe('Important note.\n');
+});
+
+test('a missing bibliography warning identifies the fallback file the caller read', async () => {
+  const source = '---\nbibliography: missing.bib\n---\n\nSee [@doe].\n';
+  const result = await convertMdToDocx(source, {
+    documentPath: '/paper/paper.markdown', bibliographyFallback: 'paper.markdown.bib', bibtex,
+  });
+  expect(result.warnings).toContain('Bibliography "missing.bib" not found. Using paper.markdown.bib');
+});
+
+test.each([
+  '| Link |\n| --- |\n| [Guide](guide.md) |',
+  '<table><tr><td><a href="guide.md">Guide</a></td></tr></table>',
+])('a tables-only embed resolves cell links from the table file in %s', async table => {
+  const section = '<!-- embed: ../data/table.md tables-only=true -->\n';
+  const doc = manuscript({ 'parts/body.md': section, 'data/table.md': table });
+  const parent = '<!-- include: parts/body.md -->\n';
+  expect(doc.preview(parent)).toContain('href="data/guide.md"');
+  const { docx } = await doc.export(parent);
+  const rels = await (await JSZip.loadAsync(docx)).file('word/_rels/document.xml.rels')!.async('string');
+  expect(rels).toContain('Target="data/guide.md"');
+  expect((await convertDocx(docx)).markdownFiles?.get('parts/body.md')).toBe(section);
+});
+
+test('a multi-paragraph change uses the section folder on each original line', () => {
+  const doc = manuscript({ 'parts/intro.md': '{++First.\n\nSee [guide](guide.md).++}\n', 'other/end.md': 'End.\n' });
+  const html = doc.preview('<!-- include: parts/intro.md -->\n<!-- include: other/end.md -->\n');
+  expect(html).toContain('href="parts/guide.md"');
+});
+
+test('an alternate section name leaves room for a directory needed by a later section', async () => {
+  const doc = manuscript({ 'intro.md': 'First.', 'intro.imported.md/note.md': 'Later.' });
+  const parent = '<!-- include: intro.md -->\n\n<!-- include: intro.imported.md/note.md -->\n';
+  const back = await convertDocx((await doc.export(parent)).docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'intro.md' });
+  expect(back.markdown).toBe(parent.replace('intro.md', 'intro.imported-2.md'));
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'intro.imported-2.md': 'First.\n', 'intro.imported.md/note.md': 'Later.\n' });
+});
+
+test('a failed parent write reports the section files already saved', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mm-section-write-'));
+  try {
+    const output = markdownFileOutput(join(root, 'paper.md'));
+    await expect(output.write(new Map([['parts/intro.md', 'Edited.']]), async () => {
+      throw new Error('Read only');
+    })).rejects.toThrow(/Read only.*intro\.md/s);
+    expect(readFileSync(join(root, 'parts/intro.md'), 'utf8')).toBe('Edited.');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('Replace Target reserves a dangling parent link before section writes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mm-section-link-'));
+  try {
+    const parent = join(root, 'paper.md');
+    symlinkSync('intro.md', parent);
+    const output = markdownFileOutput(parent);
+    await output.reserveLinkTarget(parent);
+    expect(output.available('intro.md')).toBe(false);
+    expect(output.available('intro.imported.md')).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('Word import recovers a missing section directive without creating a file from the error', async () => {

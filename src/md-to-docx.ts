@@ -4,7 +4,7 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { dirname, parse as parsePath, resolve } from 'path';
+import { dirname, resolve } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
@@ -508,8 +508,9 @@ async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateP
 
 export interface MdToDocxOptions {
   bibtex?: string;
-  /** Report a missing configured bibliography only if the paper cites it. */
-  configuredBibliographyMissing?: boolean;
+  /** When a configured bibliography was missing, the fallback filename
+   * read by the caller, or null when there was no fallback either. */
+  bibliographyFallback?: string | null;
   authorName?: string;
   templateDocx?: Uint8Array;
   zoteroBiblData?: ZoteroBiblData;
@@ -5161,9 +5162,9 @@ export async function convertMdToDocx(
   let citeprocEngine: CiteprocEngine | undefined;
   // What the frontmatter's reading leaves out first, as of a block list's
   const earlyWarnings: string[] = [...frontmatterWarnings ?? [], ...parseWarnings];
-  if (options?.configuredBibliographyMissing && frontmatter.bibliography && hasCitations(written)) {
-    const fallback = options.bibtex !== undefined && options.documentPath
-      ? '. Using ' + parsePath(options.documentPath).name + '.bib'
+  if (options?.bibliographyFallback !== undefined && frontmatter.bibliography && hasCitations(written)) {
+    const fallback = options.bibliographyFallback
+      ? '. Using ' + options.bibliographyFallback
       : ' and no default .bib file exists';
     earlyWarnings.push('Bibliography "' + frontmatter.bibliography + '" not found' + fallback);
   }

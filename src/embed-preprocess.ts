@@ -459,7 +459,12 @@ function fileIdentity(path: string): string | undefined {
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
   const sourceLines: number[] = [];
-  const push = (line: string, from: number) => { result.push(line); sourceLines.push(from); };
+  const folderOf = (file: string) => relative(dirname(documentPath), dirname(file)).split(sep).join('/');
+  const push = (line: string, from: number, folder?: string) => {
+    if (folder) (folders ??= new Map()).set(result.length, folder);
+    result.push(line);
+    sourceLines.push(from);
+  };
   const embedDirectives: string[] = [];
   const warnings: string[] = [];
   let metadata: MarkdownEmbeds | undefined;
@@ -478,14 +483,13 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   const append = (source: string, path: string, notes: string[], parent?: { line: number; indent: string; note?: string }) => {
     const { line: parentLine, indent = '' } = parent ?? {};
     const lines = source.split('\n');
-    const folder = parentLine === undefined ? '' : relative(dirname(documentPath), dirname(path)).split(sep).join('/');
+    const folder = parentLine === undefined ? '' : folderOf(path);
     const embeds = embedsInBody(parentLine === undefined ? maskFrontmatter(source) : source, options?.trackMarkdown ? notes : undefined);
     let next = 0;
     for (let i = 0; i < lines.length; i++) {
       const from = parentLine ?? i;
       if (embeds[next]?.line !== i) {
-        if (folder) (folders ??= new Map()).set(result.length, folder);
-        push(indent + lines[i], from);
+        push(indent + lines[i], from, folder);
         continue;
       }
       const { directive, startCol, source: comment, note } = embeds[next++];
@@ -543,7 +547,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = output;
           }
         }
-        expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from));
+        const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
+        expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
     }
@@ -570,7 +575,7 @@ interface EmbedContext {
   markdownCount: number;
 }
 
-type ResolvedEmbed = { html: string } | { markdown: string; absolutePath: string; identity: string } | { error: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; absolutePath: string; identity: string } | { error: string };
 
 function embedError(directive: EmbedDirective, message: string) {
   return { error: 'Error: could not embed ' + directive.path + ' \u2014 ' + message };
@@ -653,7 +658,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
       case '.md': {
         const markdown = normalizeNewlines(new TextDecoder().decode(data));
         const body = markdown.slice(frontmatterRange(markdown)?.bodyStart ?? 0);
-        if (identity === undefined) return { html: resolveMdTables(body, text) };
+        if (identity === undefined) return { html: resolveMdTables(body, text), absolutePath };
         if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
         // Each line needs a source map entry. Count before splitting so
         // even a file of just newlines fits the same document budget.

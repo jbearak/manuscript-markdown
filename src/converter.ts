@@ -29,6 +29,7 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { prepareMarkdownImport, SECTION_MARKER, type MarkdownFileAvailable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
@@ -22184,11 +22185,25 @@ export async function convertDocx(
   });
   markdown = restoreCrossRefs(markdown, crossRefPlaceholders);
 
+  const restored = restoreSections?.(markdown);
+  if (restored) markdown = restored.markdown;
+
   // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
   // from a line not indented, as in a note, or in an HTML block, as the
-  // HTML around a table is, or in a fenced block, as a diagram's node is
-  if (!zoteroBiblData && !restoreSections) {
+  // HTML around a table is, or in a fenced block, as a diagram's node is.
+  // Only the parent's tail can be the bibliography. Keep all the text
+  // when damaged markers or unsafe paths forced an inline recovery.
+  if (!zoteroBiblData && (!restored || restored.markdownFiles) && markdown.includes('Sources')) {
     const lines = markdown.split('\n');
+    // The parent can still have note definitions after the bibliography,
+    // including a directive for the file that holds a note's text.
+    let start = 0, end = lines.length;
+    if (restored) {
+      if (notesMap.size) extractFootnoteDefinitions(markdown, (_label, _body, line) => { end = Math.min(end, line); });
+      for (let k = end - 1; k >= 0; k--) {
+        if (parseEmbedDirective(lines[k])) { start = k + 1; break; }
+      }
+    }
     let inHtml: Set<number> | undefined;
     const inFence = new Set<number>();
     for (let k = 0, fence: string | undefined; k < lines.length; k++) {
@@ -22198,15 +22213,13 @@ export async function convertDocx(
         if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[k].trim() === m[1]) fence = undefined;
       } else if (m) { fence = m[1]; inFence.add(k); }
     }
-    const sourcesIdx = lines.findIndex((l, k) => SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
+    const sourcesIdx = lines.findIndex((l, k) => k >= start && k < end && SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
       .flatMap(block => Array.from({ length: block.end - block.start }, (_, n) => block.start + n)))).has(k));
     if (sourcesIdx >= 0) {
-      markdown = lines.slice(0, sourcesIdx).join('\n');
+      markdown = lines.slice(0, sourcesIdx).concat(lines.slice(end)).join('\n');
     }
   }
 
-  const restored = restoreSections?.(markdown);
-  if (restored) markdown = restored.markdown;
   // Prepend YAML frontmatter if title or Zotero prefs were found
   const fm: Frontmatter = {};
   if (titleLines.length > 0) {

@@ -851,8 +851,14 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				}
 
-				// A new output folder can have different section filename conflicts.
+				// A different parent can free a path that forced an inline
+				// import, and files may have appeared while the dialog was open.
 				sections = markdownFileOutput(mdUri.fsPath);
+				if (writeThrough && result.markdownFiles) {
+					for (const [target, isLink] of targets) {
+						if (isLink) await sections.reserveLinkTarget(target.fsPath);
+					}
+				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
 				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
@@ -862,27 +868,25 @@ export function activate(context: vscode.ExtensionContext) {
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
-				} else if (path.dirname(mdUri.fsPath) !== path.dirname(existingMdUri.fsPath)
-					|| (result.markdownFiles && mdUri.fsPath !== existingMdUri.fsPath)) {
+				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && result.markdownFiles)) {
 					result = await convert(existingBibtex);
 				}
 
-				sections.write(result.markdownFiles);
-				if (unlinkBeforeWrite) {
-					// Only unlink files that are actually symlinks; non-symlink files
-					// (e.g. when scenario === 'both' but only one is a symlink) are
-					// left in place and overwritten normally.
-					if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
-					// Not where converting again left no bibliography to write
-					if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
-				}
+				await sections.write(result.markdownFiles, async () => {
+					if (unlinkBeforeWrite) {
+						// Replace only the links the dialog named. A second
+						// conversion may have left no bibliography to write.
+						if (mdIsSymlink) { await fs.promises.unlink(mdUri.fsPath); }
+						if (bibIsSymlink && result.bibtex) { await fs.promises.unlink(bibUri.fsPath); }
+					}
 
-				const mdData = new TextEncoder().encode(result.markdown);
-				if (writeThrough) {
-					await writeFileThroughSymlink(mdUri, mdData);
-				} else {
-					await vscode.workspace.fs.writeFile(mdUri, mdData);
-				}
+					const mdData = new TextEncoder().encode(result.markdown);
+					if (writeThrough) {
+						await writeFileThroughSymlink(mdUri, mdData);
+					} else {
+						await vscode.workspace.fs.writeFile(mdUri, mdData);
+					}
+				});
 				if (result.bibtex) {
 					const bibData = new TextEncoder().encode(result.bibtex);
 					if (writeThrough) {
@@ -1486,7 +1490,7 @@ async function stopLanguageClient(): Promise<void> {
 }
 
 interface MdExportInput {
-	configuredBibliographyMissing: boolean;
+	bibliographyFallback?: string | null;
 	markdown: string;
 	basePath: string;
 	sourceUri: vscode.Uri;
@@ -1705,8 +1709,9 @@ async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undef
 		bibtex = readDocumentFile(resolved.path);
 	}
 	// Only the assembled manuscript can say whether it cites anything.
-	const configuredBibliographyMissing = !!metadata.bibliography && resolved?.source !== 'configured';
-	return { markdown, basePath, sourceUri, bibtex, configuredBibliographyMissing };
+	const bibliographyFallback = metadata.bibliography && resolved?.source !== 'configured'
+		? (resolved ? path.basename(resolved.path) : null) : undefined;
+	return { markdown, basePath, sourceUri, bibtex, bibliographyFallback };
 }
 
 interface DocxOutputCandidate {
@@ -1846,7 +1851,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	const maxDtaFileSize = config.get<number>('embedDtaMaxFileSize', 10_485_760);
 	const result = await convertMdToDocx(input.markdown, {
 		bibtex: input.bibtex,
-		configuredBibliographyMissing: input.configuredBibliographyMissing,
+		bibliographyFallback: input.bibliographyFallback,
 		authorName: authorName ?? undefined,
 		templateDocx,
 		cslCacheDir,
