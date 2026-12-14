@@ -2,6 +2,8 @@
 
 A specification, converter, and VS Code extension for roundtrip research paper and documentation editing between [Markdown](https://daringfireball.net/projects/markdown/) and Microsoft Word. Preserves change tracking, comments, tables, [LaTeX](https://www.latex-project.org/) equations, and citations in both directions, including [Zotero](https://www.zotero.org/) bibliographic data.
 
+> **Upgrading to 2.0?** You can now [write a manuscript in separate files](docs/guides/research-paper.md#writing-a-paper-in-separate-files). An existing `<!-- embed: results.md -->` now includes the file’s prose along with its tables. To keep just the tables, use `<!-- embed: results.md tables-only=true -->`. Importing a 1.x Word export adds this option automatically for Markdown table embeds.
+
 ## Background
 
 - Wanted plain-text editing for research papers
