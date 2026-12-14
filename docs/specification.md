@@ -982,7 +982,9 @@ DOCX import reads Word's figure captions back as figures (see [Figure and Table 
 <img src="folder/image.png" alt="alt text" width="640" height="480">
 ```
 
-Standard HTML `<img>` tags are also supported, with `width` and `height` attributes using the same units as attribute syntax.
+Standard HTML `<img>` tags are also supported, with `width` and `height` attributes using the same units as attribute syntax. Word export decodes `src` like a Markdown image path, so `my%20plot.png` refers to `my plot.png` and `%25` represents a literal percent sign.
+
+For Word round trips, avoid `#`, `%` and `&` in image filenames. Export treats `#` as the start of a URL fragment. Import may use Word’s media filename when the original name contains `%` or `&`.
 
 ### Supported Formats
 
