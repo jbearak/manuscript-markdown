@@ -6,7 +6,53 @@
 (function () {
   'use strict';
 
-  // Create the tooltip element
+  // Give the pointer time to cross the gap in either direction. Once it
+  // reaches the popup or the text that opened it, cancel the dismissal.
+  function trackHover(popup) {
+    var anchor = null;
+    var hideTimer;
+    if (document.body) {
+      document.body.appendChild(popup);
+    } else {
+      document.addEventListener('DOMContentLoaded', function () {
+        document.body.appendChild(popup);
+      });
+    }
+
+    function keep() {
+      clearTimeout(hideTimer);
+    }
+
+    function hide() {
+      if (!anchor) return;
+      keep();
+      popup.style.display = 'none';
+      popup.textContent = '';
+      anchor = null;
+    }
+
+    function show(target) {
+      keep();
+      if (anchor === target) return false;
+      anchor = target;
+      popup.style.display = 'block';
+      return true;
+    }
+
+    popup.addEventListener('mouseover', keep);
+    document.addEventListener('mouseout', function (e) {
+      if (!anchor || !(anchor.contains(e.target) || popup.contains(e.target))) return;
+      var related = e.relatedTarget;
+      if (related && (anchor.contains(related) || popup.contains(related))) return;
+      hideTimer = setTimeout(hide, 300);
+    });
+    window.addEventListener('scroll', function (e) {
+      if (anchor && !(e.target && e.target.nodeType === 1 && popup.contains(e.target))) hide();
+    }, true);
+    window.addEventListener('vscode.markdown.updateContent', hide);
+    return { show: show, hide: hide };
+  }
+
   const tooltip = document.createElement('div');
   tooltip.className = 'manuscript-markdown-tooltip';
   tooltip.style.cssText = [
@@ -20,19 +66,12 @@
     'line-height: 1.4',
     'white-space: pre-wrap',
     'word-wrap: break-word',
-    'pointer-events: none',
     'background: var(--vscode-editorHoverWidget-background, #2d2d30)',
     'color: var(--vscode-editorHoverWidget-foreground, #cccccc)',
     'border: 1px solid var(--vscode-editorHoverWidget-border, #454545)',
     'box-shadow: 0 2px 8px rgba(0,0,0,0.2)',
   ].join(';');
-  if (document.body) {
-    document.body.appendChild(tooltip);
-  } else {
-    document.addEventListener('DOMContentLoaded', function () {
-      document.body.appendChild(tooltip);
-    });
-  }
+  var commentHover = trackHover(tooltip);
 
   /** Collect data-comment values from the element and all ancestors (innermost first) */
   function collectComments(el) {
@@ -65,11 +104,10 @@
     if (cited && cited.querySelector('.manuscript-markdown-citation-popup')) return;
     if (e.target.closest && noteOf(e.target.closest('.manuscript-markdown-footnote-ref'))) return;
 
-    var comments = collectComments(target);
-    if (comments.length === 0) return;
-
-    tooltip.textContent = comments.join('\n\u2500\u2500\u2500\n');
-    tooltip.style.display = 'block';
+    // Keep a note's own dismissal delay: the pointer may be crossing a
+    // commented highlight around its reference on the way to the note.
+    if (!commentHover.show(target)) return;
+    tooltip.textContent = collectComments(target).join('\n\u2500\u2500\u2500\n');
 
     // Position near the element
     var rect = target.getBoundingClientRect();
@@ -90,19 +128,6 @@
     tooltip.style.top = top + 'px';
   });
 
-  document.addEventListener('mouseout', function (e) {
-    // Hide tooltip when leaving a data-comment element
-    var related = e.relatedTarget;
-    // Check if we're still within a data-comment element
-    while (related && related !== document.body) {
-      if (related.getAttribute && related.getAttribute('data-comment')) {
-        return; // Still inside a commented element
-      }
-      related = related.parentElement;
-    }
-    tooltip.style.display = 'none';
-  });
-
   // A citation's popup: its keys' bibliography entries, each with a link to
   // its line in the .bib file, which the preview's own link handling opens
   // there. The plugin writes it, hidden, in the citation
@@ -112,28 +137,7 @@
   var citationPopup = document.createElement('div');
   citationPopup.className = 'manuscript-markdown-citation-hover';
   citationPopup.style.display = 'none';
-  if (document.body) {
-    document.body.appendChild(citationPopup);
-  } else {
-    document.addEventListener('DOMContentLoaded', function () {
-      document.body.appendChild(citationPopup);
-    });
-  }
-  var citationShown = null;
-  var citationHideTimer = 0;
-
-  function hideCitationPopup() {
-    citationPopup.style.display = 'none';
-    citationPopup.textContent = '';
-    citationShown = null;
-  }
-
-  function keepCitationPopup() {
-    if (citationHideTimer) {
-      clearTimeout(citationHideTimer);
-      citationHideTimer = 0;
-    }
-  }
+  var citationHover = trackHover(citationPopup);
 
   /** The note a reference refers to, where the page has it */
   function noteOf(reference) {
@@ -143,12 +147,10 @@
 
   // A citation's popup, or a note's reference's: the note's text
   function showCitationPopup(citation) {
-    keepCitationPopup();
-    if (citationShown === citation) return;
     var note = citation.classList.contains('manuscript-markdown-footnote-ref') ? noteOf(citation) : null;
     var content = note ? note.querySelector('.manuscript-markdown-footnote-body') : citation.querySelector('.manuscript-markdown-citation-popup');
-    if (!content) return;
-    tooltip.style.display = 'none';
+    if (!content || !citationHover.show(citation)) return;
+    commentHover.hide();
     citationPopup.textContent = '';
     // The comments on what holds the citation, which the tooltip would show
     // there, first: a comment on a highlight of the citation alone has no
@@ -186,8 +188,6 @@
     // Measured at the left edge, where nothing narrows it, not where it was
     citationPopup.style.left = '0';
     citationPopup.style.maxHeight = '';
-    citationPopup.style.display = 'block';
-    citationShown = citation;
     var rect = citation.getBoundingClientRect();
     var popupRect = citationPopup.getBoundingClientRect();
     var left = rect.left;
@@ -211,29 +211,21 @@
   document.addEventListener('mouseover', function (e) {
     var target = e.target;
     if (!target || !target.closest) return;
-    if (citationPopup.contains(target)) {
-      keepCitationPopup();
-      return;
-    }
+    if (citationPopup.contains(target)) return;
     var citation = target.closest('.manuscript-markdown-citation, .manuscript-markdown-footnote-ref');
     if (citation) showCitationPopup(citation);
   });
 
-  document.addEventListener('mouseout', function (e) {
-    if (!citationShown) return;
-    var related = e.relatedTarget;
-    if (related && (citationPopup.contains(related) || citationShown.contains(related))) return;
-    keepCitationPopup();
-    citationHideTimer = setTimeout(hideCitationPopup, 300);
-  });
+  function hideHovers() {
+    commentHover.hide();
+    citationHover.hide();
+  }
 
-  // Once a link in it is followed, or the page scrolls, it goes
+  // Following a link removes the popup, including any commented text
+  // inside it, which can then no longer send a mouseout.
   citationPopup.addEventListener('click', function (e) {
-    if (e.target && e.target.closest && e.target.closest('a')) setTimeout(hideCitationPopup, 0);
+    if (e.target && e.target.closest && e.target.closest('a')) setTimeout(hideHovers, 0);
   });
-  window.addEventListener('scroll', function (e) {
-    if (citationShown && !(e.target && e.target.nodeType === 1 && citationPopup.contains(e.target))) hideCitationPopup();
-  }, true);
 
   // A note's reference goes to the note on a click, and the note's number
   // back to its reference, or, where it has several, offers each, with the
@@ -265,9 +257,8 @@
 
   // `byKeyboard`, where a key, not the pointer, clicked, focus goes there too
   function goTo(el, byKeyboard) {
-    hideCitationPopup();
+    hideHovers();
     hideReferenceMenu();
-    tooltip.style.display = 'none';
     el.scrollIntoView({ block: 'center' });
     // As on its link, so the keyboard goes on from it
     // or the link a reference in a link's text is in
@@ -295,7 +286,7 @@
   }
 
   function showReferenceMenu(backref, references) {
-    hideCitationPopup();
+    hideHovers();
     referenceMenu.textContent = '';
     var heading = document.createElement('div');
     heading.className = 'manuscript-markdown-footnote-menu-heading';
@@ -390,7 +381,6 @@
   // A new render of the page, whose references the menu may no longer name
   window.addEventListener('vscode.markdown.updateContent', function () {
     hideReferenceMenu();
-    hideCitationPopup();
   });
 
   // Color scheme support for alert callouts and blockquotes.
