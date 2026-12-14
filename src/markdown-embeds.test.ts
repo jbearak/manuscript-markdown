@@ -384,6 +384,20 @@ describe('section boundaries', () => {
     }
   });
 
+  test('a quoted link definition cannot swallow a tracked note when resolving section links', async () => {
+    const parent = '[g]: guide.md\n\n> [^n]: https://example.org\n\n{++Start.\n\n<!-- include: parts/a.md -->\n\nEnd.++}\n\nOutside [link][^n].\n';
+    const doc = manuscript({ 'parts/a.md': '[Guide][g] and [see @doe][^n].\n\n[^n]: Study note.\n' });
+    const preview = doc.preview(parent);
+    expect(preview).toContain('Study note.');
+    expect(preview).toContain('href="guide.md">Guide</a>');
+    expect(preview).toContain('href="https://example.org">link</a>');
+    const back = await convertDocx((await doc.export(parent)).docx);
+    const file = back.markdownFiles?.get('parts/a.md');
+    expect(file).toContain('[Guide](../guide.md)');
+    expect(file).toContain('[^n]: Study note.');
+    expect(back.markdown).toContain('Outside [link](https://example.org).');
+  });
+
   test.each(['[^a]: ', '[^a]: Before.\n\n    '])('imports a section inside a note after %j', async prefix => {
     const doc = manuscript({ 'note.md': 'A note.\n\nMore.' });
     const source = 'Read[^a].\n\n' + prefix + '<!-- embed: note.md -->\n';

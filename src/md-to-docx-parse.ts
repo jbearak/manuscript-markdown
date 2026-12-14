@@ -19,7 +19,7 @@ import MarkdownIt from 'markdown-it';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, referencesInChange } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
@@ -1418,7 +1418,7 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
 function parseCriticInnerRuns(content: string, references?: Record<string, unknown>): MdRun[] {
   if (!content) return [];
   const md = getCriticInnerMarkdownIt();
-  const tokens = md.parseInline(content, { references });
+  const tokens = md.parseInline(content, { references: referencesInChange(content, references) });
   return normalizeCriticInnerRuns(convertInlineTokens(tokens));
 }
 
