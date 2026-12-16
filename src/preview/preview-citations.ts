@@ -394,31 +394,33 @@ function linkSpan(className: string, href: string, title: string, label: string)
   return '<span class="' + className + '" data-href="' + escapeHtmlAttr(href) + '" title="' + escapeHtmlAttr(title) + '">' + escapeHtmlText(label) + '</span>';
 }
 
-/** An entry's links, as the editor's hover of its key gives them
- *  (server.ts formatBibEntryHover): its DOI, ISBN, ISSN and URL, then each
- *  file its `file` field attaches, to open in VS Code and, where the window can,
- *  to reveal in the OS (see PreviewBibliographyActions) */
+/** The same links as the editor's hover (server.ts formatBibEntryHover).
+ *  Short access links follow the last Open file action and its optional
+ *  reveal action. Without an openable file they get a row and full labels. */
 function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string {
-  const access = getAccessLinksForEntry(entry).map(link =>
-    linkSpan('manuscript-markdown-citation-link', link.url, link.url, link.label));
-  const files = citations.bibPath && citations.docDir !== undefined ? getFileEntriesForEntry(entry).map(file => {
+  let lastOpenable = -1;
+  const files = citations.bibPath && citations.docDir !== undefined ? getFileEntriesForEntry(entry).map((file, index) => {
     const absPath = resolveFileEntryPath(file.filePath, dirname(citations.bibPath!));
     const reveal = citations.actions?.revealLabel;
-    const name = '<span class="manuscript-markdown-citation-file">' + escapeHtmlText(fileEntryDisplayName(file)) + ' — ';
+    const name = escapeHtmlText(fileEntryDisplayName(file)) + ' — ';
     // Not looked for on another machine, which looking would connect to
-    if (isForeignNetworkPath(absPath, citations.bibPath)) return name + 'on another machine</span>';
+    if (isForeignNetworkPath(absPath, citations.bibPath)) return name + 'on another machine';
     // Neither link would work for a file that isn't there
-    if (!existsSync(absPath)) return name + 'not found</span>';
+    if (!existsSync(absPath)) return name + 'not found';
+    lastOpenable = index;
     return name
       + linkSpan('manuscript-markdown-citation-link', fileHref(citations.docDir!, absPath, citations.actions), 'Open ' + absPath, 'Open file')
       + (reveal ? ' · ' + linkSpan('manuscript-markdown-citation-link',
-        bibliographyActionUri(citations.actions!.uriBase, 'reveal', absPath), reveal + ': ' + absPath, reveal) : '')
-      + '</span>';
+        bibliographyActionUri(citations.actions!.uriBase, 'reveal', absPath), reveal + ': ' + absPath, reveal) : '');
   }) : [];
-  if (access.length === 0 && files.length === 0) return '';
+  const access = getAccessLinksForEntry(entry).map(link =>
+    linkSpan('manuscript-markdown-citation-link', link.url, link.url,
+      lastOpenable >= 0 ? link.fieldName.toUpperCase() : link.label)).join(' · ');
+  if (!access && files.length === 0) return '';
+  if (access && lastOpenable >= 0) files[lastOpenable] += ' · ' + access;
   return '<span class="manuscript-markdown-citation-links">'
-    + (access.length > 0 ? '<span class="manuscript-markdown-citation-access">' + access.join(' · ') + '</span>' : '')
-    + files.join('') + '</span>';
+    + (access && lastOpenable < 0 ? '<span class="manuscript-markdown-citation-access">' + access + '</span>' : '')
+    + files.map(row => '<span class="manuscript-markdown-citation-file">' + row + '</span>').join('') + '</span>';
 }
 
 /** The most characters all of a document's citation popups may take. Each
