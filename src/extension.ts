@@ -2019,8 +2019,8 @@ function windowIsLocalDesktop(): boolean {
 	return vscode.env.remoteName === undefined && vscode.env.uiKind === vscode.UIKind.Desktop;
 }
 
-/** The commands a preview's citation popup can offer here on the files an
- *  entry attaches: none that this window can't do, as reveal a file on a
+/** The commands a preview's citation popup can offer here on the bibliography
+ *  and attachments: none that this window can't do, as reveal a file on a
  *  remote machine */
 function previewBibliographyActions(extensionId: string): PreviewBibliographyActions {
 	const local = windowIsLocalDesktop();
@@ -2044,7 +2044,7 @@ function onAnotherMachine(filePath: string): boolean {
 }
 
 /** Runs the command a popup links to (see bibliographyActionUri): open or
- *  reveal an existing file an entry attaches. The link may come from
+ *  reveal an existing file. The link may come from
  *  outside the preview, as any vscode: link, which VS Code confirms first;
  *  open and reveal change nothing. */
 async function handleBibliographyActionUri(uri: vscode.Uri): Promise<void> {
@@ -2074,9 +2074,18 @@ async function handleBibliographyActionUri(uri: vscode.Uri): Promise<void> {
 			}
 			await vscode.commands.executeCommand('revealFileInOS', fileUri);
 			return;
-		case 'open':
-			await vscode.commands.executeCommand('vscode.open', fileUri);
+		case 'open': {
+			// Match Markdown's link handling: reuse an open tab before
+			// applying the preferred location for new links.
+			const group = vscode.window.tabGroups.all.find(g => g.tabs.some(t =>
+				t.input instanceof vscode.TabInputText && t.input.uri.fsPath === filePath));
+			const beside = vscode.workspace.getConfiguration('markdown', fileUri).get('links.openLocation') === 'beside';
+			const viewColumn = group?.viewColumn ?? (beside ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
+			const row = Number(/^L([1-9]\d*)$/.exec(uri.fragment)?.[1]) - 1;
+			const selection = Number.isSafeInteger(row) ? new vscode.Range(row, 0, row, 0) : undefined;
+			await vscode.commands.executeCommand('vscode.open', fileUri, { viewColumn, selection });
 			return;
+		}
 	}
 }
 

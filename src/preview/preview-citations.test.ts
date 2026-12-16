@@ -240,6 +240,12 @@ describe('preview citations', () => {
     expect(html).toContain('>@doe2019 — paper refs.bib:10</span>');
   });
 
+  test('the source URI addresses the extension with the key’s line fragment', () => {
+    const uriBase = 'vscode://jbearak.manuscript-markdown';
+    const html = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase } });
+    expect(html).toContain('data-href="' + uriBase + '/bibliography/open?path=' + encodeURIComponent(BIB_PATH) + '#L10"');
+  });
+
   test('a popup offers no Zotero sync or push, which act on the whole .bib file', () => {
     const uriBase = 'vscode://jbearak.manuscript-markdown';
     const html = render('See [@doe2019].\n', { ...citationOptions(), bibliographyActions: { uriBase, revealLabel: 'Show in Finder' } });
@@ -265,8 +271,8 @@ describe('preview citations', () => {
       const docPath = join(dir, 'paper.md');
       const local = render('See [@doe2019].\n', options('Show in Finder'), docPath);
       expect(local).toContain('data-href="https://doi.org/10.1000/xyz"');
-      // Open: a link from the document's folder, which the preview opens in VS Code
-      expect(local).toContain('Full Text — <span class="manuscript-markdown-citation-link" data-href="pdfs/Doe%202019.pdf"');
+      const openHref = uriBase + '/bibliography/open?path=' + encodeURIComponent(join(dir, 'pdfs', 'Doe 2019.pdf'));
+      expect(local).toContain('Full Text — <span class="manuscript-markdown-citation-link" data-href="' + openHref + '"');
       // Show in Finder: the attached file, by the extension's URI handler
       expect(local).toContain('data-href="' + uriBase + '/bibliography/reveal?path=' + encodeURIComponent(join(dir, 'pdfs', 'Doe 2019.pdf')) + '"');
       expect(local).toContain('>Show in Finder</span>');
@@ -276,7 +282,7 @@ describe('preview citations', () => {
 
       // Over SSH, say: open, but no Show in Finder
       const remote = render('See [@doe2019].\n', options(undefined), docPath);
-      expect(remote).toContain('data-href="pdfs/Doe%202019.pdf"');
+      expect(remote).toContain('data-href="' + openHref + '"');
       expect(remote).not.toContain('/bibliography/reveal');
       expect(remote).not.toContain('Show in Finder');
     } finally {

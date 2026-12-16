@@ -7,15 +7,14 @@
 //
 // Each citation also holds a popup, hidden in the page, which the preview
 // script shows on hover (media/manuscript-markdown-preview.js): each key's
-// bibliography entry and a link to the key's line in the .bib file, which
-// VS Code's preview opens at that line (a relative href with an #L<line>
-// fragment, resolved against the document's folder).
+// bibliography entry and a link to the key's line in the .bib file, with
+// the one-based line in the #L fragment.
 
 import { existsSync, statSync } from 'fs';
 import { LruCache } from '../lru-cache';
 import { isForeignNetworkPath } from '../network-path';
 import { readRegularFileSync } from '../regular-file';
-import { dirname, isAbsolute, relative, sep } from 'path';
+import { dirname, relative, sep } from 'path';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
@@ -34,7 +33,7 @@ export interface PreviewBibliographyFile {
   text: string;
 }
 
-/** The commands a popup offers on the files an entry attaches, as links
+/** The commands a popup offers on the bibliography and attachments, as links
  *  to the extension's URI handler (see bibliographyActionUri): the markdown
  *  preview opens no command: link, and passes vscode: links on to VS Code.
  *  Where the window can't do a command, as reveal a file in the OS of a
@@ -49,7 +48,7 @@ export interface PreviewBibliographyActions {
   revealLabel?: string;
 }
 
-/** The URI handler's actions: reveal or open a file an entry attaches */
+/** The URI handler's actions: open the bibliography, open or reveal an attachment */
 export type BibliographyAction = 'reveal' | 'open';
 
 /** The link to `action` on the file at `filePath` */
@@ -76,7 +75,7 @@ export interface PreviewCitations {
   engine?: CiteprocEngine;
   /** The .bib file, where the document has one */
   bibPath?: string;
-  /** Its path from the document's folder, as a link's href */
+  /** Its link, without the line fragment */
   bibHref?: string;
   /** The document's folder, which a link's href is relative to */
   docDir?: string;
@@ -345,7 +344,7 @@ export function previewCitations(
     entries,
     get engine() { return registeredEngine(); },
     bibPath: file?.path,
-    bibHref: file && docPath ? relativeHref(dirname(docPath), file.path) : undefined,
+    bibHref: file && docPath ? fileHref(dirname(docPath), file.path, options.bibliographyActions) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
     actions: options.bibliographyActions,
     keyLines,
@@ -381,12 +380,11 @@ function recordText(entry: BibtexEntry): string {
   return [who && (year ? who + ' (' + year + ')' : who) || year, title].filter(Boolean).join('. ') || '@' + entry.key;
 }
 
-/** A link that opens the file at `path` in VS Code: from the folder
- *  `fromDir`, which the preview opens itself, and, for a file on another
- *  drive on Windows, which no relative path reaches (and the preview opens
- *  no link with a scheme but its own), by the extension's URI handler */
+// After an extension host restart an existing preview still intercepts
+// relative links, but its openLink messages go unanswered. VS Code routes
+// extension URIs directly to the newly registered handler.
 function fileHref(fromDir: string, path: string, actions: PreviewBibliographyActions | undefined): string {
-  return actions && isAbsolute(relative(fromDir, path))
+  return actions
     ? bibliographyActionUri(actions.uriBase, 'open', path)
     : relativeHref(fromDir, path);
 }
@@ -398,8 +396,7 @@ function linkSpan(className: string, href: string, title: string, label: string)
 
 /** An entry's links, as the editor's hover of its key gives them
  *  (server.ts formatBibEntryHover): its DOI, ISBN, ISSN and URL, then each
- *  file its `file` field attaches, to open in VS Code (a link from the
- *  document's folder, which the preview opens) and, where the window can,
+ *  file its `file` field attaches, to open in VS Code and, where the window can,
  *  to reveal in the OS (see PreviewBibliographyActions) */
 function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string {
   const access = getAccessLinksForEntry(entry).map(link =>
