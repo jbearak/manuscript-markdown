@@ -261,8 +261,10 @@ describe('preview citations', () => {
       mkdirSync(join(dir, 'pdfs'));
       writeFileSync(join(dir, 'pdfs', 'Doe 2019.pdf'), '%PDF-1.4');
       const bibPath = join(dir, 'refs.bib');
+      writeFileSync(join(dir, 'pdfs', 'extra.pdf'), '%PDF-1.4');
       const bib = '@book{doe2019,\n  author = {Doe, Jane},\n  title = {A Book},\n  year = {2019},\n  doi = {10.1000/xyz},\n'
-        + '  file = {Full Text:pdfs/Doe 2019.pdf:application/pdf;Gone:pdfs/gone.pdf:application/pdf}\n}\n';
+        + '  url = {https://example.org/book},\n'
+        + '  file = {Full Text:pdfs/Doe 2019.pdf:application/pdf;Extra:pdfs/extra.pdf:application/pdf;Gone:pdfs/gone.pdf:application/pdf}\n}\n';
       const uriBase = 'vscode://jbearak.manuscript-markdown';
       const options = (revealLabel?: string): PreviewCitationOptions => ({
         readBibliography: () => ({ path: bibPath, text: bib }),
@@ -275,7 +277,10 @@ describe('preview citations', () => {
       expect(local).toContain('Full Text — <span class="manuscript-markdown-citation-link" data-href="' + openHref + '"');
       // Show in Finder: the attached file, by the extension's URI handler
       expect(local).toContain('data-href="' + uriBase + '/bibliography/reveal?path=' + encodeURIComponent(join(dir, 'pdfs', 'Doe 2019.pdf')) + '"');
-      expect(local).toContain('>Show in Finder</span>');
+      expect(local).not.toContain('manuscript-markdown-citation-access');
+      expect(local).toContain('Extra — ');
+      expect(local.indexOf('>DOI</span>')).toBeGreaterThan(local.indexOf('Extra — '));
+      expect(local).toMatch(/>Show in Finder<\/span> · <span [^>]+>DOI<\/span> · <span [^>]+>URL<\/span><\/span>/);
       // A file that isn't there offers neither
       expect(local).toContain('Gone — not found</span>');
       expect(local).not.toContain(encodeURIComponent('gone.pdf'));
@@ -285,6 +290,14 @@ describe('preview citations', () => {
       expect(remote).toContain('data-href="' + openHref + '"');
       expect(remote).not.toContain('/bibliography/reveal');
       expect(remote).not.toContain('Show in Finder');
+      expect(remote).toMatch(/>Open file<\/span> · <span [^>]+>DOI<\/span>/);
+
+      rmSync(join(dir, 'pdfs', 'Doe 2019.pdf'));
+      rmSync(join(dir, 'pdfs', 'extra.pdf'));
+      const missing = render('See [@doe2019].\n', options(), docPath);
+      expect(missing).toContain('manuscript-markdown-citation-access');
+      expect(missing).toContain('>Access via DOI</span>');
+      expect(missing).toContain('>Access via URL</span>');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
