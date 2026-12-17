@@ -404,15 +404,20 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
   }
 }
 
+/** The short name safe to put in a download URL, cache filename or CLI
+ *  command. A path like "../x.csl" would write outside the cache. */
+export function cslDownloadName(name: string): string | undefined {
+  const stem = name.endsWith('.csl') ? name.slice(0, -4) : name;
+  return VALID_STYLE_NAME.test(stem) ? stem : undefined;
+}
+
 /**
  * Download a CSL style from the repository and save it to `targetDir`.
  * Returns the XML string on success, or throws on failure.
  */
-export async function downloadStyle(name: string, targetDir: string): Promise<string> {
-  // The name goes into the URL and the saved file's name, so it must be a
-  // style's name, not a path: "../x.csl" would write outside targetDir.
-  const stem = name.endsWith('.csl') ? name.slice(0, -4) : name;
-  if (!VALID_STYLE_NAME.test(stem)) {
+export async function downloadStyle(name: string, targetDir: string, options?: { overwrite?: boolean }): Promise<string> {
+  const stem = cslDownloadName(name);
+  if (!stem) {
     throw new Error(`Invalid CSL style name: ${name}`);
   }
   const fileName = bundledStyleFileName(stem);
@@ -430,7 +435,7 @@ export async function downloadStyle(name: string, targetDir: string): Promise<st
   if (!existsSync(targetDir)) {
     mkdirSync(targetDir, { recursive: true });
   }
-  writeFileSync(join(targetDir, fileName + '.csl'), xml, 'utf-8');
+  writeFileSync(join(targetDir, fileName + '.csl'), xml, { flag: options?.overwrite === false ? 'wx' : 'w' });
 
   // Also cache in memory
   cacheStyle(name, xml);

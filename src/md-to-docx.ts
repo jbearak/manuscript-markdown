@@ -522,6 +522,8 @@ export interface MdToDocxOptions {
   /** Called when a CSL style is not bundled or found locally.
    *  Return true to attempt downloading from the CSL repository. */
   onStyleNotFound?: (styleName: string) => Promise<boolean>;
+  /** Advice the caller can add to the warning when a download fails. */
+  styleDownloadHint?: (styleName: string, error: unknown) => string;
   /** Word paragraph style to use for blockquotes. */
   blockquoteStyle?: 'Quote' | 'IntenseQuote' | 'GitHub';
   /** Color scheme for alert callouts. */
@@ -5226,6 +5228,10 @@ export async function convertMdToDocx(
 
     // 3. Ask user whether to download
     if (result.styleNotFound) {
+      const downloadFailed = (error?: unknown) => {
+        const hint = options?.styleDownloadHint?.(styleName, error);
+        earlyWarnings.push(`CSL style "${styleName}" could not be downloaded. Export completed without CSL citation formatting.` + (hint ? '\n' + hint : ''));
+      };
       let shouldDownload = false;
       if (options?.onStyleNotFound) {
         shouldDownload = await options.onStyleNotFound(styleName);
@@ -5234,14 +5240,14 @@ export async function convertMdToDocx(
         try {
           await downloadStyle(styleName, cslCacheDir);
           result = createCiteprocEngineLocal(bibEntries, cachedStylePath, frontmatter.locale);
-        } catch {
-          earlyWarnings.push(`CSL style "${styleName}" could not be downloaded. Export completed without CSL citation formatting.`);
+        } catch (error) {
+          downloadFailed(error);
         }
       } else if (shouldDownload) {
         // No cslCacheDir — fall back to async download into bundled dir
         result = await createCiteprocEngineAsync(bibEntries, styleName, frontmatter.locale);
         if (result.styleNotFound) {
-          earlyWarnings.push(`CSL style "${styleName}" could not be downloaded. Export completed without CSL citation formatting.`);
+          downloadFailed();
         }
       } else {
         earlyWarnings.push(`CSL style "${styleName}" is not bundled. Export completed without CSL citation formatting.`);

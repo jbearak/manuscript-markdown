@@ -710,12 +710,13 @@ describe('CSL file path resolution', () => {
     }
   });
 
-  test('warns when relative .csl path does not exist in sourceDir', async () => {
+  test('a missing .csl file suggests the short name for a repository style', async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'csl-test-'));
     try {
       const md = '---\ncsl: nonexistent.csl\n---\n\nText [@smith2020effects].\n';
       const result = await convertMdToDocx(md, { bibtex: SAMPLE_BIBTEX, sourceDir: tmpDir });
-      expect(result.warnings.length).toBeGreaterThan(0);
+      expect(result.warnings[0]).toContain('CSL file "nonexistent.csl" not found');
+      expect(result.warnings[0]).toContain('"csl: nonexistent"');
     } finally {
       rmSync(tmpDir, { recursive: true });
     }

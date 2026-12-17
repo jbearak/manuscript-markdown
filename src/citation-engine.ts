@@ -7,7 +7,7 @@
 // what a citation shows on its own. Keep it free of vscode and of OOXML.
 
 import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
-import { loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
+import { cslDownloadName, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import type { CitationModifiers } from './citation-syntax';
@@ -890,7 +890,9 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
   // engine and its revision read it as no file
   if (isForeignNetworkPath(resolved, lookup.sourceDir)) return resolved;
   if (existsSync(resolved)) return resolved;
-  warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).`);
+  const name = cslDownloadName(styleName);
+  const hint = name ? ` Use "csl: ${name}" to skip the check for a file beside the manuscript.` : '';
+  warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).` + hint);
   return styleName;
 }
 

@@ -7,6 +7,7 @@ import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
+import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
@@ -82,6 +83,7 @@ export interface CliOptions {
   templatePath?: string;
   noTemplate: boolean;
   authorName?: string;
+  installCsl?: string;
   cslCacheDir: string;
   tableIndent: string;
   alwaysUseCommentIds: boolean;
@@ -97,6 +99,8 @@ export interface CliOptions {
   licenses?: boolean;
 }
 
+const DEFAULT_CSL_CACHE_DIR = path.join(os.homedir(), '.manuscript-markdown', 'csl-cache');
+
 export function parseArgs(argv: string[]): CliOptions {
   const args = argv.slice(2);
   const options: CliOptions = {
@@ -105,7 +109,7 @@ export function parseArgs(argv: string[]): CliOptions {
     inputPath: '',
     force: false,
     citationKeyFormat: 'authorYearTitle',
-    cslCacheDir: path.join(os.homedir(), '.manuscript-markdown', 'csl-cache'),
+    cslCacheDir: DEFAULT_CSL_CACHE_DIR,
     tableIndent: '  ',
     noTemplate: false,
     alwaysUseCommentIds: false,
@@ -157,8 +161,11 @@ export function parseArgs(argv: string[]): CliOptions {
       options.noTemplate = true;
     } else if (arg === '--author') {
       options.authorName = requireValue('--author');
+    } else if (arg === '--install-csl') {
+      options.installCsl = requireValue('--install-csl');
     } else if (arg === '--csl-cache-dir') {
       options.cslCacheDir = requireValue('--csl-cache-dir');
+      if (!options.cslCacheDir) throw new Error('--csl-cache-dir requires a value');
     } else if (arg === '--always-use-comment-ids') {
       options.alwaysUseCommentIds = true;
     } else if (arg === '--table-indent') {
@@ -205,7 +212,10 @@ export function parseArgs(argv: string[]): CliOptions {
     }
   }
 
-  if (!options.help && !options.version && !options.licenses && !options.inputPath) {
+  if (options.installCsl !== undefined && options.inputPath) {
+    throw new Error('--install-csl takes no input file. Markdown export downloads missing styles automatically.');
+  }
+  if (!options.help && !options.version && !options.licenses && options.installCsl === undefined && !options.inputPath) {
     throw new Error('No input file specified');
   }
 
@@ -227,11 +237,13 @@ export function detectDirection(inputPath: string): 'docx-to-md' | 'md-to-docx' 
 
 function showHelp() {
   console.log(`Usage: manuscript-markdown <input> [options]
+       manuscript-markdown --install-csl <name> [--csl-cache-dir <path>]
        manuscript-markdown zotero <push|collections|authorize> [options]
 
 Convert between Manuscript Markdown and DOCX, or export Markdown to PDF.
 Conversion direction is determined by input file extension.
 A PDF is the DOCX export laid out as pages, with about as many as Word gives it.
+Markdown export downloads missing CSL styles automatically and caches them for reuse.
 "manuscript-markdown zotero --help" describes pushing a bibliography to Zotero.
 
 Options:
@@ -246,6 +258,7 @@ Options:
   --template <path>               Template DOCX file (MD→DOCX)
   --no-template                   Disable auto-reuse of existing DOCX styles (MD→DOCX)
   --author <name>                 Author name (MD→DOCX, default: OS username)
+  --install-csl <name>            Download a CSL style by short name without converting a document
   --csl-cache-dir <path>          CSL style cache directory
   --table-indent <n>              Spaces per indent level in HTML tables (DOCX→MD, default: 2)
   --pipe-table-max-line-width <n> Max line width for pipe tables; 0 = always HTML (DOCX→MD, default: 120)
@@ -372,6 +385,40 @@ export function assertNoMdToDocxConflict(docxPath: string, force: boolean) {
   }
 }
 
+async function installCsl(style: string, cacheDir: string) {
+  const name = cslDownloadName(style);
+  if (!name) throw new Error(`Invalid CSL style name "${style}". Use a short name such as the-lancet.`);
+  if (isCslAvailable(name)) {
+    console.log(`CSL style "${name}" is already bundled.`);
+    return;
+  }
+  const target = resolveCslCachePath(cacheDir, name);
+  if (!outputExists(target)) {
+    try {
+      await downloadStyle(name, cacheDir, { overwrite: false });
+    } catch (error) {
+      throw new Error(`Could not install CSL style "${name}" (${error instanceof Error ? error.message : error}).`, { cause: error });
+    }
+  }
+  // Check the file export will read, even if it was already in the cache.
+  const { createCiteprocEngine } = await import('./citation-engine');
+  if (!createCiteprocEngine(new Map(), target)) {
+    throw new Error(`Cannot use the CSL style at "${target}". To download a fresh copy, move the file out of the cache and try again.`);
+  }
+  console.log(target);
+}
+
+function styleDownloadHint(style: string, error: unknown, cacheDir: string): string {
+  const name = cslDownloadName(style);
+  if (!name) return 'Set csl to a local .csl file or a short style name such as the-lancet.';
+  // Quote a custom directory for the shell (PowerShell on Windows).
+  const cache = cacheDir === DEFAULT_CSL_CACHE_DIR ? ''
+    : " --csl-cache-dir '" + cacheDir.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''") + "'";
+  const reason = error instanceof Error ? error.message + '\n' : '';
+  return reason + 'Check the style name in "csl" or use a local .csl file. To retry the download, run\n'
+    + '  manuscript-markdown --install-csl ' + name + cache;
+}
+
 async function runMdToDocx(options: CliOptions) {
   const { convertMdToDocx } = await import('./md-to-docx');
   // Each line end as markdown-it reads it, as \n, as export reads the file,
@@ -469,6 +516,7 @@ async function runMdToDocx(options: CliOptions) {
     cslCacheDir: options.cslCacheDir,
     sourceDir: path.dirname(options.inputPath),
     onStyleNotFound: async () => true,
+    styleDownloadHint: (name, error) => styleDownloadHint(name, error, options.cslCacheDir),
     blockquoteStyle: options.blockquoteStyle,
     colors: options.colors,
     documentPath: options.inputPath,
@@ -519,6 +567,11 @@ export async function main() {
 
   if (options.version) {
     showVersion();
+    return;
+  }
+
+  if (options.installCsl !== undefined) {
+    await installCsl(options.installCsl, options.cslCacheDir);
     return;
   }
 
