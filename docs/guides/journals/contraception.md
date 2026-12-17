@@ -8,11 +8,24 @@ This **Original Research Article** starter follows the pattern of a published pa
 
 The conclusion answers the study question. The implication explains what that answer changes for a reader. For example, if two measures give different estimates, the implication might be to report both measures when comparing programs.
 
+The font, sizes, weights, double spacing and table rules below are draft choices. Check the journal’s current preparation instructions before submission. Keep units in the column headings and explain abbreviations beneath each table. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+
 ```markdown
 ---
 title: Comparing two measures of contraceptive access
 csl: elsevier-vancouver
+font: Times New Roman
+font-size: 12
 line-spacing: double
+title-font-size: 12
+title-font-style: bold
+header-font-size: 12
+header-font-style: bold, bold, italic
+table-font: Times New Roman
+table-font-size: 10
+table-borders: horizontal
+tbl-cap-location: top
+fig-cap-location: bottom
 ---
 
 # Abstract

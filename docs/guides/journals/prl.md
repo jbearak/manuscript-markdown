@@ -8,10 +8,24 @@ For a **Letter**, plan for 3,750 words under the APS counting rules, roughly fou
 
 Build a short argument around one finding. This example uses a display equation so you can test how it exports. Replace the illustrative model and the writing prompts.
 
+The single-spaced 12 pt draft with 10 pt tables is for editing. It won’t reproduce the journal’s two-column layout or determine the APS length count. Check labels in the artwork at the intended column width. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+
 ```markdown
 ---
 title: Scaling of a relaxation time near a transition
 csl: american-physics-society
+font: Times New Roman
+font-size: 12
+line-spacing: single
+title-font-size: 12
+title-font-style: bold
+header-font-size: 12
+header-font-style: bold, bold, italic
+table-font: Times New Roman
+table-font-size: 10
+table-borders: horizontal
+tbl-cap-location: top
+fig-cap-location: bottom
 ---
 
 Author names and affiliations

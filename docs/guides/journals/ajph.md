@@ -8,11 +8,24 @@ For a **Research Paper**, draft the abstract around the population, place and da
 
 Use the bundled AMA style, the [parent of the AJPH citation style](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/american-journal-of-public-health.csl). Check for a superscript number at the first citation.
 
+The typography and table settings below are drafting choices. Check AJPH’s current instructions for your category before keeping the 12 pt body, double spacing or smaller tables. Inspect any required separate title and figure files as well as the main document. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+
 ```markdown
 ---
 title: Access to community services in three cities
 csl: american-medical-association
+font: Times New Roman
+font-size: 12
 line-spacing: double
+title-font-size: 12
+title-font-style: bold
+header-font-size: 12
+header-font-style: bold, bold, italic
+table-font: Times New Roman
+table-font-size: 10
+table-borders: horizontal
+tbl-cap-location: top
+fig-cap-location: bottom
 ---
 
 # Abstract

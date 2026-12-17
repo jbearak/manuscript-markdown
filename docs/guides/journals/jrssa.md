@@ -8,11 +8,25 @@ For an **ordinary research paper**, start with the societal question. Explain wh
 
 Include a running head of up to 50 characters, a citation-free abstract of at most 200 words without abbreviations, and five or six keywords in alphabetical order. The table below is illustrative.
 
+The starter uses 12 pt Times New Roman and 10 pt tables for drafting. Series A calls for no vertical rules or horizontal lines between data rows, so the starter turns borders off. Use brief column headings and align numbers at the right or on their decimal points. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+
 ```markdown
 ---
 title: Estimating local service access from incomplete surveys
 csl: journal-of-the-royal-statistical-society
 locale: en-GB
+font: Times New Roman
+font-size: 12
+line-spacing: 1.5
+title-font-size: 12
+title-font-style: bold
+header-font-size: 12
+header-font-style: bold, bold, italic
+table-font: Times New Roman
+table-font-size: 10
+table-borders: none
+tbl-cap-location: top
+fig-cap-location: bottom
 ---
 
 Author names and affiliations
@@ -67,5 +81,6 @@ Credit contributors and funders.
 
 - The journal accepts readable references at submission. Try the [JRSS author–date style](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/journal-of-the-royal-statistical-society.csl). Use UK spelling and check the output against the journal’s current style.
 - In Word, confirm Table 1 is editable and the cross-reference points to it. Cite tables and figures in order. For an analysis that changes, [embed the results from a data file](../../embedded-tables.md) and export again after the final run.
+- Supply a separate file for each figure, with all its panels together. Keep the title and legend in the manuscript, followed by a description starting with **Alt text:**. Check the journal’s file types and resolution rules. It excludes Word and JPEG as figure files.
 - Prepare the data availability statement before acknowledgements. Cite persistent identifiers for data and code in the text and reference list. Deposit the specialist code needed to reproduce results in a public repository or upload it as supplementary material. Explain access restrictions.
 - Recreate one row from the supplied code and data. Verify the estimate, uncertainty and rounding in the exported table before submitting through ScholarOne.

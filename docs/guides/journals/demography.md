@@ -8,12 +8,25 @@ For a **Research Article**, plan for at most 8,000 words of main text and eight 
 
 Write three to five highlights as complete sentences, each at most 85 characters including spaces. Use the abstract’s 200 words to explain the result and its importance. Save detailed methods for the paper unless the method or source is the contribution. The starter uses bundled APA as a starting point for the journal’s own author–date style.
 
+The journal specifies 12 pt text, double spacing and three heading levels. The YAML sets those headings to 14 pt bold, 12 pt bold and 12 pt italic. Setting the table size explicitly keeps it at 12 pt. Times New Roman and the bold document title are draft choices. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+
 ```markdown
 ---
 title: Population change across regions
+csl: apa
+font: Times New Roman
 font-size: 12
 line-spacing: double
-csl: apa
+title-font-size: 12
+title-font-style: bold
+header-font-size: 14, 12, 12
+header-font-style: bold, bold, italic
+table-font: Times New Roman
+table-font-size: 12
+table-borders: none
+tbl-cap-location: top
+fig-cap-location: bottom
+bibliography-hanging-indent: true
 ---
 
 # Highlights
@@ -55,6 +68,12 @@ Explain which demographic process could account for the difference.
 
 : Regional estimates {#tbl-regions}
 ```
+
+## Finish the tables and figures
+
+- **Tables.** Put each on its own page at the end. Add a placement callout near the first discussion. In Word, select the table and add top and bottom borders, then add a bottom border to the header row. A spanning heading gets a rule only across its columns. Keep the body free of separators. Use title case for column heads and put explanatory notes below the bottom rule.
+- **Figures.** Put the title and notes below the image. In the artwork use a consistent sans-serif face, at least 6 pt after reduction. Make panel and axis labels bold, keep tick values upright and black, and use strokes from 0.5 to 2 pt.
+- **Word styles.** Set **Caption** to 12 pt and double spacing. Set **Bibliography** to double spacing with zero space before and after each entry. Keep its hanging indent. Check the final file after any Zotero refresh.
 
 ## Prepare the files
 

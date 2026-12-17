@@ -8,10 +8,24 @@ For an **original article**, assemble one PDF with the main text and all appendi
 
 The starter uses bundled Chicago author–date for drafting. Check the journal’s reference examples before finalising the paper. Put the appendices after the reference marker so the list stays with the main text.
 
+The typeface, heading weights, 12 pt body, 1.5 spacing and 10 pt tables below are draft choices. Keep column labels, uncertainty measures and table notes legible in the combined PDF, including the appendix. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+
 ```markdown
 ---
 title: Transport costs and access to local services
 csl: chicago-author-date
+font: Times New Roman
+font-size: 12
+line-spacing: 1.5
+title-font-size: 12
+title-font-style: bold
+header-font-size: 12
+header-font-style: bold, bold, italic
+table-font: Times New Roman
+table-font-size: 10
+table-borders: horizontal
+tbl-cap-location: top
+fig-cap-location: bottom
 ---
 
 Author names and affiliations
