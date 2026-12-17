@@ -86,12 +86,12 @@ function holdsStructure(pieces: Piece[]): boolean {
  * marked already keeps its mark, as one in a change in an equation in a
  * deletion: Word holds one change on it.
  */
-export function pushedMathChanges(xml: string, id: () => number): string {
+export function pushedMathChanges(xml: string, id: (attrs: string) => number): string {
   if (!xml.includes('<m:')) return xml;
   return serialize(walk(parseFragment(xml), id));
 }
 
-function walk(pieces: Piece[], id: () => number): Piece[] {
+function walk(pieces: Piece[], id: (attrs: string) => number): Piece[] {
   return pieces.flatMap((piece): Piece[] => {
     if (typeof piece === 'string' || !piece.children) return [piece];
     if (isChange(piece) && holdsStructure(piece.children)) return pushed(piece.children, piece, { first: true }, id);
@@ -101,12 +101,12 @@ function walk(pieces: Piece[], id: () => number): Piece[] {
 
 /** `pieces`, which `change` held, with it on each of their runs and
  *  structures in turn (see pushedMathChanges) */
-function pushed(pieces: Piece[], change: Element, state: { first: boolean; inParagraph?: boolean }, id: () => number): Piece[] {
+function pushed(pieces: Piece[], change: Element, state: { first: boolean; inParagraph?: boolean }, id: (attrs: string) => number): Piece[] {
   const out: Piece[] = [];
   let group: Piece[] = [];
   const flush = () => {
     if (group.some(piece => typeof piece !== 'string' || piece.trim())) {
-      const attrs = state.first ? change.attrs : withId(change.attrs, id());
+      const attrs = state.first ? change.attrs : withId(change.attrs, id(change.attrs));
       state.first = false;
       out.push({ name: change.name, attrs, children: group });
     } else {
@@ -144,7 +144,7 @@ function pushed(pieces: Piece[], change: Element, state: { first: boolean; inPar
 
 /** `structure` with `change` as its mark, unless it has one, and on the
  *  runs and structures of its parts */
-function markedStructure(structure: Element, change: Element, state: { first: boolean; inParagraph?: boolean }, id: () => number): Element {
+function markedStructure(structure: Element, change: Element, state: { first: boolean; inParagraph?: boolean }, id: (attrs: string) => number): Element {
   const propsName = structure.name + 'Pr';
   const children = structure.children!;
   const props = children.find((piece): piece is Element => typeof piece !== 'string' && piece.name === propsName);
@@ -156,7 +156,7 @@ function markedStructure(structure: Element, change: Element, state: { first: bo
   const rPr = ctrlPr?.children?.find((piece): piece is Element => typeof piece !== 'string' && piece.name === 'w:rPr');
   const mark: Element = {
     name: 'm:ctrlPr', attrs: '',
-    children: [{ name: change.name, attrs: withId(change.attrs, id()), children: rPr ? [rPr] : parseFragment(MARK_RPR) }],
+    children: [{ name: change.name, attrs: withId(change.attrs, id(change.attrs)), children: rPr ? [rPr] : parseFragment(MARK_RPR) }],
   };
   // m:ctrlPr is the last of every structure's properties
   const others = (props?.children ?? []).filter(piece => piece !== ctrlPr);

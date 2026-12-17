@@ -1,3 +1,4 @@
+import { revisionHeaderAt, titleHasLiteralHeader, type RevisionMetadata } from './revision-metadata';
 import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
@@ -553,6 +554,7 @@ export interface DocxGenState {
    *  write, empty or a rowspan's continuation (see tableGridColumns) */
   tablePaddingLeft?: { left: number };
   commentId: number;
+  revisionDefaults?: Set<number>; // revision IDs whose author came from export alone
   comments: CommentEntry[];
   commentIdMap: Map<string, number>; // markdown ID -> OOXML numeric ID
   // While the body is written: the comments' bodies whose ranges it holds
@@ -1456,11 +1458,34 @@ const DELETED_LINK_RE = new RegExp('<' + DELETED_LINK + ' rId="([^"]*)">([\\s\\S
 /** A hyperlink generateRuns writes, which holds no other */
 const HYPERLINK_RE = /<w:hyperlink r:id="([^"]*)">([\s\S]*?)<\/w:hyperlink>/g;
 
+function defaultRevisionAuthor(options?: MdToDocxOptions): string {
+  return options?.authorName || 'Unknown';
+}
+
+/** Word requires an author. Remember the IDs on which export supplied
+ *  one, including each fragment of a split link or equation. A timestamp
+ *  alone gets an empty author. Keep its exact offset and precision. */
+function revisionAttributes(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): string {
+  const id = state.commentId++;
+  const date = metadata?.date;
+  const author = metadata?.author || (date ? '' : defaultRevisionAuthor(options));
+  if (!metadata?.author && !date) (state.revisionDefaults ??= new Set()).add(id);
+  return ' w:id="' + id + '" w:author="' + escapeXmlAttribute(author) + '"'
+    + (date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '');
+}
+
+/** A new ID for the same revision on a table row or part of an equation. */
+function copyRevisionId(state: DocxGenState, attrs: string): number {
+  const id = state.commentId++;
+  if (state.revisionDefaults?.has(Number(/\bw:id="(\d+)"/.exec(attrs)?.[1]))) state.revisionDefaults.add(id);
+  return id;
+}
+
 /** A tracked change, `tag`, around `contentXml`, whose links, as `links`
  *  finds them, each go in a hyperlink around a change of their own, as Word
  *  writes a link in a change, since a w:ins or w:del holds only runs. */
-function trackedChangeXml(tag: 'w:ins' | 'w:del', contentXml: string, links: RegExp, author: string, dateAttr: string, state: DocxGenState): string {
-  const change = (content: string) => '<' + tag + ' w:id="' + (state.commentId++) + '" w:author="' + escapeXmlAttribute(author) + '"' + dateAttr + '>' + content + '</' + tag + '>';
+function trackedChangeXml(tag: 'w:ins' | 'w:del', contentXml: string, links: RegExp, state: DocxGenState, metadata: RevisionMetadata | undefined, options?: MdToDocxOptions): string {
+  const change = (content: string) => '<' + tag + revisionAttributes(state, metadata, options) + '>' + content + '</' + tag + '>';
   let xml = '';
   let last = 0;
   for (const link of contentXml.matchAll(links)) {
@@ -1468,17 +1493,17 @@ function trackedChangeXml(tag: 'w:ins' | 'w:del', contentXml: string, links: Reg
     xml += '<w:hyperlink r:id="' + link[1] + '">' + change(link[2]) + '</w:hyperlink>';
     last = link.index + link[0].length;
   }
-  return pushedMathChanges(last === 0 || last < contentXml.length ? xml + change(contentXml.slice(last)) : xml, () => state.commentId++);
+  return pushedMathChanges(last === 0 || last < contentXml.length ? xml + change(contentXml.slice(last)) : xml, attrs => copyRevisionId(state, attrs));
 }
 
 /** Deleted content, from generateDeletedCriticContent, in w:del */
-function deletionXml(deletedXml: string, author: string, dateAttr: string, state: DocxGenState): string {
-  return trackedChangeXml('w:del', deletedXml, DELETED_LINK_RE, author, dateAttr, state);
+function deletionXml(deletedXml: string, state: DocxGenState, metadata: RevisionMetadata | undefined, options?: MdToDocxOptions): string {
+  return trackedChangeXml('w:del', deletedXml, DELETED_LINK_RE, state, metadata, options);
 }
 
 /** Inserted content, from generateRuns, in w:ins */
-function insertionXml(insertedXml: string, author: string, dateAttr: string, state: DocxGenState): string {
-  return trackedChangeXml('w:ins', insertedXml, HYPERLINK_RE, author, dateAttr, state);
+function insertionXml(insertedXml: string, state: DocxGenState, metadata: RevisionMetadata | undefined, options?: MdToDocxOptions): string {
+  return trackedChangeXml('w:ins', insertedXml, HYPERLINK_RE, state, metadata, options);
 }
 
 /** The runs a link's hyperlink holds: its text, line breaks, images, note references and tracked changes */
@@ -1536,31 +1561,22 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const rPr = generateRPr(run, tableRunRPr(state, run));
       xml += '<w:r>' + (rPr ? rPr : '') + '<w:br/></w:r>';
     } else if (run.type === 'critic_add') {
-      const author = run.author || options?.authorName || 'Unknown';
-      const date = normalizeToUtcIso(run.date || '', state.timezone);
-      const dateAttr = date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '';
       const contentXml = insertedContent(state, () => generateInlineCriticContent(run.innerRuns, run.text, run, state, options, bibEntries, citeprocEngine));
-      xml += insertionXml(contentXml, author, dateAttr, state);
+      xml += insertionXml(contentXml, state, run, options);
     } else if (run.type === 'critic_del' && hasCommentRuns(run.innerRuns)) {
       xml += generateRuns(deletionWithComments(run.innerRuns, run, run), state, options, bibEntries, citeprocEngine);
     } else if (run.type === 'critic_del') {
-      const author = run.author || options?.authorName || 'Unknown';
-      const date = normalizeToUtcIso(run.date || '', state.timezone);
-      const dateAttr = date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '';
       const deletedXml = generateDeletedCriticContent(run.innerRuns, run.text, run, {}, state.warnings, state, options);
-      xml += deletionXml(deletedXml, author, dateAttr, state);
+      xml += deletionXml(deletedXml, state, run, options);
     } else if (run.type === 'critic_sub' && hasCommentRuns(run.oldRuns)) {
       const deletion: MdRun = { ...run, type: 'critic_del', innerRuns: run.oldRuns, oldRuns: undefined, newRuns: undefined, newText: undefined };
       const addition: MdRun = { ...run, type: 'critic_add', text: run.newText || '', innerRuns: run.newRuns, oldRuns: undefined, newRuns: undefined, newText: undefined };
       xml += generateRuns([deletion, addition], state, options, bibEntries, citeprocEngine);
     } else if (run.type === 'critic_sub') {
-      const author = run.author || options?.authorName || 'Unknown';
-      const date = normalizeToUtcIso(run.date || '', state.timezone);
-      const dateAttr = date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '';
       const deletedXml = generateDeletedCriticContent(run.oldRuns, run.text, run, {}, state.warnings, state, options);
       const insertedXml = insertedContent(state, () => generateInlineCriticContent(run.newRuns, run.newText || '', run, state, options, bibEntries, citeprocEngine));
-      xml += deletionXml(deletedXml, author, dateAttr, state);
-      xml += insertionXml(insertedXml, author, dateAttr, state);
+      xml += deletionXml(deletedXml, state, run, options);
+      xml += insertionXml(insertedXml, state, run, options);
     } else if (run.type === 'critic_highlight') {
       if (nextRun?.type === 'critic_comment') {
         const reserved = run.reservedCommentId;
@@ -1730,7 +1746,8 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       }
     } else if (run.type === 'math') {
       const math = run.mathParts
-        ? pushedMathChanges(generateTrackedMathXml(run.mathParts, revisionWrapper(run, state, options), state.warnings, !!run.display), () => state.commentId++)
+        ? pushedMathChanges(generateTrackedMathXml(run.mathParts, (tag, content, part) =>
+          '<' + tag + revisionAttributes(state, part?.metadata ?? run, options) + '>' + content + '</' + tag + '>', state.warnings, !!run.display), attrs => copyRevisionId(state, attrs))
         : generateMathXml(run.text, !!run.display, state.warnings);
       // Not inline math with a tracked change in it, or in one, whose
       // highlight import doesn't read (see mathHighlight in converter.ts)
@@ -2150,23 +2167,12 @@ function validDrawingExtent(emu: number): boolean {
   return Number.isSafeInteger(emu) && emu >= 0 && emu <= MAX_DRAWING_COORDINATE;
 }
 
-/** Wraps content in a w:ins or w:del attributed the way generateRuns attributes the run's revisions. */
-function revisionWrapper(run: MdRun, state: DocxGenState, options?: MdToDocxOptions): (element: 'w:ins' | 'w:del', content: string) => string {
-  const author = run.author || options?.authorName || 'Unknown';
-  const date = normalizeToUtcIso(run.date || '', state.timezone);
-  const dateAttr = date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '';
-  return (element, content) => '<' + element + ' w:id="' + (state.commentId++) + '" w:author="' + escapeXmlAttribute(author) + '"' + dateAttr + '>' + content + '</' + element + '>';
-}
-
 /** The w:ins or w:del that tracks a block's paragraph mark (see criticParaMark), or ''. */
 function paragraphMarkRevision(token: MdToken, state: DocxGenState, options?: MdToDocxOptions): string {
   if (!token.criticParaMark) return '';
   const run = token.criticParaMarkRun ?? token.runs[0];
-  const author = run?.author || options?.authorName || 'Unknown';
-  const date = normalizeToUtcIso(run?.date || '', state.timezone);
-  const dateAttr = date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '';
   const el = token.criticParaMark === 'addition' ? 'w:ins' : 'w:del';
-  return '<' + el + ' w:id="' + (state.commentId++) + '" w:author="' + escapeXmlAttribute(author) + '"' + dateAttr + '/>';
+  return '<' + el + revisionAttributes(state, run, options) + '/>';
 }
 
 /** Add a paragraph-mark revision to a pPr. Revision elements come first in a
@@ -2277,7 +2283,7 @@ function rowRevision(cellsXml: string, state: DocxGenState): string {
   const kind = shown[0]?.kind;
   if (!kind || shown.some(part => part.kind !== kind)) return '';
   const attrs = ['author', 'date'].map(name => new RegExp('\\sw:' + name + '="[^"]*"').exec(shown[0].attrs)?.[0] ?? '').join('');
-  return '<w:' + kind + ' w:id="' + (state.commentId++) + '"' + attrs + '/>';
+  return '<w:' + kind + ' w:id="' + copyRevisionId(state, shown[0].attrs) + '"' + attrs + '/>';
 }
 
 /** Paragraph XML with something import reads: a run, as text, deleted
@@ -3206,7 +3212,7 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
           continue;
         }
         // With its mark tracked where the break after it is (see htmlCellRuns)
-        const mark = run.cellParagraphMark ? paragraphMarkRevision({ type: 'paragraph', runs: [], criticParaMark: run.cellParagraphMark }, state, options) : '';
+        const mark = run.cellParagraphMark ? paragraphMarkRevision({ type: 'paragraph', runs: [], criticParaMark: run.cellParagraphMark, criticParaMarkRun: run }, state, options) : '';
         cellsXml += '<w:p>' + withParagraphMarkRevision(cellPPr, mark) + generateRuns(paragraphRuns, state, options, bibEntries, citeprocEngine) + '</w:p>';
         paragraphRuns = [];
       }
@@ -3652,16 +3658,17 @@ const TITLE_CHANGE_RE = /\{\+\+([\s\S]*?)\+\+\}|\{--([\s\S]*?)--\}|\{~~((?:(?!~~
  * extractTitleLines).
  */
 function titleRunsXml(title: string, rPr: string, state: DocxGenState, options?: MdToDocxOptions): string {
-  const author = options?.authorName || 'Unknown';
-  const inserted = (text: string) => text ? insertionXml(generateRun(text, rPr), author, '', state) : '';
-  const deleted = (text: string) => text ? deletionXml('<w:r>' + rPr + delText(text) + '</w:r>', author, '', state) : '';
   let xml = '';
   let last = 0;
   for (const change of title.matchAll(TITLE_CHANGE_RE)) {
     if (change.index > last) xml += generateRun(title.slice(last, change.index), rPr);
-    if (change[1] !== undefined) xml += inserted(change[1]);
-    else if (change[2] !== undefined) xml += deleted(change[2]);
-    else xml += deleted(change[3]) + inserted(change[4]);
+    const first = change[1] ?? change[2] ?? change[3];
+    const header = revisionHeaderAt(first, 0);
+    const text = first.slice(header?.end ?? (titleHasLiteralHeader(first) ? 1 : 0));
+    const deleted = change[1] === undefined ? text : '';
+    const inserted = change[1] !== undefined ? text : change[4];
+    if (deleted) xml += deletionXml('<w:r>' + rPr + delText(deleted) + '</w:r>', state, header?.metadata, options);
+    if (inserted) xml += insertionXml(generateRun(inserted, rPr), state, header?.metadata, options);
     last = change.index + change[0].length;
   }
   // A line with no text, as `title:` alone, still gets its empty run
@@ -5914,6 +5921,11 @@ export async function convertMdToDocx(
     }
     pushAll(customProps, defaultCslProps(defaultCsl));
     pushAll(customProps, commentIdMappingProps(state.commentIdMap));
+    if (state.revisionDefaults?.size) {
+      pushAll(customProps, chunkCustomProps('MANUSCRIPT_REVISION_DEFAULTS_', JSON.stringify({
+        author: defaultRevisionAuthor(options), ids: [...state.revisionDefaults],
+      })));
+    }
     // The labels of captions their bookmarks' names don't give (see captionXml)
     if (state.captionLabels.size > 0) pushAll(customProps, chunkCustomProps('MANUSCRIPT_CAPTION_LABELS_', JSON.stringify(Object.fromEntries(state.captionLabels))));
     // Where the figures' captions went, which import can't always tell, as

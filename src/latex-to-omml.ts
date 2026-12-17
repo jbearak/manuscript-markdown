@@ -664,7 +664,7 @@ function highlightedRuns(omml: string): string {
 }
 
 /** Wraps a tracked part's OMML in w:ins or w:del. */
-export type TrackChange = (element: 'w:ins' | 'w:del', omml: string) => string;
+export type TrackChange = (element: 'w:ins' | 'w:del', omml: string, commandPosition: number) => string;
 
 /** A \tag's text, and whether it is \tag*, which LaTeX shows without parentheses. */
 export interface EquationTag { text: string; star: boolean }
@@ -897,7 +897,7 @@ class Parser {
   private parseToken(token: Token): string {
       switch (token.type) {
         case 'command':
-          return this.parseCommand(token.value);
+          return this.parseCommand(token.value, token.pos);
         case 'text':
           return makeRun(this.mathText(token.value));
         case 'caret':
@@ -972,12 +972,12 @@ class Parser {
     return current;
   }
 
-  private parseCommand(cmd: string): string {
+  private parseCommand(cmd: string, position: number): string {
     if (this.track && cmd === CRITIC_HIGHLIGHT_COMMAND) return highlightedRuns(this.parseGroup());
     if (this.track && (cmd === CRITIC_INSERTION_COMMAND || cmd === CRITIC_DELETION_COMMAND)) {
       const start = this.pos;
       const omml = this.parseGroup();
-      const change = omml && this.track(cmd === CRITIC_INSERTION_COMMAND ? 'w:ins' : 'w:del', omml);
+      const change = omml && this.track(cmd === CRITIC_INSERTION_COMMAND ? 'w:ins' : 'w:del', omml, position);
       // Marked for keepWhitespaceChanges where the source is only whitespace,
       // in groups or styled ones such as \mathbf{ }, or a control space,
       // which the OMML alone can't tell from padding around a command that

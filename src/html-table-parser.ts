@@ -1,3 +1,4 @@
+import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
 import { decodeHtmlAttribute, decodeHtmlCharacterReferences as decodeHtmlEntities } from './html-entities';
 import {
   parseHtmlTableCellSourceKind,
@@ -422,13 +423,20 @@ const CELL_MARK_SPANS = [['{++', '++}', 'addition'], ['{--', '--}', 'deletion']]
  * or a <pre>, whose text is as it is. Export reads the mark so, and import
  * checks the text it writes with it.
  */
-export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: string; closer: string; type: 'addition' | 'deletion' } | undefined {
+export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: string; closer: string; type: 'addition' | 'deletion'; metadata?: RevisionMetadata } | undefined {
   const [before, after] = [runs[i - 1], runs[i + 1]];
   if (runs[i]?.type !== 'paragraph' || before?.type !== 'text' || after?.type !== 'text' || before.code || after.code
     || preformattedRuns.has(before) || preformattedRuns.has(after)) return undefined;
-  const span = CELL_MARK_SPANS.find(([opener, closer]) => before.text.endsWith(opener) && after.text.startsWith(closer)
-    && (before.html ?? before.text).endsWith(opener) && (after.html ?? after.text).startsWith(closer));
-  return span && { opener: span[0], closer: span[1], type: span[2] };
+  const start = before.text.lastIndexOf('{');
+  const header = revisionHeaderAt(before.text, start);
+  const suffix = header?.end === before.text.length ? before.text.slice(start) : '';
+  for (const [open, closer, type] of CELL_MARK_SPANS) {
+    const opener = open + suffix;
+    if (before.text.endsWith(opener) && after.text.startsWith(closer)
+        && (before.html ?? before.text).endsWith(opener) && (after.html ?? after.text).startsWith(closer)) {
+      return { opener, closer, type, metadata: suffix ? header?.metadata : undefined };
+    }
+  }
 }
 
 export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base = 0, readNote?: CellNoteReader): HtmlTableRun[] {

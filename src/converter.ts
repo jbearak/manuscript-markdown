@@ -1,3 +1,4 @@
+import { revisionHeader, revisionHeaderAt, titleHasLiteralHeader } from './revision-metadata';
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -3007,6 +3008,29 @@ function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
   return parsed;
 }
 
+// Export has to name an author even for plain CriticMarkup. Remove only
+// the unchanged fallback on that specific revision, before grouping runs,
+// pairing substitutions or normalizing equations. A Word edit that adds a
+// date or changes the author takes precedence over an old record.
+async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> {
+  const stored = await extractChunkedCustomProp(zip, 'MANUSCRIPT_REVISION_DEFAULTS_');
+  if (!stored) return;
+  let record;
+  try { record = JSON.parse(stored); } catch { return; }
+  if (!record || typeof record.author !== 'string' || !Array.isArray(record.ids) || !record.ids.every(Number.isSafeInteger)) return;
+  const ids = new Set(record.ids.map(String));
+  const pending = [nodes];
+  while (pending.length) {
+    for (const node of pending.pop()!) {
+      if ((node['w:ins'] || node['w:del']) && node[':@'] && !getAttr(node, 'date')
+          && getAttr(node, 'author') === record.author && ids.has(xmlNumberId(getAttr(node, 'id')))) {
+        delete node[':@']['@_w:author'];
+      }
+      for (const value of Object.values(node)) if (Array.isArray(value)) pending.push(value);
+    }
+  }
+}
+
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const text = await readZipText(zip, path);
   if (text === undefined) { return null; }
@@ -3020,6 +3044,9 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  if (/^word\/(?:document|footnotes|endnotes)\.xml$/.test(path) && (renamed || /<w:(?:ins|del)\s/.test(text))) {
+    await clearDefaultAuthors(zip, nodes);
+  }
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
   return renamed || text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
 }
@@ -10284,6 +10311,12 @@ function latexRows(latex: string): string[] {
   return rows;
 }
 
+// Quoting a literal header is necessary only at the start of an
+// unattributed change. An ordinary {by=...} elsewhere stays as written.
+function revisionPrefix(rev: RevisionInfo | undefined, text: string): string {
+  return revisionHeader(rev) || (revisionHeaderAt(text, 0) ? '\\' : '');
+}
+
 /** `text` in a span of `rev`. Text with the span's closer in it, as code,
  *  math or a URL can have where an escape is text, would end the span
  *  there, so it goes on one side of a substitution with nothing on the
@@ -10295,8 +10328,9 @@ function latexRows(latex: string): string[] {
 function wrapWithRevision(text: string, rev?: RevisionInfo): string {
   if (!rev) return text;
   const holds = (closer: string) => text.includes(closer) && text.split(BARE_LINK + closer + BARE_LINK).join(BARE_LINK).includes(closer);
-  if (rev.type === 'addition') return holds('++}') && substitutionHolds('', resolveEmphasis(text)) ? '{~~~>' + text + '~~}' : `{++${text}++}`;
-  if (rev.type === 'deletion') return holds('--}') && substitutionHolds(resolveEmphasis(text), '') ? '{~~' + text + '~>~~}' : `{--${text}--}`;
+  const header = revisionPrefix(rev, text);
+  if (rev.type === 'addition') return holds('++}') && substitutionHolds('', resolveEmphasis(text)) ? '{~~' + header + '~>' + text + '~~}' : '{++' + header + text + '++}';
+  if (rev.type === 'deletion') return holds('--}') && substitutionHolds(resolveEmphasis(text), '') ? '{~~' + header + text + '~>~~}' : '{--' + header + text + '--}';
   return text;
 }
 
@@ -10726,14 +10760,15 @@ function appendRevised(
   // A substitution holds the text with its closer in it, and nothing joins it
   const own = span.startsWith('{~~');
   if (!own && last && last.end === out.length && revisionsEqual(last.revision, revision) && seamSafe(last)) {
-    const joined = out + SPAN_JOIN + span.slice(3);
+    const joined = out + SPAN_JOIN + text + span.slice(-3);
     return [joined, {
       revision, start: last.start, end: joined.length, lastChar: text.slice(-1),
       kinds: new Set([...last.kinds, ...kinds]), literal: new Set([...last.literal, ...literal]), join, highlightEnd,
     }];
   }
   const atBreak = !own && trackedBreakStart !== undefined && text.startsWith(trackedBreakStart + '\n');
-  const wrapped = out + (atBreak ? span.slice(0, 3) + SPAN_AT_BREAK + span.slice(3) : span);
+  const openerEnd = span.length - text.length - 3;
+  const wrapped = out + (atBreak ? span.slice(0, openerEnd) + SPAN_AT_BREAK + span.slice(openerEnd) : span);
   return [wrapped, { revision, start: out.length, end: wrapped.length, lastChar: text.slice(-1), kinds, literal, join: own ? 'never' : join, highlightEnd }];
 }
 
@@ -11513,7 +11548,7 @@ function tryRenderSubstitution(
   const oldText = resolveSide(substitutionItemText(deletion, precedingText, noteLabels, undefined, false, false, hidden));
   const newText = resolveSide(substitutionItemText(addition, precedingText, noteLabels, undefined, false, false, hidden));
   if (oldText && newText && substitutionHolds(oldText, newText)) {
-    return '{~~' + oldText + '~>' + newText + '~~}';
+    return '{~~' + revisionPrefix(deletion.revision, oldText) + oldText + '~>' + newText + '~~}';
   }
   return null;
 }
@@ -11658,7 +11693,7 @@ function renderSubstitutionRun(
     const [a, b] = [segment[j - 1], segment[j]];
     if (j !== start + deletions && a.type === 'math' && !a.display && b.type === 'math' && !b.display) return declineTo(j > start + deletions ? start + deletions : j);
   }
-  return { text: '{~~' + oldText + '~>' + newText + '~~}', nextIndex: k };
+  return { text: '{~~' + revisionPrefix(revision, oldText) + oldText + '~>' + newText + '~~}', nextIndex: k };
 }
 
 /** Whether `a` and `b`, side by side, are code formatted alike, in no
@@ -12660,7 +12695,7 @@ function linkGroup(
       const oldText = resolveEmphasis(oldSide);
       const newText = oldText ? resolveEmphasis(sideMarkdown(additions, sideEnd)) : '';
       if (oldText && newText && substitutionHolds(oldText, newText)) {
-        text += '{~~' + oldText + '~>' + newText + '~~}';
+        text += '{~~' + revisionPrefix(revision, oldText) + oldText + '~>' + newText + '~~}';
         span = undefined;
         k = sideEnd - 1;
         continue;
@@ -13750,7 +13785,7 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
       for (let k = 0; k + 1 < paragraphs.length; k++) {
         const mark = cell.marks?.[k];
         if (!mark) continue;
-        paragraphs[k] += mark.type === 'addition' ? '{++' : '{--';
+        paragraphs[k] += (mark.type === 'addition' ? '{++' : '{--') + revisionHeader(mark);
         paragraphs[k + 1] = (mark.type === 'addition' ? '++}' : '--}') + paragraphs[k + 1];
       }
       for (const html of paragraphs) lines.push(i3 + '<p>' + html + '</p>');
@@ -16567,7 +16602,7 @@ function headingInMarkRevision(content: ContentItem[], index: number): boolean {
     const part = content[j];
     if (!isInlineRevisionItem(part) && part.type !== 'html_comment') break;
     if (isCommentPoint(part)) continue;
-    if (part.type === 'html_comment' || part.revision?.type !== heading.paraMarkRevision.type) return false;
+    if (part.type === 'html_comment' || !revisionsEqual(part.revision, heading.paraMarkRevision)) return false;
   }
   return true;
 }
@@ -16914,7 +16949,12 @@ function joinTrackedParagraphBreaks(content: ContentItem[], marks: () => Tracked
     }
     // A break alone has no end mark, so it ends with the next line's start,
     // which what comes after reads, as a citation does to put no space there
-    const text = (alone ? marks().alone : marks().start) + '\n' + blankLine + '\n' + prefix + (alone ? '' : marks().end);
+    // Keep a change credited to someone else on the far side of this
+    // break separate, even where its kind matches (joinSpansAtTrackedBreaks).
+    const following = content[k + 1];
+    const separate = following && isInlineRevisionItem(following) && following.revision?.type === revision.type
+      && !revisionsEqual(revision, following.revision);
+    const text = (alone ? marks().alone : marks().start) + '\n' + blankLine + '\n' + prefix + (alone ? '' : marks().end + (separate ? SPAN_AT_BREAK : ''));
     // A break in a span of its own is in a comment's range where the text
     // on both sides is, past empty paragraphs, or a range that starts at
     // the paragraph's mark, whose empty item (see startRangesAtMark) comes
@@ -17012,7 +17052,8 @@ function joinSpansAtTrackedBreaks(text: string, marks: TrackedBreakMarks): strin
   // its span
   const markdown = text.replace(new RegExp('(' + marks.end + '|' + marks.alone + '(?:\\n[> \\t]*){2,})((?:--|\\+\\+)\\})([ \\t]+)(?=\\n|$)', 'g'),
     (_m, mark: string, closer: string, whitespace: string) => mark + closer + whitespace.replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;'));
-  const boundary = '(?:\\+\\+\\}\\{\\+\\+|--\\}\\{--)?';
+  const header = '(?:\\{(?:by|at)=[^{}\\n]+\\})?';
+  const boundary = '(?:(?:\\+\\+\\}\\{\\+\\+|--\\}\\{--)' + header + ')?';
   const marked = new RegExp('(' + boundary + ')(' + SPAN_AT_BREAK + '?)' + marks.start + '([^' + marks.end + ']*)' + marks.end + '(' + boundary + ')([ \\t]*)', 'g');
   let out = '';
   let from = 0;
@@ -17052,8 +17093,8 @@ function joinSpansAtTrackedBreaks(text: string, marks: TrackedBreakMarks): strin
     // md-to-docx moves a break that opens a span with text in it out of the
     // span (see moveLeadingBreakOutsideCritic). Its mark tells its opener
     // from text's.
-    const opener = !match[1] && match[2] ? before.slice(-3) : '';
-    const closer = opener.slice(1) + '}';
+    const opener = !match[1] && match[2] ? /\{(?:\+\+|--)(?:\{(?:by|at)=[^{}\n]+\})?$/.exec(before)?.[0] : '';
+    const closer = opener ? opener.slice(1, 3) + '}' : '';
     const after = match.index + match[0].length;
     const split = opener && !markdown.startsWith(closer, after) ? closer + opener : '';
     // A break alone after it, of an empty paragraph, stays a span of its
@@ -18108,15 +18149,15 @@ function buildMarkdownOnce(
   const pendingEquationBodies: string[] = [];
   // Heading whose paragraph mark is inserted/deleted (whole-paragraph track
   // change): the `### ` marker must be re-inserted inside the leading Critic
-  // span ({++### heading++}) rather than emitted before it. revType is kept
+  // span ({++### heading++}) rather than emitted before it. The revision is kept
   // so a heading with no inline content (empty inserted paragraph) can still
   // be serialized as its own {++### ++} / {--### --} span instead of leaking
   // the marker into the next paragraph.
-  let pendingHeadingCriticMarker: { marker: string; revType: 'addition' | 'deletion'; whole: boolean } | undefined;
+  let pendingHeadingCriticMarker: { marker: string; revision: RevisionInfo; whole: boolean } | undefined;
   const flushPendingHeadingCriticMarker = () => {
     if (pendingHeadingCriticMarker === undefined) return;
-    const { marker, revType } = pendingHeadingCriticMarker;
-    output.push(revType === 'addition' ? '{++' + marker + '++}' : '{--' + marker + '--}');
+    const { marker, revision } = pendingHeadingCriticMarker;
+    output.push(wrapWithRevision(marker, revision));
     pendingHeadingCriticMarker = undefined;
   };
   let lastBlockquoteGroupIndex: number | undefined;
@@ -18780,7 +18821,7 @@ function buildMarkdownOnce(
           // break after its text (see joinTrackedParagraphBreaks).
           pendingHeadingCriticMarker = {
             marker: '#'.repeat(item.headingLevel) + ' ',
-            revType: item.paraMarkRevision.type,
+            revision: item.paraMarkRevision,
             whole: headingInMarkRevision(mergedContent, i),
           };
         } else {
@@ -19558,19 +19599,21 @@ function buildMarkdownOnce(
       // content doesn't start with a Critic addition/deletion (unexpected),
       // fall back to a plain heading prefix.
       const openMatch = /^\{(\+\+|--)/.exec(textOut);
-      const { marker, revType, whole } = pendingHeadingCriticMarker;
+      const { marker, revision, whole } = pendingHeadingCriticMarker;
+      const revType = revision.type;
       // Comments, their anchors or range markers before the revision's text,
       // or as all of the heading's
       const afterComments = /^(?:\{==|\{#[^}\s]+\}|\{>>[\s\S]*?<<\})+(?:\{(\+\+|--)|$)/.exec(textOut);
       if (!whole) {
         textOut = marker + textOut;
       } else if (openMatch) {
-        textOut = textOut.slice(0, openMatch[0].length) + marker + textOut.slice(openMatch[0].length);
+        const start = openMatch[0].length + revisionHeader(revision).length;
+        textOut = textOut.slice(0, start) + marker + textOut.slice(start);
       } else if (afterComments && (afterComments[1] ?? (revType === 'addition' ? '++' : '--')) === (revType === 'addition' ? '++' : '--')) {
         // After a comment's anchor or range marker, as in
         // {=={--Heading--}==}{>>c<<}, or before nothing, as in {>>c<<}, the
         // marker takes a span of its own, which export reads as the heading's
-        textOut = (revType === 'addition' ? '{++' + marker + '++}' : '{--' + marker + '--}') + textOut;
+        textOut = wrapWithRevision(marker, revision) + textOut;
       } else {
         textOut = marker + textOut;
       }
@@ -20358,12 +20401,13 @@ function titleLineMarkdown(runs: TitleRun[]): string {
   let line = '';
   for (let k = 0; k < spans.length; k++) {
     const { text, revision } = spans[k];
+    const header = revisionHeader(revision) || (revision && titleHasLiteralHeader(text) ? '\\' : '');
     const next = spans[k + 1];
     if (revision?.type === 'deletion' && next?.revision?.type === 'addition'
       && next.revision.author === revision.author && next.revision.date === revision.date) {
-      line += '{~~' + text + '~>' + next.text + '~~}';
+      line += '{~~' + header + text + '~>' + next.text + '~~}';
       k++;
-    } else if (revision) line += (revision.type === 'addition' ? '{++' : '{--') + text + (revision.type === 'addition' ? '++}' : '--}');
+    } else if (revision) line += (revision.type === 'addition' ? '{++' : '{--') + header + text + (revision.type === 'addition' ? '++}' : '--}');
     else line += text;
   }
   return line;

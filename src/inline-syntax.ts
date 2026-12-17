@@ -5,6 +5,7 @@
 // md-to-docx.ts). A span that one side read and the other didn't showed
 // one thing in the preview and wrote another to Word, so neither side reads
 // these spans any other way (see syntax-parity.test.ts).
+import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import { isCaptionLabelId } from './captions';
@@ -18,9 +19,9 @@ type InlineState = Pick<StateInline, 'src' | 'posMax'>;
  *  is the text between the span's opener and closer, and `end` is just
  *  past its closer. */
 export type CriticSpan =
-  | { kind: 'addition' | 'deletion' | 'highlight'; contentStart: number; contentEnd: number; end: number }
+  | { kind: 'addition' | 'deletion' | 'highlight'; metadata?: RevisionMetadata; contentStart: number; contentEnd: number; end: number }
   /** `separator` is where the first ~> is, which splits the old text from the new */
-  | { kind: 'substitution'; contentStart: number; separator: number; contentEnd: number; end: number }
+  | { kind: 'substitution'; metadata?: RevisionMetadata; contentStart: number; separator: number; contentEnd: number; end: number }
   /** `id` for {#id>>...<<}, the body of the comment whose range {#id} and {/id} mark */
   | { kind: 'comment'; id?: string; contentStart: number; contentEnd: number; end: number }
   /** `id` as the comment's: a caption's label, as {#fig-map}, which no
@@ -71,11 +72,16 @@ export function criticSpanAt(state: InlineState, start: number): CriticSpan | un
   const closers = criticCloserSearchOf(state);
   const marker = src.slice(start + 1, start + 3);
   const closed = (closerAt: number) => closerAt !== -1 && closerAt + 3 <= max;
+  const change = (contentEnd: number) => {
+    const header = marker === '==' ? undefined : revisionHeaderAt(src, start + 3);
+    return header && header.end <= contentEnd
+      ? { contentStart: header.end, metadata: header.metadata } : { contentStart: start + 3 };
+  };
   if (marker === '++' || marker === '--' || marker === '==') {
     const contentEnd = closers.next(marker + '}', start + 3);
     if (!closed(contentEnd)) return undefined;
     const kind = marker === '++' ? 'addition' : marker === '--' ? 'deletion' : 'highlight';
-    return { kind, contentStart: start + 3, contentEnd, end: contentEnd + 3 };
+    return { kind, ...change(contentEnd), contentEnd, end: contentEnd + 3 };
   }
   if (marker === '~~') {
     const contentEnd = closers.next('~~}', start + 3);
@@ -83,7 +89,7 @@ export function criticSpanAt(state: InlineState, start: number): CriticSpan | un
     // Only CriticMarkup with a ~> in it, before its closer
     const separator = closers.next('~>', start + 3);
     if (separator === -1 || separator >= contentEnd) return undefined;
-    return { kind: 'substitution', contentStart: start + 3, separator, contentEnd, end: contentEnd + 3 };
+    return { kind: 'substitution', ...change(separator), separator, contentEnd, end: contentEnd + 3 };
   }
   if (marker === '>>') {
     const contentEnd = closers.matching(start + 3);

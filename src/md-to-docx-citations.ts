@@ -1,6 +1,6 @@
 import { BibtexEntry } from './bibtex-parser';
 import { bibliographyShown, buildItemData, citationShown, citationShownWithin, mapBibtexTypeToCSL, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote, withAffixes, withNamesAsRead, type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocCitationItem, type CiteprocEngine } from './citation-engine';
-import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes, type TrackChange } from './latex-to-omml';
+import { latexToOmml, trackedLatexToOmml, CRITIC_DELETION_COMMAND, CRITIC_HIGHLIGHT_COMMAND, CRITIC_INSERTION_COMMAND, MATH_HIGHLIGHT_RPR, withEquationEscapes, withWordBackslashes } from './latex-to-omml';
 import type { CriticMathPart } from './critic-math';
 import { decodeHtmlCharacterReferences } from './html-entities';
 
@@ -524,7 +524,7 @@ function endsInComment(latex: string): boolean {
  * {++\left(++}x\right), which no single expression can hold, or when the
  * LaTeX already uses the private commands' names.
  */
-export function trackedEquationLatex(parts: CriticMathPart[], untracked = false): string | undefined {
+export function trackedEquationLatex(parts: CriticMathPart[], untracked = false, changes?: Map<number, CriticMathPart>): string | undefined {
   const contents = parts.flatMap(part => part.type === 'substitution' ? [part.oldContent, part.newContent] : [part.content]);
   if (contents.some(content => PRIVATE_COMMAND_RE.test(content))) return undefined;
   // A newline ends a comment that would otherwise take the closing brace
@@ -544,7 +544,14 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false)
       piece = oldLatex !== undefined && newLatex !== undefined ? oldLatex + newLatex : undefined;
     }
     if (piece === undefined) return undefined;
-    latex += (endsInComment(latex) ? '\n' : '') + piece;
+    if (endsInComment(latex)) latex += '\n';
+    // Match the private command by source position. A change with no
+    // visible math generates no run, so counting output runs loses sync.
+    if (changes && part.metadata) {
+      changes.set(latex.length, part);
+      if (part.type === 'substitution') changes.set(latex.length + piece.indexOf(CRITIC_INSERTION_COMMAND), part);
+    }
+    latex += piece;
   }
   return latex;
 }
@@ -625,6 +632,8 @@ function tracksInPlace(latex: string, parts: CriticMathPart[], numbered: boolean
   });
 }
 
+type TrackMathPart = (element: 'w:ins' | 'w:del', omml: string, part?: CriticMathPart) => string;
+
 /**
  * An equation with CriticMarkup inside, as Word records an edit to an
  * equation: one m:oMath with each changed part in w:ins or w:del. `track`
@@ -634,7 +643,7 @@ function tracksInPlace(latex: string, parts: CriticMathPart[], numbered: boolean
  * equation is what Reject All leaves, and the inserted one what Accept All
  * leaves.
  */
-export function generateTrackedMathXml(parts: CriticMathPart[], track: TrackChange, warnings?: string[], display = false): string {
+export function generateTrackedMathXml(parts: CriticMathPart[], track: TrackMathPart, warnings?: string[], display = false): string {
   // Its \{, \}, \_, \# and \& export as written, or not, alike in each view
   // and in the equation Word holds (see escapesAsText in latex-to-omml.ts)
   const views = [true, false].map(accepted => equationViewLatex(parts, accepted));
@@ -654,25 +663,37 @@ function tagsNumbered(parts: CriticMathPart[]): boolean {
     !parts.some(part => part.type !== 'math' && /\\tag(?![A-Za-z])/.test(part.type === 'substitution' ? part.oldContent + part.newContent : part.content));
 }
 
-function trackedMathXml(parts: CriticMathPart[], track: TrackChange, warnings: string[] | undefined, display: boolean, numbered: boolean): string {
+function trackedMathXml(parts: CriticMathPart[], track: TrackMathPart, warnings: string[] | undefined, display: boolean, numbered: boolean): string {
   if (display) {
     parts = parts.map((part, k) => part.type === 'math' ? { ...part, content: withinFences(part.content, k === 0, k === parts.length - 1) } : part);
   }
   const equation = (omml: string) => display ? '<m:oMathPara><m:oMath>' + omml + '</m:oMath></m:oMathPara>' : '<m:oMath>' + omml + '</m:oMath>';
-  const latex = trackedEquationLatex(parts);
+  const changes = new Map<number, CriticMathPart>();
+  const latex = trackedEquationLatex(parts, false, changes);
   if (latex !== undefined && tracksInPlace(latex, parts, numbered)) {
-    return equation(trackedLatexToOmml(latex, track, unknownCommandWarning(warnings), numbered, !display));
+    const wrap = (element: 'w:ins' | 'w:del', content: string, pos: number) => track(element, content, changes.get(pos));
+    return equation(trackedLatexToOmml(latex, wrap, unknownCommandWarning(warnings), numbered, !display));
   }
   // An equation with highlights and no change in it is the equation, without
   // a highlight that holds syntax rather than math, as x{==^2==}
   if (parts.every(part => part.type === 'math' || part.type === 'highlight')) {
     return equation(equationViewOmml(equationViewLatex(parts, true), warnings, numbered));
   }
+  // A whole-equation replacement has only one revision per side. Never
+  // assign a contributor's details to another change or a plain span.
+  let mixed = false;
   const view = (accepted: boolean) => {
     const omml = equationViewOmml(equationViewLatex(parts, accepted), warnings, numbered);
-    return omml ? track(accepted ? 'w:ins' : 'w:del', omml) : '';
+    if (!omml) return '';
+    const side = parts.filter(p => p.type === 'substitution' || p.type === (accepted ? 'addition' : 'deletion'));
+    const first = side[0];
+    const same = side.every(p => p.metadata?.author === first.metadata?.author && p.metadata?.date === first.metadata?.date);
+    if (!same) mixed = true;
+    return track(accepted ? 'w:ins' : 'w:del', omml, same ? first : undefined);
   };
-  return equation(view(false) + view(true));
+  const result = equation(view(false) + view(true));
+  if (mixed) warnings?.push('Word needs a whole-equation replacement for this edit. Changes with different revision details on the same side use the export author and no date.');
+  return result;
 }
 
 /**

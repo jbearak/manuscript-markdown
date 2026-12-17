@@ -324,7 +324,7 @@ describe('Title tracked changes', () => {
       text('p', { type: 'deletion', ...ann }),
       text('q', { type: 'addition', author: 'Bob', date: ann.date }),
     ];
-    expect(extractTitleLines(content)).toEqual(['A {++new++} {--old--} {~~x~>y~~} {--p--}{++q++}']);
+    expect(extractTitleLines(content)).toEqual(['A {++{by=Ann;at=2026-01-01T00:00:00Z}new++} {--{by=Ann;at=2026-01-01T00:00:00Z}old--} {~~{by=Ann;at=2026-01-01T00:00:00Z}x~>y~~} {--{by=Ann;at=2026-01-01T00:00:00Z}p--}{++{by=Bob;at=2026-01-01T00:00:00Z}q++}']);
   });
 
   it('drops tracked whitespace beside a title\'s line breaks, and a line of it alone', () => {

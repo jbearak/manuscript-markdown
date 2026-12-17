@@ -66,26 +66,26 @@ describe('a tracked change to an equation, as Word saves it', () => {
   // Word's own XML, as it saved what export writes (see pushedMathChanges)
   it('reads an equation deleted whole back around the equation', async () => {
     const math = '<m:oMath>' + wordRun('del', 0, 'y = ') + wordAccent(wordRun('del', 2, 'π'), 'del') + wordRun('del', 3, '(x) + z') + '</m:oMath>';
-    expect(await imported(math)).toBe('A {--$y = \\hat{\\pi}(x) + z$--} B.\n');
+    expect(await imported(math)).toBe('A {--{by=Lab}$y = \\hat{\\pi}(x) + z$--} B.\n');
   });
 
   it('reads a structure inserted whole in an equation back around the structure', async () => {
     const math = '<m:oMath><m:r><m:t xml:space="preserve">a + </m:t></m:r>' + wordAccent(wordRun('ins', 2, 'b'), 'ins')
       + '<m:r><m:t xml:space="preserve"> + c</m:t></m:r></m:oMath>';
-    expect(await imported(math)).toBe('A $a + {++\\hat{b}++} + c$ B.\n');
+    expect(await imported(math)).toBe('A $a + {++{by=Lab}\\hat{b}++} + c$ B.\n');
   });
 
   it('keeps the text of runs whose changes Word saved in them, where a structure has no mark', async () => {
     // As Word saved an equation export wrote before structures had marks,
     // which import wrote as $\hat{}$, without its text
     const math = '<m:oMath>' + wordRun('del', 0, 'y = ') + wordAccent(wordRun('del', 2, 'π')) + wordRun('del', 3, '(x) + z') + '</m:oMath>';
-    expect(await imported(math)).toBe('A ${--y = --}\\hat{{--\\pi--}}{--(x) + z--}$ B.\n');
+    expect(await imported(math)).toBe('A ${--{by=Lab}y = --}\\hat{{--{by=Lab}\\pi--}}{--{by=Lab}(x) + z--}$ B.\n');
   });
 
   it('reads a structure marked deleted, with one unmarked in it, as its parts\' changes', async () => {
     // The inner accent isn't in the deletion, so the outer can't hold it
     const math = '<m:oMath>' + wordAccent(wordAccent(wordRun('del', 2, 'x')), 'del') + '</m:oMath>';
-    expect(await imported(math)).toBe('A $\\hat{\\hat{{--x--}}}$ B.\n');
+    expect(await imported(math)).toBe('A $\\hat{\\hat{{--{by=Lab}x--}}}$ B.\n');
   });
 
   it('keeps each equation of a display equation\'s paragraph where only one is in a change', async () => {
@@ -94,7 +94,7 @@ describe('a tracked change to an equation, as Word saves it', () => {
     zip.file('word/document.xml', xml.replace(/<m:oMathPara>[\s\S]*?<\/m:oMathPara>/, () => '<m:oMathPara><m:oMath>'
       + wordAccent(wordRun('del', 2, 'x'), 'del') + '</m:oMath><m:oMath><m:r><m:t>y</m:t></m:r></m:oMath></m:oMathPara>'));
     const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
-    expect(markdown).toBe('$$\n{--\\hat{x}--}\n$$\n$$\ny\n$$\n');
+    expect(markdown).toBe('$$\n{--{by=Lab}\\hat{x}--}\n$$\n$$\ny\n$$\n');
   });
 
   it('reads a display paragraph whose equations are each in its change, one around the equation, as in the change', async () => {
@@ -120,14 +120,14 @@ describe('a tracked change to an equation, as Word saves it', () => {
   it('reads a change around a display paragraph\'s equation as on its runs, not on a structure it doesn\'t mark', async () => {
     const unmarked = '<m:oMath>' + wordAccent('<m:r><m:t>x</m:t></m:r>') + '</m:oMath>';
     const markdown = await displayImported('<w:del w:id="3" w:author="Lab">' + unmarked + '</w:del>' + plain('y'));
-    expect(markdown).toContain('\\hat{{--x--}}');
+    expect(markdown).toContain('\\hat{{--{by=Lab}x--}}');
     expect(markdown).toContain('y');
   });
 
   it('keeps a change Word saved in a run of a display paragraph\'s equation in a change', async () => {
     const math = '<m:oMath><m:r><w:ins w:id="4" w:author="Lab"><m:t>y</m:t></w:ins></m:r></m:oMath>';
     const markdown = await displayImported(plain('z') + '<w:del w:id="3" w:author="Lab">' + math + '</w:del>');
-    expect(markdown).toContain('{++y++}');
+    expect(markdown).toContain('{++{by=Lab}y++}');
     expect(markdown).not.toContain('{--{++');
   });
 
@@ -143,7 +143,7 @@ describe('a tracked change to an equation, as Word saves it', () => {
 
   it('reads a structure marked deleted, with a run inserted in it, as its parts\' changes', async () => {
     const math = '<m:oMath>' + wordAccent(wordRun('ins', 2, 'b'), 'del') + '</m:oMath>';
-    expect(await imported(math)).toBe('A $\\hat{{++b++}}$ B.\n');
+    expect(await imported(math)).toBe('A $\\hat{{++{by=Lab}b++}}$ B.\n');
   });
 });
 

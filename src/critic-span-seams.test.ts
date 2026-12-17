@@ -18,7 +18,7 @@ async function roundTrip(md: string, options: { alwaysUseCommentIds?: boolean } 
   return imported.markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
 }
 
-const added: RevisionInfo = { type: 'addition', author: 'A', date: '2026-01-01T00:00:00Z' };
+const added: RevisionInfo = { type: 'addition', author: '', date: '' };
 const text = (value: string, revision: RevisionInfo | undefined = added, formatting = DEFAULT_FORMATTING, href?: string): ContentItem =>
   ({ type: 'text', text: value, commentIds: new Set(), formatting: { ...formatting }, ...(href ? { href } : {}), ...(revision ? { revision } : {}) });
 const plain = (value: string): ContentItem => ({ type: 'text', text: value, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING } });
@@ -144,7 +144,7 @@ describe('one revision across citations, equations and formatting', () => {
 
   it('keeps the spans of different revisions apart', () => {
     const other: RevisionInfo = { ...added, author: 'B' };
-    expect(render([text('a '), math('t', other)])).toBe('{++a ++}{++$t$++}');
+    expect(render([text('a '), math('t', other)])).toBe('{++a ++}{++{by=B}$t$++}');
   });
 });
 
