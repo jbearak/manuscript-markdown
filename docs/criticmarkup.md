@@ -52,9 +52,11 @@ We met {++{by=Jo}weekly++}{--{at=2025-04-01T10:15:00+02:00}daily--}.
 
 Keep the header with the words when you move or edit a suggestion. One header applies to both sides of a substitution. Word edits with different names or times stay separate. To accept the first example by hand, replace the entire substitution with `24`. To keep the suggestion but remove its attribution, use `{~~18~>24~~}`.
 
-Both fields are optional. Export keeps the timestamp’s offset and fractional seconds. Import percent-encodes punctuation that could interfere with Markdown, such as `%7C` for a pipe and `%3B` for a semicolon. To start a change with the literal text `{by=Jo}`, escape the opening brace as `{++\{by=Jo}weekly++}`.
+Both fields are optional. Use an ISO timestamp with seconds, such as `2025-04-01T09:08:07Z`. Export keeps the offset and fractional seconds. A header with an invalid timestamp stays text. Import percent-encodes punctuation that could interfere with Markdown, such as `%7C` for a pipe and `%3B` for a semicolon. To start a change with the literal text `{by=Jo}`, escape the opening brace as `{++\{by=Jo}weekly++}`.
 
 For a change with no header, export uses the configured author or `Unknown` and adds no date. The document’s custom properties identify the revisions that used this default, so importing the exported document leaves these changes plain. A new Word change by the same author keeps its name.
+
+Some edits to an equation’s structure require replacing the whole equation in Word. Each side of that replacement can have only one author and time. If a side combines changes with different details, export warns you and uses the export author with no date for that side.
 
 ### Comment `{>>text<<}`
 

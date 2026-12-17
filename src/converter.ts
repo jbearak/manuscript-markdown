@@ -1,4 +1,4 @@
-import { revisionHeader, revisionHeaderAt } from './revision-metadata';
+import { revisionHeader, revisionHeaderAt, titleHasLiteralHeader } from './revision-metadata';
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -20401,12 +20401,13 @@ function titleLineMarkdown(runs: TitleRun[]): string {
   let line = '';
   for (let k = 0; k < spans.length; k++) {
     const { text, revision } = spans[k];
+    const header = revisionHeader(revision) || (revision && titleHasLiteralHeader(text) ? '\\' : '');
     const next = spans[k + 1];
     if (revision?.type === 'deletion' && next?.revision?.type === 'addition'
       && next.revision.author === revision.author && next.revision.date === revision.date) {
-      line += '{~~' + revisionHeader(revision) + text + '~>' + next.text + '~~}';
+      line += '{~~' + header + text + '~>' + next.text + '~~}';
       k++;
-    } else if (revision) line += (revision.type === 'addition' ? '{++' : '{--') + revisionHeader(revision) + text + (revision.type === 'addition' ? '++}' : '--}');
+    } else if (revision) line += (revision.type === 'addition' ? '{++' : '{--') + header + text + (revision.type === 'addition' ? '++}' : '--}');
     else line += text;
   }
   return line;

@@ -679,12 +679,21 @@ function trackedMathXml(parts: CriticMathPart[], track: TrackMathPart, warnings:
   if (parts.every(part => part.type === 'math' || part.type === 'highlight')) {
     return equation(equationViewOmml(equationViewLatex(parts, true), warnings, numbered));
   }
+  // A whole-equation replacement has only one revision per side. Never
+  // assign a contributor's details to another change or a plain span.
+  let mixed = false;
   const view = (accepted: boolean) => {
     const omml = equationViewOmml(equationViewLatex(parts, accepted), warnings, numbered);
-    const part = parts.find(p => p.type === 'substitution' || p.type === (accepted ? 'addition' : 'deletion'));
-    return omml ? track(accepted ? 'w:ins' : 'w:del', omml, part) : '';
+    if (!omml) return '';
+    const side = parts.filter(p => p.type === 'substitution' || p.type === (accepted ? 'addition' : 'deletion'));
+    const first = side[0];
+    const same = side.every(p => p.metadata?.author === first.metadata?.author && p.metadata?.date === first.metadata?.date);
+    if (!same) mixed = true;
+    return track(accepted ? 'w:ins' : 'w:del', omml, same ? first : undefined);
   };
-  return equation(view(false) + view(true));
+  const result = equation(view(false) + view(true));
+  if (mixed) warnings?.push('Word needs a whole-equation replacement for this edit. Changes with different revision details on the same side use the export author and no date.');
+  return result;
 }
 
 /**

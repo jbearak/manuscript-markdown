@@ -1003,7 +1003,8 @@ describe('Custom Styles — Notes and comments', () => {
     const docx = await zip.generateAsync({ type: 'uint8array' });
     expect(await partParagraphs(docx)).toEqual(['MsCustomBox: A', 'FootnoteText:B']);
     // As the body's: the break ends the paragraph's text, in its block
-    const mark = kind === 'ins' ? '{++\n    \n    ++}' : '{--\n    \n    --}';
+    const header = '{by=x;at=2026-01-01T00:00:00Z}';
+    const mark = kind === 'ins' ? '{++' + header + '\n    \n    ++}' : '{--' + header + '\n    \n    --}';
     const { markdown } = await convertDocx(docx);
     expect(markdown).toBe(head + 'Text.[^1]\n\n[^1]: <!-- style: box -->\n\n    A' + mark + '\n\n    <!-- /style -->\n\n    B\n');
     const again = await convertMdToDocx(markdown);

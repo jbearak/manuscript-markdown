@@ -1,4 +1,4 @@
-import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
+import { revisionHeaderAt, titleHasLiteralHeader, type RevisionMetadata } from './revision-metadata';
 import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
@@ -3664,7 +3664,7 @@ function titleRunsXml(title: string, rPr: string, state: DocxGenState, options?:
     if (change.index > last) xml += generateRun(title.slice(last, change.index), rPr);
     const first = change[1] ?? change[2] ?? change[3];
     const header = revisionHeaderAt(first, 0);
-    const text = first.slice(header?.end ?? 0);
+    const text = first.slice(header?.end ?? (titleHasLiteralHeader(first) ? 1 : 0));
     const deleted = change[1] === undefined ? text : '';
     const inserted = change[1] !== undefined ? text : change[4];
     if (deleted) xml += deletionXml('<w:r>' + rPr + delText(deleted) + '</w:r>', state, header?.metadata, options);

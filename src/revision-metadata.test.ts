@@ -105,3 +105,35 @@ test('preview shows only the text of a change in every view, leaving comments al
     expect(render(input)).toBe(render(input.replace(/\{by=[^}]+\}/g, '')));
   }
 });
+
+test('invalid timestamps are text, including in a title', async () => {
+  for (const value of ['home', '2024-02-30T10:30:00Z', '2025-01-01T25:00:00Z', '2025-01-01T00:00:00+16:00']) {
+    const text = '{at=' + value + '}x';
+    const { xml } = await exported('---\ntitle: Title {++' + text + '++}\n---\n\nBody {--' + text + '--}');
+    expect(xml).not.toContain('w:date=');
+    expect(xml).toContain('<w:t>' + text + '</w:t>');
+    expect(xml).toContain('<w:delText>' + text + '</w:delText>');
+  }
+});
+
+test('Word title text that looks like a header stays literal, even after backslashes', async () => {
+  for (const slashes of ['', '\\', '\\\\']) {
+    const { zip, xml } = await exported('---\ntitle: A {++x++} {~~old~>new~~}\n---\n\nText.');
+    const literal = slashes + '{by=Jane}';
+    zip.file(path, xml.replace('>x</w:t>', '>' + literal + 'x</w:t>').replace('>old</w:delText>', '>' + literal + 'old</w:delText>'));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('A {++\\' + literal + 'x++} {~~\\' + literal + 'old~>new~~}');
+    const saved = await exported(markdown);
+    expect(saved.xml).toContain('>' + literal + 'x</w:t>');
+    expect(saved.xml).toContain('>' + literal + 'old</w:delText>');
+    expect((await convertDocx(saved.docx)).markdown).toBe(markdown);
+  }
+});
+
+test('a replacement equation never inherits one contributor’s name for a mixed side', async () => {
+  for (const other of ['', '{by=Bob}']) {
+    const { docx, warnings } = await convertMdToDocx('$a{++{by=Alex}^2++} {++' + other + 'x++} b$', { authorName: 'Editor' });
+    expect(warnings.join(' ')).toContain('different revision details');
+    expect(await body(docx)).toBe('${~~a  b~>a^2 x b~~}$');
+  }
+});
