@@ -133,6 +133,10 @@ bibliography: sources/references.bib
 ---
 ```
 
+## Figures and tables
+
+[Add a chart and a numbered table](journals/figures-and-tables.md), give each its own caption style and check both references in Word.
+
 ## Equations
 
 You can write LaTeX equations directly in your markdown:

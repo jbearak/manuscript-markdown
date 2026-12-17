@@ -10,6 +10,8 @@ The journal uses double-anonymized review. Put author details on a separate titl
 
 Studies accepts free-format initial submissions. The 12 pt body, double spacing, heading weights and 10 pt tables are draft choices. Supply a legend for every figure and table and check readability at the size reviewers will see. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Measuring continuity of care across survey rounds
@@ -26,6 +28,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 # Abstract
@@ -43,7 +57,18 @@ Describe the relevant approvals and consent procedures.
 
 # Results
 
-Report how the estimate changes under the alternative definition.
+Participation was similar in the two rounds (@tbl-rounds), but the share reporting a gap in care rose by six percentage points (@fig-gaps).
+
+| Round | Eligible | Interviewed |
+| --- | ---: | ---: |
+| A | 540 | 500 |
+| B | 520 | 480 |
+
+: Survey participation by round {#tbl-rounds}
+
+Note: Eligibility was assessed at the start of each round.
+
+![**Gaps in care.** A and B denote successive survey rounds. Bars show percentages of participants reporting a gap.](comparison.svg){#fig-gaps width=4in fig-alt="The share reporting a gap rose from 12 percent in round A to 18 percent in round B."}
 
 # Conclusions
 

@@ -20,9 +20,9 @@ Choose your **article type** before you format the paper. These guides cover ini
 
 ## Try a starter
 
-1. Create an empty folder. Save the Markdown block from one guide as `paper.md` and the fictional entry below as `paper.bib` beside it. Each starter includes `[@rivera2025]` so you can check the style before writing.
+1. Create an empty folder. Download [comparison.svg](comparison.svg) using **Download raw file** on GitHub and save it there. Save the Markdown block from one guide as `paper.md` and the fictional entry below as `paper.bib` beside it. Each starter includes `[@rivera2025]` so you can check the style before writing.
 2. Open `paper.md` and choose **Markdown: Open Preview to the Side** from the Command Palette. Check the citation and look for Rivera in the reference list. Compare the result with the [citation style table](#citation-styles). Follow the download steps if you see the wrong format, such as an author and year instead of a number, or a raw key.
-3. Replace the prompts, title, keywords, sample citation and reference with your own material. For an existing draft, merge the settings into its **one** opening YAML block. Keep its [bibliography path](../bibliographies.md#start-with-a-zotero-collection).
+3. The sample findings, chart, table and Rivera citation are fictional. [Replace both displays and their captions and alt text](figures-and-tables.md), then update the prose and bibliography. For an existing draft, merge the settings into its **one** opening YAML block. Keep its [bibliography path](../bibliographies.md#start-with-a-zotero-collection).
 4. Choose **Export → Export to Word** for an editable copy or **Export → Export to PDF** for a page proof. Read the output beside the journal’s instructions. Headings, counts, disclosures and submission fields need your attention.
 
 ```bibtex
@@ -60,6 +60,8 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 
 ## Format the text, tables and figures
 
+[Try a numbered figure and table together](figures-and-tables.md#try-a-figure-and-a-table) or [bring in a spreadsheet](figures-and-tables.md#bring-in-results-from-another-file).
+
 **Use the journal’s rules first.** Each starter identifies the settings that come from the journal. The other sizes, fonts and weights are editable drafting choices. Inspect a fresh Word export, especially if you usually reuse an existing DOCX as a template.
 
 | What you want to change | Where to change it |
@@ -92,32 +94,7 @@ For different line spacing in cells, select the table in Word and change paragra
 
 ### Choose how to style captions
 
-Add these definitions to the manuscript’s opening YAML block. If it already has `styles:`, add the two names under it. [Numbered figures](../../specification.md#figures) and [table captions](../../specification.md#table-captions) pick up the styles automatically, including when you move a display.
-
-```yaml
-styles:
-  figure-caption:
-    font-size: 10
-    line-spacing: single
-    paragraph-indent: none
-    spacing-before: 3
-  table-caption:
-    font-size: 12
-    font-style: bold
-    line-spacing: double
-    paragraph-indent: none
-    spacing-after: 3
-```
-
-Use ordinary caption syntax. The figure below has a bold introductory title and a regular explanation. Supply your own image.
-
-```markdown
-See @fig-sites.
-
-![**Measurements by site.** Bars show standard deviations.](sites.png){#fig-sites}
-```
-
-If you already have a style named `legend`, add `fig-cap-style: legend` at the top level to use it instead. Use `tbl-cap-style` for a table override. [See both styles together](../../specification.md#styles-for-numbered-captions).
+Each starter defines `figure-caption` and `table-caption` inside the opening `styles:` block. Change those definitions to adjust the captions while retaining their automatic numbers and links. For a bold title followed by a regular explanation, bold just the title inside the image brackets. [See a complete example and style overrides](figures-and-tables.md#adjust-the-captions-independently).
 
 Without a matching style or a template, Word export supplies a single-spaced, 9 pt italic **Caption** style. The **Bibliography** style has its own single spacing. Check that separately.
 

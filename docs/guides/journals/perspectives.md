@@ -12,6 +12,8 @@ Name the geography in the title, abstract and introduction. For a descriptive st
 
 The journal specifies double spacing. The typeface, sizes, heading weights and table rules below are draft choices. The example keeps tables at 12 pt. The starter double-spaces both caption styles. Check bibliography spacing separately in Word. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Access to abortion services in rural and urban Oregon
@@ -59,7 +61,7 @@ Explain the analysis in language a service provider can follow.
 
 # Results
 
-Compare the groups in @tbl-access.
+More respondents lived in urban areas (@tbl-access). Rural respondents reported longer journeys (@fig-travel).
 
 # Discussion
 
@@ -75,6 +77,8 @@ Discuss applications, limits and the next research question.
 | Urban | 180 |
 
 : Survey respondents by area {#tbl-access}
+
+![**Median travel time to abortion services in minutes.** A denotes urban respondents and B rural respondents.](comparison.svg){#fig-travel width=4in fig-alt="Median travel time is 12 minutes for urban respondents and 18 for rural respondents."}
 ```
 
 ## Package the submission

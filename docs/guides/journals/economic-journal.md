@@ -12,6 +12,8 @@ The starter uses bundled Chicago author–date for drafting. Check the journal�
 
 The typeface, heading weights, 12 pt body, 1.5 spacing and 10 pt tables below are draft choices. Keep column labels, uncertainty measures and table notes legible in the combined PDF, including the appendix. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Transport costs and access to local services
@@ -28,6 +30,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 Author names and affiliations
@@ -52,7 +66,18 @@ Define the sample, identifying variation and assumptions.
 
 # Results
 
-Report the main estimate in economically meaningful units.
+Travel took longer in area B (@tbl-access), where median weekly spending was also £6 higher (@fig-fare).
+
+| Area | Households | Mean minutes |
+| --- | ---: | ---: |
+| A | 320 | 22.4 |
+| B | 410 | 29.1 |
+
+: Travel time to local services {#tbl-access}
+
+Source: Illustrative household survey.
+
+![**Weekly transport costs.** Bars show median spending in pounds for two areas.](comparison.svg){#fig-fare width=4in fig-alt="Median weekly spending is £12 in area A and £18 in area B."}
 
 # Conclusion
 

@@ -10,9 +10,11 @@ AER recommends up to 45 pages with 12 pt text or 40 pages with 11 pt text. Both 
 
 This starter takes the 12 pt option. The font family, heading weights and 10 pt table text are drafting choices. It follows the optional AER house style with an unheaded introduction, Roman-numbered sections and lettered subsections. Type the numbers in the headings yourself. Use bundled Chicago author–date for citations.
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
-title: Commuting costs and job search
+title: Transport costs and retail prices for apples and carrots
 csl: chicago-author-date
 font: Times New Roman
 font-size: 12
@@ -26,36 +28,52 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
-**Abstract.** State the question, identification strategy and main estimate in at most 100 words.
+**Abstract.** How much of a change in shipping costs reaches shoppers? We compare weekly prices for apples and carrots in two markets supplied by the same farms. A six-cent difference in shipping costs per kilogram coincides with a five-cent price gap for apples and a three-cent gap for carrots.
 
-Explain why the comparison changes the economic interpretation of earlier estimates [@rivera2025].
+Comparing prices across markets requires a common unit of measurement [@rivera2025]. We convert every price to cents per kilogram.
 
 # I. Data and Design
 
-## A. Identifying Variation
+## A. Matching Produce Across Markets
 
-Define the treatment, comparison group and identifying assumption.
+We compare prices for the same farm, variety, grade and week. For each matched pair, we subtract the price in market A from the price in market B.
 
 # II. Results
 
-Report the units of the estimates in @tbl-search.
+Shipping a kilogram to market B cost six cents more than shipping it to market A (@fig-freight). The retail price gap was larger for apples than for carrots (@tbl-prices).
 
-| Outcome | Estimate | Standard error |
+![**Shipping costs by market.** Bars show mean freight charges in cents per kilogram.](comparison.svg){#fig-freight width=4in fig-alt="Shipping costs averaged 12 cents per kilogram to market A and 18 to market B."}
+
+| Produce | Mean price gap | Standard error |
 | --- | ---: | ---: |
-| Applications per week | 0.42 | (0.11) |
-| Interviews per week | 0.08 | (0.03) |
+| Apples | 5.00 | (1.10) |
+| Carrots | 3.00 | (0.80) |
 
-: Changes in job search activity {#tbl-search}
+: Retail price differences between markets, in cents per kilogram {#tbl-prices}
+
+Note: Positive values indicate higher prices in market B.
 
 # III. Conclusion
 
-Describe the economic magnitude and the limits of the inference.
+Both price gaps were smaller than the shipping cost difference. Local demand and retail margins could also explain part of each gap.
 
-# Appendix A. Construction of the outcome
+# Appendix A. Converting package prices
 
-Give the definitions a reader needs to evaluate the estimates.
+For a 500-gram bag of carrots, we double the bag price to obtain the price per kilogram.
 
 # References
 

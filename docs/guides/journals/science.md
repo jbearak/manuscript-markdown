@@ -10,6 +10,8 @@ Keep the title within 96 characters including spaces. Write a single abstract pa
 
 Science recommends Times New Roman and specifies single spacing throughout, including captions, tables and references. The first three heading levels use bold, bold italic and italic. Start main sections with `#`. The 12 pt sizes and horizontal row separators are draft choices. The opening title is a bold paragraph, so it uses the body size. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 csl: science
@@ -51,7 +53,7 @@ Earlier comparisons used a single site [@rivera2025].
 
 # Results
 
-Show the observation that changes the interpretation.
+The sites had different mean readings (@fig-means) despite similar sampling conditions (@tbl-samples).
 
 # Discussion
 
@@ -68,6 +70,15 @@ Supply funding, contributions, competing interests and data availability.
 # List of Supplementary Materials
 
 List the actual files, methods and display ranges.
+
+![**Mean readings by site.** Bars show the mean of 30 independent measurements per site in millimeters.](comparison.svg){#fig-means width=4in fig-alt="Site A averages 12 mm and site B averages 18 mm."}
+
+| Site | Duration (s) | Temperature (°C) |
+| --- | ---: | ---: |
+| A | 60 | 21 |
+| B | 60 | 22 |
+
+: Sampling conditions by site {#tbl-samples}
 ```
 
 ## Keep citation numbers continuous
@@ -79,7 +90,7 @@ Make separate delivery copies in Word from that combined export. Keep the comple
 ## Format displays separately
 
 - **Tables.** Place them after the references in citation order. Start each caption with a short title. Put units in parentheses in column headings and keep them constant down the column. Use symbols for table notes, starting with an asterisk, dagger and double dagger.
-- **Figure legends.** Keep each within 200 words, single-spaced, with a bold title on the first line. The YAML produces labels such as “Fig. 1.” before the caption text. Use `![**Sites surveyed.** Each point marks one site.](sites.png){#fig-sites}` to bold just the introductory title. Check the first line in Word. Describe panels in order.
+- **Figure legends.** Keep each within 200 words, single-spaced, with a bold title on the first line. The YAML produces labels such as “Fig. 1.” before the caption text. The asterisks inside the image brackets bold just the introductory title. Check the first line in Word. Describe panels in order.
 - **Artwork.** Use sans-serif lettering, preferably Helvetica. Aim for about 7 pt at final size, with a 5 pt minimum. Use bold 10 pt uppercase panel letters. Changing the manuscript font won’t resize text inside a graphic.
 
 ## Check the Word file
