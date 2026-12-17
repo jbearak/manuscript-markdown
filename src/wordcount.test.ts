@@ -1,7 +1,9 @@
 import { describe, it, expect, mock } from 'bun:test';
 import * as fc from 'fast-check';
-import { posix } from 'path';
-import { createEmbedFileCache } from './embed-file-cache';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, posix } from 'path';
+import { createEmbedFileCache, type EmbedFileCache } from './embed-file-cache';
 import type { EmbedResolver } from './embed-preprocess';
 
 // Mock vscode module before importing wordcount
@@ -787,6 +789,7 @@ describe('WordCountController', () => {
   function setup(options: {
     acceptChanges?: boolean; workspaceValue?: boolean;
     text?: string; languageId?: string; scheme?: string; files?: Record<string, string>; singleFile?: boolean;
+    embedFiles?: EmbedFileCache;
   } = {}) {
     const vscode = require('vscode');
     let setting = options.acceptChanges ?? false;
@@ -836,7 +839,7 @@ describe('WordCountController', () => {
     const editor = { document, selections: [{ isEmpty: true, text: '' }] };
     vscode.window.activeTextEditor = editor;
     const { WordCountController } = require('./wordcount');
-    const controller = new WordCountController({ resolver, invalidate });
+    const controller = new WordCountController(options.embedFiles ?? { resolver, invalidate });
     return {
       controller, item, document, editor, reads, watch, unwatch, invalidate, updates,
       changeFile: (fsPath: string) => changed({ fsPath }), toggle: () => toggle!(), refresh: () => editorListener!(),
@@ -875,6 +878,7 @@ describe('WordCountController', () => {
       text: '<!-- include: one.md -->\n<!-- include: two.md -->', files, singleFile: true,
     });
     expect(item.text).toBe('$(book) 2 words');
+    invalidate.mockClear();
     files['/paper/one.md'] = 'One more.';
     changeFile('/paper/one.md');
     expect(invalidate).toHaveBeenCalledWith('/paper/one.md');
@@ -886,6 +890,28 @@ describe('WordCountController', () => {
     refresh();
     expect(unwatch).toHaveBeenCalledTimes(1);
     controller.dispose();
+  });
+
+  it('picks up external edits made while a standalone paper was inactive, even on a quick switch back', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'word-count-'));
+    const file = join(dir, 'part.md');
+    writeFileSync(file, 'One.');
+    const { controller, item, editor, refresh } = setup({
+      text: '<!-- include: "' + file + '" -->', singleFile: true, embedFiles: createEmbedFileCache(),
+    });
+    const vscode = require('vscode');
+    try {
+      expect(item.text).toBe('$(book) 1 words');
+      vscode.window.activeTextEditor = undefined;
+      refresh();
+      writeFileSync(file, 'Two words.');
+      vscode.window.activeTextEditor = editor;
+      refresh();
+      expect(item.text).toBe('$(book) 2 words');
+    } finally {
+      controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('counts each occurrence, skips missing and circular sections, and notices a newly created file', () => {

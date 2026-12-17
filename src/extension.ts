@@ -1271,11 +1271,6 @@ export function activate(context: vscode.ExtensionContext) {
 	embedWatcher.onDidCreate(uri => embedFileChanged(uri));
 	embedWatcher.onDidDelete(uri => embedFileChanged(uri));
 	context.subscriptions.push(embedWatcher);
-	// A section saved while its parent isn't active may have no watcher
-	// outside a workspace. Don't reuse the pre-save bytes on switching back.
-	context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => {
-		if (/\.md$/i.test(document.uri.fsPath) && embedFiles.hasRead(document.uri.fsPath)) embedFileChanged(document.uri, true);
-	}));
 
 	// The preview's citations read the .bib file from disk and the CSL
 	// styles in the workspace and the download cache, as export does, so a

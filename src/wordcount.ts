@@ -407,9 +407,16 @@ export class WordCountController {
       const resolver = this.embedFiles.resolver;
       const paper = preprocessEmbedsTracked(text, {
         resolveRelative: (base, path) => resolver.resolveRelative(base, path),
-        readFile(file, limit) {
+        readFile: (file, limit) => {
           // Only paths the reader allows, including files missing for now.
-          (sections ??= new Set()).add(file);
+          sections ??= new Set();
+          // Outside a workspace, the file may have changed while its
+          // parent was inactive and no watcher covered it. Reusing even
+          // briefly cached bytes would keep a stale count for this version.
+          if (!sections.has(file) && !kept?.sections?.has(file) && !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))) {
+            this.embedFiles.invalidate(file);
+          }
+          sections.add(file);
           return resolver.readFile(file, limit);
         },
       }, document.uri.fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
