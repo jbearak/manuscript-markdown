@@ -332,7 +332,7 @@ function htmlCellRuns(runs: HtmlTableRun[]): MdRun[] {
     if (!mark) continue;
     mapped[i - 1] = { ...mapped[i - 1], text: mapped[i - 1].text.slice(0, -mark.opener.length) };
     mapped[i + 1] = { ...mapped[i + 1], text: mapped[i + 1].text.slice(mark.closer.length) };
-    mapped[i] = { ...mapped[i], cellParagraphMark: mark.type };
+    mapped[i] = { ...mapped[i], ...mark.metadata, cellParagraphMark: mark.type };
     for (const run of [mapped[i - 1], mapped[i + 1]]) if (run.text === '') emptied.add(run);
   }
   return mapped.filter(run => !emptied.has(run));
@@ -497,6 +497,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     token.markup = state.src.slice(start, span.contentStart);
     token.content = content;
     token.criticType = type;
+    if ('metadata' in span && span.metadata) Object.assign(token, span.metadata);
     token.references = state.env.references;
 
     if (span.kind === 'substitution') {
@@ -1092,11 +1093,11 @@ export function splitAtCriticMarkup(run: MdRun): MdRun[] {
     } else if (part.type === 'substitution') {
       const oldText = wrapInlineMathFragment(part.oldContent);
       const newText = wrapInlineMathFragment(part.newContent);
-      runs.push({ ...equation, type: 'critic_sub', text: oldText, newText, oldRuns: parseCriticInnerRuns(oldText), newRuns: parseCriticInnerRuns(newText) });
+      runs.push({ ...equation, ...part.metadata, type: 'critic_sub', text: oldText, newText, oldRuns: parseCriticInnerRuns(oldText), newRuns: parseCriticInnerRuns(newText) });
     } else {
       const text = wrapInlineMathFragment(part.content);
       const type = part.type === 'addition' ? 'critic_add' : part.type === 'deletion' ? 'critic_del' : 'critic_highlight';
-      runs.push({ ...equation, type, text, innerRuns: parseCriticInnerRuns(text) });
+      runs.push({ ...equation, ...part.metadata, type, text, innerRuns: parseCriticInnerRuns(text) });
     }
   }
   return runs;
@@ -1115,6 +1116,7 @@ function pushCriticMathTokens(state: StateInline, parts: CriticMathPart[]): void
     }
 
     const token = pushManuscriptToken(state, 'critic_markup', '', 0);
+    if (part.metadata) Object.assign(token, part.metadata);
     if (part.type === 'substitution') {
       token.markup = '{~~';
       token.criticType = 'critic_sub';
@@ -3940,6 +3942,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           const newText = token.newText || '';
           runs.push({
             type: 'critic_sub',
+            author: token.author,
+            date: token.date,
             text: oldText,
             newText,
             oldRuns: parseCriticInnerRuns(oldText, token.references),

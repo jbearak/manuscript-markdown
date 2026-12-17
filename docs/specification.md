@@ -1570,6 +1570,10 @@ The default highlight color can be configured via VS Code settings:
 
 Unrecognized color values fall back to the configured default.
 
+### Revision Attribution
+
+An addition, deletion or substitution can start with a [revision header](criticmarkup.md#revision-headers) immediately after the opening marker. Write `{by=NAME;at=TIMESTAMP}`, `{by=NAME}` or `{at=TIMESTAMP}`. Each value uses UTF-8 percent escapes for reserved characters. The timestamp is Word’s `w:date`, including its time zone when present. For example, `{~~{by=Jo;at=2025-04-01T09:08:07Z}18~>24~~}` gives both the deletion and insertion the same author and time. An absent header keeps the usual CriticMarkup syntax.
+
 ### Comment Attribution
 
 Comments can include author name and timestamp:

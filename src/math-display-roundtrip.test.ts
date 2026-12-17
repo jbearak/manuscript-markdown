@@ -484,8 +484,8 @@ describe('a tracked display equation in its paragraph', () => {
   const commented = /<w:r><w:t>XX<\/w:t><\/w:r>/;
   const equation = (latex: string, rPr = '') => '<m:oMathPara><m:oMath><m:r>' + rPr + '<m:t>' + latex + '</m:t></m:r></m:oMath></m:oMathPara>';
   const highlighted = equation('x', '<w:rPr><w:highlight w:val="yellow"/></w:rPr>');
-  const inserted = (runs: string) => '<w:ins w:id="91" w:author="A" w:date="2024-01-01T00:00:00Z">' + runs + '</w:ins>';
-  const deleted = (runs: string) => '<w:del w:id="92" w:author="A" w:date="2024-01-01T00:00:00Z">' + runs + '</w:del>';
+  const inserted = (runs: string) => '<w:ins w:id="91" w:author="">' + runs + '</w:ins>';
+  const deleted = (runs: string) => '<w:del w:id="92" w:author="">' + runs + '</w:del>';
   const x = fence + '\nx\n' + fence;
   const z = fence + '\nz\n' + fence;
   /** `md` with `prefix` on each line after its first, as a quote's */
@@ -891,7 +891,7 @@ describe('inline math right after a display equation', () => {
       [': a [equation]  [math] b.']],
     ['a dollar sign after it', 'a **XX** b.\n', display('x') + text('$y$'), 'a\n' + x + '\\$y$ b.\n', [': a [equation]$y$ b.']],
     ['inline math in a tracked change after it', 'a **XX** b.\n',
-      display('x') + '<w:ins w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z">' + inline('y') + '</w:ins>', 'a\n' + x + '{++$y$++} b.\n',
+      display('x') + '<w:ins w:id="9" w:author="">' + inline('y') + '</w:ins>', 'a\n' + x + '{++$y$++} b.\n',
       [': a [equation][math] b.']],
     ['inline math before it in a list item', '- a **XX**b.\n', inline('y') + display('x'), '- ' + within('  ', 'a $y$\n' + x + 'b.\n'),
       [': a [math] [equation]b.']],

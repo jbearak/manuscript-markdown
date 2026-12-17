@@ -328,7 +328,7 @@ describe('Word-authored n-ary bodies', () => {
   test('a chain of changes in n-ary bodies imports in time linear in its depth', () => {
     const chain = (depth: number) => {
       let omml = run('x');
-      for (let k = 0; k < depth; k++) omml = nary('<w:ins w:id="' + k + '" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:ins>');
+      for (let k = 0; k < depth; k++) omml = nary('<w:ins w:id="' + k + '" w:author="">' + omml + '</w:ins>');
       return xmlParser(parserOptions).parse('<m:oMath>' + omml + '</m:oMath>')[0]['m:oMath'];
     };
     const time = (depth: number) => {
@@ -950,8 +950,8 @@ describe('spaces Word keeps in an equation', () => {
     expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown).toBe(markdown);
   });
 
-  const ins = (runs: string) => '<w:ins w:id="0" w:author="A" w:date="2026-01-01T00:00:00Z">' + runs + '</w:ins>';
-  const del = (runs: string) => '<w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + runs + '</w:del>';
+  const ins = (runs: string) => '<w:ins w:id="0" w:author="">' + runs + '</w:ins>';
+  const del = (runs: string) => '<w:del w:id="1" w:author="">' + runs + '</w:del>';
   test.each([
     ['an insertion of a space', run('a') + ins(run(' ')) + run('b'), 'ab'],
     ['a deletion of spaces in runs of their own', run('a') + del(run(' ') + run('  ')) + run('b'), 'ab'],
@@ -1264,8 +1264,8 @@ describe('Word\'s pre-scripts, boxes and phantoms', () => {
   // A tracked change's command at the end of a box's content ended before a
   // letter after the box only in Word, so accepting it in Markdown gave \alphax
   test.each([
-    ['an insertion', (omml: string) => '<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:ins>', '{++\\alpha++}{}x'],
-    ['a deletion', (omml: string) => '<w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:del>', '{--\\alpha--}{}x'],
+    ['an insertion', (omml: string) => '<w:ins w:id="1" w:author="">' + omml + '</w:ins>', '{++\\alpha++}{}x'],
+    ['a deletion', (omml: string) => '<w:del w:id="1" w:author="">' + omml + '</w:del>', '{--\\alpha--}{}x'],
   ])('%s of a command at the end of a box ends before a letter after it, and again', async (_name, change, latex) => {
     expect(importOmml(box('', change(run('α'))) + run('x'))).toBe(latex);
     const markdown = (await convertDocx(await wordDocx(box('', change(run('α'))) + run('x')))).markdown;
@@ -1274,7 +1274,7 @@ describe('Word\'s pre-scripts, boxes and phantoms', () => {
   });
 
   test('an insertion of a command at the end of pre-scripts\' base ends before a letter after it, and again', async () => {
-    const omml = sPre(run('a'), run('b'), '<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + run('α') + '</w:ins>') + run('x');
+    const omml = sPre(run('a'), run('b'), '<w:ins w:id="1" w:author="">' + run('α') + '</w:ins>') + run('x');
     expect(importOmml(omml)).toBe('{}_a^b{++\\alpha++}{}x');
     const markdown = (await convertDocx(await wordDocx(omml))).markdown;
     expect(markdown).toBe('A ${}_a^b{++\\alpha++}{}x$ B.\n');
@@ -1283,7 +1283,7 @@ describe('Word\'s pre-scripts, boxes and phantoms', () => {
 
   // No brace is beside a box's content, so it needs no break in ++
   test('a box in an insertion comes back as its content would, and again', async () => {
-    const ins = (omml: string) => '<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:ins>';
+    const ins = (omml: string) => '<w:ins w:id="1" w:author="">' + omml + '</w:ins>';
     const markdown = (await convertDocx(await wordDocx(ins(box('', run('a++'))) + run('y')))).markdown;
     expect(markdown).toBe((await convertDocx(await wordDocx(ins(run('a++')) + run('y')))).markdown);
     expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown).toBe(markdown);
@@ -1302,8 +1302,8 @@ describe('Word\'s pre-scripts, boxes and phantoms', () => {
 describe('Word math text that reads as CriticMarkup beside braces', () => {
   const sSub = (base: string, sub: string) => '<m:sSub><m:e>' + base + '</m:e><m:sub>' + sub + '</m:sub></m:sSub>';
   const sSup = (base: string, sup: string) => '<m:sSup><m:e>' + base + '</m:e><m:sup>' + sup + '</m:sup></m:sSup>';
-  const ins = (omml: string) => '<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:ins>';
-  const del = (omml: string) => '<w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:del>';
+  const ins = (omml: string) => '<w:ins w:id="1" w:author="">' + omml + '</w:ins>';
+  const del = (omml: string) => '<w:del w:id="2" w:author="">' + omml + '</w:del>';
   const plus = run('+') + run('+');
 
   /** A document from Word with an inline equation of each of `equations`,
@@ -2454,7 +2454,7 @@ describe('a highlight inside an equation', () => {
   test.each([
     ['on the whole inline equation', run('a').replace('<m:r>', '<m:r><w:rPr><w:highlight w:val="yellow"/></w:rPr>') + marked('b'), false, 'A ==$ab$== B.\n'],
     ['on the whole display equation', marked('a') + marked('b'), true, '{==$$\nab\n$$==}\n'],
-    ['in an insertion', run('a') + '<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + marked('b') + '</w:ins>' + run('c'), false, 'A $a{++b++}c$ B.\n'],
+    ['in an insertion', run('a') + '<w:ins w:id="1" w:author="">' + marked('b') + '</w:ins>' + run('c'), false, 'A $a{++b++}c$ B.\n'],
     ['of another color', run('a') + marked('b').replace('yellow', 'red') + run('c'), false, 'A $abc$ B.\n'],
   ])('from Word, %s, comes back as before, and again', async (_name, omml, isDisplay, markdown) => {
     expect((await convertDocx(await wordDocx(omml, isDisplay))).markdown).toBe(markdown);
@@ -3084,7 +3084,7 @@ describe('an underscore, a # or an & in an equation', () => {
     ['_ before braces', run('_{x}'), inline('\\_\\{x\\}')],
     ['_ in a subscript', '<m:sSub><m:e>' + run('x') + '</m:e><m:sub>' + run('_') + '</m:sub></m:sSub>', inline('x_{\\_}')],
     ['_ in a fraction', '<m:f><m:num>' + run('a_') + '</m:num><m:den>' + run('b') + '</m:den></m:f>', inline('\\frac{a\\_}{b}')],
-    ['_ in an insertion', run('a') + '<w:ins w:id="1" w:author="A">' + run('_b') + '</w:ins>', inline('a{++\\_b++}')],
+    ['_ in an insertion', run('a') + '<w:ins w:id="1" w:author="">' + run('_b') + '</w:ins>', inline('a{++\\_b++}')],
     ['# in a run', run('a#b'), inline('a\\#b')],
     ['& in a run', run('a&amp;b'), inline('a\\&b')],
     ['& in a fraction', '<m:f><m:num>' + run('a&amp;') + '</m:num><m:den>' + run('b') + '</m:den></m:f>', inline('\\frac{a\\&}{b}')],
@@ -3222,8 +3222,8 @@ describe('a lone backslash in an equation', () => {
   const brackets = (begin: string, end: string, separator: string, ...parts: string[]) => '<m:d><m:dPr><m:begChr m:val="' + begin + '"/>' +
     (separator ? '<m:sepChr m:val="' + separator + '"/>' : '') + '<m:endChr m:val="' + end + '"/></m:dPr>' + parts.map(part => '<m:e>' + part + '</m:e>').join('') + '</m:d>';
   const fraction = (num: string, den: string) => '<m:f><m:num>' + num + '</m:num><m:den>' + den + '</m:den></m:f>';
-  const ins = (omml: string) => '<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:ins>';
-  const del = (omml: string) => '<w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z">' + omml + '</w:del>';
+  const ins = (omml: string) => '<w:ins w:id="1" w:author="">' + omml + '</w:ins>';
+  const del = (omml: string) => '<w:del w:id="2" w:author="">' + omml + '</w:del>';
   const marked = (t: string) => '<m:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><m:t>' + t + '</m:t></m:r>';
   const hidden = (t: string) => '<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:vanish/></w:rPr><m:t xml:space="preserve">\u200B' + t + '</m:t></m:r>';
 

@@ -77,9 +77,11 @@ The [CLI](../cli.md#markdown-to-docx) updates the shared document without prompt
 
 Keeping the same shared document lets you use [version history in OneDrive](https://support.microsoft.com/en-us/onedrive/restore-a-previous-version-of-a-file-stored-in-onedrive) or [SharePoint](https://support.microsoft.com/en-us/sharepoint/documents-and-library/restore-a-previous-version-of-an-item-or-file-in-sharepoint) alongside Git. In OneDrive or SharePoint on the web, select the document and choose **Version history** from its menu. Where version history is available, you can see who saved a version and when, then open an earlier version to inspect its tracked changes.
 
-Word also records an author and time on individual revisions. For example, a reviewer’s insertion can come into Markdown as `{++apples++}`. That text carries no name or date. On export, the insertion can have the exporting author’s name and no original timestamp. Syncing to the same file can keep the earlier version accessible, but it doesn’t guarantee those details on each revision in the new version.
+An individual Word revision can also carry a name and time. For example, `{++{by=Alex Kim;at=2025-04-01T09:08:07Z}apples++}` records who added “apples” and when. Keep the [revision header](../criticmarkup.md#revision-headers) with the change when copying or editing it in Markdown. Export restores those details in Word.
 
-If you need the original attribution, keep a copy of the reviewed DOCX before exporting. Check that copy or the earlier cloud version in Word’s **Review → All Markup** view. [Comment attribution](../criticmarkup.md#comment-text) is stored separately.
+You can still write `{++apples++}`. Word displays the export author for that insertion. Import recognizes the name supplied by export and leaves the Markdown plain. If another tool removes the document’s custom properties or renumbers the revisions, import may have to treat the displayed name as the original author.
+
+Keep a copy of the reviewed DOCX if you need an independent record. [Comment attribution](../criticmarkup.md#comment-text) is stored separately.
 
 ## If the shared file stops updating
 

@@ -41,6 +41,21 @@ This is {~~old text~>new text~~}.
 
 With one side empty, a substitution is a deletion or an insertion: `{~~old~>~~}` deletes `old`, and `{~~~>new~~}` inserts `new`. Import from DOCX writes a change this way when its text holds the change's own closer where a backslash can't escape it, as in code: `` {~~`--}`~>~~} ``. Where that side can't hold the code either, as the old side can't hold a `~>`, nor either side a `~~}`, the code goes in pieces split inside each closer, each in a change of its own: `` {--`a -`--}{--`-} b ~> c`--} ``, which export writes as the same deleted code. A change of all of a link that no change around the link can hold goes inside it, a change for each of the link's runs, or each piece of its code: `` [{~~`--}`~>~~}{--*~>*--}](https://example.com) ``.
 
+### Revision headers
+
+Import from Word puts the author and timestamp just inside the opening marker of an insertion, deletion or substitution. The preview shows the change without its header.
+
+```markdown
+We counted {~~{by=Alex Kim;at=2025-04-01T09:08:07Z}18~>24~~} visits.
+We met {++{by=Jo}weekly++}{--{at=2025-04-01T10:15:00+02:00}daily--}.
+```
+
+Keep the header with the words when you move or edit a suggestion. One header applies to both sides of a substitution. Word edits with different names or times stay separate. To accept the first example by hand, replace the entire substitution with `24`. To keep the suggestion but remove its attribution, use `{~~18~>24~~}`.
+
+Both fields are optional. Export keeps the timestamp’s offset and fractional seconds. Import percent-encodes punctuation that could interfere with Markdown, such as `%7C` for a pipe and `%3B` for a semicolon. To start a change with the literal text `{by=Jo}`, escape the opening brace as `{++\{by=Jo}weekly++}`.
+
+For a change with no header, export uses the configured author or `Unknown` and adds no date. The document’s custom properties identify the revisions that used this default, so importing the exported document leaves these changes plain. A new Word change by the same author keeps its name.
+
 ### Comment `{>>text<<}`
 
 Adds a comment annotation. With author attribution enabled, comments support `@Author | text` (author only) and `@Author (Date) | text` (author + timestamp).

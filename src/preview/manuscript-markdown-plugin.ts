@@ -510,7 +510,7 @@ function isEntirelyCriticKind(children: Token[], criticType: 'addition' | 'delet
   let depth = 0;
   for (const child of children) {
     if (depth === 0) {
-      if (child.type !== openType) return false;
+      if (child.type !== openType || child.markup !== children[0].markup) return false;
       depth = 1;
       continue;
     }
@@ -558,9 +558,8 @@ function promoteFullParagraphCriticHeading(tokens: Token[], index: number): void
       : undefined;
   if (!criticType) return;
 
-  const openMarker = criticType === 'addition' ? '{++' : '{--';
+  const openMarker = first.markup;
   if (!inline.content.startsWith(openMarker)) return;
-
   const body = inline.content.slice(openMarker.length);
   const headingPrefix = matchCriticHeadingPrefix(body);
   if (!headingPrefix || !isEntirelyCriticKind(children, criticType)) return;
@@ -885,7 +884,7 @@ function keepRangeMarkers(segments: Token[][], kept: boolean[], reopened: number
 }
 
 function promoteCriticHeadingsRule(state: StateCore): void {
-  if (!state.src.includes('{++#') && !state.src.includes('{--#')) return;
+  if (!/\{(?:\+\+|--)[#{]/.test(state.src)) return;
   const tokens = state.tokens;
   for (let index = 0; index < tokens.length - 2; index++) {
     promoteFullParagraphCriticHeading(tokens, index);
@@ -1412,6 +1411,7 @@ function parseManuscriptMarkdown(state: StateInline, silent: boolean): boolean {
       const { name, tag, cssClass } = CRITIC_SPAN_TOKENS[span.kind];
       const tokenOpen = state.push('manuscript_markdown_' + name + '_open', tag, 1);
       tokenOpen.attrSet('class', cssClass);
+      tokenOpen.markup = src.slice(start, span.contentStart);
       // Add parsed inline content to allow nested Markdown processing
       addInlineContent(state, src.slice(span.contentStart, span.contentEnd), inlineSourceOffset(state, span.contentStart));
       state.push('manuscript_markdown_' + name + '_close', tag, -1);

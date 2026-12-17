@@ -1,16 +1,13 @@
-import { criticCloserSearch, restoreCriticLineBreaks } from './critic-markup';
+import { criticSpanAt } from './inline-syntax';
+import type { RevisionMetadata } from './revision-metadata';
+import { restoreCriticLineBreaks } from './critic-markup';
 import { isEscapedAt } from './math-delimiters';
 
-export type CriticMathPart =
+export type CriticMathPart = (
   | { type: 'math'; content: string }
   | { type: 'addition' | 'deletion' | 'highlight' | 'comment'; content: string }
-  | { type: 'substitution'; oldContent: string; newContent: string };
+  | { type: 'substitution'; oldContent: string; newContent: string }) & { metadata?: RevisionMetadata };
 
-const SIMPLE_MARKERS = [
-  { open: '{++', close: '++}', type: 'addition' as const },
-  { open: '{--', close: '--}', type: 'deletion' as const },
-  { open: '{==', close: '==}', type: 'highlight' as const },
-];
 const CRITIC_MATH_OPENER_RE = /\{(?:\+\+|--|==|~~|>>)/;
 
 /**
@@ -27,7 +24,7 @@ export function splitCriticMarkupInMath(src: string): CriticMathPart[] | undefin
   src = restoreCriticLineBreaks(src);
   // Each opener's closer, and a substitution's ~>, from one search of the
   // equation for each, as each unclosed opener searched the rest of it
-  const closers = criticCloserSearch(src);
+  const state = { src, posMax: src.length };
   const parts: CriticMathPart[] = [];
   let textStart = 0;
   let pos = 0;
@@ -43,56 +40,21 @@ export function splitCriticMarkupInMath(src: string): CriticMathPart[] | undefin
       continue;
     }
 
-    const simple = SIMPLE_MARKERS.find(marker => src.startsWith(marker.open, pos));
-    if (simple) {
-      const contentStart = pos + simple.open.length;
-      const closePos = closers.next(simple.close, contentStart);
-      if (closePos !== -1) {
-        pushMathBefore(pos);
-        parts.push({ type: simple.type, content: src.slice(contentStart, closePos) });
-        pos = closePos + simple.close.length;
-        textStart = pos;
-        found = true;
-        continue;
-      }
+    const span = criticSpanAt(state, pos);
+    if (!span || span.kind === 'range_start' || span.kind === 'range_end' || (span.kind === 'comment' && span.id !== undefined)) {
+      pos++;
+      continue;
     }
-
-    if (src.startsWith('{~~', pos)) {
-      const contentStart = pos + 3;
-      const closePos = closers.next('~~}', contentStart);
-      // The first ~> in the span, which none is in where the first after
-      // its opener is past its closer
-      const separatorAt = closePos === -1 ? -1 : closers.next('~>', contentStart);
-      if (separatorAt !== -1 && separatorAt < closePos) {
-        const content = src.slice(contentStart, closePos);
-        const separatorPos = separatorAt - contentStart;
-        pushMathBefore(pos);
-        parts.push({
-          type: 'substitution',
-          oldContent: content.slice(0, separatorPos),
-          newContent: content.slice(separatorPos + 2),
-        });
-        pos = closePos + 3;
-        textStart = pos;
-        found = true;
-        continue;
-      }
+    pushMathBefore(pos);
+    const credit = 'metadata' in span && span.metadata ? { metadata: span.metadata } : {};
+    if (span.kind === 'substitution') {
+      parts.push({ type: span.kind, oldContent: src.slice(span.contentStart, span.separator),
+        newContent: src.slice(span.separator + 2, span.contentEnd), ...credit });
+    } else {
+      parts.push({ type: span.kind, content: src.slice(span.contentStart, span.contentEnd), ...credit });
     }
-
-    if (src.startsWith('{>>', pos)) {
-      const contentStart = pos + 3;
-      const closePos = closers.matching(contentStart);
-      if (closePos !== -1) {
-        pushMathBefore(pos);
-        parts.push({ type: 'comment', content: src.slice(contentStart, closePos) });
-        pos = closePos + 3;
-        textStart = pos;
-        found = true;
-        continue;
-      }
-    }
-
-    pos++;
+    pos = textStart = span.end;
+    found = true;
   }
 
   if (!found) return undefined;

@@ -1179,7 +1179,7 @@ describe('Grid table round-trip', () => {
     const text = (t: string, revision?: object): ContentItem => ({ type: 'text', text: t, commentIds: new Set(), formatting: DEFAULT_FORMATTING, ...(revision ? { revision } : {}) });
     const table = { type: 'table', rows: [
       { isHeader: false, cells: [{ colspan: 1, paragraphs: [[text('中文文字'), text('\\\n'), text('x')]] }, { colspan: 1, paragraphs: [[text('x | 𝑎𝑏𝑐𝑑')]] }] },
-      { isHeader: false, cells: [{ colspan: 1, paragraphs: [[text('t', { type: 'addition', author: 'A', date: '2024-01-01T00:00:00Z' })]] }, { colspan: 1, paragraphs: [[text('y')]] }] },
+      { isHeader: false, cells: [{ colspan: 1, paragraphs: [[text('t', { type: 'addition', author: '', date: '' })]] }, { colspan: 1, paragraphs: [[text('y')]] }] },
     ] } as unknown as ContentItem;
     const markdown = buildMarkdown([table], new Map());
     expect(markdown).toStartWith('+---------+--------------+\n| 中文文字    | x | 𝑎𝑏𝑐𝑑 |');
@@ -2039,7 +2039,7 @@ describe('Empty Word paragraphs before a block', () => {
     expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown).toBe(markdown);
   });
 
-  const revision = (kind: string, id: number) => '<w:' + kind + ' w:id="' + id + '" w:author="X" w:date="2024-01-01T00:00:00Z"';
+  const revision = (kind: string, id: number) => '<w:' + kind + ' w:id="' + id + '" w:author=""';
   const markTracked = (kind: string) => '<w:rPr>' + revision(kind, 1) + '/></w:rPr>';
   const tracked = (kind: string, text: string, pPr = '') => '<w:p><w:pPr>' + pPr + markTracked(kind) + '</w:pPr>'
     + revision(kind, 2) + '><w:r><w:' + (kind === 'del' ? 'delText' : 't') + '>' + text + '</w:' + (kind === 'del' ? 'delText' : 't') + '></w:r></w:' + kind + '></w:p>';
@@ -3395,7 +3395,7 @@ describe('Task list round-trip', () => {
       '<w:del w:id="90" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve">☐ </w:delText></w:r></w:del>'
       + '<w:ins w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">☒ </w:t></w:r></w:ins>'));
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
-    expect(markdown).toBe('- {~~☐ ~>☒ ~~}todo');
+    expect(markdown).toBe('- {~~{by=A;at=2026-01-01T00:00:00Z}☐ ~>☒ ~~}todo');
   });
 
   test.each([
@@ -3484,7 +3484,7 @@ describe('Task list round-trip', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     const edited = xml.replace(/(<w:ind w:left="720" w:hanging="360"\/>)(<\/w:pPr>)/,
-      '$1<w:rPr><w:' + type + ' w:id="91" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr>$2')
+      '$1<w:rPr><w:' + type + ' w:id="91" w:author=""/></w:rPr>$2')
       .replace('<w:r><w:t>XX</w:t></w:r>', '<w:r><w:t xml:space="preserve">  </w:t></w:r>');
     expect(edited).not.toContain('XX');
     zip.file('word/document.xml', edited);
@@ -8723,7 +8723,7 @@ describe('w:br line break handling', () => {
 
 describe('A page or column break Word puts in a paragraph', () => {
   const PAGE = '<w:br w:type="page"/>';
-  const tracked = (tag: string, inner: string) => '<w:' + tag + ' w:id="90" w:author="A" w:date="2024-01-15T10:30:00Z">' + inner + '</w:' + tag + '>';
+  const tracked = (tag: string, inner: string) => '<w:' + tag + ' w:id="90" w:author="">' + inner + '</w:' + tag + '>';
   const HIDDEN = '<w:r><w:rPr><w:vanish/></w:rPr><w:t>hid</w:t></w:r>';
   const PAGE_RUN = '<w:r>' + PAGE + '</w:r>';
   const MARK = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r>';
@@ -10034,8 +10034,8 @@ describe('Notes that notes refer to', () => {
   });
 
   test.each([
-    ['an insertion', 'ins', 'A{++[^2]++} b.'],
-    ['a deletion', 'del', 'A{--[^2]--} b.'],
+    ['an insertion', 'ins', 'A{++{by=Ann;at=2024-02-01T09:00:00Z}[^2]++} b.'],
+    ['a deletion', 'del', 'A{--{by=Ann;at=2024-02-01T09:00:00Z}[^2]--} b.'],
   ])('keeps %s Word tracked on a note\'s cross-reference\'s number alone', async (_name, type, expected) => {
     // The field's end, outside the change, took no revision, so the
     // reference lost it
@@ -10783,7 +10783,7 @@ describe('Word text that reads as Markdown', () => {
     // The citation's text went as it was, as a digit by which the $ next to
     // it opened or closed no math, and the equation came back as text
     const highlighted = (kinds as string).startsWith('h') ? { ...DEFAULT_FORMATTING, highlight: true } : DEFAULT_FORMATTING;
-    const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '' };
+    const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
     const revision: RevisionInfo | undefined = (kinds as string).startsWith('d') ? { ...deleted, type: 'addition' } : undefined;
     const commentIds = () => new Set(ids as string[]);
     const items = [...(kinds as string)].map((kind): ContentItem => {
@@ -10886,7 +10886,7 @@ describe('Word text that reads as Markdown', () => {
     ['after a [ of text', ['[x [see @a]'], '{--[x [see @a]--}'],
   ])('keeps a deleted citation %s a citation', (_name, texts, md) => {
     // Its keys were read from each run alone, and to a [ in a key
-    const revision = { type: 'deletion' as const, author: 'A', date: '' };
+    const revision = { type: 'deletion' as const, author: '', date: '' };
     const items: ContentItem[] = texts.map(text => ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision }));
     expect(buildMarkdown(items, new Map()).trim()).toBe(md);
   });
@@ -11341,7 +11341,7 @@ describe('Word text that reads as Markdown', () => {
     expect(cell.replace(/<[^>]+>/g, '')).toBe('{++x++} bold y z');
   });
 
-  const insertedRun: ContentItem = { type: 'text', text: 'x', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: { type: 'addition', author: 'A', date: '' } };
+  const insertedRun: ContentItem = { type: 'text', text: 'x', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: { type: 'addition', author: '', date: '' } };
 
   /** Import's Markdown for a table with merged cells, whose first row's
    *  one cell has `runs`, with a tracked change, which HTML can't hold, and
@@ -11477,7 +11477,7 @@ describe('Word text that reads as Markdown', () => {
   ])('joins the change of %s in an HTML table\'s cell that holds what HTML can\'t', async (_name, runs, expected) => {
     // The tags and references of its runs, read as Markdown's delimiters
     // and text, split it, which then came back with a second span's braces
-    const revision: RevisionInfo = { type: 'addition', author: 'A', date: '' };
+    const revision: RevisionInfo = { type: 'addition', author: '', date: '' };
     const items = (runs as [string, Partial<RunFormatting>][]).map(([text, formatting]): ContentItem =>
       ({ type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision }));
     const { text: cell } = await fallbackCell(items);
@@ -11554,7 +11554,7 @@ describe('Word text that reads as Markdown', () => {
   test('keeps a link inserted in an HTML table\'s cell that holds what HTML can\'t', async () => {
     const { markdown, text: cell } = await fallbackCell([
       { type: 'text', text: 'see ', commentIds: new Set(), formatting: DEFAULT_FORMATTING },
-      { type: 'text', text: 'site', commentIds: new Set(), formatting: DEFAULT_FORMATTING, href: 'https://e.com', revision: { type: 'addition', author: 'A', date: '' } },
+      { type: 'text', text: 'site', commentIds: new Set(), formatting: DEFAULT_FORMATTING, href: 'https://e.com', revision: { type: 'addition', author: '', date: '' } },
     ]);
     expect(cell).toBe('see {++site++}');
     const xml = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file('word/document.xml')!.async('string');
@@ -11650,7 +11650,7 @@ describe('Word text that reads as Markdown', () => {
   });
 
   const revised = (text: string, type: 'addition' | 'deletion', formatting: Partial<RunFormatting> = {}): ContentItem => (
-    { type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type, author: 'A', date: '2024-01-01T00:00:00Z' } });
+    { type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type, author: '', date: '' } });
 
   test('writes deleted code of many closers and a ~> before an insertion in linear time', () => {
     // Each piece of the code tried a substitution from it, which built the
@@ -12075,7 +12075,7 @@ describe('HTML table cells', () => {
     let xml = await zip.file('word/document.xml')!.async('string');
     const split = xml.replace(/--!&gt;(<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t[^>]*>)\u200B/, (_match, between: string) => '--!&gt;\u200B' + between);
     expect(split).not.toBe(xml);
-    xml = tracked ? split.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>a<\/w:t><\/w:r>)/, (_match, run: string) => '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>' + run + '</w:ins>') : split;
+    xml = tracked ? split.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>a<\/w:t><\/w:r>)/, (_match, run: string) => '<w:ins w:id="99" w:author=""><w:r>' + run + '</w:ins>') : split;
     zip.file('word/document.xml', xml);
     expect(strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown)).toBe(expected);
   });
@@ -12090,7 +12090,7 @@ describe('HTML table cells', () => {
     let xml = await zip.file('word/document.xml')!.async('string');
     const split = xml.replace('\u200B&lt;!-- a &lt;!---&gt;', '\u200B&lt;!-- a</w:t></w:r><w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr><w:t xml:space="preserve"> &lt;!---&gt;');
     expect(split).not.toBe(xml);
-    xml = tracked ? split.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>a<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>') : split;
+    xml = tracked ? split.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>a<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>') : split;
     zip.file('word/document.xml', xml);
     expect(strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown)).toBe(expected);
   });
@@ -12127,7 +12127,7 @@ describe('HTML table cells', () => {
     // Inline Markdown read it as text, and showed it
     const zip = await JSZip.loadAsync((await convertMdToDocx('<table><tr><td>XX</td><td>' + cell + '</td></tr></table>\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     // A grid table, as a pipe table needs a header row
@@ -12201,7 +12201,7 @@ describe('HTML table cells', () => {
   test.each([
     ['a comment', [cellText('a'), cellText('\\\n'), cellText('b'), cellText('c', ['0'])],
       '+----------------------+\n| x                    |\n+======================+\n| a                    |\n| b{==c==}{>>@A | d<<} |\n+----------------------+'],
-    ['a tracked change', [cellText('a', [], {}, { type: 'addition', author: 'A', date: '2024-01-01T00:00:00Z' }), cellText('\\\n'), cellText('b')],
+    ['a tracked change', [cellText('a', [], {}, { type: 'addition', author: '', date: '' }), cellText('\\\n'), cellText('b')],
       '+---------+\n| x       |\n+=========+\n| {++a++} |\n| b       |\n+---------+'],
     ['a highlight', [cellText('a', [], { highlight: true }), cellText('\\\n'), cellText('b')],
       '+-------+\n| x     |\n+=======+\n| ==a== |\n| b     |\n+-------+'],
@@ -12334,7 +12334,7 @@ describe('HTML table cells', () => {
   test('keeps a cell of two paragraphs, one with a tracked change, HTML, which shows the change as text', async () => {
     // A grid table holds the change, but not the paragraphs, and HTML the
     // paragraphs, but not the change
-    const markdown = await wordCell(undefined, '<w:r><w:t>a</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>b</w:t></w:r></w:ins></w:p>');
+    const markdown = await wordCell(undefined, '<w:r><w:t>a</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author=""><w:r><w:t>b</w:t></w:r></w:ins></w:p>');
     expect(markdown).toBe('<table>\n  <tr>\n    <td>\n      <p>a</p>\n      <p>{++b++}</p>\n    </td>\n  </tr>\n</table>');
     const { cell, paragraphs } = await exportedCell(markdown);
     expect(paragraphs).toEqual(['a', '{++b++}']);
@@ -12422,8 +12422,8 @@ describe('HTML table cells', () => {
     expect(await roundTrip(markdown)).toBe(markdown);
   });
 
-  const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '2024-01-01T00:00:00Z' };
-  const inserted: RevisionInfo = { type: 'addition', author: 'A', date: '2024-01-01T00:00:00Z' };
+  const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
+  const inserted: RevisionInfo = { type: 'addition', author: '', date: '' };
   const linked = (item: ContentItem) => ({ ...item, href: 'https://e.com' }) as ContentItem;
 
   test.each([
@@ -12852,7 +12852,7 @@ describe('HTML around a table in its block', () => {
     // line a block of its own, which set the table's font size
     const zip = await JSZip.loadAsync((await convertMdToDocx('<!-- table-font-size: 11 --><table><tr><td>XX</td><td>b</td></tr></table>\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -12881,7 +12881,7 @@ describe('HTML around a table in its block', () => {
     // A block of its own, it styled the text after it
     const zip = await JSZip.loadAsync((await convertMdToDocx('<table><tr><td>XX</td><td>b</td></tr></table>\n<!-- style: Title -->\nSource\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -13059,7 +13059,7 @@ describe('HTML around a table in its block', () => {
     // read as Markdown, as # Source as a heading
     const zip = await JSZip.loadAsync((await convertMdToDocx(beforeHtml + '<table><tr><td>XX</td><td>b</td></tr></table>' + afterHtml)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const imported = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
@@ -13075,7 +13075,7 @@ describe('HTML around a table in its block', () => {
   const withTrackedCell = async (md: string, bibtex?: string) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md, { bibtex })).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
@@ -13126,7 +13126,7 @@ describe('HTML around a table in its block', () => {
     // break. A comment's are in its hidden run, as ever.
     const zip = await JSZip.loadAsync((await convertMdToDocx('---\nbreaks: true\n---\n\n<table><tr><td>XX</td><td>b</td></tr></table>' + afterHtml)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
@@ -13140,7 +13140,7 @@ describe('HTML around a table in its block', () => {
     // comment's end, and the comment went on over the table
     const zip = await JSZip.loadAsync((await convertMdToDocx('<!-- hidden\n<!-- embed: t.csv --><table><tr><td>XX</td><td>b</td></tr></table>\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -13157,7 +13157,7 @@ describe('HTML around a table in its block', () => {
     // next export added to Word
     const zip = await JSZip.loadAsync((await convertMdToDocx('<table><tr><td>XX</td><td>b</td></tr></table>' + afterHtml)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -13175,7 +13175,7 @@ describe('HTML around a table in its block', () => {
     // the next trip wrote on one line
     const zip = await JSZip.loadAsync((await convertMdToDocx('A\n\n<table><tr><td>XX</td><td>b</td></tr></table>' + afterHtml)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
@@ -13219,7 +13219,7 @@ describe('HTML around a table in its block', () => {
     expect(warnings).toContain('HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.');
     const zip = await JSZip.loadAsync(docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -13241,7 +13241,7 @@ describe('HTML around a table in its block', () => {
     // holds as text on the next import, which dropped it and all after
     const zip = await JSZip.loadAsync((await convertMdToDocx('<table><tr><td>XX</td><td>b</td></tr></table>\n' + line + '\n\nAfter.\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -13262,7 +13262,7 @@ describe('HTML around a table in its block', () => {
     // and showed what the comment hid
     const zip = await JSZip.loadAsync((await convertMdToDocx(beforeHtml + '<table><tr><td>XX</td><td>b</td></tr></table>' + afterHtml)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -13287,7 +13287,7 @@ describe('HTML around a table in its block', () => {
       const md = '<div>\n<table><tr><td>XX</td><td>b</td></tr></table>\n' + Array.from({ length: lines }, (_, i) => line(i)).join('\n') + '\n</div>\n';
       const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
       const xml = await zip.file('word/document.xml')!.async('string');
-      if (tracked) zip.file('word/document.xml', xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>'));
+      if (tracked) zip.file('word/document.xml', xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>'));
       const docx = await zip.generateAsync({ type: 'uint8array' });
       return await fastestRunAsync(async () => convertDocx(docx));
     };
@@ -13343,7 +13343,7 @@ describe('HTML around a table in its block', () => {
   test('writes the HTML around a table that leaves HTML, as for a tracked change, as blocks around it and its directives', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('<div>\n<p>Cap</p>\n<table data-font-size="11"><tr><th>h</th></tr><tr><td>XX</td></tr></table>\n</div>\n\nAfter.\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>$1</w:ins>');
+    const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
@@ -14385,7 +14385,7 @@ describe('Whitespace at the edges of a paragraph', () => {
     const xml = await zip.file(part)!.async('string');
     const style = notes === 'endnotes' ? 'EndnoteText' : 'FootnoteText';
     const tag = notes === 'endnotes' ? 'w:endnoteRef' : 'w:footnoteRef';
-    const mark = how === 'comment' ? '' : '<w:rPr><w:' + how + ' w:id="91" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr>';
+    const mark = how === 'comment' ? '' : '<w:rPr><w:' + how + ' w:id="91" w:author=""/></w:rPr>';
     let edited = xml.replace(new RegExp('<w:pPr><w:pStyle w:val="' + style + '"/></w:pPr>(<w:r><w:rPr><w:rStyle w:val="\\w+"/></w:rPr><' + tag + '/></w:r>)' + NOTE_SEPARATOR + '<w:r><w:t>XX</w:t></w:r>'),
       '<w:pPr><w:pStyle w:val="' + style + '"/>' + mark + '</w:pPr>$1<w:r><w:t xml:space="preserve"> </w:t></w:r>' + (how === 'comment' ? '<w:commentRangeStart w:id="0"/>' : ''));
     if (how === 'comment') edited = edited.replace(/<w:commentRangeStart w:id="0"\/>(?=(?:(?!<\/w:p>).)*<w:t>B)/, '');
@@ -14518,7 +14518,7 @@ describe('Whitespace at the edges of a paragraph', () => {
       return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
     };
     const spaces = '<w:r><w:t xml:space="preserve">  </w:t></w:r>';
-    const revision = 'w:id="91" w:author="A" w:date="2024-01-01T00:00:00Z"';
+    const revision = 'w:id="91" w:author=""';
 
     test.each([
       ['deleted', 'A.\n\nXX\n\nB.', 'word/document.xml', /(<w:p [^>]*>)<w:r><w:t>XX<\/w:t><\/w:r>/,
@@ -14550,7 +14550,7 @@ describe('Whitespace at the edges of a paragraph', () => {
       ['deleted, in a list item', '- a\n\n  XX\n\n- b', 'word/document.xml', markOf('a'), '$1' + rPr('del') + '$2', spaces,
         '- a{--\n\n  --}&#32;&#32;\n\n- b\n'],
       ['deleted with its text', 'A.\n\nXX\n\nB.', 'word/document.xml', /(<w:p [^>]*>)<w:r><w:t>A\.<\/w:t><\/w:r>/,
-        '$1<w:pPr>' + rPr('del') + '</w:pPr><w:del w:id="92" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:delText>A.</w:delText></w:r></w:del>',
+        '$1<w:pPr>' + rPr('del') + '</w:pPr><w:del w:id="92" w:author=""><w:r><w:delText>A.</w:delText></w:r></w:del>',
         spaces, '{--A.\n\n--}&#32;&#32;\n\nB.\n'],
       ['inserted, in a note', 'T.[^1]\n\n[^1]: A.\n\n    XX\n\n    B.', 'word/footnotes.xml',
         /(<w:pPr>(?:(?!<\/w:pPr>).)*)(<\/w:pPr>(?:<w:r>(?:(?!<\/w:r>).)*<\/w:r>)*<w:r><w:t>A\.<\/w:t>)/, '$1' + rPr('ins') + '$2', spaces,
@@ -14760,7 +14760,7 @@ describe('Line feeds in Word\'s text', () => {
 
   test.each([
     ['runs alike', '<w:r><w:t xml:space="preserve">&lt;span title="a</w:t></w:r><w:r><w:t xml:space="preserve">\nb"&gt;</w:t></w:r>', 'A <span title="a\nb">x</span> B\n'],
-    ['runs a deletion holds', '<w:del w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve">&lt;span title="a</w:delText></w:r><w:r><w:delText xml:space="preserve">\nb"&gt;</w:delText></w:r></w:del>', 'A {--<span title="a\nb">--}x</span> B\n'],
+    ['runs a deletion holds', '<w:del w:id="9" w:author=""><w:r><w:delText xml:space="preserve">&lt;span title="a</w:delText></w:r><w:r><w:delText xml:space="preserve">\nb"&gt;</w:delText></w:r></w:del>', 'A {--<span title="a\nb">--}x</span> B\n'],
     // Which read as two line feeds, a blank line in the tag, which ended
     // its paragraph
     ['runs alike, a carriage return and line feed between them', '<w:r><w:t xml:space="preserve">&lt;span title="a&#13;</w:t></w:r><w:r><w:t xml:space="preserve">&#10;b"&gt;</w:t></w:r>', 'A <span title="a\nb">x</span> B\n'],
@@ -14871,8 +14871,8 @@ describe('Line feeds in Word\'s text', () => {
     expect(await roundTrip(markdown)).toBe(markdown);
   });
 
-  const DEL = (text: string) => '<w:del w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve">' + text + '</w:delText></w:r></w:del>';
-  const INS = (text: string) => '<w:ins w:id="8" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">' + text + '</w:t></w:r></w:ins>';
+  const DEL = (text: string) => '<w:del w:id="9" w:author=""><w:r><w:delText xml:space="preserve">' + text + '</w:delText></w:r></w:del>';
+  const INS = (text: string) => '<w:ins w:id="8" w:author=""><w:r><w:t xml:space="preserve">' + text + '</w:t></w:r></w:ins>';
   /** Markdown's text with all its changes accepted, or rejected */
   const accepted = (md: string) => md.replace(/\{\+\+([\s\S]*?)\+\+\}/g, '$1').replace(/\{--[\s\S]*?--\}/g, '');
   const rejected = (md: string) => md.replace(/\{\+\+[\s\S]*?\+\+\}/g, '').replace(/\{--([\s\S]*?)--\}/g, '$1');
@@ -14885,7 +14885,7 @@ describe('Line feeds in Word\'s text', () => {
     ['an inserted carriage return and a line feed', run('A') + INS('&#13;') + run('&#10;B'), 'A  B', 'A B'],
     ['an inserted carriage return and a deleted line feed', run('A') + INS('&#13;') + DEL('&#10;') + run('B'), 'A B', 'A B'],
     // Which are one line end, deleted
-    ['a deletion\'s carriage return and line feed', run('A') + '<w:del w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve">&#13;</w:delText></w:r><w:r><w:delText xml:space="preserve">&#10;</w:delText></w:r></w:del>' + run('B'), 'AB', 'A B'],
+    ['a deletion\'s carriage return and line feed', run('A') + '<w:del w:id="9" w:author=""><w:r><w:delText xml:space="preserve">&#13;</w:delText></w:r><w:r><w:delText xml:space="preserve">&#10;</w:delText></w:r></w:del>' + run('B'), 'AB', 'A B'],
   ])('reads %s, tracked apart, as two line ends', async (_name, runs, accept, reject) => {
     const markdown = await withRuns(runs);
     const text = markdown.replace(/^A\.\n\n|\n\nB\.\n$/g, '');
@@ -15054,7 +15054,7 @@ describe('Line feeds in Word\'s text', () => {
 describe('An empty paragraph whose mark is tracked', () => {
   /** md's export, with each paragraph of XX alone in part emptied, and its
    *  mark in a revision of `type`, by `author` */
-  async function emptied(md: string, part: string, type: 'ins' | 'del', author = 'w:author="A" w:date="2024-01-01T00:00:00Z"'): Promise<Uint8Array> {
+  async function emptied(md: string, part: string, type: 'ins' | 'del', author = 'w:author=""'): Promise<Uint8Array> {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     let id = 90;
     const xml = (await zip.file(part)!.async('string')).replace(/(<w:p\b[^>]*>)(?:<w:pPr>((?:(?!<\/w:pPr>).)*)<\/w:pPr>)?<w:r><w:t>XX<\/w:t><\/w:r><\/w:p>/g,
@@ -15097,9 +15097,9 @@ describe('An empty paragraph whose mark is tracked', () => {
   });
 
   test('keeps one in the span of the mark before it, in the same revision', async () => {
-    // Export writes that mark with this author, and no date
+    // Both marks are unattributed.
     const md = 'A{++\n\n++}\n\nXX\n\nB';
-    await roundTrips(md, 'word/document.xml', await emptied(md, 'word/document.xml', 'ins', 'w:author="Unknown"'), 'A{++\n\n\n\n++}B\n');
+    await roundTrips(md, 'word/document.xml', await emptied(md, 'word/document.xml', 'ins', 'w:author=""'), 'A{++\n\n\n\n++}B\n');
   });
 
   test('keeps no space before a deleted citation after one in the span of the mark before it', async () => {
@@ -15118,7 +15118,7 @@ describe('An empty paragraph whose mark is tracked', () => {
     expect(id).toBe(93);
     zip.file('word/document.xml', xml);
     const first = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
-    expect(first.markdown).toStartWith('A{++\n\n\n\n++}{--[@smith2020]--} b\n');
+    expect(first.markdown).toStartWith('A{++{by=A;at=2024-01-01T00:00:00Z}\n\n\n\n++}{--{by=B;at=2024-01-02T00:00:00Z}[@smith2020]--} b\n');
     expect((await convertDocx((await convertMdToDocx(first.markdown, { bibtex: first.bibtex })).docx)).markdown).toBe(first.markdown);
   });
 
@@ -15144,11 +15144,11 @@ describe('An empty paragraph whose mark is tracked', () => {
     // Its break went on in the span of that text, {++A\n\n\n\n++}B, which
     // export reads as the text and its paragraph's mark, with no paragraph
     // for the blank line more
-    await roundTrips(md, 'word/document.xml', await emptied(md, 'word/document.xml', type as 'ins' | 'del', 'w:author="Unknown"'), expected);
+    await roundTrips(md, 'word/document.xml', await emptied(md, 'word/document.xml', type as 'ins' | 'del', 'w:author=""'), expected);
   });
 
   test.each([
-    ['after the mark of one with text', 'A{++\n\n++}XX\n\n&#32;', 'w:author="Unknown"', 'A{++\n\n\n\n++}&#32;\n'],
+    ['after the mark of one with text', 'A{++\n\n++}XX\n\n&#32;', 'w:author=""', 'A{++\n\n\n\n++}&#32;\n'],
     ['after another', 'A\n\nXX\n\nXX\n\n&#32;', undefined, 'A\n\n{++\n\n\n\n++}&#32;\n'],
     ['after another, of a tab', 'A\n\nXX\n\nXX\n\n&#9;', undefined, 'A\n\n{++\n\n\n\n++}&#9;\n'],
   ])('keeps a paragraph of whitespace after one %s in its span', async (_name, md, author, expected) => {
@@ -15229,7 +15229,7 @@ describe('An empty paragraph whose mark is tracked', () => {
   test('imports many empty paragraphs whose marks are tracked in about the time of as many with text', async () => {
     // Each break that went on in the span before copied that span, and the
     // ends of the document read its run of line ends again from each
-    const mark = '<w:pPr><w:rPr><w:ins w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>';
+    const mark = '<w:pPr><w:rPr><w:ins w:id="9" w:author=""/></w:rPr></w:pPr>';
     const docx = (text: string) => buildSyntheticDocx(wrapDocumentXml('<w:p><w:r><w:t>A</w:t></w:r></w:p>'
       + ('<w:p>' + mark + text + '</w:p>').repeat(40000) + '<w:p><w:r><w:t>B</w:t></w:r></w:p>'));
     const [empty, text] = [await docx(''), await docx('<w:r><w:t>x</w:t></w:r>')];
@@ -15256,7 +15256,7 @@ describe('A table cell\'s paragraph whose mark is tracked', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     let id = 90;
     const xml = (await zip.file(part)!.async('string')).replace(/(<w:p\b[^>]*>)<w:pPr>((?:(?!<\/w:pPr>).)*)<\/w:pPr>(<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t>XX<\/w:t><\/w:r>)<\/w:p>/g,
-      (_m, open: string, pPr: string, run: string) => open + '<w:pPr>' + pPr + '<w:rPr><w:' + type + ' w:id="' + id++ + '" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + (empty ? '' : run) + '</w:p>');
+      (_m, open: string, pPr: string, run: string) => open + '<w:pPr>' + pPr + '<w:rPr><w:' + type + ' w:id="' + id++ + '" w:author=""/></w:rPr></w:pPr>' + (empty ? '' : run) + '</w:p>');
     expect(id).toBeGreaterThan(90);
     zip.file(part, xml);
     return zip.generateAsync({ type: 'uint8array' });
@@ -15328,7 +15328,7 @@ describe('A table cell\'s paragraph whose mark is tracked', () => {
     let xml = (await zip.file('word/document.xml')!.async('string')).replace('XX', '{' + kind).replace('YY', kind + '}');
     if (mark) {
       xml = xml.replace(/(<w:p\b[^>]*><w:pPr>(?:(?!<\/w:pPr>).)*)(<\/w:pPr>(?:(?!<\/w:p>).)*\{\+\+<\/w:t>)/,
-        '$1<w:rPr><w:ins w:id="90" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr>$2');
+        '$1<w:rPr><w:ins w:id="90" w:author=""/></w:rPr>$2');
     }
     zip.file('word/document.xml', xml);
     const docx = await zip.generateAsync({ type: 'uint8array' });
@@ -15471,7 +15471,7 @@ describe('Line ends of raw HTML in Word', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     const cell = [...xml.matchAll(/<w:tc>(?:(?!<\/w:tc>).)*<\/w:tc>/g)].map(([c]) => c).find(c => c.includes('span'))!;
-    const edited = (inserted ? cell.replace('<w:r><w:t>x</w:t></w:r>', '<w:ins w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>x</w:t></w:r></w:ins>') : cell)
+    const edited = (inserted ? cell.replace('<w:r><w:t>x</w:t></w:r>', '<w:ins w:id="9" w:author=""><w:r><w:t>x</w:t></w:r></w:ins>') : cell)
       .replace(/<\/w:tc>$/, '<w:p><w:r><w:t>more</w:t></w:r></w:p></w:tc>');
     expect(edited).not.toBe(cell);
     zip.file('word/document.xml', xml.replace(cell, edited));
@@ -15520,7 +15520,7 @@ describe('Line ends of raw HTML in Word', () => {
     ['bold on its name', 'A <span\ntitle="a">x</span> c.\n', '<w:t>&lt;span</w:t><w:br/>',
       '<w:t>&lt;</w:t></w:r><w:r><w:rPr>' + STYLE + '<w:b/></w:rPr><w:t>span</w:t></w:r><w:r><w:rPr>' + STYLE + '</w:rPr><w:br/>', 'A <**span**\\\ntitle="a">x</span> c.\n'],
     ['an insertion of its attribute', 'A <span\ntitle="a">x</span> c.\n', '<w:br/><w:t>title="a"&gt;</w:t></w:r>',
-      '<w:br/></w:r><w:ins w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:rPr>' + STYLE + '</w:rPr><w:t>title="a"&gt;</w:t></w:r></w:ins>',
+      '<w:br/></w:r><w:ins w:id="9" w:author=""><w:r><w:rPr>' + STYLE + '</w:rPr><w:t>title="a"&gt;</w:t></w:r></w:ins>',
       'A <span\\\n{++title="a">++}x</span> c.\n'],
     // Between tags, which stay whole
     ['bold on a tag after it', 'A <span\ntitle="a"><abbr\ntitle="b">x</abbr></span> c.\n', '<w:r><w:rPr>' + STYLE + '</w:rPr><w:t>&lt;abbr',
@@ -15882,8 +15882,8 @@ describe('DOCX footnote cross-reference import', () => {
     });
 
     test.each([
-      ['an insertion', 'ins', 'T[^1] U{++[^1]++} V.\n\n[^1]: N.\n'],
-      ['a deletion', 'del', 'T[^1] U{--[^1]--} V.\n\n[^1]: N.\n'],
+      ['an insertion', 'ins', 'T[^1] U{++{by=Ann;at=2024-02-01T09:00:00Z}[^1]++} V.\n\n[^1]: N.\n'],
+      ['a deletion', 'del', 'T[^1] U{--{by=Ann;at=2024-02-01T09:00:00Z}[^1]--} V.\n\n[^1]: N.\n'],
     ])('keeps %s Word tracked on a cross-reference\'s number alone', async (_name, type, expected) => {
       // The field's end, outside the change, took no revision, so the
       // reference lost it
@@ -17114,7 +17114,7 @@ describe('a line of display math that would start a Markdown block', () => {
     [' in a list item', '- A\n\n'],
   ])('of an equation whose rows each hold tracked changes reads in linear time%s', async (_name, item) => {
     const indent = item ? '  ' : '';
-    const two = (await convertMdToDocx(item + [fence, '\\begin{aligned}', 'x &= {++a++} {++b++} {++c++} \\\\', 'x &= {++a++} {++b++} {++c++}', '\\end{aligned}', fence].map(line => indent + line).join('\n') + '\n')).docx;
+    const two = (await convertMdToDocx(item + [fence, '\\begin{aligned}', 'x &= {++{by=A}a++} {++{by=A}b++} {++{by=A}c++} \\\\', 'x &= {++{by=A}a++} {++{by=A}b++} {++{by=A}c++}', '\\end{aligned}', fence].map(line => indent + line).join('\n') + '\n')).docx;
     const zip = await JSZip.loadAsync(two);
     const xml = await zip.file('word/document.xml')!.async('string');
     const row = /<m:e>[\s\S]*?<\/m:e>/.exec(xml)![0];
@@ -17128,7 +17128,7 @@ describe('a line of display math that would start a Markdown block', () => {
       const docx = await withRows(n);
       let markdown = '';
       const ms = await fastestRunAsync(async () => { markdown = (await convertDocx(docx)).markdown; });
-      expect(markdown.split('x &= {++a++} {++b++} {++c++}')).toHaveLength(n + 1);
+      expect(markdown.split('x &= {++{by=A}a++} {++{by=A}b++} {++{by=A}c++}')).toHaveLength(n + 1);
       return ms;
     };
     expect(await growthOverSixteenfoldAsync(time, 2000)).toBeLessThan(GROWTH_LIMIT);
@@ -17939,8 +17939,8 @@ describe('Code block round-trip', () => {
   });
 
   test.each([
-    ['a tracked change', '<w:del w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r></w:del>'
-      + '<w:ins w:id="92" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins>', '{~~old~>new~~}'],
+    ['a tracked change', '<w:del w:id="91" w:author=""><w:r><w:delText>old</w:delText></w:r></w:del>'
+      + '<w:ins w:id="92" w:author=""><w:r><w:t>new</w:t></w:r></w:ins>', '{~~old~>new~~}'],
     ['a comment', '<w:commentRangeStart w:id="0"/><w:r><w:t>x</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>', '{==x==}{>>@A | c<<}'],
   ])('keeps a code block in a note with %s as the note\'s paragraphs, which keep it', async (_name, runs, line) => {
     // A code block can't hold it, which went, and a deletion's text with it
@@ -17966,8 +17966,8 @@ describe('Code block round-trip', () => {
     // Which joins it to the paragraph before, whose deletion took the break
     // in, but not into a code block
     ['a tracked break before it', [
-      [/<w:pStyle w:val="FootnoteText"\/><\/w:pPr>/, '<w:pStyle w:val="FootnoteText"/><w:rPr><w:del w:id="93" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>'],
-      [/<w:t>A\.<\/w:t><\/w:r>/, '<w:t xml:space="preserve">A. </w:t></w:r><w:del w:id="94" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>cut</w:delText></w:r></w:del>'],
+      [/<w:pStyle w:val="FootnoteText"\/><\/w:pPr>/, '<w:pStyle w:val="FootnoteText"/><w:rPr><w:del w:id="93" w:author=""/></w:rPr></w:pPr>'],
+      [/<w:t>A\.<\/w:t><\/w:r>/, '<w:t xml:space="preserve">A. </w:t></w:r><w:del w:id="94" w:author=""><w:r><w:delText>cut</w:delText></w:r></w:del>'],
     ], '[^1]:\n\n    A. {--cut\n    \n    --}XX\n\n    YY'],
   ] as [string, [RegExp, string][], string, string?][])('keeps a code block in a note with %s as the note\'s paragraphs, and the next its language', async (_name, edits, lines, bodies = '') => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('T.[^1]\n\n[^1]: A.\n\n    ```py\n    XX\n    YY\n    ```\n\n    ```js\n    ZZ\n    ```\n')).docx);
@@ -18525,7 +18525,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{++added++}');
+      expect(result.markdown.trim()).toBe('{++{by=Alice;at=2024-06-01T00:00:00Z}added++}');
     });
 
     test('w:del creates deletion with author/date', async () => {
@@ -18536,7 +18536,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{--removed--}');
+      expect(result.markdown.trim()).toBe('{--{by=Bob;at=2024-06-01T00:00:00Z}removed--}');
     });
 
     test('w:delText handled same as w:t inside w:del', async () => {
@@ -18547,7 +18547,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{--hello--}');
+      expect(result.markdown.trim()).toBe('{--{by=A;at=2024-01-01T00:00:00Z}hello--}');
     });
 
     test('revision context does not leak to siblings', async () => {
@@ -18559,7 +18559,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{++new++} normal');
+      expect(result.markdown.trim()).toBe('{++{by=A;at=2024-01-01T00:00:00Z}new++} normal');
     });
 
     test('revision propagates through hyperlinks', async () => {
@@ -18574,7 +18574,7 @@ describe('Track changes (CriticMarkup)', () => {
         + '</Relationships>';
       const buf = await buildSyntheticDocx(xml, { 'word/_rels/document.xml.rels': relsXml });
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{++[link](https://example.com)++}');
+      expect(result.markdown.trim()).toBe('{++{by=A;at=2024-01-01T00:00:00Z}[link](https://example.com)++}');
     });
 
     test.each([
@@ -18733,9 +18733,9 @@ describe('Track changes (CriticMarkup)', () => {
       // A span of the marker made export read a heading with more than the
       // revision as a paragraph, with a literal ###
       const content: ContentItem[] = [
-        { type: 'para', headingLevel: 3, paraMarkRevision: { type: 'addition', author: 'A', date: '' } },
+        { type: 'para', headingLevel: 3, paraMarkRevision: { type: 'addition', author: '', date: '' } },
         ...runs.map((run): ContentItem => ({ type: 'text', text: run.text, commentIds: new Set(run.ids ?? []), formatting: DEFAULT_FORMATTING,
-          ...(run.revision ? { revision: { type: run.revision, author: 'A', date: '' } } : {}) })),
+          ...(run.revision ? { revision: { type: run.revision, author: '', date: '' } } : {}) })),
       ];
       expect(buildMarkdown(content, new Map([['1', { author: '', date: '', text: 'c' }]]))).toBe(expected);
     });
@@ -18827,7 +18827,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/footnotes.xml': footnotesXml });
       const result = await convertDocx(buf);
-      expect(result.markdown).toContain('[^1]: {++ added note++}');
+      expect(result.markdown).toContain('[^1]: {++{by=A;at=2024-01-01T00:00:00Z} added note++}');
     });
 
     test('revision in endnote body', async () => {
@@ -18842,7 +18842,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/endnotes.xml': endnotesXml });
       const result = await convertDocx(buf);
-      expect(result.markdown).toContain('[^1]: {-- old note--}');
+      expect(result.markdown).toContain('[^1]: {--{by=B;at=2024-02-01T00:00:00Z} old note--}');
     });
 
     test('w:moveTo creates addition', async () => {
@@ -18853,7 +18853,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{++moved here++}');
+      expect(result.markdown.trim()).toBe('{++{by=Alice;at=2024-06-01T00:00:00Z}moved here++}');
     });
 
     test('w:moveFrom creates deletion', async () => {
@@ -18864,7 +18864,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{--moved away--}');
+      expect(result.markdown.trim()).toBe('{--{by=Bob;at=2024-06-01T00:00:00Z}moved away--}');
     });
 
     test('w:moveFrom handles w:t as well as w:delText', async () => {
@@ -18875,7 +18875,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{--hello--}');
+      expect(result.markdown.trim()).toBe('{--{by=A;at=2024-01-01T00:00:00Z}hello--}');
     });
 
     test('w:moveTo in footnote body', async () => {
@@ -18890,7 +18890,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/footnotes.xml': footnotesXml });
       const result = await convertDocx(buf);
-      expect(result.markdown).toContain('[^1]: {++ moved note++}');
+      expect(result.markdown).toContain('[^1]: {++{by=A;at=2024-01-01T00:00:00Z} moved note++}');
     });
 
     test('w:moveFrom revision context does not leak to siblings', async () => {
@@ -18902,7 +18902,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown.trim()).toBe('{--gone--} normal');
+      expect(result.markdown.trim()).toBe('{--{by=A;at=2024-01-01T00:00:00Z}gone--} normal');
     });
 
     test('moveFrom range markers are harmless', async () => {
@@ -18939,7 +18939,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'added', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{++added++}');
+      expect(md.trim()).toBe('{++{by=Test Author;at=2024-01-15T10:30:00Z}added++}');
     });
 
     test('text deletion renders {--text--}', () => {
@@ -18948,7 +18948,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'removed', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: delRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--removed--}');
+      expect(md.trim()).toBe('{--{by=Test Author;at=2024-01-15T10:30:00Z}removed--}');
     });
 
     test('bold inside addition', () => {
@@ -18957,7 +18957,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'bold', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, bold: true }, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{++**bold**++}');
+      expect(md.trim()).toBe('{++{by=Test Author;at=2024-01-15T10:30:00Z}**bold**++}');
     });
 
     test('italic inside deletion', () => {
@@ -18966,7 +18966,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'italic', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, italic: true }, revision: delRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--*italic*--}');
+      expect(md.trim()).toBe('{--{by=Test Author;at=2024-01-15T10:30:00Z}*italic*--}');
     });
 
     test('footnote ref with addition revision', async () => {
@@ -18980,7 +18980,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/footnotes.xml': footnotesXml });
       const result = await convertDocx(buf);
-      expect(result.markdown).toContain('{++[^1]++}');
+      expect(result.markdown).toContain('{++{by=A;at=2024-01-01T00:00:00Z}[^1]++}');
     });
 
     test('substitution: same author+date renders {~~old~>new~~}', () => {
@@ -18990,7 +18990,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{~~old~>new~~}');
+      expect(md.trim()).toBe('{~~{by=Test Author;at=2024-01-15T10:30:00Z}old~>new~~}');
     });
 
     test.each([
@@ -19020,7 +19020,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, italic: true }, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{~~**old**~>*new*~~}');
+      expect(md.trim()).toBe('{~~{by=Test Author;at=2024-01-15T10:30:00Z}**old**~>*new*~~}');
     });
 
     test('substitution NOT triggered when authors differ', () => {
@@ -19030,7 +19030,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: { type: 'addition', author: 'Bob', date: DATE } },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--old--}{++new++}');
+      expect(md.trim()).toBe('{--{by=Alice;at=2024-01-15T10:30:00Z}old--}{++{by=Bob;at=2024-01-15T10:30:00Z}new++}');
     });
 
     test('substitution NOT triggered when dates differ', () => {
@@ -19040,7 +19040,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: { type: 'addition', author: AUTHOR, date: '2024-12-31T00:00:00Z' } },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--old--}{++new++}');
+      expect(md.trim()).toBe('{--{by=Test Author;at=2024-01-01T00:00:00Z}old--}{++{by=Test Author;at=2024-12-31T00:00:00Z}new++}');
     });
 
     test('substitution skipped when comment IDs present', () => {
@@ -19052,8 +19052,8 @@ describe('Track changes (CriticMarkup)', () => {
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
       const md = buildMarkdown(content, comments);
       // Should render separately (not as substitution) because comment IDs are present
-      expect(md).toContain('{--old--}');
-      expect(md).toContain('{++new++}');
+      expect(md).toContain('{--{by=Test Author;at=2024-01-15T10:30:00Z}old--}');
+      expect(md).toContain('{++{by=Test Author;at=2024-01-15T10:30:00Z}new++}');
       expect(md).not.toContain('{~~');
     });
 
@@ -19072,7 +19072,7 @@ describe('Track changes (CriticMarkup)', () => {
         ? [{ type: 'para' } as any, text('d', delRev, true), text('old', delRev), text('new', addRev)]
         : [{ type: 'para' } as any, text('old', delRev), text('new', addRev), text('n', addRev, true)];
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
-      expect(buildMarkdown(content, comments, { alwaysUseCommentIds: ids })).toContain('{~~old~>new~~}');
+      expect(buildMarkdown(content, comments, { alwaysUseCommentIds: ids })).toContain('{~~{by=Test Author;at=2024-01-15T10:30:00Z}old~>new~~}');
     });
 
     test('keeps inline math after a $ on the new side of a substitution after a comment\'s range in ID syntax', async () => {
@@ -19087,7 +19087,7 @@ describe('Track changes (CriticMarkup)', () => {
       ];
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
       const md = buildMarkdown(content, comments, { alwaysUseCommentIds: true });
-      expect(md).toContain('{~~old~>a\\$$z$~~}');
+      expect(md).toContain('{~~{by=Test Author;at=2024-01-15T10:30:00Z}old~>a\\$$z$~~}');
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
       expect(xml).toContain('<m:oMath>');
     });
@@ -19105,7 +19105,7 @@ describe('Track changes (CriticMarkup)', () => {
       ];
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
       const md = buildMarkdown(content, comments, { alwaysUseCommentIds: true });
-      expect(md).toContain('{~~y~>$z$&#120;\\$a$~~}');
+      expect(md).toContain('{~~{by=Test Author;at=2024-01-15T10:30:00Z}y~>$z$&#120;\\$a$~~}');
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
       expect(xml.match(/<m:oMath>/g)).toHaveLength(1);
       expect(xml).toContain('<w:t>x$a$</w:t>');
@@ -19139,7 +19139,7 @@ describe('Track changes (CriticMarkup)', () => {
         + '<w:p><w:ins w:id="4" ' + revision + '><w:r><w:t xml:space="preserve">i </w:t></w:r></w:ins><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>c</w:t></w:r></w:p>'),
       { 'word/comments.xml': '<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" w:author="B" w:date="2024-01-01T00:00:00Z"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment></w:comments>' });
       const md = (await convertDocx(docx)).markdown;
-      expect(md).toContain('{~~g~>\n\ni ~~}a');
+      expect(md).toContain('{~~{by=A;at=2024-01-01T00:00:00Z}g~>\n\ni ~~}a');
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
       expect(/<w:p[ >](?:(?!<\/w:p>).)*?<w:rPr><w:ins (?:(?!<\/w:p>).)*?<w:t>x<\/w:t>/.test(xml)).toBe(true);
     });
@@ -19153,7 +19153,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'added', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('keep {--removed--} still here {++added++}');
+      expect(md.trim()).toBe('keep {--{by=Test Author;at=2024-01-15T10:30:00Z}removed--} still here {++{by=Test Author;at=2024-01-15T10:30:00Z}added++}');
     });
 
     test('inline math with revision', () => {
@@ -19162,7 +19162,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'math', latex: 'x^2', display: false, commentIds: new Set(), revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{++$x^2$++}');
+      expect(md.trim()).toBe('{++{by=Test Author;at=2024-01-15T10:30:00Z}$x^2$++}');
     });
 
     test('a deleted paragraph mark after deleted text imports inside the deletion', async () => {
@@ -19173,20 +19173,20 @@ describe('Track changes (CriticMarkup)', () => {
       expect(await body(
         '<w:p>' + deletedMark + '<w:r><w:t>Keep </w:t></w:r>' + deletedRun('cut') + '</w:p>'
         + '<w:p>' + deletedRun('more') + '<w:r><w:t> kept</w:t></w:r></w:p>',
-      )).toBe('Keep {--cut\n\nmore--} kept');
+      )).toBe('Keep {--{by=A;at=2024-01-01T00:00:00Z}cut\n\nmore--} kept');
       // Word joins all three paragraphs on Accept All
       expect(await body(
         '<w:p>' + deletedMark + '<w:r><w:t>A </w:t></w:r>' + deletedRun('x') + '</w:p>'
         + '<w:p>' + deletedMark + deletedRun('B') + '</w:p>'
         + '<w:p><w:r><w:t>C</w:t></w:r></w:p>',
-      )).toBe('A {--x\n\nB\n\n--}C');
+      )).toBe('A {--{by=A;at=2024-01-01T00:00:00Z}x\n\nB\n\n--}C');
       // A break with no deleted text before it is a span of its own, which
       // export keeps, as it moves one that opens a span with text outside it
       expect(await body('<w:p>' + deletedMark + '<w:r><w:t>Hello</w:t></w:r></w:p><w:p><w:r><w:t>World</w:t></w:r></w:p>'))
-        .toBe('Hello{--\n\n--}World');
+        .toBe('Hello{--{by=A;at=2024-01-01T00:00:00Z}\n\n--}World');
       // A deleted heading's mark keeps its own handling
       expect(await body('<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>'
-        + deletedRun('Gone') + '</w:p><w:p><w:r><w:t>Kept</w:t></w:r></w:p>')).toBe('{--# Gone--}\n\nKept');
+        + deletedRun('Gone') + '</w:p><w:p><w:r><w:t>Kept</w:t></w:r></w:p>')).toBe('{--{by=A;at=2024-01-01T00:00:00Z}# Gone--}\n\nKept');
     });
 
     test.each([
@@ -19219,7 +19219,7 @@ describe('Track changes (CriticMarkup)', () => {
       // Its escaped {, which a citation without keys is written as text
       // with too, read as the span's opener, before the break, as an
       // insertion's
-      const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '' };
+      const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
       const run = (text: string, revision?: RevisionInfo): ContentItem =>
         ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING, ...(revision ? { revision } : {}) });
       const end: ContentItem = citation ? { type: 'citation', text: 'abc{++', commentIds: new Set(), pandocKeys: [], revision: deleted } : run('{++', deleted);
@@ -19230,7 +19230,7 @@ describe('Track changes (CriticMarkup)', () => {
 
     test.each([[false], [true]])('keeps a change\'s text that starts with a private-use character and a line end as it is, with a tracked mark after it: %p', (mark) => {
       // Read as a tracked break's start, its span took a mark it kept
-      const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '' };
+      const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
       const run = (text: string, revision?: RevisionInfo): ContentItem =>
         ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING, ...(revision ? { revision } : {}) });
       const md = buildMarkdown([
@@ -19243,7 +19243,7 @@ describe('Track changes (CriticMarkup)', () => {
     test('joins a tracked paragraph mark after a change to part of a link a comment\'s range splits to its span', async () => {
       // Each run of the link is a link of its own, inside the span, which
       // goes on past the break
-      const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '' };
+      const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
       const run = (text: string, extra: Partial<Extract<ContentItem, { type: 'text' }>> = {}): ContentItem =>
         ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING, ...extra });
       const md = buildMarkdown([
@@ -19260,7 +19260,7 @@ describe('Track changes (CriticMarkup)', () => {
       // The runs before the comment's end are one link, without the line
       // break, which is one of its own, whose span the break and the
       // insertion after it join as a substitution
-      const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '' };
+      const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
       const run = (text: string, extra: Partial<Extract<ContentItem, { type: 'text' }>> = {}): ContentItem =>
         ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING, ...extra });
       const md = buildMarkdown([
@@ -19277,7 +19277,7 @@ describe('Track changes (CriticMarkup)', () => {
     test('keeps a deleted line break of a link whose runs are one merged, before a tracked mark', async () => {
       // The runs, merged, are one link, without the line break, which is a
       // span of its own with the break, in a link of its own
-      const deleted: RevisionInfo = { type: 'deletion', author: 'A', date: '' };
+      const deleted: RevisionInfo = { type: 'deletion', author: '', date: '' };
       const run = (text: string, extra: Partial<Extract<ContentItem, { type: 'text' }>> = {}): ContentItem =>
         ({ type: 'text', text, commentIds: new Set(), formatting: DEFAULT_FORMATTING, ...extra });
       const md = buildMarkdown([
@@ -19294,7 +19294,7 @@ describe('Track changes (CriticMarkup)', () => {
       // The break alone took the ranges the item right after it was in,
       // which was the empty paragraph's, so the comment ended before the
       // break and started again after it, and export wrote two
-      const revision = 'w:author="A" w:date="2024-01-01T00:00:00Z"';
+      const revision = 'w:author=""';
       const quote = (mark: boolean) => '<w:pPr><w:pStyle w:val="GitHubBlockquote"/>' + (mark ? '<w:rPr><w:del w:id="1" ' + revision + '/></w:rPr>' : '') + '</w:pPr>';
       const docx = await buildSyntheticDocx(wrapDocumentXml(
         '<w:p>' + quote(true) + '<w:commentRangeStart w:id="0"/><w:r><w:t>a</w:t></w:r></w:p><w:p>' + quote(true) + '</w:p>'
@@ -19314,7 +19314,7 @@ describe('Track changes (CriticMarkup)', () => {
       const md = 'a\n\n<!-- ' + override + ' -->\nb\n';
       const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
       const xml = await zip.file('word/document.xml')!.async('string');
-      const tracked = xml.replace(/(<w:p [^>]*>)((?:(?!<\/w:p>).)*?<w:t>a<\/w:t>)/, '$1<w:pPr><w:rPr><w:del w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>$2');
+      const tracked = xml.replace(/(<w:p [^>]*>)((?:(?!<\/w:p>).)*?<w:t>a<\/w:t>)/, '$1<w:pPr><w:rPr><w:del w:id="99" w:author=""/></w:rPr></w:pPr>$2');
       expect(tracked).not.toBe(xml);
       zip.file('word/document.xml', tracked);
       expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '')).toBe(md.replace('a', 'a{--\n\n--}'));
@@ -19327,7 +19327,7 @@ describe('Track changes (CriticMarkup)', () => {
       const md = 'a\n\n---\n\nb\n';
       const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
       const xml = await zip.file('word/document.xml')!.async('string');
-      const mark = '<w:rPr><w:del w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr>';
+      const mark = '<w:rPr><w:del w:id="99" w:author=""/></w:rPr>';
       const tracked = xml.replace(/(<w:p [^>]*>)(<w:r><w:t>a<\/w:t>)/, '$1<w:pPr>' + mark + '</w:pPr>$2').replace('</w:pBdr>', '</w:pBdr>' + mark);
       expect(tracked.split('w:id="99"').length).toBe(3);
       zip.file('word/document.xml', tracked);
@@ -19338,7 +19338,7 @@ describe('Track changes (CriticMarkup)', () => {
     // of the paragraphs whose text is each of `texts` tracked as `type`
     async function withTrackedMarks(md: string, texts: string[], type: 'ins' | 'del'): Promise<Uint8Array> {
       const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
-      const revision = 'w:author="A" w:date="2024-01-01T00:00:00Z"';
+      const revision = 'w:author=""';
       let xml = (await zip.file('word/document.xml')!.async('string')).replace(/w:author="Unknown"/g, revision);
       texts.forEach((text, k) => {
         const mark = '<w:rPr><w:' + type + ' w:id="9' + k + '" ' + revision + '/></w:rPr>';
@@ -19530,7 +19530,7 @@ describe('Track changes (CriticMarkup)', () => {
       const zip = await JSZip.loadAsync((await convertMdToDocx('x[^1]\n\n[^1]: a\n\n    | p |\n    |---|\n    | q |\n')).docx);
       const notes = await zip.file('word/footnotes.xml')!.async('string');
       const tracked = notes.replace(/(<w:p(?: [^>]*)?><w:pPr>(?:(?!<\/w:pPr>).)*?)(<\/w:pPr>(?:(?!<\/w:p>).)*?<w:t>a<\/w:t>)/,
-        '$1<w:rPr><w:ins w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr>$2');
+        '$1<w:rPr><w:ins w:id="99" w:author=""/></w:rPr>$2');
       expect(tracked).not.toBe(notes);
       zip.file('word/footnotes.xml', tracked);
       const md = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '');
@@ -19546,7 +19546,7 @@ describe('Track changes (CriticMarkup)', () => {
       const zip = await JSZip.loadAsync((await convertMdToDocx('x[^1]\n\n[^1]: a\n\n    b\n')).docx);
       const notes = await zip.file('word/footnotes.xml')!.async('string');
       const tracked = notes.replace(/(<w:p(?: [^>]*)?><w:pPr>(?:(?!<\/w:pPr>).)*?)(<\/w:pPr>(?:(?!<\/w:p>).)*?<w:t>b<\/w:t>)/,
-        '$1<w:rPr><w:del w:id="99" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr>$2');
+        '$1<w:rPr><w:del w:id="99" w:author=""/></w:rPr>$2');
       expect(tracked).not.toBe(notes);
       zip.file('word/footnotes.xml', tracked);
       const md = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '');
@@ -19560,7 +19560,7 @@ describe('Track changes (CriticMarkup)', () => {
     test('writes many tracked marks in linear time', () => {
       // Each read the content on its sides through all the others, moved
       // all the content after it, and read all the Markdown before it.
-      const revision = { type: 'deletion' as const, author: 'A', date: '' };
+      const revision = { type: 'deletion' as const, author: '', date: '' };
       const contentOf = (marks: number) => {
         const content: ContentItem[] = [];
         for (let i = 0; i < marks; i++) {
@@ -19623,7 +19623,7 @@ describe('Track changes (CriticMarkup)', () => {
     ])('keeps a deleted paragraph\'s %s after a deleted mark', async (_name, text, expected) => {
       // Export dropped the spaces at the start of the line after the break,
       // and a paragraph of spaces alone with them
-      const revision = 'w:author="A" w:date="2024-01-01T00:00:00Z"';
+      const revision = 'w:author=""';
       const deleted = (t: string) => '<w:del w:id="2" ' + revision + '><w:r><w:delText xml:space="preserve">' + t + '</w:delText></w:r></w:del>';
       const docx = await buildSyntheticDocx(wrapDocumentXml('<w:p><w:pPr><w:rPr><w:del w:id="1" ' + revision + '/></w:rPr></w:pPr><w:r><w:t>Keep</w:t></w:r>' + deleted('cut')
         + '</w:p><w:p>' + deleted(text) + '</w:p><w:p><w:r><w:t>z</w:t></w:r></w:p>'));
@@ -19641,7 +19641,7 @@ describe('Track changes (CriticMarkup)', () => {
     ])('keeps %s a deleted mark joins', async (_name, end, start, expected) => {
       // Export read the \ and the line end after it as a line break, and
       // dropped spaces or a line break at the paragraph break
-      const revision = 'w:author="A" w:date="2024-01-01T00:00:00Z"';
+      const revision = 'w:author=""';
       const body = '<w:p><w:pPr><w:rPr><w:del w:id="1" ' + revision + '/></w:rPr></w:pPr><w:r><w:t>x</w:t></w:r><w:del w:id="2" ' + revision + '><w:r>' + end
         + '</w:r></w:del></w:p><w:p><w:del w:id="3" ' + revision + '><w:r>' + start + '</w:r></w:del><w:r><w:t>y</w:t></w:r></w:p>';
       const md = (await convertDocx(await buildSyntheticDocx(wrapDocumentXml(body)))).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
@@ -19668,7 +19668,7 @@ describe('Track changes (CriticMarkup)', () => {
       // The mark kept escaping from seeing the start of a line, and export
       // read a > there as a quote's, which ended at the line break after.
       // A paragraph with text, past the quote's border paragraphs
-      const revision = 'w:author="A" w:date="2024-01-01T00:00:00Z"';
+      const revision = 'w:author=""';
       const pStyle = style ? '<w:pStyle w:val="' + style + '"/>' : '';
       const body = '<w:p><w:pPr>' + pStyle + '<w:rPr><w:del w:id="1" ' + revision + '/></w:rPr></w:pPr><w:r><w:t>x</w:t></w:r><w:del w:id="2" ' + revision + '><w:r><w:delText>a</w:delText>'
         + '</w:r></w:del></w:p><w:p>' + (pStyle ? '<w:pPr>' + pStyle + '</w:pPr>' : '') + '<w:del w:id="3" ' + revision + '><w:r>' + start + '</w:r></w:del><w:r><w:t>y</w:t></w:r></w:p>';
@@ -19682,7 +19682,7 @@ describe('Track changes (CriticMarkup)', () => {
     test('escapes a quote\'s marker at the start of a line after a line break in a deleted run of other formatting', async () => {
       // Its text was written after the span the run before it ended, though
       // it went on in that span, and export read the > as a quote's
-      const revision = 'w:author="A" w:date="2024-01-01T00:00:00Z"';
+      const revision = 'w:author=""';
       const body = '<w:p><w:r><w:t>x</w:t></w:r><w:del w:id="1" ' + revision + '><w:r><w:rPr><w:b/></w:rPr><w:delText>a</w:delText><w:br/></w:r>'
         + '<w:r><w:delText>&gt; q</w:delText><w:br/><w:delText>b</w:delText></w:r></w:del><w:r><w:t>y</w:t></w:r></w:p>';
       const md = (await convertDocx(await buildSyntheticDocx(wrapDocumentXml(body)))).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
@@ -19699,9 +19699,9 @@ describe('Track changes (CriticMarkup)', () => {
       // With its mark, it came back as {--a--} on a line of its own, whose
       // mark export doesn't track, so accepting the deletion left an empty
       // paragraph
-      const deletedMark = '<w:pPr><w:rPr><w:del w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>';
+      const deletedMark = '<w:pPr><w:rPr><w:del w:id="1" w:author=""/></w:rPr></w:pPr>';
       const docx = await buildSyntheticDocx(wrapDocumentXml('<w:p><w:r><w:t>x</w:t></w:r></w:p><w:p>' + (tracked ? deletedMark : '')
-        + '<w:del w:id="2" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:delText>a</w:delText></w:r></w:del></w:p><w:p><w:r><w:t>y</w:t></w:r></w:p>'));
+        + '<w:del w:id="2" w:author=""><w:r><w:delText>a</w:delText></w:r></w:del></w:p><w:p><w:r><w:t>y</w:t></w:r></w:p>'));
       const md = (await convertDocx(docx)).markdown;
       expect(md.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()).toBe(expected);
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
@@ -19781,7 +19781,7 @@ describe('Track changes (CriticMarkup)', () => {
       ];
       const comments = new Map([['c1', { author: 'Rev', text: 'note', date: '', replies: [] } as any]]);
       const md = buildMarkdown(content, comments);
-      expect(md).toContain('{++commented++}');
+      expect(md).toContain('{++{by=Test Author;at=2024-01-15T10:30:00Z}commented++}');
     });
   });
 
@@ -19804,10 +19804,10 @@ describe('Track changes (CriticMarkup)', () => {
       const result = await convertDocx(buf);
       const md = result.markdown.trim();
       // First pair: substitution
-      expect(md).toContain('{~~old~>new~~}');
+      expect(md).toContain('{~~{by=A;at=2024-01-01T00:00:00Z}old~>new~~}');
       // Second pair: separate markers (different authors)
-      expect(md).toContain('{--gone--}');
-      expect(md).toContain('{++arrived++}');
+      expect(md).toContain('{--{by=A;at=2024-01-01T00:00:00Z}gone--}');
+      expect(md).toContain('{++{by=B;at=2024-01-01T00:00:00Z}arrived++}');
     });
 
     test('track changes across multiple paragraphs', async () => {
@@ -19818,8 +19818,8 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown).toContain('{++First added++}');
-      expect(result.markdown).toContain('{--Second removed--}');
+      expect(result.markdown).toContain('{++{by=A;at=2024-01-01T00:00:00Z}First added++}');
+      expect(result.markdown).toContain('{--{by=A;at=2024-01-01T00:00:00Z}Second removed--}');
       expect(result.markdown).toContain('Third normal');
     });
 
@@ -19840,8 +19840,8 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf);
-      expect(result.markdown).toContain('{++added cell++}');
-      expect(result.markdown).toContain('{--removed cell--}');
+      expect(result.markdown).toContain('{++{by=A;at=2024-01-01T00:00:00Z}added cell++}');
+      expect(result.markdown).toContain('{--{by=A;at=2024-01-01T00:00:00Z}removed cell--}');
     });
   });
 
@@ -19874,7 +19874,7 @@ describe('Track changes (CriticMarkup)', () => {
       // accepting the deletion, or rejecting the insertion, left it empty
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(header(['a', 'b']), row(['c', 'd'], 'ins'), row(['e', 'f'], 'del'))));
       const markdown = (await convertDocx(docx)).markdown;
-      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++c++} | {++d++} |\n| {--e--} | {--f--} |\n');
+      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++{by=A;at=2024-01-01T00:00:00Z}c++} | {++{by=A;at=2024-01-01T00:00:00Z}d++} |\n| {--{by=A;at=2024-01-01T00:00:00Z}e--} | {--{by=A;at=2024-01-01T00:00:00Z}f--} |\n');
       const again = (await convertMdToDocx(markdown)).docx;
       expect(await rowChanges(again)).toEqual(['', 'ins', 'del']);
       expect((await convertDocx(again)).markdown).toBe(markdown);
@@ -19883,7 +19883,7 @@ describe('Track changes (CriticMarkup)', () => {
     test('keeps a row Word tracks as inserted whose runs it doesn\'t', async () => {
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(header(['a', 'b']), row(['c', 'd'], 'ins', false))));
       const markdown = (await convertDocx(docx)).markdown;
-      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++c++} | {++d++} |\n');
+      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++{by=A;at=2024-01-01T00:00:00Z}c++} | {++{by=A;at=2024-01-01T00:00:00Z}d++} |\n');
       expect(await rowChanges((await convertMdToDocx(markdown)).docx)).toEqual(['', 'ins']);
     });
 
@@ -19980,7 +19980,7 @@ describe('Track changes (CriticMarkup)', () => {
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(row(['a', 'b']),
         insertedRow('<w:tc>' + marked('c') + marked('e') + '</w:tc><w:tc>' + marked('d') + '</w:tc>'))));
       const markdown = (await convertDocx(docx)).markdown;
-      expect(markdown).toContain('<td>\n      <p>c{++</p>\n      <p>++}e</p>\n    </td>\n    <td>\n      <p>d</p>\n    </td>');
+      expect(markdown).toContain('<td>\n      <p>c{++{by=A;at=2024-01-01T00:00:00Z}</p>\n      <p>++}e</p>\n    </td>\n    <td>\n      <p>d</p>\n    </td>');
       const again = (await convertMdToDocx(markdown)).docx;
       expect(await rowChanges(again)).toEqual(['', '']);
       expect((await convertDocx(again)).markdown).toBe(markdown);
@@ -22787,7 +22787,7 @@ describe('Markdown across Word runs', () => {
     // The space was read before the </s>, as text's, and before the closes
     // of emphasis inside the outermost, which aren't marked, nor any once a
     // substitution's side is resolved
-    const revision = (type: 'deletion' | 'addition') => formats.length > 1 ? { revision: { type, author: 'A', date: '' } } : {};
+    const revision = (type: 'deletion' | 'addition') => formats.length > 1 ? { revision: { type, author: '', date: '' } } : {};
     const items: ContentItem[] = [
       ...formats.map((formatting, i) => ({
         type: 'text' as const, text: !!formatting.strikethrough || !!formatting.highlight || !!formatting.underline ? 'see ' : 'x',
@@ -22801,7 +22801,7 @@ describe('Markdown across Word runs', () => {
   test('writes a substitution whose side is code of many * in linear time', () => {
     // A regex for the closes at the side's end tried each way to split the
     // run of * into * and **, before it found the code's `
-    const revision = (type: 'deletion' | 'addition') => ({ type, author: 'A', date: '' });
+    const revision = (type: 'deletion' | 'addition') => ({ type, author: '', date: '' });
     const items: ContentItem[] = [
       { type: 'text', text: 'x', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: revision('deletion') },
       { type: 'text', text: '*'.repeat(60), commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, code: true }, revision: revision('addition') },
@@ -22816,7 +22816,7 @@ describe('Markdown across Word runs', () => {
   ])('keeps a URL\'s scheme %s in the same insertion, in a span of its own, as text', async (_name, runs, md) => {
     // Linkify read the text after it as the host, as if the spans joined,
     // though the span's delimiters came between, and read them as the host
-    const docx = await withRuns('<w:ins w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z">' + runs + '</w:ins>');
+    const docx = await withRuns('<w:ins w:id="91" w:author="">' + runs + '</w:ins>');
     const markdown = strip((await convertDocx(docx)).markdown);
     expect(markdown).toBe(md + '\n');
     expect(await shown((await convertMdToDocx(markdown)).docx)).toEqual(await shown(docx));
@@ -22836,7 +22836,7 @@ describe('Markdown across Word runs', () => {
 
   test('keeps a citation across runs in a tracked change as text', async () => {
     const markdown = strip((await convertDocx(await withRuns(run('[@a')
-      + '<w:ins w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z">' + run('b]') + '</w:ins>'))).markdown);
+      + '<w:ins w:id="91" w:author="">' + run('b]') + '</w:ins>'))).markdown);
     expect(markdown).toBe('\\[@a{++b]++}\n');
     expect(strip((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown)).toBe(markdown);
   });
@@ -22864,7 +22864,7 @@ describe('Markdown across Word runs', () => {
   const zoteroField = (rPr = '') => '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN ZOTERO_ITEM CSL_CITATION '
     + '{"citationItems":[{"id":1,"itemData":{"id":1,"type":"book","title":"T","author":[{"family":"Doe","given":"J"}],"issued":{"date-parts":[["2020"]]}}}]} '
     + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' + run('(Doe 2020)', rPr) + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
-  const inserted = (runs: string) => '<w:ins w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z">' + runs + '</w:ins>';
+  const inserted = (runs: string) => '<w:ins w:id="91" w:author="">' + runs + '</w:ins>';
 
   test.each([
     ['[@a ', run('[@a ') + zoteroField(), '\\[@a [@doe2020t]'],
@@ -23091,7 +23091,7 @@ describe('Highlights across runs', () => {
     expect(await roundTrip(md)).toBe(md);
   });
 
-  const tracked = (tag: 'ins' | 'del', runs: string) => '<w:' + tag + ' w:id="' + (tag === 'del' ? 1 : 2) + '" w:author="A" w:date="2026-01-01T00:00:00Z">'
+  const tracked = (tag: 'ins' | 'del', runs: string) => '<w:' + tag + ' w:id="' + (tag === 'del' ? 1 : 2) + '" w:author="">'
     + (tag === 'del' ? runs.replace(/w:t\b/g, 'w:delText') : runs) + '</w:' + tag + '>';
 
   test.each([
@@ -23115,7 +23115,7 @@ describe('Highlights across runs', () => {
     // Each start in the deletions built its sides again, which each declined
     // where resolving them moved the space out of its highlight
     const item = (text: string, revision: 'addition' | 'deletion', formatting: Partial<RunFormatting> = {}) => (
-      { type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type: revision, author: 'A', date: '' } });
+      { type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type: revision, author: '', date: '' } });
     const items = [
       ...Array.from({ length: 32000 }, (_, k) => item('d', 'deletion', { bold: k % 2 === 1 })),
       item('=', type), item(' ', type, { highlight: true }), item('n', 'addition'),
@@ -23124,8 +23124,8 @@ describe('Highlights across runs', () => {
   }, 30000);
 
   const revised = (text: string, type: 'addition' | 'deletion', formatting: Partial<RunFormatting> = {}, commentIds = new Set<string>()): ContentItem => (
-    { type: 'text', text, commentIds, formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type, author: 'A', date: '' } });
-  const deletedMath = (latex: string): ContentItem => ({ type: 'math', latex, display: false, commentIds: new Set(), revision: { type: 'deletion', author: 'A', date: '' } });
+    { type: 'text', text, commentIds, formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type, author: '', date: '' } });
+  const deletedMath = (latex: string): ContentItem => ({ type: 'math', latex, display: false, commentIds: new Set(), revision: { type: 'deletion', author: '', date: '' } });
 
   test.each([
     // Whose ~> or ~~} its ~~ makes, once resolving drops the mark after it
@@ -23233,7 +23233,7 @@ describe('Highlights across runs', () => {
     // The ~>, which would split the substitution, kept each start in the
     // deletions from one, and each built its sides again.
     const item = (text: string, revision: 'addition' | 'deletion', formatting: Partial<RunFormatting> = {}) => (
-      { type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type: revision, author: 'A', date: '' } });
+      { type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, revision: { type: revision, author: '', date: '' } });
     const time = (n: number) => {
       const items = [
         ...Array.from({ length: n }, (_, k) => item('d', 'deletion', { bold: k % 2 === 1 })), item('x~>', 'deletion'),
@@ -23268,7 +23268,7 @@ describe('Highlights across runs', () => {
     // their own lost the break's link, and read as an image after the !
     const items = runs.map(([text, revision, formatting, linked]: readonly [string, ('addition' | 'deletion')?, Partial<RunFormatting>?, boolean?]) => ({
       type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting },
-      ...(revision ? { revision: { type: revision, author: 'A', date: '' } } : {}), ...(linked ? { href: 'https://e.com', link: 1 } : {}),
+      ...(revision ? { revision: { type: revision, author: '', date: '' } } : {}), ...(linked ? { href: 'https://e.com', link: 1 } : {}),
     }));
     expect(buildMarkdown(items as ContentItem[], new Map())).toContain(part);
   });
@@ -23414,7 +23414,7 @@ describe('Highlights across runs', () => {
 
   test('writes a long run in a tracked change\'s highlight that its span can\'t hold whole in linear time', () => {
     // Each group the span held in it was found from the run's whole length
-    const deleted = { type: 'deletion', author: 'A', date: '' } as const;
+    const deleted = { type: 'deletion', author: '', date: '' } as const;
     const item = (text: string, formatting: Partial<RunFormatting> = {}) =>
       ({ type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, highlight: true, ...formatting }, revision: deleted });
     const note = (k: number) =>
@@ -23554,7 +23554,7 @@ describe('Highlights across runs', () => {
     ({ type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, ...(revision ? { revision } : {}) }) as ContentItem;
   const citation = (formatting: Partial<RunFormatting> = {}, revision?: RevisionInfo) =>
     ({ type: 'citation', text: '(Doe 2020)', pandocKeys: ['@doe2020'], commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, ...(revision ? { revision } : {}) }) as ContentItem;
-  const inserted: RevisionInfo = { type: 'addition', author: 'A', date: '2024-01-01T00:00:00Z' };
+  const inserted: RevisionInfo = { type: 'addition', author: '', date: '' };
   const deleted: RevisionInfo = { ...inserted, type: 'deletion' };
 
   test.each([
@@ -23974,7 +23974,7 @@ describe('An & in a tracked change', () => {
     // Runs whose formatting differs only in a highlight's color without the
     // highlight, which Word's text never has, joined, and an entity or an
     // email address formed where they met
-    const revision = tracked ? { type: 'addition' as const, author: 'A', date: '' } : undefined;
+    const revision = tracked ? { type: 'addition' as const, author: '', date: '' } : undefined;
     const text = (t: string, formatting: RunFormatting) => ({ type: 'text' as const, text: t, commentIds: new Set<string>(), formatting, revision });
     const markdown = buildMarkdown([
       { type: 'para' },
@@ -24063,8 +24063,8 @@ describe('Links of more than one run', () => {
   const start = (id: number) => '<w:commentRangeStart w:id="' + id + '"/>';
   const end = (id: number) => '<w:commentRangeEnd w:id="' + id + '"/>';
   const reference = (id: number) => '<w:r><w:commentReference w:id="' + id + '"/></w:r>';
-  const inserted = (runs: string) => '<w:ins w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z">' + runs + '</w:ins>';
-  const deleted = (runs: string) => '<w:del w:id="8" w:author="A" w:date="2024-01-01T00:00:00Z">' + runs.replace(/w:t\b/g, 'w:delText') + '</w:del>';
+  const inserted = (runs: string) => '<w:ins w:id="9" w:author="">' + runs + '</w:ins>';
+  const deleted = (runs: string) => '<w:del w:id="8" w:author="">' + runs.replace(/w:t\b/g, 'w:delText') + '</w:del>';
   // Each hyperlink of a document's body: its target, and its runs' text,
   // with a deletion's in {- -}, an insertion's in {+ +} and a line break as ⏎
   const hyperlinksOf = async (docx: Uint8Array) => {
@@ -24117,7 +24117,7 @@ describe('Links of more than one run', () => {
     // in a span of its own, which the ++} in its code closed
     const zip = await JSZip.loadAsync((await convertMdToDocx('[a **b**](https://e.com)`cd`')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const revision = ' w:author="A" w:date="2024-01-01T00:00:00Z"';
+    const revision = ' w:author=""';
     const replaced = xml.replace(/(<w:hyperlink [^>]*>)([\s\S]*?)<\/w:hyperlink>(<w:r><w:rPr><w:rStyle w:val="CodeChar"\/><\/w:rPr>)<w:t>cd<\/w:t><\/w:r>/,
       (_m, open: string, runs: string, code: string) => open + '<w:del w:id="91"' + revision + '>'
         + runs.replace(/<w:t\b/g, '<w:delText').replace(/<\/w:t>/g, '</w:delText>') + '</w:del></w:hyperlink>'
@@ -24169,7 +24169,7 @@ describe('Links of more than one run', () => {
     // it took spans of their own, one ending at the --} in its code
     const zip = await JSZip.loadAsync((await convertMdToDocx('[ab](https://e.com)')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const revision = ' w:author="A" w:date="2024-01-01T00:00:00Z"';
+    const revision = ' w:author=""';
     const deleted = (id: number, rPr: string, text: string) => '<w:del w:id="' + id + '"' + revision + '><w:r><w:rPr>' + rPr + '</w:rPr>'
       + '<w:delText xml:space="preserve">' + text + '</w:delText></w:r></w:del>';
     const replaced = xml.replace('<w:r><w:t>ab</w:t></w:r>', deleted(91, '<w:strike/>', '}') + deleted(92, '<w:rStyle w:val="CodeChar"/>', 'a --} b')
@@ -24186,7 +24186,7 @@ describe('Links of more than one run', () => {
     // substitution of the deletion and insertion took them out of the link
     const zip = await JSZip.loadAsync((await convertMdToDocx('[ab](https://e.com)')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const revision = ' w:author="A" w:date="2024-01-01T00:00:00Z"';
+    const revision = ' w:author=""';
     const replaced = xml.replace('<w:r><w:t>ab</w:t></w:r>', '<w:r><w:t xml:space="preserve">x </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>y</w:t></w:r>'
       + '<w:del w:id="91"' + revision + '><w:r><w:rPr><w:rStyle w:val="CodeChar"/></w:rPr><w:delText xml:space="preserve">a --} b</w:delText></w:r></w:del>'
       + '<w:ins w:id="92"' + revision + '><w:r><w:br/></w:r><w:r><w:t xml:space="preserve"># b</w:t></w:r></w:ins>');
@@ -24204,7 +24204,7 @@ describe('Links of more than one run', () => {
     // substitution of the deletion and insertion took it out of the link
     const zip = await JSZip.loadAsync((await convertMdToDocx('[ab](https://e.com) z')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const revision = ' w:author="A" w:date="2024-01-01T00:00:00Z"';
+    const revision = ' w:author=""';
     const replaced = xml.replace('<w:r><w:t>ab</w:t></w:r></w:hyperlink>', '<w:r><w:t xml:space="preserve">x </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>y</w:t></w:r>'
       + '<w:del w:id="91"' + revision + '><w:r><w:rPr><w:rStyle w:val="CodeChar"/></w:rPr><w:delText xml:space="preserve">a --} b</w:delText></w:r></w:del>'
       + '</w:hyperlink><w:ins w:id="92"' + revision + '><w:r><w:t>c</w:t></w:r></w:ins>');
@@ -24222,7 +24222,7 @@ describe('Links of more than one run', () => {
     // then a substitution of all of it took the link's runs out of the link
     const zip = await JSZip.loadAsync((await convertMdToDocx('[ab](https://e.com) z')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const revision = ' w:author="A" w:date="2024-01-01T00:00:00Z"';
+    const revision = ' w:author=""';
     const replaced = xml.replace('<w:r><w:t>ab</w:t></w:r></w:hyperlink>', '<w:del w:id="91"' + revision + '><w:r><w:delText>a</w:delText></w:r></w:del>'
       + '<w:ins w:id="92"' + revision + '><w:r><w:t>b</w:t></w:r></w:ins></w:hyperlink>'
       + '<w:ins w:id="93"' + revision + '><w:r><w:rPr><w:rStyle w:val="CodeChar"/></w:rPr><w:t xml:space="preserve">c ++} d</w:t></w:r></w:ins>');
@@ -24242,7 +24242,7 @@ describe('Links of more than one run', () => {
     // One link's text read the tag across the bold's delimiters as HTML
     const zip = await JSZip.loadAsync((await convertMdToDocx('[ab](https://e.com)')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    const replaced = xml.replace(/<w:hyperlink [^>]*><w:r><w:t>ab<\/w:t><\/w:r><\/w:hyperlink>/, link => '<w:del w:id="91" w:author="A" w:date="2024-01-01T00:00:00Z">'
+    const replaced = xml.replace(/<w:hyperlink [^>]*><w:r><w:t>ab<\/w:t><\/w:r><\/w:hyperlink>/, link => '<w:del w:id="91" w:author="">'
       + link.replace('<w:r><w:t>ab</w:t></w:r>', '<w:r><w:rPr><w:b/></w:rPr><w:delText>' + text.replace(/</g, '&lt;').replace(/>/g, '&gt;')
         + '</w:delText></w:r><w:r><w:delText>"&gt;</w:delText></w:r>') + '</w:del>');
     expect(replaced).not.toBe(xml);
@@ -24293,7 +24293,7 @@ describe('Links of more than one run', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('[ab](https://e.com)')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     let id = 90;
-    const deleted = (text: string, bold = false) => '<w:del w:id="' + (id++) + '" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r>'
+    const deleted = (text: string, bold = false) => '<w:del w:id="' + (id++) + '" w:author=""><w:r>'
       + (bold ? '<w:rPr><w:b/></w:rPr>' : '') + '<w:delText xml:space="preserve">' + text + '</w:delText></w:r></w:del>';
     const replaced = xml.replace(/<w:hyperlink ([^>]*)><w:r><w:t>ab<\/w:t><\/w:r><\/w:hyperlink>/, (_m, attrs: string) =>
       '<w:hyperlink ' + attrs + '>' + deleted('a', true) + deleted('&lt;span a="') + '</w:hyperlink>' + deleted(' ')
@@ -24323,7 +24323,7 @@ describe('Links of more than one run', () => {
     // Each run tried a substitution from it, and each link read past it for
     // one, each through the rest of the deletion
     const items = Array.from({ length: 32000 }, (_, k) => ({ type: 'text', text: 'a', commentIds: new Set(),
-      revision: { type: 'deletion', author: 'A', date: '2024-01-01T00:00:00Z' }, ...fields(k) }) as ContentItem);
+      revision: { type: 'deletion', author: '', date: '' }, ...fields(k) }) as ContentItem);
     expect(fastestRun(() => buildMarkdown(items, new Map()))).toBeLessThan(1000);
   }, 30000);
 
@@ -24337,12 +24337,12 @@ describe('Links of more than one run', () => {
 
   test.each([
     ['deleted runs', (k: number): ContentItem[] => [{ type: 'text', text: 'a', href: 'https://e.com', link: 1, commentIds: new Set(),
-      formatting: { ...DEFAULT_FORMATTING, bold: k % 2 === 0 }, revision: { type: 'deletion', author: 'A', date: '2024-01-01T00:00:00Z' } }]],
+      formatting: { ...DEFAULT_FORMATTING, bold: k % 2 === 0 }, revision: { type: 'deletion', author: '', date: '' } }]],
     ['substitutions', (_k: number): ContentItem[] => [
       { type: 'text', text: 'a', href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING,
-        revision: { type: 'deletion', author: 'A', date: '2024-01-01T00:00:00Z' } },
+        revision: { type: 'deletion', author: '', date: '' } },
       { type: 'text', text: 'b', href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING,
-        revision: { type: 'addition', author: 'A', date: '2024-01-01T00:00:00Z' } },
+        revision: { type: 'addition', author: '', date: '' } },
       { type: 'text', text: ' ', href: 'https://e.com', link: 1, commentIds: new Set(), formatting: DEFAULT_FORMATTING }]],
   ])('writes a link of many %s in linear time', (_name, runs) => {
     // Each deleted run rendered the rest of its deletion, and each side of
@@ -24602,7 +24602,7 @@ describe('Links of more than one run', () => {
     const time = (n: number) => {
       const item = (text: string, type: 'addition' | 'deletion', code: boolean) => ({
         type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, code }, href: 'https://e.com', link: 1,
-        revision: { type, author: 'A', date: '' },
+        revision: { type, author: '', date: '' },
       });
       const items = [item('a --} ~> '.repeat(n), 'deletion', true), item('c', 'addition', false)] as ContentItem[];
       let best = Infinity;
@@ -24622,7 +24622,7 @@ describe('Links of more than one run', () => {
     const time = (n: number) => {
       const item = (text: string, type: 'addition' | 'deletion', formatting: Partial<RunFormatting>) => ({
         type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, href: 'https://e.com', link: 1,
-        revision: { type, author: 'A', date: '' },
+        revision: { type, author: '', date: '' },
       });
       const items = [
         ...Array.from({ length: n }, () => [item('~>', 'deletion', { italic: true }), item('x', 'deletion', { bold: true })]).flat(),
@@ -24675,8 +24675,8 @@ describe('Links Word writes as fields or with a location', () => {
   const instr = (t: string) => '<w:r><w:instrText xml:space="preserve">' + t + '</w:instrText></w:r>';
   /** A field whose instruction is in `instrRuns` and result `result` */
   const field = (instrRuns: string, result: string) => fldChar('begin') + instrRuns + fldChar('separate') + result + fldChar('end');
-  const inserted = (runs: string) => '<w:ins w:id="9" w:author="A" w:date="2024-01-01T00:00:00Z">' + runs + '</w:ins>';
-  const deleted = (runs: string) => '<w:del w:id="8" w:author="A" w:date="2024-01-01T00:00:00Z">' + runs + '</w:del>';
+  const inserted = (runs: string) => '<w:ins w:id="9" w:author="">' + runs + '</w:ins>';
+  const deleted = (runs: string) => '<w:del w:id="8" w:author="">' + runs + '</w:del>';
   /** The Markdown of a paragraph `See `, `runs` and ` now.`, and of the
    *  same paragraph in a note, with a hyperlink relationship rId1 to `target` */
   const importBody = async (runs: string, target = 'https://e.com/page') => strip((await convertDocx(await buildSyntheticDocx(
@@ -24772,7 +24772,7 @@ describe('Formatting Word shows on whitespace', () => {
   /** A run of `content`, where ^ is a line break, | a tab and the rest text */
   const run = (content: string, rPr = '') => '<w:r>' + (rPr ? '<w:rPr>' + rPr + '</w:rPr>' : '')
     + content.split(/([\^|])/).filter(Boolean).map(c => c === '^' ? '<w:br/>' : c === '|' ? '<w:tab/>' : '<w:t xml:space="preserve">' + c + '</w:t>').join('') + '</w:r>';
-  const revision = (tag: 'ins' | 'del', runs: string) => '<w:' + tag + ' w:id="90" w:author="A" w:date="2024-01-01T00:00:00Z">'
+  const revision = (tag: 'ins' | 'del', runs: string) => '<w:' + tag + ' w:id="90" w:author="">'
     + (tag === 'del' ? runs.replace(/<(\/?)w:t\b/g, '<$1w:delText') : runs) + '</w:' + tag + '>';
   /** The document export makes of `md`, with its run of XX as `runs` */
   const withRuns = async (runs: string, md = 'XX') => {
@@ -24865,7 +24865,7 @@ describe('Formatting Word shows on whitespace', () => {
     ({ type: 'text', text, commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, ...formatting }, ...(revision ? { revision } : {}) }) as ContentItem;
   const citation = (revision?: RevisionInfo) =>
     ({ type: 'citation', text: '(Doe 2020)', pandocKeys: ['@doe2020'], commentIds: new Set(), ...(revision ? { revision } : {}) }) as ContentItem;
-  const inserted: RevisionInfo = { type: 'addition', author: 'A', date: '2024-01-01T00:00:00Z' };
+  const inserted: RevisionInfo = { type: 'addition', author: '', date: '' };
 
   test.each([
     ['code that ends in a space', [item('Seen '), item('a ', { code: true }), citation()], 'Seen `a `[@doe2020]'],
@@ -26220,7 +26220,7 @@ describe('a citation right after a hidden HTML comment', () => {
     ['one that holds code', unembedded('![i](x.png)`\u200B'), 'a ![i](x.png)`'],
     ['math', { type: 'math', latex: 'x', display: false, commentIds: new Set() } as ContentItem, 'a $x$'],
     ['a link', { ...plain('l'), href: 'http://x/' } as ContentItem, 'a [l](http://x/)'],
-    ['an insertion', { ...plain('i'), revision: { type: 'addition', author: 'A', date: '' } } as ContentItem, 'a {++i++}'],
+    ['an insertion', { ...plain('i'), revision: { type: 'addition', author: '', date: '' } } as ContentItem, 'a {++i++}'],
   ])('keeps the space after a hidden comment after %s and a space, as before', (_name, item, written) => {
     // Markdown other than Word's text, which can leave what a later <!--
     // is read in open, as an image's Markdown, Word's hidden text as it is,
