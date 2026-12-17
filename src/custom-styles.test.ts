@@ -2603,3 +2603,33 @@ describe('Custom Styles — What a style takes from a template\'s Normal', () =>
     expect(parseFrontmatter(markdown).metadata.styles).toEqual({ box: { fontStyle: 'center' } });
   });
 });
+
+describe('Custom style line spacing', () => {
+  it.each([
+    ['single', 240, 1], ['1.5', 360, 1.5], ['DOUBLE', 480, 2], ['1.25', 300, 1.25],
+    ['0', undefined, undefined], ['bad', undefined, undefined], ['', undefined, undefined],
+  ] as const)('exports and recovers "%s" independently of body spacing', async (value, line, height) => {
+    const md = '---\nline-spacing: 1.15\nstyles:\n  caption:\n    spacing-after: 12\n' +
+      (value ? '    line-spacing: ' + value + '\n' : '') + '---\n\n<!-- style: caption -->\n\nTitle.\n\n<!-- /style -->\n';
+    const { docx } = await convertMdToDocx(md);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/styles.xml')!.async('string');
+    expect(extractStyleBlock(xml, 'Normal')).toContain('w:line="276"');
+    const caption = extractStyleBlock(xml, 'MsCustomCaption');
+    expect(caption).toContain('w:after="240"');
+    const html = renderWithPlugin(md, 'github');
+    if (line === undefined) {
+      expect(caption).not.toContain('w:line');
+      expect(html).not.toMatch(/\.ms-custom-style-caption p \{[^}]*line-height/);
+    } else {
+      expect(caption).toContain('w:line="' + line + '" w:lineRule="auto"');
+      expect(html).toContain('line-height: ' + height + ';');
+    }
+    const read = async (bytes: Uint8Array) => parseFrontmatter((await convertDocx(bytes)).markdown).metadata.styles!.caption.lineSpacing;
+    const expected = parseFrontmatter('---\nline-spacing: ' + value + '\n---\n').metadata.lineSpacing;
+    expect(await read(docx)).toBe(expected);
+    zip.remove('docProps/custom.xml');
+    expect(await read(await zip.generateAsync({ type: 'uint8array' }))).toBe(expected);
+  });
+});

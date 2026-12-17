@@ -6,7 +6,7 @@ import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
-import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
+import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
@@ -5196,6 +5196,10 @@ export async function extractCustomStyles(data: Uint8Array | JSZip): Promise<Rec
       if (typeof d.font === 'string') styleDef.font = d.font;
       if (typeof d.fontSize === 'number') styleDef.fontSize = d.fontSize;
       if (typeof d.fontStyle === 'string') styleDef.fontStyle = d.fontStyle;
+      if (typeof d.lineSpacing === 'string' || typeof d.lineSpacing === 'number') {
+        const spacing = parseLineSpacing(String(d.lineSpacing));
+        if (spacing !== undefined) styleDef.lineSpacing = spacing;
+      }
       if (typeof d.spacingBefore === 'number') styleDef.spacingBefore = d.spacingBefore;
       if (typeof d.spacingAfter === 'number') styleDef.spacingAfter = d.spacingAfter;
       if (d.paragraphIndent === 'none' || d.paragraphIndent === 0) styleDef.paragraphIndent = 'none';
@@ -21306,6 +21310,11 @@ function extractFontOverridesFromStyles(stylesXml: string, opts?: FontFieldOptio
       if (st !== 'normal') def.fontStyle = st;
     }
     if (csPpr) {
+      const line = xmlTwips(xmlElementAttribute(csPpr, 'w:spacing', 'w:line'));
+      const rule = xmlElementAttribute(csPpr, 'w:spacing', 'w:lineRule');
+      if (line !== undefined && line > 0 && (rule === undefined || rule === 'auto')) {
+        def.lineSpacing = line === 240 ? 'single' : line === 480 ? 'double' : parseLineSpacing(String(line / 240));
+      }
       const before = xmlTwips(xmlElementAttribute(csPpr, 'w:spacing', 'w:before'));
       if (before !== undefined) def.spacingBefore = before / 20;
       const after = xmlTwips(xmlElementAttribute(csPpr, 'w:spacing', 'w:after'));

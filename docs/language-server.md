@@ -125,7 +125,7 @@ Unrecognized keys that do not closely resemble a known key are silently accepted
 
 ### `styles:` Block
 
-Completions, hover, and diagnostics also work inside the `styles:` nested block for sub-properties: `font`, `font-size`, `font-style`, `spacing-before`, `spacing-after`, `paragraph-indent`.
+Completions, hover, and diagnostics also work inside the `styles:` nested block for sub-properties: `font`, `font-size`, `font-style`, `line-spacing`, `spacing-before`, `spacing-after`, `paragraph-indent`.
 
 ### CSL Auto-Download
 

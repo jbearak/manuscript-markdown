@@ -57,7 +57,7 @@ describe('schema completeness', () => {
 
 	test('styles sub-properties cover all 6 expected keys', () => {
 		const keys = STYLES_SUB_PROPS.map(d => d.key);
-		expect(keys).toEqual(['font', 'font-size', 'font-style', 'spacing-before', 'spacing-after', 'paragraph-indent']);
+		expect(keys).toEqual(['font', 'font-size', 'font-style', 'line-spacing', 'spacing-before', 'spacing-after', 'paragraph-indent']);
 	});
 });
 
