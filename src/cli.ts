@@ -67,6 +67,36 @@ export function writeOutputFile(target: string, data: string | Uint8Array): void
   }
 }
 
+// Capture the intended file before conversion. A sync client can replace it
+// while we render, so check the opened file before truncating anything.
+export function targetWriter(link: string, input: string, format: 'docx' | 'pdf') {
+  const error = '--replace-target requires a symlink to an existing regular .' + format + ' file: ' + link;
+  if (!fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(error);
+  const before = fs.statSync(link, { bigint: true, throwIfNoEntry: false });
+  if (!before?.isFile() || path.extname(fs.realpathSync(link)).toLowerCase() !== '.' + format) throw new Error(error);
+  const source = fs.statSync(input, { bigint: true });
+  if (source.dev === before.dev && source.ino === before.ino) {
+    throw new Error('--replace-target would overwrite the input: ' + input);
+  }
+
+  return (data: Uint8Array) => {
+    if (!fs.lstatSync(link).isSymbolicLink()) throw new Error(error);
+    const { O_WRONLY, O_NONBLOCK } = fs.constants;
+    const fd = fs.openSync(link, process.platform === 'win32' ? 'r+' : O_WRONLY | (O_NONBLOCK ?? 0));
+    try {
+      const current = fs.fstatSync(fd, { bigint: true });
+      if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino ||
+          current.size !== before.size || current.mtimeNs !== before.mtimeNs) {
+        throw new Error('Symlink target changed during export: ' + link);
+      }
+      fs.ftruncateSync(fd, 0);
+      fs.writeFileSync(fd, data);
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+}
+
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
 // - Output path: strip path.extname(inputPath) (actual-case) rather than hard-coded lowercase suffix
@@ -78,6 +108,7 @@ export interface CliOptions {
   inputPath: string;
   outputPath?: string;
   force: boolean;
+  replaceTarget: boolean;
   citationKeyFormat: 'authorYearTitle' | 'authorYear' | 'numeric';
   bibPath?: string;
   templatePath?: string;
@@ -108,6 +139,7 @@ export function parseArgs(argv: string[]): CliOptions {
     version: false,
     inputPath: '',
     force: false,
+    replaceTarget: false,
     citationKeyFormat: 'authorYearTitle',
     cslCacheDir: DEFAULT_CSL_CACHE_DIR,
     tableIndent: '  ',
@@ -139,6 +171,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.licenses = true;
     } else if (arg === '--force') {
       options.force = true;
+    } else if (arg === '--replace-target') {
+      options.replaceTarget = true;
     } else if (arg === '--output') {
       options.outputPath = requireValue('--output');
     } else if (arg === '--citation-key-format') {
@@ -219,6 +253,7 @@ export function parseArgs(argv: string[]): CliOptions {
     throw new Error('No input file specified');
   }
 
+  if (options.force && options.replaceTarget) throw new Error('Choose either --force or --replace-target');
   return options;
 }
 
@@ -251,7 +286,8 @@ Options:
   --version                       Show version number
   --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
-  --force                         Overwrite existing output files
+  --force                         Overwrite outputs, replacing symlinks with files
+  --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
@@ -481,6 +517,9 @@ async function runMdToDocx(options: CliOptions) {
   }
   let templateDocx: Uint8Array | undefined;
   const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
+  const writeExport = options.replaceTarget
+    ? targetWriter(outPath, options.inputPath, format)
+    : (data: Uint8Array) => writeOutputFile(outPath, data);
   const templateCandidate = format === 'pdf' ? deriveMdToDocxPath(options.inputPath) : outPath;
   if (options.templatePath) {
     if (!fs.existsSync(options.templatePath)) {
@@ -494,7 +533,7 @@ async function runMdToDocx(options: CliOptions) {
     catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict
-  assertNoMdToDocxConflict(outPath, options.force);
+  if (!options.replaceTarget) assertNoMdToDocxConflict(outPath, options.force);
 
   const authorName = resolveAuthor(options.authorName);
 
@@ -527,10 +566,10 @@ async function runMdToDocx(options: CliOptions) {
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
-    writeOutputFile(outPath, pdf.pdf);
+    writeExport(pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else {
-    writeOutputFile(outPath, result.docx);
+    writeExport(result.docx);
   }
   console.log(outPath);
 
@@ -582,6 +621,7 @@ export async function main() {
   const direction = detectDirection(options.inputPath);
 
   if (direction === 'docx-to-md') {
+    if (options.replaceTarget) throw new Error('--replace-target is only available for Markdown export');
     await runDocxToMd(options);
   } else {
     await runMdToDocx(options);
