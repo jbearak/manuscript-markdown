@@ -309,9 +309,13 @@ describe('preview citations', () => {
     expect(html).not.toContain('manuscript-markdown-citation-source');
   });
 
-  test('a deleted citation, and one in a figure\'s or a table\'s caption, show as written, as Word gets them', () => {
+  test('live citations in captions share numbering with prose, leaving deletions and ordinary alt text alone', () => {
     const html = render([
+      '---\ncsl: ieee\n---',
+      '',
       'Kept {--[@doe2019]--} and {~~[@lee2021]~>[@smith2020]~~}.',
+      '',
+      '![Plain [@smith2020b]](other.png)',
       '',
       '![Map from [@doe2019]](map.png){#fig-map}',
       '',
@@ -321,15 +325,66 @@ describe('preview citations', () => {
       '',
       ': Data from [@lee2021] {#tbl-data}',
       '',
+      'Again [@doe2019] and [@smith2020].',
     ].join('\n'));
     expect(html).toContain('<del class="manuscript-markdown-deletion">[@doe2019]</del>');
     expect(html).toContain('[@lee2021]</del>');
-    expect(shownText(html)).toContain('(Smith & Jones, 2020)');
-    expect(html).toMatch(/<figcaption>[^]*Map from \[@doe2019\][^]*<\/figcaption>/);
-    expect(html).toContain('Data from [@lee2021]');
-    // Only the inserted one is a field, and the bibliography lists it alone
-    expect((html.match(/class="manuscript-markdown-citation"/g) ?? []).length).toBe(1);
-    expect(previewParts(html).entries).toEqual(['Smith, A., & Jones, B. (2020). Effects of climate on agriculture. Journal of Testing, 10, 1–15.']);
+    expect(html).toContain('alt="Plain [@smith2020b]"');
+    expect(shownText(html)).toContain('Figure 1: Map from [2]');
+    expect(shownText(html)).toContain('Table 1: Data from [3]');
+    expect(shownText(html)).toContain('Again [2] and [1].');
+    expect((html.match(/class="manuscript-markdown-citation"/g) ?? []).length).toBe(5);
+    expect(previewParts(html).entries).toHaveLength(3);
+  });
+
+  test.each(['top', 'bottom'])('a %s caption and the cells cite in display order in preview and Word', async location => {
+    const markdown = [
+      '---\ncsl: ieee\ntbl-cap-location: ' + location + '\n---',
+      'Start [@lee2021].',
+      '| Source |\n|---|\n| [@smith2020] |',
+      ': [@doe2019] {#tbl-data}',
+      'Again [@doe2019] and [@lee2021].',
+    ].join('\n\n');
+    const caption = location === 'top' ? '[2]' : '[3]';
+    const cell = location === 'top' ? '[3]' : '[2]';
+    const html = render(markdown);
+    const preview = previewParts(html);
+    const word = await wordParts(markdown);
+    expect(preview.paragraphs).toEqual(['Start [1].', 'Table 1: ' + caption, 'Again ' + caption + ' and [1].']);
+    expect(shownText(html.match(/<td>([\s\S]*?)<\/td>/)![1])).toBe(cell);
+    expect(word.paragraphs.filter(p => p !== cell && p !== 'Source')).toEqual(preview.paragraphs);
+    expect(preview.entries).toEqual(word.entries);
+    expect(preview.entries).toHaveLength(3);
+  });
+
+  test('a caption cites directly, leaving notes and citations inside tracked changes out of the scan', async () => {
+    const markdown = [
+      '---\ncsl: ieee\n---',
+      '| a |\n|---|\n| 1 |',
+      ': {++[@doe2019]++} [^n] Data [@smith2020] {#tbl-x}',
+      '[^n]: [@lee2021]',
+    ].join('\n\n');
+    const html = render(markdown);
+    const word = await wordParts(markdown);
+    expect(shownText(html)).toContain('Data [1]');
+    expect(html).toContain('[@doe2019]</ins>');
+    expect(word.paragraphs).toContain('Table 1: {++[@doe2019]++} [^n] Data [1]');
+    expect(previewParts(html).entries).toEqual(word.entries);
+    expect(word.entries).toHaveLength(1);
+  });
+
+  test('a native Mermaid caption registers its citation before prose', async () => {
+    const markdown = [
+      '---\ncsl: ieee\n---',
+      '```mermaid\n%%| label: fig-flow\n%%| fig-cap: Flow [@doe2019]\nflowchart LR\nA-->B\n```',
+      'Text [@smith2020].',
+    ].join('\n\n');
+    const html = render(markdown);
+    const word = await wordParts(markdown);
+    expect(shownText(html)).toContain('Figure 1: Flow [1]');
+    expect(shownText(html)).toContain('Text [2].');
+    expect(word.paragraphs).toEqual(['Figure 1: Flow [1]', 'Text [2].']);
+    expect(previewParts(html).entries).toEqual(word.entries);
   });
 
   test('the bibliography goes where <!-- references --> is, or else at the end', () => {

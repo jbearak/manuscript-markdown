@@ -9,7 +9,7 @@ import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironm
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
 import { type CitationModifiers, type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
-import { type CaptionLabel, type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
+import { type CaptionLabel, type FigureAttributes, attributeValue, citedFigureAlt, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
@@ -200,6 +200,7 @@ export interface MdRun {
   linkRId?: string;         // for an image in a link: the relationship of the link, which its drawing clicks to too, as Word writes a linked picture
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
     attributes: FigureAttributes;
+    alt?: string;           // description without citation keys, only when the image gets a caption
     captionRuns: MdRun[];   // its text, which is the caption of a figure the image is alone in its paragraph
   };
 }
@@ -4108,6 +4109,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         // imagePathsWithSpaces), as written, its width and height its
         // attributes', and its caption the image's text, as runs
         const figure: FigureAttributes | undefined = token.meta?.figure;
+        const explicitAlt = figure && attributeValue(figure.block, 'fig-alt');
         const nextToken = tokens[ti + 1];
         if (figure) {
           writtenAttrs = figure.written;
@@ -4141,7 +4143,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           text: '',
           imageSrc: src,
           // A figure's fig-alt, as Quarto's, where it has one
-          imageAlt: (figure ? attributeValue(figure.block, 'fig-alt') : undefined) ?? alt,
+          imageAlt: explicitAlt ?? alt,
           imageWidth: width,
           imageHeight: height,
           imageSyntax: 'md',
@@ -4149,7 +4151,11 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           // definition's URL and title, escaped (see imageSourceText)
           imageSource: token.meta?.source !== undefined ? imageMarkdownSource(token, alt, writtenAttrs) : folder => imageMarkdownSource(token, alt, writtenAttrs, folder),
           href: currentHref,
-          ...(figure ? { figure: { attributes: figure, captionRuns: processInlineChildren(textJoined(token.children ?? [])) } } : {}),
+          ...(figure ? { figure: {
+            attributes: figure,
+            alt: explicitAlt ?? citedFigureAlt(token.children ?? []),
+            captionRuns: processInlineChildren(textJoined(token.children ?? [])),
+          } } : {}),
         });
         break;
       }

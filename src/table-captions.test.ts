@@ -137,12 +137,29 @@ describe('exporting a table\'s caption', () => {
     expect(blocks(body).map(shown)).toEqual(['Table 1:  Spaced', '']);
   });
 
+  it('keeps a citation-only caption and reuses the source after a table, including a missing key', async () => {
+    const source = [
+      '---\ncsl: ieee\ntbl-cap-location: bottom\n---',
+      '| a |\n|---|\n| 1 |',
+      ': [@a; @missing] {#tbl-data}',
+      'See @tbl-data and [@a].',
+    ].join('\n\n');
+    const { docx, warnings } = await convertMdToDocx(source, { bibtex: '@book{a, title={Survey}, year={2025}}' });
+    expect(warnings).toEqual(['Citation key not found: missing']);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const caption = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!.find(p => p.includes(' SEQ Table '))!;
+    expect(shown(caption)).toBe('Table 1: [1] [@missing]');
+    const back = await imported(docx);
+    expect(back).toContain(': [@a] [@missing] {#tbl-data}');
+    expect(back).toContain('See @tbl-data and [@a].');
+  });
+
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
     const { body, warnings } = await exported('| a |\n|---|\n| 1 |\n\n: A *b* [^n] {>>c<<} {++d++} {#tbl-x}\n\n[^n]: Note.\n');
     const captionParagraph = blocks(body).find(p => p.includes('Caption'))!;
     expect(shown(captionParagraph)).toBe('Table 1: A b [^n] {&gt;&gt;c&lt;&lt;} {++d++}');
     expect(captionParagraph).toContain('<w:r><w:rPr><w:i/></w:rPr><w:t>b</w:t></w:r>');
-    expect(warnings).toContain('The caption of table {#tbl-x} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    expect(warnings).toContain('The caption of table {#tbl-x} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
   it('gives no caption to a paragraph that isn\'t right after a table at the top level, and warns', async () => {

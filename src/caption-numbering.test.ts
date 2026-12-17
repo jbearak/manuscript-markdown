@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import JSZip from 'jszip';
-import { convertDocx } from './converter';
+import { convertDocx, extractZoteroCitations } from './converter';
 import { findCrossRefProblems } from './lsp/crossref-language';
 import { convertMdToDocx } from './md-to-docx';
-import { createMarkdownItWithPlugin, renderWithPlugin } from './test-helpers';
+import { createMarkdownItWithPlugin, renderWithPlugin, withoutCitationMarkup } from './test-helpers';
 
 const dir = mkdtempSync(join(tmpdir(), 'caption-numbers-'));
 writeFileSync(join(dir, 'chart.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
@@ -60,6 +60,32 @@ test('native figures, diagrams and tables share the numbering shown in reference
   const back = await convertDocx(docx, 'pandoc', { imageFolder: '' });
   expect(back.markdown).toBe(withImageSize(paper));
   expect(bookmarks((await exported(back.markdown)).xml)).toEqual(bookmarks(xml));
+});
+
+test('appendix numbers and live citations keep independent sequences through preview and Word import', async () => {
+  const source = [
+    '---\ncsl: ieee\n---',
+    'See @fig-visits and @tbl-counts.',
+    '![**Visits.** Estimates.[@survey]](chart.png){#fig-visits number=A2}',
+    table('Counts.[@registry] {#tbl-counts number=A6}'),
+    table('Comparison.[@survey] {#tbl-next number=A#}'),
+  ].join('\n\n') + '\n';
+  const bibtex = '@book{registry, title={Registry totals}}\n@book{survey, title={Household survey}}';
+  const preview = createMarkdownItWithPlugin();
+  preview.manuscriptCitationOptions = { readBibliography: () => ({ path: join(dir, 'paper.bib'), text: bibtex }) };
+  const html = withoutCitationMarkup(preview.render(source, { currentDocument: documentPath }));
+  expect(html).toContain('<figcaption>Figure A2: <strong>Visits.</strong> Estimates.[1]</figcaption>');
+  expect(html).toContain('>Table A6: Counts.[2]</p>');
+  expect(html).toContain('>Table A7: Comparison.[1]</p>');
+  const { docx, warnings } = await convertMdToDocx(source, { documentPath, bibtex });
+  expect(warnings).toEqual([]);
+  const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+  expect(bookmarks(xml)).toEqual([['fig_visits', 'Figure A2'], ['tbl_counts', 'Table A6'], ['tbl_next', 'Table A7']]);
+  expect(xml).toContain(' SEQ Figure_A \\r 2 ');
+  expect(xml).toContain(' SEQ Table_A \\r 6 ');
+  expect(xml).toContain('descr="Visits. Estimates."');
+  expect((await extractZoteroCitations(docx)).map(c => c.plainCitation)).toEqual(['[1]', '[2]', '[1]']);
+  expect((await convertDocx(docx)).markdown).toBe(withImageSize(source));
 });
 
 test('headings, IDs and diagrams alone never opt in', async () => {

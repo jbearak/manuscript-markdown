@@ -1666,9 +1666,9 @@ export type ContentItem =
       crossRef?: RefField;     // the REF field whose result it is, the same for each item of it (see resolveCrossRefs)
       crossRefResult?: ContentItem[]; // the items of the REF field's result it stands for as Markdown, as `@fig-map` (see resolveCrossRefs)
     }
-  // lineStart: the citation starts the paragraph after a tracked break,
-  // which some views of the change join to the text before it
-  | { type: 'citation'; text: string; commentIds: Set<string>; pandocKeys: string[]; revision?: RevisionInfo; formatting?: RunFormatting; lineStart?: boolean }
+  // noLeadingSpace: preserve the spacing in a caption or at the start of
+  // a paragraph after a tracked break, which some views join to the last
+  | { type: 'citation'; text: string; commentIds: Set<string>; pandocKeys: string[]; revision?: RevisionInfo; formatting?: RunFormatting; noLeadingSpace?: boolean }
   | TableItem
   | {
       type: 'para';
@@ -9377,15 +9377,17 @@ const NOT_IN_CAPTIONS = new Set([
  * its number, and the names of the bookmarks it has. Undefined for one
  * whose caption export wouldn't write as Word has it: of another style,
  * with no SEQ field, with other switches, which number otherwise, or with
- * another field, as a chapter's number's or a citation's, or with an
- * element of NOT_IN_CAPTIONS.
+ * another field besides Zotero citations in the caption text, or with
+ * an element of NOT_IN_CAPTIONS.
  */
 function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): CaptionParagraph | undefined {
   let style = false;
-  let phase = 'before' as 'before' | 'instruction' | 'result' | 'after';
+  let phase = 'before' as 'before' | 'instruction' | 'result' | 'after' | 'citationInstruction' | 'citationResult';
   let before = '';
   let instruction = '';
   let result = '';
+  let citationInstruction = '';
+  let citations = 0;
   const bookmarks: string[] = [];
   const text = (shown: string) => {
     if (phase === 'before') before += shown;
@@ -9407,10 +9409,19 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         if (type === 'begin' && phase === 'before') phase = 'instruction';
         else if (type === 'separate' && phase === 'instruction') phase = 'result';
         else if (type === 'end' && (phase === 'instruction' || phase === 'result')) phase = 'after';
-        else return false;
+        else if (type === 'begin' && phase === 'after') {
+          citationInstruction = '';
+          phase = 'citationInstruction';
+        } else if (type === 'separate' && phase === 'citationInstruction' && /^\s*ADDIN\s+ZOTERO_ITEM\s+CSL_CITATION\s*\{/.test(citationInstruction)) {
+          phase = 'citationResult';
+        } else if (type === 'end' && phase === 'citationResult') {
+          citations++;
+          phase = 'after';
+        } else return false;
       } else if (key === 'w:instrText') {
-        if (phase !== 'instruction') return false;
-        instruction += nodeText(children);
+        if (phase === 'instruction') instruction += nodeText(children);
+        else if (phase === 'citationInstruction') citationInstruction += nodeText(children);
+        else return false;
       } else if (key === 'w:fldSimple') {
         if (phase !== 'before') return false;
         instruction = getAttr(node, 'instr');
@@ -9440,7 +9451,7 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
     }
     if (words[k] !== '\\*' || !/^(?:ARABIC|MERGEFORMAT)$/i.test(words[k + 1] ?? '')) return undefined;
   }
-  return { identifier: words[1], before, result, bookmarks, reset };
+  return { identifier: words[1], before, result, bookmarks, reset, citations };
 }
 
 /** Whether a para item is of a paragraph with nothing but its text, as a
@@ -9478,28 +9489,32 @@ function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<str
     && imageFormatMapping?.get(item.rId) !== 'html';
 }
 
+type CaptionPiece = { text: string; formatting?: Partial<RunFormatting>; href?: string }
+  | { latex: string } | { citation: string };
+
 /** A caption's text, its runs as export writes them or import reads them,
  *  for one to be compared with the other, as Word shows it: each piece of
  *  text in a formatting, those next to each other in one joined however
- *  the runs split them, and an equation, without the whitespace it ends
- *  with, which Word doesn't show; undefined where it has something else.
+ *  the runs split them, an equation or a citation cluster. Ignore the
+ *  final whitespace Word doesn't show. Reject any other piece.
  *  Whitespace counts in no formatting, as Markdown moves it out of
  *  emphasis, a highlight or a link, as `**A *B***` reads back as
  *  `**A** ***B***`, whose space isn't bold, which Word shows alike. An
  *  escape or a reference Markdown writes, or `_` for `*`, reads back as
  *  the same text and formatting, so it shapes the same. A highlight's
  *  color is its Markdown name, as `pieces` have it. */
-function captionTextShape(pieces: Array<{ text?: string; latex?: string; formatting?: Partial<RunFormatting>; href?: string }> | undefined): string | undefined {
-  if (!pieces) return undefined;
-  const shape: Array<{ text: string; key: string } | { latex: string }> = [];
+function captionTextShape(pieces: (CaptionPiece | undefined)[]): string | undefined {
+  const shape: Array<{ text: string; key: string } | { latex: string } | { citation: string }> = [];
   let last: { text: string; key: string } | undefined;
   const add = (text: string, key: string) => {
     if (last && last.key === key) last.text += text;
     else shape.push(last = { text, key });
   };
   for (const piece of pieces) {
-    if (piece.latex !== undefined) {
-      shape.push({ latex: piece.latex });
+    if (!piece) return undefined;
+    if (!('text' in piece)) {
+      // Compare citations by their items. Their cached text depends on CSL.
+      shape.push(piece);
       last = undefined;
       continue;
     }
@@ -9516,7 +9531,8 @@ function captionTextShape(pieces: Array<{ text?: string; latex?: string; formatt
 
 /** A run of export's as a piece of a caption's text (see captionTextShape),
  *  or undefined for one a caption's text can't have */
-function exportedCaptionPiece(run: MdRun): { text?: string; latex?: string; formatting?: Partial<RunFormatting>; href?: string } | undefined {
+function exportedCaptionPiece(run: MdRun): CaptionPiece | undefined {
+  if (run.type === 'citation') return { citation: run.text };
   if (run.type === 'math' && !run.display) return { latex: run.text };
   if (run.type !== 'text') return undefined;
   return { text: run.text, formatting: run, href: run.href };
@@ -9661,6 +9677,7 @@ function readCaptions(
   for (const item of content) if (item.type === 'table' && embedTables.has(tables++)) captionless.add(item);
   const series = new Map<string, Candidate[]>();
   const failed = new Set<string>();
+  let missingKeys: Set<string> | undefined;
   for (let start = 0; start < content.length; start++) {
     const paragraph = captionParagraphs.get(content[start]);
     if (!paragraph) continue;
@@ -9669,6 +9686,21 @@ function readCaptions(
     const candidate = captionCandidate(paragraph, start, end);
     if (!candidate) failed.add(paragraph.identifier);
     else (series.get(paragraph.identifier) ?? series.set(paragraph.identifier, []).get(paragraph.identifier)!).push(candidate);
+  }
+
+  function captionItem(item: ContentItem): ContentItem {
+    // Keep Word's spacing, including a superscript against punctuation.
+    // A space added by citationSeparator would fail the read-back check.
+    if (item.type === 'citation') return { ...item, noLeadingSpace: true };
+    // Export writes missing items in their own text run, plus a note for
+    // each key. Preserve those brackets too, but keep literal ones escaped.
+    if (item.type !== 'text' || item.href || item.formatting.code || !item.text.startsWith('[')) return item;
+    const end = citationEndInText(item.text, 0);
+    if (end !== item.text.length - 1 || !citationKeyRanges(item.text, 0, end)) return item;
+    const inner = item.text.slice(1, end);
+    const missing = missingKeys ??= missingCitationKeys(content);
+    if (!bracketKeys(inner).every(key => missing.has(key))) return item;
+    return { ...item, type: 'citation', pandocKeys: inner.split('; '), noLeadingSpace: true };
   }
 
   function captionCandidate(paragraph: CaptionParagraph, start: number, end: number): Candidate | undefined {
@@ -9720,11 +9752,17 @@ function readCaptions(
         caption.push(item);
       }
     }
+    let citations = 0;
     for (const item of caption) {
+      if (item.type === 'citation' && item.pandocKeys.length && !item.commentIds.size && !item.revision) {
+        citations++;
+        continue;
+      }
       if (item.type === 'text' ? item.commentIds.size > 0 || item.revision || item.text.includes('\n')
         : !(item.type === 'math' && !item.display && item.commentIds.size === 0 && !item.revision && !item.href)) return undefined;
     }
-    const hasText = caption.some(item => item.type === 'math' || item.type === 'text' && isCaptionText(item.text));
+    if (citations !== paragraph.citations) return undefined;
+    const hasText = citations > 0 || caption.some(item => item.type === 'math' || item.type === 'text' && isCaptionText(item.text));
     // With no text, nothing after the number Word shows
     if (!hasText && rest.trim() !== '') return undefined;
     const delim = !hasText ? undefined : storedOne ? stored.delim : delimiterOfSeparator(separator);
@@ -9742,7 +9780,7 @@ function readCaptions(
       && (end + 2 >= content.length || isStructuralBoundaryItem(content[end + 2]))) figure.top = end + 1;
     if (own && adjoins(marker) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
     if (takesTableCaption(content[end])) table.top = end;
-    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption : [], figure, table };
+    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.map(captionItem) : [], figure, table };
   }
 
   // Each series' place by its kind, where all its captions go with pictures,
@@ -9813,16 +9851,18 @@ function readCaptions(
 
   // Each caption's text's Markdown, which export reads back as Word has it,
   // or undefined for a kind one of whose captions doesn't
-  const read = (candidate: Candidate) => candidate.caption.map(item => item.type === 'math' ? { latex: item.latex } : item.type !== 'text' ? undefined : {
-    text: item.text, href: item.href,
+  const read = (item: ContentItem): CaptionPiece | undefined => {
+    if (item.type === 'citation') return { citation: item.pandocKeys.join('; ') };
+    if (item.type === 'math') return { latex: item.latex };
+    if (item.type !== 'text') return undefined;
     // A highlight's color by its Markdown name, as export's runs have it
-    formatting: item.formatting.highlightColor ? { ...item.formatting, highlightColor: resolveMarkdownColor(item.formatting.highlightColor) ?? item.formatting.highlightColor } : item.formatting,
-  });
+    const color = item.formatting.highlightColor;
+    const formatting = color ? { ...item.formatting, highlightColor: resolveMarkdownColor(color) ?? color } : item.formatting;
+    return { text: item.text, href: item.href, formatting };
+  };
   const readsBack = (exportedRuns: MdRun[], candidate: Candidate): boolean => {
-    const exported = exportedRuns.map(exportedCaptionPiece);
-    const words = read(candidate);
-    if (exported.includes(undefined) || words.includes(undefined)) return false;
-    return captionTextShape(exported as NonNullable<(typeof exported)[number]>[]) === captionTextShape(words as NonNullable<(typeof words)[number]>[]);
+    const exported = captionTextShape(exportedRuns.map(exportedCaptionPiece));
+    return exported !== undefined && exported === captionTextShape(candidate.caption.map(read));
   };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; caption: string; readAlt: string }> = [];
   for (const candidate of chosen.figure?.candidates ?? []) {
@@ -9842,7 +9882,7 @@ function readCaptions(
       delete chosen.figure;
       break;
     }
-    figures.push({ candidate, image, caption, readAlt: run.imageAlt ?? '' });
+    figures.push({ candidate, image, caption, readAlt: run.figure.alt ?? run.imageAlt ?? '' });
   }
   const tablesRead: Array<{ candidate: Candidate; table: TableItem; caption: string }> = [];
   for (const candidate of chosen.table?.candidates ?? []) {
@@ -9917,8 +9957,11 @@ function readCaptions(
     for (const name of candidate.paragraph.bookmarks) targets.set(name.toLowerCase(), { label, shown: candidate.paragraph.before + candidate.paragraph.result });
   };
   figures.forEach(({ candidate, image, caption, readAlt }, n) => {
-    // A diagram's alt text its fence's fig-alt, as written
-    image.figure = { label: labelOf(candidate, n, 'fig'), caption, number: candidate.number, ...(!image.diagram && image.alt && isCaptionText(image.alt) && image.alt !== readAlt ? { alt: image.alt } : {}) };
+    // An exported figure with a cited caption and an empty description
+    // instead of its derived text had an explicit empty fig-alt. A diagram
+    // keeps the fig-alt in its fence.
+    const supplied = isCaptionText(image.alt) || (imageFormatMapping?.get(image.rId) === 'md' && candidate.caption.some(item => item.type === 'citation'));
+    image.figure = { label: labelOf(candidate, n, 'fig'), caption, number: candidate.number, ...(!image.diagram && supplied && image.alt !== readAlt ? { alt: image.alt } : {}) };
     target(candidate, image.figure.label, image);
   });
   tablesRead.forEach(({ candidate, table: item, caption }, n) => {
@@ -11197,10 +11240,9 @@ function textEnd(markdown: string, from: number, end: number): number {
  *  text before it decides (`hidden`, see noteHiddenComments): a <!-- c -->
  *  gets none before [@key], as Word shows the space before the comment. */
 function citationSeparator(precedingMarkdown: string, citation: Extract<ContentItem, { type: 'citation' }>, last?: RevisionSpan, hidden?: ReadonlyMap<number, number>): string {
-  // Where Word starts a paragraph with it, as after a tracked break the
-  // view drops, as in a{--\n\n--}{++[@key]++}, a space would be one at the
-  // paragraph's start
-  if (citation.lineStart) return '';
+  // Keep the caption's spacing and avoid a space at the start of a
+  // paragraph after a tracked break, as in a{--\n\n--}{++[@key]++}
+  if (citation.noLeadingSpace) return '';
   const revision = citation.revision;
   const views = revision?.type === 'addition' ? [true] : revision?.type === 'deletion' ? [false] : [true, false];
   // The span the Markdown ends with gives its last character without a
@@ -16917,7 +16959,7 @@ function joinTrackedParagraphBreaks(content: ContentItem[], marks: () => Tracked
   const copy = (to: number) => {
     for (; copied < to; copied++) {
       const item = content[copied];
-      joined!.push(lineStarts.has(copied) && item.type === 'citation' ? { ...item, lineStart: true } : item);
+      joined!.push(lineStarts.has(copied) && item.type === 'citation' ? { ...item, noLeadingSpace: true } : item);
     }
   };
   let sides: ReturnType<typeof contentAroundTrackedBreaks> | undefined;

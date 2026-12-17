@@ -55,7 +55,7 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 
 - **Bundled** styles work offline. For a **download** style, type the identifier as shown. If the preview lacks the style, choose **Export → Export to Word**, accept the download prompt and reopen the preview. The **Set Citation Style** menu only lists bundled options.
 - To work offline with a download style, save the linked CSL file as `journal.csl` beside the manuscript and set `csl: journal.csl`. Use the raw XML file. If the download fails, check the [style and bibliography](../../zotero-roundtrip.md#troubleshooting) before sending.
-- Put `<!-- references -->` on a line by itself where the list belongs. Otherwise it goes at the end. Add your own heading if needed. The list contains cited works, so check references that appear only in tables or supplements. A citation inside an automatically numbered caption exports as literal Markdown. Cite the work in the surrounding text instead.
+- Put `<!-- references -->` on a line by itself where the list belongs. Otherwise it goes at the end. Add your own heading if needed. The list contains cited works, so check references that appear only in tables or supplements. You can cite a work directly in a numbered figure or table caption. It appears in the reference list even if you cite it only there.
 
 ## Format the text, tables and figures
 

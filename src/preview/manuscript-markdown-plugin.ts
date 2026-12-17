@@ -27,10 +27,10 @@ import { preprocessEmbedsWithMap, formatTableNumbersWithMap, preprocessGridTable
 import { LineMap } from './line-map';
 import { previewSectionPaths, sectionReferenceLinks, type SectionFolders } from '../markdown-embed-paths';
 import { pushAll, spliceAll } from '../arrays';
-import { attributeValue, CaptionNumbering, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionLabel, type CaptionOptions, type FigureAttributes } from '../captions';
+import { attributeValue, CaptionNumbering, captionOptions, captionSeparator, citedFigureAlt, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionLabel, type CaptionOptions, type FigureAttributes } from '../captions';
 import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
 import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
-import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatter';
+import { blockListAfter, parseFrontmatter, type ColorScheme, type Frontmatter } from '../frontmatter';
 import { styleFence } from '../style-fence';
 import { htmlBlockKind } from '../html-blocks';
 import { extractHtmlTables } from '../html-table-parser';
@@ -91,6 +91,7 @@ function resolvedChanges(markup: PreviewMarkup | undefined): ChangeResolution | 
 interface PreviewEnvironment {
   /** The words and separator a caption shows, and where it goes (see captions.ts) */
   captions?: CaptionOptions;
+  declaredStyles?: Frontmatter['styles'];
   calloutLabels?: boolean;
   colorScheme?: ColorScheme;
   currentDocument?: string | { fsPath?: unknown };
@@ -2427,10 +2428,9 @@ const DELETED_CLOSE = new Set(['manuscript_markdown_deletion_close', 'manuscript
 /** Each citation as export shows it (see preview-citations.ts), with its
  *  popup, and the bibliography where export writes it: at the first
  *  <!-- references --> or <!-- bibliography --> comment, or else at the
- *  end. A citation export writes as text shows as written, as before: in
- *  what's deleted, in a figure's or a table's caption, and in an image's
- *  alt text (see manuscript_citation_text). The missing-key notes export
- *  wrote in the source, which it strips and writes again, show nowhere. */
+ *  end. Citations in deleted text, unsupported CriticMarkup in captions
+ *  and image alt text stay as written (see manuscript_citation_text).
+ *  Export regenerates missing-key notes, so hide any in the source. */
 function citationsRule(state: StateCore): void {
   const env = getPreviewEnvironment(state);
   const citations = env.citations;
@@ -2453,28 +2453,23 @@ function citationsRule(state: StateCore): void {
     }
     return htmls[at];
   };
-  const render = (children: Token[] | null, literal: boolean): void => {
-    let deleted = 0;
-    let caption = 0;
+  const render = (children: Token[] | null, inCaption = false): void => {
+    let literal = 0;
     for (const child of children ?? []) {
-      if (DELETED_OPEN.has(child.type)) deleted++;
-      else if (DELETED_CLOSE.has(child.type)) deleted = Math.max(0, deleted - 1);
-      else if (child.type === 'manuscript_figcaption_open') caption++;
-      else if (child.type === 'manuscript_figcaption_close') caption = Math.max(0, caption - 1);
-      else if (child.type === 'manuscript_citation' && !literal && deleted === 0 && caption === 0 && child.meta?.manuscriptCitation) {
+      if (child.meta?.captionLabel !== undefined) inCaption = true;
+      else if (child.type === 'manuscript_figcaption_close') inCaption = false;
+      else if (DELETED_OPEN.has(child.type)) literal++;
+      else if (DELETED_CLOSE.has(child.type)) literal = Math.max(0, literal - 1);
+      else if (inCaption && /^manuscript_markdown_(addition|substitution_new|highlight|comment)_(open|close)$/.test(child.type)) {
+        literal = Math.max(0, literal + child.nesting);
+      } else if (literal || child.type === 'image') continue;
+      else if (child.type === 'manuscript_citation' && child.meta?.manuscriptCitation) {
         clusters.push(child.meta.manuscriptCitation);
         child.meta = { ...child.meta, manuscriptCitationHtml: html(clusters.length - 1) };
-      } else if (child.type !== 'image') {
-        render(child.children, literal || deleted > 0 || caption > 0);
-      }
+      } else if (child.children) render(child.children, inCaption);
     }
   };
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (token.type !== 'inline') continue;
-    const tableCaption = tokens[i - 1]?.type === 'paragraph_open' && tokens[i - 1].attrGet('class')?.split(' ').includes('manuscript-markdown-table-caption');
-    render(token.children, !!tableCaption);
-  }
+  for (const token of tokens) if (token.type === 'inline') render(token.children);
 
   // Compact once, skipping each missing-key note's paragraph. Removing
   // them one at a time shifted all following paragraphs at every note.
@@ -2548,7 +2543,7 @@ function mermaidFigureTokens(state: StateCore, fence: Token): CaptionLabel & { l
 }
 
 function captionsRule(state: StateCore): void {
-  const options = getPreviewEnvironment(state).captions ?? DEFAULT_CAPTION_OPTIONS;
+  const { captions: options = DEFAULT_CAPTION_OPTIONS, declaredStyles } = getPreviewEnvironment(state);
   const tokens = state.tokens;
   // Only build a new sequence when a figure or caption changes the
   // order. Copy the unchanged spans once, keeping all indices in the
@@ -2559,6 +2554,7 @@ function captionsRule(state: StateCore): void {
     while (copied < end) out.push(tokens[copied++]);
   };
   let styleDepth = 0;
+  let styledImage = false;
   const numbering = new CaptionNumbering(options);
   // Where the last table at the top level starts, in no style block, while
   // nothing has come after it, and in an HTML block, where the line of its
@@ -2590,9 +2586,15 @@ function captionsRule(state: StateCore): void {
     if (token.type === 'html_block' && token.level === 0) {
       const content = token.content || '';
       const fence = styleFence(content);
-      if (fence?.kind === 'open') styleDepth++;
-      else if (fence?.kind === 'close') styleDepth = Math.max(0, styleDepth - 1);
-      else if (styleDepth === 0 && /<table[\s>]/i.test(content) && htmlBlockKind(content) === 'tables') {
+      if (fence?.kind === 'open') {
+        styleDepth++;
+        // Tables and diagrams are excluded at parse time. An image gets
+        // a caption unless Word actually applies the style directive.
+        if (!declaredStyles || declaredStyles[fence.style]) styledImage = true;
+      } else if (fence?.kind === 'close') {
+        styleDepth = Math.max(0, styleDepth - 1);
+        if (!styleDepth) styledImage = false;
+      } else if (styleDepth === 0 && /<table[\s>]/i.test(content) && htmlBlockKind(content) === 'tables') {
         const shown = extractHtmlTables(content).filter(meta => meta.rows.length > 0);
         const last = shown[shown.length - 1];
         if (last.embedIdx === undefined) {
@@ -2630,7 +2632,7 @@ function captionsRule(state: StateCore): void {
       copied = i + 1;
       continue;
     }
-    if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styleDepth > 0) continue;
+    if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styledImage) continue;
     const inline = tokens[i + 1];
     const table = afterTable !== undefined && inline?.type === 'inline' && tokens[i + 2]?.type === 'paragraph_close'
       ? tableCaptionTokens(inline.content, inline.children ?? []) : undefined;
@@ -2681,7 +2683,7 @@ function captionsRule(state: StateCore): void {
     tokens[i + 2].tag = 'figure';
     token.attrSet('id', figure.label);
     token.attrJoin('class', 'manuscript-markdown-figure');
-    const alt = attributeValue(figure.block, 'fig-alt');
+    const alt = attributeValue(figure.block, 'fig-alt') ?? citedFigureAlt(image.children ?? []);
     if (alt !== undefined) {
       const text = new state.Token('text', '', 0);
       text.content = alt;
@@ -2899,6 +2901,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const env = getPreviewEnvironment(state);
     env.calloutLabels = metadata.calloutLabels ?? true;
     env.captions = captionOptions(metadata);
+    env.declaredStyles = metadata.styles;
     env.diagramFont = metadata.diagramFont;
     env.colorScheme = metadata.colors || defaultScheme;
     md.set({ breaks: metadata.breaks ?? false });
@@ -3162,7 +3165,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   });
 
   // Citations as export shows them, and the bibliography, once captions
-  // are made, whose citations Word gets as written, and before a markup
+  // are made, in their display order, and before a markup
   // view resolves the changes, as a deleted citation is deleted text in
   // Word whichever way it's resolved
   md.core.ruler.before('manuscript_markdown_resolve_changes', 'manuscript_citations', citationsRule);

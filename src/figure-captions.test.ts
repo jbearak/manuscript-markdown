@@ -4,8 +4,8 @@ import fc from 'fast-check';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildMarkdown, convertDocx, DEFAULT_FORMATTING } from './converter';
-import { convertMdToDocx, parseMd } from './md-to-docx';
+import { buildMarkdown, convertDocx, DEFAULT_FORMATTING, extractZoteroCitations } from './converter';
+import { convertMdToDocx, hasCitations, parseMd } from './md-to-docx';
 import { renderWithPlugin } from './test-helpers';
 import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
@@ -118,6 +118,23 @@ describe('exporting a figure', () => {
     expect(document.match(/descr="[^"]*"/g)).toEqual(['descr="A map"', 'descr="The &quot;alt&quot;"', 'descr=""']);
   });
 
+  it('omits citations only from derived figure descriptions in Word and preview', async () => {
+    const markdown = [
+      '![**Annual visits.** Estimates from a survey.[@first]](map.png){#fig-a}',
+      '![By year [@first, p. 3] and group [@second].](map.png){#fig-b}',
+      '![Map [@first]](map.png){#fig-c fig-alt="My @description"}',
+      '![Map [@second]](map.png){#fig-d fig-alt=""}',
+      '![Ordinary [@first]](plain.png)',
+    ].join('\n\n');
+    const { document, docx } = await exported(markdown);
+    const descriptions = ['Annual visits. Estimates from a survey.', 'By year and group.', 'My @description', ''];
+    expect([...document.matchAll(/descr="([^"]*)"/g)].map(m => m[1])).toEqual([...descriptions, 'Ordinary @first']);
+    expect([...renderWithPlugin(markdown).matchAll(/alt="([^"]*)"/g)].map(m => m[1])).toEqual([...descriptions, 'Ordinary [@first]']);
+    const back = await imported(docx);
+    expect(back).toContain('#fig-c width=1 height=1 fig-alt="My @description"');
+    expect(back).toContain('#fig-d width=1 height=1 fig-alt=""');
+  });
+
   it('writes the title and delimiter crossref: gives, and the caption above where fig-cap-location: top', async () => {
     const { body } = await exported('---\ncrossref:\n  fig-title: Supplementary Fig.\n  title-delim: "."\nfig-cap-location: top\n---\n\n![A map](map.png){#fig-map}\n\n![](map.png){#fig-e}\n');
     expect(paragraphs(body)).toEqual([
@@ -161,13 +178,86 @@ describe('exporting a figure', () => {
     ]);
   });
 
+  it('round-trips Zotero fields beside styled text and the closing image bracket in numbered captions', async () => {
+    const bibtex = [
+      '@article{second, author={Beta, B}, title={Counting visits}, year={2026}}',
+      '@article{first, author={Alpha, A}, title={Estimating visits}, year={2025}}',
+    ].join('\n');
+    const figure = '![**Annual visits.** Estimates.[@first]](map.png){#fig-trend}';
+    const table = '| Year |\n| --- |\n| 2025 |\n\n: **Visits.** Counts.[@second] {#tbl-visits}';
+    const refs = 'See @fig-trend and @tbl-visits.';
+    const source = ['---\ncsl: american-medical-association\n---', refs, figure, table].join('\n\n');
+    expect(hasCitations(figure)).toBe(true);
+    expect(hasCitations(table)).toBe(true);
+    const { docx, warnings } = await convertMdToDocx(source, { sourceDir: dir, bibtex });
+    expect(warnings).toEqual([]);
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    for (const [kind, label] of [['Figure', 'fig_trend'], ['Table', 'tbl_visits']]) {
+      const paragraph = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)!.find(p => p.includes(' SEQ ' + kind + ' '))!;
+      expect(paragraph).toContain('w:name="' + label + '"');
+      expect(paragraph).toMatch(/<w:bookmarkEnd [^>]*\/>[\s\S]*<w:b\/>[\s\S]*ADDIN ZOTERO_ITEM CSL_CITATION[\s\S]*w:vertAlign w:val="superscript"/);
+      expect(xml).toContain(' REF ' + label + ' ');
+    }
+    const fields = async (data: Uint8Array) => (await extractZoteroCitations(data)).map(c => [c.plainCitation, c.items[0].citationKey]);
+    expect(await fields(docx)).toEqual([['1', 'first'], ['2', 'second']]);
+    const bibliography = xml.split('ZOTERO_BIBL')[1];
+    expect(bibliography).toMatch(/Estimating visits[\s\S]*Counting visits/);
+    const back = await convertDocx(docx);
+    expect(back.markdown).toContain(refs);
+    expect(back.markdown).not.toContain('fig-alt');
+    expect(back.markdown).toContain('![**Annual visits.** Estimates.[@first]](map.png){#fig-trend');
+    expect(back.markdown).toContain(': **Visits.** Counts.[@second] {#tbl-visits}');
+    const again = await convertMdToDocx(back.markdown, { sourceDir: dir, bibtex: back.bibtex });
+    expect(again.warnings).toEqual([]);
+    expect(await fields(again.docx)).toEqual(await fields(docx));
+  });
+
+  it('keeps a group with prefixes and locators distinct from literal brackets and missing keys', async () => {
+    const group = '[see @a, p. 2; compare -@a, chap. 3, emphasis added]';
+    const caption = '![Map \\[draft\\] ' + group + ' and [@absent]](map.png){#fig-x}';
+    const bibtex = '@book{a, author={A, Alex}, title={Maps}, year={2026}}';
+    const { docx, warnings } = await convertMdToDocx(caption, { sourceDir: dir, bibtex });
+    expect(warnings).toEqual(['Citation key not found: absent']);
+    const [field] = await extractZoteroCitations(docx);
+    expect(field.items.map(item => [item.citationKey, item.locator])).toEqual([['a', '2'], ['a', '3']]);
+    expect(field.items[1].suppressAuthor).toBe(true);
+    const back = await imported(docx);
+    expect(back).toContain('![Map \\[draft\\] ' + group + ' and [@absent]](media/map.png){#fig-x');
+    expect(back).toContain('Citation data for @absent was not found');
+  });
+
+  it('skips citations in alt text and in captions that Word cannot display', async () => {
+    const bibtex = '@book{a,title={Uncited}}\n@book{b,title={Cited}}';
+    const alt = '![Ordinary [@a]](map.png)\n\nInline ![Map [@a]](map.png){#fig-x}';
+    expect(hasCitations(alt)).toBe(false);
+    const markdown = '---\ncsl: ieee\n---\n\n' + alt + '\n\n![Missing [@a]](absent.png){#fig-y}\n\nText [@b].';
+    const { docx } = await convertMdToDocx(markdown, { sourceDir: dir, bibtex });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).not.toContain(' SEQ ');
+    expect(xml).not.toContain('Uncited');
+    expect((await extractZoteroCitations(docx)).map(c => c.plainCitation)).toEqual(['[1]']);
+  });
+
+  it('counts a figure when export ignores an undeclared style directive', async () => {
+    const source = [
+      '---\ncsl: ieee\nstyles:\n  declared: Caption\n---',
+      '<!-- style: unknown -->', '![Map [@a]](map.png){#fig-x}', '<!-- /style -->', 'Text [@b].',
+    ].join('\n\n');
+    const bibtex = '@book{a,title={First}}\n@book{b,title={Second}}';
+    const { docx, warnings } = await convertMdToDocx(source, { sourceDir: dir, bibtex });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('not declared');
+    expect((await extractZoteroCitations(docx)).map(c => c.plainCitation)).toEqual(['[1]', '[2]']);
+    expect(renderWithPlugin(source)).toContain('<figcaption>Figure 1: Map ');
+  });
+
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
     const { body, warnings } = await exported('![A *b* [@key, p. 3] {>>@me | note<<} {++ins++} {--del--} {~~old~>new~~} {==hl==}{>>c<<} [^n] {#1}r{/1}{#1>>body<<} x\\\ny](map.png){#fig-x}\n\n[^n]: Note.\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
     expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] {&gt;&gt;@me | note&lt;&lt;} {++ins++} {--del--} {~~old~&gt;new~~} {==hl==}{&gt;&gt;c&lt;&lt;} [^n] {#1}r{/1}{#1&gt;&gt;body&lt;&lt;} x y');
     // Its formatting, where it has some, stays
     expect(captionParagraph).toContain('<w:r><w:rPr><w:i/></w:rPr><w:t>b</w:t></w:r>');
-    expect(warnings).toContain('The caption of figure {#fig-x} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    expect(warnings).toContain('The caption of figure {#fig-x} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
   it('writes a comment\'s replies and an equation\'s CriticMarkup in a caption as their Markdown', async () => {
@@ -263,6 +353,8 @@ describe('importing Word\'s captions', () => {
     relationships: '<Relationship Id="rId21" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="' + name + '"/>',
   });
   const unread: [string, string, { footnotes?: string; parts?: Record<string, string>; relationships?: string }][] = [
+    ['an unrelated field after the number', picture() + captionOf(seqField(1).replace('SEQ Figure', 'PAGE')), {}],
+    ['an unreadable Zotero field', picture() + captionOf(seqField(1).replace('SEQ Figure \\* ARABIC', 'ADDIN ZOTERO_ITEM CSL_CITATION {}')), {}],
     ['a tracked change', picture() + captionOf('<w:ins w:id="5" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>New</w:t></w:r></w:ins>'), {}],
     ['a comment', picture() + captionOf('<w:commentRangeStart w:id="1"/><w:r><w:t>Commented</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>'), {}],
     ['a line break', picture() + captionOf('<w:r><w:t>A</w:t><w:br/><w:t>B</w:t></w:r>'), {}],
