@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Article | Recommended maximum of 45 pages at 12 pt or 40 pages at 11 pt | Up to 100 words | No separate limit stated |
 
-For an initial submission, prepare an **anonymous manuscript PDF** and a **separate title-page PDF**. If you are adapting a draft for [The Economic Journal](economic-journal.md), check the byline first. The Economic Journal wants the names in the paper. AER currently asks you to remove them.
+For an initial submission, prepare an **anonymous manuscript PDF** and a **separate title-page PDF**. Put author names and affiliations on the separate title page.
 
 ## Choose a page budget
 

@@ -11,8 +11,6 @@ The [Guide for Accepted Authors](https://ejdataeditor.github.io/Guide-for-Accept
 
 Assemble one PDF with the main text and all appendices for referees. Keep the cover letter and any prior reports outside it. Include the authors’ names and identify one corresponding author in the paper.
 
-Submitting to [American Economic Review](aer.md) instead? Its review copy is anonymous and its in-paper appendices go before the references.
-
 ## Build a single referee copy
 
 The starter uses bundled Chicago author–date for drafting. Check the journal’s reference examples before finalising the paper. Put the appendices after the reference marker so the list stays with the main text.

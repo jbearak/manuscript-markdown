@@ -2,14 +2,14 @@
 
 [All journals and sample bibliography](README.md) · [Wiley author guidelines](https://onlinelibrary.wiley.com/page/journal/19312393/homepage/forauthors.html) · [Submit to Perspectives](https://authors.wiley.com/journal/PSRH)
 
-**Check scope first.** [Perspectives](https://onlinelibrary.wiley.com/journal/19312393) accepts only submissions directly related to abortion, including policy, law and program evaluation.
+[Perspectives](https://onlinelibrary.wiley.com/journal/19312393) accepts only submissions directly related to abortion, including policy, law and program evaluation.
 
 | Article type | Manuscript length | Abstract | Tables and figures |
 | --- | --- | --- | --- |
 | Article | Over 6,000 words discouraged | Up to 250 words, structured | Up to 8 combined, including boxes |
 | Research in Brief | Up to 2,000 words | No separate limit stated | Up to 8 combined, including boxes |
 
-For an Article, report the word count including the abstract. Exclude references and footnotes for both article types. Research in Brief follows the same general structure and suits a preliminary or secondary finding.
+For an Article, report the word count including the abstract. Exclude references and footnotes for both article types. Research in Brief follows the same general structure as an Article.
 
 ## Make the setting explicit
 

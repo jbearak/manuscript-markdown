@@ -7,7 +7,7 @@
 | Original Research Article | Typically 5,000–9,000 words | No word limit stated | No separate limit stated |
 | Report | Typically up to 5,000 words | No word limit stated | No separate limit stated |
 
-Choose an Original Research Article for a full research question and analysis. A Report can focus on a single finding, program implication or methodological problem. Wiley’s free-format guidelines require an abstract and a legend for every table and figure. Data Articles have their own instructions.
+Wiley’s free-format guidelines require an abstract and a legend for every table and figure. Data Articles have their own instructions.
 
 ## Write the anonymous draft first
 

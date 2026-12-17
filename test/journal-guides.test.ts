@@ -6,10 +6,24 @@ import MarkdownIt from 'markdown-it';
 
 const guides = join(__dirname, '..', 'docs', 'guides', 'journals');
 const markdown = new MarkdownIt();
+const files = readdirSync(guides)
+  .filter(file => file.endsWith('.md') && file !== 'README.md' && file !== 'figures-and-tables.md')
+  .sort();
 
-for (const file of readdirSync(guides)) {
-  if (!file.endsWith('.md') || file === 'README.md' || file === 'figures-and-tables.md') continue;
+test('the journal index lists each guide once, by name only, in alphabetical order', () => {
+  const intro = readFileSync(join(guides, 'README.md'), 'utf8').split(/^## /m)[0];
+  const { document } = parseHTML(markdown.render(intro));
+  const entries = [...document.querySelectorAll('li')].map(item => [
+    item.textContent.trim(), item.querySelector('a')?.getAttribute('href'),
+  ]);
+  const expected = files.map(file => {
+    const title = readFileSync(join(guides, file), 'utf8').split('\n')[0].replace(/^# /, '').trim();
+    return [title, file];
+  });
+  expect(entries).toEqual(expected.sort(([a], [b]) => a.localeCompare(b, 'en')));
+});
 
+for (const file of files) {
   test(`${file} gives submission limits before the manuscript starter`, () => {
     const intro = readFileSync(join(guides, file), 'utf8').split('```markdown')[0];
     const { document } = parseHTML(markdown.render(intro));

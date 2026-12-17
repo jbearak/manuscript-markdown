@@ -1,24 +1,22 @@
 # Prepare a journal submission
 
-Choose your **article type** before you format the paper. Each guide lists the journal’s word or page limits, abstract length and allowance for tables and figures. Some journals give a target length or count tables and figures toward the overall limit.
+Find your journal below and check the limits for your article type. Each guide lists the manuscript and abstract lengths and how many tables and figures you can include.
 
-These guides cover initial research submissions. Each has a starter you can paste into a new manuscript, a citation style to try and checks for the files you’ll send. Follow the linked journal instructions if they differ from the guide.
+The guides include Markdown starters, citation settings and checklists for initial submission. Follow the linked journal instructions if they differ from the guide.
 
-| Journal | Start here if you need to… |
-| --- | --- |
-| [American Economic Review (AER)](aer.md) | Prepare an anonymous economics paper and separate title and disclosure PDFs |
-| [American Journal of Public Health (AJPH)](ajph.md) | Turn a research abstract into a public health argument |
-| [American Political Science Review (APSR)](apsr.md) | Count displays, anonymize the evidence and organize appendices |
-| [American Sociological Review (ASR)](asr.md) | Count notes and references, separate the abstract and mark display positions |
-| [Contraception](contraception.md) | Separate the main finding from its practical implications |
-| [Demography](demography.md) | Write highlights, move displays behind the references and separate the appendix |
-| [Journal of the Royal Statistical Society Series A (statistics)](jrssa.md) | Describe a statistical contribution and document reproducibility |
-| [Perspectives on Sexual and Reproductive Health](perspectives.md) | Prepare a structured abstract, author materials and end displays |
-| [Physical Review Letters (physics)](prl.md) | Budget for equations and defend the case for a Letter |
-| [Proceedings of the National Academy of Sciences (PNAS)](pnas.md) | Write a significance statement for scientists outside your field |
-| [Science](science.md) | Assemble one main Word file and keep supplementary citations in sequence |
-| [Studies in Family Planning (Studies)](studies.md) | Choose between an article and a report and prepare an anonymous copy |
-| [The Economic Journal (economics)](economic-journal.md) | Combine the paper and referee appendices in one PDF |
+- [American Economic Review (AER)](aer.md)
+- [American Journal of Public Health (AJPH)](ajph.md)
+- [American Political Science Review (APSR)](apsr.md)
+- [American Sociological Review (ASR)](asr.md)
+- [Contraception](contraception.md)
+- [Demography](demography.md)
+- [Journal of the Royal Statistical Society Series A: Statistics in Society](jrssa.md)
+- [Perspectives on Sexual and Reproductive Health](perspectives.md)
+- [Physical Review Letters](prl.md)
+- [Proceedings of the National Academy of Sciences (PNAS)](pnas.md)
+- [Science](science.md)
+- [Studies in Family Planning (Studies)](studies.md)
+- [The Economic Journal](economic-journal.md)
 
 ## Try a starter
 
