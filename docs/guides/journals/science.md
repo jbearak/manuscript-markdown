@@ -23,6 +23,15 @@ table-font-size: 12
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 12
+    line-spacing: single
+    paragraph-indent: none
+  table-caption:
+    font-size: 12
+    line-spacing: single
+    paragraph-indent: none
 crossref:
   fig-title: Fig.
   title-delim: "."
@@ -70,7 +79,7 @@ Make separate delivery copies in Word from that combined export. Keep the comple
 ## Format displays separately
 
 - **Tables.** Place them after the references in citation order. Start each caption with a short title. Put units in parentheses in column headings and keep them constant down the column. Use symbols for table notes, starting with an asterisk, dagger and double dagger.
-- **Figure legends.** Keep each within 200 words, single-spaced, with a bold title on the first line. The YAML produces labels such as “Fig. 1.” before the caption text. Check Word’s **Caption** style and apply bold to the title only. Describe panels in order.
+- **Figure legends.** Keep each within 200 words, single-spaced, with a bold title on the first line. The YAML produces labels such as “Fig. 1.” before the caption text. Use `![**Sites surveyed.** Each point marks one site.](sites.png){#fig-sites}` to bold just the introductory title. Check the first line in Word. Describe panels in order.
 - **Artwork.** Use sans-serif lettering, preferably Helvetica. Aim for about 7 pt at final size, with a 5 pt minimum. Use bold 10 pt uppercase panel letters. Changing the manuscript font won’t resize text inside a graphic.
 
 ## Check the Word file

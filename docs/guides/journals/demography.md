@@ -26,6 +26,15 @@ table-font-size: 12
 table-borders: none
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 12
+    line-spacing: double
+    paragraph-indent: none
+  table-caption:
+    font-size: 12
+    line-spacing: double
+    paragraph-indent: none
 bibliography-hanging-indent: true
 ---
 
@@ -73,7 +82,7 @@ Explain which demographic process could account for the difference.
 
 - **Tables.** Put each on its own page at the end. Add a placement callout near the first discussion. In Word, select the table and add top and bottom borders, then add a bottom border to the header row. A spanning heading gets a rule only across its columns. Keep the body free of separators. Use title case for column heads and put explanatory notes below the bottom rule.
 - **Figures.** Put the title and notes below the image. In the artwork use a consistent sans-serif face, at least 6 pt after reduction. Make panel and axis labels bold, keep tick values upright and black, and use strokes from 0.5 to 2 pt.
-- **Word styles.** Set **Caption** to 12 pt and double spacing. Set **Bibliography** to double spacing with zero space before and after each entry. Keep its hanging indent. Check the final file after any Zotero refresh.
+- **Word styles.** The two caption styles set 12 pt text and double spacing automatically. Set **Bibliography** to double spacing with zero space before and after each entry. Keep its hanging indent. Check the final file after any Zotero refresh.
 
 ## Prepare the files
 

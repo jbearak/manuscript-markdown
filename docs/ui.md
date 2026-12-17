@@ -135,7 +135,7 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 | Export | **Export to Word** |
 | | **Export to Word with Template** |
 | | **Export to PDF** |
-| Settings | **Document** — title, author, timezone, hard line breaks, and caption titles and location |
+| Settings | **Document** — title, author, timezone, hard line breaks, and caption titles, locations and [style names](specification.md#styles-for-numbered-captions) |
 | | **Typography** — body, heading, and title typography; paragraph layout; blockquotes; callout labels; colors; and custom styles |
 | | **Tables** — fonts, widths, borders, number formatting, and source line-width limits |
 | | **Citations & Notes** — bibliography, CSL style, locale, citation placement, notes, bibliography indentation, and Zotero sync and push |

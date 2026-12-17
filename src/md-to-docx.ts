@@ -2562,8 +2562,8 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
 /**
  * The caption of a figure or a table, `kind`, of the label `label` and the
  * text `captionRuns`, as Word's Insert Caption writes one: a paragraph in
- * the Caption style, which a template gives or export adds (see
- * captionStyleAdded), with the caption's title, as Figure or Table, and its
+ * the selected custom style or Word’s Caption style, with the caption’s
+ * title, as Figure or Table, and its
  * number, in a SEQ field, numbered here in document order, figures and
  * tables apart, its result as Word would update it, in a bookmark a
  * cross-reference goes to, then the delimiter and the caption's text. A
@@ -2600,7 +2600,9 @@ function captionXml(kind: 'figure' | 'table', label: string, captionRuns: MdRun[
   const hasText = runs.some(run => run.type === 'math' || run.type === 'text' && isCaptionText(run.text));
   const separator = captionSeparator(titleDelim, hasText);
   const id = state.nextBookmarkId++;
-  return '<w:p><w:pPr><w:pStyle w:val="Caption"/>' + (location === 'top' ? '<w:keepNext/>' : '') + '</w:pPr>'
+  const style = kind === 'figure' ? state.captions.figCapStyle : state.captions.tblCapStyle;
+  const styleId = style ? customStyleId(style) : 'Caption';
+  return '<w:p><w:pPr><w:pStyle w:val="' + styleId + '"/>' + (location === 'top' ? '<w:keepNext/>' : '') + '</w:pPr>'
     + '<w:bookmarkStart w:id="' + id + '" w:name="' + name + '"/>'
     + '<w:r>' + wt(title + ' ') + '</w:r>'
     + '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
@@ -5181,6 +5183,14 @@ export async function convertMdToDocx(
     earlyWarnings.push('Bibliography "' + frontmatter.bibliography + '" not found' + fallback);
   }
 
+  const captions = captionOptions(frontmatter);
+  for (const [key, requested, resolved] of [
+    ['fig-cap-style', frontmatter.figCapStyle, captions.figCapStyle],
+    ['tbl-cap-style', frontmatter.tblCapStyle, captions.tblCapStyle],
+  ]) {
+    if (requested && !resolved) earlyWarnings.push(key + ' names an undefined style "' + requested + '". Using Caption.');
+  }
+
   // Detect custom style name collisions (e.g. 'my-heading' and 'my_heading' both → MsCustomMyHeading)
   if (frontmatter.styles && Object.keys(frontmatter.styles).length > 1) {
     const idToNames = new Map<string, string[]>();
@@ -5406,7 +5416,7 @@ export async function convertMdToDocx(
     noteNextRId: 1,
     footnoteCrossRefLabels: new Set(),
     nextBookmarkId: 0,
-    captions: captionOptions(frontmatter),
+    captions,
     figureNumber: 0,
     tableNumber: 0,
     captionBookmarks: new Set(),

@@ -282,6 +282,14 @@
         "title": "Table Caption Location"
       },
       {
+        "command": "manuscript-markdown.setFrontmatter.fig-cap-style",
+        "title": "Figure Caption Style"
+      },
+      {
+        "command": "manuscript-markdown.setFrontmatter.tbl-cap-style",
+        "title": "Table Caption Style"
+      },
+      {
         "command": "manuscript-markdown.setFrontmatter.font",
         "title": "Body Font"
       },
@@ -1096,6 +1104,16 @@
           "command": "manuscript-markdown.setFrontmatter.tbl-cap-location",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_captions@3"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.fig-cap-style",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "2_captions@4"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.tbl-cap-style",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "2_captions@5"
         }
       ],
       "markdown.frontmatter.typography": [

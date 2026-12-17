@@ -466,3 +466,83 @@ describe('figures in linear time', () => {
     }
   });
 });
+
+describe('named styles for automatic captions', () => {
+  const body = 'See @fig-map and @tbl-visits.\n\n![A **map**](map.png){#fig-map}\n\n| Site |\n| --- |\n| West |\n\n: Visits {#tbl-visits}\n';
+  const styles = 'styles:\n  figure-caption:\n    font-size: 13\n  table-caption:\n    line-spacing: double\n  legend:\n    font-style: bold\n';
+  const manuscript = (settings = '', defs = styles) => '---\n' + settings + defs + '---\n\n' + body;
+
+  it.each([
+    ['', 'MsCustomFigureCaption', 'MsCustomTableCaption'],
+    ['fig-cap-style: legend\ntbl-cap-style: figure-caption\nfig-cap-location: top\ntbl-cap-location: bottom\n', 'MsCustomLegend', 'MsCustomFigureCaption'],
+    ['fig-cap-style: legend\ntbl-cap-style: legend\n', 'MsCustomLegend', 'MsCustomLegend'],
+  ])('keeps caption styles, labels and references through Word with %s', async (settings, fig, tbl) => {
+    const md = manuscript(settings) + '\n<!-- style: legend -->\n\nOther text.\n\n<!-- /style -->\n';
+    const first = await exported(md);
+    // The fixture lives beside the source, outside import's media folder.
+    const again = (await imported(first.docx)).replace('media/map.png', 'map.png');
+    for (const result of [first, await exported(again, first.docx)]) {
+      expect(result.warnings).toEqual([]);
+      for (const [kind, id] of [['Figure', fig], ['Table', tbl]]) {
+        const caption = paragraphs(result.body).find(p => p.includes(' SEQ ' + kind + ' '));
+        expect(caption).toContain('<w:pStyle w:val="' + id + '"/>');
+        expect(result.styles).toContain('w:styleId="' + id + '"');
+      }
+      const back = await imported(result.docx);
+      expect(back).toContain('See @fig-map and @tbl-visits.');
+      expect(back).toContain('![A **map**]');
+      expect(back).toContain(': Visits {#tbl-visits}');
+      expect(back).toContain('<!-- style: legend -->');
+      expect(back.match(/<!-- style:/g)).toHaveLength(1);
+      expect(back.includes('fig-cap-style:')).toBe(!!settings);
+      expect(back.includes('tbl-cap-style:')).toBe(!!settings);
+    }
+  });
+
+  it('also accepts figured-caption and keeps the normal table fallback', async () => {
+    const result = await exported(manuscript('', 'styles:\n  figured-caption:\n    font-size: 10\n'));
+    expect(result.body).toContain('w:val="MsCustomFiguredCaption"');
+    expect(result.body).toContain('w:val="Caption"');
+    expect(await imported(result.docx)).toContain('![A **map**]');
+  });
+
+  it('warns for an undefined explicit style and preserves the requested name', async () => {
+    const result = await exported(manuscript('fig-cap-style: missing\n'));
+    expect(result.warnings.join(' ')).toContain('missing');
+    expect(result.body).toContain('w:val="Caption"');
+    expect(await imported(result.docx)).toContain('fig-cap-style: missing');
+  });
+
+  it('keeps references when an earlier style shares the caption’s Word ID', async () => {
+    const md = manuscript('', 'styles:\n  table_caption:\n    font-size: 14\n  table-caption:\n    font-size: 10\n');
+    const result = await exported(md);
+    expect(result.warnings.join(' ')).toContain('same Word style ID');
+    const back = await imported(result.docx);
+    expect(back).toContain('See @fig-map and @tbl-visits.');
+    expect(back).toContain(': Visits {#tbl-visits}');
+  });
+
+  it('keeps the style on a caption separated from its image in Word', async () => {
+    const first = await exported(manuscript('', styles).replace(/\| Site \|[\s\S]*/, ''));
+    const zip = await JSZip.loadAsync(first.docx);
+    const xml = first.document.replace(/<w:p\b[^>]*><w:pPr><w:pStyle w:val="MsCustomFigureCaption"/, match =>
+      '<w:p><w:r><w:t>Intervening text.</w:t></w:r></w:p>' + match);
+    zip.file('word/document.xml', xml);
+    const back = await imported(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back).toContain('Intervening text.');
+    expect(back).toContain('<!-- style: figure-caption -->');
+  });
+
+  it('keeps quoted explicit names even without captions and prefers figure-caption when both names exist', async () => {
+    const names = styles + '  figured-caption:\n    font-size: 10\n';
+    expect((await exported(manuscript('', names))).body).toContain('w:val="MsCustomFigureCaption"');
+    const md = '---\nfig-cap-style: "my legend"\nstyles:\n  my legend:\n    font-style: bold\n---\n\nText.\n';
+    expect(await imported((await exported(md)).docx)).toContain('fig-cap-style: my legend');
+  });
+
+  it('styles preview captions independently, including an override', () => {
+    const html = renderWithPlugin(manuscript('fig-cap-style: legend\n'));
+    expect(html).toMatch(/figcaption\s*\{[^}]*font-weight: bold/);
+    expect(html).toMatch(/\.manuscript-markdown-table-caption\s*\{[^}]*line-height: 2/);
+  });
+});

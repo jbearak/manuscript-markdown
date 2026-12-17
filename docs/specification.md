@@ -86,6 +86,8 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `bibliography-hanging-indent` | When `true` (default), bibliography entries use a hanging indent (0.5 inch) with single-line spacing regardless of document line spacing. Set to `false` to disable. |
 | `styles` | Custom paragraph style definitions. A YAML map of style names to property objects. See [Custom Styles](#custom-styles). |
 | `crossref` | The words of captions, as Quarto's keys indented under it: `fig-title`, the word before a figure's number (default `Figure`), `tbl-title`, a table's (default `Table`), and `title-delim`, what goes between the number and the caption's text (default `:`). Export reads no other key of Quarto's there. See [Figures](#figures) and [Table Captions](#table-captions). |
+| `fig-cap-style` | Name of a [custom style for numbered figures](#styles-for-numbered-captions). Defaults to `figure-caption` if defined, then `figured-caption`. |
+| `tbl-cap-style` | Name of a [custom style for numbered tables](#styles-for-numbered-captions). Defaults to `table-caption` if defined. |
 | `fig-cap-location` | Where a figure's caption goes: `bottom` (default) or `top`. See [Figures](#figures). |
 | `tbl-cap-location` | Where a table's caption goes: `top` (default) or `bottom`. See [Table Captions](#table-captions). |
 | `diagram-font` | The font of Mermaid diagrams' text in Word and PDF export, and in a preview that draws them as exported. Default: Calibri. See [Mermaid Diagrams](#mermaid-diagrams). |
@@ -455,9 +457,42 @@ styles:
 
 All properties are optional. Unspecified properties inherit from the Normal style.
 
+#### Styles for numbered captions
+
+Define `figure-caption` and `table-caption` under `styles:` to style automatically numbered captions in the preview, Word and PDF. Each is optional. A caption without a matching style uses the usual formatting, including Word’s **Caption** style on export. For figures, `figured-caption` also works if `figure-caption` is absent.
+
+```markdown
+---
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    spacing-before: 3
+  table-caption:
+    font-size: 12
+    font-style: bold
+    spacing-after: 3
+---
+
+See @fig-sites and @tbl-sites.
+
+![**Sites surveyed.** Each point marks one site.](sites.png){#fig-sites}
+
+| Site | Visits |
+| --- | ---: |
+| North | 18 |
+| South | 24 |
+
+: Visits by site {#tbl-sites}
+```
+
+Use your own image path. Custom captions inherit from Word’s **Normal** style. Set `line-spacing` and `paragraph-indent: none` in the style to override body spacing and indentation. The style applies to the whole caption, including the generated label and number. Use inline formatting for just part of the text, as in the figure title above. Leave the figure and table outside style fences so the exporter can recognize them.
+
+To use another name, set `fig-cap-style` or `tbl-cap-style` at the top level. For example, add `tbl-cap-style: figure-caption` to the YAML above to use the same style for both. An explicit name takes precedence. If you name an undefined style, Word export warns and uses **Caption** for that kind. Import preserves explicit settings and leaves inferred settings implicit.
+
 #### Figure and table captions in a working draft
 
-This example sets the manuscript in 12 pt at 1.15 spacing. Smaller, single-spaced captions stand apart from the body. The 3 pt gap keeps each caption close to its image or table, while 12 pt separates it from the surrounding text. These are draft choices, not journal requirements.
+For manually numbered, multi-paragraph legends, use ordinary style blocks. This example sets the manuscript in 12 pt at 1.15 spacing. Smaller, single-spaced captions stand apart from the body. The 3 pt gap keeps each caption close to its image or table, while 12 pt separates it from the surrounding text. These are draft choices, not journal requirements.
 
 Define the styles once in the parent manuscript (`paper.md`). The image gets its own style so the body’s space after a paragraph won’t push the caption away. Put the table title above the table and close the style fence before the header row.
 
@@ -825,7 +860,7 @@ A paragraph right after a table, of any format, that starts with a colon and whi
 
 A label is `tbl-` and the characters of a comment's ID, `[A-Za-z0-9_-]`, in braces of its own, with whitespace or nothing before it, and nothing after it. The caption's text is what's between the colon's whitespace and the label, formatted as any paragraph's, without the whitespace and line ends before the label. A space written as `&#32;` right after the colon's whitespace is the text's. The table and its caption are at the top level, not in a list, a quote, a note or a style block, and nothing is between them but blank lines, not even a directive, as `<!-- no-indent -->`, which then goes with the paragraph. In an HTML block of more than one table, the caption is the last table's, which it goes above, after the others.
 
-The preview shows the caption above the table, numbered in document order, apart from the figures, as `Table 1: Rates by region, 2010 to 2020`. Export writes Word the caption above the table, kept with it, as Word's Insert Caption writes one: a paragraph in the Caption style, with `Table `, a `SEQ Table` field for the number, then `: ` and the caption's text. The title and number are in a bookmark named for the label, as `tbl_rates`, as a figure's are (see [Figures](#figures)).
+The preview shows the caption above the table, numbered in document order, apart from the figures, as `Table 1: Rates by region, 2010 to 2020`. Export writes Word the caption above the table, kept with it, as Word's Insert Caption writes one: a paragraph in the [selected caption style](#styles-for-numbered-captions), with `Table `, a `SEQ Table` field for the number, then `: ` and the caption's text. The title and number are in a bookmark named for the label, as `tbl_rates`, as a figure's are (see [Figures](#figures)).
 
 `crossref:`'s `tbl-title` changes the title, and its `title-delim` the delimiter, which figures and tables share. Word numbers the fields of a `SEQ` identifier as one series, so where the figures' title and the tables' give one identifier, as `Exhibit` and `Exhibit`, the tables' fields are `SEQ Table`, or `SEQ Tbl` where the figures' are `SEQ Table`, and each shows its title still. `tbl-cap-location: bottom` puts each caption below its table, in the preview and in Word, though the Markdown keeps it after the table either way.
 
@@ -1033,7 +1068,7 @@ An image alone in its paragraph, with a label first in the attribute block after
 
 A label is `fig-` and the characters of a comment's ID, `[A-Za-z0-9_-]`. The block may also hold `width`, `height`, and `fig-alt="..."`, the image's alt text where the caption shouldn't be, as `fig-alt=""` for none. A figure's block ends at its first `}`, on its line, with no `{` before it, so a value in quotes writes a `}` as `&#125;` and a line end as `&#10;`; a `\"` in quotes is a `"`.
 
-The preview shows each figure with its caption, numbered in document order, as `Figure 1: Rates by region, 2010 to 2020`. Export writes Word the image's paragraph, kept with the next, and below it the caption Word's Insert Caption writes: a paragraph in the Caption style, with `Figure `, a `SEQ Figure` field for the number, which Word renumbers when fields update, then `: ` and the caption's text, formatted as in the brackets. The title and number are in a bookmark named for the label, as `fig_rates`, which a cross-reference in Word, as `@fig-rates`, points at (see [Cross-References](#cross-references)). Export adds Word's Caption style where the template has none, and keeps the template's where it has one. Where a label's bookmark name doesn't give the label back, as for `fig-a_b`, whose name `fig_a_b` reads as `fig-a-b`, the `MANUSCRIPT_CAPTION_LABELS_*` custom properties keep it.
+The preview shows each figure with its caption, numbered in document order, as `Figure 1: Rates by region, 2010 to 2020`. Export writes Word the image's paragraph, kept with the next, and below it the caption Word's Insert Caption writes: a paragraph in the [selected caption style](#styles-for-numbered-captions), with `Figure `, a `SEQ Figure` field for the number, which Word renumbers when fields update, then `: ` and the caption's text, formatted as in the brackets. The title and number are in a bookmark named for the label, as `fig_rates`, which a cross-reference in Word, as `@fig-rates`, points at (see [Cross-References](#cross-references)). Export adds Word's Caption style where the template has none, and keeps the template's where it has one. Where a label's bookmark name doesn't give the label back, as for `fig-a_b`, whose name `fig_a_b` reads as `fig-a-b`, the `MANUSCRIPT_CAPTION_LABELS_*` custom properties keep it.
 
 `crossref:` changes the title and the delimiter, and `fig-cap-location: top` puts each caption above its image, kept with it. A delimiter that ends in a space or tab, as `" — "`, takes no space after it, and a caption with no text, or whitespace alone, takes no delimiter, in the preview too.
 

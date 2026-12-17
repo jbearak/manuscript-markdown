@@ -4,7 +4,7 @@
 // is a figure, and a paragraph right after a table that starts with `: `
 // and ends with a `tbl-` label, as `: Caption {#tbl-x}`, is the table's
 // caption. Each is numbered in document order, figures and tables apart,
-// and Word gets its caption as a Caption paragraph with "Figure " or
+// and Word gets its caption in Caption or a named style, with "Figure " or
 // "Table " and a SEQ field, in a bookmark a cross-reference can point at
 // (see captionXml in md-to-docx.ts and readCaptions in converter.ts).
 //
@@ -205,6 +205,8 @@ export interface CaptionOptions {
   figTitle: string;
   tblTitle: string;
   titleDelim: string;
+  figCapStyle?: string;
+  tblCapStyle?: string;
   figCapLocation: CaptionLocation;
   tblCapLocation: CaptionLocation;
 }
@@ -214,7 +216,12 @@ export const DEFAULT_CAPTION_OPTIONS: Readonly<CaptionOptions> = { figTitle: 'Fi
 /** The caption options the frontmatter `fm` sets, Quarto's defaults for
  *  the rest */
 export function captionOptions(fm: Frontmatter | undefined): CaptionOptions {
+  // A misspelled explicit name falls back to Word's Caption style, never
+  // to another custom style. Resolve once per document, including in preview.
+  const defined = (name: string) => fm?.styles && Object.hasOwn(fm.styles, name) ? name : undefined;
   return {
+    figCapStyle: fm?.figCapStyle ? defined(fm.figCapStyle) : defined('figure-caption') ?? defined('figured-caption'),
+    tblCapStyle: fm?.tblCapStyle ? defined(fm.tblCapStyle) : defined('table-caption'),
     figTitle: fm?.crossref?.figTitle ?? DEFAULT_CAPTION_OPTIONS.figTitle,
     tblTitle: fm?.crossref?.tblTitle ?? DEFAULT_CAPTION_OPTIONS.tblTitle,
     titleDelim: fm?.crossref?.titleDelim ?? DEFAULT_CAPTION_OPTIONS.titleDelim,
