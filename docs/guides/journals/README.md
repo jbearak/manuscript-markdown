@@ -1,22 +1,21 @@
 # Prepare a journal submission
 
-Choose your **article type** before you format the paper. These guides cover initial research submissions. Each has a starter you can paste into a new manuscript, a citation style to try and checks for the files you’ll send. Follow the linked journal instructions if they differ from a starter.
+Find your journal below and check the limits for your article type. Each guide lists the manuscript and abstract lengths and how many tables and figures you can include.
 
-| Journal | Start here if you need to… |
-| --- | --- |
-| [American Economic Review (AER)](aer.md) | Prepare an anonymous economics paper and separate title and disclosure PDFs |
-| [American Journal of Public Health (AJPH)](ajph.md) | Turn a research abstract into a public health argument |
-| [American Political Science Review (APSR)](apsr.md) | Count displays, anonymize the evidence and organize appendices |
-| [American Sociological Review (ASR)](asr.md) | Count notes and references, separate the abstract and mark display positions |
-| [Contraception](contraception.md) | Separate the main finding from its practical implications |
-| [Demography](demography.md) | Write highlights, move displays behind the references and separate the appendix |
-| [Journal of the Royal Statistical Society Series A (statistics)](jrssa.md) | Describe a statistical contribution and document reproducibility |
-| [Perspectives on Sexual and Reproductive Health](perspectives.md) | Prepare a structured abstract, author materials and end displays |
-| [Physical Review Letters (physics)](prl.md) | Budget for equations and defend the case for a Letter |
-| [Proceedings of the National Academy of Sciences (PNAS)](pnas.md) | Write a significance statement for scientists outside your field |
-| [Science](science.md) | Assemble one main Word file and keep supplementary citations in sequence |
-| [Studies in Family Planning (Studies)](studies.md) | Choose between an article and a report and prepare an anonymous copy |
-| [The Economic Journal (economics)](economic-journal.md) | Combine the paper and referee appendices in one PDF |
+The guides include Markdown starters, citation settings and checklists for initial submission. Follow the linked journal instructions if they differ from the guide.
+
+- [American Economic Review (AER)](aer.md)
+- [American Journal of Public Health (AJPH)](ajph.md)
+- [American Political Science Review (APSR)](apsr.md)
+- [American Sociological Review (ASR)](asr.md)
+- [Contraception](contraception.md)
+- [Demography](demography.md)
+- [Journal of the Royal Statistical Society Series A](jrssa.md)
+- [Perspectives on Sexual and Reproductive Health](perspectives.md)
+- [Physical Review Letters](prl.md)
+- [Proceedings of the National Academy of Sciences (PNAS)](pnas.md)
+- [Science](science.md)
+- [Studies in Family Planning](studies.md)
 
 ## Try a starter
 
@@ -44,7 +43,7 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 | First citation in the example | Starter | Style source |
 | --- | --- | --- |
 | (Rivera, 2025) | Demography | Bundled APA |
-| (Rivera 2025) | Studies, AER, The Economic Journal | Bundled Chicago author–date |
+| (Rivera 2025) | AER, Studies in Family Planning | Bundled Chicago author–date |
 | (Rivera 2025) | ASR | Bundled ASA |
 | (Rivera 2025) | APSR | Bundled APSA |
 | Superscript 1 | AJPH | Bundled AMA |

@@ -4,7 +4,7 @@ Make a two-file paper, check a citation, then refer to a table by name. You can 
 
 Already collecting sources in Zotero? [Export your collection and keep the bibliography up to date](bibliographies.md).
 
-Writing for a particular journal? [Choose a submission guide](journals/README.md) for a starter, citation settings and a checklist of files to prepare.
+See [your journal’s submission guide](journals/README.md) for length limits, a manuscript starter, citation settings and a checklist of files to prepare.
 
 ## Document Structure
 

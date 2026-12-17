@@ -1,6 +1,8 @@
 # Figures and tables for a journal submission
 
-[Choose a journal](README.md) · [Caption settings](../../specification.md#styles-for-numbered-captions) · [External data](../../embedded-tables.md)
+[Journal guides and limits](README.md) · [Caption settings](../../specification.md#styles-for-numbered-captions) · [External data](../../embedded-tables.md)
+
+Check your journal’s limits before you lay out the results. A limit of four tables and figures combined allows, for example, three tables and one figure.
 
 Use a labeled image and a Markdown table when you want Word to number them and update references as you move them. If your analysis produces a spreadsheet, first decide whether you need [a live data source or an automatic table number](#bring-in-results-from-another-file).
 

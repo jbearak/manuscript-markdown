@@ -1,12 +1,17 @@
 # Science
 
-[All journals and sample bibliography](README.md) · [Science initial manuscript instructions](https://www.science.org/content/page/instructions-preparing-initial-manuscript)
+[All journals and sample bibliography](README.md) · [Science article types and limits](https://www.science.org/content/page/science-information-authors) · [Science initial manuscript instructions](https://www.science.org/content/page/instructions-preparing-initial-manuscript)
 
-For a **Research Article**, prepare one main DOCX containing the figures and tables. Keep supplementary material separate for upload. Use single spacing and US Letter pages. Check the article-type limits in the instructions before you choose how much detail to move to the supplement.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Research Article | Up to 3,000 words of main text | Up to 125 words | 3–5 combined |
+| Research Article, extended online format | Up to 6,000 words of main text | Up to 125 words | Up to 6 combined, including videos |
+
+Science allows the extended format for only a few articles. Explain in the cover letter why you need the extra space. For either format, put Materials and Methods in the supplementary material.
 
 ## Build the main file
 
-Keep the title within 96 characters including spaces. Write a single abstract paragraph of at most 125 words, without citations or abbreviations. The starter uses the bundled `science` style. Type the author list in the body so that it appears on the first page.
+Prepare one main DOCX containing the figures and tables. Keep supplementary material separate for upload. Use US Letter pages. Keep the title within 96 characters including spaces. Write a single abstract paragraph without citations or abbreviations. The starter uses the bundled `science` style. Type the author list in the body so that it appears on the first page.
 
 Science recommends Times New Roman and specifies single spacing throughout, including captions, tables and references. The first three heading levels use bold, bold italic and italic. Start main sections with `#`. The 12 pt sizes and horizontal row separators are draft choices. The opening title is a bold paragraph, so it uses the body size. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 

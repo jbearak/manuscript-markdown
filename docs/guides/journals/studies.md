@@ -1,14 +1,19 @@
-# Studies in Family Planning (Studies)
+# Studies in Family Planning
 
 [All journals and sample bibliography](README.md) · [Wiley author guidelines](https://onlinelibrary.wiley.com/page/journal/17284465/homepage/forauthors.html) · [Submit to Studies](https://authors.wiley.com/journal/SIFP)
 
-Choose an **Original Research Article** for a full research question and analysis, typically 5,000–9,000 words. A **Report** generally stays within 5,000 words and can focus on a single finding, program implication or methodological problem. These are typical lengths. Data Articles have their own instructions.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Original Research Article | Typically 5,000–9,000 words | No word limit stated | No separate limit stated |
+| Report | Typically up to 5,000 words | No word limit stated | No separate limit stated |
+
+Wiley’s free-format guidelines require an abstract and a legend for every table and figure. Data Articles have their own instructions.
 
 ## Write the anonymous draft first
 
 The journal uses double-anonymized review. Put author details on a separate title page and keep them out of the manuscript sent to reviewers. This starter uses bundled Chicago author–date for drafting. Check the final references against the journal’s current guidance.
 
-Studies accepts free-format initial submissions. The 12 pt body, double spacing, heading weights and 10 pt tables are draft choices. Supply a legend for every figure and table and check readability at the size reviewers will see. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+The 12 pt body, double spacing, heading weights and 10 pt tables are draft choices. Check readability at the size reviewers will see. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
 Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
 

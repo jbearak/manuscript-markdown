@@ -2,9 +2,14 @@
 
 [All journals and sample bibliography](README.md) · [Instructions to authors](https://academic.oup.com/EJ/pages/General_Instructions)
 
-For an **original article**, assemble one PDF with the main text and all appendices for referees. Keep the cover letter and any prior reports outside it. Include the authors’ names and identify one corresponding author in the paper.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Regular article | No word limit stated | Up to 100 words at acceptance | No separate limit stated |
+| Short paper | Under 6,000 words | Up to 100 words at acceptance | Up to 5 exhibits combined |
 
-Submitting to [American Economic Review](aer.md) instead? Its review copy is anonymous and its in-paper appendices go before the references.
+The [Guide for Accepted Authors](https://ejdataeditor.github.io/Guide-for-Accepted-Authors.pdf#page=3) gives the abstract limit. The initial submission instructions give no separate abstract limit. If you choose the short format, identify the submission as a short, self-contained paper.
+
+Assemble one PDF with the main text and all appendices for referees. Keep the cover letter and any prior reports outside it. Include the authors’ names and identify one corresponding author in the paper.
 
 ## Build a single referee copy
 
