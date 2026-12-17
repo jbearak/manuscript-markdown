@@ -30,7 +30,7 @@ import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, CaptionNumbering, captionOptions, captionSeparator, citedFigureAlt, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionLabel, type CaptionOptions, type FigureAttributes } from '../captions';
 import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
 import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
-import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatter';
+import { blockListAfter, parseFrontmatter, type ColorScheme, type Frontmatter } from '../frontmatter';
 import { styleFence } from '../style-fence';
 import { htmlBlockKind } from '../html-blocks';
 import { extractHtmlTables } from '../html-table-parser';
@@ -91,6 +91,7 @@ function resolvedChanges(markup: PreviewMarkup | undefined): ChangeResolution | 
 interface PreviewEnvironment {
   /** The words and separator a caption shows, and where it goes (see captions.ts) */
   captions?: CaptionOptions;
+  declaredStyles?: Frontmatter['styles'];
   calloutLabels?: boolean;
   colorScheme?: ColorScheme;
   currentDocument?: string | { fsPath?: unknown };
@@ -2542,7 +2543,7 @@ function mermaidFigureTokens(state: StateCore, fence: Token): CaptionLabel & { l
 }
 
 function captionsRule(state: StateCore): void {
-  const options = getPreviewEnvironment(state).captions ?? DEFAULT_CAPTION_OPTIONS;
+  const { captions: options = DEFAULT_CAPTION_OPTIONS, declaredStyles } = getPreviewEnvironment(state);
   const tokens = state.tokens;
   // Only build a new sequence when a figure or caption changes the
   // order. Copy the unchanged spans once, keeping all indices in the
@@ -2553,6 +2554,7 @@ function captionsRule(state: StateCore): void {
     while (copied < end) out.push(tokens[copied++]);
   };
   let styleDepth = 0;
+  let styledImage = false;
   const numbering = new CaptionNumbering(options);
   // Where the last table at the top level starts, in no style block, while
   // nothing has come after it, and in an HTML block, where the line of its
@@ -2584,9 +2586,15 @@ function captionsRule(state: StateCore): void {
     if (token.type === 'html_block' && token.level === 0) {
       const content = token.content || '';
       const fence = styleFence(content);
-      if (fence?.kind === 'open') styleDepth++;
-      else if (fence?.kind === 'close') styleDepth = Math.max(0, styleDepth - 1);
-      else if (styleDepth === 0 && /<table[\s>]/i.test(content) && htmlBlockKind(content) === 'tables') {
+      if (fence?.kind === 'open') {
+        styleDepth++;
+        // Tables and diagrams are excluded at parse time. An image gets
+        // a caption unless Word actually applies the style directive.
+        if (!declaredStyles || declaredStyles[fence.style]) styledImage = true;
+      } else if (fence?.kind === 'close') {
+        styleDepth = Math.max(0, styleDepth - 1);
+        if (!styleDepth) styledImage = false;
+      } else if (styleDepth === 0 && /<table[\s>]/i.test(content) && htmlBlockKind(content) === 'tables') {
         const shown = extractHtmlTables(content).filter(meta => meta.rows.length > 0);
         const last = shown[shown.length - 1];
         if (last.embedIdx === undefined) {
@@ -2624,7 +2632,7 @@ function captionsRule(state: StateCore): void {
       copied = i + 1;
       continue;
     }
-    if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styleDepth > 0) continue;
+    if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || styledImage) continue;
     const inline = tokens[i + 1];
     const table = afterTable !== undefined && inline?.type === 'inline' && tokens[i + 2]?.type === 'paragraph_close'
       ? tableCaptionTokens(inline.content, inline.children ?? []) : undefined;
@@ -2893,6 +2901,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     const env = getPreviewEnvironment(state);
     env.calloutLabels = metadata.calloutLabels ?? true;
     env.captions = captionOptions(metadata);
+    env.declaredStyles = metadata.styles;
     env.diagramFont = metadata.diagramFont;
     env.colorScheme = metadata.colors || defaultScheme;
     md.set({ breaks: metadata.breaks ?? false });

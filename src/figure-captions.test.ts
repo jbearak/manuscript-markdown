@@ -238,6 +238,19 @@ describe('exporting a figure', () => {
     expect((await extractZoteroCitations(docx)).map(c => c.plainCitation)).toEqual(['[1]']);
   });
 
+  it('counts a figure when export ignores an undeclared style directive', async () => {
+    const source = [
+      '---\ncsl: ieee\nstyles:\n  declared: Caption\n---',
+      '<!-- style: unknown -->', '![Map [@a]](map.png){#fig-x}', '<!-- /style -->', 'Text [@b].',
+    ].join('\n\n');
+    const bibtex = '@book{a,title={First}}\n@book{b,title={Second}}';
+    const { docx, warnings } = await convertMdToDocx(source, { sourceDir: dir, bibtex });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('not declared');
+    expect((await extractZoteroCitations(docx)).map(c => c.plainCitation)).toEqual(['[1]', '[2]']);
+    expect(renderWithPlugin(source)).toContain('<figcaption>Figure 1: Map ');
+  });
+
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
     const { body, warnings } = await exported('![A *b* [@key, p. 3] {>>@me | note<<} {++ins++} {--del--} {~~old~>new~~} {==hl==}{>>c<<} [^n] {#1}r{/1}{#1>>body<<} x\\\ny](map.png){#fig-x}\n\n[^n]: Note.\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;

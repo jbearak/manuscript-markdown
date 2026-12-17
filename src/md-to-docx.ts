@@ -2072,7 +2072,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   }
   if (run.diagram) return diagramRunXml(run, run.diagram, state);
   const src = run.imageSrc || '';
-  const alt = (state.captionedImages.has(run) ? run.figure?.alt : undefined) ?? run.imageAlt ?? '';
+  const alt = (run.figure && state.captionedImages.has(run) ? run.figure.alt : undefined) ?? run.imageAlt ?? '';
   const syntax = run.imageSyntax || 'md';
   const media = imageMedia(src, state, options);
   if (typeof media === 'string') {
@@ -4506,7 +4506,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       const table = () => {
         // Generate fields in reading order too, including missing-key notes.
         const caption = () => token.tableCaption ? captionXml('table', token.tableCaption, token.tableCaption.runs, state, options, bibEntries, citeprocEngine) : '';
-        const above = state.captions.tblCapLocation === 'top' ? caption() : '';
+        const above = token.tableCaption && state.captions.tblCapLocation === 'top' ? caption() : '';
         const xml = generateTable(token, state, options, bibEntries, citeprocEngine);
         recordTableIdentity(token, xml, state, '');
         if (above) return above + xml;
@@ -4795,6 +4795,7 @@ function runsCite(runs: MdRun[] | undefined): boolean {
 
 interface CitationScan {
   tblCapLocation?: CaptionOptions['tblCapLocation'];
+  styles?: Frontmatter['styles'];
   inNoteBody?: boolean;
   hasDrawing?: (image: MdRun) => boolean;
 }
@@ -4805,7 +4806,9 @@ interface CitationScan {
 function* citationRuns(tokens: MdToken[], scan: CitationScan = {}): Generator<MdRun[]> {
   const context: Pick<DocxGenState, 'activeCustomStyle' | 'inNoteBody'> = { inNoteBody: !!scan.inNoteBody };
   for (const token of tokens) {
-    if (token.customStyleOpen) context.activeCustomStyle = token.customStyleOpen;
+    // An undeclared style is ignored when the document lists its styles
+    // (see generateDocumentXml), so an image there can still be a figure.
+    if (token.customStyleOpen && (!scan.styles || scan.styles[token.customStyleOpen])) context.activeCustomStyle = token.customStyleOpen;
     if (token.customStyleClose) context.activeCustomStyle = undefined;
     yield token.runs;
     const image = figureImageOf(token, context);
@@ -4848,7 +4851,7 @@ export function hasCitations(source: string): boolean {
   const { cleaned, definitions } = extractFootnoteDefinitions(body);
   const tokens = parseMd(preprocessGridTables(cleaned));
   promoteCitingDiagrams(tokens, metadata.diagramFont);
-  for (const runs of citationRuns(tokens)) if (runsCite(runs)) return true;
+  for (const runs of citationRuns(tokens, metadata)) if (runsCite(runs)) return true;
   for (const note of definitions.values()) {
     const noteTokens = parseMd(preprocessGridTables(note), undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true);
     for (const runs of citationRuns(noteTokens, { inNoteBody: true })) if (runsCite(runs)) return true;
@@ -4990,12 +4993,11 @@ export function citationKeysAsExported(
   }
   const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false);
   promoteCitingDiagrams(tokens, frontmatter.diagramFont);
-  const captions = captionOptions(frontmatter);
   const missingKeys = new Set<string>();
-  for (const item of reachedIn(tokens, captions)) {
+  for (const item of reachedIn(tokens, frontmatter)) {
     if ('keys' in item) for (const key of item.keys) if (!bibEntries.has(key)) missingKeys.add(key);
   }
-  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries, captions).citedKeys, missingKeys: [...missingKeys] };
+  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries, frontmatter).citedKeys, missingKeys: [...missingKeys] };
 }
 
 /** The lines of `body`, a document's body after its frontmatter, that are
@@ -5504,6 +5506,7 @@ export async function convertMdToDocx(
   // the order generateRuns reaches them (see prescanCitations)
   const prescan = prescanCitations(tokens, footnoteDefs, bibEntries, {
     tblCapLocation: captions.tblCapLocation,
+    styles: frontmatter.styles,
     hasDrawing: image => !!image.diagram || typeof imageMedia(image.imageSrc ?? '', state, options) !== 'string',
   });
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
