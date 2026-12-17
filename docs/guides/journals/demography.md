@@ -10,6 +10,8 @@ Write three to five highlights as complete sentences, each at most 85 characters
 
 The journal specifies 12 pt text, double spacing and three heading levels. The YAML sets those headings to 14 pt bold, 12 pt bold and 12 pt italic. Setting the table size explicitly keeps it at 12 pt. Times New Roman and the bold document title are draft choices. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Population change across regions
@@ -60,7 +62,11 @@ Define the population at risk and the observation period.
 
 # Results
 
-Compare the regions in @tbl-regions.
+The population at risk differs by region (@tbl-regions). Migration rates are higher in the South (@fig-migration).
+
+Set @tbl-regions about here.
+
+Set @fig-migration about here.
 
 # Discussion
 
@@ -70,12 +76,16 @@ Explain which demographic process could account for the difference.
 
 <!-- references -->
 
-| Region | Estimate |
-| --- | ---: |
-| North | 12 |
-| South | 18 |
+| Region | Residents | Migrants |
+| --- | ---: | ---: |
+| North | 2000 | 24 |
+| South | 3000 | 54 |
 
-: Regional estimates {#tbl-regions}
+: Residents and migrants by region {#tbl-regions}
+
+Note: Rates use the population at the start of the year.
+
+![Migration rates. A denotes the North and B the South. Rates are per 1,000 residents.](comparison.svg){#fig-migration width=4in fig-alt="The migration rate is 12 per 1,000 in the North and 18 in the South."}
 ```
 
 ## Finish the tables and figures

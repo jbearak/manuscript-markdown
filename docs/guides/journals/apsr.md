@@ -8,6 +8,8 @@ Use the **Research Article** track for a general political science contribution.
 
 Include tables, figures and footnotes in the published text when counting. Exclude the reference list and supplemental material. Replace the count in the starter after the last edit. The bundled APSA style formats citations. The fonts, weights, double spacing and table rules below are drafting choices.
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Local information and participation in elections
@@ -24,6 +26,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 **Word count:** Replace with the final count.
@@ -46,7 +60,18 @@ Explain the case selection, measurement and sources of uncertainty.
 
 # Results
 
-Distinguish planned analyses from exploratory comparisons.
+The two districts differed in electorate size (@tbl-sample) and meeting attendance (@fig-participation).
+
+| District | Precincts | Voters |
+| --- | ---: | ---: |
+| A | 8 | 960 |
+| B | 10 | 1250 |
+
+: Sample composition by district {#tbl-sample}
+
+Note: Voters are counted once in their home precinct.
+
+![**Meeting attendance.** Bars show the mean number of attendees per meeting in two districts.](comparison.svg){#fig-participation width=4in fig-alt="Meetings averaged 12 attendees in district A and 18 in district B."}
 
 # Discussion
 

@@ -8,6 +8,8 @@ For an **Article**, count the text, references and footnotes toward the 15,000-w
 
 ASR specifies 12 pt Times New Roman, double spacing throughout and margins of at least one inch. Remove page numbers because the submission system adds them. The starter uses the bundled ASA style. Heading weights and horizontal table rules are drafting choices.
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Neighborhood networks and access to services
@@ -24,6 +26,18 @@ table-font-size: 12
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 12
+    line-spacing: double
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 12
+    font-style: bold
+    line-spacing: double
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 Explain what a comparison across neighborhoods can reveal about social ties [@rivera2025].
@@ -38,9 +52,11 @@ Define the unit of analysis and how ties were measured.
 
 # Results
 
-Compare the groups in @tbl-ties.
+The northern neighborhood has more ties per household (@tbl-ties) but fewer monthly contacts (@fig-ties).
 
 Insert @tbl-ties here.
+
+Insert @fig-ties here.
 
 # Discussion
 
@@ -58,13 +74,15 @@ Explain which interpretation the evidence supports.
 : Household networks by neighborhood {#tbl-ties}
 
 Note: Replace the example counts and define a tie.
+
+![**Median monthly contacts.** A and B represent the northern and southern neighborhoods.](comparison.svg){#fig-ties width=4in fig-alt="Median monthly contacts are 12 in the north and 18 in the south."}
 ```
 
 ## Finish in Word
 
-- Check the placement marker in the text and the numbered table after the references. Give rows and columns descriptive headings. Use a general note under the table and lowercase letters for notes tied to cells. Give each figure a caption. Keep displays in order of first mention.
+- Check both placement markers in the text and the numbered table and figure after the references. Give rows and columns descriptive headings. Use a general note under the table and lowercase letters for notes tied to cells. Give each figure a caption. Keep displays in order of first mention.
 - If using notes, prepare the separate **NOTES** section before **REFERENCES** and keep each note within 100 words. Ordinary Markdown footnotes export as Word notes. Check their placement in the submission copy.
-- Check [Caption and Bibliography](README.md#choose-how-to-style-captions) in Word. Set both to 12 pt Times New Roman and double spacing. Check notes too. Letter and title any appendices after the displays.
+- The [caption styles](README.md#choose-how-to-style-captions) use double-spaced 12 pt Times New Roman. Match the **Bibliography** style to them in Word. Check notes too. Letter and title any appendices after the displays.
 
 ## Upload separately
 

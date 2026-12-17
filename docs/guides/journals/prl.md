@@ -10,6 +10,8 @@ Build a short argument around one finding. This example uses a display equation 
 
 The single-spaced 12 pt draft with 10 pt tables is for editing. It won’t reproduce the journal’s two-column layout or determine the APS length count. Check labels in the artwork at the intended column width. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Scaling of a relaxation time near a transition
@@ -26,6 +28,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 Author names and affiliations
@@ -43,7 +57,16 @@ $$
 
 Here $L$ is the system size and $z$ is the dynamic exponent.
 
-Describe the test, uncertainty and competing explanation.
+The two sizes in @tbl-sizes have equal numbers of runs. Relaxation takes 50% longer in the larger system (@fig-relax).
+
+| System | Length (nm) | Runs |
+| --- | ---: | ---: |
+| A | 20 | 100 |
+| B | 30 | 100 |
+
+: System sizes and sampling {#tbl-sizes}
+
+![**Relaxation times.** A and B denote the 20 nm and 30 nm systems, respectively. Times are in milliseconds.](comparison.svg){#fig-relax width=4in fig-alt="Relaxation takes 12 ms for system A and 18 ms for system B."}
 
 Explain what the observation implies beyond this system.
 

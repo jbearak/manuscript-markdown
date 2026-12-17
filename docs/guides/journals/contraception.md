@@ -10,6 +10,8 @@ The conclusion answers the study question. The implication explains what that an
 
 The font, sizes, weights, double spacing and table rules below are draft choices. Check the journal’s current preparation instructions before submission. Keep units in the column headings and explain abbreviations beneath each table. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Comparing two measures of contraceptive access
@@ -26,6 +28,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 # Abstract
@@ -52,7 +66,18 @@ Define the eligible population and how missing responses were handled.
 
 # Results
 
-Give the numerator and denominator behind each percentage.
+Follow-up was more complete in area A (@tbl-followup), where the median distance to services was shorter (@fig-distance).
+
+| Area | Enrolled | Reached |
+| --- | ---: | ---: |
+| A | 125 | 112 |
+| B | 140 | 120 |
+
+: Follow-up by area {#tbl-followup}
+
+Note: Reached denotes a completed follow-up interview.
+
+![**Distance to services.** Bars show median travel distance in kilometers for two areas.](comparison.svg){#fig-distance width=4in fig-alt="Median travel distance is 12 km in area A and 18 km in area B."}
 
 # Discussion
 

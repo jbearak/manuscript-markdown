@@ -10,6 +10,8 @@ Use up to 250 words for the abstract and 120 for the separate significance state
 
 PNAS accepts flexible formatting at first submission. The font, sizes, weights, spacing and rules below are draft choices. Put a short title above each editable table and notes below it. Avoid splitting a table into lettered parts. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: A common measure for comparing sites
@@ -26,6 +28,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 10
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 10
+    font-style: bold
+    line-spacing: single
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 Authors and affiliations go here.
@@ -48,7 +62,18 @@ Identify the gap in previous comparisons [@rivera2025].
 
 # Results
 
-Show the principal test.
+The sites differed in their mean readings (@fig-measure) and the variability of those readings (@tbl-precision).
+
+| Site | Replicates | Standard deviation (mm) |
+| --- | ---: | ---: |
+| A | 30 | 1.8 |
+| B | 30 | 2.4 |
+
+: Measurement precision by site {#tbl-precision}
+
+Values describe variation across replicates.
+
+![**Mean readings at two sites.** Bars show means in millimeters from 30 independent observations per site.](comparison.svg){#fig-measure width=4in fig-alt="The mean reading is 12 mm at site A and 18 mm at site B."}
 
 # Discussion
 

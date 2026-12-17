@@ -10,6 +10,8 @@ Use the bundled AMA style, the [parent of the AJPH citation style](https://githu
 
 The typography and table settings below are drafting choices. Check AJPH’s current instructions for your category before keeping the 12 pt body, double spacing or smaller tables. Inspect any required separate title and figure files as well as the main document. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
+Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
+
 ```markdown
 ---
 title: Access to community services in three cities
@@ -26,6 +28,18 @@ table-font-size: 10
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 12
+    line-spacing: double
+    paragraph-indent: none
+    spacing-before: 3
+  table-caption:
+    font-size: 12
+    font-style: bold
+    line-spacing: double
+    paragraph-indent: none
+    spacing-after: 3
 ---
 
 # Abstract
@@ -48,7 +62,7 @@ Describe sampling, measures, analysis and oversight.
 
 # Results
 
-Give denominators for each comparison.
+Service coverage ranged from 70% to 80% across cities (@tbl-coverage). In Central, waits differed by district (@fig-wait).
 
 # Discussion
 
@@ -61,6 +75,18 @@ Connect the finding to a specific decision.
 # References
 
 <!-- references -->
+
+| City | Eligible residents | Residents served |
+| --- | ---: | ---: |
+| East | 250 | 175 |
+| West | 300 | 210 |
+| Central | 200 | 160 |
+
+: Service coverage by city {#tbl-coverage}
+
+Note: Each resident counts once during the study period.
+
+![**Waiting times.** Bars show median days to an appointment in two districts.](comparison.svg){#fig-wait width=4in fig-alt="District A has a median wait of 12 days and district B has 18 days."}
 ```
 
 ## Check the handoff
