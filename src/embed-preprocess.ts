@@ -84,7 +84,8 @@ export interface EmbedResolver {
   /** The file's bytes, or null where it can't be read, but throws an error
    *  whose code is EFBIG, as readRegularFileSync's, for a file larger than
    *  `maxBytes`, which it doesn't read. For a Markdown section, `target`
-   *  is its real path when known. Nested paths still use `absolutePath`. */
+   *  is its real path for watching edits and finding unsaved text. Nested
+   *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
 }
@@ -593,9 +594,18 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
 }
 
 function fileIdentity(path: string): string | undefined {
-  // The native lookup also returns the spelling on disk on case-insensitive volumes.
-  try { return realpathSync.native(path); }
-  catch { return undefined; } // virtual files, or a file the resolver will report missing
+  let target: string | undefined;
+  try {
+    // Native realpath gives the spelling on disk, but can turn a mapped
+    // Windows drive into a UNC path. In that case keep the drive letter
+    // while still resolving links before the network and format checks.
+    target = realpathSync.native(path);
+    if (isForeignNetworkPath(target, path)) target = realpathSync(path);
+  } catch {
+    // Missing or virtual file. If only the second lookup failed, keep
+    // the native path for the network check.
+  }
+  return target;
 }
 
 /**

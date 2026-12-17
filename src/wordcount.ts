@@ -418,10 +418,11 @@ export class WordCountController {
           // its old path in place of the missing file.
           const target = real ?? previous?.target ?? file;
           const section = sections.get(target) ?? { target, paths: new Set<string>() };
-          // No watcher covered a new outside-workspace path while inactive.
+          // Only reuse a newly tracked file's cached bytes when a workspace
+          // watcher covered that exact path while the paper was inactive.
+          // A missing target may have been deleted through another name.
           if (!section.paths.has(file) && !previous?.paths.has(file)
-            && (!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))
-              || (target !== file && !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(target))))) {
+            && (real !== file || !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file)))) {
             this.embedFiles.invalidate(file);
           }
           section.paths.add(file);

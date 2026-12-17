@@ -893,12 +893,15 @@ describe('WordCountController', () => {
     controller.dispose();
   });
 
-  it('picks up external edits made while a standalone paper was inactive, even on a quick switch back', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'word-count-'));
+  const switchCases = process.platform === 'win32' ? ['standalone file'] : ['standalone file', 'workspace symlink'];
+  it.each(switchCases)('picks up external edits while inactive on a quick switch back to a %s', kind => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-')));
     const file = join(dir, 'part.md');
     writeFileSync(file, 'One.');
+    const include = kind === 'workspace symlink' ? join(dir, 'link.md') : file;
+    if (include !== file) symlinkSync(file, include);
     const { controller, item, editor, refresh } = setup({
-      text: '<!-- include: "' + file + '" -->', singleFile: true, embedFiles: createEmbedFileCache(),
+      text: '<!-- include: "' + include + '" -->', singleFile: kind === 'standalone file', embedFiles: createEmbedFileCache(),
     });
     const vscode = require('vscode');
     try {
@@ -909,6 +912,12 @@ describe('WordCountController', () => {
       vscode.window.activeTextEditor = editor;
       refresh();
       expect(item.text).toBe('$(book) 2 words');
+      vscode.window.activeTextEditor = undefined;
+      refresh();
+      unlinkSync(file);
+      vscode.window.activeTextEditor = editor;
+      refresh();
+      expect(item.text).toBe('$(book) 0 words');
     } finally {
       controller.dispose();
       rmSync(dir, { recursive: true, force: true });
