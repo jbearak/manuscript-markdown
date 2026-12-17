@@ -6,7 +6,7 @@ Start with a copy of a Word document or a blank file. By the end of Part 1 you鈥
 2. [Make it your own](#part-2-making-it-your-own) 路 [Fonts](#customizing-fonts) 路 [Word wrap](#word-wrap) 路 [Import and export options](#importing-and-exporting)
 3. [Go deeper](#part-3-going-deeper) 路 [Version history](#keeping-a-version-history-with-git) 路 [Annotation syntax](#annotation-syntax)
 
-Already have a returned draft? [Compare it with your working copy](guides/review.md#bring-back-a-reviewers-copy).
+Already have a returned draft? [Compare it with the draft you sent](guides/review.md#bring-back-a-reviewers-copy).
 
 ---
 
