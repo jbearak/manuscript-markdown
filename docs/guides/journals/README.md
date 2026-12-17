@@ -16,7 +16,6 @@ The guides include Markdown starters, citation settings and checklists for initi
 - [Proceedings of the National Academy of Sciences (PNAS)](pnas.md)
 - [Science](science.md)
 - [Studies in Family Planning](studies.md)
-- [The Economic Journal](economic-journal.md)
 
 ## Try a starter
 
@@ -44,7 +43,7 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 | First citation in the example | Starter | Style source |
 | --- | --- | --- |
 | (Rivera, 2025) | Demography | Bundled APA |
-| (Rivera 2025) | Studies, AER, The Economic Journal | Bundled Chicago author–date |
+| (Rivera 2025) | AER, Studies in Family Planning | Bundled Chicago author–date |
 | (Rivera 2025) | ASR | Bundled ASA |
 | (Rivera 2025) | APSR | Bundled APSA |
 | Superscript 1 | AJPH | Bundled AMA |

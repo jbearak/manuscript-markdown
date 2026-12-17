@@ -10,13 +10,14 @@ const files = readdirSync(guides)
   .filter(file => file.endsWith('.md') && file !== 'README.md' && file !== 'figures-and-tables.md')
   .sort();
 
-test('the journal index lists each guide once, by name only, in alphabetical order', () => {
+test('the journal index links each journal name to its guide in alphabetical order', () => {
   const intro = readFileSync(join(guides, 'README.md'), 'utf8').split(/^## /m)[0];
   const { document } = parseHTML(markdown.render(intro));
   const entries = [...document.querySelectorAll('li')].map(item => [
     item.textContent.trim(), item.querySelector('a')?.getAttribute('href'),
   ]);
-  const expected = files.map(file => {
+  // The Economic Journal guide remains available by direct link.
+  const expected = files.filter(file => file !== 'economic-journal.md').map(file => {
     const title = readFileSync(join(guides, file), 'utf8').split('\n')[0].replace(/^# /, '').trim();
     return [title, file];
   });
