@@ -734,6 +734,44 @@ describe('CSL file path resolution', () => {
     expect(result.warnings.length).toBe(0);
     expect(result.docx).toBeDefined();
   });
+
+  test('AMA works offline on first use and a .csl filename still prefers local and cached styles', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-ama-'));
+    const cache = mkdtempSync(join(tmpdir(), 'csl-cache-'));
+    const name = 'american-medical-association';
+    const file = name + '.csl';
+    const asked: string[] = [];
+    const exportWith = async (style: string) => {
+      const { docx, warnings } = await convertMdToDocx('---\ncsl: ' + style + '\n---\n\nResult.[@smith2020effects]\n', {
+        bibtex: SAMPLE_BIBTEX, sourceDir: dir, cslCacheDir: cache,
+        onStyleNotFound: async style => { asked.push(style); return false; },
+      });
+      const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+      expect(asked).toEqual([]);
+      expect(xml).toContain('ZOTERO_BIBL');
+      return { xml, warnings };
+    };
+    try {
+      const first = await exportWith(name);
+      expect(first.warnings).toEqual([]);
+      expect(first.xml).toContain('<w:vertAlign w:val="superscript"/>');
+      const missing = await exportWith(file);
+      expect(missing.warnings).toHaveLength(1);
+      expect(missing.warnings[0]).toContain('"csl: american-medical-association"');
+      expect(missing.xml).toContain('<w:vertAlign w:val="superscript"/>');
+      expect(readdirSync(cache)).toEqual([]);
+
+      writeFileSync(join(cache, file), loadStyle('nlm-brackets'));
+      expect((await exportWith(file)).xml).toContain('[1]');
+      writeFileSync(join(dir, file), loadStyle('nlm'));
+      const local = await exportWith(file);
+      expect(local.warnings).toEqual([]);
+      expect(local.xml).toContain('(1)');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(cache, { recursive: true, force: true });
+    }
+  });
 });
 
 // ============================================================================

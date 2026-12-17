@@ -7,7 +7,7 @@
 // what a citation shows on its own. Keep it free of vscode and of OOXML.
 
 import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
-import { cslDownloadName, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
+import { cslDownloadName, isCslAvailable, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import type { CitationModifiers } from './citation-syntax';
@@ -929,6 +929,12 @@ export function createCitationEngineLocal(
   const cachedStylePath = lookup.cslCacheDir ? resolveCslCachePath(lookup.cslCacheDir, styleName) : undefined;
   if (result.styleNotFound && cachedStylePath && existsSync(cachedStylePath)) {
     result = createCiteprocEngineLocal(entries, cachedStylePath, locale);
+  }
+  // For a missing bare filename, try the same short name a download
+  // would use. Local and cached files still take precedence.
+  if (result.styleNotFound && styleName.endsWith('.csl')) {
+    const name = cslDownloadName(styleName);
+    if (name && isCslAvailable(name)) result = createCiteprocEngineLocal(entries, name, locale);
   }
   return { ...result, styleName, cachedStylePath };
 }

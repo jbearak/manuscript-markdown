@@ -75,7 +75,9 @@ Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with
 
 ### Citation styles
 
-Set `csl: the-lancet` in the Markdown frontmatter to use a style by its short name. DOCX and PDF export automatically download missing styles from the [CSL styles repository](https://github.com/citation-style-language/styles-distribution) and cache them for later use. A value ending in `.csl` tells the CLI to look for a local file first.
+The [18 bundled styles](zotero-roundtrip.md#bundled-styles) work offline on the first run. For AMA, set `csl: american-medical-association` in the Markdown frontmatter. You can use the CLI without installing the VS Code extension.
+
+For other styles, use the short name, for example `csl: the-lancet`. DOCX and PDF export automatically download missing styles from the [CSL styles repository](https://github.com/citation-style-language/styles-distribution) and cache them for later use. A value ending in `.csl` tells the CLI to look for a local file first. If a bare filename such as `american-medical-association.csl` is missing, export warns about the missing file and can still use the cached or bundled style.
 
 To install a style before going offline or retry a failed download, run
 
