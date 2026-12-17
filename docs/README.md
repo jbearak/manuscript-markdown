@@ -5,6 +5,7 @@
 ## Choose a workflow
 
 - **I usually write in Word.** [Open a project folder and import a copy](intro.md#setting-up-a-project-folder). Learn [Markdown basics](intro.md#writing-in-markdown) and [send a revised draft](intro.md#sending-a-word-document).
+- **My team edits one shared Word file.** [Link a OneDrive or SharePoint document on Mac](guides/onedrive-sharepoint.md) and keep using the same sharing link.
 - **I received comments.** [Compare the two drafts](guides/review.md#bring-back-a-reviewers-copy), then [accept, reject or reply](guides/review.md#accept-reject-or-reply-in-markdown).
 - **I’m writing a paper.** [Create a manuscript and bibliography](guides/research-paper.md), [change citation style](ui.md#set-citation-style) or [split a paper into sections](guides/research-paper.md#writing-a-paper-in-separate-files).
 - **I maintain a bibliography.** [Start with a Zotero collection](guides/bibliographies.md), [add one new reference](guides/bibliographies.md#add-one-new-source) or [choose between Sync and Push](guides/bibliographies.md#choose-where-to-make-corrections).
