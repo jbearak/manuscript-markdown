@@ -38,7 +38,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 | Manage references | [Start with Zotero](docs/guides/bibliographies.md) · [Add a source](docs/guides/bibliographies.md#add-one-new-source) · [Sync corrections](docs/guides/bibliographies.md#sync-corrections-from-zotero) · [Word citation fields](docs/zotero-roundtrip.md) |
 | Show results | [Equations](docs/latex-equations.md) · [Figures](docs/specification.md#figures) · [Table captions](docs/specification.md#table-captions) · [Cross-references](docs/specification.md#cross-references) |
 | Write technical docs | [Code and callouts](docs/guides/documentation.md) · [Mermaid diagrams](docs/specification.md#mermaid-diagrams) · [Tables from CSV, Excel or Stata](docs/embedded-tables.md) |
-| Prepare a submission | [Word templates](docs/converter.md#template-support) · [PDF output and limits](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |
+| Prepare a submission | [Choose a journal and try a starter](docs/guides/journals/README.md) · [Word templates](docs/converter.md#template-support) · [PDF output and limits](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |
 | Find a command or setting | [Shortcuts](docs/ui.md#keyboard-shortcuts) · [Settings](docs/configuration.md) · [Completions](docs/language-server.md) · [Syntax reference](docs/specification.md) |
 
 **Upgrading to 2.0?** `<!-- embed: results.md -->` now includes prose as well as tables. Use `<!-- embed: results.md tables-only=true -->` to keep just the tables. Importing a 1.x Word export adds that option automatically for Markdown table embeds.
