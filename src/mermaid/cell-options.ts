@@ -5,7 +5,8 @@
 //   %%| fig-cap: "Patient flow"
 //
 // which Mermaid reads as comments. A `label` of a figure's, `fig-` and
-// more, makes the diagram a figure, numbered with the images' figures, its
+// more, makes the diagram a figure, numbered with the images' figures
+// unless `number` gives it a local series (see captions.ts), its
 // caption its `fig-cap`, read as an image's alt text is (see captionRuns in
 // md-to-docx.ts). `fig-alt` is its picture's alt text, figure or not.
 // `fig-width` and `fig-height` give its size, in inches, as in Quarto
@@ -52,6 +53,7 @@ export interface DiagramFigure {
   label?: string;
   labelLine?: number;
   caption?: string;
+  number?: string;
   alt?: string;
 }
 
@@ -61,10 +63,12 @@ export function diagramFigure(code: string): DiagramFigure {
   const options = cellOptions(code);
   const label = optionOf(options, 'label');
   const caption = optionOf(options, 'fig-cap')?.value;
+  const number = optionOf(options, 'number')?.value;
   const alt = optionOf(options, 'fig-alt')?.value;
   return {
     ...(label?.value !== undefined && FIGURE_LABEL_RE.test(label.value) ? { label: label.value, labelLine: label.line } : {}),
     ...(caption !== undefined ? { caption } : {}),
+    ...(number !== undefined ? { number } : {}),
     ...(alt !== undefined ? { alt } : {}),
   };
 }
@@ -116,14 +120,14 @@ function singleQuoted(value: string): string {
  * label's and caption's lines out, where its label was a figure's, as Word
  * no longer has the caption; otherwise the code as it was.
  */
-export function withFigureOptions(code: string, figure: { label: string; caption: string } | undefined): string {
+export function withFigureOptions(code: string, figure: { label: string; caption: string; number?: string } | undefined): string {
   const options = cellOptions(code);
   const lines = code.split('\n');
   const label = optionOf(options, 'label');
   const caption = optionOf(options, 'fig-cap');
   if (!figure) {
     if (label?.value === undefined || !FIGURE_LABEL_RE.test(label.value)) return code;
-    const out = new Set(options.filter(option => option.key === 'label' || option.key === 'fig-cap').map(option => option.line));
+    const out = new Set(options.filter(option => option.key === 'label' || option.key === 'fig-cap' || option.key === 'number').map(option => option.line));
     return lines.filter((_, i) => !out.has(i)).join('\n');
   }
   const set = (option: CellOption | undefined, key: string, value: string, written: string, after: number): number => {
@@ -138,6 +142,7 @@ export function withFigureOptions(code: string, figure: { label: string; caption
     return after + 1;
   };
   const labelLine = set(label, 'label', figure.label, figure.label, -1);
+  if (figure.number !== undefined) set(optionOf(options, 'number'), 'number', figure.number, singleQuoted(figure.number), labelLine);
   // None for a caption of no text where it had none
   if (caption || figure.caption !== '') set(caption, 'fig-cap', figure.caption, singleQuoted(figure.caption), labelLine);
   return lines.join('\n');

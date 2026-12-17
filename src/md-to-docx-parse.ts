@@ -9,7 +9,7 @@ import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironm
 import { type CriticMathPart, splitCriticMarkupInMath } from './critic-math';
 import { type CitationModifiers, type CrossRefSource, citationEnd, readCitationCluster } from './citation-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
-import { type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
+import { type CaptionLabel, type FigureAttributes, attributeValue, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
@@ -127,8 +127,7 @@ export interface MdToken {
 }
 
 /** A table's caption, as a paragraph after it writes one (see tableCaptionOf) */
-export interface TableCaption {
-  label: string;
+export interface TableCaption extends CaptionLabel {
   runs: MdRun[];
 }
 
@@ -4834,7 +4833,7 @@ export function startsStyleBlock(openStyle: string | undefined, style: string): 
  * line ends before the label left out, which Word wouldn't show at the
  * caption's end. Undefined where the label is no last run of its own.
  */
-function tableCaptionOf(runs: MdRun[], source: { label: string; lead: number }): TableCaption | undefined {
+function tableCaptionOf(runs: MdRun[], source: CaptionLabel & { lead: number }): TableCaption | undefined {
   const first = runs[0];
   const last = runs[runs.length - 1];
   if (runs.length < 2 || last.type !== 'comment_range_start' || last.commentId !== '#' + source.label
@@ -4858,7 +4857,7 @@ function tableCaptionOf(runs: MdRun[], source: { label: string; lead: number }):
       break;
     }
   }
-  return { label: source.label, runs: caption };
+  return { label: source.label, number: source.number, runs: caption };
 }
 
 /**

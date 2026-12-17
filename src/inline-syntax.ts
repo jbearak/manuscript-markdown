@@ -8,7 +8,7 @@
 import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
-import { isCaptionLabelId } from './captions';
+import { isCaptionLabelId, tableCaptionSource } from './captions';
 import { citationEnd, crossRefAt, type CrossRefSource } from './citation-syntax';
 import { criticCloserSearchOf } from './critic-markup';
 
@@ -106,7 +106,14 @@ export function criticSpanAt(state: InlineState, start: number): CriticSpan | un
     if (!closed(contentEnd)) return undefined;
     return { kind: 'comment', id, contentStart: end + 2, contentEnd, end: contentEnd + 3 };
   }
-  if (end >= max || src.charAt(end) !== '}') return undefined;
+  if (end >= max) return undefined;
+  if (src.charAt(end) !== '}') {
+    // An extended table label is still one marker. Only try the last
+    // opening brace, so a line of incomplete labels is scanned once.
+    if (sign === '#' && id.startsWith('tbl-') && max === src.length && closers.next('{', end) < 0
+      && tableCaptionSource(src)?.label === id) return { kind: 'range_start', id: '#' + id, end: max };
+    return undefined;
+  }
   if (sign === '/') return { kind: 'range_end', id, end: end + 1 };
   return { kind: 'range_start', id: isCaptionLabelId(id) ? '#' + id : id, end: end + 1 };
 }

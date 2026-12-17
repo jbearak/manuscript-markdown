@@ -3,7 +3,8 @@
 // label in the attribute block after it, as `![Caption](img.png){#fig-x}`,
 // is a figure, and a paragraph right after a table that starts with `: `
 // and ends with a `tbl-` label, as `: Caption {#tbl-x}`, is the table's
-// caption. Each is numbered in document order, figures and tables apart,
+// caption. Each is numbered in document order, figures and tables apart
+// and each local number pattern in its own series (see CaptionNumbering),
 // and Word gets its caption in Caption or a named style, with "Figure " or
 // "Table " and a SEQ field, in a bookmark a cross-reference can point at
 // (see captionXml in md-to-docx.ts and readCaptions in converter.ts).
@@ -29,6 +30,12 @@ export const FIGURE_LABEL_RE = /^fig-[A-Za-z0-9_-]+$/;
 /** A table's label, as a figure's but `tbl-` */
 export const TABLE_LABEL_RE = /^tbl-[A-Za-z0-9_-]+$/;
 
+/** A caption's reference key and its optional local numbering pattern. */
+export interface CaptionLabel {
+  label: string;
+  number?: string;
+}
+
 /** What a table's caption is in a paragraph's text, `content`, as
  *  markdown-it has it, trimmed: its label, and how many characters it
  *  starts with that are no text of the caption's, the `:` and the
@@ -36,11 +43,19 @@ export const TABLE_LABEL_RE = /^tbl-[A-Za-z0-9_-]+$/;
  *  the label. A space written as `&#32;` after them is the caption's.
  *  Undefined where the text isn't so; the label must still be the
  *  paragraph's last token (see tableCaptionOf in md-to-docx.ts). */
-export function tableCaptionSource(content: string): { label: string; lead: number } | undefined {
+export function tableCaptionSource(content: string): CaptionLabel & { lead: number } | undefined {
   const lead = /^:[ \t]+/.exec(content);
+  if (!lead || !content.endsWith('}')) return;
   const at = content.lastIndexOf('{#');
-  const label = at > 0 && content.endsWith('}') ? content.slice(at + 2, -1) : '';
-  return lead && TABLE_LABEL_RE.test(label) ? { label, lead: lead[0].length } : undefined;
+  if (at < 0) return;
+  const label = content.slice(at + 2, -1);
+  if (TABLE_LABEL_RE.test(label)) return { label, lead: lead[0].length };
+  // Only number= extends a table's label. Other braces stay ordinary text.
+  if (!label.startsWith('tbl-') || /[{}\r\n]/.test(label)) return;
+  const block = parseAttributeBlock('#' + label);
+  if (!block?.id || !TABLE_LABEL_RE.test(block.id) || block.classes.length
+    || block.attributes.length !== 1 || block.attributes[0][0] !== 'number') return;
+  return { label: block.id, lead: lead[0].length, number: block.attributes[0][1] };
 }
 
 /** An attribute block's attributes, as Pandoc writes them after an image:
@@ -123,8 +138,7 @@ export function attributeValue(block: AttributeBlock, name: string): string | un
 }
 
 /** A figure's attribute block, after its image, as `{#fig-map width=640}` */
-export interface FigureAttributes {
-  label: string;
+export interface FigureAttributes extends CaptionLabel {
   block: AttributeBlock;
   /** The block as written, inside its braces */
   written: string;
@@ -151,7 +165,7 @@ export function figureAttributesAt(src: string, pos: number, max: number, next: 
   const written = src.slice(pos + 1, close);
   const block = parseAttributeBlock(written);
   if (!block?.id || !FIGURE_LABEL_RE.test(block.id)) return undefined;
-  return { label: block.id, block, written, end: close + 1 };
+  return { label: block.id, number: attributeValue(block, 'number'), block, written, end: close + 1 };
 }
 
 /**
@@ -189,8 +203,17 @@ export interface CaptionParagraph {
   before: string;
   /** The field's result, its number as Word last updated it */
   result: string;
+  /** A SEQ \r switch fixes this number even when Word updates its fields. */
+  reset?: number;
   /** The names of the bookmarks that start in it */
   bookmarks: string[];
+}
+
+/** A local option stored by bookmark. A SEQ renamed in Word may now
+ *  belong to a different series even if its visible title is unchanged. */
+export interface StoredCaptionNumber {
+  identifier: string;
+  number: string;
 }
 
 /** Where a figure's or a table's caption goes, as Quarto's
@@ -248,12 +271,6 @@ export function isCaptionText(text: string): boolean {
   return /\S/.test(text);
 }
 
-/** A caption's label and number as Word and the preview show them, as
- *  `Figure 1` */
-export function captionLabelText(title: string, number: number): string {
-  return title + ' ' + number;
-}
-
 /**
  * The delimiter whose separator (see captionSeparator) is `separator`, the
  * text between a caption's number and its text in Word, or undefined where
@@ -275,12 +292,19 @@ export function captionSeparatorAt(rest: string): string {
   return /^[ \t]*[.:;,|\u2013\u2014-]?[ \t]?/.exec(rest)![0];
 }
 
+// SEQ and bookmark names fit 40 characters. Truncation (including for a
+// suffix) must not leave half of a letter outside the BMP.
+const WORD_NAME_MAX = 40;
+function wordNamePrefix(name: string, length: number): string {
+  return name.slice(0, length).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 /** The SEQ field identifier of a caption whose title is `title`, as Word's
  *  Insert Caption names one: its letters, digits and underscores, a space
  *  as an underscore, and Figure where it has none to start with */
 export function seqIdentifier(title: string, fallback = 'Figure'): string {
   const identifier = title.trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '');
-  return /^\p{L}/u.test(identifier) ? identifier.slice(0, 40) : fallback;
+  return /^\p{L}/u.test(identifier) ? wordNamePrefix(identifier, WORD_NAME_MAX) : fallback;
 }
 
 /** The SEQ field identifiers of figures' captions and tables', from their
@@ -297,9 +321,51 @@ export function seqIdentifiers(figTitle: string, tblTitle: string): { figure: st
   return { figure, table: figure.toLowerCase() === 'table' ? 'Tbl' : 'Table' };
 }
 
-// Word's bookmark names: a letter, then letters, digits and underscores, 40
-// characters at most, which Word compares whatever their case
-const BOOKMARK_MAX = 40;
+/** A local `number` is the label as it should look, with # for the next
+ *  number or digits to set it. "Diagram #" replaces the title, "A#" and
+ *  "A2" keep it. Bound the text repeated at each reference as we do for
+ *  caption titles in frontmatter. Only the decimal goes into a switch. */
+export function captionNumber(value: string, defaultTitle: string): { before: string; reset?: number } | undefined {
+  if (value.length > 64) return;
+  const space = value.lastIndexOf(' ');
+  const title = space < 0 ? defaultTitle : value.slice(0, space);
+  if (space >= 0 && (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .&'’()-]*$/u.test(title) || title.endsWith(' '))) return;
+  const match = /^(\p{L}*)(#|[1-9]\d{0,8})$/u.exec(value.slice(space + 1));
+  if (!match) return;
+  return { before: title + ' ' + match[1], reset: match[2] === '#' ? undefined : Number(match[2]) };
+}
+
+/** One counter per kind and exact text before the field. Reserve both
+ *  default Word names up front, even when the first caption is local.
+ *  Word compares identifiers case-insensitively and seqIdentifier strips
+ *  punctuation, so distinct series can need a suffix. */
+export class CaptionNumbering {
+  private readonly series = new Map<string, { identifier: string; last: number }>();
+  private readonly taken = new Set<string>();
+  readonly kinds = new Set<'figure' | 'table'>();
+
+  constructor(private readonly options: CaptionOptions) {
+    const ids = seqIdentifiers(options.figTitle, options.tblTitle);
+    this.series.set('figure:' + options.figTitle + ' ', { identifier: ids.figure, last: 0 });
+    this.series.set('table:' + options.tblTitle + ' ', { identifier: ids.table, last: 0 });
+    for (const id of Object.values(ids)) this.taken.add(id.toLowerCase());
+  }
+
+  next(kind: 'figure' | 'table', value?: string) {
+    this.kinds.add(kind);
+    const title = kind === 'figure' ? this.options.figTitle : this.options.tblTitle;
+    const local = value === undefined ? undefined : captionNumber(value, title);
+    const before = local?.before ?? title + ' ';
+    const key = kind + ':' + before;
+    let series = this.series.get(key);
+    if (!series) {
+      series = { identifier: uniqueWordName(seqIdentifier(before), this.taken), last: 0 };
+      this.series.set(key, series);
+    }
+    series.last = local?.reset ?? series.last + 1;
+    return { before, number: series.last, text: before + series.last, identifier: series.identifier, reset: local?.reset, format: local && value };
+  }
+}
 
 /**
  * A caption's bookmark, as Word can name one, for the label `label`: the
@@ -310,7 +376,11 @@ const BOOKMARK_MAX = 40;
  * which then goes in `taken`.
  */
 export function captionBookmarkName(label: string, taken: Set<string>): string {
-  const base = label.replace(/[^A-Za-z0-9_]/g, '_').slice(0, BOOKMARK_MAX);
+  return uniqueWordName(label.replace(/[^A-Za-z0-9_]/g, '_').slice(0, WORD_NAME_MAX), taken);
+}
+
+/** Bookmarks and SEQ names have the same length and case constraints. */
+function uniqueWordName(base: string, taken: Set<string>): string {
   let name = base;
   if (taken.has(base.toLowerCase())) {
     // The suffix to try first, past those taken already, for each prefix a
@@ -321,7 +391,7 @@ export function captionBookmarkName(label: string, taken: Set<string>): string {
     if (!next) nextSuffixes.set(taken, next = new Map());
     for (let n = 2; ; n++) {
       const width = String(n).length + 1;
-      const prefix = base.slice(0, BOOKMARK_MAX - width);
+      const prefix = wordNamePrefix(base, WORD_NAME_MAX - width);
       const key = width + ':' + prefix.toLowerCase();
       const known = next.get(key);
       // Past those, at this width, unless they are wider

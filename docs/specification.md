@@ -875,7 +875,7 @@ tbl-cap-location: bottom
 
 A table's caption takes what a figure's does: a citation, cross-reference, note, comment, tracked change, line break or image in it, or an equation with CriticMarkup in it, goes to Word as its Markdown, as text, with a warning, and a caption with no text, as `: {#tbl-rates}`, or whitespace alone, takes no delimiter. A table an embed gives takes no caption. A `{#tbl-…}` anywhere else labels nothing, and export warns of it (see [Figures](#figures)).
 
-DOCX import reads Word's table captions back so (see [Figure and Table Captions](converter.md#figure-and-table-captions)).
+For appendix tables and continuations, add [`number` to the label](#caption-numbering). [DOCX import](converter.md#figure-and-table-captions) puts the caption back below the table in Markdown.
 
 ### Embedded Tables
 
@@ -979,6 +979,50 @@ The label is read as Pandoc reads a citation's key after a bare `@`: letters, di
 A reference whose label no figure or table has goes to Word as its text, as `@fig-rates`, with a warning, its escapes read, as `[@fig-a\_b]` gives `[@fig-a_b]`, and the preview shows it marked as missing. Where more than one figure or table has a label, its references go to the first, with a warning. A caption's cross-reference goes to Word as its Markdown, as text, with a warning, as a caption's citation does (see [Figures](#figures)).
 
 DOCX import reads Word's cross-references to captions back (see [Cross-References](converter.md#cross-references)).
+
+### Caption numbering
+
+By default, images and Mermaid diagrams share one figure counter, and tables have their own. A heading such as **Appendix A** and a label such as `#fig-A2` have no effect on the numbers.
+
+Add `number` to each caption that needs a different series. Write `#` for the next number. This example gives **Figure 1**, **Diagram 1**, **Figure A1** and **Table A1** in both the captions and the opening sentence.
+
+````markdown
+See @fig-trend, @fig-route, @fig-check and @tbl-sites.
+
+![Trend](trend.png){#fig-trend}
+
+```mermaid
+%%| label: fig-route
+%%| fig-cap: "Routing plan"
+%%| number: "Diagram #"
+flowchart LR
+  A[Sample] --> B[Interview]
+```
+
+# Appendix A
+
+![**Check** by site](check.png){#fig-check number=A#}
+
+| Site | Count |
+| --- | ---: |
+| East | 12 |
+
+: Site counts {#tbl-sites number=A#}
+````
+
+Use your own image paths. `number=A#` keeps the document’s figure or table title. To replace it locally, put the title and a space before the number, as in `number="Diagram #"` or `number="Supplementary Fig. A#"`. Use quotes around a Mermaid value with a space before `#` so YAML keeps the `#`. Each combination of display kind, title and letter prefix counts independently. The next ordinary figure here will be **Figure 2**.
+
+**Fix a publication number** by replacing `#` with digits. This works in a standalone draft and when you [include the file](#including-markdown-files) in a longer paper.
+
+| When you need… | What to write |
+| --- | --- |
+| Figure A2 before Figure A1 | Use `{#fig-detail number=A2}` on the first image and `{#fig-overview number=A1}` on the next. |
+| Two parts of Table A2 | Use `: Rates {#tbl-rates number=A2}` and `: Rates *(continued)* {#tbl-rest number=A2}`. Both references show **Table A2**. Each links to its own part. |
+| Table A5 in a separate workbook | Put `number=A6` on the next table. The following `number=A#` gives **Table A7**. |
+
+A fixed value sets that series’ counter. After A2 then A1, set A3 explicitly if you want to avoid another A2. Use `number=6` to set a number in the ordinary series. Use letters for the prefix and a positive integer of up to nine digits without leading zeros. The whole option value can have up to 64 characters. An invalid value uses ordinary numbering and triggers an export warning.
+
+Preview, Word and PDF use the same labels. Word keeps a [`SEQ` field](https://support.microsoft.com/en-gb/word/field-codes-seq-sequence-field) for each number and a `REF` field for each reference. After moving displays in Word, update the fields. Fixed numbers stay in place. [Import](converter.md#figure-and-table-captions) restores the local options.
 
 ## Footnotes
 
@@ -1085,7 +1129,7 @@ A caption's citation, cross-reference, note, comment, tracked change, line break
 
 An image with a label that isn't alone in its paragraph, or is in a list, a quote, a table, a note, a link, a style block or a tracked change, gets no caption, with a warning. A `{#fig-…}` or `{#tbl-…}` that labels nothing, as in a sentence, starts no comment range (see [ID Format](#id-format)): export writes nothing for it, with a warning, and the preview shows nothing.
 
-DOCX import reads Word's figure captions back as figures (see [Figure and Table Captions](converter.md#figure-and-table-captions)).
+Use [`number`](#caption-numbering) to give particular figures their own series or fixed numbers. DOCX import reads Word's figure captions back as figures (see [Figure and Table Captions](converter.md#figure-and-table-captions)).
 
 ### HTML Image Syntax
 
@@ -1148,6 +1192,8 @@ flowchart LR
 ````
 
 It's captioned and numbered as an image's figure is, in one series with them, and `@fig-flow` refers to it (see [Figures](#figures) and [Cross-References](#cross-references)). Its caption is Markdown, read as an image's alt text is, and its value is YAML on its line: in double quotes, single quotes or none. `%%| fig-alt:` gives the picture's alt text, figure or not; without it, the alt text is the diagram's kind, as `Flowchart`. Mermaid reads the lines as comments. A diagram's front matter (a Gantt chart's `displayMode: compact`, say) goes after them, as in Quarto, which drops the lines before Mermaid reads the code; the preview does the same for VS Code's renderer.
+
+For a separate **Diagram 1**, **Diagram 2** series, add `%%| number: "Diagram #"` to each diagram’s options. See [Caption numbering](#caption-numbering).
 
 `%%| fig-width:` and `%%| fig-height:` give the diagram's size in inches, as in Quarto, figure or not:
 
