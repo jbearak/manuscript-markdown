@@ -4,18 +4,18 @@ Choose your **article type** before you format the paper. These guides cover ini
 
 | Journal | Start here if you need to… |
 | --- | --- |
-| [Demography](demography.md) | Write highlights, move displays behind the references and separate the appendix |
+| [American Economic Review (AER)](aer.md) | Prepare an anonymous economics paper and separate title and disclosure PDFs |
 | [American Journal of Public Health (AJPH)](ajph.md) | Turn a research abstract into a public health argument |
-| [Science](science.md) | Assemble one main Word file and keep supplementary citations in sequence |
-| [Proceedings of the National Academy of Sciences (PNAS)](pnas.md) | Write a significance statement for scientists outside your field |
-| [Studies in Family Planning (Studies)](studies.md) | Choose between an article and a report and prepare an anonymous copy |
+| [American Political Science Review (APSR)](apsr.md) | Count displays, anonymize the evidence and organize appendices |
+| [American Sociological Review (ASR)](asr.md) | Count notes and references, separate the abstract and mark display positions |
 | [Contraception](contraception.md) | Separate the main finding from its practical implications |
+| [Demography](demography.md) | Write highlights, move displays behind the references and separate the appendix |
+| [Journal of the Royal Statistical Society Series A (statistics)](jrssa.md) | Describe a statistical contribution and document reproducibility |
 | [Perspectives on Sexual and Reproductive Health](perspectives.md) | Prepare a structured abstract, author materials and end displays |
 | [Physical Review Letters (physics)](prl.md) | Budget for equations and defend the case for a Letter |
-| [Journal of the Royal Statistical Society Series A (statistics)](jrssa.md) | Describe a statistical contribution and document reproducibility |
-| [American Economic Review (AER)](aer.md) | Prepare an anonymous economics paper and separate title and disclosure PDFs |
-| [American Sociological Review (ASR)](asr.md) | Count notes and references, separate the abstract and mark display positions |
-| [American Political Science Review (APSR)](apsr.md) | Count displays, anonymize the evidence and organize appendices |
+| [Proceedings of the National Academy of Sciences (PNAS)](pnas.md) | Write a significance statement for scientists outside your field |
+| [Science](science.md) | Assemble one main Word file and keep supplementary citations in sequence |
+| [Studies in Family Planning (Studies)](studies.md) | Choose between an article and a report and prepare an anonymous copy |
 | [The Economic Journal (economics)](economic-journal.md) | Combine the paper and referee appendices in one PDF |
 
 ## Try a starter
