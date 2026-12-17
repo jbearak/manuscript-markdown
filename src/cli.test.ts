@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
+import { forgetStyleFiles, loadStyle } from './csl-loader';
 import { MAX_DOCX_BYTES } from './zip-budget';
 import {
   main,
@@ -149,6 +150,7 @@ test('parseArgs throws when value-taking flags are missing values', () => {
     '--bib',
     '--template',
     '--author',
+    '--install-csl',
     '--csl-cache-dir',
     '--table-indent'
   ];
@@ -371,6 +373,87 @@ async function runCli(args: string[]): Promise<string[]> {
   }
   return out;
 }
+
+test('a failed CSL download suggests an install command whose cache the next export uses offline', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-csl-'));
+  const paper = path.join(dir, 'paper.md');
+  const cache = path.join(dir, 'style cache');
+  const options = ['--csl-cache-dir', cache];
+  const warnings: string[] = [];
+  const { error } = console;
+  const realFetch = globalThis.fetch;
+  const requests: string[] = [];
+  try {
+    fs.writeFileSync(paper, '---\ncsl: test-journal\n---\n\nSee [@lee].\n');
+    fs.writeFileSync(path.join(dir, 'paper.bib'), '@article{lee, author={Lee, Alice}, title={Example}, year={2025}}\n');
+    console.error = message => { warnings.push(message); };
+    globalThis.fetch = (async (url: string) => {
+      requests.push(url);
+      return requests.length === 2 ? new Response(loadStyle('nlm-brackets')) : new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    expect(await runCli([paper, ...options])).toEqual([path.join(dir, 'paper.docx')]);
+    expect(warnings.join('\n')).toContain('Export completed without CSL citation formatting.');
+    expect(warnings.join('\n')).toContain('HTTP 404');
+    expect(warnings.join('\n')).toContain("manuscript-markdown --install-csl test-journal --csl-cache-dir '" + cache + "'");
+    expect(fs.existsSync(cache)).toBe(false);
+
+    warnings.length = 0;
+    const saved = path.join(cache, 'test-journal.csl');
+    expect(await runCli(['--install-csl', 'test-journal', ...options])).toEqual([saved]);
+    expect(fs.readFileSync(saved, 'utf8')).toBe(loadStyle('nlm-brackets'));
+    forgetStyleFiles();
+    expect(await runCli(['--install-csl', 'test-journal.csl', ...options])).toEqual([saved]);
+    await runCli([paper, ...options, '--force']);
+    expect(warnings).toEqual([]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEndWith('/test-journal.csl');
+    expect(requests[1]).toBe(requests[0]);
+    const zip = await JSZip.loadAsync(fs.readFileSync(path.join(dir, 'paper.docx')));
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('[1]');
+  } finally {
+    console.error = error;
+    globalThis.fetch = realFetch;
+    forgetStyleFiles();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--install-csl needs no input and leaves bundled styles and existing cache files alone', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-csl-'));
+  const options = ['--csl-cache-dir', dir];
+  try {
+    expect(() => parseArgs(['bun', 'cli.ts', 'paper.md', '--install-csl', 'apa'])).toThrow('takes no input file');
+    expect(await runCli(['--install-csl', 'apa', ...options])).toEqual(['CSL style "apa" is already bundled.']);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    const target = path.join(dir, 'test-broken.csl');
+    fs.writeFileSync(target, 'unreadable style');
+    await expect(runCli(['--install-csl', 'test-broken', ...options])).rejects.toThrow(target);
+    expect(fs.readFileSync(target, 'utf8')).toBe('unreadable style');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a missing local CSL path gets file advice, never an install command', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-csl-'));
+  const { error } = console;
+  const warnings: string[] = [];
+  try {
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(paper, '---\ncsl: styles/custom.csl\n---\n\nSee [@lee].\n');
+    fs.writeFileSync(path.join(dir, 'paper.bib'), '@article{lee, author={Lee, Alice}, title={Example}, year={2025}}\n');
+    console.error = message => { warnings.push(message); };
+    await runCli([paper, '--csl-cache-dir', dir]);
+    expect(warnings.join('\n')).toContain('CSL file "styles/custom.csl" not found');
+    expect(warnings.join('\n')).toContain('local .csl file');
+    expect(warnings.join('\n')).not.toContain('--install-csl');
+    await expect(runCli(['--install-csl', 'styles/custom.csl', '--csl-cache-dir', dir])).rejects.toThrow('Invalid CSL style name');
+  } finally {
+    console.error = error;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));

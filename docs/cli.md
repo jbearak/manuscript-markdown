@@ -73,6 +73,22 @@ manuscript-markdown paper.md --output out/paper.pdf
 
 Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out as pages as Word lays it out. `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
 
+### Citation styles
+
+The [18 bundled styles](zotero-roundtrip.md#bundled-styles) work offline on the first run. For AMA, set `csl: american-medical-association` in the Markdown frontmatter. You can use the CLI without installing the VS Code extension.
+
+For other styles, use the short name, for example `csl: the-lancet`. DOCX and PDF export automatically download missing styles from the [CSL styles repository](https://github.com/citation-style-language/styles-distribution) and cache them for later use. A value ending in `.csl` tells the CLI to look for a local file first. If a bare filename such as `american-medical-association.csl` is missing, export warns about the missing file and can still use the cached or bundled style.
+
+To install a style before going offline or retry a failed download, run
+
+```sh
+manuscript-markdown --install-csl the-lancet
+```
+
+The CLI keeps its own cache separate from VS Code’s. If you use `--csl-cache-dir`, pass the same directory when installing and exporting.
+
+If a download fails, export finishes without CSL formatting. Check the short name in `csl`, then run the install command shown in the warning. Once the style is installed, export again with a new output name, for example `manuscript-markdown paper.md --output styled.docx`.
+
 ## Options
 
 Export options apply to Word and PDF. For the table width limits, see [format selection](specification.md#format-selection-on-docxmd-conversion).
@@ -96,7 +112,8 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--no-template` | Export | Disable auto-reuse of existing DOCX styles | `false` |
 | `--author <name>` | Export | Author name | OS username |
 | `--blockquote-style <style>` | Export | Blockquote paragraph style: `Quote`, `IntenseQuote`, `GitHub` | `GitHub` |
-| `--csl-cache-dir <path>` | Export | CSL style cache directory | `~/.manuscript-markdown/csl-cache` |
+| `--install-csl <name>` | standalone | Install a CSL style by short name without converting a document | — |
+| `--csl-cache-dir <path>` | Export, `--install-csl` | CSL style cache directory | `~/.manuscript-markdown/csl-cache` |
 
 With `--force`, DOCX→MD keeps the entries of the `.bib` file it overwrites, and the fields of an entry that the converted entry lacks, each written as BibTeX reads it, wherever it was in the entry: a macro, as `month = jan`, stays a macro, and a concatenation, as `"a" # b`, stays whole. The file's `@string` declarations stay too, as they were written, each where it was among the entries, so a field copied with a macro, as `note = extra`, reads as it did.
 
