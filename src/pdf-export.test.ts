@@ -181,6 +181,21 @@ describe('PDF export edge cases', () => {
     expect(doc.getPageCount()).toBe(2);
   });
 
+  it('draws the local numbers of a diagram and appendix tables in captions and references', async () => {
+    const source = [
+      'See @fig-route, @tbl-jump and @tbl-next.',
+      '```mermaid\n%%| label: fig-route\n%%| number: "Diagram #"\n%%| fig-cap: Route\nflowchart LR\n  A --> B\n```',
+      '| Site |\n| --- |\n| West |\n\n: **Counts** {#tbl-jump number=A6}',
+      '| Site |\n| --- |\n| East |\n\n: More {#tbl-next number=A#}',
+    ].join('\n\n');
+    const pages = await drawnText((await convertMdToDocx(source)).docx);
+    const text = pages.flat().map(run => run.text).join('').replace(/\s/g, '');
+    expect(text).toContain('SeeDiagram1,TableA6andTableA7.');
+    expect(text).toContain('Diagram1:Route');
+    expect(text).toContain('TableA6:Counts');
+    expect(text).toContain('TableA7:More');
+  });
+
   it('gives auto-sized tables distinct PDF columns with and without a grid', async () => {
     const pipe = '<!-- table-col-widths: auto -->\n\n|Alpha|Beta|Gamma|\n|---|---|---|\n|one|two|three|\n';
     const merged = '<table data-col-widths="auto"><tr><th colspan="2">Heading</th><th>Total</th></tr>'

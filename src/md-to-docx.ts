@@ -31,7 +31,7 @@ import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
 import { preprocessBlocks } from './block-preprocess';
 import { maxOf, pushAll } from './arrays';
-import { captionBookmarkName, captionLabelText, captionOptions, captionSeparator, isCaptionText, labelOfBookmark, seqIdentifiers, type CaptionOptions } from './captions';
+import { captionBookmarkName, CaptionNumbering, captionOptions, captionSeparator, isCaptionText, labelOfBookmark, type CaptionLabel, type CaptionOptions, type StoredCaptionNumber } from './captions';
 import { readTemplateSections, addTemplateSectionParts, withRelationshipIds, decodeXml, asUtf8, relatedPartPath, templateLayoutRecord, TEMPLATE_LAYOUT_PROPERTY, type LayoutEntry, type TemplateSections } from './template-sections';
 import { escapeXmlAttribute, hasNonXmlCharacter, withoutNonXmlCharacters } from './xml-parser';
 import { WORDPROCESSINGML, elementsIn, isNamed } from './scoped-xml';
@@ -677,8 +677,8 @@ export interface DocxGenState {
   noteRevision?: 'addition';         // set while generating inserted content
   nextBookmarkId: number; // counter for unique bookmark IDs within footnotes/endnotes XML
   captions: CaptionOptions; // the words a caption shows and where it goes, from the frontmatter (see captions.ts)
-  figureNumber: number; // the figures numbered so far
-  tableNumber: number; // the tables with captions numbered so far
+  captionNumbering: CaptionNumbering;
+  captionNumbers: Map<string, StoredCaptionNumber>; // local number attributes by bookmark, for import
   captionBookmarks: Set<string>; // the names of the bookmarks of the captions so far, in lower case, as Word compares them
   captionLabels: Map<string, string>; // each caption's bookmark's name, by which import reads its label, to the label, where the name alone doesn't give it (see labelOfBookmark)
   captionTargets?: Map<string, CaptionTarget>; // each label's first caption, which a cross-reference to it shows (see crossRefXml)
@@ -1896,6 +1896,7 @@ export function promoteMermaidDiagrams(tokens: MdToken[], warnings: string[], fo
     // read as an image's alt text, as import reads Word's back
     const figure = diagramFigure(code);
     const captioned = figure.label !== undefined ? figureImageRun(figure.caption ?? '', figure.label, linkDefinitionsOf.get(tokens), token.sectionFolder)?.figure : undefined;
+    if (captioned) captioned.attributes.number = figure.number;
     if (figure.label !== undefined && !captioned) warnings.push('The Mermaid diagram labeled ' + figure.label + ' gets no caption: its fig-cap reads as no image\'s alt text, as with a line break or a ] alone.');
     else if (figure.label === undefined && figure.caption !== undefined) warnings.push('A Mermaid diagram\'s fig-cap is a caption only with a figure\'s label, as %%| label: fig-flow, so Word gets none.');
     const { invalid, ...size } = diagramSize(code);
@@ -2572,8 +2573,8 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
  * text `captionRuns`, as Word's Insert Caption writes one: a paragraph in
  * the selected custom style or Word’s Caption style, with the caption’s
  * title, as Figure or Table, and its
- * number, in a SEQ field, numbered here in document order, figures and
- * tables apart, its result as Word would update it, in a bookmark a
+ * number, in a SEQ field, numbered in its series or set by \r, its
+ * result as Word would update it, in a bookmark a
  * cross-reference goes to, then the delimiter and the caption's text. A
  * caption above its figure or table is kept on the page with it.
  *
@@ -2589,17 +2590,18 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
  * break, gets each of those as its Markdown, as text (see
  * captionFallbackText), so Word shows all of it.
  */
-function captionXml(kind: 'figure' | 'table', label: string, captionRuns: MdRun[], state: DocxGenState, options: MdToDocxOptions | undefined, bibEntries: Map<string, BibtexEntry> | undefined, citeprocEngine: CiteprocEngine | undefined): string {
+function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionLabel, captionRuns: MdRun[], state: DocxGenState, options: MdToDocxOptions | undefined, bibEntries: Map<string, BibtexEntry> | undefined, citeprocEngine: CiteprocEngine | undefined): string {
   const { titleDelim } = state.captions;
-  const title = kind === 'figure' ? state.captions.figTitle : state.captions.tblTitle;
   const location = kind === 'figure' ? state.captions.figCapLocation : state.captions.tblCapLocation;
-  const number = kind === 'figure' ? ++state.figureNumber : ++state.tableNumber;
+  const { before, number, text, identifier, reset, format } = state.captionNumbering.next(kind, value);
   const name = captionBookmarkName(label, state.captionBookmarks);
   if (labelOfBookmark(name) !== label) state.captionLabels.set(name, label);
+  if (format !== undefined) state.captionNumbers.set(name, { identifier, number: format });
+  else if (value !== undefined) state.warnings.push('Invalid number for {#' + label + '}. Use A#, A2 or "Diagram #". Using automatic numbering.');
   // The first caption of a label is the one its cross-references go to
   const targets = state.captionTargets ??= new Map();
   if (targets.has(label)) (state.labelsCaptioned ??= new Set()).add(label);
-  else targets.set(label, { bookmark: name, text: captionLabelText(title, number) });
+  else targets.set(label, { bookmark: name, text });
   let runs = captionRuns;
   if (!runs.every(captionKeeps)) {
     runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
@@ -2612,9 +2614,9 @@ function captionXml(kind: 'figure' | 'table', label: string, captionRuns: MdRun[
   const styleId = style ? customStyleId(style) : 'Caption';
   return '<w:p><w:pPr><w:pStyle w:val="' + styleId + '"/>' + (location === 'top' ? '<w:keepNext/>' : '') + '</w:pPr>'
     + '<w:bookmarkStart w:id="' + id + '" w:name="' + name + '"/>'
-    + '<w:r>' + wt(title + ' ') + '</w:r>'
+    + '<w:r>' + wt(before) + '</w:r>'
     + '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
-    + '<w:r><w:instrText xml:space="preserve"> SEQ ' + escapeXmlText(seqIdentifiers(state.captions.figTitle, state.captions.tblTitle)[kind]) + ' \\* ARABIC </w:instrText></w:r>'
+    + '<w:r><w:instrText xml:space="preserve"> SEQ ' + escapeXmlText(identifier) + (reset === undefined ? '' : ' \\r ' + reset) + ' \\* ARABIC </w:instrText></w:r>'
     + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
     + '<w:r><w:rPr><w:noProof/></w:rPr><w:t>' + number + '</w:t></w:r>'
     + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
@@ -4503,7 +4505,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       const table = () => {
         const xml = generateTable(token, state, options, bibEntries, citeprocEngine);
         recordTableIdentity(token, xml, state, '');
-        const caption = token.tableCaption ? captionXml('table', token.tableCaption.label, token.tableCaption.runs, state, options, bibEntries, citeprocEngine) : '';
+        const caption = token.tableCaption ? captionXml('table', token.tableCaption, token.tableCaption.runs, state, options, bibEntries, citeprocEngine) : '';
         if (caption && state.captions.tblCapLocation === 'top') return caption + xml;
         return (body.endsWith('</w:tbl>') ? plainSeparator : '') + xml + caption;
       };
@@ -4550,7 +4552,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       // counts it among the body's paragraphs, as import reads it with the
       // image (see readCaptions in converter.ts).
       const caption = figureImage && paragraphXml.includes('<w:drawing>')
-        ? captionXml('figure', figureImage.figure!.attributes.label, figureImage.figure!.captionRuns, state, options, bibEntries, citeprocEngine) : '';
+        ? captionXml('figure', figureImage.figure!.attributes, figureImage.figure!.captionRuns, state, options, bibEntries, citeprocEngine) : '';
       if (caption && state.captions.figCapLocation === 'bottom') paragraphXml = withKeepNext(paragraphXml);
       if (readParaId) paragraphXml = withParaId(paragraphXml, readParaId, state);
       // Track body paragraph index for indent override round-trip. Import
@@ -5430,8 +5432,8 @@ export async function convertMdToDocx(
     footnoteCrossRefLabels: new Set(),
     nextBookmarkId: 0,
     captions,
-    figureNumber: 0,
-    tableNumber: 0,
+    captionNumbering: new CaptionNumbering(captions),
+    captionNumbers: new Map(),
     captionBookmarks: new Set(),
     captionLabels: new Map(),
     captionedImages: new Set(),
@@ -5826,17 +5828,17 @@ export async function convertMdToDocx(
     // a custom style the frontmatter defines or the Bibliography, which a
     // heading may be based on (dirty-flag invariant #5)
     mutated = withoutInheritedSizes(ensureManuscriptStyles(mutated), withFonts.sizedStyleIds, withFonts.ids);
-    if (state.figureNumber + state.tableNumber > 0) mutated = withCaptionStyle(mutated, templateIds);
+    if (state.captionBookmarks.size > 0) mutated = withCaptionStyle(mutated, templateIds);
     zip.file('word/styles.xml', withTemplateStylesOnce(withTemplateStyleIds(mutated, templateIds)));
   } else if (templateParts?.has('word/styles.xml')) {
     let decoded = asUtf8(decodeXml(templateParts.get('word/styles.xml')!));
     decoded = applyLineSpacingToTemplate(decoded, frontmatter.lineSpacing, state.indentMode, frontmatter.bibliographyHangingIndent);
     decoded = ensureManuscriptStyles(applyAlertColorsToTemplate(decoded, effectiveColors));
-    if (state.figureNumber + state.tableNumber > 0) decoded = withCaptionStyle(decoded, templateIds);
+    if (state.captionBookmarks.size > 0) decoded = withCaptionStyle(decoded, templateIds);
     zip.file('word/styles.xml', withTemplateStylesOnce(withTemplateStyleIds(decoded, templateIds)));
   } else {
     const styles = stylesXml(fontOverrides, codeBlockConfig, effectiveColors, frontmatter.styles, frontmatter.lineSpacing, state.indentMode, frontmatter.bibliographyHangingIndent);
-    zip.file('word/styles.xml', state.figureNumber + state.tableNumber > 0 ? withCaptionStyle(styles, new Map()) : styles);
+    zip.file('word/styles.xml', state.captionBookmarks.size > 0 ? withCaptionStyle(styles, new Map()) : styles);
   }
 
   // Always use generated settings.xml to guarantee compatibilityMode >= 15
@@ -5928,10 +5930,11 @@ export async function convertMdToDocx(
     }
     // The labels of captions their bookmarks' names don't give (see captionXml)
     if (state.captionLabels.size > 0) pushAll(customProps, chunkCustomProps('MANUSCRIPT_CAPTION_LABELS_', JSON.stringify(Object.fromEntries(state.captionLabels))));
+    if (state.captionNumbers.size > 0) pushAll(customProps, chunkCustomProps('MANUSCRIPT_CAPTION_NUMBERS_', JSON.stringify(Object.fromEntries(state.captionNumbers))));
     // Where the figures' captions went, which import can't always tell, as
     // where a plain picture is next to a figure's (see readCaptions)
-    if (state.figureNumber > 0) customProps.push({ name: 'MANUSCRIPT_FIG_CAP_LOCATION', value: state.captions.figCapLocation });
-    if (state.tableNumber > 0) customProps.push({ name: 'MANUSCRIPT_TBL_CAP_LOCATION', value: state.captions.tblCapLocation });
+    if (state.captionNumbering.kinds.has('figure')) customProps.push({ name: 'MANUSCRIPT_FIG_CAP_LOCATION', value: state.captions.figCapLocation });
+    if (state.captionNumbering.kinds.has('table')) customProps.push({ name: 'MANUSCRIPT_TBL_CAP_LOCATION', value: state.captions.tblCapLocation });
     pushAll(customProps, footnoteIdMappingProps(state.footnoteLabelToId, !!state.trackedNoteReference));
     pushAll(customProps, footnoteCrossRefProps(state.footnoteCrossRefLabels, state.footnoteLabelToId, state.notesMode));
     pushAll(customProps, codeBlockLanguageProps(state.codeBlockLanguages));

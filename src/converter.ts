@@ -41,7 +41,7 @@ import { extractZoteroKey } from './zotero-link';
 import { styleFence } from './style-fence';
 import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { maxOf, pushAll, spliceAll } from './arrays';
-import { captionOptions, captionSeparator, captionSeparatorAt, captionSlug, countSeqFields, DEFAULT_CAPTION_OPTIONS, delimiterOfSeparator, FIGURE_LABEL_RE, isCaptionLabelId, isCaptionText, labelOfBookmark, quotedAttributeValue, TABLE_LABEL_RE, type CaptionLocation, type CaptionParagraph } from './captions';
+import { captionNumber, captionOptions, captionSeparator, captionSeparatorAt, captionSlug, countSeqFields, DEFAULT_CAPTION_OPTIONS, delimiterOfSeparator, FIGURE_LABEL_RE, isCaptionLabelId, isCaptionText, labelOfBookmark, quotedAttributeValue, seqIdentifiers, TABLE_LABEL_RE, type CaptionLabel, type CaptionLocation, type CaptionParagraph, type StoredCaptionNumber } from './captions';
 import { asUtf8, decodeXml, parsePart, relatedPartPath, relatedPartPaths } from './template-sections';
 
 // --- Implementation notes ---
@@ -1649,8 +1649,7 @@ interface StructuralListContext {
  *  it, which buildMarkdown writes after it as Quarto's, `: Caption {#tbl-x}` */
 type TableItem = { type: 'table'; rows: TableRow[]; textSize?: TableTextSize; textFont?: TableTextFont; caption?: TableCaption };
 /** A table's caption, as import writes it (see readCaptions) */
-interface TableCaption {
-  label: string;
+interface TableCaption extends CaptionLabel {
   /** Its text's Markdown, which goes after the colon */
   caption: string;
 }
@@ -1726,8 +1725,7 @@ export type ContentItem =
   | { type: 'custom_style_open'; styleName: string; inItem?: ListContinuation }
   | { type: 'custom_style_close'; inItem?: ListContinuation };
 /** A figure's caption, as import writes it (see readCaptions) */
-interface FigureCaption {
-  label: string;
+interface FigureCaption extends CaptionLabel {
   /** Its text's Markdown, which goes in the image's brackets */
   caption: string;
   /** The image's alt text, where it isn't the caption's text */
@@ -4826,16 +4824,15 @@ export async function extractZoteroPrefs(data: Uint8Array | JSZip): Promise<Zote
  * - Flexible: PREFIX (index 1), PREFIX_2, PREFIX_3, … (prefix without trailing '_')
  * Returns null if no matching properties are found.
  */
-/** The label of each caption whose bookmark's name doesn't give it, by
- *  the name, which export keeps in a custom property (see captionXml in
- *  md-to-docx.ts) */
-async function extractCaptionLabels(zip: JSZip): Promise<Map<string, string> | undefined> {
-  const json = await extractChunkedCustomProp(zip, 'MANUSCRIPT_CAPTION_LABELS_');
+/** The local number attributes by bookmark (see captionXml in md-to-docx.ts). */
+async function extractCaptionNumbers(zip: JSZip): Promise<Map<string, StoredCaptionNumber> | undefined> {
+  const json = await extractChunkedCustomProp(zip, 'MANUSCRIPT_CAPTION_NUMBERS_');
   if (!json) return undefined;
   try {
     const parsed: unknown = JSON.parse(json);
     if (!parsed || typeof parsed !== 'object') return undefined;
-    return new Map(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    return new Map(Object.entries(parsed).filter(([name, value]) => labelOfBookmark(name)
+      && typeof value?.identifier === 'string' && typeof value.number === 'string'));
   } catch {
     return undefined;
   }
@@ -6397,6 +6394,7 @@ function pictureMarkdown(item: ContentItem & { type: 'image' }, imageFormatMappi
   // attributes, then its alt text where it's not the caption's
   if (item.figure) {
     const attributes = ['#' + item.figure.label, ...size, ...(item.figure.alt !== undefined ? ['fig-alt=' + quotedAttributeValue(item.figure.alt)] : [])];
+    if (item.figure.number) attributes.push(numberAttribute(item.figure.number));
     return syntaxText('![' + item.figure.caption + '](' + formatHrefForMarkdown(item.src) + '){' + attributes.join(' ') + '}');
   }
   const safeAlt = imageLabelMarkdown(item, after);
@@ -9430,14 +9428,19 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
     return true;
   };
   if (!visit(paraChildren) || !style || phase !== 'after' || !/^\d+$/.test(result)) return undefined;
-  // SEQ, its identifier, and \* ARABIC or \* MERGEFORMAT, which number as
-  // export does, any number of times
+  // Keep a reset only where its result agrees. readCaptions also checks
+  // the local number attribute before accepting one.
   const words = instruction.trim().split(/\s+/);
   if (words[0]?.toUpperCase() !== 'SEQ' || !words[1] || /["\\]/.test(words[1])) return undefined;
+  let reset: number | undefined;
   for (let k = 2; k < words.length; k += 2) {
+    if (words[k].toLowerCase() === '\\r' && reset === undefined && words[k + 1] === result) {
+      reset = Number(result);
+      continue;
+    }
     if (words[k] !== '\\*' || !/^(?:ARABIC|MERGEFORMAT)$/i.test(words[k + 1] ?? '')) return undefined;
   }
-  return { identifier: words[1], before, result, bookmarks };
+  return { identifier: words[1], before, result, bookmarks, reset };
 }
 
 /** Whether a para item is of a paragraph with nothing but its text, as a
@@ -9550,8 +9553,12 @@ function captionMarkdown(items: ContentItem[]): string | undefined {
 /** A table's caption's line, as Quarto writes one after the table: a
  *  colon, the caption's Markdown, `caption`, after a space where it has
  *  any, and the label, as `: Rates by region {#tbl-rates}` */
-function tableCaptionLine(caption: string, label: string): string {
-  return ':' + (caption ? ' ' + caption : '') + ' {#' + label + '}';
+function tableCaptionLine(caption: string, label: string, number?: string): string {
+  return ':' + (caption ? ' ' + caption : '') + ' {#' + label + (number ? ' ' + numberAttribute(number) : '') + '}';
+}
+
+function numberAttribute(number: string): string {
+  return 'number=' + (number.includes(' ') ? quotedAttributeValue(number) : number);
 }
 
 /** What readCaptions read of the series of captions of a kind, figures'
@@ -9583,8 +9590,9 @@ interface CaptionsRead {
  * numbers, in any part of the document (`seqCounts`), is one of these
  * captions, of one title, separator and place, all of figures or all of
  * tables, whose text export writes as Word has it (see captionTextShape).
- * Of each kind, only one series converts, the one of the most captions, as
- * the frontmatter gives each kind one title (see captionOptions), and
+ * Of each kind, only one series supplies the frontmatter's title, the
+ * one of the most captions. Series with explicit local numbering go
+ * alongside it where their fields and saved attributes agree. All
  * figures and tables share their delimiter, so where those of the two
  * differ, the tables' stay text, or the figures' where they're fewer. A
  * number Word didn't update goes as export numbers it.
@@ -9623,7 +9631,7 @@ function readCaptions(
   labelsByBookmark: ReadonlyMap<string, string> | undefined,
   imageFormatMapping: Map<string, string> | null | undefined,
   embedTables: ReadonlySet<number>,
-  stored: { figureLocation?: CaptionLocation; tableLocation?: CaptionLocation; delim?: string },
+  stored: { figureLocation?: CaptionLocation; tableLocation?: CaptionLocation; delim?: string; numbers?: ReadonlyMap<string, StoredCaptionNumber> },
   titles: { figure: string; table: string },
   tablesInStyleBlocks?: (removed: ReadonlySet<ContentItem>) => ReadonlySet<ContentItem>,
 ): {
@@ -9638,6 +9646,8 @@ function readCaptions(
     start: number; // its first item, its para item where it has one
     end: number; // past its last item
     title: string;
+    number?: string;
+    localKind?: Kind;
     delim?: string; // undefined where it has no text
     caption: ContentItem[]; // its text's items
     // The index of the picture's item, or the table's, before it and after it
@@ -9671,8 +9681,19 @@ function readCaptions(
     if (own && !isPlainParaItem(marker)) return undefined;
     const items = content.slice(own ? start + 1 : start, end);
     const { before, result } = paragraph;
-    const title = before.slice(0, -1);
-    if (!before.endsWith(' ') || !/^\S(?:[^\t\n\r]*\S)?$/.test(title)) return undefined;
+    const name = paragraph.bookmarks.find(bookmark => stored.numbers?.has(bookmark));
+    const saved = name ? stored.numbers?.get(name) : undefined;
+    const number = saved?.number;
+    const localKind = name ? name.startsWith('fig_') ? 'figure' : 'table' : undefined;
+    const title = localKind ? titles[localKind] : before.slice(0, -1);
+    if (localKind) {
+      const local = number && captionNumber(number, title);
+      // LibreOffice can save the right result without the original \r.
+      // Restore a fixed number only if the caption still shows it. Any
+      // reset present already agrees with the result (captionParagraphOf).
+      if (!local || saved?.identifier !== paragraph.identifier || local.before !== before
+        || (local.reset === undefined ? paragraph.reset !== undefined : String(local.reset) !== result)) return undefined;
+    } else if (paragraph.reset !== undefined || !before.endsWith(' ') || !/^\S(?:[^\t\n\r]*\S)?$/.test(title)) return undefined;
     // The text its text items start with, to the first item of another kind
     let leading = '';
     let k = 0;
@@ -9721,17 +9742,37 @@ function readCaptions(
       && (end + 2 >= content.length || isStructuralBoundaryItem(content[end + 2]))) figure.top = end + 1;
     if (own && adjoins(marker) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
     if (takesTableCaption(content[end])) table.top = end;
-    return { paragraph, start, end, title, delim, caption: hasText ? caption : [], figure, table };
+    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption : [], figure, table };
   }
 
   // Each series' place by its kind, where all its captions go with pictures,
   // or all with tables, but not where they'd go with either
   const chosen: Partial<Record<Kind, { candidates: Candidate[]; location: CaptionLocation; delim?: string }>> = {};
+  const numbered: typeof chosen = {};
+  const defaults = seqIdentifiers(titles.figure, titles.table);
   for (const [identifier, candidates] of series) {
     if (failed.has(identifier) || seqCounts.get(identifier) !== candidates.length) continue;
     const { title } = candidates[0];
     const delims = new Set(candidates.flatMap(candidate => candidate.delim !== undefined ? [candidate.delim] : []));
     if (candidates.some(candidate => candidate.title !== title) || delims.size > 1) continue;
+    // A manuscript with local numbers can have several known series
+    // alongside the two default ones. The defaults' identifiers also
+    // tell them apart when both titles are "Exhibit".
+    const main = identifier === defaults.figure ? 'figure' : identifier === defaults.table ? 'table' : undefined;
+    const local = candidates.find(candidate => candidate.localKind)?.localKind;
+    const known = local ?? (stored.numbers?.size && main && title === titles[main] ? main : undefined);
+    if (known) {
+      const where = known === 'figure' ? stored.figureLocation : stored.tableLocation;
+      const before = candidates[0].paragraph.before;
+      // An ordinary caption can share a series with a fixed number.
+      if (where && candidates.every(c => c[known][where] !== undefined && c.paragraph.before === before
+        && (c.localKind ?? main) === known && (c.delim === undefined || c.delim === stored.delim))) {
+        const group = numbered[known] ??= { candidates: [], location: where, delim: stored.delim };
+        pushAll(group.candidates, candidates);
+        continue;
+      }
+      if (local) continue;
+    }
     const place = (kind: Kind): CaptionLocation | undefined => {
       const below = candidates.every(candidate => candidate[kind].bottom !== undefined);
       const above = candidates.every(candidate => candidate[kind].top !== undefined);
@@ -9747,6 +9788,12 @@ function readCaptions(
       : places.figure ? 'figure' : places.table ? 'table' : undefined;
     if (!kind || (chosen[kind]?.candidates.length ?? 0) >= candidates.length) continue;
     chosen[kind] = { candidates, location: places[kind]!, delim: [...delims][0] };
+  }
+  for (const kind of ['figure', 'table'] as const) {
+    const group = numbered[kind];
+    if (!group) continue;
+    group.candidates.sort((a, b) => a.start - b.start);
+    chosen[kind] = group;
   }
 
   /** Where the items of a caption that converts start, and how many, which
@@ -9871,11 +9918,11 @@ function readCaptions(
   };
   figures.forEach(({ candidate, image, caption, readAlt }, n) => {
     // A diagram's alt text its fence's fig-alt, as written
-    image.figure = { label: labelOf(candidate, n, 'fig'), caption, ...(!image.diagram && image.alt && isCaptionText(image.alt) && image.alt !== readAlt ? { alt: image.alt } : {}) };
+    image.figure = { label: labelOf(candidate, n, 'fig'), caption, number: candidate.number, ...(!image.diagram && image.alt && isCaptionText(image.alt) && image.alt !== readAlt ? { alt: image.alt } : {}) };
     target(candidate, image.figure.label, image);
   });
   tablesRead.forEach(({ candidate, table: item, caption }, n) => {
-    item.caption = { label: labelOf(candidate, n, 'tbl'), caption };
+    item.caption = { label: labelOf(candidate, n, 'tbl'), caption, number: candidate.number };
     target(candidate, item.caption.label, item);
   });
   const removed = [...figures, ...tablesRead].map(({ candidate }) => candidate).sort((a, b) => b.start - a.start);
@@ -19297,7 +19344,7 @@ function buildMarkdownOnce(
       }
       if (tableResult.after) output.push('\n\n' + tableResult.after);
       // Its caption, after it, which ends its HTML block, if it has one
-      if (item.caption) output.push('\n\n' + tableCaptionLine(item.caption.caption, item.caption.label));
+      if (item.caption) output.push('\n\n' + tableCaptionLine(item.caption.caption, item.caption.label, item.caption.number));
       lastTableJoin = item.caption ? undefined : tableResult.join;
       tableIndex++;
       endListContext();
@@ -21987,10 +22034,11 @@ export async function convertDocx(
   const exportedFigureLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_FIG_CAP_LOCATION') : undefined;
   const exportedTableLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_TBL_CAP_LOCATION') : undefined;
   const captionsRead = captionParagraphs
-    ? readCaptions(docContent, captionParagraphs, await seqFieldCountsOf(zip), await extractCaptionLabels(zip), imageFormatMapping,
+    ? readCaptions(docContent, captionParagraphs, await seqFieldCountsOf(zip), await extractIdMappingFromCustomXml(zip, 'MANUSCRIPT_CAPTION_LABELS_') ?? undefined, imageFormatMapping,
       new Set([...embedDirectiveMapping?.keys() ?? []].map(Number)), {
         figureLocation: exportedFigureLocation ?? storedSettings?.figCapLocation,
         tableLocation: exportedTableLocation ?? storedSettings?.tblCapLocation,
+        numbers: await extractCaptionNumbers(zip),
         // The default where export wrote the captions, as their place says,
         // and the frontmatter set none
         delim: storedSettings?.crossref?.titleDelim ?? (exportedFigureLocation || exportedTableLocation ? DEFAULT_CAPTION_OPTIONS.titleDelim : undefined),

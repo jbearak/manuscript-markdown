@@ -27,7 +27,7 @@ import { preprocessEmbedsWithMap, formatTableNumbersWithMap, preprocessGridTable
 import { LineMap } from './line-map';
 import { previewSectionPaths, sectionReferenceLinks, type SectionFolders } from '../markdown-embed-paths';
 import { pushAll, spliceAll } from '../arrays';
-import { attributeValue, captionLabelText, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionOptions, type FigureAttributes } from '../captions';
+import { attributeValue, CaptionNumbering, captionOptions, captionSeparator, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionLabel, type CaptionOptions, type FigureAttributes } from '../captions';
 import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
 import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
 import { blockListAfter, parseFrontmatter, type ColorScheme } from '../frontmatter';
@@ -2391,7 +2391,7 @@ function captionHasText(children: Token[]): boolean {
  * token, without the whitespace and line ends before the label, as export
  * reads it (see tableCaptionOf in md-to-docx.ts)
  */
-function tableCaptionTokens(content: string, children: Token[]): { label: string; children: Token[] } | undefined {
+function tableCaptionTokens(content: string, children: Token[]): CaptionLabel & { children: Token[] } | undefined {
   const source = tableCaptionSource(content);
   const first = children[0];
   const last = children[children.length - 1];
@@ -2416,7 +2416,7 @@ function tableCaptionTokens(content: string, children: Token[]): { label: string
       break;
     }
   }
-  return { label: source.label, children: caption };
+  return { label: source.label, number: source.number, children: caption };
 }
 
 // Where a citation is text in Word, not a field: in what's deleted, which
@@ -2534,7 +2534,7 @@ function citationsRule(state: StateCore): void {
  * export writes as code; the language server's parser, which has no
  * renderer, takes it as drawn.
  */
-function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; labelLine: number; caption: Token[] } | undefined {
+function mermaidFigureTokens(state: StateCore, fence: Token): CaptionLabel & { labelLine: number; caption: Token[] } | undefined {
   const figure = diagramFigure(fence.content);
   if (figure.label === undefined || figure.labelLine === undefined) return undefined;
   const draw = (state.md as ManuscriptMarkdownIt).manuscriptDiagrams;
@@ -2544,7 +2544,7 @@ function mermaidFigureTokens(state: StateCore, fence: Token): { label: string; l
   const parsed: Token[] = [];
   state.md.inline.parse('![' + text + '](x.png)', state.md, state.env, parsed);
   const image = parsed.length === 1 && parsed[0].type === 'image' ? parsed[0] : undefined;
-  return image && { label: figure.label, labelLine: figure.labelLine, caption: image.children ?? [] };
+  return image && { label: figure.label, labelLine: figure.labelLine, number: figure.number, caption: image.children ?? [] };
 }
 
 function captionsRule(state: StateCore): void {
@@ -2559,8 +2559,7 @@ function captionsRule(state: StateCore): void {
     while (copied < end) out.push(tokens[copied++]);
   };
   let styleDepth = 0;
-  let number = 0;
-  let tableNumber = 0;
+  const numbering = new CaptionNumbering(options);
   // Where the last table at the top level starts, in no style block, while
   // nothing has come after it, and in an HTML block, where the line of its
   // last table starts, where HTML is before it
@@ -2569,18 +2568,16 @@ function captionsRule(state: StateCore): void {
   // What each label's first figure or table shows of its title and number,
   // which a cross-reference to it shows
   const targets = new Map<string, string>();
-  // A figure's caption, `Figure 1: ` and its text's tokens, `children`,
-  // and the number it takes
-  const figureCaption = (label: string, children: Token[]): Token[] => {
-    number++;
-    if (!targets.has(label)) targets.set(label, captionLabelText(options.figTitle, number));
-    const caption: Token[] = [];
-    const open = new state.Token('manuscript_figcaption_open', 'figcaption', 1);
+  const captionLabel = (kind: 'figure' | 'table', { label, number }: CaptionLabel, children: Token[]): Token => {
+    const { text } = numbering.next(kind, number);
+    if (!targets.has(label)) targets.set(label, text);
     const shown = new state.Token('text', '', 0);
-    // Its delimiter only where it has text to show
-    shown.content = captionLabelText(options.figTitle, number) + captionSeparator(options.titleDelim, captionHasText(children));
-    shown.meta = { captionLabel: captionLabelText(options.figTitle, number) };
-    caption.push(open, shown);
+    shown.content = text + captionSeparator(options.titleDelim, captionHasText(children));
+    shown.meta = { captionLabel: text };
+    return shown;
+  };
+  const figureCaption = (label: Token, children: Token[]): Token[] => {
+    const caption = [new state.Token('manuscript_figcaption_open', 'figcaption', 1), label];
     for (const child of children) caption.push(Object.assign(new state.Token(child.type, child.tag, child.nesting), child));
     caption.push(new state.Token('manuscript_figcaption_close', 'figcaption', -1));
     return caption;
@@ -2616,9 +2613,10 @@ function captionsRule(state: StateCore): void {
     if (token.type === 'fence' && token.level === 0 && styleDepth === 0 && isMermaidInfo(token.info)) {
       const figure = mermaidFigureTokens(state, token);
       if (!figure) continue;
-      const caption = figureCaption(figure.label, figure.caption);
+      const label = captionLabel('figure', figure, figure.caption);
+      const caption = figureCaption(label, figure.caption);
       // Its tab's title, as Open Diagram opens it
-      token.meta = { ...(token.meta || {}), diagramTitle: captionLabelText(options.figTitle, number) };
+      token.meta = { ...(token.meta || {}), diagramTitle: label.meta.captionLabel };
       // The diagram, drawn by the fence's rule, in the figure, whose lines
       // are the fence's
       const open = Object.assign(new state.Token('paragraph_open', 'figure', 1), { map: token.map, block: true, meta: { ...(token.meta || {}), mermaidLabelLine: figure.labelLine } });
@@ -2637,13 +2635,9 @@ function captionsRule(state: StateCore): void {
     const table = afterTable !== undefined && inline?.type === 'inline' && tokens[i + 2]?.type === 'paragraph_close'
       ? tableCaptionTokens(inline.content, inline.children ?? []) : undefined;
     if (table) {
-      tableNumber++;
-      if (!targets.has(table.label)) targets.set(table.label, captionLabelText(options.tblTitle, tableNumber));
       token.attrSet('id', table.label);
       token.attrJoin('class', 'manuscript-markdown-table-caption');
-      const label = new state.Token('text', '', 0);
-      label.content = captionLabelText(options.tblTitle, tableNumber) + captionSeparator(options.titleDelim, captionHasText(table.children));
-      label.meta = { captionLabel: captionLabelText(options.tblTitle, tableNumber) };
+      const label = captionLabel('table', table, table.children);
       inline.children = [label, ...table.children];
       if (options.tblCapLocation === 'top') {
         copyTo(afterTable!);
@@ -2681,7 +2675,8 @@ function captionsRule(state: StateCore): void {
     const image = inline?.type === 'inline' && inline.children?.length === 1 ? inline.children[0] : undefined;
     const figure: FigureAttributes | undefined = image?.type === 'image' ? image.meta?.figure : undefined;
     if (!image || !figure || tokens[i + 2]?.type !== 'paragraph_close') continue;
-    const caption = figureCaption(figure.label, image.children ?? []);
+    const children = image.children ?? [];
+    const caption = figureCaption(captionLabel('figure', figure, children), children);
     token.tag = 'figure';
     tokens[i + 2].tag = 'figure';
     token.attrSet('id', figure.label);

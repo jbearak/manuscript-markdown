@@ -61,6 +61,12 @@ Keep the header, separator and data rows together. A colon at the right end of a
 
 For a wide table, try [column width ratios](../../embedded-tables.md#column-widths) or [a landscape page](../../embedded-tables.md#landscape-pages-for-wide-tables). Preserve enough precision for the comparison. For example, `<!-- table-digits: 2 -->` immediately before a table rounds its numeric values for display. Check small estimates, identifiers and percentages before applying a rule to the whole table.
 
+## Number an appendix
+
+Add `number=A#` inside the label on each appendix display, as in `{#fig-wait-detail number=A#}` and `: Monthly counts {#tbl-monthly number=A#}`. Each kind starts at A1. Keep using `@fig-wait-detail` and `@tbl-monthly` in the text.
+
+If a supplement shows Figure A2 before Figure A1, use `number=A2` and `number=A1`. A continued table can repeat a number with a new ID so references lead to the right part. See [Caption numbering](../../specification.md#caption-numbering) for a complete example with a separate diagram series.
+
 ## Bring in results from another file
 
 | Your priority | How to prepare the table |
