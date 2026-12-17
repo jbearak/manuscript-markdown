@@ -470,20 +470,20 @@ styles:
     spacing-after: 3
 ---
 
-Attendance rose in both groups.
+The orchard and garden yielded more apples and carrots in the second week.
 
 <!-- include: figure-1.md -->
 
 <!-- style: table-title -->
 
-**Table 1. Attendance by group.** Counts include returning participants.
+**Table 1. Weekly harvest.** Weights are in kilograms.
 
 <!-- /style -->
 
-| Group | Week 1 | Week 2 |
-|-------|-------:|-------:|
-| East  |     18 |     24 |
-| West  |     20 |     23 |
+| Produce | Week 1 | Week 2 |
+|---------|-------:|-------:|
+| Apples  |     18 |     24 |
+| Carrots |     20 |     23 |
 ```
 
 In `figure-1.md`, put the caption below the image. Replace the image path with your own. When you export `paper.md`, the included file uses the parent’s styles without repeating the YAML.
@@ -491,15 +491,15 @@ In `figure-1.md`, put the caption below the image. Replace the image path with y
 ```markdown
 <!-- style: figure-image -->
 
-![Attendance by week](attendance.png)
+![Apple and carrot harvests by week](harvest.png)
 
 <!-- /style -->
 
 <!-- style: figure-caption -->
 
-**Figure 1. Weekly attendance.** Each point represents one group.
+**Figure 1. Apples and carrots harvested each week.** Each bar shows the total weight of one crop.
 
-The dashed line marks the start of the outreach campaign.
+We weighed the apples after removing the stems and the carrots after trimming the tops.
 
 <!-- /style -->
 ```
