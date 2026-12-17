@@ -6,7 +6,7 @@ Write in Markdown and review in Microsoft Word. Send a coauthor a `.docx` with t
 
 ## Try a tracked change
 
-Install **Manuscript Markdown** by **jbearak**. In VS Code, save this as `paper.md` in an empty folder.
+Install **Manuscript Markdown**. In VS Code, save this as `paper.md` in an empty folder.
 
 ```markdown
 # Results
@@ -41,8 +41,6 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 | Prepare a submission | [Choose a journal and try a starter](docs/guides/journals/README.md) · [Word templates](docs/converter.md#template-support) · [PDF output and limits](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |
 | Find a command or setting | [Shortcuts](docs/ui.md#keyboard-shortcuts) · [Settings](docs/configuration.md) · [Completions](docs/language-server.md) · [Syntax reference](docs/specification.md) |
 
-**Upgrading to 2.0?** `<!-- embed: results.md -->` now includes prose as well as tables. Use `<!-- embed: results.md tables-only=true -->` to keep just the tables. Importing a 1.x Word export adds that option automatically for Markdown table embeds.
-
 ## Known limitations
 
 - Word’s tracked formatting changes are accepted on import with a warning. [Check what survives conversion](docs/converter.md#known-limitations).
@@ -51,4 +49,4 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 
 ## License
 
-Manuscript Markdown builds on [CriticMarkup](https://github.com/CriticMarkup/CriticMarkup-toolkit) and the [VS Code CriticMarkup extension](https://github.com/jloow/vscode-criticmarkup). It is free software under [GPLv3](LICENSE.txt). [Build or contribute](docs/development.md).
+Manuscript Markdown builds on [CriticMarkup](https://github.com/CriticMarkup/CriticMarkup-toolkit). It is free software under [GPLv3](LICENSE.txt). [Build or contribute](docs/development.md).
