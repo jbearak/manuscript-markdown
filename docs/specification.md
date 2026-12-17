@@ -436,11 +436,75 @@ styles:
 | `font` | Font family. |
 | `font-size` | Font size in points. |
 | `font-style` | Same [font style values](#heading-and-title-font-configuration) as `header-font-style`. Since custom styles inherit from Normal, the default is already non-bold — `normal` is rarely needed here. A font style is the whole of the style's: where a template's Normal is bold, italic or centered, a custom style with a font style that leaves that out turns it off. Without a font style, a custom style shows what Normal does. |
+| `line-spacing` | Use `single`, `1.5`, `double`, or a positive multiplier such as `1.25`. Omit it to inherit Normal’s line spacing, even when setting space before or after. |
 | `spacing-before` | Spacing before the paragraph in points. |
 | `spacing-after` | Spacing after the paragraph in points. |
 | `paragraph-indent` | First-line paragraph indentation in inches (for example `0.5`) or `none` to explicitly suppress inherited indent. |
 
 All properties are optional. Unspecified properties inherit from the Normal style.
+
+#### Figure and table captions in a working draft
+
+This example sets the manuscript in 12 pt at 1.15 spacing. Smaller, single-spaced captions stand apart from the body. The 3 pt gap keeps each caption close to its image or table, while 12 pt separates it from the surrounding text. These are draft choices, not journal requirements.
+
+Define the styles once in the parent manuscript (`paper.md`). The image gets its own style so the body’s space after a paragraph won’t push the caption away. Put the table title above the table and close the style fence before the header row.
+
+```markdown
+---
+font-size: 12
+line-spacing: 1.15
+styles:
+  figure-image:
+    spacing-after: 0
+  figure-caption:
+    font-size: 11
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 3
+    spacing-after: 12
+  table-title:
+    font-size: 11
+    line-spacing: single
+    paragraph-indent: none
+    spacing-before: 12
+    spacing-after: 3
+---
+
+The orchard and garden yielded more apples and carrots in the second week.
+
+<!-- include: figure-1.md -->
+
+<!-- style: table-title -->
+
+**Table 1. Weekly harvest.** Weights are in kilograms.
+
+<!-- /style -->
+
+| Produce | Week 1 | Week 2 |
+|---------|-------:|-------:|
+| Apples  |     18 |     24 |
+| Carrots |     20 |     23 |
+```
+
+In `figure-1.md`, put the caption below the image. Replace the image path with your own. When you export `paper.md`, the included file uses the parent’s styles without repeating the YAML.
+
+```markdown
+<!-- style: figure-image -->
+
+![Apple and carrot harvests by week](harvest.png)
+
+<!-- /style -->
+
+<!-- style: figure-caption -->
+
+**Figure 1. Apples and carrots harvested each week.** Each bar shows the total weight of one crop.
+
+We weighed the apples after removing the stems and the carrots after trimming the tops.
+
+<!-- /style -->
+```
+
+Bold only the title with `**`. Keep additional paragraphs inside the same fence. The spacing before and after applies to **each paragraph**. For 12 pt captions at submission, remove both nested `font-size: 11` lines in `paper.md` to inherit the 12 pt body size. The included files need no edits.
 
 #### Block Directive Syntax
 

@@ -1367,6 +1367,7 @@ function customStyleXml(
   const afterTwips = def.spacingAfter !== undefined ? Math.round(def.spacingAfter * 20) : undefined;
   if (beforeTwips !== undefined && beforeTwips !== 0) spacingParts += ' w:before="' + beforeTwips + '"';
   if (afterTwips !== undefined) spacingParts += ' w:after="' + afterTwips + '"';
+  if (def.lineSpacing !== undefined) spacingParts += ' w:line="' + resolveLineSpacingTwips(def.lineSpacing) + '" w:lineRule="auto"';
   const spacingEl = spacingParts ? '<w:spacing' + spacingParts + '/>' : '';
   const indentEl = def.paragraphIndent !== undefined
     ? '<w:ind w:firstLine="' + (def.paragraphIndent === 'none' ? '0' : Math.round(def.paragraphIndent * 1440)) + '"/>'

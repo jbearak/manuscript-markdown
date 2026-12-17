@@ -44,11 +44,19 @@ export function noteTypeToNumber(nt: NoteType): number {
 
 export type NotesMode = 'footnotes' | 'endnotes';
 
+export function parseLineSpacing(value: string): string | number | undefined {
+  const lower = value.toLowerCase();
+  if (lower === 'single' || lower === '1.5' || lower === 'double') return lower;
+  const n = parseFloat(value);
+  return isFinite(n) && n > 0 ? n : undefined;
+}
+
 /** A user-defined custom paragraph style declared in the `styles:` frontmatter block. */
 export interface CustomStyleDef {
   font?: string;
   fontSize?: number;       // points
   fontStyle?: string;      // normalized: bold-italic-...-center
+  lineSpacing?: string | number;
   spacingBefore?: number;  // points
   spacingAfter?: number;   // points
   paragraphIndent?: number | 'none'; // inches; 'none' = explicit zero first-line indent
@@ -738,6 +746,11 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
               if (norm) def.fontStyle = norm;
               break;
             }
+            case 'line-spacing': {
+              const spacing = parseLineSpacing(innerVal);
+              if (spacing !== undefined) def.lineSpacing = spacing;
+              break;
+            }
             case 'spacing-before': {
               const n = parseFloat(innerVal);
               if (isFinite(n) && n >= 0) def.spacingBefore = n;
@@ -986,13 +999,8 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         else if (value === 'false') metadata.breaks = false;
         break;
       case 'line-spacing': {
-        const lower = value.toLowerCase();
-        if (lower === 'single' || lower === '1.5' || lower === 'double') {
-          metadata.lineSpacing = lower;
-        } else {
-          const n = parseFloat(value);
-          if (isFinite(n) && n > 0) metadata.lineSpacing = n;
-        }
+        const spacing = parseLineSpacing(value);
+        if (spacing !== undefined) metadata.lineSpacing = spacing;
         break;
       }
       case 'paragraph-indent': {
@@ -1316,6 +1324,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
         if (def.font) lines.push('    font: ' + def.font);
         if (def.fontSize !== undefined) lines.push('    font-size: ' + def.fontSize);
         if (def.fontStyle) lines.push('    font-style: ' + def.fontStyle);
+        if (def.lineSpacing !== undefined) lines.push('    line-spacing: ' + def.lineSpacing);
         if (def.spacingBefore !== undefined) lines.push('    spacing-before: ' + def.spacingBefore);
         if (def.spacingAfter !== undefined) lines.push('    spacing-after: ' + def.spacingAfter);
         if (def.paragraphIndent !== undefined) lines.push('    paragraph-indent: ' + def.paragraphIndent);

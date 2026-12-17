@@ -2991,6 +2991,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
         if (fs.includes('smallcaps')) csRules.push('font-variant: small-caps');
         else if (fs.includes('allcaps')) csRules.push('text-transform: uppercase');
         if (fs.includes('center')) csRules.push('text-align: center');
+        if (def.lineSpacing !== undefined) {
+          const height = def.lineSpacing === 'single' ? 1 : def.lineSpacing === 'double' ? 2 : def.lineSpacing;
+          csRules.push('line-height: ' + height);
+        }
         if (def.spacingBefore !== undefined) csRules.push('margin-top: ' + def.spacingBefore + 'pt');
         if (def.spacingAfter !== undefined) csRules.push('margin-bottom: ' + def.spacingAfter + 'pt');
         if (def.paragraphIndent !== undefined) csRules.push('text-indent: ' + (def.paragraphIndent === 'none' ? '0' : def.paragraphIndent + 'in'));
