@@ -32,14 +32,14 @@ Commit the Markdown, bibliography and supporting files as usual. Each collaborat
 
 ## Import, edit and update the shared file
 
-Keep [`manuscriptMarkdown.exportToWordExistingFile`](../configuration.md#docx-conversion) set to `ask` to see the choices below.
-
 1. **Import the shared draft.** In VS Code’s Explorer, right-click the linked `paper.docx` and choose **Export to Markdown**. On a first import, look for `paper.md` beside the link. If a bibliography opens too, switch back to the Markdown tab. If your manuscript already exists, choose **New Name** to keep your draft and check the [bibliography destination](review.md#shared-bibliographies).
 2. **Edit in Markdown.** If you imported under a new name, [compare drafts](review.md#bring-back-a-reviewers-copy) and reconcile the changes in `paper.md`. Exporting from `paper-reviewed.md` would target `paper-reviewed.docx`, bypassing your link. Use [annotations](review.md#propose-an-edit) for suggestions your coauthors should be able to accept or reject. Save the manuscript and bibliography.
 3. **Check for newer Word edits.** Ask coauthors to pause editing, save and close the document. Wait for sync. If anyone changed it, import the linked file under a fresh name and [compare it with the draft you shared](review.md#bring-back-a-reviewers-copy). Bring the changes you want into `paper.md`. Export rebuilds the body from Markdown and can overwrite changes that exist only in Word.
 4. **Update the shared copy.** Save a snapshot of the Markdown you’re sending. From `paper.md`, choose **Export → Export to Word → Replace Target**. Wait for OneDrive to finish, then open the existing sharing link and verify your edit before inviting coauthors back in.
 
-If you expected a symlink prompt but see only **Replace**, cancel and check the link and filenames. If the extension asks for file access, select the original synced document in Finder.
+### Which export option should I choose?
+
+With [`manuscriptMarkdown.exportToWordExistingFile`](../configuration.md#docx-conversion) set to `ask` (the default), **Export to Word** opens a dialog when the destination is a symlink. Choose **Replace Target** to update the shared file.
 
 | Export choice | Result |
 | --- | --- |
@@ -47,7 +47,31 @@ If you expected a symlink prompt but see only **Replace**, cancel and check the 
 | **Replace Symlink** | Replaces the local link with an ordinary Word file. The shared document stays unchanged and future exports to that local file won’t sync. |
 | **New Name** | Choose an unused filename to make a separate proof without touching the shared document. |
 
-The [CLI](../cli.md#markdown-to-docx) handles overwrites differently. Running `manuscript-markdown paper.md --force` when `paper.docx` is a symlink replaces the link itself. Use the extension’s **Replace Target** for this workflow.
+If you expected a symlink prompt but see only **Replace**, cancel and check the link and filenames. If the extension asks for file access, select the original synced document in Finder.
+
+### Use Replace Target without asking
+
+In VS Code, open **Preferences: Open Workspace Settings (JSON)** from the Command Palette and set the following option in the workspace settings.
+
+```json
+{
+  "manuscriptMarkdown.exportToWordExistingFile": "replace"
+}
+```
+
+With `replace`, Word and PDF exports automatically choose **Replace Target** if the linked file is inside the manuscript folder or any open workspace folder. If the synced file lives elsewhere, VS Code still asks. To skip that prompt for this project, use **File → Add Folder to Workspace…** to add the synced project folder, then set `replace` in that workspace.
+
+This also overwrites ordinary Word and PDF outputs without asking. Keep checking for newer Word edits before each export. To restore the prompt, switch back to `ask`.
+
+### Update the shared file from Terminal
+
+After checking for coauthors’ edits, run this from the folder containing `paper.md` and the `paper.docx` link.
+
+```sh
+manuscript-markdown paper.md --replace-target
+```
+
+The [CLI](../cli.md#markdown-to-docx) updates the shared document without prompting, even outside the workspace. If the link is missing or broken, the command stops. **Avoid `--force` here.** It replaces the link with a local file and leaves the shared copy unchanged.
 
 ## Check who changed what and when
 

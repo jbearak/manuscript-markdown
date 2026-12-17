@@ -1552,9 +1552,9 @@
             "replaceSymlink"
           ],
           "enumDescriptions": [
-            "Ask whether to replace the existing .docx, replace the symlink, or save with a new name",
-            "Replace the existing .docx without asking; when it is a symlink, write to the file it points to",
-            "Replace the existing .docx without asking; when it is a symlink, replace the symlink with a regular file"
+            "Ask how to replace the existing file or save with a new name",
+            "Overwrite existing files and use Replace Target for symlinks. Ask first if the target is outside both the manuscript folder and the workspace.",
+            "Overwrite existing files without asking and replace symlinks with regular files"
           ],
           "default": "ask",
           "description": "What Export to Word and Export to PDF do when the .docx or .pdf they write already exists"

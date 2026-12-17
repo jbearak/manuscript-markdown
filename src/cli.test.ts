@@ -1,4 +1,4 @@
-import { test, expect } from 'bun:test';
+import { test, expect, spyOn } from 'bun:test';
 import * as fc from 'fast-check';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -8,6 +8,7 @@ import { forgetStyleFiles, loadStyle } from './csl-loader';
 import { MAX_DOCX_BYTES } from './zip-budget';
 import {
   main,
+  targetWriter,
   parseArgs,
   detectDirection,
   deriveDocxToMdPaths,
@@ -733,6 +734,140 @@ test('the configured bibliography warning sees citations in Markdown sections', 
     expect(warnings.join('\n')).not.toContain('unused.bib');
   } finally {
     console.error = error;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('--replace-target updates linked Word and PDF files in place', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-link-'));
+  try {
+    const input = path.join(dir, 'paper.md');
+    fs.writeFileSync(input, 'Updated paper.');
+    fs.mkdirSync(path.join(dir, 'Shared files'));
+    for (const ext of ['docx', 'pdf']) {
+      const link = path.join(dir, 'paper.' + ext);
+      const relative = 'Shared files/review.' + ext;
+      const target = path.join(dir, relative);
+      fs.writeFileSync(target, Buffer.alloc(2_000_000));
+      const ino = fs.statSync(target).ino;
+      fs.symlinkSync(relative, link);
+      const args = [input, '--output', link, '--no-template'];
+      await expect(runCli(args)).rejects.toThrow(/already exists/);
+      await runCli([...args, '--replace-target']);
+      expect(fs.readlinkSync(link)).toBe(relative);
+      expect(fs.statSync(target).ino).toBe(ino);
+      const bytes = fs.readFileSync(target);
+      expect(bytes.length).toBeLessThan(2_000_000);
+      if (ext === 'pdf') expect(bytes.toString('ascii', 0, 5)).toBe('%PDF-');
+      else expect(await (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string')).toContain('Updated paper.');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('--replace-target requires a live export symlink and cannot overwrite the source', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-link-'));
+  try {
+    const input = path.join(dir, 'paper.md');
+    const link = path.join(dir, 'paper.docx');
+    fs.writeFileSync(input, 'Keep source');
+    const args = [input, '--replace-target'];
+    await expect(runCli(args)).rejects.toThrow(/symlink/);
+    fs.writeFileSync(link, 'Keep output');
+    await expect(runCli(args)).rejects.toThrow(/symlink/);
+    await expect(runCli([link, '--replace-target'])).rejects.toThrow(/Markdown export/);
+    expect(fs.readFileSync(link, 'utf8')).toBe('Keep output');
+    fs.unlinkSync(link);
+    fs.linkSync(input, path.join(dir, 'alias.docx'));
+    for (const target of ['missing.docx', '.', 'alias.docx', 'paper.md', '/dev/null']) {
+      fs.symlinkSync(target, link);
+      await expect(runCli(args)).rejects.toThrow(/--replace-target/);
+      await expect(runCli([...args, '--force'])).rejects.toThrow(/--force/);
+      expect(fs.readlinkSync(link)).toBe(target);
+      fs.unlinkSync(link);
+    }
+    expect(fs.existsSync(path.join(dir, 'missing.docx'))).toBe(false);
+    expect(fs.readFileSync(input, 'utf8')).toBe('Keep source');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('--replace-target stops if sync edits or replaces the file during conversion', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sync-'));
+  try {
+    const input = path.join(dir, 'paper.md');
+    const link = path.join(dir, 'paper.docx');
+    const target = path.join(dir, 'shared.docx');
+    fs.writeFileSync(input, 'Draft');
+    fs.writeFileSync(target, 'Original');
+    fs.symlinkSync(target, link);
+    const write = targetWriter(link, input, 'docx');
+    fs.writeFileSync(target, 'Edited in Word');
+    expect(() => write(new Uint8Array())).toThrow(/changed during export/);
+    expect(fs.readFileSync(target, 'utf8')).toBe('Edited in Word');
+    const retry = targetWriter(link, input, 'docx');
+    fs.renameSync(target, target + '.old');
+    fs.writeFileSync(target, 'New Word draft');
+    expect(() => retry(new Uint8Array())).toThrow(/changed during export/);
+    expect(fs.readFileSync(target, 'utf8')).toBe('New Word draft');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const failure of ['partial write', 'target moved']) {
+  test.skipIf(process.platform === 'win32')('--replace-target keeps a recovery copy on ' + failure, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-recovery-'));
+    const input = path.join(dir, 'paper.md');
+    const link = path.join(dir, 'paper.docx');
+    const target = path.join(dir, 'shared.docx');
+    fs.writeFileSync(input, 'Draft');
+    fs.writeFileSync(target, 'Original Word draft');
+    fs.symlinkSync(target, link);
+    const truncate = fs.ftruncateSync;
+    const hook = spyOn(fs, 'ftruncateSync').mockImplementationOnce((fd, len) => {
+      truncate(fd, len);
+      if (failure === 'partial write') {
+        fs.writeSync(fd, 'partial');
+        throw new Error('disk full');
+      }
+      fs.renameSync(target, target + '.old');
+      fs.writeFileSync(target, 'Synced draft');
+    });
+    try {
+      let message = '';
+      try { targetWriter(link, input, 'docx')(Buffer.from('Export')); }
+      catch (err) { message = String(err); }
+      expect(message).toContain(failure === 'partial write' ? 'disk full' : 'changed during export');
+      if (failure === 'target moved') expect(fs.readFileSync(link, 'utf8')).toBe('Synced draft');
+      const backup = message.split('Recovery copy: ')[1];
+      expect(backup).toBeDefined();
+      expect(fs.readFileSync(backup, 'utf8')).toBe('Original Word draft');
+      fs.unlinkSync(backup);
+      fs.rmdirSync(path.dirname(backup));
+    } finally {
+      hook.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test.skipIf(process.platform === 'win32')('--replace-target leaves the original intact if the recovery copy fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-no-space-'));
+  const input = path.join(dir, 'paper.md');
+  const link = path.join(dir, 'paper.pdf');
+  const target = path.join(dir, 'shared.pdf');
+  fs.writeFileSync(input, 'Draft');
+  fs.writeFileSync(target, 'Original PDF');
+  fs.symlinkSync(target, link);
+  const hook = spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+  try {
+    expect(() => targetWriter(link, input, 'pdf')(Buffer.from('Export'))).toThrow(/disk full/);
+    expect(fs.readFileSync(link, 'utf8')).toBe('Original PDF');
+  } finally {
+    hook.mockRestore();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -33,7 +33,7 @@ Look for `trial.docx`, `returned.md`, `returned.bib` and `trial.pdf`. Compare th
 
 ## Usage
 
-The input extension determines the direction. By default the output goes beside the input. If it exists, choose another name with `--output`. **`--force` can discard a coauthor’s Word edits.** Import their copy first.
+The input extension determines the direction. By default the output goes beside the input. If it exists, choose another name with `--output`. **Both `--force` and `--replace-target` can discard a coauthor’s Word edits.** Import their copy first.
 
 ```sh
 manuscript-markdown paper-reviewed.docx --output review
@@ -56,13 +56,24 @@ Each warning goes to stderr, as for the tracked formatting changes import accept
 
 ### Markdown to DOCX
 
-If the output is a symbolic link, `--force` replaces the link with a regular file. To update a [shared Word document through a symlink](guides/onedrive-sharepoint.md), use **Replace Target** in VS Code.
-
 ```sh
 manuscript-markdown paper.md
 ```
 
 Produces `paper.docx`. Automatically loads `paper.bib` if present.
+
+If `paper.docx` is a symbolic link to a [shared Word document](guides/onedrive-sharepoint.md), check where it points before updating it in place.
+
+```sh
+ls -l paper.docx
+manuscript-markdown paper.md --replace-target
+```
+
+`--replace-target` keeps the link and overwrites its destination without prompting. The link must lead to an existing regular file with the export format’s extension (`.docx` or `.pdf`). If the target changes during export, check for new edits before retrying. Use `--force` only if you want to replace the link itself with a local file. The two flags are mutually exclusive.
+
+Before writing, the CLI saves the original in a temporary folder. If that fails, it leaves the target untouched. If writing or the final link check fails, look for **Recovery copy** in the error message. Move that file somewhere permanent before your system clears temporary files. Compare it with the shared file and version history before restoring anything.
+
+The final check verifies that the link still points to the file just written. Sync can still replace it afterward. Wait for sync to finish and open the shared copy to verify the result.
 
 ### Markdown to PDF
 
@@ -105,7 +116,8 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
 | `--to <format>` | Export | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
-| `--force` | both | Overwrite the main output and companion bibliography. Section files are protected. | `false` |
+| `--force` | both | Overwrite the main output and companion bibliography. Symlinks become regular files. Section files are protected. | `false` |
+| `--replace-target` | Export | Write through an existing symlink to a Word or PDF file. | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | Export | BibTeX file path | auto-detect |
 | `--template <path>` | Export | Template DOCX for styling | auto-reuse existing `.docx` |

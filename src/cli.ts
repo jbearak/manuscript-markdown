@@ -67,6 +67,81 @@ export function writeOutputFile(target: string, data: string | Uint8Array): void
   }
 }
 
+// Copy from the validated descriptor. Positional reads leave the export
+// offset at zero, and a failed backup must stop the export before truncation.
+function saveOriginal(fd: number, size: number, backup: string) {
+  const copy = fs.openSync(backup, 'wx', 0o600);
+  try {
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (let pos = 0; pos < size;) {
+      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - pos), pos);
+      if (!count) throw new Error('File changed while saving recovery copy');
+      fs.writeFileSync(copy, buffer.subarray(0, count));
+      pos += count;
+    }
+    fs.fsyncSync(copy);
+  } finally {
+    fs.closeSync(copy);
+  }
+}
+
+// Capture the intended file before conversion. A sync client can replace it
+// while we render, so check the opened file before truncating anything.
+export function targetWriter(link: string, input: string, format: 'docx' | 'pdf') {
+  const error = '--replace-target requires a symlink to an existing regular .' + format + ' file: ' + link;
+  if (!fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(error);
+  const before = fs.statSync(link, { bigint: true, throwIfNoEntry: false });
+  if (!before?.isFile() || path.extname(fs.realpathSync(link)).toLowerCase() !== '.' + format) throw new Error(error);
+  const source = fs.statSync(input, { bigint: true });
+  if (source.dev === before.dev && source.ino === before.ino) {
+    throw new Error('--replace-target would overwrite the input: ' + input);
+  }
+
+  const changed = 'Symlink target changed during export: ' + link;
+  const checkLink = () => {
+    const target = fs.statSync(link, { bigint: true, throwIfNoEntry: false });
+    if (!fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() ||
+        target?.dev !== before.dev || target.ino !== before.ino) throw new Error(changed);
+  };
+
+  return (data: Uint8Array) => {
+    checkLink();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manuscript-recovery-'));
+    const backup = path.join(dir, 'original.' + format);
+    let writing = false;
+    try {
+      const { O_RDWR, O_NONBLOCK } = fs.constants;
+      const fd = fs.openSync(link, process.platform === 'win32' ? 'r+' : O_RDWR | (O_NONBLOCK ?? 0));
+      try {
+        const checkOriginal = () => {
+          const current = fs.fstatSync(fd, { bigint: true });
+          if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino ||
+              current.size !== before.size || current.mtimeNs !== before.mtimeNs) throw new Error(changed);
+        };
+        checkOriginal();
+        saveOriginal(fd, Number(before.size), backup);
+        checkOriginal();
+        checkLink();
+        writing = true;
+        fs.ftruncateSync(fd, 0);
+        fs.writeFileSync(fd, data);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      // A sync client could have moved the open file aside. This confirms
+      // the destination at this instant only, without locking out later sync.
+      checkLink();
+      writing = false;
+    } catch (err) {
+      if (writing) throw new Error(String(err) + '\nRecovery copy: ' + backup, { cause: err });
+      throw err;
+    } finally {
+      if (!writing) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
 // --- Implementation notes ---
 // - Flag parsing: validate missing-next-arg and next-token-is-flag before consuming args[++i]
 // - Output path: strip path.extname(inputPath) (actual-case) rather than hard-coded lowercase suffix
@@ -78,6 +153,7 @@ export interface CliOptions {
   inputPath: string;
   outputPath?: string;
   force: boolean;
+  replaceTarget: boolean;
   citationKeyFormat: 'authorYearTitle' | 'authorYear' | 'numeric';
   bibPath?: string;
   templatePath?: string;
@@ -108,6 +184,7 @@ export function parseArgs(argv: string[]): CliOptions {
     version: false,
     inputPath: '',
     force: false,
+    replaceTarget: false,
     citationKeyFormat: 'authorYearTitle',
     cslCacheDir: DEFAULT_CSL_CACHE_DIR,
     tableIndent: '  ',
@@ -139,6 +216,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.licenses = true;
     } else if (arg === '--force') {
       options.force = true;
+    } else if (arg === '--replace-target') {
+      options.replaceTarget = true;
     } else if (arg === '--output') {
       options.outputPath = requireValue('--output');
     } else if (arg === '--citation-key-format') {
@@ -219,6 +298,7 @@ export function parseArgs(argv: string[]): CliOptions {
     throw new Error('No input file specified');
   }
 
+  if (options.force && options.replaceTarget) throw new Error('Choose either --force or --replace-target');
   return options;
 }
 
@@ -251,7 +331,8 @@ Options:
   --version                       Show version number
   --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
-  --force                         Overwrite existing output files
+  --force                         Overwrite outputs, replacing symlinks with files
+  --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
@@ -481,6 +562,9 @@ async function runMdToDocx(options: CliOptions) {
   }
   let templateDocx: Uint8Array | undefined;
   const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
+  const writeExport = options.replaceTarget
+    ? targetWriter(outPath, options.inputPath, format)
+    : (data: Uint8Array) => writeOutputFile(outPath, data);
   const templateCandidate = format === 'pdf' ? deriveMdToDocxPath(options.inputPath) : outPath;
   if (options.templatePath) {
     if (!fs.existsSync(options.templatePath)) {
@@ -494,7 +578,7 @@ async function runMdToDocx(options: CliOptions) {
     catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTFILE') throw err; }
   }
   // Check output conflict
-  assertNoMdToDocxConflict(outPath, options.force);
+  if (!options.replaceTarget) assertNoMdToDocxConflict(outPath, options.force);
 
   const authorName = resolveAuthor(options.authorName);
 
@@ -527,10 +611,10 @@ async function runMdToDocx(options: CliOptions) {
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
-    writeOutputFile(outPath, pdf.pdf);
+    writeExport(pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else {
-    writeOutputFile(outPath, result.docx);
+    writeExport(result.docx);
   }
   console.log(outPath);
 
@@ -582,6 +666,7 @@ export async function main() {
   const direction = detectDirection(options.inputPath);
 
   if (direction === 'docx-to-md') {
+    if (options.replaceTarget) throw new Error('--replace-target is only available for Markdown export');
     await runDocxToMd(options);
   } else {
     await runMdToDocx(options);
