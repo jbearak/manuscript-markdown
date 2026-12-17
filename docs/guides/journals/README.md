@@ -10,7 +10,7 @@ The guides include Markdown starters, citation settings and checklists for initi
 - [American Sociological Review (ASR)](asr.md)
 - [Contraception](contraception.md)
 - [Demography](demography.md)
-- [Journal of the Royal Statistical Society Series A: Statistics in Society](jrssa.md)
+- [Journal of the Royal Statistical Society Series A](jrssa.md)
 - [Perspectives on Sexual and Reproductive Health](perspectives.md)
 - [Physical Review Letters](prl.md)
 - [Proceedings of the National Academy of Sciences (PNAS)](pnas.md)

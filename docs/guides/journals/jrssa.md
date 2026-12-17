@@ -1,4 +1,4 @@
-# Journal of the Royal Statistical Society Series A: Statistics in Society
+# Journal of the Royal Statistical Society Series A
 
 [All journals and sample bibliography](README.md) · [Series A general instructions](https://academic.oup.com/jrsssa/pages/general-instructions)
 
