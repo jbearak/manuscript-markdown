@@ -56,6 +56,8 @@ Each warning goes to stderr, as for the tracked formatting changes import accept
 
 ### Markdown to DOCX
 
+If the output is a symbolic link, `--force` replaces the link with a regular file. To update a [shared Word document through a symlink](guides/onedrive-sharepoint.md), use **Replace Target** in VS Code.
+
 ```sh
 manuscript-markdown paper.md
 ```

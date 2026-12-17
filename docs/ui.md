@@ -304,7 +304,9 @@ Buttons: **Replace Target** · **Replace Symlink** · **New Name** · **Cancel**
 
 Choosing **New Name** opens a save-as dialog.
 
-To skip this dialog, set `manuscriptMarkdown.exportToWordExistingFile` to `replace` (acts as **Replace**, or **Replace Target** for a symlink) or `replaceSymlink` (acts as **Replace**, or **Replace Symlink** for a symlink).
+For a [Word file synced by OneDrive or SharePoint](guides/onedrive-sharepoint.md), choose **Replace Target** to keep the link. **Replace Symlink** creates a local file in its place.
+
+With `manuscriptMarkdown.exportToWordExistingFile` set to `replace`, export writes through a symlink but still asks if the target is outside both the manuscript folder and the workspace. The `replaceSymlink` setting replaces the link itself without asking. Both settings overwrite regular files without asking.
 
 When the export finishes, a notification appears in the bottom-right corner. In a local workspace it has an **Open in Word** button. In a remote workspace (such as SSH, Codespaces, or a dev container), it has a **Show in Explorer** button when the generated DOCX is inside an open workspace folder. For other remote locations, the button is **Copy Path**.
 
@@ -326,7 +328,7 @@ Behaves the same as [Export to Word](#export-to-word-md--docx), but first shows 
 
 Builds the `.docx` that [Export to Word](#export-to-word-md--docx) would write, reusing an existing `.docx` of the same name as its template, and lays it out as a PDF with the same base name (e.g., `report.md` → `report.pdf`). The `.docx` isn't written. See [Export to PDF](converter.md#export-to-pdf) for what the PDF shows.
 
-Its bibliography and CSL messages are Export to Word's. An existing `.pdf` gets the same dialog as an existing `.docx` (`"<name>.pdf" already exists. Replace it or save with a new name?`), which `manuscriptMarkdown.exportToWordExistingFile` skips here too. The finished notification's local button is **Open PDF**, which opens the PDF in the system's PDF viewer.
+Its bibliography and CSL messages are Export to Word's. An existing `.pdf` gets the same dialog as an existing `.docx` (`"<name>.pdf" already exists. Replace it or save with a new name?`), with the same [symlink and overwrite choices](#export-to-word-md--docx). The finished notification's local button is **Open PDF**, which opens the PDF in the system's PDF viewer.
 
 **Font not found** — a font the document asks for that the PDF sets in another is listed among the notification's warnings: `Font "<name>" not found; the PDF uses <font> in its place`.
 
