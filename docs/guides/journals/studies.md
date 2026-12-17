@@ -1,4 +1,4 @@
-# Studies in Family Planning (Studies)
+# Studies in Family Planning
 
 [All journals and sample bibliography](README.md) · [Wiley author guidelines](https://onlinelibrary.wiley.com/page/journal/17284465/homepage/forauthors.html) · [Submit to Studies](https://authors.wiley.com/journal/SIFP)
 

@@ -15,7 +15,7 @@ The guides include Markdown starters, citation settings and checklists for initi
 - [Physical Review Letters](prl.md)
 - [Proceedings of the National Academy of Sciences (PNAS)](pnas.md)
 - [Science](science.md)
-- [Studies in Family Planning (Studies)](studies.md)
+- [Studies in Family Planning](studies.md)
 - [The Economic Journal](economic-journal.md)
 
 ## Try a starter
