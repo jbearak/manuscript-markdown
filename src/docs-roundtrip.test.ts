@@ -165,6 +165,7 @@ const sampleBib = readFileSync(join(repoRoot, 'sample.bib'), 'utf-8');
 
 const fixtures: Fixture[] = [
   // docs/
+  { path: 'docs/README.md' },
   { path: 'docs/cli.md' },
   { path: 'docs/configuration.md' },
   { path: 'docs/converter.md' },

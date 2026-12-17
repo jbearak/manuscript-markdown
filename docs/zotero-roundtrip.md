@@ -2,6 +2,17 @@
 
 This guide covers the full roundtrip workflow for Zotero citations: importing a Word document, editing in Markdown, and exporting back to a DOCX that Zotero can manage. For a quick reference of all converter features, see [DOCX Converter](converter.md).
 
+## Choose the direction
+
+| What you have | What to do |
+| --- | --- |
+| A Word file with Zotero citations | [Import the document](#the-roundtrip-workflow). The bibliography already carries Zotero identities. You can skip sync. |
+| A manuscript with no bibliography yet | [Create a small BibTeX file](guides/research-paper.md#document-structure). You can format citations without a running Zotero library. |
+| Existing BibTeX entries and newer details in Zotero | [Sync Bibliography from Zotero](#syncing-a-bibliography-from-zotero) updates entries already in the file. It doesn’t download an entire collection. |
+| A curated `.bib` file you want in Zotero | [Push Bibliography to Zotero](#pushing-a-bibliography-to-zotero) adds items to a collection. Review the plan before updating existing items. |
+
+To change how citations look, [choose a CSL style](ui.md#set-citation-style). You don’t need to sync or push for that. [Troubleshoot citation formatting](#troubleshooting)
+
 ## The Roundtrip Workflow
 
 The converter preserves Zotero citation identity through the entire cycle:

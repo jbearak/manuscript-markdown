@@ -2,6 +2,18 @@
 
 Manuscript Markdown extends standard Markdown with CriticMarkup annotations, citations, footnotes, and custom extensions for manuscript editing.
 
+For a first draft, start with the [paper example](guides/research-paper.md) or [technical manual](guides/documentation.md). Use this reference to look up a particular construct.
+
+| Task | Syntax |
+| --- | --- |
+| Set up a document | [YAML](#yaml-frontmatter) · [Fonts](#heading-and-title-font-configuration) · [Spacing](#line-spacing-and-paragraph-indent) · [Custom styles](#custom-styles) · [Page orientation](#page-orientation-sections) |
+| Structure a paper | [Include sections](#including-markdown-files) · [Line breaks](#line-breaks) · [Footnotes](#footnotes) · [Bibliography placement](#bibliography-placement) |
+| Cite and refer | [Citations](#citations) · [BibTeX](#bibtex-companion-file) · [Figures](#figures) · [Table captions](#table-captions) · [Cross-references](#cross-references) |
+| Present data | [Table formats](#tables) · [Table settings](#table-formatting) · [Equations](#latex-equations) · [Images](#images) · [Mermaid](#mermaid-diagrams) |
+| Review text | [CriticMarkup](#criticmarkup) · [Highlights](#color-highlights) · [Comment attribution](#comment-attribution) · [Overlapping comments](#overlapping-comments) |
+
+See also [syntax limitations](#known-limitations) and [Word conversion limits](converter.md#known-limitations).
+
 ## YAML Frontmatter
 
 Manuscript Markdown files may begin with a [YAML](https://yaml.org) frontmatter block delimited by `---`. The `title` field stores the document title:
@@ -192,7 +204,7 @@ code-font-size: 10
 ---
 ```
 
-### Tables
+### Table Formatting
 
 Manuscript Markdown provides per-table directives and document defaults for controlling table appearance and numeric display.
 

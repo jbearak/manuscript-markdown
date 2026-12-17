@@ -1,36 +1,58 @@
 # Writing Research Papers
 
-Manuscript Markdown lets you write and revise papers in plain text while collaborating with colleagues who expect to use Word to comment on or suggest edits — and keep your work tracked in a Git repository.
+Make a two-file paper, check a citation, then refer to a table by name. You can do the exercise without Zotero. If you already have a Word draft with live citations, [import it with its Zotero data](../zotero-roundtrip.md).
 
 ## Document Structure
 
-You can optionally include a YAML frontmatter block at the top of your document to set metadata:
+In an empty folder, save this as `paper.md`. The lines between the `---` markers set the title and citation style.
 
 ```markdown
 ---
-title: My Research Paper
+title: Pollinator counts
 csl: apa
 ---
 
-# Abstract
+# Methods
 
-...
+We followed the garden survey protocol [@chen2024, p. 6].
 
-# Introduction
+# Results
 
-...
+We recorded 42 visits across two gardens (see @tbl-visits).
+
+| Garden | Visits |
+| --- | ---: |
+| North | 18 |
+| South | 24 |
+
+: Visits by garden {#tbl-visits}
 ```
+
+Save this fictional source as `paper.bib` in the same folder. The key after the opening brace, `chen2024`, matches the one after `@` in the manuscript.
+
+```bibtex
+@book{chen2024,
+  author = {Chen, Alex},
+  title = {Garden survey protocol},
+  publisher = {Field Station Press},
+  year = {2024}
+}
+```
+
+Preview `paper.md`. Look for “(Chen, 2024, p. 6)”, a link to Table 1 and a bibliography entry at the end. Hover over the citation for a link to its source. If the key is missing, [check the file pairing](../README.md#a-citation-is-missing-or-unformatted).
+
+Run **Set Citation Style** from the Command Palette and choose IEEE. The citation becomes numeric without changing `[@chen2024, p. 6]`. Change back to APA for the rest of the example.
 
 ### Metadata Fields
 
 - `title`: The title of your paper.
 - `csl`: The citation style to use (e.g., `apa`, `ieee`, `nature`). You can use any style from the [CSL repository](https://github.com/citation-style-language/styles).
 - `line-spacing`: Line spacing (`single`, `1.5`, `double`). Any non-`single` value other than the default 1.15 causes paragraphs to be automatically indented instead of separated by space — the standard academic manuscript format. Related keys: `paragraph-indent` (override the indent size in inches) and `bibliography-hanging-indent` (hanging indent for bibliography entries). See [Specification](../specification.md#line-spacing-and-paragraph-indent) for details.
-- Text style customization: see [Configuration](../configuration.md) for options like fonts and spacing.
+- Text style customization: see [document settings](../specification.md#yaml-frontmatter) for fonts and spacing.
 
 ### Writing a paper in separate files
 
-Keep the paper’s settings in `paper.md` and put each section in its own file. For example, this parent includes an introduction and results in that order.
+Replace the contents of `paper.md` with the parent below and keep `paper.bib` beside it. The parent sets the citation style and the order of the sections.
 
 ```markdown
 ---
@@ -49,7 +71,7 @@ Write the headings and text in the section files. In `intro.md`, you can refer t
 ```markdown
 # Introduction
 
-We counted visits to two gardens. See @tbl-visits.
+We followed the garden survey protocol [@chen2024, p. 6]. See @tbl-visits.
 ```
 
 In `parts/results.md`, give that table a label.
@@ -85,22 +107,23 @@ Citations use standard [BibTeX](https://www.bibtex.org/) format, so you don't ne
 
 ### Inserting Citations
 
-You can insert citations using the standard Pandoc syntax:
+Try these forms with the example bibliography in APA style.
 
-- `[@smith2020]` -> (Smith, 2020)
-- `[@smith2020; @jones2021]` -> (Smith, 2020; Jones, 2021)
-- `[-@smith2020]` -> (2020)
-- `[e.g., @smith2020; @jones2021]` -> (e.g., Smith, 2020; Jones, 2021)
+| Manuscript | Formatted citation |
+| --- | --- |
+| `[@chen2024]` | (Chen, 2024) |
+| `[@chen2024, p. 6]` | (Chen, 2024, p. 6) |
+| `Chen [-@chen2024]` | Chen (2024) |
 
-When you export to Word, these are converted to active Zotero citations.
+To cite several works together, separate their keys with semicolons. For example, `[@chen2024; @jones2021]` also requires a `jones2021` entry. See [grouped citations, prefixes and page ranges](../zotero-roundtrip.md#editing-citations-in-markdown).
 
 ### Managing the Bibliography
 
-When you import a Word document that contains a bibliography, the converter automatically creates a companion `.bib` file alongside your `.md` file. If you prefer to manage your bibliography separately, specify the path in your frontmatter:
+Importing live Zotero fields creates a companion `.bib` file. A list of references typed as ordinary text stays text. If you prefer to manage your bibliography separately, specify the path in your frontmatter:
 
 ```markdown
 ---
-bibliography: /path/to/my/references.bib
+bibliography: sources/references.bib
 ---
 ```
 
@@ -127,5 +150,5 @@ You can track changes using Git (commit history shows what changed between draft
 - Substitute: `{~~old text~>new text~~}`
 - Comment: `{>>comment<<}`
 
-See the [CriticMarkup Guide](../criticmarkup.md) for more details.
+[Compare a reviewer’s changes](review.md) or look up [CriticMarkup syntax](../criticmarkup.md).
 

@@ -2,6 +2,26 @@
 
 Tables can be written directly in your document as [pipe tables](specification.md#pipe-tables), [grid tables](specification.md#grid-tables), or [HTML tables](specification.md#html-tables). When your data lives in an external file — a [spreadsheet](#xlsx), a [CSV or TSV](#csv-and-tsv) export, a [Stata dataset](#stata-dataset-dta), or a shared [markdown file](#markdown) — you can embed it instead using a single directive. The embedded table behaves identically to an inline table for formatting, preview, and Word export.
 
+## Try a CSV table
+
+Save this as `visits.csv` beside `paper.md`.
+
+```csv
+Garden,Visits
+North,18
+South,24
+```
+
+On a line by itself in `paper.md`, add the following directive.
+
+```markdown
+<!-- embed: visits.csv -->
+```
+
+Preview the manuscript. Look for two columns and two gardens. Change `24` in the CSV, save it and export again to see the new count. If someone edits the table in Word, [update the CSV yourself](#round-trip-behavior) before the next export.
+
+[Excel sheets and ranges](#xlsx) · [Markdown tables](#markdown) · [Number formats](#numeric-formatting) · [Landscape pages](#landscape-pages-for-wide-tables) · [Errors](#errors-and-diagnostics)
+
 ## Syntax
 
 `include:` and `embed:` are interchangeable. For a Markdown file, add `tables-only=true` to extract its tables. Both spellings otherwise [include the whole section](specification.md#including-markdown-files).
@@ -133,7 +153,7 @@ Embedded tables use the same table settings as inline tables. Place per-table di
 <!-- embed: data/results.csv -->
 ```
 
-Available per-table directives for embeds are `table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, and `table-digit-grouping`. See the [Tables](specification.md#tables) section of the Specification for the full directive reference.
+Available per-table directives for embeds are `table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, and `table-digit-grouping`. See the [Table Formatting](specification.md#table-formatting) section of the Specification for the full directive reference.
 
 ### Column widths
 
