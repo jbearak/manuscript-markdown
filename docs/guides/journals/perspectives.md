@@ -10,7 +10,7 @@ For an **Article**, provide a word count. The journal discourages papers over 6,
 
 Name the geography in the title, abstract and introduction. For a descriptive study, say what varied across groups without implying a causal effect. Check the journal’s latest issue for the abstract labels.
 
-The journal specifies double spacing. The typeface, sizes, heading weights and table rules below are draft choices. The example keeps tables at 12 pt. Check the separate Caption and Bibliography styles in Word if they also need double spacing. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
+The journal specifies double spacing. The typeface, sizes, heading weights and table rules below are draft choices. The example keeps tables at 12 pt. The starter double-spaces both caption styles. Check bibliography spacing separately in Word. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
 ```markdown
 ---
@@ -28,6 +28,15 @@ table-font-size: 12
 table-borders: horizontal
 tbl-cap-location: top
 fig-cap-location: bottom
+styles:
+  figure-caption:
+    font-size: 12
+    line-spacing: double
+    paragraph-indent: none
+  table-caption:
+    font-size: 12
+    line-spacing: double
+    paragraph-indent: none
 ---
 
 # Abstract

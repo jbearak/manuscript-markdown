@@ -14,6 +14,8 @@ export const FRONTMATTER_MENU_SETTINGS: readonly FrontmatterMenuSetting[] = [
 	{ key: 'crossref', label: 'Caption Titles', group: 'document' },
 	{ key: 'fig-cap-location', label: 'Figure Caption Location', group: 'document' },
 	{ key: 'tbl-cap-location', label: 'Table Caption Location', group: 'document' },
+	{ key: 'fig-cap-style', label: 'Figure Caption Style', group: 'document' },
+	{ key: 'tbl-cap-style', label: 'Table Caption Style', group: 'document' },
 
 	{ key: 'font', label: 'Body Font', group: 'typography' },
 	{ key: 'font-size', label: 'Body Font Size', group: 'typography' },

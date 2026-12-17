@@ -64,7 +64,7 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 | Section headings | [Heading settings](../../specification.md#heading-and-title-font-configuration) in order from `#` to `######`. The final value repeats for deeper levels. |
 | Table cells | `table-font` and `table-font-size`. Setting only `font-size: 12` gives tables 10 pt by default. These settings don’t style the caption. |
 | Table rules | `table-borders: horizontal` separates body rows. Use `none` to omit rules or `solid` for a full grid. For rules in selected positions, start with `none` and add them in Word. |
-| Generated captions | `tbl-cap-location: top` and `fig-cap-location: bottom` control placement. Change the **Caption** style in Word for font, weight and spacing. |
+| Generated captions | `tbl-cap-location: top` and `fig-cap-location: bottom` control placement. Define `figure-caption` and `table-caption` under `styles:` for [caption typography](#choose-how-to-style-captions). |
 | Labels inside a graph | Set them in the plotting tool at the final figure size. For Mermaid, `diagram-font` sets the exported typeface. |
 
 ### Set one table apart
@@ -87,31 +87,34 @@ For different line spacing in cells, select the table in Word and change paragra
 
 ### Choose how to style captions
 
-Use [numbered figures](../../specification.md#figures) and [table captions](../../specification.md#table-captions) when you need automatic numbering and cross-references. Without a template, Word export supplies a single-spaced, 9 pt italic **Caption** style. The **Bibliography** style also has its own single spacing. Double-spacing the body doesn’t double-space either one.
-
-For a separate, manually numbered legend, add this definition inside the existing YAML block. The example uses a 10 pt single-spaced legend even if the body is 12 pt and double-spaced.
+Add these definitions to the manuscript’s opening YAML block. If it already has `styles:`, add the two names under it. [Numbered figures](../../specification.md#figures) and [table captions](../../specification.md#table-captions) pick up the styles automatically, including when you move a display.
 
 ```yaml
 styles:
-  legend:
-    font: Arial
+  figure-caption:
     font-size: 10
-    font-style: normal
     line-spacing: single
     paragraph-indent: none
     spacing-before: 3
-    spacing-after: 6
+  table-caption:
+    font-size: 12
+    font-style: bold
+    line-spacing: double
+    paragraph-indent: none
+    spacing-after: 3
 ```
 
-Use it on a paragraph below an image. Bold just the title. Leave the automatic figure label off that image to avoid a second caption.
+Use ordinary caption syntax. The figure below has a bold introductory title and a regular explanation. Supply your own image.
 
 ```markdown
-<!-- style: legend -->
-**Figure 1. Measurements by site.** Points show means. Bars show standard deviations.
-<!-- /style -->
+See @fig-sites.
+
+![**Measurements by site.** Bars show standard deviations.](sites.png){#fig-sites}
 ```
 
-This paragraph has no automatic number or cross-reference target. Update it when figures move. For different table and figure titles, use [separate custom styles](../../specification.md#figure-and-table-captions-in-a-working-draft).
+If you already have a style named `legend`, add `fig-cap-style: legend` at the top level to use it instead. Use `tbl-cap-style` for a table override. [See both styles together](../../specification.md#styles-for-numbered-captions).
+
+Without a matching style or a template, Word export supplies a single-spaced, 9 pt italic **Caption** style. The **Bibliography** style has its own single spacing. Check that separately.
 
 ## Check the submission copy
 

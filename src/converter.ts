@@ -40,7 +40,7 @@ import { extractZoteroKey } from './zotero-link';
 import { styleFence } from './style-fence';
 import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { maxOf, pushAll, spliceAll } from './arrays';
-import { captionSeparator, captionSeparatorAt, captionSlug, countSeqFields, DEFAULT_CAPTION_OPTIONS, delimiterOfSeparator, FIGURE_LABEL_RE, isCaptionLabelId, isCaptionText, labelOfBookmark, quotedAttributeValue, TABLE_LABEL_RE, type CaptionLocation, type CaptionParagraph } from './captions';
+import { captionOptions, captionSeparator, captionSeparatorAt, captionSlug, countSeqFields, DEFAULT_CAPTION_OPTIONS, delimiterOfSeparator, FIGURE_LABEL_RE, isCaptionLabelId, isCaptionText, labelOfBookmark, quotedAttributeValue, TABLE_LABEL_RE, type CaptionLocation, type CaptionParagraph } from './captions';
 import { asUtf8, decodeXml, parsePart, relatedPartPath, relatedPartPaths } from './template-sections';
 
 // --- Implementation notes ---
@@ -8350,6 +8350,7 @@ export async function extractDocumentContent(
     /** The last section, by the number of breaks before it, where its landscape page is the template's, which no fence set */
     templatePageSections?: Set<number>;
     customStyles?: Record<string, CustomStyleDef>;
+    captionStyles?: ReadonlySet<string>;
     storedStyleNames?: Map<string, string>;
     /** The custom styles' names by their IDs, from the styles part, where
      *  there are no customStyles (see customStyleNames) */
@@ -9256,10 +9257,11 @@ export async function extractDocumentContent(
           // spacer after a code block or a quote, or a section's start, which
           // have none
           if (target === content && !inTableCell && !sectionFence && !paraMarkRevision && !trackedBreak && !inBibliographyField
-            && !headingLevel && !listMeta && !isTitle && !blockquoteLevel && !isCodeBlock && !generatedListContinuation && !customStyle
+            && !headingLevel && !listMeta && !isTitle && !blockquoteLevel && !isCodeBlock && !generatedListContinuation
+            && (!customStyle || options?.captionStyles?.has(customStyle))
             && !horizontalRule && taskLevel === undefined && unnumberedListLevel === undefined
             && (needsPara || targetLenBeforePara === 0 || target[targetLenBeforePara - 1].type === 'para') && target.length > targetLenBeforePara + (needsPara ? 1 : 0)) {
-            const caption = captionParagraphOf(paraChildren);
+            const caption = captionParagraphOf(paraChildren, !!customStyle);
             if (caption) captionParagraphs.set(target[targetLenBeforePara], caption);
           }
           if (paraMarkRevision && canJoinTrackedBreak && !inBibliographyField && (target.length > targetLenBeforePara || emptyMarked)) {
@@ -9344,7 +9346,8 @@ const NOT_IN_CAPTIONS = new Set([
 
 /**
  * The label of a caption Word's Insert Caption wrote, in the paragraph of
- * the children `paraChildren`: in the Caption style, its text before a SEQ
+ * the children `paraChildren`: in Caption or a configured caption style,
+ * its text before a SEQ
  * field, as `Figure `, the field, `SEQ Figure \* ARABIC`, whose result is
  * its number, and the names of the bookmarks it has. Undefined for one
  * whose caption export wouldn't write as Word has it: of another style,
@@ -9352,7 +9355,7 @@ const NOT_IN_CAPTIONS = new Set([
  * another field, as a chapter's number's or a citation's, or with an
  * element of NOT_IN_CAPTIONS.
  */
-function captionParagraphOf(paraChildren: XmlNode[]): CaptionParagraph | undefined {
+function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): CaptionParagraph | undefined {
   let style = false;
   let phase = 'before' as 'before' | 'instruction' | 'result' | 'after';
   let before = '';
@@ -9369,7 +9372,7 @@ function captionParagraphOf(paraChildren: XmlNode[]): CaptionParagraph | undefin
       if (NOT_IN_CAPTIONS.has(key)) return false;
       const children = asXmlNodes(node[key]);
       if (key === 'w:pStyle') {
-        style = getAttr(node, 'val') === 'Caption';
+        style = customCaption || getAttr(node, 'val') === 'Caption';
       } else if (key === 'w:t') {
         text(nodeText(children));
       } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
@@ -9632,8 +9635,13 @@ function readCaptions(
   }
 
   function captionCandidate(paragraph: CaptionParagraph, start: number, end: number): Candidate | undefined {
-    const own = content[start].type === 'para';
-    if (own && !isPlainParaItem(content[start])) return undefined;
+    // The paragraph has already passed the caption style and SEQ checks.
+    // Ignore its style only here. If its series can't be reconstructed,
+    // the original paragraph still needs its ordinary style directive.
+    const first = content[start];
+    const own = first.type === 'para';
+    const marker = own && first.customStyleName ? { ...first, customStyleName: undefined } : first;
+    if (own && !isPlainParaItem(marker)) return undefined;
     const items = content.slice(own ? start + 1 : start, end);
     const { before, result } = paragraph;
     const title = before.slice(0, -1);
@@ -9681,10 +9689,10 @@ function readCaptions(
     const table: Candidate['table'] = {};
     const adjoins = (item: ContentItem | undefined) => isPlainParaItem(item) && !(item as { emptyParagraphCount?: number }).emptyParagraphCount;
     const takesTableCaption = (item: ContentItem | undefined) => item?.type === 'table' && !captionless.has(item);
-    if (own && adjoins(content[start]) && takesCaption(content[start - 1], imageFormatMapping) && (start === 1 || isPlainParaItem(content[start - 2]))) figure.bottom = start - 1;
+    if (own && adjoins(marker) && takesCaption(content[start - 1], imageFormatMapping) && (start === 1 || isPlainParaItem(content[start - 2]))) figure.bottom = start - 1;
     if (adjoins(content[end]) && takesCaption(content[end + 1], imageFormatMapping)
       && (end + 2 >= content.length || isStructuralBoundaryItem(content[end + 2]))) figure.top = end + 1;
-    if (own && adjoins(content[start]) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
+    if (own && adjoins(marker) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
     if (takesTableCaption(content[end])) table.top = end;
     return { paragraph, start, end, title, delim, caption: hasText ? caption : [], figure, table };
   }
@@ -21919,7 +21927,14 @@ export async function convertDocx(
   const fnContext: NoteBodyContext = { relationshipMap: fnRelsMerged, images: { relationships: fnRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: footnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
   const enContext: NoteBodyContext = { relationshipMap: enRelsMerged, images: { relationships: enRelsParsed.images, folder: imageFolder, files: imageFiles }, zoteroCitations: endnoteCitations, keyMap, numberingDefs, numberingStartOverrides, format, replyIds, commentBodies, narrowedComments: contentOptions.narrowedComments, styleLayouts, footnoteCrossRefMap, customStyleReading: contentOptions };
 
-  const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, contentOptions);
+  const { figCapStyle, tblCapStyle } = captionOptions({ ...storedSettings, styles: storedCustomStyles ?? undefined });
+  const captionStyles = new Set<string>();
+  // Word identifies styles by ID. When names collide, readCustomStyle
+  // returns the first stored name for that ID, as export does.
+  for (const name of [figCapStyle, tblCapStyle]) {
+    if (name) captionStyles.add(contentOptions.storedStyleNames?.get(customStyleId(name)) ?? name);
+  }
+  const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, { ...contentOptions, captionStyles });
   // Before anything copies the items or writes text from them
   const linkTargetBudget = { left: MAX_LINK_TARGET_TEXT };
   chargeLinkTargets(docContent, linkTargetBudget);
@@ -22401,6 +22416,8 @@ export async function convertDocx(
     fm.blockquoteStyle ??= storedSettings.blockquoteStyle;
     fm.colors ??= storedSettings.colors;
     fm.breaks ??= storedSettings.breaks;
+    fm.figCapStyle = storedSettings.figCapStyle;
+    fm.tblCapStyle = storedSettings.tblCapStyle;
     fm.diagramFont ??= storedSettings.diagramFont;
   }
   // The captions' title, delimiter and place, as the figures' show them,

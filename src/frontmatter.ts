@@ -86,7 +86,7 @@ export const SINGLE_VALUE_KEYS: ReadonlySet<string> = new Set([
   'table-font', 'table-font-size', 'pipe-table-max-line-width', 'grid-table-max-line-width',
   'table-borders', 'table-digits', 'table-decimal-mark', 'table-digit-grouping',
   'blockquote-style', 'callout-labels', 'colors', 'breaks', 'line-spacing', 'paragraph-indent',
-  'bibliography-hanging-indent', 'fig-cap-location', 'tbl-cap-location', 'diagram-font',
+  'bibliography-hanging-indent', 'fig-cap-location', 'tbl-cap-location', 'fig-cap-style', 'tbl-cap-style', 'diagram-font',
 ]);
 
 /** The keys parseFrontmatter reads, each of which import writes from what the Word document has */
@@ -574,6 +574,9 @@ export interface Frontmatter {
   bibliographyHangingIndent?: boolean;
   /** Quarto's `crossref` keys export reads, the words and delimiter a caption shows (see captions.ts) */
   crossref?: CrossrefOptions;
+  /** Explicit names only. Inferred caption styles stay out of the YAML. */
+  figCapStyle?: string;
+  tblCapStyle?: string;
   /** Quarto's fig-cap-location: whether a figure's caption goes above or below it */
   figCapLocation?: 'top' | 'bottom';
   /** Quarto's tbl-cap-location: whether a table's caption goes above or below it */
@@ -1017,6 +1020,12 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         if (value === 'true') metadata.bibliographyHangingIndent = true;
         else if (value === 'false') metadata.bibliographyHangingIndent = false;
         break;
+      case 'fig-cap-style':
+      case 'tbl-cap-style': {
+        const name = yamlScalar(raw);
+        if (name && isBoundedName(name)) metadata[key === 'fig-cap-style' ? 'figCapStyle' : 'tblCapStyle'] = name;
+        break;
+      }
       case 'fig-cap-location':
         if (value === 'top' || value === 'bottom') metadata.figCapLocation = value;
         break;
@@ -1345,6 +1354,8 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
       lines.push('crossref:');
       pushAll(lines, keys);
     },
+    'fig-cap-style': () => { if (metadata.figCapStyle) lines.push('fig-cap-style: ' + yamlScalarText(metadata.figCapStyle)); },
+    'tbl-cap-style': () => { if (metadata.tblCapStyle) lines.push('tbl-cap-style: ' + yamlScalarText(metadata.tblCapStyle)); },
     'fig-cap-location': () => { if (metadata.figCapLocation) lines.push('fig-cap-location: ' + metadata.figCapLocation); },
     'tbl-cap-location': () => { if (metadata.tblCapLocation) lines.push('tbl-cap-location: ' + metadata.tblCapLocation); },
   };
@@ -1361,7 +1372,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
     'pipe-table-max-line-width', 'grid-table-max-line-width',
     'blockquote-style', 'callout-labels', 'colors', 'styles', 'breaks',
     'line-spacing', 'paragraph-indent', 'bibliography-hanging-indent',
-    'crossref', 'fig-cap-location', 'tbl-cap-location', 'diagram-font',
+    'crossref', 'fig-cap-location', 'tbl-cap-location', 'fig-cap-style', 'tbl-cap-style', 'diagram-font',
   ];
 
   const aliasToCanonical = KEY_ALIASES;

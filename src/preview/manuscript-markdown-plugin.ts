@@ -2979,6 +2979,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     }
     // Custom named styles CSS (independent of headerFontStyle)
     if (metadata.styles) {
+      const captions = captionOptions(metadata);
       for (const [name, def] of Object.entries(metadata.styles)) {
         const safeName = name.replace(/[^a-zA-Z0-9-]/g, '-');
         const csRules: string[] = [];
@@ -2999,7 +3000,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
         if (def.spacingAfter !== undefined) csRules.push('margin-bottom: ' + def.spacingAfter + 'pt');
         if (def.paragraphIndent !== undefined) csRules.push('text-indent: ' + (def.paragraphIndent === 'none' ? '0' : def.paragraphIndent + 'in'));
         if (csRules.length > 0) {
-          css += '.ms-custom-style-' + safeName + ' p { ' + csRules.join('; ') + '; }\n';
+          const declarations = ' { ' + csRules.join('; ') + '; }\n';
+          css += '.ms-custom-style-' + safeName + ' p' + declarations;
+          if (name === captions.figCapStyle) css += '.manuscript-markdown-figure > figcaption' + declarations;
+          if (name === captions.tblCapStyle) css += 'p.manuscript-markdown-table-caption' + declarations;
         }
       }
     }
