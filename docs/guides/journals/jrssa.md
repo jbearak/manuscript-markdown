@@ -1,0 +1,71 @@
+# Journal of the Royal Statistical Society Series A: Statistics in Society
+
+[All journals and sample bibliography](README.md) · [Series A general instructions](https://academic.oup.com/jrsssa/pages/general-instructions)
+
+For an **ordinary research paper**, start with the societal question. Explain which statistical decision changes the answer. Papers longer than 24 journal pages are unlikely to be accepted outside the discussion-paper route. Use that as a planning guide, since Word pages differ from typeset pages.
+
+## Write a reproducible comparison
+
+Include a running head of up to 50 characters, a citation-free abstract of at most 200 words without abbreviations, and five or six keywords in alphabetical order. The table below is illustrative.
+
+```markdown
+---
+title: Estimating local service access from incomplete surveys
+csl: journal-of-the-royal-statistical-society
+locale: en-GB
+---
+
+Author names and affiliations
+
+Corresponding author, postal address and email
+
+**Running head:** Estimating local access
+
+# Abstract
+
+Describe the social question, method and practical consequence.
+
+**Keywords:** access, estimation, missing data, sampling, surveys
+
+# Introduction
+
+Explain which decision depends on the estimate [@rivera2025].
+
+# Data and methods
+
+Define the target quantity and assumptions.
+
+# Results
+
+Compare the estimates in @tbl-sensitivity.
+
+| Analysis | Estimate | Standard error |
+| --- | ---: | ---: |
+| Complete cases | 0.61 | 0.04 |
+| Weighted | 0.57 | 0.05 |
+
+: Sensitivity to missing responses {#tbl-sensitivity}
+
+# Discussion
+
+Explain when the difference would alter a decision.
+
+# Data availability statement
+
+Identify the data and code, versions, access route and restrictions.
+
+# Acknowledgements
+
+Credit contributors and funders.
+
+# References
+
+<!-- references -->
+```
+
+## Prepare the files
+
+- The journal accepts readable references at submission. Try the [JRSS author–date style](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/journal-of-the-royal-statistical-society.csl). Use UK spelling and check the output against the journal’s current style.
+- In Word, confirm Table 1 is editable and the cross-reference points to it. Cite tables and figures in order. For an analysis that changes, [embed the results from a data file](../../embedded-tables.md) and export again after the final run.
+- Prepare the data availability statement before acknowledgements. Cite persistent identifiers for data and code in the text and reference list. Deposit the specialist code needed to reproduce results in a public repository or upload it as supplementary material. Explain access restrictions.
+- Recreate one row from the supplied code and data. Verify the estimate, uncertainty and rounding in the exported table before submitting through ScholarOne.

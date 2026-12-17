@@ -4,6 +4,8 @@ Make a two-file paper, check a citation, then refer to a table by name. You can 
 
 Already collecting sources in Zotero? [Export your collection and keep the bibliography up to date](bibliographies.md).
 
+Writing for a particular journal? [Choose a submission guide](journals/README.md) for a starter, citation settings and a checklist of files to prepare.
+
 ## Document Structure
 
 In an empty folder, save this as `paper.md`. The lines between the `---` markers set the title and citation style.

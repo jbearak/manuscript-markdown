@@ -1,0 +1,51 @@
+# Physical Review Letters
+
+[All journals and sample bibliography](README.md) · [PRL author information](https://journals.aps.org/prl/authors) · [APS length guide](https://journals.aps.org/authors/length-guide)
+
+For a **Letter**, plan for 3,750 words under the APS counting rules, roughly four journal pages for the core paper. Equations, figures and tables use part of that allowance. Up to two pages of End Matter can hold specialist detail. Check the APS calculation before cutting essential explanations to fit a Word page count.
+
+## Start with the central result
+
+Build a short argument around one finding. This example uses a display equation so you can test how it exports. Replace the illustrative model and the writing prompts.
+
+```markdown
+---
+title: Scaling of a relaxation time near a transition
+csl: american-physics-society
+---
+
+Author names and affiliations
+
+# Abstract
+
+Name the physical system, state the result and explain its general interest.
+
+Previous measurements suggest a scaling law [@rivera2025].
+We test how the relaxation time varies with system size.
+
+$$
+\tau(L) = A L^z
+$$
+
+Here $L$ is the system size and $z$ is the dynamic exponent.
+
+Describe the test, uncertainty and competing explanation.
+
+Explain what the observation implies beyond this system.
+
+# Acknowledgments
+
+Provide applicable funding and acknowledgments.
+
+# References
+
+<!-- references -->
+```
+
+## Check the physics and the pitch
+
+- Use the [APS style](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/american-physics-society.csl) linked by [PRL’s CSL record](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/physical-review-letters.csl). Use `american-physics-society` for the downloadable style. Check for bracketed citation numbers.
+- Check that the abstract ends after its first paragraph. In the example, “Previous measurements” begins the body of the Letter. Make that break clear in the exported file.
+- Export to Word and click the [equation](../../latex-equations.md). Check the Greek letter, exponent and parentheses. Inspect equation numbering, line wrapping and the smallest axis labels in the PDF. Apply the APS length guide to the final displays.
+- Prepare a separate 100-word justification for the editors. Explain the advance, why it belongs in a Letter and which scientists outside the immediate specialty will care.
+- APS can review a PDF. Retain an editable source for production. If you use the APS Word template, verify the final layout in Word. Manuscript Markdown doesn’t produce REVTeX source.
