@@ -59,7 +59,7 @@ export function createEmbedFileCache({
 		}
 	};
 	const resolver: EmbedResolver = {
-		readFile(absolutePath: string, maxFileBytes = Infinity): Uint8Array | null {
+		readFile(absolutePath: string, maxFileBytes = Infinity, target?: string): Uint8Array | null {
 			read.delete(absolutePath);
 			read.add(absolutePath);
 			if (read.size > maxMisses) {
@@ -68,7 +68,9 @@ export function createEmbedFileCache({
 			}
 			// Unsaved text belongs to the editor. Never cache it as file
 			// content, so discarding the edits reveals the disk copy.
-			const text = openMarkdown && /\.md$/i.test(absolutePath) ? openMarkdown(absolutePath) : undefined;
+			const text = openMarkdown && /\.md$/i.test(absolutePath)
+				? openMarkdown(absolutePath) ?? (target && target !== absolutePath ? openMarkdown(target) : undefined)
+				: undefined;
 			if (text !== undefined) {
 				if (Buffer.byteLength(text) > maxFileBytes) {
 					throw Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG' });

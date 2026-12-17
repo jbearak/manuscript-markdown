@@ -1,8 +1,17 @@
 import { describe, it, expect, mock } from 'bun:test';
 import * as fc from 'fast-check';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, posix } from 'path';
+import { createEmbedFileCache, type EmbedFileCache } from './embed-file-cache';
+import type { EmbedResolver } from './embed-preprocess';
 
 // Mock vscode module before importing wordcount
 mock.module('vscode', () => ({
+  Uri: { file: (fsPath: string) => ({ fsPath }) },
+  RelativePattern: class {
+    constructor(public base: string, public pattern: string) {}
+  },
   window: {
     createStatusBarItem: () => ({
       text: '',
@@ -599,6 +608,7 @@ Third line`;
 });
 
 describe('WordCountController Resource Cleanup Tests', () => {
+  const embedFiles = createEmbedFileCache();
   describe('dispose method', () => {
     it('should have a dispose method that cleans up resources', () => {
       // This test verifies the dispose method exists and follows the expected pattern
@@ -606,7 +616,7 @@ describe('WordCountController Resource Cleanup Tests', () => {
       
       // Verify the WordCountController class has a dispose method
       const { WordCountController } = require('./wordcount');
-      const controller = new WordCountController();
+      const controller = new WordCountController(embedFiles);
       
       // Verify dispose method exists
       expect(typeof controller.dispose).toBe('function');
@@ -618,7 +628,7 @@ describe('WordCountController Resource Cleanup Tests', () => {
     it('should dispose method can be called multiple times safely', () => {
       // Verify dispose is idempotent (can be called multiple times)
       const { WordCountController } = require('./wordcount');
-      const controller = new WordCountController();
+      const controller = new WordCountController(embedFiles);
       
       // Call dispose multiple times
       expect(() => {
@@ -650,7 +660,7 @@ describe('WordCountController Resource Cleanup Tests', () => {
       vscode.commands.registerCommand = () => ({ dispose: commandDispose });
 
       const { WordCountController } = require('./wordcount');
-      const controller = new WordCountController();
+      const controller = new WordCountController(embedFiles);
       controller.dispose();
 
       expect(statusBarDispose).toHaveBeenCalledTimes(1);
@@ -776,7 +786,11 @@ describe('wordCountText', () => {
 });
 
 describe('WordCountController', () => {
-  function setup(options: { acceptChanges?: boolean; workspaceValue?: boolean } = {}) {
+  function setup(options: {
+    acceptChanges?: boolean; workspaceValue?: boolean;
+    text?: string; languageId?: string; scheme?: string; files?: Record<string, string>; singleFile?: boolean;
+    embedFiles?: EmbedFileCache; workspaceFolder?: string;
+  } = {}) {
     const vscode = require('vscode');
     let setting = options.acceptChanges ?? false;
     let configListener: ((e: { affectsConfiguration(key: string): boolean }) => void) | undefined;
@@ -788,6 +802,16 @@ describe('WordCountController', () => {
     vscode.window.onDidChangeActiveTextEditor = (f: () => void) => { editorListener = f; return { dispose() {} }; };
     vscode.window.onDidChangeTextEditorSelection = () => ({ dispose() {} });
     vscode.workspace.onDidChangeTextDocument = () => ({ dispose() {} });
+    vscode.workspace.getWorkspaceFolder = (uri: { fsPath: string }) =>
+      options.singleFile || (options.workspaceFolder && !uri.fsPath.startsWith(options.workspaceFolder)) ? undefined : {};
+    let changed: (uri: { fsPath: string }) => void;
+    const unwatch = mock(() => {});
+    const watch = mock((_pattern: { base: string }) => ({
+      onDidChange(listener: typeof changed) { changed = listener; },
+      onDidCreate() {}, onDidDelete() {}, dispose: unwatch,
+    }));
+    vscode.workspace.createFileSystemWatcher = watch;
+    const invalidate = mock(() => true);
     vscode.workspace.onDidChangeConfiguration = (f: typeof configListener) => { configListener = f; return { dispose() {} }; };
     vscode.workspace.getConfiguration = () => ({
       get: () => setting,
@@ -799,12 +823,236 @@ describe('WordCountController', () => {
       },
     });
     vscode.commands.registerCommand = (_id: string, f: () => Promise<void>) => { toggle = f; return { dispose() {} }; };
-    const document = { languageId: 'markdown', version: 1, text: 'a {--b--} c', reads: 0, getText() { this.reads++; return this.text; } };
-    vscode.window.activeTextEditor = { document, selections: [{ isEmpty: true }] };
+    const reads: string[] = [];
+    const resolver: EmbedResolver = {
+      resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file),
+      readFile(file) {
+        reads.push(file);
+        const text = options.files?.[file];
+        return text === undefined ? null : Buffer.from(text);
+      },
+    };
+    const document = {
+      languageId: options.languageId ?? 'markdown', version: 1, uri: { scheme: options.scheme ?? 'file', fsPath: '/paper/paper.md' },
+      text: options.text ?? 'a {--b--} c', reads: 0,
+      getText(selection?: { text: string }) { this.reads++; return selection?.text ?? this.text; },
+    };
+    const editor = { document, selections: [{ isEmpty: true, text: '' }] };
+    vscode.window.activeTextEditor = editor;
     const { WordCountController } = require('./wordcount');
-    const controller = new WordCountController();
-    return { controller, item, document, updates, toggle: () => toggle!(), refresh: () => editorListener!() };
+    const controller = new WordCountController(options.embedFiles ?? { resolver, invalidate });
+    return {
+      controller, item, document, editor, reads, watch, unwatch, invalidate, updates,
+      changeFile: (fsPath: string) => changed({ fsPath }), toggle: () => toggle!(), refresh: () => editorListener!(),
+    };
   }
+
+  it('counts nested Markdown sections in both modes and refreshes edits without a change to the parent', async () => {
+    const files = {
+      '/paper/parts/intro.md': '---\ntitle: A different title\n---\nTwo gardens {--once--} bloomed.\n\n<!-- embed: observations.md -->',
+      '/paper/parts/observations.md': 'We counted five bees.',
+    };
+    const { controller, item, reads, watch, refresh, toggle } = setup({
+      text: '---\ntitle: A long paper title\n---\nOpening words.\n\n<!-- include: parts/intro.md -->\n\nConclusion.',
+      files,
+    });
+    try {
+      expect(item.text).toBe('$(book) 11 words');
+      expect(watch).not.toHaveBeenCalled();
+      controller.sectionChanged('/paper/unrelated.md');
+      refresh();
+      expect(reads).toEqual(Object.keys(files));
+      await toggle();
+      expect(item.text).toBe('$(book) 10 words (accepted)');
+      files['/paper/parts/observations.md'] = 'We counted five bees and two butterflies.';
+      controller.sectionChanged('/paper/parts/observations.md');
+      await Bun.sleep(550);
+      expect(item.text).toBe('$(book) 13 words (accepted)');
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it('watches each section folder once outside a workspace and stops when the includes go away', () => {
+    const files = { '/paper/one.md': 'One.', '/paper/two.md': 'Two.' };
+    const { controller, item, document, watch, unwatch, changeFile, invalidate, refresh } = setup({
+      text: '<!-- include: one.md -->\n<!-- include: two.md -->', files, singleFile: true,
+    });
+    expect(item.text).toBe('$(book) 2 words');
+    invalidate.mockClear();
+    files['/paper/one.md'] = 'One more.';
+    changeFile('/paper/one.md');
+    expect(invalidate).toHaveBeenCalledWith('/paper/one.md');
+    refresh();
+    expect(item.text).toBe('$(book) 3 words');
+    expect(watch).toHaveBeenCalledTimes(1);
+    document.text = 'New paper.';
+    document.version++;
+    refresh();
+    expect(unwatch).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  const switchCases = process.platform === 'win32' ? ['standalone file'] : ['standalone file', 'workspace symlink'];
+  it.each(switchCases)('picks up external edits while inactive on a quick switch back to a %s', kind => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-')));
+    const file = join(dir, 'part.md');
+    writeFileSync(file, 'One.');
+    const include = kind === 'workspace symlink' ? join(dir, 'link.md') : file;
+    if (include !== file) symlinkSync(file, include);
+    const { controller, item, editor, refresh } = setup({
+      text: '<!-- include: "' + include + '" -->', singleFile: kind === 'standalone file', embedFiles: createEmbedFileCache(),
+    });
+    const vscode = require('vscode');
+    try {
+      expect(item.text).toBe('$(book) 1 words');
+      vscode.window.activeTextEditor = undefined;
+      refresh();
+      writeFileSync(file, 'Two words.');
+      vscode.window.activeTextEditor = editor;
+      refresh();
+      expect(item.text).toBe('$(book) 2 words');
+      vscode.window.activeTextEditor = undefined;
+      refresh();
+      unlinkSync(file);
+      vscode.window.activeTextEditor = editor;
+      refresh();
+      expect(item.text).toBe('$(book) 0 words');
+    } finally {
+      controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches the spelling on disk without merging distinct files on case-sensitive volumes', () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-case-')));
+    const lower = join(dir, 'intro.md');
+    const upper = join(dir, 'Intro.md');
+    writeFileSync(lower, 'One.');
+    const same = existsSync(upper);
+    if (!same) writeFileSync(upper, 'Independent.');
+    const { controller, item, document, refresh } = setup({
+      text: '<!-- include: "' + upper + '" -->', embedFiles: createEmbedFileCache(),
+    });
+    try {
+      expect(item.text).toBe('$(book) 1 words');
+      writeFileSync(lower, 'Two words.');
+      controller.sectionChanged(lower, true);
+      refresh();
+      expect(document.reads).toBe(same ? 2 : 1);
+      expect(item.text).toBe(wordCountText(same ? 2 : 1, false));
+    } finally {
+      controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('follows a symlink target outside the workspace and keeps nested paths relative to each link', () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-links-')));
+    const paper = join(dir, 'paper');
+    mkdirSync(paper);
+    const target = join(dir, 'part.md');
+    const nested = '\n\n<!-- include: nearby.md -->';
+    writeFileSync(target, 'One.' + nested);
+    writeFileSync(join(paper, 'nearby.md'), 'Here.');
+    const includes = ['first.md', 'second.md'].map(name => {
+      const link = join(paper, name);
+      symlinkSync(target, link);
+      return '<!-- include: "' + link + '" -->';
+    });
+    let draft: string | undefined;
+    const { controller, item, refresh, watch, changeFile } = setup({
+      text: includes.join('\n'), workspaceFolder: paper,
+      embedFiles: createEmbedFileCache({ openMarkdown: file => file === target ? draft : undefined }),
+    });
+    try {
+      expect(item.text).toBe('$(book) 4 words');
+      expect(watch.mock.calls.map(([pattern]) => pattern.base)).toEqual([dir]);
+      writeFileSync(target, 'Two words.' + nested);
+      changeFile(target);
+      refresh();
+      expect(item.text).toBe('$(book) 6 words');
+      draft = 'Three unsaved words.' + nested;
+      controller.sectionChanged(target);
+      refresh();
+      expect(item.text).toBe('$(book) 8 words');
+      draft = undefined;
+      unlinkSync(target);
+      changeFile(target);
+      refresh();
+      expect(item.text).toBe('$(book) 0 words');
+      writeFileSync(target, 'Restored.');
+      changeFile(target);
+      refresh();
+      expect(item.text).toBe('$(book) 2 words');
+    } finally {
+      controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('counts each occurrence, skips missing and circular sections, and notices a newly created file', () => {
+    const files: Record<string, string> = { '/paper/part one.MD': 'One two.\n<!-- include: paper.md -->' };
+    const { controller, item, refresh } = setup({
+      languageId: 'python-markdown',
+      text: '<!-- include: "part one.MD" -->\n<!-- include: missing.md -->\n<!-- embed: "part one.MD" -->',
+      files,
+    });
+    try {
+      expect(item.text).toBe('$(book) 4 words');
+      files['/paper/missing.md'] = 'Three.';
+      controller.sectionChanged('/paper/missing.md');
+      refresh();
+      expect(item.text).toBe('$(book) 5 words');
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it('counts the original change markers as written and accepts a deletion spanning a section', async () => {
+    const { controller, item, toggle } = setup({
+      text: '{--\n<!-- include: part.md -->\n--}\nAfter.',
+      files: { '/paper/part.md': 'Old text.' },
+    });
+    expect(item.text).toBe('$(book) 5 words');
+    await toggle();
+    expect(item.text).toBe('$(book) 1 words (accepted)');
+    controller.dispose();
+  });
+
+  it('ends an unfinished code block at the section boundary without counting a generated fence', async () => {
+    const { controller, item, toggle } = setup({
+      text: '<!-- include: part.md -->\nAfter. {--Removed.--}',
+      files: { '/paper/part.md': '~~~\nLiteral {--example--}' },
+    });
+    expect(item.text).toBe('$(book) 5 words');
+    await toggle();
+    expect(item.text).toBe('$(book) 4 words (accepted)');
+    controller.dispose();
+  });
+
+  it('leaves literal examples, table embeds and selected text as written', () => {
+    const directive = '<!-- include: part.md -->';
+    const literal = '~~~md\n' + directive + '\n~~~\n\n<!-- embed: data.xlsx -->\n<!-- include: part.md tables-only=true -->';
+    const { controller, item, editor, reads, refresh } = setup({
+      text: literal + '\n' + directive, files: { '/paper/part.md': 'Short section.' },
+    });
+    expect(item.text).toBe(wordCountText(countWords(literal) + 2, false));
+    editor.selections = [{ isEmpty: false, text: directive }];
+    refresh();
+    expect(item.text).toBe('$(book) 4 words');
+    expect(reads).toEqual(['/paper/part.md']);
+    controller.dispose();
+  });
+
+  it('does not read relative files from plain text or untitled documents', () => {
+    for (const options of [{ languageId: 'plaintext' }, { scheme: 'untitled' }]) {
+      const { controller, item, reads } = setup({ text: '<!-- include: part.md -->', ...options });
+      expect(item.text).toBe('$(book) 4 words');
+      expect(reads).toEqual([]);
+      controller.dispose();
+    }
+  });
 
   it('counts as written, and with changes accepted once toggled, in the user\'s settings', async () => {
     const { controller, item, updates, toggle } = setup();

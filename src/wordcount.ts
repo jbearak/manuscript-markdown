@@ -1,5 +1,8 @@
 import * as vscode from 'vscode';
+import { dirname } from 'path';
 import { criticSpanStarts } from './critic-markup';
+import type { EmbedFileCache } from './embed-file-cache';
+import { HAS_EMBED, preprocessEmbedsTracked } from './embed-preprocess';
 import { type CriticSpan, criticSpanAt } from './inline-syntax';
 import { isEscapedAt } from './math-delimiters';
 import { normalizeNewlines } from './newlines';
@@ -222,6 +225,10 @@ export function wordCountText(words: number, acceptChanges: boolean): string {
   return '$(book) ' + words + (acceptChanges ? ' words (accepted)' : ' words');
 }
 
+// Watch both the path as written and the file it names. Several directives
+// can reach the same target under different keys in the shared file cache.
+type Sections = Map<string, { target: string; paths: Set<string> }>;
+
 /**
  * Controller class that manages the word count status bar item.
  *
@@ -231,18 +238,25 @@ export function wordCountText(words: number, acceptChanges: boolean): string {
  * - Updating the status bar display based on current editor state
  * - Cleaning up resources on disposal
  *
- * The whole document's count is kept for its version, so moving the cursor
- * reads none of its text again.
+ * The whole document's count is kept for its version until one of its
+ * included sections changes. Moving the cursor rereads none of them.
  */
 export class WordCountController {
   private statusBarItem: vscode.StatusBarItem;
   private disposables: vscode.Disposable[];
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private acceptChanges: boolean;
-  private documentCount: { document: vscode.TextDocument; version: number; acceptChanges: boolean; words: number } | undefined;
+  private readonly sectionWatchers = new Map<string, vscode.FileSystemWatcher>();
+  private documentCount: {
+    document: vscode.TextDocument;
+    version: number | undefined;
+    acceptChanges: boolean;
+    words: number;
+    sections?: Sections;
+  } | undefined;
   private static readonly DEBOUNCE_MS = 500;
 
-  constructor() {
+  constructor(private readonly embedFiles: EmbedFileCache) {
         // Create status bar item with left alignment and priority 100
         this.statusBarItem = vscode.window.createStatusBarItem(
           vscode.StatusBarAlignment.Left,
@@ -328,6 +342,7 @@ export class WordCountController {
       this.debounceTimer = undefined;
     }
     this.documentCount = undefined;
+    this.watchSections();
     this.statusBarItem.dispose();
     this.disposables.forEach(d => { d.dispose(); });
   }
@@ -345,14 +360,85 @@ export class WordCountController {
     return this.acceptChanges ? countAcceptedWords(text) : countWords(text);
   }
 
-  /** The whole document's count, kept for its version */
+  /** An edit, a discarded draft or a file change can change the paper's
+   *  count without changing the parent document's version. */
+  sectionChanged(file: string, onDisk = false): void {
+    const kept = this.documentCount;
+    const section = kept?.sections?.get(file);
+    if (!kept || !section) return;
+    if (onDisk) for (const path of section.paths) this.embedFiles.invalidate(path);
+    // Keep tracking the other sections while a burst of edits settles.
+    kept.version = undefined;
+    this.scheduleUpdate();
+  }
+
+  /** The extension's workspace watcher doesn't see a paper opened as a
+   *  single file, or a section outside the workspace. Watch just those
+   *  folders, non-recursively, for as long as the count needs them. */
+  private watchSections(sections?: Sections): void {
+    if (!sections && !this.sectionWatchers.size) return;
+    const folders = new Set<string>();
+    sections?.forEach((_, file) => folders.add(dirname(file)));
+    for (const [folder, watcher] of this.sectionWatchers) {
+      if (folders.has(folder)) continue;
+      watcher.dispose();
+      this.sectionWatchers.delete(folder);
+    }
+    for (const folder of folders) {
+      if (this.sectionWatchers.has(folder) || vscode.workspace.getWorkspaceFolder(vscode.Uri.file(folder))) continue;
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '*.[mM][dD]'));
+      const changed = (uri: vscode.Uri) => this.sectionChanged(uri.fsPath, true);
+      watcher.onDidCreate(changed);
+      watcher.onDidChange(changed);
+      watcher.onDidDelete(changed);
+      this.sectionWatchers.set(folder, watcher);
+    }
+  }
+
+  /** Count the assembled paper in either mode. Selections still count
+   *  just the text selected in the editor. */
   private countDocument(document: vscode.TextDocument): number {
     const kept = this.documentCount;
     if (kept && kept.document === document && kept.version === document.version && kept.acceptChanges === this.acceptChanges) {
       return kept.words;
     }
-    const words = this.count(document.getText());
-    this.documentCount = { document, version: document.version, acceptChanges: this.acceptChanges, words };
+    let text = document.getText();
+    let addedBlockEnds = 0;
+    let sections: Sections | undefined;
+    if (isMarkdownLanguageId(document.languageId) && document.uri.scheme === 'file' && HAS_EMBED.test(text)) {
+      const resolver = this.embedFiles.resolver;
+      const paper = preprocessEmbedsTracked(text, {
+        resolveRelative: (base, path) => resolver.resolveRelative(base, path),
+        readFile: (file, limit, resolved) => {
+          // Only paths the reader allows, including files missing for now.
+          sections ??= new Map();
+          const previous = kept?.sections?.get(file);
+          const real = resolved && vscode.Uri.file(resolved).fsPath;
+          // Keep watching a deleted target for recreation, but never read
+          // its old path in place of the missing file.
+          const target = real ?? previous?.target ?? file;
+          const section = sections.get(target) ?? { target, paths: new Set<string>() };
+          // Only reuse a newly tracked file's cached bytes when a workspace
+          // watcher covered that exact path while the paper was inactive.
+          // A missing target may have been deleted through another name.
+          if (!section.paths.has(file) && !previous?.paths.has(file)
+            && (real !== file || !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file)))) {
+            this.embedFiles.invalidate(file);
+          }
+          section.paths.add(file);
+          sections.set(file, section);
+          sections.set(target, section);
+          return resolver.readFile(file, limit, real);
+        },
+      }, document.uri.fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
+      text = paper.output;
+      // Each generated fence or HTML closer is one whitespace-delimited
+      // word. Keep it for parsing changes in the next file, then discount it.
+      addedBlockEnds = paper.addedBlockEnds;
+    }
+    this.watchSections(sections);
+    const words = this.count(text) - addedBlockEnds;
+    this.documentCount = { document, version: document.version, acceptChanges: this.acceptChanges, words, sections };
     return words;
   }
 
@@ -369,6 +455,10 @@ export class WordCountController {
   private updateWordCount(): void {
     // Get active text editor
     const editor = vscode.window.activeTextEditor;
+    if (this.documentCount && this.documentCount.document !== editor?.document) {
+      this.documentCount = undefined;
+      this.watchSections();
+    }
 
     // Check if editor exists and document is text document
     if (!editor || !this.isTextDocument(editor.document)) {

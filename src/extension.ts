@@ -147,7 +147,7 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 }
 
 // Embed resolver for reading external files referenced by embed directives.
-// Shared by both the preview plugin and md-to-docx conversion.
+// Shared by preview, word count and md-to-docx conversion.
 const embedFiles = createEmbedFileCache({
 	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
 });
@@ -963,7 +963,7 @@ export function activate(context: vscode.ExtensionContext) {
 	);
 
 	// Create and register word count controller
-	const wordCountController = new WordCountController();
+	const wordCountController = new WordCountController(embedFiles);
 	context.subscriptions.push(wordCountController);
 
 	// --- Highlight decorations ---
@@ -1241,6 +1241,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// file even before save. Collapse a burst of keystrokes into one render.
 	let sectionRefresh: ReturnType<typeof setTimeout> | undefined;
 	const refreshSection = (document: vscode.TextDocument) => {
+		wordCountController.sectionChanged(document.uri.fsPath);
 		if (!/\.md$/i.test(document.uri.fsPath) || !embedFiles.hasRead(document.uri.fsPath)) return;
 		if (sectionRefresh) clearTimeout(sectionRefresh);
 		sectionRefresh = setTimeout(() => {
@@ -1261,6 +1262,7 @@ export function activate(context: vscode.ExtensionContext) {
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
 		const embedded = embedFiles.invalidate(uri.fsPath);
+		wordCountController.sectionChanged(uri.fsPath, true);
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};

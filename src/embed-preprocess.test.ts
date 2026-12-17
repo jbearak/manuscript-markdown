@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
@@ -1101,6 +1101,37 @@ describe('the text a document embeds', () => {
 });
 
 describe('an embed on another machine', () => {
+  it('keeps a mapped drive when native realpath spells it as a network share on Windows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'embed-drive-'));
+    const section = join(dir, 'part.md');
+    const missing = join(dir, 'missing.md');
+    writeFileSync(section, 'Section text.');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const native = realpathSync.native;
+    const local = realpathSync(section);
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      Object.defineProperty(realpathSync, 'native', { value: (file: string) =>
+        file === section || file === missing ? '\\\\server\\team\\part.md' : native(file) });
+      const resolver: EmbedResolver = {
+        resolveRelative: () => section,
+        readFile(file, _limit, target) {
+          expect(target).toBe(local);
+          return readFileSync(file);
+        },
+      };
+      const source = '<!-- include: part.md -->';
+      expect(preprocessEmbeds(source, resolver, join(dir, 'paper.md'))).toBe('Section text.');
+      // If the second lookup fails, the network path still needs checking.
+      resolver.resolveRelative = () => missing;
+      expect(preprocessEmbeds(source, resolver, join(dir, 'paper.md'))).toContain('it is on another machine');
+    } finally {
+      Object.defineProperty(realpathSync, 'native', { value: native });
+      Object.defineProperty(process, 'platform', platform);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // On Windows a read of \\host\share\... connects to that host, which
   // can ask for the user's credentials
   it('is not read on Windows, but one on the document\'s own share is', () => {

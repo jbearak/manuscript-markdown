@@ -83,8 +83,10 @@ export const MAX_EMBED_FILE_BYTES = 64 * 1_048_576;
 export interface EmbedResolver {
   /** The file's bytes, or null where it can't be read, but throws an error
    *  whose code is EFBIG, as readRegularFileSync's, for a file larger than
-   *  `maxBytes`, which it doesn't read */
-  readFile(absolutePath: string, maxBytes?: number): Uint8Array | null;
+   *  `maxBytes`, which it doesn't read. For a Markdown section, `target`
+   *  is its real path for watching edits and finding unsaved text. Nested
+   *  paths still use `absolutePath`. */
+  readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
 }
 
@@ -92,6 +94,9 @@ export interface EmbedOptions {
   maxDtaFileSize?: number;
   /** The editor needs section labels without loading external data tables. */
   markdownOnly?: boolean;
+  /** Count only Markdown sections, without generated error messages.
+   *  Only the accepted count needs revisions split across sections. */
+  wordCount?: 'written' | 'accepted';
   /** Put hidden section markers in the Markdown for Word import. */
   trackMarkdown?: boolean;
   /** What the document's embeds may still read and write, including all
@@ -327,6 +332,8 @@ const TABLE_START = /^<table(?=[\s>]|$)/i;
  */
 export interface PreprocessEmbedsResult {
   output: string;
+  /** Closing lines added to keep unfinished blocks inside their own files. */
+  addedBlockEnds: number;
   markdownEmbeds?: MarkdownEmbeds;
   folders?: SectionFolders;
   warnings: string[];
@@ -587,8 +594,18 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
 }
 
 function fileIdentity(path: string): string | undefined {
-  try { return realpathSync(path); }
-  catch { return undefined; } // virtual files, or a file the resolver will report missing
+  let target: string | undefined;
+  try {
+    // Native realpath gives the spelling on disk, but can turn a mapped
+    // Windows drive into a UNC path. In that case keep the drive letter
+    // while still resolving links before the network and format checks.
+    target = realpathSync.native(path);
+    if (isForeignNetworkPath(target, path)) target = realpathSync(path);
+  } catch {
+    // Missing or virtual file. If only the second lookup failed, keep
+    // the native path for the network check.
+  }
+  return target;
 }
 
 /**
@@ -618,7 +635,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
     resolver, budget, maxDtaFileSize: options?.maxDtaFileSize,
-    active: new Set(), markdownCount: 0,
+    active: new Set(), markdownCount: 0, addedBlockEnds: 0,
     workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
   };
 
@@ -647,7 +664,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       }
       const { directive, startCol, source: comment, note } = embeds[next++];
       const full = isMarkdownEmbed(directive);
-      if (options?.markdownOnly && !full) {
+      if ((options?.markdownOnly || options?.wordCount) && !full) {
         push(indent + lines[i], from);
         continue;
       }
@@ -687,9 +704,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           if (full) warnings.push(loaded.error);
           // Preserve a missing section as a hidden directive. An error
           // message should never become a new section file on import.
-          expanded = full && options?.trackMarkdown
-            ? folder && !isAbsolute(directive.path) ? withEmbedPath(comment, folder + '/' + directive.path) : comment
-            : errorHtml(loaded.error);
+          if (full && options?.trackMarkdown) {
+            expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(comment, folder + '/' + directive.path) : comment;
+          } else {
+            expanded = options?.wordCount ? '' : errorHtml(loaded.error);
+          }
         } else {
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
@@ -715,14 +734,15 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   for (const [label, owner] of noteOwners) owner.push(label);
   for (const label of duplicates) warnings.push('The paper defines [^' + label + '] more than once. Only the last definition is used.');
   sourceLines.push(lineCount(source));
-  let output = changesAcrossSections(result.join('\n'), result, boundaries, !!options?.trackMarkdown);
+  let output = result.join('\n');
+  if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown);
   // An initial thematic break from a section can look like YAML once
   // another section supplies a closing rule. Four dashes stay a rule.
   if (!frontmatterRange(source)) {
     const start = frontmatterRange(output)?.start;
     if (start !== undefined) output = output.slice(0, start) + '-' + output.slice(start);
   }
-  return { output, embedDirectives, lines: sourceLines, markdownEmbeds: metadata, folders, warnings };
+  return { output, addedBlockEnds: context.addedBlockEnds, embedDirectives, lines: sourceLines, markdownEmbeds: metadata, folders, warnings };
 }
 
 interface EmbedContext {
@@ -732,6 +752,7 @@ interface EmbedContext {
   workbooks: LruCache<string, CachedWorkbook>;
   active: Set<string>;
   markdownCount: number;
+  addedBlockEnds: number;
 }
 
 type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; absolutePath: string; identity: string } | { error: string };
@@ -765,6 +786,9 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
   // text reads as a table of one column, shown and exported
   const target = fileIdentity(absolutePath);
+  if (target && isForeignNetworkPath(target, documentPath)) {
+    return embedError(directive, 'it is on another machine');
+  }
   if (target && !target.toLowerCase().endsWith(ext)) {
     return embedError(directive, 'it links to a file that isn’t ' + ext);
   }
@@ -786,7 +810,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   const cached = ext === '.xlsx' ? workbooks.get(absolutePath) : undefined;
   let data: Uint8Array | CachedWorkbook | null;
   try {
-    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
+    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left), full ? target : undefined);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');
@@ -826,6 +850,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         budget.left -= breaks;
         text.left -= body.length;
         const end = closingBlockAtEnd(body);
+        if (end) context.addedBlockEnds++;
         const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
         return { markdown: section, identity, absolutePath };
       }

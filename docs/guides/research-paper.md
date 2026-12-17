@@ -95,6 +95,8 @@ Preview or export **the parent** to see the whole paper. The sections share one 
 
 In VS Code, keep the parent open to get figure and table label suggestions and reference checks across sections. Lock the preview to the parent while you edit a section. Preview and export both pick up unsaved edits.
 
+To count the whole paper, open `paper.md` and clear any selection. The status bar counts each included Markdown section where it appears, including nested sections and unsaved edits. It skips each file’s YAML. Click the count to see the total with changes accepted and comments left out. When you select text, the count covers just that selection.
+
 `<!-- embed: intro.md -->` does the same thing as `<!-- include: intro.md -->`. To take just the tables from a Markdown file, use `<!-- embed: parts/results.md tables-only=true -->`.
 
 ### Bringing Word edits back
