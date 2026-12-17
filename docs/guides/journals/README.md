@@ -13,6 +13,9 @@ Choose your **article type** before you format the paper. These guides cover ini
 | [Perspectives on Sexual and Reproductive Health](perspectives.md) | Prepare a structured abstract, author materials and end displays |
 | [Physical Review Letters (physics)](prl.md) | Budget for equations and defend the case for a Letter |
 | [Journal of the Royal Statistical Society Series A (statistics)](jrssa.md) | Describe a statistical contribution and document reproducibility |
+| [American Economic Review (AER)](aer.md) | Prepare an anonymous economics paper and separate title and disclosure PDFs |
+| [American Sociological Review (ASR)](asr.md) | Count notes and references, separate the abstract and mark display positions |
+| [American Political Science Review (APSR)](apsr.md) | Count displays, anonymize the evidence and organize appendices |
 | [The Economic Journal (economics)](economic-journal.md) | Combine the paper and referee appendices in one PDF |
 
 ## Try a starter
@@ -41,7 +44,9 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 | First citation in the example | Starter | Style source |
 | --- | --- | --- |
 | (Rivera, 2025) | Demography | Bundled APA |
-| (Rivera 2025) | Studies, The Economic Journal | Bundled Chicago author–date |
+| (Rivera 2025) | Studies, AER, The Economic Journal | Bundled Chicago author–date |
+| (Rivera 2025) | ASR | Bundled ASA |
+| (Rivera 2025) | APSR | Bundled APSA |
 | Superscript 1 | AJPH | Bundled AMA |
 | (1) with an italic numeral | Science | Bundled Science |
 | (1) | PNAS | Download |
