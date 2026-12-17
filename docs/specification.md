@@ -873,7 +873,9 @@ tbl-cap-location: bottom
 ---
 ```
 
-A table's caption takes what a figure's does: a citation, cross-reference, note, comment, tracked change, line break or image in it, or an equation with CriticMarkup in it, goes to Word as its Markdown, as text, with a warning, and a caption with no text, as `: {#tbl-rates}`, or whitespace alone, takes no delimiter. A table an embed gives takes no caption. A `{#tbl-…}` anywhere else labels nothing, and export warns of it (see [Figures](#figures)).
+A caption can cite a source directly, as in `: **Visits.** Counts.[@smith2020] {#tbl-visits}`. With a numeric [citation style](#citations), a caption above the table cites before its cells. Set `tbl-cap-location: bottom` and the cells cite first.
+
+Table captions support the same content as [figure captions](#figures). A caption with no text, as in `: {#tbl-rates}`, or whitespace alone takes no delimiter. A table an embed gives takes no caption. A `{#tbl-…}` anywhere else labels nothing, and export warns of it (see [Figures](#figures)).
 
 For appendix tables and continuations, add [`number` to the label](#caption-numbering). [DOCX import](converter.md#figure-and-table-captions) puts the caption back below the table in Markdown.
 
@@ -902,9 +904,11 @@ A key is the text after the `@` to the item's comma, as written, so `[@smith.202
 
 Citations reference entries in a companion `.bib` file (see [BibTeX Companion File](#bibtex-companion-file) below).
 
+[Figure](#figures) and [table captions](#table-captions) use the same citation syntax as prose. The preview, Word and PDF use the same CSL style and bibliography throughout the document. A source cited only in a caption gets a bibliography entry. In a numbered style such as AMA, later citations of that source reuse its number. Word stores each resolved citation in a Zotero field.
+
 ### Citations in the Preview
 
-The preview shows each citation as Word shows it after DOCX export: formatted in the document's CSL style, with the same `.bib` file, the same numbering for a numeric style, and the same text for a key the `.bib` file lacks, as `[@key]`. Its bibliography goes where export puts it (see [Bibliography Placement](#bibliography-placement)), with the same entries and notes of missing keys, and a hanging indent unless `bibliography-hanging-indent` is `false`. A citation export writes as text, as one in deleted text, in a figure's or a table's caption, or in an image's alt text, shows as written there too. The preview reads the `.bib` file from disk. A saved change to it shows at once where it is in the workspace, and otherwise at the next edit or refresh. A saved change to a `.csl` file in the workspace, or to a downloaded style, shows at once; one elsewhere shows once VS Code reloads. It doesn't download a style: a style that isn't bundled shows in the preview once export has downloaded it, and until then citations show as export writes them without one.
+The preview shows each citation as Word shows it after DOCX export: formatted in the document's CSL style, with the same `.bib` file, the same numbering for a numeric style, and the same text for a key the `.bib` file lacks, as `[@key]`. Its bibliography goes where export puts it (see [Bibliography Placement](#bibliography-placement)), with the same entries and notes of missing keys, and a hanging indent unless `bibliography-hanging-indent` is `false`. Citations in deleted text and ordinary image alt text stay as written. The preview reads the `.bib` file from disk. A saved change to it shows at once where it is in the workspace, and otherwise at the next edit or refresh. A saved change to a `.csl` file in the workspace, or to a downloaded style, shows at once; one elsewhere shows once VS Code reloads. It doesn't download a style: a style that isn't bundled shows in the preview once export has downloaded it, and until then citations show as export writes them without one.
 
 Hovering over a citation shows each of its keys' bibliography entries, with a link that opens the `.bib` file at the key's entry.
 
@@ -976,7 +980,7 @@ The preview shows each as its figure's or table's title and number, as `Figure 1
 
 The label is read as Pandoc reads a citation's key after a bare `@`: letters, digits and `_`, and the punctuation `:.#$%&-+?<>~/` between two of them, so `@fig-rates.` ends before its period. A label has only ASCII letters, digits, `_` and `-`, so a key with any other character, as `@fig-a.b`, `@fig-café`, or the `@fig-map<sup>2` of `@fig-map<sup>2</sup>`, refers to nothing and is text, read as any paragraph's is, with no warning, and in a citation's brackets alone, as `[@fig-a.b]`, it's text with the brackets, with a warning. The `@` follows none of a letter, a digit, `_`, `.`, `-`, `/`, `@`, a backtick or a backslash, so an email address, as `me@fig-rates.org`, stays text, and so does `\@fig-rates`. A label alone in a citation's brackets, as `[@fig-rates]`, is a cross-reference too, which reads where a bare one would go on, as in `[@fig-rates]a`. In a citation's brackets with anything else, as Quarto's `[-@fig-rates]`, a prefix, as `[see @fig-rates]`, or another key, as `[@fig-a; @fig-b]`, a cross-reference is text, all the brackets with it, and export warns of it. Code, HTML, an equation and a link's text hold none, and an image's alt text holds one as written, as `![See @fig-rates](map.png)` has the alt text `See @fig-rates`, in Word and in the preview.
 
-A reference whose label no figure or table has goes to Word as its text, as `@fig-rates`, with a warning, its escapes read, as `[@fig-a\_b]` gives `[@fig-a_b]`, and the preview shows it marked as missing. Where more than one figure or table has a label, its references go to the first, with a warning. A caption's cross-reference goes to Word as its Markdown, as text, with a warning, as a caption's citation does (see [Figures](#figures)).
+A reference whose label no figure or table has goes to Word as its text, as `@fig-rates`, with a warning, its escapes read, as `[@fig-a\_b]` gives `[@fig-a_b]`, and the preview shows it marked as missing. Where more than one figure or table has a label, its references go to the first, with a warning. A cross-reference inside a caption goes to Word as literal Markdown with a warning (see [Figures](#figures)).
 
 DOCX import reads Word's cross-references to captions back (see [Cross-References](converter.md#cross-references)).
 
@@ -1125,7 +1129,15 @@ fig-cap-location: top
 ---
 ```
 
-A caption's citation, cross-reference, note, comment, tracked change, line break or image, or an equation with CriticMarkup in it, which Word's caption can't hold as import would read it back, goes to Word as its Markdown, as text, as `{>>note {>>reply<<}<<}` or `$x{++y++}$`, with a warning.
+Put the [citation](#citations) inside the caption brackets. The first closing bracket ends the citation and the second ends the caption.
+
+```markdown
+![**Annual visits.** Estimates.[@smith2020]](chart.svg){#fig-trend}
+```
+
+The image description defaults to the caption text with citations omitted. Use `fig-alt` to supply a separate description.
+
+Cross-references, notes, comments, tracked changes, line breaks, images and equations containing CriticMarkup still trigger a warning. Word gets their Markdown as text, with a space for a line break.
 
 An image with a label that isn't alone in its paragraph, or is in a list, a quote, a table, a note, a link, a style block or a tracked change, gets no caption, with a warning. A `{#fig-…}` or `{#tbl-…}` that labels nothing, as in a sentence, starts no comment range (see [ID Format](#id-format)): export writes nothing for it, with a warning, and the preview shows nothing.
 

@@ -102,7 +102,7 @@ The names `figure-caption` and `table-caption` under `styles:` apply automatical
 
 - To reuse an existing style called `legend`, add `fig-cap-style: legend` at the top level. Use `tbl-cap-style` for the table equivalent. Leave the display outside manual style fences.
 - To change “Figure 1:” to “Fig. 1.”, use the [Science starter](science.md). The delimiter after the number applies to both tables and figures.
-- Keep citations, footnotes and cross-references in the surrounding prose. Inside an automatic caption they export as literal Markdown. Use a separate paragraph for a long source note.
+- Put a [citation](../../specification.md#citations) inside the figure brackets or before the table label, as in `: Clinic activity in May [@rivera2025] {#tbl-clinics}`. Keep footnotes and cross-references in the surrounding prose. Use a separate paragraph for a long source note.
 
 ## Check the delivery files
 

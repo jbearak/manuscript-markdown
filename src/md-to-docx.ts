@@ -2009,6 +2009,59 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     + '</wp:inline></w:drawing></w:r>';
 }
 
+/** Read a picture once, returning its media path or its warning. A figure
+ *  whose caption cites a source needs this decision before CSL assigns
+ *  numbers. Without a drawing Word gets no caption or citation. */
+function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions | undefined): { absPath: string; mediaPath: string; ext: string } | string {
+  // Detect unsupported URL/data URI sources
+  if (/^(https?:|data:)/i.test(src)) {
+    return 'Image "' + src.slice(0, 80) + '" is a URL or data URI; only local file paths are supported';
+  }
+  const srcBase = src.split('?')[0].split('#')[0];
+  const ext = srcBase.split('.').pop()?.toLowerCase() || '';
+  if (!isSupportedImageFormat(ext)) {
+    return IMAGE_WARNINGS.unsupportedFormat(ext, src);
+  }
+  // Resolve file path
+  const sourceDir = options?.sourceDir ?? (options?.documentPath && dirname(options.documentPath));
+  const absPath = sourceDir ? resolve(sourceDir, src) : resolve(src);
+  // Not a picture on another machine, whose read would connect to it
+  if (isForeignNetworkPath(absPath, sourceDir)) {
+    return 'Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded';
+  }
+  const cached = state.imageMediaPaths.get(absPath);
+  if (cached) return { absPath, mediaPath: cached, ext };
+  // Do not read the same failed file at each use.
+  const failed = state.imageFailures.get(absPath);
+  if (failed !== undefined) return failed;
+  const fail = (warning: string) => {
+    state.imageFailures.set(absPath, warning);
+    return warning;
+  };
+  // Read file
+  let fileData: Uint8Array;
+  // Each within MAX_IMAGE_FILE_BYTES, and all within the document's
+  // MAX_DOCUMENT_IMAGE_BYTES: a document can name one large file by
+  // many paths, as symlinks, each read and held
+  const maxBytes = Math.min(MAX_IMAGE_FILE_BYTES, state.imageBytesLeft);
+  try {
+    fileData = new Uint8Array(readRegularFileSync(absPath, maxBytes));
+  } catch (err: unknown) {
+    const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+    if (errorCode === 'EFBIG') return fail(IMAGE_WARNINGS.tooLarge(src, maxBytes));
+    const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
+    const errorMessage = typeof candidateMessage === 'string' && candidateMessage ? candidateMessage : String(err);
+    return fail(errorCode === 'ENOENT' ? IMAGE_WARNINGS.notFound(src) : IMAGE_WARNINGS.readError(src, errorMessage));
+  }
+  state.imageBytesLeft -= fileData.length;
+  if (!hasImageSignature(fileData)) return fail(IMAGE_WARNINGS.notAnImage(src));
+  const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
+  state.imageMediaPaths.set(absPath, mediaPath);
+  state.imageBinaries.set(mediaPath, fileData);
+  state.imageExtensions.add(ext);
+  return { absPath, mediaPath, ext };
+}
+
 /** An image's run: its drawing, or if export can't embed the image, its
  *  Markdown hidden in the text, deleted text in a deletion */
 function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions | undefined, deleted = false): string {
@@ -2019,70 +2072,19 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   }
   if (run.diagram) return diagramRunXml(run, run.diagram, state);
   const src = run.imageSrc || '';
-  const alt = run.imageAlt || '';
+  const alt = (state.captionedImages.has(run) ? run.figure?.alt : undefined) ?? run.imageAlt ?? '';
   const syntax = run.imageSyntax || 'md';
-  // Detect unsupported URL/data URI sources
-  if (/^(https?:|data:)/i.test(src)) {
-    state.warnings.push('Image "' + src.slice(0, 80) + '" is a URL or data URI; only local file paths are supported');
+  const media = imageMedia(src, state, options);
+  if (typeof media === 'string') {
+    state.warnings.push(media);
     return generateUnembeddedImageRun(run, state, deleted);
   }
-  const srcBase = src.split('?')[0].split('#')[0];
-  const ext = srcBase.split('.').pop()?.toLowerCase() || '';
-  if (!isSupportedImageFormat(ext)) {
-    state.warnings.push(IMAGE_WARNINGS.unsupportedFormat(ext, src));
-    return generateUnembeddedImageRun(run, state, deleted);
-  }
-  // Resolve file path
-  const sourceDir = options?.sourceDir ?? (options?.documentPath && dirname(options.documentPath));
-  const absPath = sourceDir ? resolve(sourceDir, src) : resolve(src);
-  // Not a picture on another machine, whose read would connect to it
-  if (isForeignNetworkPath(absPath, sourceDir)) {
-    state.warnings.push('Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded');
-    return generateUnembeddedImageRun(run, state, deleted);
-  }
+  const { absPath, mediaPath, ext } = media;
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
   const imgRelMap = state.inNoteBody ? state.noteImageRelationships : state.imageRelationships;
   let imgEntry = imgRelMap.get(dedupeKey);
   if (!imgEntry) {
-    // Check if media binary already loaded (different syntax, same file)
-    let mediaPath = state.imageMediaPaths.get(absPath);
-    // Nor one that failed, read again at each use: a document can name one
-    // large file that isn't an image thousands of times
-    const failed = state.imageFailures.get(absPath);
-    if (!mediaPath && failed !== undefined) {
-      state.warnings.push(failed);
-      return generateUnembeddedImageRun(run, state, deleted);
-    }
-    if (!mediaPath) {
-      const fail = (warning: string) => {
-        state.imageFailures.set(absPath, warning);
-        state.warnings.push(warning);
-        return generateUnembeddedImageRun(run, state, deleted);
-      };
-      // Read file
-      let fileData: Uint8Array;
-      // Each within MAX_IMAGE_FILE_BYTES, and all within the document's
-      // MAX_DOCUMENT_IMAGE_BYTES: a document can name one large file by
-      // many paths, as symlinks, each read and held
-      const maxBytes = Math.min(MAX_IMAGE_FILE_BYTES, state.imageBytesLeft);
-      try {
-        fileData = new Uint8Array(readRegularFileSync(absPath, maxBytes));
-      } catch (err: unknown) {
-        const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
-        if (errorCode === 'EFBIG') return fail(IMAGE_WARNINGS.tooLarge(src, maxBytes));
-        const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
-        const errorMessage = typeof candidateMessage === 'string' && candidateMessage ? candidateMessage : String(err);
-        return fail(errorCode === 'ENOENT' ? IMAGE_WARNINGS.notFound(src) : IMAGE_WARNINGS.readError(src, errorMessage));
-      }
-      state.imageBytesLeft -= fileData.length;
-      if (!hasImageSignature(fileData)) return fail(IMAGE_WARNINGS.notAnImage(src));
-      const mediaFilename = 'image' + state.imageMediaPaths.size + '.' + ext;
-      mediaPath = 'media/' + mediaFilename;
-      state.imageMediaPaths.set(absPath, mediaPath);
-      state.imageBinaries.set(mediaPath, fileData);
-      state.imageExtensions.add(ext);
-    }
     let rId: string;
     if (state.inNoteBody) {
       rId = 'rId' + state.noteNextRId;
@@ -2484,7 +2486,7 @@ function withQuoteCommentBodiesMerged(tokens: MdToken[]): MdToken[] {
  * to its mark. Its paragraph is the image's, as before, and a caption
  * goes with it (see captionXml).
  */
-function figureImageOf(token: MdToken, state: DocxGenState): MdRun | undefined {
+function figureImageOf(token: MdToken, state: Pick<DocxGenState, 'activeCustomStyle' | 'inNoteBody'>): MdRun | undefined {
   if (token.type !== 'paragraph' || token.listContinuation || state.activeCustomStyle || state.inNoteBody || token.criticParaMark || token.runs.length !== 1) return undefined;
   const run = token.runs[0];
   return run.type === 'image' && run.figure && !run.href ? run : undefined;
@@ -2500,14 +2502,14 @@ function withKeepNext(paragraphXml: string): string {
   return start + '<w:pPr>' + orderPPr(rest.slice('<w:pPr>'.length, end) + '<w:keepNext/>') + rest.slice(end);
 }
 
-/** The run types a figure's caption keeps, of what the image's text has,
- *  which import reads back as a caption's: text, in any formatting and
- *  link, and an inline equation */
+/** What import reads back in a caption: formatted text, links, citations
+ *  and inline equations. */
 function captionKeeps(run: MdRun): boolean {
   // An equation with CriticMarkup in it, which Word gets as a tracked change
   // or a comment in it, not, nor a cross-reference, whose field import
   // reads in no caption
-  return run.type === 'text' && (!run.crossRef || run.crossRef.form === 'literal') || run.type === 'softbreak' || run.type === 'math' && !run.display && !run.mathParts;
+  return run.type === 'text' && (!run.crossRef || run.crossRef.form === 'literal') || run.type === 'citation'
+    || run.type === 'softbreak' || run.type === 'math' && !run.display && !run.mathParts;
 }
 
 /** A comment's Markdown, its ID's where it has one, with its author and
@@ -2551,7 +2553,6 @@ function mathMarkdown(run: MdRun): string {
 function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
     case 'hardbreak': case 'softbreak': return ' ';
-    case 'citation': return '[' + run.text + ']';
     case 'footnote_ref': return '[^' + (run.footnoteLabel ?? '') + ']';
     case 'critic_add': return '{++' + run.text + '++}';
     case 'critic_del': return '{--' + run.text + '--}';
@@ -2586,7 +2587,7 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
  * MANUSCRIPT_TBL_CAP_LOCATION keep.
  *
  * A caption with what Word's caption would show other than as import reads
- * it back, as a citation, a note, a comment, a tracked change or a line
+ * it back, as a note, a comment, a tracked change or a line
  * break, gets each of those as its Markdown, as text (see
  * captionFallbackText), so Word shows all of it.
  */
@@ -2605,9 +2606,9 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   let runs = captionRuns;
   if (!runs.every(captionKeeps)) {
     runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
-    state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
-  const hasText = runs.some(run => run.type === 'math' || run.type === 'text' && isCaptionText(run.text));
+  const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'text' && isCaptionText(run.text));
   const separator = captionSeparator(titleDelim, hasText);
   const id = state.nextBookmarkId++;
   const style = kind === 'figure' ? state.captions.figCapStyle : state.captions.tblCapStyle;
@@ -4503,11 +4504,13 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       // Its caption, above it or below it, which keeps it from another
       // table, as an empty paragraph does (see attachTableCaptions)
       const table = () => {
+        // Generate fields in reading order too, including missing-key notes.
+        const caption = () => token.tableCaption ? captionXml('table', token.tableCaption, token.tableCaption.runs, state, options, bibEntries, citeprocEngine) : '';
+        const above = state.captions.tblCapLocation === 'top' ? caption() : '';
         const xml = generateTable(token, state, options, bibEntries, citeprocEngine);
         recordTableIdentity(token, xml, state, '');
-        const caption = token.tableCaption ? captionXml('table', token.tableCaption, token.tableCaption.runs, state, options, bibEntries, citeprocEngine) : '';
-        if (caption && state.captions.tblCapLocation === 'top') return caption + xml;
-        return (body.endsWith('</w:tbl>') ? plainSeparator : '') + xml + caption;
+        if (above) return above + xml;
+        return (body.endsWith('</w:tbl>') ? plainSeparator : '') + xml + caption();
       };
       // Table-only landscape: wrap with section breaks (skip if already in fence-based landscape).
       // Its section is one as a fence's is, so a section that ends right
@@ -4790,9 +4793,38 @@ function runsCite(runs: MdRun[] | undefined): boolean {
   return !!runs?.some(run => run.type === 'citation' || runsCite(run.innerRuns) || runsCite(run.oldRuns) || runsCite(run.newRuns));
 }
 
-/** Whether `tokens` hold a citation, in a table's cells too */
-function tokensCite(tokens: MdToken[]): boolean {
-  return tokens.some(token => runsCite(token.runs) || !!token.rows?.some(row => row.cells.some(cell => runsCite(cell.runs))));
+interface CitationScan {
+  tblCapLocation?: CaptionOptions['tblCapLocation'];
+  inNoteBody?: boolean;
+  hasDrawing?: (image: MdRun) => boolean;
+}
+
+/** Run groups in reading order. Only a native caption contributes citations,
+ *  never an ordinary image's alt text. Notes and tracked changes in captions
+ *  become text in captionXml, so don't follow citations inside them. */
+function* citationRuns(tokens: MdToken[], scan: CitationScan = {}): Generator<MdRun[]> {
+  const context: Pick<DocxGenState, 'activeCustomStyle' | 'inNoteBody'> = { inNoteBody: !!scan.inNoteBody };
+  for (const token of tokens) {
+    if (token.customStyleOpen) context.activeCustomStyle = token.customStyleOpen;
+    if (token.customStyleClose) context.activeCustomStyle = undefined;
+    yield token.runs;
+    const image = figureImageOf(token, context);
+    const caption = image?.figure?.captionRuns ?? token.tableCaption?.runs;
+    const citations = caption?.filter(run => run.type === 'citation');
+    const below = token.tableCaption && scan.tblCapLocation === 'bottom';
+    if (citations?.length && !below && (!image || scan.hasDrawing?.(image) !== false)) yield citations;
+    for (const row of token.rows ?? []) {
+      for (const cell of row.cells) yield cell.runs;
+    }
+    if (citations?.length && below) yield citations;
+  }
+}
+
+/** A diagram's caption is attached when the fence becomes a figure. Only
+ *  draw diagrams during a citation scan when one could cite something. */
+function promoteCitingDiagrams(tokens: MdToken[], font?: string): void {
+  if (tokens.some(token => token.type === 'code_block' && isMermaidInfo(token.language)
+    && diagramFigure(token.runs[0]?.text ?? '').caption?.includes('@'))) promoteMermaidDiagrams(tokens, [], font);
 }
 
 /**
@@ -4812,12 +4844,14 @@ export function hasCitations(source: string): boolean {
   if (!source.includes('@')) return false;
   // Each line end as markdown-it reads it, as \n, as convertMdToDocx reads
   // the text, whose steps it runs, as the editor's text can have \r\n
-  const { body } = parseFrontmatter(normalizeNewlines(source));
+  const { body, metadata } = parseFrontmatter(normalizeNewlines(source));
   const { cleaned, definitions } = extractFootnoteDefinitions(body);
   const tokens = parseMd(preprocessGridTables(cleaned));
-  if (tokensCite(tokens)) return true;
+  promoteCitingDiagrams(tokens, metadata.diagramFont);
+  for (const runs of citationRuns(tokens)) if (runsCite(runs)) return true;
   for (const note of definitions.values()) {
-    if (tokensCite(parseMd(preprocessGridTables(note), undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))) return true;
+    const noteTokens = parseMd(preprocessGridTables(note), undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true);
+    for (const runs of citationRuns(noteTokens, { inNoteBody: true })) if (runsCite(runs)) return true;
   }
   return false;
 }
@@ -4842,14 +4876,9 @@ function collectReached(runs: MdRun[] | undefined, reached: Reached[], tracked: 
 }
 
 /** The note references and citations of `tokenList`, in its cells too, in order */
-function reachedIn(tokenList: MdToken[]): Reached[] {
+function reachedIn(tokenList: MdToken[], scan: CitationScan): Reached[] {
   const reached: Reached[] = [];
-  for (const token of tokenList) {
-    collectReached(token.runs, reached, false, false);
-    for (const row of token.rows ?? []) {
-      for (const cell of row.cells) collectReached(cell.runs, reached, false, false);
-    }
-  }
+  for (const runs of citationRuns(tokenList, scan)) collectReached(runs, reached, false, false);
   return reached;
 }
 
@@ -4861,7 +4890,7 @@ function reachedIn(tokenList: MdToken[]): Reached[] {
  *  as literal deleted text, not fields, so its keys aren't registered. A
  *  note's citations come where the reference that owns it is. The preview
  *  registers the same keys in the same order (see citationKeysAsExported). */
-export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, string>, bibEntries: Map<string, BibtexEntry> | undefined): {
+export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, string>, bibEntries: Map<string, BibtexEntry> | undefined, scan: CitationScan = {}): {
   citedKeys: string[];
   noteLabels: string[];
   firstReferences: Map<string, number>;
@@ -4892,7 +4921,7 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
       // Parse the note as a note (inNote), as the real note parse does: a
       // note leaves a quote's or a list item's bare environment as written,
       // so a citation in it is a field, and the scan must register it too.
-      open.push(reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true))[Symbol.iterator]());
+      open.push(reachedIn(parseMd(bodyText, undefined, false, undefined, linkDefinitionsOf.get(tokens), undefined, true), { inNoteBody: true })[Symbol.iterator]());
     };
     enter(first);
     while (open.length > 0) {
@@ -4906,7 +4935,7 @@ export function prescanCitations(tokens: MdToken[], footnoteDefs: Map<string, st
   // (see noteReferenceXml). Word numbers notes in the order of the
   // references that own them, so number each note where its owner is, and
   // a cross-reference's cached number is the one Word shows.
-  const reached = reachedIn(tokens);
+  const reached = reachedIn(tokens, scan);
   for (const item of reached) {
     if ('label' in item && !firstReferences.has(item.label)) firstReferences.set(item.label, firstReferences.size);
   }
@@ -4960,11 +4989,13 @@ export function citationKeysAsExported(
     footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numbers.linkDefinitions).output);
   }
   const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false);
+  promoteCitingDiagrams(tokens, frontmatter.diagramFont);
+  const captions = captionOptions(frontmatter);
   const missingKeys = new Set<string>();
-  for (const item of reachedIn(tokens)) {
+  for (const item of reachedIn(tokens, captions)) {
     if ('keys' in item) for (const key of item.keys) if (!bibEntries.has(key)) missingKeys.add(key);
   }
-  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries).citedKeys, missingKeys: [...missingKeys] };
+  return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries, captions).citedKeys, missingKeys: [...missingKeys] };
 }
 
 /** The lines of `body`, a document's body after its frontmatter, that are
@@ -5471,7 +5502,10 @@ export async function convertMdToDocx(
 
   // Pre-scan the note references and the citations that become fields, in
   // the order generateRuns reaches them (see prescanCitations)
-  const prescan = prescanCitations(tokens, footnoteDefs, bibEntries);
+  const prescan = prescanCitations(tokens, footnoteDefs, bibEntries, {
+    tblCapLocation: captions.tblCapLocation,
+    hasDrawing: image => !!image.diagram || typeof imageMedia(image.imageSrc ?? '', state, options) !== 'string',
+  });
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
   // An undefined reference must not take an ID or advance the numbering.
   const missingNoteLabels = new Set<string>();
@@ -5530,7 +5564,7 @@ export async function convertMdToDocx(
       unformattedNotes.get(label), true);
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
-    for (const item of reachedIn(noteBody)) {
+    for (const item of reachedIn(noteBody, { inNoteBody: true })) {
       if (!('label' in item)) continue;
       if (!footnoteDefs.has(item.label)) missingNoteLabels.add(item.label);
       else if (!queuedNotes.has(item.label)) {

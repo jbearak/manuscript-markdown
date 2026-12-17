@@ -198,7 +198,7 @@ describe('exporting a cross-reference', () => {
   it('writes one in a caption as its Markdown, which Word reads no field in, and warns', async () => {
     const { body, warnings } = await exported('![As @fig-map](map.png){#fig-b}' + FIGURES);
     expect(body).not.toContain('REF ');
-    expect(warnings).toContain('The caption of figure {#fig-b} has a citation, a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    expect(warnings).toContain('The caption of figure {#fig-b} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
   it('cites no key of a cross-reference\'s', () => {

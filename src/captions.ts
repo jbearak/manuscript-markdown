@@ -16,6 +16,7 @@
 
 import { decodeHtmlCharacterReferences } from './html-entities';
 import type { Frontmatter } from './frontmatter';
+import type Token from 'markdown-it/lib/token.mjs';
 
 /** Whether `id`, the ID in a `{#id}`, is a caption's label, `fig-` or `tbl-`
  *  and more, which is no comment's range start */
@@ -137,6 +138,29 @@ export function attributeValue(block: AttributeBlock, name: string): string | un
   return value;
 }
 
+/** Default description of a cited figure. Its adjacent caption already
+ *  reads the citations aloud. Drop those tokens, including the extra
+ *  space left before punctuation or between words. Leave other images
+ *  to their usual alt-text reader. */
+export function citedFigureAlt(children: Token[]): string | undefined {
+  const citation = (child: Token) => child.type === 'citation' || child.type === 'manuscript_citation';
+  if (!children.some(citation)) return undefined;
+  const parts: string[] = [];
+  let gap = false;
+  for (const child of children) {
+    if (citation(child)) {
+      gap = true;
+      continue;
+    }
+    const part = child.type === 'softbreak' ? ' ' : child.type === 'hardbreak' ? '\n' : child.content;
+    if (!part) continue;
+    if (gap && parts.length && /^[\s.,;:!?]/.test(part)) parts[parts.length - 1] = parts[parts.length - 1].trimEnd();
+    parts.push(part);
+    gap = false;
+  }
+  return parts.join('').trim();
+}
+
 /** A figure's attribute block, after its image, as `{#fig-map width=640}` */
 export interface FigureAttributes extends CaptionLabel {
   block: AttributeBlock;
@@ -205,6 +229,8 @@ export interface CaptionParagraph {
   result: string;
   /** A SEQ \r switch fixes this number even when Word updates its fields. */
   reset?: number;
+  /** Zotero fields after the number, each of which must yield a citation */
+  citations: number;
   /** The names of the bookmarks that start in it */
   bookmarks: string[];
 }
