@@ -34,7 +34,8 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 | --- | --- |
 | Learn VS Code and Markdown | [Getting started](docs/intro.md) · [Install from a VSIX](docs/intro.md#installing-the-extension) |
 | Review a draft | [Track changes and reply](docs/guides/review.md) · [CriticMarkup syntax](docs/criticmarkup.md) |
-| Write a paper | [Try a citation](docs/guides/research-paper.md) · [Use Zotero](docs/zotero-roundtrip.md) · [Split chapters into files](docs/guides/research-paper.md#writing-a-paper-in-separate-files) |
+| Write a paper | [Try a citation](docs/guides/research-paper.md) · [Split chapters into files](docs/guides/research-paper.md#writing-a-paper-in-separate-files) |
+| Manage references | [Start with Zotero](docs/guides/bibliographies.md) · [Add a source](docs/guides/bibliographies.md#add-one-new-source) · [Sync corrections](docs/guides/bibliographies.md#sync-corrections-from-zotero) · [Word citation fields](docs/zotero-roundtrip.md) |
 | Show results | [Equations](docs/latex-equations.md) · [Figures](docs/specification.md#figures) · [Table captions](docs/specification.md#table-captions) · [Cross-references](docs/specification.md#cross-references) |
 | Write technical docs | [Code and callouts](docs/guides/documentation.md) · [Mermaid diagrams](docs/specification.md#mermaid-diagrams) · [Tables from CSV, Excel or Stata](docs/embedded-tables.md) |
 | Prepare a submission | [Word templates](docs/converter.md#template-support) · [PDF output and limits](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |

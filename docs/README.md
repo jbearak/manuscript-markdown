@@ -6,7 +6,8 @@
 
 - **I usually write in Word.** [Open a project folder and import a copy](intro.md#setting-up-a-project-folder). Learn [Markdown basics](intro.md#writing-in-markdown) and [send a revised draft](intro.md#sending-a-word-document).
 - **I received comments.** [Compare the two drafts](guides/review.md#bring-back-a-reviewers-copy), then [accept, reject or reply](guides/review.md#accept-reject-or-reply-in-markdown).
-- **I’m writing a paper.** [Create a manuscript and bibliography](guides/research-paper.md), [change citation style](ui.md#set-citation-style), [use Zotero](zotero-roundtrip.md) or [split a paper into sections](guides/research-paper.md#writing-a-paper-in-separate-files).
+- **I’m writing a paper.** [Create a manuscript and bibliography](guides/research-paper.md), [change citation style](ui.md#set-citation-style) or [split a paper into sections](guides/research-paper.md#writing-a-paper-in-separate-files).
+- **I maintain a bibliography.** [Start with a Zotero collection](guides/bibliographies.md), [add one new reference](guides/bibliographies.md#add-one-new-source) or [choose between Sync and Push](guides/bibliographies.md#choose-where-to-make-corrections).
 - **I’m writing a manual.** [Combine code, callouts and tables](guides/documentation.md), [draw a Mermaid diagram](specification.md#mermaid-diagrams) or [include spreadsheet data](embedded-tables.md).
 - **I need a submission copy.** [Apply a Word template](converter.md#template-support), [check conversion limits](converter.md#known-limitations) or [export a PDF](converter.md#export-to-pdf).
 
@@ -36,6 +37,8 @@ Save the file with an `.md` extension and click its editor tab. Check the langua
 Import may open `paper.bib` beside `paper.md` and put the cursor in the bibliography. Undo any accidental typing in that tab, then select `paper.md`. Keep both files together.
 
 ### A citation is missing or unformatted
+
+If you just added the item to Zotero, [add it to your bibliography](guides/bibliographies.md#add-one-new-source) too. Sync updates existing entries.
 
 1. Check that the text uses brackets, as in `[@smith2020]`. Find the exact key after the opening brace of an entry such as `@article{smith2020,`.
 2. Save the bibliography. Check [which file the manuscript uses](language-server.md#bib-file-pairing), especially after renaming a draft or setting `bibliography:`.
