@@ -2,6 +2,8 @@
 
 Make a two-file paper, check a citation, then refer to a table by name. You can do the exercise without Zotero. If you already have a Word draft with live citations, [import it with its Zotero data](../zotero-roundtrip.md).
 
+Already collecting sources in Zotero? [Export your collection and keep the bibliography up to date](bibliographies.md).
+
 ## Document Structure
 
 In an empty folder, save this as `paper.md`. The lines between the `---` markers set the title and citation style.
@@ -118,6 +120,8 @@ Try these forms with the example bibliography in APA style.
 To cite several works together, separate their keys with semicolons. For example, `[@chen2024; @jones2021]` also requires a `jones2021` entry. See [grouped citations, prefixes and page ranges](../zotero-roundtrip.md#editing-citations-in-markdown).
 
 ### Managing the Bibliography
+
+[Add a new reference](bibliographies.md#add-one-new-source), [sync corrections from Zotero](bibliographies.md#sync-corrections-from-zotero) or [push your bibliography to a collection](bibliographies.md#push-a-bibliography-to-zotero).
 
 Importing live Zotero fields creates a companion `.bib` file. A list of references typed as ordinary text stays text. If you prefer to manage your bibliography separately, specify the path in your frontmatter:
 

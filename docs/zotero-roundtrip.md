@@ -2,6 +2,8 @@
 
 This guide covers the full roundtrip workflow for Zotero citations: importing a Word document, editing in Markdown, and exporting back to a DOCX that Zotero can manage. For a quick reference of all converter features, see [DOCX Converter](converter.md).
 
+For a step-by-step walkthrough starting with your library, see [Managing bibliographies and Zotero](guides/bibliographies.md).
+
 ## Choose the direction
 
 | What you have | What to do |
@@ -117,14 +119,14 @@ Citation key format is configurable — see [Citation Key Formats](converter.md#
 
 ### Syncing a Bibliography from Zotero
 
-**If your workflow started in Word with Zotero, you do not need this command.** When manuscript-markdown converts a Zotero-managed DOCX, it pulls each citation's `zotero-key`/`zotero-uri` out of the Word document into the `.bib` file — the links are already there. The **Sync Bibliography from Zotero** command exists for the opposite starting point: you built the bibliography outside Zotero (by hand, from another reference manager, or from a co-author's file) and later decided to use Zotero to manage or edit the bibliographic metadata.
+**If you imported linked Word citations, you can skip the initial linking step.** You can still [sync later corrections](guides/bibliographies.md#sync-corrections-from-zotero) into your bibliography.
 
 Here is the problem it solves. Suppose you create a bibliography and you or a colleague imports the `.bib` file into a shared Zotero collection. Then someone edits a reference in Zotero — fixes an author, updates a title. Pressing **Refresh** in Word does nothing. When Zotero imports a bibliography, it creates a library record for each reference and assigns that record a unique internal identifier. Zotero uses those hidden identifiers — not the title, authors, DOI, or displayed citation — to match citations in Word with records in its library. A Word document generated from your `.bib` contains the same references, but its citations were generated with self-contained bibliographic data embedded in the document; they are not linked to the records Zotero created at import. Zotero sees them as separate items even though the citations look identical, and Refresh keeps using the metadata embedded in Word.
 
 The command repairs that split in one pass:
 
 1. **It links your entries to Zotero's records.** Each entry gains the `zotero-key`/`zotero-uri` of its library record. Matching proceeds from the strongest evidence to the fallback: existing Zotero identity, Better BibTeX citation key, DOI, ISBN/PMID, then URL. If none resolves an item, the command compares the first normalized word of the title, first author's family or organization name, journal/book title, and year; three of the four must agree after TeX syntax, braces, case, accents, and punctuation are removed. URL and metadata matches are accepted only when they identify exactly one item. Multiple qualifying items are reported as ambiguous rather than guessed. Existing links are preserved, and rerunning the command plans no further changes.
-2. **It pulls the current metadata down with the links.** Since there is no reason to run the command unless the metadata changed in Zotero, it also updates the other fields: any field Zotero's BibTeX export carries with a different value is rewritten in place, and fields Zotero has that the entry lacks are added. Fields only your `.bib` has are kept — Zotero's export omits plenty of fields Zotero does store, so absence is not evidence of deletion. (`file` is never written; `abstract`/`keywords` are updated when present but never added.)
+2. **It updates metadata for new and existing links.** Any field Zotero's BibTeX export carries with a different value is rewritten in place, and fields Zotero has that the entry lacks are added. Fields only your `.bib` has are kept — Zotero's export omits plenty of fields Zotero does store, so absence is not evidence of deletion. (`file` is never written; `abstract`/`keywords` are updated when present but never added.)
 
 Regenerate the Word document after syncing and it carries both the updated metadata and the Zotero URIs — so the next time someone edits a reference in Zotero and presses Refresh, Zotero pulls from its library instead of the metadata embedded in the Word document.
 

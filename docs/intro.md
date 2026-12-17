@@ -72,7 +72,7 @@ Separate paragraphs with a blank line. A single line break within text does not 
 
 #### Citations
 
-For a first draft you can [skip ahead to the example](#putting-it-all-together). To try a citation with a ready-made source, use the [paper and bibliography example](guides/research-paper.md#document-structure).
+If your sources are already in Zotero, [start with your collection](guides/bibliographies.md#start-with-a-zotero-collection). For a first draft you can [skip ahead to the example](#putting-it-all-together). To try a citation with a ready-made source, use the [paper and bibliography example](guides/research-paper.md#document-structure).
 
 ```markdown
 [@smith2020]
@@ -84,7 +84,7 @@ For a first draft you can [skip ahead to the example](#putting-it-all-together).
 The text after `@` is a *cite key*: the name of an entry in a companion `.bib` file, a standard format for bibliographic data. A citation shows up formatted only when its key is in that file. There are two ways to get one:
 
 - **From an imported Word document**: citations that were live Zotero citations in Word come in as `[@key]` citations, and the `.bib` file created alongside holds their entries. Find a key in the `.md` file and you'll find the matching entry in the `.bib` file. A reference that was typed as ordinary text in Word stays ordinary text.
-- **From scratch**: create an empty file named after your manuscript, `paper.bib`, in the same folder. Then, with `paper.md` open, click the book icon in the editor toolbar (the **Bibliography** menu) and choose **Add Journal Article (@article)**. This opens `paper.bib`, adds an empty entry, and puts the cursor on its key. Type a key such as `smith2020`, press `Tab` to move through the fields and fill them in, then cite it in your text as `[@smith2020]`. Save `paper.bib` (`Ctrl+S` / `Cmd+S`); the preview and export read the saved file. If you use Zotero, **Sync Bibliography from Zotero** in the same menu links the entries already in the `.bib` file to your Zotero library and updates their details from it; it doesn't add entries.
+- **From scratch**: create an empty file named after your manuscript, `paper.bib`, in the same folder. Then, with `paper.md` open, click the book icon in the editor toolbar (the **Bibliography** menu) and choose **Add Journal Article (@article)**. This opens `paper.bib`, adds an empty entry, and puts the cursor on its key. Type a key such as `smith2020`, press `Tab` to move through the fields and fill them in, then cite it in your text as `[@smith2020]`. Save `paper.bib` (`Ctrl+S` / `Cmd+S`); the preview and export read the saved file. To update those entries from your library, see [Sync corrections from Zotero](guides/bibliographies.md#sync-corrections-from-zotero).
 
 #### Putting it all together
 
