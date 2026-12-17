@@ -71,6 +71,10 @@ manuscript-markdown paper.md --replace-target
 
 `--replace-target` keeps the link and overwrites its destination without prompting. The link must lead to an existing regular file with the export format’s extension (`.docx` or `.pdf`). If the target changes during export, check for new edits before retrying. Use `--force` only if you want to replace the link itself with a local file. The two flags are mutually exclusive.
 
+Before writing, the CLI saves the original in a temporary folder. If that fails, it leaves the target untouched. If writing or the final link check fails, look for **Recovery copy** in the error message. Move that file somewhere permanent before your system clears temporary files. Compare it with the shared file and version history before restoring anything.
+
+The final check verifies that the link still points to the file just written. Sync can still replace it afterward. Wait for sync to finish and open the shared copy to verify the result.
+
 ### Markdown to PDF
 
 ```sh

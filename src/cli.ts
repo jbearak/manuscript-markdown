@@ -67,6 +67,24 @@ export function writeOutputFile(target: string, data: string | Uint8Array): void
   }
 }
 
+// Copy from the validated descriptor. Positional reads leave the export
+// offset at zero, and a failed backup must stop the export before truncation.
+function saveOriginal(fd: number, size: number, backup: string) {
+  const copy = fs.openSync(backup, 'wx', 0o600);
+  try {
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (let pos = 0; pos < size;) {
+      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - pos), pos);
+      if (!count) throw new Error('File changed while saving recovery copy');
+      fs.writeFileSync(copy, buffer.subarray(0, count));
+      pos += count;
+    }
+    fs.fsyncSync(copy);
+  } finally {
+    fs.closeSync(copy);
+  }
+}
+
 // Capture the intended file before conversion. A sync client can replace it
 // while we render, so check the opened file before truncating anything.
 export function targetWriter(link: string, input: string, format: 'docx' | 'pdf') {
@@ -79,20 +97,47 @@ export function targetWriter(link: string, input: string, format: 'docx' | 'pdf'
     throw new Error('--replace-target would overwrite the input: ' + input);
   }
 
+  const changed = 'Symlink target changed during export: ' + link;
+  const checkLink = () => {
+    const target = fs.statSync(link, { bigint: true, throwIfNoEntry: false });
+    if (!fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() ||
+        target?.dev !== before.dev || target.ino !== before.ino) throw new Error(changed);
+  };
+
   return (data: Uint8Array) => {
-    if (!fs.lstatSync(link).isSymbolicLink()) throw new Error(error);
-    const { O_WRONLY, O_NONBLOCK } = fs.constants;
-    const fd = fs.openSync(link, process.platform === 'win32' ? 'r+' : O_WRONLY | (O_NONBLOCK ?? 0));
+    checkLink();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manuscript-recovery-'));
+    const backup = path.join(dir, 'original.' + format);
+    let writing = false;
     try {
-      const current = fs.fstatSync(fd, { bigint: true });
-      if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino ||
-          current.size !== before.size || current.mtimeNs !== before.mtimeNs) {
-        throw new Error('Symlink target changed during export: ' + link);
+      const { O_RDWR, O_NONBLOCK } = fs.constants;
+      const fd = fs.openSync(link, process.platform === 'win32' ? 'r+' : O_RDWR | (O_NONBLOCK ?? 0));
+      try {
+        const checkOriginal = () => {
+          const current = fs.fstatSync(fd, { bigint: true });
+          if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino ||
+              current.size !== before.size || current.mtimeNs !== before.mtimeNs) throw new Error(changed);
+        };
+        checkOriginal();
+        saveOriginal(fd, Number(before.size), backup);
+        checkOriginal();
+        checkLink();
+        writing = true;
+        fs.ftruncateSync(fd, 0);
+        fs.writeFileSync(fd, data);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
       }
-      fs.ftruncateSync(fd, 0);
-      fs.writeFileSync(fd, data);
+      // A sync client could have moved the open file aside. This confirms
+      // the destination at this instant only, without locking out later sync.
+      checkLink();
+      writing = false;
+    } catch (err) {
+      if (writing) throw new Error(String(err) + '\nRecovery copy: ' + backup, { cause: err });
+      throw err;
     } finally {
-      fs.closeSync(fd);
+      if (!writing) fs.rmSync(dir, { recursive: true, force: true });
     }
   };
 }
