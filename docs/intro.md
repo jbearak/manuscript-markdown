@@ -1,12 +1,12 @@
 # Getting Started
 
-This guide is for academic writers who currently use Microsoft Word and want to try plain-text manuscript editing. It walks you through everything from installing VS Code to confidently using the Manuscript Markdown extension — no prior experience with code editors, Markdown, or git required.
+Start with a copy of a Word document or a blank file. By the end of Part 1 you’ll have a Word draft with a change your coauthor can accept or reject. You can do this without Git or a terminal.
 
-The guide is organized in three parts:
+1. [The essentials](#part-1-the-essentials) · [Install](#installing-the-extension) · [Import or start fresh](#setting-up-a-project-folder) · [Preview](#previewing-markdown) · [Send a draft](#sending-a-word-document)
+2. [Make it your own](#part-2-making-it-your-own) · [Fonts](#customizing-fonts) · [Word wrap](#word-wrap) · [Import and export options](#importing-and-exporting)
+3. [Go deeper](#part-3-going-deeper) · [Version history](#keeping-a-version-history-with-git) · [Annotation syntax](#annotation-syntax)
 
-1. **The Essentials** — install, write, preview, mark edits, and send a Word document to a coauthor. You can stop here and be productive.
-2. **Making It Your Own** — fonts, word wrap, split editing, navigation, and more on importing and exporting.
-3. **Going Deeper** — version history with git, additional syntax, and annotation markup.
+Already have a returned draft? [Compare it with your working copy](guides/review.md#bring-back-a-reviewers-copy).
 
 ---
 
@@ -72,6 +72,8 @@ Separate paragraphs with a blank line. A single line break within text does not 
 
 #### Citations
 
+For a first draft you can [skip ahead to the example](#putting-it-all-together). To try a citation with a ready-made source, use the [paper and bibliography example](guides/research-paper.md#document-structure).
+
 ```markdown
 [@smith2020]
 [@smith2020, p. 20]
@@ -86,28 +88,21 @@ The text after `@` is a *cite key*: the name of an entry in a companion `.bib` f
 
 #### Putting it all together
 
-Here's what a short Markdown manuscript looks like. The block between the `---` lines at the top is optional metadata (called "frontmatter") — only the `title` field is shown here, but there are others for citation style, author, etc.
+If you started with a blank `paper.md`, paste this example. The optional block between the `---` lines is called *frontmatter*. It sets the document title.
 
 ```markdown
 ---
-title: The Nutritional Profile of Strawberries
+title: Garden survey
 ---
 
-# Introduction
+# Results
 
-Strawberries are one of the most widely consumed fruits in temperate
-climates [@smith2019nutritional]. They are rich in vitamin C, manganese,
-and a variety of antioxidant compounds [@smith2019nutritional, p. 34].
+We counted **24 visits** to the south garden.
 
-Recent studies have also linked regular strawberry consumption to
-improved cardiovascular markers [@doe2021cardiovascular;
-@roe2023berry]. However, the mechanisms underlying these effects
-remain under investigation.
+The north garden received *fewer* visits.
 ```
 
-(These cite keys are placeholders. Replace them with keys from your own `.bib` file.)
-
-See the [Specification](specification.md) for the full syntax reference.
+If you imported a Word file, keep its text and try making one phrase bold. You can [add a working citation](guides/research-paper.md#document-structure) later.
 
 ### Saving
 
@@ -155,7 +150,9 @@ To produce a Word file for a coauthor, click the document icon in the editor too
 
 If a `.docx` with that name already exists — for example, the one you imported — you're asked whether to **Replace** it or save under a **New Name**. (That's the default. If the `manuscriptMarkdown.exportToWordExistingFile` setting is `replace` or `replaceSymlink`, export replaces the file without asking.) Choose **New Name** and call it something like `paper-revised.docx`. Then open the new file in Word and find the sentence you changed.
 
-Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose to rename rather than replace, so your own draft is kept, and copy their changes into your draft before you export again. If they added citations, also copy the new entries from the `.bib` file the import wrote into your draft's `.bib` file, creating it (as `paper.bib` beside `paper.md`) if your draft has none.
+Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose **New Name** and check the [bibliography destination](guides/review.md#shared-bibliographies), and copy their changes into your draft before you export again. If they added citations, also copy the new entries from the `.bib` file the import wrote into your draft's `.bib` file, creating it (as `paper.bib` beside `paper.md`) if your draft has none.
+
+When the draft comes back, follow [Review a draft with a Word coauthor](guides/review.md). If something looks wrong, try [Troubleshooting](README.md#troubleshooting).
 
 ---
 

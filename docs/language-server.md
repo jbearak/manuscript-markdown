@@ -2,6 +2,8 @@
 
 The language server provides IDE features for pandoc-style citations (`[@citekey]`) in markdown files paired with `.bib` files, for cross-references to figures and tables (`@fig-map`), for footnotes (`[^1]`), and hover information for non-inline comments.
 
+Try it with the [two-file paper](guides/research-paper.md#document-structure). In `paper.md`, type `[@` and choose `chen2024` from the suggestions. Use **Go to Definition** on the key to jump to the book in `paper.bib`. If the key doesn’t appear, check [file pairing](#bib-file-pairing) and [language server settings](#configuration).
+
 ## Capabilities
 
 ### Completion (`@` trigger)

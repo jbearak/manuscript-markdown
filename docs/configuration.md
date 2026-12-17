@@ -1,6 +1,15 @@
 # Configuration
 
-All settings are under the `manuscriptMarkdown` namespace in VS Code settings.
+Open VS Code Settings (`Ctrl+,` or `Cmd+,` on Mac) and search for `@ext:jbearak.manuscript-markdown`. Choose **User** for all projects or **Workspace** for the current one. To share document choices such as fonts, line spacing and citation style with coauthors, see [YAML frontmatter](specification.md#yaml-frontmatter).
+
+The tables omit the `manuscriptMarkdown.` prefix. In `settings.json`, use the full names. For example, these settings give new comments a byline and count the words in the proposed revision.
+
+```json
+{
+  "manuscriptMarkdown.authorName": "Alex Chen",
+  "manuscriptMarkdown.wordCount.acceptChanges": true
+}
+```
 
 ## Comment Attribution
 
@@ -33,13 +42,19 @@ All settings are under the `manuscriptMarkdown` namespace in VS Code settings.
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
+| `wordCount.acceptChanges` | boolean | `false` | Count words as if all changes were accepted, excluding comments. Click the status bar count to toggle. |
+| `colors` | string | `"guttmacher"` | Alert callout colors in preview and Word. Also accepts `"github"`. |
+| `previewDiagrams` | string | `"vscode"` | Use VS Code’s themed Mermaid renderer or choose `"asExported"` to check the [exported diagram](specification.md#mermaid-diagrams). |
 | `previewMarkup` | string | `"all"` | How much of the tracked changes the Markdown preview shows, like Word's markup views. `all` (All Markup) shows additions, deletions, and substitutions as marked. `simple` (Simple Markup) shows the document as `none` does, with a bar in the margin by each block that had a change. `none` (No Markup) shows the document as though every change were accepted: deleted text and paragraphs disappear and added text reads as plain text. `original` (Original) shows it as though every change were rejected. Comments still show in every view. The preview's title bar has a button that shows the current view and opens a picker to choose another |
 
 ## DOCX Conversion
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
+| `alwaysUseCommentIds` | boolean | `false` | Use [ID-based comments](criticmarkup.md#overlapping-comments) on import even when ranges don’t overlap. |
+| `embedDtaMaxFileSize` | integer | `10485760` | Maximum size in bytes of an embedded Stata file (10 MiB by default). |
+| `gridTableMaxLineWidth` | integer | `120` | Width limit for grid tables on import. See [format selection](specification.md#format-selection-on-docxmd-conversion) for exceptions. |
 | `tableIndent` | integer | `2` | Number of spaces per indent level for HTML tables in DOCX to Markdown conversion |
-| `pipeTableMaxLineWidth` | integer | `120` | Maximum line width for pipe tables in DOCX→MD conversion. Tables exceeding this width fall back to HTML. Set to `0` to always use HTML tables, but for a table whose cells hold what an HTML cell can't, such as a comment, which is a grid table |
+| `pipeTableMaxLineWidth` | integer | `120` | Maximum line width for pipe tables in DOCX→MD conversion. Wider tables can become grid or HTML tables. See [format selection](specification.md#format-selection-on-docxmd-conversion). |
 | `blockquoteStyle` | string | `"GitHub"` | Word paragraph style for blockquotes on MD→DOCX export: `Quote`, `IntenseQuote`, or `GitHub` |
 | `exportToWordExistingFile` | string | `"ask"` | What MD→DOCX and MD→PDF export do when the `.docx` or `.pdf` already exists: `ask` shows the Replace dialog; `replace` overwrites it without asking, writing to a symlink's target; `replaceSymlink` overwrites it without asking, replacing a symlink with a regular file |

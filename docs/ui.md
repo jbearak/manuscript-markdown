@@ -1,6 +1,8 @@
 # User Interface
 
-This document describes the menus, toolbar buttons, keyboard shortcuts, and messages you'll encounter when using the extension in VS Code.
+[Markdown toolbar](#editor-toolbar--markdown-files) · [Word files](#editor-toolbar--word-documents) · [Bibliography files](#editor-toolbar--bibliography-files) · [Explorer](#explorer-context-menu) · [Shortcuts](#keyboard-shortcuts) · [Messages](#messages--dialogs)
+
+To find a command by name, open the Command Palette (`Ctrl+Shift+P` or `Cmd+Shift+P` on Mac). To look up a button, start with the type of file in the active tab.
 
 > **Editor toolbar** — the row of small icons at the top-right corner of an open editor tab. The extension adds icons here that open dropdown menus. The icons only appear when the active file matches the relevant type (Markdown or Word).
 
@@ -191,7 +193,7 @@ The Zotero commands sit in their own section at the top; see [Sync Bibliography 
 
 Each **Add** item appends a skeleton entry of that type at the end of the file, with a placeholder citation key and empty values for the type's standard fields. The cursor lands on the key so you can type it immediately, and `Tab` steps through the field values.
 
-The Markdown file's editor toolbar (see [Bibliography](#bibliography) above) and its preview's title bar have the same menu, under a **book icon** (codicon `book`) beside the Export icon. The preview's items act on the previewed file's bibliography (in a remote or web window it leaves out the Zotero items, which need Zotero on the same machine), the `.bib` file that export would use; each **Add** item opens that file and appends the entry there. The preview finds its file as Export to Word does (see [Export to Word](#export-to-word)), and refuses in the same cases.
+The Markdown file's editor toolbar (see [Bibliography](#bibliography) above) and its preview's title bar have the same menu, under a **book icon** (codicon `book`) beside the Export icon. The preview's items act on the previewed file's bibliography (in a remote or web window it leaves out the Zotero items, which need Zotero on the same machine), the `.bib` file that export would use; each **Add** item opens that file and appends the entry there. The preview finds its file as Export to Word does (see [Export to Word](#export-to-word-md--docx)), and refuses in the same cases.
 
 ---
 
@@ -233,7 +235,7 @@ Right-clicking inside a Markdown editor shows two submenus at the bottom of the 
 | `Alt+Shift+J` | `manuscript-markdown.nextChange` | Jump to the next annotation |
 | `Alt+Shift+K` | `manuscript-markdown.prevChange` | Jump to the previous annotation |
 
-These shortcuts are active when a Markdown file has focus.
+These shortcuts are active when a Markdown file has focus. The extension doesn’t assign default keys to formatting commands. To add your own, open **Keyboard Shortcuts**, search for a command ID such as `manuscript-markdown.formatBold` and select the plus sign beside it.
 
 ---
 
@@ -255,7 +257,7 @@ The output is saved with the same base name as the source file (e.g., `report.do
 
 Buttons: **Replace** · **New Name** · **Cancel**
 
-Choosing **New Name** opens a save-as dialog so you can pick a different filename.
+Choosing **New Name** opens a save-as dialog. A [shared bibliography path](guides/review.md#shared-bibliographies) can still point to an existing file. Check the destination before replacing it.
 
 Once complete, the Markdown file opens in the editor. If a `.bib` file was generated, it opens in a side-by-side tab.
 

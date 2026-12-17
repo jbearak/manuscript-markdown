@@ -4,26 +4,43 @@ Standalone command-line tool for converting between Manuscript Markdown and DOCX
 
 ## Installation
 
-### Via setup.sh (recommended)
+Download the executable for your computer from [GitHub Releases](https://github.com/jbearak/manuscript-markdown/releases/latest). Choose the binary, not the `.sha256` checksum or the `.vsix` editor extension.
+
+| Computer | File |
+| --- | --- |
+| Mac with Apple silicon | `manuscript-markdown-darwin-arm64` |
+| Intel Mac | `manuscript-markdown-darwin-x64` |
+| Linux x64 | `manuscript-markdown-linux-x64` |
+| Linux ARM64 | `manuscript-markdown-linux-arm64` |
+| Windows x64 | `manuscript-markdown-windows-x64.exe` |
+
+On macOS or Linux, rename the download to `manuscript-markdown`. In its folder, run `chmod +x manuscript-markdown` and then `./manuscript-markdown --version`. On Windows, rename it to `manuscript-markdown.exe` and run `.\manuscript-markdown.exe --version` in PowerShell.
+
+The examples below assume the executable is on your `PATH`. Otherwise use its full path or `./` (macOS or Linux) or `.\` (PowerShell) from its folder.
+
+### Try it from a source checkout
+
+With [Bun](https://bun.sh) installed, run these commands from the repository root. The sample bibliography is already beside the manuscript.
 
 ```sh
-./setup.sh
+bun install
+bun run src/cli.ts sample.md --output trial.docx
+bun run src/cli.ts trial.docx --output returned
+bun run src/cli.ts sample.md --output trial.pdf
 ```
 
-This builds the CLI binary and installs it to `~/bin/manuscript-markdown`. Ensure `~/bin` is on your PATH.
-
-### Via bun
-
-```sh
-bun run src/cli.ts <input> [options]
-```
-### Via npx (not currently supported)
-
-`npx manuscript-markdown` is not currently available from npm because this repository/package is private and does not publish a CLI `bin` entry.
+Look for `trial.docx`, `returned.md`, `returned.bib` and `trial.pdf`. Compare the citation keys in `returned.md` with the entries in `returned.bib`. To build your own executable in `bin/`, run `bun run build:current`.
 
 ## Usage
 
-Conversion direction is auto-detected from the input file extension.
+The input extension determines the direction. By default the output goes beside the input. If it exists, choose another name with `--output`. **`--force` can discard a coauthor’s Word edits.** Import their copy first.
+
+```sh
+manuscript-markdown paper-reviewed.docx --output review
+manuscript-markdown paper.md --output next-draft.docx
+```
+
+The first command creates `review.md` and, for a document with citation data, `review.bib`. [Reconcile the drafts](guides/review.md#bring-back-a-reviewers-copy) before running the second command.
 
 ### DOCX to Markdown
 
@@ -31,7 +48,7 @@ Conversion direction is auto-detected from the input file extension.
 manuscript-markdown paper.docx
 ```
 
-Produces `paper.md` and `paper.bib` (if citations are present).
+Produces `paper.md` and `paper.bib` (if citation data is present). If the document stores a [shared bibliography path](guides/review.md#shared-bibliographies), check the imported `bibliography:` field before previewing. It can still point to the original file.
 
 For a [multi-file paper](guides/research-paper.md#writing-a-paper-in-separate-files), run the CLI on the parent Markdown file to export the whole paper. Import restores the directives and prints the path of each section it writes. Use `--output` to choose the parent file in an empty folder to keep the original section names. Even with `--force`, import protects existing sections by choosing names such as `intro.imported.md` and updating the new parent to match.
 
@@ -56,21 +73,28 @@ Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with
 
 ## Options
 
+Export options apply to Word and PDF. For the table width limits, see [format selection](specification.md#format-selection-on-docxmd-conversion).
+
 | Flag | Applies to | Description | Default |
 |------|-----------|-------------|---------|
+| `--table-indent <n>` | DOCX→MD | Spaces per HTML table indent level | `2` |
+| `--pipe-table-max-line-width <n>` | DOCX→MD | Width limit for pipe tables | `120` |
+| `--grid-table-max-line-width <n>` | DOCX→MD | Width limit for grid tables | `120` |
+| `--always-use-comment-ids` | DOCX→MD | Give even non-overlapping comments IDs | `false` |
+| `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
 | `--help` | both | Show help message | — |
 | `--version` | both | Show version number | — |
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
-| `--to <format>` | MD→DOCX | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
+| `--to <format>` | Export | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
 | `--force` | both | Overwrite the main output and companion bibliography. Section files are protected. | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
-| `--bib <path>` | MD→DOCX | BibTeX file path | auto-detect |
-| `--template <path>` | MD→DOCX | Template DOCX for styling | auto-reuse existing `.docx` |
-| `--no-template` | MD→DOCX | Disable auto-reuse of existing DOCX styles | `false` |
-| `--author <name>` | MD→DOCX | Author name | OS username |
-| `--blockquote-style <style>` | MD→DOCX | Blockquote paragraph style: `Quote`, `IntenseQuote` | `Quote` |
-| `--csl-cache-dir <path>` | MD→DOCX | CSL style cache directory | `~/.manuscript-markdown/csl-cache` |
+| `--bib <path>` | Export | BibTeX file path | auto-detect |
+| `--template <path>` | Export | Template DOCX for styling | auto-reuse existing `.docx` |
+| `--no-template` | Export | Disable auto-reuse of existing DOCX styles | `false` |
+| `--author <name>` | Export | Author name | OS username |
+| `--blockquote-style <style>` | Export | Blockquote paragraph style: `Quote`, `IntenseQuote`, `GitHub` | `GitHub` |
+| `--csl-cache-dir <path>` | Export | CSL style cache directory | `~/.manuscript-markdown/csl-cache` |
 
 With `--force`, DOCX→MD keeps the entries of the `.bib` file it overwrites, and the fields of an entry that the converted entry lacks, each written as BibTeX reads it, wherever it was in the entry: a macro, as `month = jan`, stays a macro, and a concatenation, as `"a" # b`, stays whole. The file's `@string` declarations stay too, as they were written, each where it was among the entries, so a field copied with a macro, as `note = extra`, reads as it did.
 

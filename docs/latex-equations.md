@@ -2,6 +2,8 @@
 
 This is a quick reference for writing LaTeX equations in Manuscript Markdown. Equations are converted to Word's native equation format on export and back to LaTeX on import — see [DOCX Converter](converter.md#latex-equations) for converter details.
 
+[Quick examples](#quick-examples) · [Fractions and roots](#fractions-and-roots) · [Greek letters](#greek-letters) · [Sums and integrals](#sums-integrals-and-products) · [Matrices](#matrices) · [Multi-line equations](#multi-line-equations-amsmath) · [Complete example](#complete-example)
+
 ## Inline and Display Math
 
 Wrap equations in dollar signs:

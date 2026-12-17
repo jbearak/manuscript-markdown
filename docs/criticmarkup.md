@@ -2,6 +2,17 @@
 
 [CriticMarkup](https://github.com/CriticMarkup/CriticMarkup-toolkit) provides five operations for annotating text changes in Markdown documents.
 
+To try the commands in VS Code, [review a draft](guides/review.md). To type a change by hand, use this example to check what a reader will see.
+
+| Markdown | Original | After accepting |
+| --- | --- | --- |
+| `{++weekly++}` | No text | weekly |
+| `{--daily--}` | daily | No text |
+| `{~~18~>24~~}` | 18 | 24 |
+| `{==south garden==}{>>Check name<<}` | south garden with a comment | The same text and comment |
+
+Choosing a [preview view](configuration.md#preview) leaves the markup in the file. [Accept or reject the edit](guides/review.md#accept-reject-or-reply-in-markdown) to change the text.
+
 ## Operations
 
 ### Addition `{++text++}`

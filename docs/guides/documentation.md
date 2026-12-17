@@ -1,35 +1,47 @@
 # Writing Technical Documentation
 
-Manuscript Markdown also works well for technical documentation and general prose.
+Make a short manual that a reviewer can edit in Word. Save this as `guide.md` and open **Preview to the Side** (`Ctrl+K V` or `Cmd+K V` on Mac).
 
-## Why use Manuscript Markdown for Docs?
+````markdown
+# Count visits
 
-- **Roundtrip to Word**: Easily collaborate with stakeholders who require Word documents.
-- **Review Workflow**: Use CriticMarkup annotations in Markdown, or Word's Track Changes — the two are interchangeable.
-- **Rich Formatting**: Full support for tables, code blocks, GitHub-style callouts (`> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`), and complex formatting.
-- **Image Support**: Images are extracted from DOCX on import and embedded on export, with dimension and alt text preservation.
+Run the example in Python.
+
+```python
+visits = [18, 24]
+print(sum(visits))
+```
+
+> [!TIP]
+> Count each visit once, even if the same bee returns later.
+
+| Garden | Visits |
+| --- | ---: |
+| North | 18 |
+| South | 24 |
+````
+
+Check for a code block, a tip and a two-column table. **Export → Export to Word** creates `guide.docx`. The code is editable text in Word. Importing the document restores the language on the code fence.
 
 ## Workflow
 
 ### 1. Drafting
 
-Write in standard Markdown. Use the **Preview** (`Cmd+K V` / `Ctrl+K V`) to see your document rendered in real-time.
+Keep the instructions and expected output together. Here the example prints `42`. To show the steps visually, add a [Mermaid diagram](../specification.md#mermaid-diagrams).
 
 ### 2. Code Blocks
 
-Use fenced code blocks for syntax highlighting:
+Put the language after the opening fence, as in `python` above. Backticks also protect inline examples. Inside code, `{++text++}` stays literal, so put review markup around the code span.
 
-```python
-def hello():
-    print("Hello, world!")
+```markdown
+Run {==`sum(visits)`==}{>>Should we show the expected output?<<}
 ```
+
+If a reviewer comments on part of an inline code example in Word, import [expands the range](../converter.md#comment-boundary-expansion-in-code-runs) to the whole span.
 
 ### 3. Review and Feedback
 
-When collaborating with others:
-
-- **Peers using VS Code**: Can use the annotation toolbar to add `{++suggestions++}` and `{>>comments<<}`.
-- **Stakeholders using Word**: Export to Word, let them use Track Changes and comments, then import back to Markdown. The converter preserves their change tracking.
+[Send the Word copy and compare the returned draft](review.md). If the reviewer corrects data in an embedded table, update the original data file too. The next export reads that file again.
 
 ### 4. Callouts and Notes
 
@@ -75,7 +87,7 @@ Pandoc grid tables support multi-line cells:
 +----------+----------+
 ```
 
-Grid tables do not support merged cells (`colspan` or `rowspan`). For inline tables, use HTML when cells must span columns or rows; HTML tables are fully supported and preserved during Word conversion. Merged cells in embedded `.xlsx` files are also preserved. See the [Tables specification](../specification.md#tables) for examples of all three inline formats.
+Grid tables do not support merged cells (`colspan` or `rowspan`). For inline tables, use HTML when cells must span columns or rows; check the [conversion limits](../converter.md#known-limitations) for nested tables. Merged cells in embedded `.xlsx` files are also preserved. See the [Tables specification](../specification.md#tables) for examples of all three inline formats.
 
 When your data lives in an external file, embed it instead of copying it into your document:
 
@@ -97,7 +109,7 @@ You can customize an embedded table by placing directives immediately before it:
 <!-- embed: data/results.dta -->
 ```
 
-`table-digits` controls the number of digits after the decimal mark; `table-decimal-mark` accepts `source`, `point`, `comma`, or `midpoint`; and `table-digit-grouping` accepts `source`, `none`, `comma`, `period`, `space`, or `thin-space`. Put the same settings in YAML frontmatter to use them as document-wide defaults. See [Embedded Tables](../embedded-tables.md) for file-specific options and the [Tables specification](../specification.md#tables) for the complete formatting reference.
+`table-digits` controls the number of digits after the decimal mark; `table-decimal-mark` accepts `source`, `point`, `comma`, or `midpoint`; and `table-digit-grouping` accepts `source`, `none`, `comma`, `period`, `space`, or `thin-space`. Put the same settings in YAML frontmatter to use them as document-wide defaults. See [Embedded Tables](../embedded-tables.md) for file-specific options and the [table settings](../specification.md#table-formatting) for the complete formatting reference.
 
 ## Tips
 
