@@ -225,6 +225,10 @@ export function wordCountText(words: number, acceptChanges: boolean): string {
   return '$(book) ' + words + (acceptChanges ? ' words (accepted)' : ' words');
 }
 
+// Watch both the path as written and the file it names. Several directives
+// can reach the same target under different keys in the shared file cache.
+type Sections = Map<string, { target: string; paths: Set<string> }>;
+
 /**
  * Controller class that manages the word count status bar item.
  *
@@ -248,7 +252,7 @@ export class WordCountController {
     version: number | undefined;
     acceptChanges: boolean;
     words: number;
-    sections?: Set<string>;
+    sections?: Sections;
   } | undefined;
   private static readonly DEBOUNCE_MS = 500;
 
@@ -358,9 +362,11 @@ export class WordCountController {
 
   /** An edit, a discarded draft or a file change can change the paper's
    *  count without changing the parent document's version. */
-  sectionChanged(file: string): void {
+  sectionChanged(file: string, onDisk = false): void {
     const kept = this.documentCount;
-    if (!kept?.sections?.has(file)) return;
+    const section = kept?.sections?.get(file);
+    if (!kept || !section) return;
+    if (onDisk) for (const path of section.paths) this.embedFiles.invalidate(path);
     // Keep tracking the other sections while a burst of edits settles.
     kept.version = undefined;
     this.scheduleUpdate();
@@ -369,10 +375,10 @@ export class WordCountController {
   /** The extension's workspace watcher doesn't see a paper opened as a
    *  single file, or a section outside the workspace. Watch just those
    *  folders, non-recursively, for as long as the count needs them. */
-  private watchSections(sections?: Set<string>): void {
+  private watchSections(sections?: Sections): void {
     if (!sections && !this.sectionWatchers.size) return;
     const folders = new Set<string>();
-    sections?.forEach(file => folders.add(dirname(file)));
+    sections?.forEach((_, file) => folders.add(dirname(file)));
     for (const [folder, watcher] of this.sectionWatchers) {
       if (folders.has(folder)) continue;
       watcher.dispose();
@@ -381,11 +387,7 @@ export class WordCountController {
     for (const folder of folders) {
       if (this.sectionWatchers.has(folder) || vscode.workspace.getWorkspaceFolder(vscode.Uri.file(folder))) continue;
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '*.[mM][dD]'));
-      const changed = (uri: vscode.Uri) => {
-        if (!this.documentCount?.sections?.has(uri.fsPath)) return;
-        this.embedFiles.invalidate(uri.fsPath);
-        this.sectionChanged(uri.fsPath);
-      };
+      const changed = (uri: vscode.Uri) => this.sectionChanged(uri.fsPath, true);
       watcher.onDidCreate(changed);
       watcher.onDidChange(changed);
       watcher.onDidDelete(changed);
@@ -402,22 +404,30 @@ export class WordCountController {
     }
     let text = document.getText();
     let addedBlockEnds = 0;
-    let sections: Set<string> | undefined;
+    let sections: Sections | undefined;
     if (isMarkdownLanguageId(document.languageId) && document.uri.scheme === 'file' && HAS_EMBED.test(text)) {
       const resolver = this.embedFiles.resolver;
       const paper = preprocessEmbedsTracked(text, {
         resolveRelative: (base, path) => resolver.resolveRelative(base, path),
-        readFile: (file, limit) => {
+        readFile: (file, limit, resolved) => {
           // Only paths the reader allows, including files missing for now.
-          sections ??= new Set();
-          // Outside a workspace, the file may have changed while its
-          // parent was inactive and no watcher covered it. Reusing even
-          // briefly cached bytes would keep a stale count for this version.
-          if (!sections.has(file) && !kept?.sections?.has(file) && !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))) {
+          sections ??= new Map();
+          const previous = kept?.sections?.get(file);
+          const real = resolved && vscode.Uri.file(resolved).fsPath;
+          // Keep watching a deleted target for recreation, but never read
+          // its old path in place of the missing file.
+          const target = real ?? previous?.target ?? file;
+          const section = sections.get(target) ?? { target, paths: new Set<string>() };
+          // No watcher covered a new outside-workspace path while inactive.
+          if (!section.paths.has(file) && !previous?.paths.has(file)
+            && (!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))
+              || (target !== file && !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(target))))) {
             this.embedFiles.invalidate(file);
           }
-          sections.add(file);
-          return resolver.readFile(file, limit);
+          section.paths.add(file);
+          sections.set(file, section);
+          sections.set(target, section);
+          return resolver.readFile(file, limit, real);
         },
       }, document.uri.fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
       text = paper.output;

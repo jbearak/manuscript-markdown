@@ -83,8 +83,9 @@ export const MAX_EMBED_FILE_BYTES = 64 * 1_048_576;
 export interface EmbedResolver {
   /** The file's bytes, or null where it can't be read, but throws an error
    *  whose code is EFBIG, as readRegularFileSync's, for a file larger than
-   *  `maxBytes`, which it doesn't read */
-  readFile(absolutePath: string, maxBytes?: number): Uint8Array | null;
+   *  `maxBytes`, which it doesn't read. For a Markdown section, `target`
+   *  is its real path when known. Nested paths still use `absolutePath`. */
+  readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
 }
 
@@ -592,7 +593,8 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
 }
 
 function fileIdentity(path: string): string | undefined {
-  try { return realpathSync(path); }
+  // The native lookup also returns the spelling on disk on case-insensitive volumes.
+  try { return realpathSync.native(path); }
   catch { return undefined; } // virtual files, or a file the resolver will report missing
 }
 
@@ -774,6 +776,9 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
   // text reads as a table of one column, shown and exported
   const target = fileIdentity(absolutePath);
+  if (target && isForeignNetworkPath(target, documentPath)) {
+    return embedError(directive, 'it is on another machine');
+  }
   if (target && !target.toLowerCase().endsWith(ext)) {
     return embedError(directive, 'it links to a file that isn’t ' + ext);
   }
@@ -795,7 +800,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   const cached = ext === '.xlsx' ? workbooks.get(absolutePath) : undefined;
   let data: Uint8Array | CachedWorkbook | null;
   try {
-    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left));
+    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left), full ? target : undefined);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');

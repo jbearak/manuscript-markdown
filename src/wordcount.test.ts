@@ -1,6 +1,6 @@
 import { describe, it, expect, mock } from 'bun:test';
 import * as fc from 'fast-check';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
 import { createEmbedFileCache, type EmbedFileCache } from './embed-file-cache';
@@ -789,7 +789,7 @@ describe('WordCountController', () => {
   function setup(options: {
     acceptChanges?: boolean; workspaceValue?: boolean;
     text?: string; languageId?: string; scheme?: string; files?: Record<string, string>; singleFile?: boolean;
-    embedFiles?: EmbedFileCache;
+    embedFiles?: EmbedFileCache; workspaceFolder?: string;
   } = {}) {
     const vscode = require('vscode');
     let setting = options.acceptChanges ?? false;
@@ -802,10 +802,11 @@ describe('WordCountController', () => {
     vscode.window.onDidChangeActiveTextEditor = (f: () => void) => { editorListener = f; return { dispose() {} }; };
     vscode.window.onDidChangeTextEditorSelection = () => ({ dispose() {} });
     vscode.workspace.onDidChangeTextDocument = () => ({ dispose() {} });
-    vscode.workspace.getWorkspaceFolder = () => options.singleFile ? undefined : {};
+    vscode.workspace.getWorkspaceFolder = (uri: { fsPath: string }) =>
+      options.singleFile || (options.workspaceFolder && !uri.fsPath.startsWith(options.workspaceFolder)) ? undefined : {};
     let changed: (uri: { fsPath: string }) => void;
     const unwatch = mock(() => {});
-    const watch = mock(() => ({
+    const watch = mock((_pattern: { base: string }) => ({
       onDidChange(listener: typeof changed) { changed = listener; },
       onDidCreate() {}, onDidDelete() {}, dispose: unwatch,
     }));
@@ -906,6 +907,73 @@ describe('WordCountController', () => {
       refresh();
       writeFileSync(file, 'Two words.');
       vscode.window.activeTextEditor = editor;
+      refresh();
+      expect(item.text).toBe('$(book) 2 words');
+    } finally {
+      controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches the spelling on disk without merging distinct files on case-sensitive volumes', () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-case-')));
+    const lower = join(dir, 'intro.md');
+    const upper = join(dir, 'Intro.md');
+    writeFileSync(lower, 'One.');
+    const same = existsSync(upper);
+    if (!same) writeFileSync(upper, 'Independent.');
+    const { controller, item, document, refresh } = setup({
+      text: '<!-- include: "' + upper + '" -->', embedFiles: createEmbedFileCache(),
+    });
+    try {
+      expect(item.text).toBe('$(book) 1 words');
+      writeFileSync(lower, 'Two words.');
+      controller.sectionChanged(lower, true);
+      refresh();
+      expect(document.reads).toBe(same ? 2 : 1);
+      expect(item.text).toBe(wordCountText(same ? 2 : 1, false));
+    } finally {
+      controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('follows a symlink target outside the workspace and keeps nested paths relative to each link', () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-links-')));
+    const paper = join(dir, 'paper');
+    mkdirSync(paper);
+    const target = join(dir, 'part.md');
+    const nested = '\n\n<!-- include: nearby.md -->';
+    writeFileSync(target, 'One.' + nested);
+    writeFileSync(join(paper, 'nearby.md'), 'Here.');
+    const includes = ['first.md', 'second.md'].map(name => {
+      const link = join(paper, name);
+      symlinkSync(target, link);
+      return '<!-- include: "' + link + '" -->';
+    });
+    let draft: string | undefined;
+    const { controller, item, refresh, watch, changeFile } = setup({
+      text: includes.join('\n'), workspaceFolder: paper,
+      embedFiles: createEmbedFileCache({ openMarkdown: file => file === target ? draft : undefined }),
+    });
+    try {
+      expect(item.text).toBe('$(book) 4 words');
+      expect(watch.mock.calls.map(([pattern]) => pattern.base)).toEqual([dir]);
+      writeFileSync(target, 'Two words.' + nested);
+      changeFile(target);
+      refresh();
+      expect(item.text).toBe('$(book) 6 words');
+      draft = 'Three unsaved words.' + nested;
+      controller.sectionChanged(target);
+      refresh();
+      expect(item.text).toBe('$(book) 8 words');
+      draft = undefined;
+      unlinkSync(target);
+      changeFile(target);
+      refresh();
+      expect(item.text).toBe('$(book) 0 words');
+      writeFileSync(target, 'Restored.');
+      changeFile(target);
       refresh();
       expect(item.text).toBe('$(book) 2 words');
     } finally {

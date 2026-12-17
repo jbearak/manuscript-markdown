@@ -1262,7 +1262,7 @@ export function activate(context: vscode.ExtensionContext) {
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
 		const embedded = embedFiles.invalidate(uri.fsPath);
-		wordCountController.sectionChanged(uri.fsPath);
+		wordCountController.sectionChanged(uri.fsPath, true);
 		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
