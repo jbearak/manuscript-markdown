@@ -173,12 +173,15 @@ test('an ordinary caption between a plain image and a table keeps its kind even 
 
 test('invalid numbers warn and use the ordinary counter, unrelated attributes remain text', async () => {
   const source = [chart('bad number=A0'), table('Rates {#tbl-rates number=invalid}'),
-    chart('long number="' + 'a'.repeat(65) + ' #"'), table('Other {#tbl-plain other=1}')].join('\n\n');
+    chart('long number="' + 'a'.repeat(65) + ' #"'), table('Other {#tbl-plain other=1}'),
+    route.replace('"Diagram #"', '"A6')].join('\n\n');
   const { warnings, xml } = await exported(source);
-  expect(warnings.filter(w => w.includes('Invalid number'))).toHaveLength(3);
-  expect(bookmarks(xml).map(([, text]) => text)).toEqual(['Figure 1', 'Table 1', 'Figure 2']);
+  expect(warnings.filter(w => w.includes('Invalid number'))).toHaveLength(4);
+  expect(warnings.join(' ')).toContain('Invalid number for {#fig-route}');
+  expect(bookmarks(xml).map(([, text]) => text)).toEqual(['Figure 1', 'Table 1', 'Figure 2', 'Figure 3']);
   const html = renderWithPlugin(source);
   expect(html).toContain('>Table 1: Rates');
   expect(html).toContain('>Figure 2: ');
+  expect(html).toContain('>Figure 3: Routing');
   expect(html).toContain(': Other {#tbl-plain other=1}');
 });

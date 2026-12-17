@@ -63,12 +63,14 @@ export function diagramFigure(code: string): DiagramFigure {
   const options = cellOptions(code);
   const label = optionOf(options, 'label');
   const caption = optionOf(options, 'fig-cap')?.value;
-  const number = optionOf(options, 'number')?.value;
+  const number = optionOf(options, 'number');
   const alt = optionOf(options, 'fig-alt')?.value;
   return {
     ...(label?.value !== undefined && FIGURE_LABEL_RE.test(label.value) ? { label: label.value, labelLine: label.line } : {}),
     ...(caption !== undefined ? { caption } : {}),
-    ...(number !== undefined ? { number } : {}),
+    // An unreadable value (such as an unclosed quote) deserves the
+    // same warning as an empty number, unlike an absent option.
+    ...(number ? { number: number.value ?? '' } : {}),
     ...(alt !== undefined ? { alt } : {}),
   };
 }
