@@ -1,6 +1,8 @@
 # Prepare a journal submission
 
-Choose your **article type** before you format the paper. These guides cover initial research submissions. Each has a starter you can paste into a new manuscript, a citation style to try and checks for the files you’ll send. Follow the linked journal instructions if they differ from a starter.
+Choose your **article type** before you format the paper. Each guide lists the journal’s word or page limits, abstract length and allowance for tables and figures. Some journals give a target length or count tables and figures toward the overall limit.
+
+These guides cover initial research submissions. Each has a starter you can paste into a new manuscript, a citation style to try and checks for the files you’ll send. Follow the linked journal instructions if they differ from the guide.
 
 | Journal | Start here if you need to… |
 | --- | --- |

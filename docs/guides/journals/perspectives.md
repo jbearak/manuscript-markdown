@@ -4,7 +4,12 @@
 
 **Check scope first.** [Perspectives](https://onlinelibrary.wiley.com/journal/19312393) accepts only submissions directly related to abortion, including policy, law and program evaluation.
 
-For an **Article**, provide a word count. The journal discourages papers over 6,000 words, counting the abstract but excluding references and footnotes. Keep the structured abstract within 250 words. The shorter **Research in Brief** category has different limits.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Article | Over 6,000 words discouraged | Up to 250 words, structured | Up to 8 combined, including boxes |
+| Research in Brief | Up to 2,000 words | No separate limit stated | Up to 8 combined, including boxes |
+
+For an Article, report the word count including the abstract. Exclude references and footnotes for both article types. Research in Brief follows the same general structure and suits a preliminary or secondary finding.
 
 ## Make the setting explicit
 
@@ -84,6 +89,6 @@ Discuss applications, limits and the next research question.
 ## Package the submission
 
 - Download the [journal CSL style](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/perspectives-on-sexual-and-reproductive-health.csl) if prompted. Verify numbering in order of first citation. If a published article appears as “Epub” without its journal or pages, check the BibTeX `number` field. This style uses the issue number to decide how to format the entry. Only add a verified issue number. Keep explanatory notes separate from references and check the journal’s symbol convention.
-- Replace the example counts. Put each table, figure or box on a separate page at the end, with at most eight combined. In Word, check double spacing, page and line numbers and the break before each display. Keep figure data available.
+- Replace the example counts. Put each table, figure or box on a separate page at the end. In Word, check double spacing, page and line numbers and the break before each display. Keep figure data available.
 - Prepare a title page with author names, professional titles and affiliations. Include funding and potential conflicts in acknowledgments. Keep identifying materials out of the reviewer copy.
 - Include at least three potential reviewers in the cover letter. Upload author biographies in the supplementary category specified by Wiley. Photos are optional. Check the reviewer proof for excluded author material.

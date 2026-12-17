@@ -2,7 +2,11 @@
 
 [All journals and sample bibliography](README.md) · [ASR submission guidelines](https://journals.sagepub.com/author-instructions/ASR)
 
-For an **Article**, count the text, references and footnotes toward the 15,000-word maximum. Exclude tables and figures. Save the abstract separately. Aim for 150–200 words covering the purpose, methods and main findings.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Article | Up to 15,000 words, including references and footnotes | 150–200 words | No separate limit stated |
+
+Exclude tables and figures from the word count. Save the abstract separately and use it to describe the purpose, methods and main findings.
 
 ## Draft the anonymous manuscript
 

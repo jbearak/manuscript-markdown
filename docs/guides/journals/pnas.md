@@ -2,11 +2,15 @@
 
 [All journals and sample bibliography](README.md) · [PNAS submission instructions and templates](https://www.pnas.org/author-center/submitting-your-manuscript)
 
-This guide covers a **Research Report submitted directly**. PNAS allows flexible initial formatting. It prefers six journal pages and allows up to twelve. A six-page report might contain about 4,000 words, 50 references and four medium displays. Treat those as planning estimates. A six-page Word file can typeset quite differently.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Research Report, direct submission | 6 journal pages preferred, 12 maximum | Up to 250 words | About 4 medium-sized displays in 6 pages |
+
+PNAS estimates that six journal pages can hold **4,000 words** and 50 references alongside those four tables or figures. The word and display counts are examples. Larger figures leave less room for text, and six pages in Word can typeset quite differently.
 
 ## Write for two audiences
 
-Use up to 250 words for the abstract and 120 for the separate significance statement. In the abstract, explain what you measured and found. In the significance statement, explain what someone outside the field can now understand or do. Choose at least three keywords.
+In the abstract, explain what you measured and found. In a separate significance statement of up to **120 words**, explain what someone outside the field can now understand or do. Choose at least three keywords.
 
 PNAS accepts flexible formatting at first submission. The font, sizes, weights, spacing and rules below are draft choices. Put a short title above each editable table and notes below it. Avoid splitting a table into lettered parts. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 

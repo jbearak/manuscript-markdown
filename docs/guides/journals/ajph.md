@@ -1,10 +1,16 @@
 # American Journal of Public Health (AJPH)
 
-[All journals and sample bibliography](README.md) · [AJPH instructions for authors](https://ajph.aphapublications.org/authorinstructions) · [Published research example](https://pubmed.ncbi.nlm.nih.gov/43165845/)
+[All journals and sample bibliography](README.md) · [AJPH article formats and limits](https://ajph.aphapublications.org/authorinstructions/formats) · [AJPH instructions for authors](https://ajph.aphapublications.org/authorinstructions) · [Published research example](https://pubmed.ncbi.nlm.nih.gov/43165845/)
 
-For a **Research Paper**, draft the abstract around the population, place and dates. A reader should be able to tell what changed, by how much and who could act on the result. The outline follows a published AJPH example. Check the current article category, abstract and body limits, display allowance and review-file requirements before you upload.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Research Article | Up to 3,500 words of main text | Up to 180 words, including headings | Up to 4 combined |
+
+Count the structured abstract separately from the main text. The starter’s one table and one figure leave room for two more tables or figures in the paper.
 
 ## Draft the public health argument
+
+Name the population, place and dates in the abstract. A reader should be able to tell what changed, by how much and who could act on the result. The outline follows a published AJPH example.
 
 Use the bundled AMA style, the [parent of the AJPH citation style](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/american-journal-of-public-health.csl). Check for a superscript number at the first citation.
 

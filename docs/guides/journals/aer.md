@@ -2,11 +2,15 @@
 
 [All journals and sample bibliography](README.md) · [AER submission guidelines](https://www.aeaweb.org/journals/aer/submissions) · [AER style guide](https://www.aeaweb.org/journals/aer/style-guide)
 
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Article | Recommended maximum of 45 pages at 12 pt or 40 pages at 11 pt | Up to 100 words | No separate limit stated |
+
 For an initial submission, prepare an **anonymous manuscript PDF** and a **separate title-page PDF**. If you are adapting a draft for [The Economic Journal](economic-journal.md), check the byline first. The Economic Journal wants the names in the paper. AER currently asks you to remove them.
 
 ## Choose a page budget
 
-AER recommends up to 45 pages with 12 pt text or 40 pages with 11 pt text. Both estimates assume 1.5 spacing and one-inch margins. Count figures, tables, references and in-paper appendices. Check the actual page settings in the exported file.
+Include tables, figures, references and in-paper appendices in the page count. Both recommendations assume 1.5 spacing and one-inch margins. Check the actual page settings in the exported file. AER gives no word limit for the main text.
 
 This starter takes the 12 pt option. The font family, heading weights and 10 pt table text are drafting choices. It follows the optional AER house style with an unheaded introduction, Roman-numbered sections and lettered subsections. Type the numbers in the headings yourself. Use bundled Chicago author–date for citations.
 

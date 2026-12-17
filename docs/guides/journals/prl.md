@@ -1,8 +1,14 @@
 # Physical Review Letters
 
-[All journals and sample bibliography](README.md) · [PRL author information](https://journals.aps.org/prl/authors) · [APS length guide](https://journals.aps.org/authors/length-guide)
+[All journals and sample bibliography](README.md) · [PRL author information](https://journals.aps.org/prl/authors) · [APS length guide](https://journals.aps.org/authors/length-guide) · [Abstract length](https://americanphysicalsociety.zendesk.com/hc/en-us/articles/43324125244443-Manuscript-Length-Limits)
 
-For a **Letter**, plan for 3,750 words under the APS counting rules, roughly four journal pages for the core paper. Equations, figures and tables use part of that allowance. Up to two pages of End Matter can hold specialist detail. Check the APS calculation before cutting essential explanations to fit a Word page count.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Letter | Up to 3,750 words by the APS count | Aim for 600 characters or fewer | No separate limit stated |
+
+The limit covers the core paper, roughly four journal pages. Count captions, footnotes and endnotes. Exclude the abstract, acknowledgments and references. Up to two additional pages of End Matter can hold specialist detail.
+
+Use the APS length guide to convert displayed equations, tables and figures to words. A square, single-column figure, for example, uses 170 words of the allowance before you count its caption.
 
 ## Start with the central result
 

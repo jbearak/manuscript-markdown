@@ -2,11 +2,16 @@
 
 [All journals and sample bibliography](README.md) · [Preparing manuscripts](https://www.populationassociation.org/demography/for-authors/preparing-manuscripts) · [Review process](https://www.populationassociation.org/demography/for-authors/review-process)
 
-For a **Research Article**, plan for at most 8,000 words of main text and eight figures and tables combined. The journal recommends at most 75 references. A **Research Note** has a smaller budget of 4,000 words and four displays. Use the journal’s exclusions when counting.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Research Article | Up to 8,000 words of main text | Up to 200 words | Up to 8 combined |
+| Research Note | Up to 4,000 words of main text | Up to 200 words | Up to 4 combined |
+
+Exclude the abstract, keywords, footnotes and acknowledgments from the main text count. The journal recommends at most 75 references for an article and 15 for a note.
 
 ## Start with the result
 
-Write three to five highlights as complete sentences, each at most 85 characters including spaces. Use the abstract’s 200 words to explain the result and its importance. Save detailed methods for the paper unless the method or source is the contribution. The starter uses bundled APA as a starting point for the journal’s own author–date style.
+Write three to five highlights as complete sentences, each at most 85 characters including spaces. Use the abstract to explain the result and its importance. Save detailed methods for the paper unless the method or source is the contribution. The starter uses bundled APA as a starting point for the journal’s own author–date style.
 
 The journal specifies 12 pt text, double spacing and three heading levels. The YAML sets those headings to 14 pt bold, 12 pt bold and 12 pt italic. Setting the table size explicitly keeps it at 12 pt. Times New Roman and the bold document title are draft choices. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
@@ -98,5 +103,5 @@ Note: Rates use the population at the start of the year.
 
 - Replace the illustrative table values. Preview the paper and check that “Table 1” points past the references. Use unnumbered, title-case headings and up to five keywords.
 - Prepare an [anonymous manuscript](README.md#make-an-anonymous-copy) for double-blind review. Verify double spacing throughout, 12-point text, one-inch margins, left alignment and consecutive page numbers starting on the title page. Check table and reference formatting separately.
-- Export appendix material as a **separate PDF**. Check the [online appendix limits](https://www.populationassociation.org/demography/for-authors/editorial-policy).
+- Export appendix material as a **separate PDF**. For a Research Article, the [online appendix](https://www.populationassociation.org/demography/for-authors/editorial-policy) can contain up to 2,500 additional words and 15 additional tables and figures combined.
 - Have your highlights, author attestation and a separate statement for the editors ready for ScholarOne. In the statement, explain why the result matters to population research.

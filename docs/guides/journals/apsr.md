@@ -2,7 +2,12 @@
 
 [All journals and sample bibliography](README.md) · [Prepare your materials](https://www.cambridge.org/core/journals/american-political-science-review/information/author-instructions/preparing-your-materials) · [Submit the files](https://www.cambridge.org/core/journals/american-political-science-review/information/author-instructions/submitting-your-materials)
 
-Use the **Research Article** track for a general political science contribution. APSR expects most articles to come in under 11,000 words and Research Notes under 7,000. These are expectations. The abstract has a firm 150-word maximum.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Research Article | Usually under 11,000 words | Up to 150 words | No separate limit stated |
+| Research Note | Usually under 7,000 words | Up to 150 words | No separate limit stated |
+
+Use the Research Article track for a general political science contribution. The manuscript lengths are targets. The abstract maximum is firm.
 
 ## Put the count on the first page
 

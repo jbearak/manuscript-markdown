@@ -2,11 +2,15 @@
 
 [All journals and sample bibliography](README.md) · [Series A general instructions](https://academic.oup.com/jrsssa/pages/general-instructions)
 
-For an **ordinary research paper**, start with the societal question. Explain which statistical decision changes the answer. Papers longer than 24 journal pages are unlikely to be accepted outside the discussion-paper route. Use that as a planning guide, since Word pages differ from typeset pages.
+| Article type | Manuscript length | Abstract | Tables and figures |
+| --- | --- | --- | --- |
+| Ordinary research paper | Aim for 24 journal pages or fewer | Up to 200 words | No separate limit stated |
+
+Allow space for tables and figures within those pages. Series A gives no main text word limit. Outside the discussion-paper route, papers longer than 24 typeset pages are unlikely to be accepted. A page in Word can hold a different amount of text.
 
 ## Write a reproducible comparison
 
-Include a running head of up to 50 characters, a citation-free abstract of at most 200 words without abbreviations, and five or six keywords in alphabetical order. The table below is illustrative.
+Start with the societal question and explain which statistical decision changes the answer. Include a running head of up to 50 characters, a citation-free abstract without abbreviations, and five or six keywords in alphabetical order. The table below is illustrative.
 
 The starter uses 12 pt Times New Roman and 10 pt tables for drafting. Series A calls for no vertical rules or horizontal lines between data rows, so the starter turns borders off. Use brief column headings and align numbers at the right or on their decimal points. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
