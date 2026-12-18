@@ -19,9 +19,9 @@ export interface RevisionMetadata {
 const escapeChar = (c: string) => c.charCodeAt(0) < 0x80 ? '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0') : encodeURIComponent(c);
 
 function encodeName(name: string): string {
-  // An & and a space before another, which a table's HTML cell would read
-  // as a reference and as one space
-  return name.replace(/[%{}|\\\r\n`$<>&]| (?= )/g, escapeChar)
+  // An &, a tab and a space before another, which a table's HTML cell
+  // would read as a reference and as one space
+  return name.replace(/[%{}|\\\r\n\t\f`$<>&]| (?= )/g, escapeChar)
     // A pair of delimiter characters, as ~~ or ==, which could close a span
     // or, to Next Change, open one
     .replace(/([=+~-])(?=\1)/g, escapeChar)

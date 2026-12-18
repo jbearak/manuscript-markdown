@@ -19993,7 +19993,7 @@ describe('Track changes (CriticMarkup)', () => {
       expect(xml).not.toContain('{@');
     });
 
-    test.each(['Jo &amp;copy; Smith', 'Jo  Kim'])('keeps the credit of a cell\'s tracked paragraph mark by %p', async name => {
+    test.each(['Jo &amp;copy; Smith', 'Jo  Kim', 'Jo&#9;Kim'])('keeps the credit of a cell\'s tracked paragraph mark by %p', async name => {
       const marked = (text: string, mark: boolean) => '<w:p>' + (mark ? '<w:pPr><w:rPr><w:ins' + attrs.replace(/w:author="[^"]*"/, () => 'w:author="' + name + '"') + '/></w:rPr></w:pPr>' : '') + '<w:r><w:t>' + text + '</w:t></w:r></w:p>';
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(row(['a', 'b']),
         insertedRow('<w:tc>' + marked('c', true) + marked('e', false) + '</w:tc><w:tc>' + marked('d', false) + '</w:tc>'))));
