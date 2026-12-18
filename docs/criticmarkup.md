@@ -47,7 +47,7 @@ A change of all of a link that no change around the link can hold goes inside it
 
 ### Revision headers
 
-Import from Word puts the author and timestamp just inside the opening marker of an insertion, deletion or substitution. The editor shows the header in the muted italic of comment text, and the preview shows the change without it.
+Import from Word puts the author and timestamp just inside the opening marker of an insertion, deletion or substitution. The editor shows the header in the muted italic of comment text, and the preview shows the change without it. Inside a comment anchor, only the changes at its start are dimmed.
 
 ```markdown
 We counted {~~{by=Alex Kim;at=2025-04-01T09:08:07Z}18~>24~~} visits.

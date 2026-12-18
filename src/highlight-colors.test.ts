@@ -525,22 +525,19 @@ describe('Revision headers in the editor', () => {
     expect(slices(text, all.deletions)).toEqual(['before {++{by=A}word++} after', '[one](u "{++{by=A}w++}") gone']);
   });
 
-  it('dims no header-like text of a link or an HTML tag in a comment anchor', () => {
-    const text = '{==[one](u "{++{by=A}word++}") <a title="{--{by=B}x--}"> [two](v) [three](u "1) {++{by=D}w++}") '
-      + '<a title="2 > 1 {--{by=E}old--}">one</a> {++{by=C}real++}==}{>>note<<}';
-    expect(slices(text, editorDecorations(text, 'yellow', []).revisionHeaders)).toEqual(['{by=C}']);
+  it('dims the headers of changes that open a comment anchor, and no header-like text past them', () => {
+    const text = '{=={++{by=A}x++}{--{by=B}y--} then {++{by=C}z++}==}{>>note<<} '
+      + '{==[one](u "{++{by=D}w++}") <a title="2 > 1 {--{by=E}old--}">\n{++{by=F}v++}==}{>>note<<}';
+    expect(slices(text, editorDecorations(text, 'yellow', []).revisionHeaders)).toEqual(['{by=A}', '{by=B}']);
   });
 
   it('finds headers in time linear in the text, closed or not', () => {
     const input = (n: number) => 'x {++{by=A}a {--{at=2025-04-01T09:08:07Z}b {~~{by=B}c ~> '.repeat(n) + '++} --} ~~}';
     expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders.length).toBeGreaterThan(0);
-    expect(extractAllDecorationRanges('{=={++{by=A}a++} {--{by=B}b--}==}'.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
-    // Links and tags with no end in a highlight, each scanned to its line's end
-    const unclosed = (n: number) => '{==' + '](a " <b \' '.repeat(n) + '\n{++{by=A}x++}==}';
-    for (const input of [unclosed, (n: number) => '{==' + '[a](b "c") <d e="f"> '.repeat(n) + '{++{by=A}x++}==}']) {
-      expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders).toHaveLength(1);
-      expect(growthOverSixteenfold(n => { const text = input(n); return fastestRun(() => extractAllDecorationRanges(text, 'yellow')); }, 2500)).toBeLessThan(GROWTH_LIMIT);
-    }
+    expect(extractAllDecorationRanges('{=={++{by=A}a++}{--{by=B}b--}==} '.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
+    const anchors = (n: number) => '{==' + '{++{by=A}a++}'.repeat(n) + '{==' + '{--{by=B}b--}'.repeat(n);
+    expect(extractAllDecorationRanges(anchors(2), 'yellow').revisionHeaders).toHaveLength(4);
+    expect(growthOverSixteenfold(n => { const text = anchors(n); return fastestRun(() => extractAllDecorationRanges(text, 'yellow')); }, 2500)).toBeLessThan(GROWTH_LIMIT);
     const time = (n: number) => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));

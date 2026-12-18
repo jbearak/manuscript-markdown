@@ -471,69 +471,45 @@ export interface AllDecorationRanges {
 }
 
 /**
- * Where to read on from a `](` or `<` at `at` in a highlight: past a link's
- * destination and title, or an HTML tag, which export reads as text, as in
- * [one](u "1) {++{by=A}x++}"), quotes and all. One with no end on its line,
- * before `to`, is read past to where that showed, so each character is
- * read once; a header there is left as the editor colors it.
- */
-function literalEnd(text: string, at: number, to: number): number {
-  const link = text.charCodeAt(at) === 0x5D;
-  if (!link && !/[A-Za-z/!?]/.test(text.charAt(at + 1))) return at + 1;
-  let depth = 0;
-  let i = at + (link ? 2 : 1);
-  while (i < to) {
-    const c = text[i];
-    if (c === '\n') return i;
-    if (c === '"' || c === "'") {
-      do i++; while (i < to && text[i] !== c && text[i] !== '\n');
-      if (i >= to || text[i] === '\n') return i;
-      i++;
-      continue;
-    }
-    if (link) {
-      if (c === '(') depth++;
-      else if (c === ')' && depth-- === 0) return i + 1;
-    } else if (c === '<') return i;
-    else if (c === '>') return i + 1;
-    i++;
-  }
-  return to;
-}
-
-/**
  * Each change's revision header, where export and the preview read one
- * (criticSpanAt): in a change of its own, or in one a highlight holds, as
- * import writes a change a comment is anchored on. Import writes no change
- * in another, so a change's text is left as the editor colors it, which
- * keeps a header-like title of a link there from cutting its color.
+ * (criticSpanAt): in a change of its own, or in a change that opens a
+ * highlight, or follows one that does, as import writes a change a comment
+ * is anchored on: {=={++{by=A}word++}==}{>>note<<}. Past those, a
+ * highlight's text is Markdown the editor doesn't read, where a link's
+ * title can hold what looks like a change, so headers there aren't dimmed.
+ * Import writes no change in another, so a change's text isn't searched.
  */
 function revisionHeaderRanges(text: string): Array<{ start: number; end: number }> {
   const headers: Array<{ start: number; end: number }> = [];
   if (!/\{(?:\+\+|--|~~)\{/.test(text)) return headers;
   // One state, whose closer search criticSpanAt keeps, bounded in turn by
-  // each span's text
+  // each highlight's text
   const state = { src: text, posMax: text.length };
-  const walk = (from: number, to: number, inHighlight: boolean) => {
-    const next = inHighlight ? /[{<]|\]\(/g : /\{/g;
-    next.lastIndex = from;
-    for (let match; (match = next.exec(text)) && match.index < to;) {
-      const at = match.index;
-      if (match[0] !== '{') {
-        next.lastIndex = literalEnd(text, at, to);
-        continue;
-      }
-      if (isEscapedAt(text, at)) continue;
-      state.posMax = to;
-      const span = criticSpanAt(state, at);
-      if (!span) continue;
-      if ((span.kind === 'addition' || span.kind === 'deletion' || span.kind === 'substitution') && span.metadata) {
-        headers.push({ start: at + 3, end: span.contentStart });
-      } else if (span.kind === 'highlight') walk(span.contentStart, span.contentEnd, true);
-      next.lastIndex = span.end;
+  const read = (at: number, to: number) => {
+    state.posMax = to;
+    const span = criticSpanAt(state, at);
+    if (span && (span.kind === 'addition' || span.kind === 'deletion' || span.kind === 'substitution') && span.metadata) {
+      headers.push({ start: at + 3, end: span.contentStart });
+    }
+    return span;
+  };
+  // The changes back to back from a highlight's start, and those in a
+  // highlight among them
+  const opening = (from: number, to: number) => {
+    for (let at = from; at < to && text.charCodeAt(at) === 0x7B;) {
+      const span = read(at, to);
+      if (!span || span.kind === 'comment' || span.kind === 'range_start' || span.kind === 'range_end') return;
+      if (span.kind === 'highlight') opening(span.contentStart, span.contentEnd);
+      at = span.end;
     }
   };
-  walk(0, text.length, false);
+  for (let at = text.indexOf('{'); at !== -1; at = text.indexOf('{', at + 1)) {
+    if (isEscapedAt(text, at)) continue;
+    const span = read(at, text.length);
+    if (!span) continue;
+    if (span.kind === 'highlight') opening(span.contentStart, span.contentEnd);
+    at = span.end - 1;
+  }
   return headers;
 }
 
