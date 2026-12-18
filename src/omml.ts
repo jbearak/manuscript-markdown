@@ -3,7 +3,7 @@
 // automatically unescapes XML entities in <m:t> text content, so parsed strings
 // already contain literal characters (e.g. &amp; → &).
 
-import { markedRevisionHeader, placeRevisionHeaders, revisionHeaderAt, sameCredit } from './revision-metadata';
+import { markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit } from './revision-metadata';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -967,8 +967,9 @@ function isOperand(nodes: XmlNode[], latex: string): boolean {
   // would take time exponential in the depth of changes in n-ary bodies.
   const change = trackedChange(piece);
   if (!change) return true;
+  // past its credit's marks (see placeRevisionHeaders)
   const markup = /^\{(\+\+|--)([\s\S]*)\1\}$/.exec(latex);
-  return markup !== null && isOperand(change.children, markup[2].trim());
+  return markup !== null && isOperand(change.children, markup[2].replace(REVISION_MARKS_RE, '').trim());
 }
 
 /**

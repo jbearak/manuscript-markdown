@@ -19,6 +19,8 @@ const escapeChar = (c: string) => '%' + c.charCodeAt(0).toString(16).toUpperCase
 
 function encodeName(name: string): string {
   return name.replace(/[%{}|\\\r\n`$<>]/g, escapeChar)
+    // Spaces at its edges, which reading it trims
+    .replace(/^[ \t]+|[ \t]+$/g, spaces => spaces.replace(/./g, escapeChar))
     // A last character that, with the credit's }, would close a span the
     // change is in, as == does a comment's anchor
     .replace(/[=+~-]$/, escapeChar)
@@ -62,7 +64,7 @@ export function setRevisionTimezone(timezone: string | undefined): void {
 /** The credit written after a change of `revision`, or '' for none */
 export function revisionHeader(revision?: RevisionMetadata): string {
   const store = attribution.getStore();
-  if (store?.on === false || !revision?.author) return '';
+  if (store?.on === false || !revision?.author?.trim()) return '';
   let date = '';
   if (revision.date) {
     try { date = ' (' + formatLocalIsoMinute(revision.date, store?.timezone) + ')'; } catch { /* no date */ }
@@ -117,7 +119,9 @@ export const REVISION_MARKS_RE = /\{\u0010[^\u0012]*\u0012\}/g;
  *  equation have, whose text after a change with none placeRevisionHeaders
  *  quotes, where text elsewhere is escaped as it's written */
 export function markedRevisionHeader(revision?: RevisionMetadata, always = false): string {
-  const header = revisionHeader(revision);
+  // A name's % escapes as a character no pass before placeRevisionHeaders
+  // reads, as an equation's does a % as a LaTeX comment
+  const header = revisionHeader(revision).replace(/%/g, '\u0011');
   return header || always ? MARK_OPEN + header + MARK_CLOSE : '';
 }
 
@@ -143,7 +147,7 @@ export function placeRevisionHeaders(markdown: string, mode: 'markdown' | 'math'
   let from = 0;
   for (let at = markdown.indexOf(MARK_OPEN); at !== -1; at = markdown.indexOf(MARK_OPEN, from)) {
     const close = markdown.indexOf(MARK_CLOSE, at + 2) + 1;
-    const header = markdown.slice(at + 2, close - 1);
+    const header = markdown.slice(at + 2, close - 1).replace(/\u0011/g, '%');
     const opener = markdown.slice(at - 3, at);
     const closer = opener === '{++' ? '++}' : opener === '{--' ? '--}' : opener === '{~~' ? '~~}' : '';
     out += markdown.slice(from, at);

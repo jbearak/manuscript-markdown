@@ -216,3 +216,19 @@ test('a name\'s escapes in an equation are no LaTeX comment', async () => {
   expect(md).toBe('$x{++y++}{@A%7CB}z\\$q$');
   expect(await body((await exported(md)).docx)).toBe(md);
 });
+
+test('a name\'s escapes in an equation\'s part end no line of a heading', async () => {
+  const md = '# A $\\frac{x+{++y++}{@A%7CB (' + minute + ')}}{2}$ b';
+  const first = await body((await exported(md)).docx);
+  expect(first).toBe(md);
+  expect(await body((await exported(first)).docx)).toBe(md);
+});
+
+test('a name of spaces is none, and spaces at a name\'s edges stay its', async () => {
+  const { zip, xml } = await exported('{++x++} {--y--}');
+  let k = 0;
+  zip.file(path, xml.replace(/w:author="Alex Kim"/g, () => 'w:author="' + ['   ', ' Jo '][k++] + '"'));
+  const md = await body(await zip.generateAsync({ type: 'uint8array' }));
+  expect(md).toBe('{++x++} {--y--}{@%20Jo%20}');
+  expect((await exported(md)).xml).toContain('w:author=" Jo "');
+});
