@@ -516,17 +516,19 @@ describe('Revision headers in the editor', () => {
     expect(slices(text, all.additions)).toEqual(['b']);
   });
 
-  it('dims the header of a change in a comment anchor or in another change', () => {
-    const text = '{=={++{by=A}word++}==}{>>@Bob | note<<} {--{by=B}before {++{by=A}word++} after--}';
+  it('dims the header of a change in a comment anchor, but leaves the text of a change as it is', () => {
+    // Import writes no change in another, so header-like text in one, as in
+    // a link's title, colors as the change does
+    const text = '{=={++{by=A}word++}==}{>>@Bob | note<<} {--{by=B}before {++{by=A}word++} after--} {--[one](u "{++{by=A}w++}") gone--}';
     const all = editorDecorations(text, 'yellow', []);
-    expect(slices(text, all.revisionHeaders)).toEqual(['{by=A}', '{by=B}', '{by=A}']);
-    expect(slices(text, all.deletions)).toEqual(['before {++', 'word++} after']);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{by=A}', '{by=B}']);
+    expect(slices(text, all.deletions)).toEqual(['before {++{by=A}word++} after', '[one](u "{++{by=A}w++}") gone']);
   });
 
   it('finds headers in time linear in the text, closed or not', () => {
     const input = (n: number) => 'x {++{by=A}a {--{at=2025-04-01T09:08:07Z}b {~~{by=B}c ~> '.repeat(n) + '++} --} ~~}';
     expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders.length).toBeGreaterThan(0);
-    expect(extractAllDecorationRanges('{++{by=A}a {--{by=B}b--} c++}'.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
+    expect(extractAllDecorationRanges('{=={++{by=A}a++} {--{by=B}b--}==}'.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
     const time = (n: number) => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));
@@ -542,10 +544,10 @@ describe('Revision headers in the editor', () => {
   });
 
   it('colors a change over code no differently for a header in it', () => {
-    const text = '{--before {++{by=A}word++} after `code`--}';
+    const text = '{--{by=B}before `code` after--}';
     const all = editorDecorations(text, 'yellow', [{ start: text.indexOf('`'), end: text.lastIndexOf('`') + 1 }]);
     expect(all.deletions).toEqual([]);
-    expect(slices(text, all.revisionHeaders)).toEqual(['{by=A}']);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{by=B}']);
   });
 
   it('dims no header that export reads as text', () => {

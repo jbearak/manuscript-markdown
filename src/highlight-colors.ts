@@ -472,9 +472,10 @@ export interface AllDecorationRanges {
 
 /**
  * Each change's revision header, where export and the preview read one
- * (criticSpanAt): in a change of its own, or in a change within another
- * change's text, one side of a substitution's or a highlight's, as they
- * read the spans there
+ * (criticSpanAt): in a change of its own, or in one a highlight holds, as
+ * import writes a change a comment is anchored on. Import writes no change
+ * in another, so a change's text is left as the editor colors it, which
+ * keeps a header-like title of a link there from cutting its color.
  */
 function revisionHeaderRanges(text: string): Array<{ start: number; end: number }> {
   const headers: Array<{ start: number; end: number }> = [];
@@ -488,13 +489,9 @@ function revisionHeaderRanges(text: string): Array<{ start: number; end: number 
       state.posMax = to;
       const span = criticSpanAt(state, at);
       if (!span) continue;
-      if (span.kind === 'addition' || span.kind === 'deletion' || span.kind === 'highlight' || span.kind === 'substitution') {
-        if (span.metadata) headers.push({ start: at + 3, end: span.contentStart });
-        if (span.kind === 'substitution') {
-          walk(span.contentStart, span.separator);
-          walk(span.separator + 2, span.contentEnd);
-        } else walk(span.contentStart, span.contentEnd);
-      }
+      if ((span.kind === 'addition' || span.kind === 'deletion' || span.kind === 'substitution') && span.metadata) {
+        headers.push({ start: at + 3, end: span.contentStart });
+      } else if (span.kind === 'highlight') walk(span.contentStart, span.contentEnd);
       at = span.end - 1;
     }
   };
