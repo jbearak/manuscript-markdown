@@ -479,7 +479,7 @@ export interface AllDecorationRanges {
  * title can hold what looks like a change, so headers there aren't dimmed.
  * Import writes no change in another, so a change's text isn't searched.
  */
-function revisionHeaderRanges(text: string): Array<{ start: number; end: number }> {
+function revisionHeaderRanges(text: string, code: readonly CodeRegion[]): Array<{ start: number; end: number }> {
   const headers: Array<{ start: number; end: number }> = [];
   if (!/\{(?:\+\+|--|~~)\{/.test(text)) return headers;
   // One state, whose closer search criticSpanAt keeps, bounded in turn by
@@ -497,8 +497,12 @@ function revisionHeaderRanges(text: string): Array<{ start: number; end: number 
   // highlight among them
   const opening = (from: number, to: number) => {
     for (let at = from; at < to && text.charCodeAt(at) === 0x7B;) {
-      const span = read(at, to);
-      if (!span || span.kind === 'comment' || span.kind === 'range_start' || span.kind === 'range_end') return;
+      // A span over code, which `text` has blanked, may end elsewhere to export
+      state.posMax = to;
+      const found = criticSpanAt(state, at);
+      if (!found || overlapsCodeRegion(at, found.end, code)) return;
+      const span = read(at, to)!;
+      if (span.kind === 'comment' || span.kind === 'range_start' || span.kind === 'range_end') return;
       if (span.kind === 'highlight') opening(span.contentStart, span.contentEnd);
       at = span.end;
     }
@@ -531,7 +535,8 @@ function cutRanges(ranges: Array<{ start: number; end: number }>, cuts: Readonly
   pushAll(ranges, kept);
 }
 
-export function extractAllDecorationRanges(text: string, defaultColor: string): AllDecorationRanges {
+/** `code` is where `text` was blanked, as editorDecorations blanks it */
+export function extractAllDecorationRanges(text: string, defaultColor: string, code: readonly CodeRegion[] = []): AllDecorationRanges {
   const resolvedDefault = VALID_COLOR_IDS.includes(defaultColor) ? defaultColor : 'yellow';
   // Each opener's closer, from one search of the text for each closer, as
   // each unclosed opener searched the rest of it
@@ -936,7 +941,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
     i++;
   }
 
-  const revisionHeaders = revisionHeaderRanges(text);
+  const revisionHeaders = revisionHeaderRanges(text, code);
 
   return {
     highlights, comments, additions, deletions,
@@ -975,7 +980,7 @@ export function dropRangesInCode(all: AllDecorationRanges, codeRegions: readonly
 export function editorDecorations(text: string, defaultColor: string, code: readonly CodeRegion[]): AllDecorationRanges {
   // As in Next Change, a delimiter in an example must not consume the
   // real closer after it. Keep the final overlap check for spans over code.
-  const all = extractAllDecorationRanges(blankCodeRegions(text, code), defaultColor);
+  const all = extractAllDecorationRanges(blankCodeRegions(text, code), defaultColor, code);
   dropRangesInCode(all, code);
   // A change's color and strikethrough stop at its header, which is a note
   // on it, after code has decided which changes are colored at all

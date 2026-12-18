@@ -545,6 +545,12 @@ describe('Revision headers in the editor', () => {
     expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
 
+  it('ends the changes that open a comment anchor at one over code', () => {
+    const text = '{=={++x `++}`++}{--{by=B}y--}`==}{>>note<<}';
+    const code = [{ start: text.indexOf('`'), end: text.indexOf('`', text.indexOf('`') + 1) + 1 }, { start: text.lastIndexOf('`'), end: text.lastIndexOf('`') + 1 }];
+    expect(editorDecorations(text, 'yellow', code).revisionHeaders).toEqual([]);
+  });
+
   it('dims no header of a span that crosses the ~> of the substitution it is in', () => {
     const text = '{~~{++{by=A}old~>new++}~~}';
     const all = editorDecorations(text, 'yellow', []);
