@@ -1080,6 +1080,17 @@ describe('validateFrontmatter', () => {
 		expect(diags[0].severity).toBe('error');
 	});
 
+	// "14pt abc" used to pass: parseFloat read the 14 and ignored the rest.
+	test('size lists separated by spaces are checked item by item', async () => {
+		for (const val of ['header-font-size: 14pt 12pt', 'title-font-size: 14 pt 12 pt']) {
+			expect(await validateFrontmatter('---\n' + val + '\n---\n', stubCallbacks)).toEqual([]);
+		}
+		for (const val of ['header-font-size: 14pt abc', 'header-font-style: bold italic']) {
+			const diags = await validateFrontmatter('---\n' + val + '\n---\n', stubCallbacks);
+			expect(diags.map(d => d.severity)).toEqual(['error']);
+		}
+	});
+
 	test('duplicate key produces warning', async () => {
 		const text = '---\nfont: Georgia\nfont: Arial\n---\n';
 		const diags = await validateFrontmatter(text, stubCallbacks);

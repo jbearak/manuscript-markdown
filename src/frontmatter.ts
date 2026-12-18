@@ -466,6 +466,15 @@ export function parseInlineArray(value: string): string[] {
   return items;
 }
 
+/** A list of sizes, as `header-font-size: 14pt 12pt`: a size has no
+ *  space in it, so spaces separate items as commas do, as in
+ *  table-col-widths. A unit after a space stays with its number (`14 pt`).
+ *  Styles keep commas only, since `bold italic` likely means `bold-italic`,
+ *  and font names can have spaces. */
+export function parseSizeList(value: string): string[] {
+  return parseInlineArray(value).flatMap(item => item.split(/\s+(?!pt\b)/i)).filter(Boolean);
+}
+
 // Keep an ambiguous font name in a bracketed list even for one level.
 function writtenArrayItem(item: string | number): string {
   return typeof item === 'string' && /[,"'\[\]\r\n]/.test(item) ? JSON.stringify(item) : String(item);
@@ -887,7 +896,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
       }
       case 'header-font-size': {
-        const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
+        const arr = parseSizeList(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.headerFontSize = arr;
         break;
       }
@@ -902,7 +911,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
       }
       case 'title-font-size': {
-        const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
+        const arr = parseSizeList(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.titleFontSize = arr;
         break;
       }

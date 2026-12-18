@@ -67,10 +67,10 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `table-decimal-mark` | Table decimal mark: `source`, `point`, `comma`, or `midpoint`. |
 | `table-digit-grouping` | Table digit grouping: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
 | `header-font` | Heading font family. Accepts a single value or a comma-separated list for per-level control (H1–H6). Falls back to `font` if not set. With a template, export sets a font as a style's `w:ascii` and `w:hAnsi`, in place of a theme font there, and keeps what the style names for other scripts, as `w:eastAsia`, for this and the other font keys. |
-| `header-font-size` | Heading font sizes in points. Accepts a single value or a comma-separated list. Overrides proportional scaling from `font-size`. |
+| `header-font-size` | Heading font sizes in points. Accepts a single value or a list separated by commas or spaces (`14pt 12pt`). Overrides proportional scaling from `font-size`. |
 | `header-font-style` | Heading font styles. Default: `bold`. See [valid font style values](#heading-and-title-font-configuration) below. |
 | `title-font` | Title paragraph font family. Accepts a single value or a comma-separated list (one per title paragraph). Falls back to `font` if not set. |
-| `title-font-size` | Title paragraph font sizes in points. Accepts a single value or a comma-separated list. |
+| `title-font-size` | Title paragraph font sizes in points. Accepts a single value or a list separated by commas or spaces. |
 | `title-font-style` | Title paragraph font styles. Same values as `header-font-style`. No default style. |
 | `code-background-color` | Code block and inline code background color. A 6-digit hex value (e.g., `E8E8E8`) enables shading mode; `none` or `transparent` falls back to indentation-based inset mode. Default: `E8E8E8` (shading mode). Alias: `code-background`. |
 | `code-font-color` | Code block and inline code text color. A 6-digit hex value (e.g., `2E2E2E`). Default: `2E2E2E`. Alias: `code-color`. |
@@ -150,7 +150,7 @@ header-font-style: [bold-italic, bold, normal]
 ---
 ```
 
-Both syntaxes are equivalent and produce identical results. In a bracketed list, you can quote individual items, as in `header-font: ["Times New Roman", 'Arial']`.
+Both syntaxes are equivalent and produce identical results. Sizes can also be separated by spaces, as in `header-font-size: 14pt 12pt`, which means the same as `[14pt, 12pt]`. Separate fonts and styles with commas: a font's name can contain spaces, and a style combines its parts with `-`, as in `bold-italic`. In a bracketed list, you can quote individual items, as in `header-font: ["Times New Roman", 'Arial']`.
 
 When an array has fewer than six elements, deeper heading levels inherit the last specified value. For example, `header-font: Georgia, Palatino` sets H1 to Georgia and H2–H6 to Palatino.
 

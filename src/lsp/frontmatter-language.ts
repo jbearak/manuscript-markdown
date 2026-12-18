@@ -6,7 +6,7 @@
  * and typo detection. No LSP types — returns offsets; server converts.
  */
 
-import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, closingQuoteFrom, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter, parseInlineArray } from '../frontmatter';
+import { FRONTMATTER_CLOSING_RE, SINGLE_VALUE_KEYS, blockListAfter, closingQuoteFrom, frontmatterRange, nestedKeyMessage, nestedKeys, normalizeFontStyle, parseColWidths, parseFrontmatter, parseInlineArray, parseSizeList } from '../frontmatter';
 import { MAX_TABLE_DIGITS } from '../table-number-format';
 import { splitLinesKeepingOffsets } from '../newlines';
 import { valueBounds } from './frontmatter-value';
@@ -211,13 +211,13 @@ export const FRONTMATTER_SCHEMA: readonly FieldDef[] = [
 	{ key: 'header-font', kind: 'font', arrayField: true,
 		description: 'Font family for heading levels H1\u2013H6. Accepts a single font or an inline array.\n\n**Accepted values:** Font name, or `[H1font, H2font, ...]`.' },
 	{ key: 'header-font-size', kind: 'number', arrayField: true,
-		description: 'Font size(s) for headings in points.\n\n**Accepted values:** Positive number, or `[24, 20, 16, ...]`.' },
+		description: 'Font size(s) for headings in points.\n\n**Accepted values:** Positive number, or a list such as `24 20 16` or `[24, 20, 16]`.' },
 	{ key: 'header-font-style', kind: 'font-style', arrayField: true,
 		description: 'Font style(s) for headings.\n\n**Accepted values:** `bold`, `italic`, `underline`, `smallcaps`, `allcaps`, `center`, `normal` \u2014 combine with `-` (e.g. `bold-italic`). `smallcaps` and `allcaps` are mutually exclusive.' },
 	{ key: 'title-font', kind: 'font', arrayField: true,
 		description: 'Font family for the document title block.\n\n**Accepted values:** Font name, or inline array for per-title-line overrides.' },
 	{ key: 'title-font-size', kind: 'number', arrayField: true,
-		description: 'Font size(s) for the title block in points.\n\n**Accepted values:** Positive number, or `[28, 24]`.' },
+		description: 'Font size(s) for the title block in points.\n\n**Accepted values:** Positive number, or a list such as `28 24` or `[28, 24]`.' },
 	{ key: 'title-font-style', kind: 'font-style', arrayField: true,
 		description: 'Font style for the title block.\n\n**Accepted values:** `bold`, `italic`, `underline`, `smallcaps`, `allcaps`, `center`, `normal` \u2014 combine with `-` (e.g. `bold-italic`). `smallcaps` and `allcaps` are mutually exclusive.' },
 	{ key: 'diagram-font', kind: 'font',
@@ -1689,7 +1689,7 @@ function validateValue(def: FieldDef, line: FmLine): FrontmatterDiagnostic | und
 
 		case 'number': {
 			if (def.arrayField) {
-				const parts = parseInlineArray(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
+				const parts = parseSizeList(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
 				if (parts.some(p => p.trim() !== '' && (!isFinite(parseFloat(p.trim())) || parseFloat(p.trim()) < 0))) {
 					return { message: 'Expected non-negative numbers.', severity: 'error', start: line.valueStart, end: line.valueEnd };
 				}

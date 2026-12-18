@@ -50,6 +50,17 @@ describe('parseFrontmatter', () => {
     expect(parseFrontmatter(serializeFrontmatter(one)).metadata).toEqual(one);
   });
 
+  it('reads sizes separated by spaces as their bracketed list', () => {
+    const read = (lines: string[]) => parseFrontmatter(['---', ...lines, '---'].join('\n')).metadata;
+    const spaced = read(['header-font-size: 14pt 12pt', 'title-font-size: 18 pt 16 pt']);
+    expect(spaced).toEqual(read(['header-font-size: [14pt, 12pt]', 'title-font-size: [18, 16]']));
+    expect(spaced).toEqual({ headerFontSize: [14, 12], titleFontSize: [18, 16] });
+    expect(read(['header-font-size: 24, 20 16'])).toEqual({ headerFontSize: [24, 20, 16] });
+    // A font's name can have spaces in it, and a style isn't split there.
+    expect(read(['header-font: Times New Roman'])).toEqual({ headerFont: ['Times New Roman'] });
+    expect(read(['header-font-style: bold italic'])).toEqual({});
+  });
+
   it('reads mixed line endings without changing the body or its offsets', () => {
     const head = '\uFEFF---\rtitle: Example\r\nbibliography: refs.bib\rauthor: Alice\n--- \r';
     const body = 'Study [@key].\r\nContinuing.\r';
