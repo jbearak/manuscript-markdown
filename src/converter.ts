@@ -6,6 +6,7 @@ export { formatLocalIsoMinute };
 /** A cell's width as written, where a change's credit, between the marks
  *  it has until placeRevisionHeaders moves it after the change in the same
  *  cell, counts as its text but the marks don't */
+// eslint-disable-next-line no-control-regex
 const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(REVISION_MARKS_RE, credit => credit.slice(2, -2).replace(/\u0011/g, '%')));
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';

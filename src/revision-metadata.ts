@@ -160,6 +160,7 @@ export function placeRevisionHeaders(markdown: string, mode: 'markdown' | 'math'
   let from = 0;
   for (let at = markdown.indexOf(MARK_OPEN); at !== -1; at = markdown.indexOf(MARK_OPEN, from)) {
     const close = markdown.indexOf(MARK_CLOSE, at + 2) + 1;
+// eslint-disable-next-line no-control-regex
     const header = markdown.slice(at + 2, close - 1).replace(/\u0011/g, '%');
     const opener = markdown.slice(at - 3, at);
     const closer = opener === '{++' ? '++}' : opener === '{--' ? '--}' : opener === '{~~' ? '~~}' : '';
