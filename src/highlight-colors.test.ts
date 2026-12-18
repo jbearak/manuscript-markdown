@@ -8,6 +8,7 @@ import {
   extractCriticDelimiterRanges,
   extractCommentRanges,
   extractAllDecorationRanges,
+  editorDecorations,
   setDefaultHighlightColor,
   getDefaultHighlightColor,
   resolveMarkdownColor,
@@ -492,5 +493,32 @@ describe('Editor decorations read no highlight that a {==\'s == would close', ()
   ])('reads %s as export does', (_name, text, expected) => {
     expect(highlights(text, extractAllDecorationRanges(text, 'yellow').highlights)).toEqual(expected);
     expect(highlights(text, extractHighlightRanges(text, 'yellow'))).toEqual(expected);
+  });
+});
+
+describe('Revision headers in the editor', () => {
+  const slices = (text: string, ranges: Array<{ start: number; end: number }>) => ranges.map(r => text.slice(r.start, r.end));
+
+  it('dims the header apart from the change it credits', () => {
+    const text = 'she {++{by=Jonathan Bearak;at=2026-12-17T20:21:00Z} add++} and {--{by=Jo}old--} {~~{at=2025-04-01T09:08:07Z}18~>24~~}';
+    const all = editorDecorations(text, 'yellow', []);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{by=Jonathan Bearak;at=2026-12-17T20:21:00Z}', '{by=Jo}', '{at=2025-04-01T09:08:07Z}']);
+    expect(slices(text, all.additions)).toEqual([' add']);
+    expect(slices(text, all.deletions)).toEqual(['old']);
+    expect(slices(text, all.substitutionOld)).toEqual(['18']);
+    expect(slices(text, all.substitutionNew)).toEqual(['24']);
+  });
+
+  it('dims a header in a change a format highlight holds', () => {
+    const text = '==a {++{by=Jo}b++} c==';
+    const all = editorDecorations(text, 'yellow', []);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{by=Jo}']);
+    expect(slices(text, all.additions)).toEqual(['b']);
+  });
+
+  it('dims no header that export reads as text', () => {
+    // Escaped, past the change's start, on the new side, or not closed by the ~>
+    const text = '{++\\{by=Jo}a++} {++a{by=Jo}++} {~~a~>{by=Jo}b~~} {~~{by=Jo~>b}~~} {==x{by=Jo}==}';
+    expect(editorDecorations(text, 'yellow', []).revisionHeaders).toEqual([]);
   });
 });

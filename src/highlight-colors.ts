@@ -2,6 +2,7 @@ import { criticCloserSearch, type CriticCloserSearch } from './critic-markup';
 import { blankCodeRegions, overlapsCodeRegion, type CodeRegion } from './code-regions';
 import { isEscapedAt } from './math-delimiters';
 import { pushAll } from './arrays';
+import { revisionHeaderAt } from './revision-metadata';
 
 // --- Implementation notes ---
 // - ==text=={color} is unambiguous with CriticMarkup {==text==} (brace is before ==, not after)
@@ -465,6 +466,8 @@ export interface AllDecorationRanges {
   substitutionNew: Array<{ start: number; end: number }>;
   highlightDelimiters: Array<{ start: number; end: number }>;
   commentDelimiters: Array<{ start: number; end: number }>;
+  /** A change's {by=...;at=...}, dimmed as a comment's text is */
+  revisionHeaders: Array<{ start: number; end: number }>;
 }
 
 export function extractAllDecorationRanges(text: string, defaultColor: string): AllDecorationRanges {
@@ -483,6 +486,16 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
   const substitutionNew: Array<{ start: number; end: number }> = [];
   const highlightDelimiters: Array<{ start: number; end: number }> = [];
   const commentDelimiters: Array<{ start: number; end: number }> = [];
+  const revisionHeaders: Array<{ start: number; end: number }> = [];
+
+  // Where a change's text starts: past its revision header, which must end
+  // by `limit` (its closer, or a substitution's ~>), as criticSpanAt reads it
+  const pastHeader = (contentStart: number, limit: number): number => {
+    const header = revisionHeaderAt(text, contentStart);
+    if (!header || header.end > limit) return contentStart;
+    revisionHeaders.push({ start: contentStart, end: header.end });
+    return header.end;
+  };
 
   // A comment's text, and the delimiters of the replies in it
   const pushComment = (contentStart: number, close: number) => {
@@ -619,22 +632,24 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
         const ci = closers.next('++}', i + 3);
         if (ci !== -1) {
           additionDelimiters.push({ start: i, end: i + 3 });
-          if (ci > i + 3) additions.push({ start: i + 3, end: ci });
+          const contentStart = pastHeader(i + 3, ci);
+          if (ci > contentStart) additions.push({ start: contentStart, end: ci });
           additionDelimiters.push({ start: ci, end: ci + 3 });
           // Scan content for nested format and critic highlights
-          scanFormatHighlights(i + 3, ci);
-          scanCriticHighlights(i + 3, ci);
+          scanFormatHighlights(contentStart, ci);
+          scanCriticHighlights(contentStart, ci);
           i = ci + 3; continue;
         }
       } else if (c2 === 0x2D && c3 === 0x2D) { // {--
         const ci = closers.next('--}', i + 3);
         if (ci !== -1) {
           deletionDelimiters.push({ start: i, end: i + 3 });
-          if (ci > i + 3) deletions.push({ start: i + 3, end: ci });
+          const contentStart = pastHeader(i + 3, ci);
+          if (ci > contentStart) deletions.push({ start: contentStart, end: ci });
           deletionDelimiters.push({ start: ci, end: ci + 3 });
           // Scan content for nested format and critic highlights
-          scanFormatHighlights(i + 3, ci);
-          scanCriticHighlights(i + 3, ci);
+          scanFormatHighlights(contentStart, ci);
+          scanCriticHighlights(contentStart, ci);
           i = ci + 3; continue;
         }
       } else if (c2 === 0x7E && c3 === 0x7E) { // {~~
@@ -643,18 +658,19 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           substitutionDelimiters.push({ start: i, end: i + 3 });
           const content = text.slice(i + 3, ci);
           const cai = content.indexOf('~>');
+          const oldStart = cai === -1 ? i + 3 : pastHeader(i + 3, i + 3 + cai);
           if (cai !== -1) {
             substitutionDelimiters.push({ start: i + 3 + cai, end: i + 3 + cai + 2 });
             const oldEnd = i + 3 + cai;
-            if (oldEnd > i + 3) substitutionOld.push({ start: i + 3, end: oldEnd });
+            if (oldEnd > oldStart) substitutionOld.push({ start: oldStart, end: oldEnd });
             const newStart = i + 3 + cai + 2;
             if (ci > newStart) substitutionNew.push({ start: newStart, end: ci });
           }
           substitutionDelimiters.push({ start: ci, end: ci + 3 });
           // Scan content for nested format and critic highlights
-          scanFormatHighlights(i + 3, ci);
+          scanFormatHighlights(oldStart, ci);
           if (cai === -1) scanCriticHighlights(i + 3, ci);
-          else { scanCriticHighlights(i + 3, i + 3 + cai); scanCriticHighlights(i + 3 + cai + 2, ci); }
+          else { scanCriticHighlights(oldStart, i + 3 + cai); scanCriticHighlights(i + 3 + cai + 2, ci); }
           i = ci + 3; continue;
         }
       } else if (c2 === 0x3E && c3 === 0x3E) { // {>>
@@ -717,6 +733,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
         const snapSubNew = substitutionNew.length;
         const snapHlDelim = highlightDelimiters.length;
         const snapCmDelim = commentDelimiters.length;
+        const snapHeaders = revisionHeaders.length;
         const snapHighlightSizes = new Map<string, number>();
         for (const [key, arr] of highlights) snapHighlightSizes.set(key, arr.length);
 
@@ -766,20 +783,22 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
               const ci = closers.next('++}', k + 3);
               if (ci !== -1) {
                 additionDelimiters.push({ start: k, end: k + 3 });
-                if (ci > k + 3) additions.push({ start: k + 3, end: ci });
+                const changeStart = pastHeader(k + 3, ci);
+                if (ci > changeStart) additions.push({ start: changeStart, end: ci });
                 additionDelimiters.push({ start: ci, end: ci + 3 });
-                scanFormatHighlights(k + 3, ci);
-                scanCriticHighlights(k + 3, ci);
+                scanFormatHighlights(changeStart, ci);
+                scanCriticHighlights(changeStart, ci);
                 hasContent = true; k = ci + 3; continue;
               }
             } else if (d2 === 0x2D && d3 === 0x2D) { // {--
               const ci = closers.next('--}', k + 3);
               if (ci !== -1) {
                 deletionDelimiters.push({ start: k, end: k + 3 });
-                if (ci > k + 3) deletions.push({ start: k + 3, end: ci });
+                const changeStart = pastHeader(k + 3, ci);
+                if (ci > changeStart) deletions.push({ start: changeStart, end: ci });
                 deletionDelimiters.push({ start: ci, end: ci + 3 });
-                scanFormatHighlights(k + 3, ci);
-                scanCriticHighlights(k + 3, ci);
+                scanFormatHighlights(changeStart, ci);
+                scanCriticHighlights(changeStart, ci);
                 hasContent = true; k = ci + 3; continue;
               }
             } else if (d2 === 0x7E && d3 === 0x7E) { // {~~
@@ -788,17 +807,18 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
                 substitutionDelimiters.push({ start: k, end: k + 3 });
                 const subContent = text.slice(k + 3, ci);
                 const cai = subContent.indexOf('~>');
+                const subOldStart = cai === -1 ? k + 3 : pastHeader(k + 3, k + 3 + cai);
                 if (cai !== -1) {
                   substitutionDelimiters.push({ start: k + 3 + cai, end: k + 3 + cai + 2 });
                   const subOldEnd = k + 3 + cai;
-                  if (subOldEnd > k + 3) substitutionOld.push({ start: k + 3, end: subOldEnd });
+                  if (subOldEnd > subOldStart) substitutionOld.push({ start: subOldStart, end: subOldEnd });
                   const newStart = k + 3 + cai + 2;
                   if (ci > newStart) substitutionNew.push({ start: newStart, end: ci });
                 }
                 substitutionDelimiters.push({ start: ci, end: ci + 3 });
-                scanFormatHighlights(k + 3, ci);
+                scanFormatHighlights(subOldStart, ci);
                 if (cai === -1) scanCriticHighlights(k + 3, ci);
-                else { scanCriticHighlights(k + 3, k + 3 + cai); scanCriticHighlights(k + 3 + cai + 2, ci); }
+                else { scanCriticHighlights(subOldStart, k + 3 + cai); scanCriticHighlights(k + 3 + cai + 2, ci); }
                 hasContent = true; k = ci + 3; continue;
               }
             }
@@ -856,6 +876,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
         substitutionNew.length = snapSubNew;
         highlightDelimiters.length = snapHlDelim;
         commentDelimiters.length = snapCmDelim;
+        revisionHeaders.length = snapHeaders;
         for (const [key, arr] of highlights) {
           const snap = snapHighlightSizes.get(key);
           if (snap !== undefined) arr.length = snap;
@@ -876,7 +897,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
     highlights, comments, additions, deletions,
     additionDelimiters, deletionDelimiters, substitutionDelimiters,
     substitutionOld, substitutionNew,
-    highlightDelimiters, commentDelimiters,
+    highlightDelimiters, commentDelimiters, revisionHeaders,
   };
 }
 
@@ -899,7 +920,7 @@ export function dropRangesInCode(all: AllDecorationRanges, codeRegions: readonly
     }
   }
   for (const ranges of [all.comments, all.additions, all.deletions, all.additionDelimiters, all.deletionDelimiters,
-    all.substitutionDelimiters, all.substitutionOld, all.substitutionNew, all.highlightDelimiters, all.commentDelimiters]) {
+    all.substitutionDelimiters, all.substitutionOld, all.substitutionNew, all.highlightDelimiters, all.commentDelimiters, all.revisionHeaders]) {
     let kept = 0;
     for (const range of ranges) if (keep(range)) ranges[kept++] = range;
     ranges.length = kept;

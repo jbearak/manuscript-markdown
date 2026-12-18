@@ -1083,6 +1083,13 @@ export function activate(context: vscode.ExtensionContext) {
 	});
 	context.subscriptions.push(substitutionNewDecType);
 
+	// Who made a change and when reads as a note on it, as a comment does
+	const revisionHeaderDecType = vscode.window.createTextEditorDecorationType({
+		color: new vscode.ThemeColor('descriptionForeground'),
+		fontStyle: 'italic',
+	});
+	context.subscriptions.push(revisionHeaderDecType);
+
 	function updateHighlightDecorations(editor: vscode.TextEditor) {
 		if (!isMarkdownLanguageId(editor.document.languageId)) { return; }
 		const text = editor.document.getText();
@@ -1127,6 +1134,7 @@ export function activate(context: vscode.ExtensionContext) {
 		// Apply substitution old/new text decorations
 		editor.setDecorations(substitutionOldDecType, toRanges(all.substitutionOld));
 		editor.setDecorations(substitutionNewDecType, toRanges(all.substitutionNew));
+		editor.setDecorations(revisionHeaderDecType, toRanges(all.revisionHeaders));
 
 		// Apply highlight/comment delimiter background decorations
 		editor.setDecorations(highlightDelimiterDecType, toRanges(all.highlightDelimiters));
