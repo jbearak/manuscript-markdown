@@ -1,5 +1,5 @@
 import { formatLocalIsoMinute } from './local-time';
-import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
 
 export { formatLocalIsoMinute };
 
@@ -3052,7 +3052,10 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
-  if (/^word\/(?:document|footnotes|endnotes)\.xml$/.test(path) && (renamed || /<w:(?:ins|del)\s/.test(text))) {
+  // Only where credits are written: otherwise the name shows nowhere, and
+  // clearing it on some revisions but not others, as when a tool renumbers
+  // them, would keep their changes from joining as they did before
+  if (revisionHeadersOn() && /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path) && (renamed || /<w:(?:ins|del)\s/.test(text))) {
     await clearDefaultAuthors(zip, nodes);
   }
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);

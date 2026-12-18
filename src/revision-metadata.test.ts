@@ -183,6 +183,16 @@ test('import writes credits only when asked, still quoting text that would read 
   expect((await convertDocx(docx, undefined, attributed)).markdown).toBe(md + '\n');
 });
 
+test('without credits, export\'s own changes join as before when a tool renumbers some of them', async () => {
+  // A revision whose ID no longer matches export's record keeps the
+  // fallback name, which must not split it from one whose ID still matches
+  const md = 'A {~~old~>new~~} B.';
+  const { zip, xml } = await exported(md, '');
+  zip.file(path, xml.replace(/<w:ins w:id="(\d+)"/, (_m, id: string) => '<w:ins w:id="' + (Number(id) + 5000) + '"'));
+  const renumbered = await zip.generateAsync({ type: 'uint8array' });
+  expect((await convertDocx(renumbered)).markdown).toBe(md + '\n');
+});
+
 test('an equation group that looks like a credit after a change stays LaTeX', async () => {
   for (const md of ['$x{++y++}{}{@z}^2$', '$x{--y--}{}{@z}^2$', '$x{~~y~>w~~}{}{@z}^2$']) {
     const { docx } = await exported(md, 'Editor');
