@@ -483,19 +483,31 @@ function revisionHeaderRanges(text: string): Array<{ start: number; end: number 
   // One state, whose closer search criticSpanAt keeps, bounded in turn by
   // each span's text
   const state = { src: text, posMax: text.length };
-  const walk = (from: number, to: number) => {
-    for (let at = text.indexOf('{', from); at !== -1 && at < to; at = text.indexOf('{', at + 1)) {
+  // A link's destination and title, and an HTML tag, are text to export,
+  // as in a highlight's [one](u "{++{by=A}x++}"). Skipping one only leaves
+  // the text as the editor colors it.
+  const literal = /\]\((?:[^()\n]|\([^()\n]*\))*\)|<[A-Za-z/!?][^<>\n]*>/y;
+  const walk = (from: number, to: number, inHighlight: boolean) => {
+    const next = inHighlight ? /[{<]|\]\(/g : /\{/g;
+    next.lastIndex = from;
+    for (let match; (match = next.exec(text)) && match.index < to;) {
+      const at = match.index;
+      if (match[0] !== '{') {
+        literal.lastIndex = at;
+        if (literal.test(text) && literal.lastIndex <= to) next.lastIndex = literal.lastIndex;
+        continue;
+      }
       if (isEscapedAt(text, at)) continue;
       state.posMax = to;
       const span = criticSpanAt(state, at);
       if (!span) continue;
       if ((span.kind === 'addition' || span.kind === 'deletion' || span.kind === 'substitution') && span.metadata) {
         headers.push({ start: at + 3, end: span.contentStart });
-      } else if (span.kind === 'highlight') walk(span.contentStart, span.contentEnd);
-      at = span.end - 1;
+      } else if (span.kind === 'highlight') walk(span.contentStart, span.contentEnd, true);
+      next.lastIndex = span.end;
     }
   };
-  walk(0, text.length);
+  walk(0, text.length, false);
   return headers;
 }
 

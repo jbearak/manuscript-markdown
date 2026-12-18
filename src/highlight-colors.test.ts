@@ -525,10 +525,19 @@ describe('Revision headers in the editor', () => {
     expect(slices(text, all.deletions)).toEqual(['before {++{by=A}word++} after', '[one](u "{++{by=A}w++}") gone']);
   });
 
+  it('dims no header-like text of a link or an HTML tag in a comment anchor', () => {
+    const text = '{==[one](u "{++{by=A}word++}") <a title="{--{by=B}x--}"> [two](v) {++{by=C}real++}==}{>>note<<}';
+    expect(slices(text, editorDecorations(text, 'yellow', []).revisionHeaders)).toEqual(['{by=C}']);
+  });
+
   it('finds headers in time linear in the text, closed or not', () => {
     const input = (n: number) => 'x {++{by=A}a {--{at=2025-04-01T09:08:07Z}b {~~{by=B}c ~> '.repeat(n) + '++} --} ~~}';
     expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders.length).toBeGreaterThan(0);
     expect(extractAllDecorationRanges('{=={++{by=A}a++} {--{by=B}b--}==}'.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
+    // Links and tags with no end in a highlight, each scanned to its line's end
+    const unclosed = (n: number) => '{==' + '](a <b '.repeat(n) + '{++{by=A}x++}==}';
+    expect(extractAllDecorationRanges(unclosed(2), 'yellow').revisionHeaders).toHaveLength(1);
+    expect(growthOverSixteenfold(n => { const text = unclosed(n); return fastestRun(() => extractAllDecorationRanges(text, 'yellow')); }, 2500)).toBeLessThan(GROWTH_LIMIT);
     const time = (n: number) => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));
