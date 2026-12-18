@@ -81,7 +81,7 @@ test('names with delimiters, XML punctuation, Unicode and a newline stay a credi
   const name = 'Zoë &amp; 李 | &quot;50%&quot; `$&lt;a&gt; &#xA;{a} ++} --} ~&gt; ; --';
   zip.file(path, xml.replace('w:author="Alex Kim"', () => 'w:author="' + name + '"'));
   const md = await body(await zip.generateAsync({ type: 'uint8array' }));
-  expect(md).toStartWith('{++x++}{@Zoë & 李 %7C "50%25" %60%24%3Ca%3E %0A%7Ba%7D ++%7D --%7D ~%3E ; -%2D}');
+  expect(md).toStartWith('{++x++}{@Zoë %26 李 %7C "50%25" %60%24%3Ca%3E %0A%7Ba%7D %2B+%7D %2D-%7D ~%3E ; %2D%2D}');
   const again = await exported(md);
   expect(again.xml).toContain('w:author="' + name + '"');
   expect(await body(again.docx)).toBe(md);
@@ -201,7 +201,7 @@ test('a name that would end a span or read as a dated credit keeps its own', asy
   let k = 0;
   zip.file(path, xml.replace(/w:author="Alex Kim"/g, () => 'w:author="' + names[k++] + '"' + (k === 3 ? ' w:date="2025-01-01T11:22:00Z"' : '')));
   const md = await body(await zip.generateAsync({ type: 'uint8array' }));
-  expect(md).toBe('{=={++x++}{@Jo=%3D}==}{>>why<<} {--old--}{@Jo %282025-01-01 11:22)}{++new++}{@Jo (2025-01-01 11:22)}');
+  expect(md).toBe('{=={++x++}{@Jo%3D%3D}==}{>>why<<} {--old--}{@Jo %282025-01-01 11:22)}{++new++}{@Jo (2025-01-01 11:22)}');
   const again = await exported(md);
   expect(again.xml).toContain('w:author="Jo=="');
   expect(again.xml).toContain('w:author="Jo (2025-01-01 11:22)"');
@@ -231,4 +231,12 @@ test('a name of spaces is none, and spaces at a name\'s edges stay its', async (
   const md = await body(await zip.generateAsync({ type: 'uint8array' }));
   expect(md).toBe('{++x++} {--y--}{@%20Jo%20}');
   expect((await exported(md)).xml).toContain('w:author=" Jo "');
+});
+
+test.each(['Jo &amp;copy; Smith', 'Jo  Kim', '\u00a0Jo\u00a0', 'Jo~~Kim', 'A++B==C--D'])('the name %p comes back the same, with no pair of delimiters or & in its credit', async name => {
+  const { zip, xml } = await exported('{++x++} y');
+  zip.file(path, xml.replace('w:author="Alex Kim"', () => 'w:author="' + name + '"'));
+  const md = await body(await zip.generateAsync({ type: 'uint8array' }));
+  expect(md).not.toMatch(/\{@[^}]*(?:~~|\+\+|--|==|&)/);
+  expect((await exported(md)).xml).toContain('w:author="' + name + '"');
 });

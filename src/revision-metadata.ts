@@ -15,12 +15,18 @@ export interface RevisionMetadata {
   date?: string;
 }
 
-const escapeChar = (c: string) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+// A character as its UTF-8 percent escapes, which reading decodes
+const escapeChar = (c: string) => c.charCodeAt(0) < 0x80 ? '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0') : encodeURIComponent(c);
 
 function encodeName(name: string): string {
-  return name.replace(/[%{}|\\\r\n`$<>]/g, escapeChar)
-    // Spaces at its edges, which reading it trims
-    .replace(/^[ \t]+|[ \t]+$/g, spaces => spaces.replace(/./g, escapeChar))
+  // An & and a space before another, which a table's HTML cell would read
+  // as a reference and as one space
+  return name.replace(/[%{}|\\\r\n`$<>&]| (?= )/g, escapeChar)
+    // A pair of delimiter characters, as ~~ or ==, which could close a span
+    // or, to Next Change, open one
+    .replace(/([=+~-])(?=\1)/g, escapeChar)
+    // Whitespace at its edges, which reading it trims
+    .replace(/^\s+|\s+$/g, spaces => spaces.replace(/[\s\S]/g, escapeChar))
     // A last character that, with the credit's }, would close a span the
     // change is in, as == does a comment's anchor
     .replace(/[=+~-]$/, escapeChar)
