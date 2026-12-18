@@ -240,3 +240,13 @@ test.each(['Jo &amp;copy; Smith', 'Jo  Kim', '\u00a0Jo\u00a0', 'Jo~~Kim', 'A++B=
   expect(md).not.toMatch(/\{@[^}]*(?:~~|\+\+|--|==|&)/);
   expect((await exported(md)).xml).toContain('w:author="' + name + '"');
 });
+
+test.each(['aligned', 'gathered'])('rows of a %s equation after a credit with escapes stay rows of it', async env => {
+  const row = env === 'aligned' ? 'x &= ' : 'x = ';
+  const md = '$$\n\\begin{' + env + '}\n' + row + '{++a++}{@Jo %26 K%7CB (' + minute + ')} \\\\\n' + row.replace('x', 'y') + '1\n\\end{' + env + '}\n$$';
+  const first = await body((await exported(md)).docx);
+  expect(first).toContain('\\begin{' + env + '}');
+  expect(first).toContain(' \\\\\n' + row.replace('x', 'y') + '1');
+  expect(first).toContain('{@Jo %26 K%7CB (' + minute + ')}');
+  expect(await body((await exported(first)).docx)).toBe(first);
+});

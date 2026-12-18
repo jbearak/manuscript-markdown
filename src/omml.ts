@@ -3,7 +3,7 @@
 // automatically unescapes XML entities in <m:t> text content, so parsed strings
 // already contain literal characters (e.g. &amp; → &).
 
-import { markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, sameCredit } from './revision-metadata';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -1861,10 +1861,10 @@ function escapeDollars(latex: string): string {
     const ch = latex[at];
     // A change's credit after it, whose % escapes are its name's, not a
     // comment, and which has no $ (see placeRevisionHeaders)
-    const credit = ch === '{' && /(?:\+\+|--|~~)\}$/.test(latex.slice(Math.max(0, at - 3), at)) ? revisionHeaderAt(latex, at) : undefined;
-    if (credit) {
-      escaped += latex.slice(at, credit.end);
-      at = credit.end - 1;
+    const credit = ch === '{' ? creditAfterChangeAt(latex, at) : -1;
+    if (credit !== -1) {
+      escaped += latex.slice(at, credit);
+      at = credit - 1;
       backslashes = 0;
       continue;
     }
@@ -2067,10 +2067,12 @@ function beforeCloser(latex: string): string {
  *  backslash or an even run of them, as \\% has, but not \% */
 export function endsInLatexComment(latex: string): boolean {
   const lineStart = latex.lastIndexOf('\n') + 1;
-  for (let at = latex.indexOf('%', lineStart); at !== -1; at = latex.indexOf('%', at + 1)) {
-    let backslashes = 0;
-    while (at - 1 - backslashes >= lineStart && latex.charCodeAt(at - 1 - backslashes) === 0x5C) backslashes++;
-    if (backslashes % 2 === 0) return true;
+  for (let at = lineStart; at < latex.length; at++) {
+    const char = latex.charCodeAt(at);
+    if (char === 0x5C) at++;
+    else if (char === 0x25) return true;
+    // A change's credit, whose % escapes are its name's
+    else if (char === 0x7B) at = Math.max(at, creditAfterChangeAt(latex, at) - 1);
   }
   return false;
 }

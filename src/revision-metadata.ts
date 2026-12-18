@@ -108,6 +108,13 @@ export function revisionHeaderAt(src: string, start: number): { end: number; met
   return { end: HEADER.lastIndex, metadata: { author, ...(date ? { date } : {}) } };
 }
 
+/** Where the credit at `at`, right after a change's closer, ends, or -1:
+ *  text whose % escapes are a name's, which a LaTeX comment's % isn't */
+export function creditAfterChangeAt(text: string, at: number): number {
+  if (text.charCodeAt(at) !== 0x7B || !/(?:\+\+|--|~~)\}$/.test(text.slice(Math.max(0, at - 3), at))) return -1;
+  return revisionHeaderAt(text, at)?.end ?? -1;
+}
+
 // While a conversion builds its Markdown, a change with a credit carries it
 // right after its opener, in a group between these marks, where the
 // converter's passes over spans see a group of the change's text, as they

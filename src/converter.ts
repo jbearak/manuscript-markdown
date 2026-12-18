@@ -1,5 +1,5 @@
 import { formatLocalIsoMinute } from './local-time';
-import { markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
 
 export { formatLocalIsoMinute };
 
@@ -10400,6 +10400,8 @@ function latexRows(latex: string): string[] {
       const lineEnd = latex.indexOf('\n', i);
       if (lineEnd === -1) break;
       i = lineEnd;
+    } else if (char === 0x7B) { // {, which can start a change's credit, whose % escapes are its name's
+      i = Math.max(i, creditAfterChangeAt(latex, i) - 1);
     } else if (char === 0x5C) { // \
       if (latex.charCodeAt(i + 1) === 0x5C) {
         rows.push(latex.slice(from, i));

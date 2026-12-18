@@ -19986,6 +19986,13 @@ describe('Track changes (CriticMarkup)', () => {
       expect((await convertDocx(again, undefined, { trackedChangeAttribution: true })).markdown).toBe(markdown);
     });
 
+    test('reads a hand-written credit with a reference in it on a cell\'s tracked paragraph mark', async () => {
+      const md = '<table>\n  <tr>\n    <td>\n      <p>c{++</p>\n      <p>++}{@Jo &amp; Kim}e</p>\n    </td>\n  </tr>\n</table>\n';
+      const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
+      expect(xml).toContain('w:author="Jo &amp; Kim"');
+      expect(xml).not.toContain('{@');
+    });
+
     test.each(['Jo &amp;copy; Smith', 'Jo  Kim'])('keeps the credit of a cell\'s tracked paragraph mark by %p', async name => {
       const marked = (text: string, mark: boolean) => '<w:p>' + (mark ? '<w:pPr><w:rPr><w:ins' + attrs.replace(/w:author="[^"]*"/, () => 'w:author="' + name + '"') + '/></w:rPr></w:pPr>' : '') + '<w:r><w:t>' + text + '</w:t></w:r></w:p>';
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(row(['a', 'b']),
