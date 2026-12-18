@@ -315,8 +315,11 @@ function readBlockLists(lines: string[], warnings: string[]): string[] {
     } else if (array) {
       // Its items, each as a value after the key is read, as the inline
       // array reads its own, without those that are empty
+      // A size's comment goes here, before the items join and its commas
+      // or brackets could read as the list's (parseSizeList)
       const values = texts.map(text => key === 'header-font' || key === 'title-font'
-        ? writtenArrayItem(documentText(text)) : unquote(text)).filter(Boolean);
+        ? writtenArrayItem(documentText(text))
+        : SIZE_KEYS.has(key) ? unquote(text).replace(SIZE_COMMENT, '').trim() : unquote(text)).filter(Boolean);
       read.push(values.length > 0 ? key + ': [' + values.join(', ') + ']' : key + ':');
     }
     pushAll(read, itemLines);
@@ -465,6 +468,35 @@ export function parseInlineArray(value: string): string[] {
   }
   return items;
 }
+
+/** A list of sizes, as `header-font-size: 14pt 12pt`: a size has no
+ *  space in it, so spaces separate items as commas do, as in
+ *  table-col-widths. A unit after a space stays with its number (`14 pt`).
+ *  Styles keep commas only, since `bold italic` likely means `bold-italic`,
+ *  and font names can have spaces. */
+export function parseSizeList(value: string): string[] {
+  // No size has a #, so one at the start or after a space begins a comment
+  // (YAML 1.2.2 §6.6): `14pt # 12pt` is one size. A block list's items
+  // come here with theirs removed (readBlockLists).
+  let sizes = value.replace(SIZE_COMMENT, '').trim();
+  // An unclosed bracket, as while `[14, 12` is typed, can't be part of a size.
+  if (!(sizes.startsWith('[') && sizes.endsWith(']'))) sizes = sizes.replace(/^\[/, '');
+  // A lone `pt` goes with the size before it in its item. Splitting with
+  // a lookahead for it backtracked through each space of a long run:
+  // quadratic time.
+  return parseInlineArray(sizes).flatMap(item => {
+    const words: string[] = [];
+    for (const word of item.split(/\s+/)) {
+      if (!word) continue;
+      if (words.length > 0 && word.toLowerCase() === 'pt') words[words.length - 1] += word;
+      else words.push(word);
+    }
+    return words;
+  });
+}
+
+const SIZE_COMMENT = /(^|\s)#.*$/s;
+const SIZE_KEYS: ReadonlySet<string> = new Set(['header-font-size', 'title-font-size']);
 
 // Keep an ambiguous font name in a bracketed list even for one level.
 function writtenArrayItem(item: string | number): string {
@@ -887,7 +919,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
       }
       case 'header-font-size': {
-        const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
+        const arr = parseSizeList(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.headerFontSize = arr;
         break;
       }
@@ -902,7 +934,7 @@ function readFrontmatterLines(lines: string[], warnings: string[]): { metadata: 
         break;
       }
       case 'title-font-size': {
-        const arr = parseInlineArray(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
+        const arr = parseSizeList(value).map(s => parseFloat(s)).filter(n => isFinite(n) && n > 0);
         if (arr.length > 0) metadata.titleFontSize = arr;
         break;
       }
