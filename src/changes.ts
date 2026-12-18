@@ -2,6 +2,7 @@ import type * as vscode from 'vscode';
 import { documentCodeRegions } from './lsp/notes-as-text';
 import { blankCodeRegions, overlapsCodeRegion } from './code-regions';
 import { navigationMatches } from './navigation-matches';
+import { revisionHeaderAt } from './revision-metadata';
 
 // Combined pattern for all Manuscript Markdown syntax in a single regex
 // Using [\s\S]*? to match zero or more characters (including newlines) to support empty patterns
@@ -60,7 +61,12 @@ export function changeCommands({ window, Range, Selection }: Pick<typeof vscode,
 		const ranges: vscode.Range[] = [];
 		// navigationMatches resumes at each match's end, so the ranges are
 		// disjoint and already sorted by start.
-		for (const { start, end } of navigationMatches(combinedPattern, source)) {
+		// A change's credit after it, {@Name (date)}, goes with it, and the
+		// scan goes on past it, as a hand-typed one can hold a ~~ or an ==
+		const withCredit = (start: number, end: number) =>
+			/^\{(?:\+\+|--|~~)/.test(source.slice(start, start + 3)) && /(?:\+\+|--|~~)\}$/.test(source.slice(end - 3, end))
+				? revisionHeaderAt(source, end)?.end ?? end : end;
+		for (const { start, end } of navigationMatches(combinedPattern, source, withCredit)) {
 			if (!overlapsCodeRegion(start, end, codeRegions)) {
 				ranges.push(new Range(document.positionAt(start), document.positionAt(end)));
 			}

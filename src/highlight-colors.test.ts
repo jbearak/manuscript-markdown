@@ -8,6 +8,7 @@ import {
   extractCriticDelimiterRanges,
   extractCommentRanges,
   extractAllDecorationRanges,
+  editorDecorations,
   setDefaultHighlightColor,
   getDefaultHighlightColor,
   resolveMarkdownColor,
@@ -492,5 +493,31 @@ describe('Editor decorations read no highlight that a {==\'s == would close', ()
   ])('reads %s as export does', (_name, text, expected) => {
     expect(highlights(text, extractAllDecorationRanges(text, 'yellow').highlights)).toEqual(expected);
     expect(highlights(text, extractHighlightRanges(text, 'yellow'))).toEqual(expected);
+  });
+});
+
+describe('Change attribution in the editor', () => {
+  const slices = (text: string, ranges: Array<{ start: number; end: number }>) => ranges.map(r => text.slice(r.start, r.end));
+
+  it('dims the attribution after a change and leaves the change its color', () => {
+    const text = 'she {++ add++}{@Jonathan Bearak (2026-12-17 15:21)} became {--old--}{@Jo} {~~18~>24~~}{@Kim (Editor)}.';
+    const all = editorDecorations(text, 'yellow', []);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{@Jonathan Bearak (2026-12-17 15:21)}', '{@Jo}', '{@Kim (Editor)}']);
+    expect(slices(text, all.additions)).toEqual([' add']);
+    expect(slices(text, all.deletions)).toEqual(['old']);
+    expect(slices(text, all.substitutionNew)).toEqual(['24']);
+  });
+
+  it('dims the attribution of a change a format highlight holds, which goes on past it', () => {
+    const text = '==a {++b++}{@Jo} c==';
+    const all = editorDecorations(text, 'yellow', []);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{@Jo}']);
+    expect(slices(text, all.highlights.get('yellow') ?? [])).toEqual([text]);
+  });
+
+  it('dims nothing that export reads as text', () => {
+    const text = '{++a++} {@Jo} {++b++}\\{@Jo} {==c==}{@Jo} {@Jo} `{++d++}{@Jo}`';
+    const code = [{ start: text.indexOf('`'), end: text.length }];
+    expect(editorDecorations(text, 'yellow', code).revisionHeaders).toEqual([]);
   });
 });

@@ -349,7 +349,7 @@ Options:
   --pipe-table-max-line-width <n> Max line width for pipe tables; 0 = always HTML (DOCX→MD, default: 120)
   --grid-table-max-line-width <n> Max line width for grid tables; 0 = always skip grid (DOCX→MD, default: 120)
   --always-use-comment-ids        Always use ID-based comment syntax (DOCX→MD)
-  --tracked-change-attribution    Keep tracked changes' authors and times as {by=...;at=...} (DOCX→MD)
+  --tracked-change-attribution    Keep tracked changes' authors and times as {@Name (date)} (DOCX→MD)
   --blockquote-style <style>      Blockquote style: Quote, IntenseQuote, GitHub (MD→DOCX, default: GitHub)
   --colors <scheme>               Alert color scheme: GitHub, Guttmacher (MD→DOCX, default: Guttmacher)`);
 }

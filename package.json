@@ -1625,7 +1625,7 @@
         "manuscriptMarkdown.trackedChangeAttribution": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "When converting a Word document to Markdown, write each tracked change's author and time as a header inside the change, as in `{++{by=Alex Kim;at=2025-04-01T09:08:07Z}apples++}`, which export restores in Word. Off, changes import without them."
+          "markdownDescription": "When converting a Word document to Markdown, write each tracked change's author and time right after it, as in `{++apples++}{@Alex Kim (2025-04-01 09:08)}`, which export restores in Word. Off, changes import without them."
         },
         "manuscriptMarkdown.citekeyReferencesFromMarkdown": {
           "type": "boolean",

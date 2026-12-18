@@ -1,4 +1,4 @@
-import { revisionHeaderAt, titleHasLiteralHeader, type RevisionMetadata } from './revision-metadata';
+import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
 import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
@@ -1467,7 +1467,8 @@ function defaultRevisionAuthor(options?: MdToDocxOptions): string {
  *  alone gets an empty author. Keep its exact offset and precision. */
 function revisionAttributes(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): string {
   const id = state.commentId++;
-  const date = metadata?.date;
+  // A credit's date is in the paper's timezone, as a comment's is
+  const date = metadata?.date && normalizeToUtcIso(metadata.date, state.timezone);
   const author = metadata?.author || (date ? '' : defaultRevisionAuthor(options));
   if (!metadata?.author && !date) (state.revisionDefaults ??= new Set()).add(id);
   return ' w:id="' + id + '" w:author="' + escapeXmlAttribute(author) + '"'
@@ -3664,15 +3665,18 @@ function titleRunsXml(title: string, rPr: string, state: DocxGenState, options?:
   let xml = '';
   let last = 0;
   for (const change of title.matchAll(TITLE_CHANGE_RE)) {
+    if (change.index < last) continue;
     if (change.index > last) xml += generateRun(title.slice(last, change.index), rPr);
-    const first = change[1] ?? change[2] ?? change[3];
-    const header = revisionHeaderAt(first, 0);
-    const text = first.slice(header?.end ?? (titleHasLiteralHeader(first) ? 1 : 0));
+    const text = change[1] ?? change[2] ?? change[3];
+    const end = change.index + change[0].length;
+    // The credit after it, or a backslash import wrote before text that
+    // would read as one, which a title, taking no escapes, doesn't keep
+    const header = revisionHeaderAt(title, end);
     const deleted = change[1] === undefined ? text : '';
     const inserted = change[1] !== undefined ? text : change[4];
     if (deleted) xml += deletionXml('<w:r>' + rPr + delText(deleted) + '</w:r>', state, header?.metadata, options);
     if (inserted) xml += insertionXml(generateRun(inserted, rPr), state, header?.metadata, options);
-    last = change.index + change[0].length;
+    last = header?.end ?? (title[end] === '\\' && startsWithLiteralHeader(title, end) ? end + 1 : end);
   }
   // A line with no text, as `title:` alone, still gets its empty run
   return last < title.length || !xml ? xml + generateRun(title.slice(last), rPr) : xml;

@@ -885,7 +885,7 @@ function keepRangeMarkers(segments: Token[][], kept: boolean[], reopened: number
 }
 
 function promoteCriticHeadingsRule(state: StateCore): void {
-  if (!/\{(?:\+\+|--)[#{]/.test(state.src)) return;
+  if (!state.src.includes('{++#') && !state.src.includes('{--#')) return;
   const tokens = state.tokens;
   for (let index = 0; index < tokens.length - 2; index++) {
     promoteFullParagraphCriticHeading(tokens, index);

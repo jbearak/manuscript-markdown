@@ -144,7 +144,7 @@ describe('one revision across citations, equations and formatting', () => {
 
   it('keeps the spans of different revisions apart', () => {
     const other: RevisionInfo = { ...added, author: 'B' };
-    expect(render([text('a '), math('t', other)])).toBe('{++a ++}{++{by=B}$t$++}');
+    expect(render([text('a '), math('t', other)])).toBe('{++a ++}{++$t$++}{@B}');
   });
 });
 

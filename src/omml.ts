@@ -3,7 +3,7 @@
 // automatically unescapes XML entities in <m:t> text content, so parsed strings
 // already contain literal characters (e.g. &amp; → &).
 
-import { revisionHeader, revisionHeaderAt } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, sameCredit } from './revision-metadata';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -967,8 +967,9 @@ function isOperand(nodes: XmlNode[], latex: string): boolean {
   // would take time exponential in the depth of changes in n-ary bodies.
   const change = trackedChange(piece);
   if (!change) return true;
+  // past its credit's marks (see placeRevisionHeaders)
   const markup = /^\{(\+\+|--)([\s\S]*)\1\}$/.exec(latex);
-  return markup !== null && isOperand(change.children, markup[2].trim());
+  return markup !== null && isOperand(change.children, markup[2].replace(REVISION_MARKS_RE, '').trim());
 }
 
 /**
@@ -1834,7 +1835,9 @@ export function ommlToLatex(children: XmlNode[], display = false): string {
   partDepth++;
   try {
     const latex = trimPart(ommlChildrenToLatex(children));
-    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex)) : escapeDollars(latex);
+    // Each change's credit after it, and a group after a change with none
+    // that would read as one kept a group (see placeRevisionHeaders)
+    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex)) : escapeDollars(placeRevisionHeaders(latex, 'math'));
   } finally {
     partDepth--;
     if (whole) highlightDepth--;
@@ -1856,6 +1859,15 @@ function escapeDollars(latex: string): string {
   let backslashes = 0;
   for (let at = 0; at < latex.length; at++) {
     const ch = latex[at];
+    // A change's credit after it, whose % escapes are its name's, not a
+    // comment, and which has no $ (see placeRevisionHeaders)
+    const credit = ch === '{' ? creditAfterChangeAt(latex, at) : -1;
+    if (credit !== -1) {
+      escaped += latex.slice(at, credit);
+      at = credit - 1;
+      backslashes = 0;
+      continue;
+    }
     if (ch === '%' && backslashes % 2 === 0) {
       const end = latex.indexOf('\n', at);
       const stop = end === -1 ? latex.length : end;
@@ -2055,10 +2067,12 @@ function beforeCloser(latex: string): string {
  *  backslash or an even run of them, as \\% has, but not \% */
 export function endsInLatexComment(latex: string): boolean {
   const lineStart = latex.lastIndexOf('\n') + 1;
-  for (let at = latex.indexOf('%', lineStart); at !== -1; at = latex.indexOf('%', at + 1)) {
-    let backslashes = 0;
-    while (at - 1 - backslashes >= lineStart && latex.charCodeAt(at - 1 - backslashes) === 0x5C) backslashes++;
-    if (backslashes % 2 === 0) return true;
+  for (let at = lineStart; at < latex.length; at++) {
+    const char = latex.charCodeAt(at);
+    if (char === 0x5C) at++;
+    else if (char === 0x25) return true;
+    // A change's credit, whose % escapes are its name's
+    else if (char === 0x7B) at = Math.max(at, creditAfterChangeAt(latex, at) - 1);
   }
   return false;
 }
@@ -2169,7 +2183,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     let contents: string[];
     const next = trackedChange(children[i + 1]);
     // A substitution needs one author and time, as tryRenderSubstitution in converter.ts requires
-    if (change.type === 'w:del' && next?.type === 'w:ins' && next.author === change.author && next.date === change.date) {
+    if (change.type === 'w:del' && next?.type === 'w:ins' && sameCredit(next, change)) {
       contents = [trackedChangeLatex(change.children), trackedChangeLatex(next.children)];
       i++;
     } else {
@@ -2190,9 +2204,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     if (result.endsInCommand() || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
       result.add('{}');
     }
-    // Without a header, a group that reads as one, as {by=z} in {by=z}^2,
-    // would become one: an empty group before it keeps it LaTeX
-    result.add(markup.slice(0, 3) + (revisionHeader(change) || (revisionHeaderAt(markup, 3) ? '{}' : '')) + markup.slice(3));
+    result.add(markup.slice(0, 3) + markedRevisionHeader(change, true) + markup.slice(3));
     markupEndsInCommand = contents.some(latex => /\\[A-Za-z]+$/.test(latex));
   }
   return result.toString() + (text.lone ? '\\' : '');
