@@ -3,10 +3,10 @@
 // The change's text stays everything between its delimiters, and the credit
 // reads after the words it's for. The date is to the minute in the paper's
 // timezone, as a comment's is (formatLocalIsoMinute, normalizeToUtcIso).
-// A name keeps its letters; braces, pipes, backslashes, line ends, %, and
-// the backticks, dollar signs and angle brackets that could pair with ones
-// before the change are percent-escaped, so the credit can't end early,
-// split a table's cell or end an equation.
+// A name keeps its letters. What would end the credit early, split a
+// table's cell, end an equation, read differently in a cell's HTML, close a
+// span around the change or read as the credit's date is percent-escaped
+// (see encodeName and docs/specification.md).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { formatLocalIsoMinute } from './local-time';
 
