@@ -47,7 +47,7 @@ A change of all of a link that no change around the link can hold goes inside it
 
 ### Revision headers
 
-Import from Word puts the author and timestamp just inside the opening marker of an insertion, deletion or substitution. The preview shows the change without its header.
+With the `trackedChangeAttribution` [setting](configuration.md#docx-conversion) on, import from Word puts the author and timestamp just inside the opening marker of an insertion, deletion or substitution. It is off by default; the CLI turns it on with `--tracked-change-attribution`. Export reads a header either way. The preview shows the change without its header.
 
 ```markdown
 We counted {~~{by=Alex Kim;at=2025-04-01T09:08:07Z}18~>24~~} visits.

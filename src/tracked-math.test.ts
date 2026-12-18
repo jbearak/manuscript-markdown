@@ -15,7 +15,7 @@ async function wordDocx(paragraph: string): Promise<Uint8Array> {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-const imported = async (paragraph: string) => (await convertDocx(await wordDocx(paragraph))).markdown;
+const imported = async (paragraph: string) => (await convertDocx(await wordDocx(paragraph), undefined, { trackedChangeAttribution: true })).markdown;
 
 /** Word's run of `text` in its change `change`, as Word saves one */
 const wordRun = (change: string, id: number, text: string) =>
@@ -93,7 +93,7 @@ describe('a tracked change to an equation, as Word saves it', () => {
     const xml = await zip.file('word/document.xml')!.async('string');
     zip.file('word/document.xml', xml.replace(/<m:oMathPara>[\s\S]*?<\/m:oMathPara>/, () => '<m:oMathPara><m:oMath>'
       + wordAccent(wordRun('del', 2, 'x'), 'del') + '</m:oMath><m:oMath><m:r><m:t>y</m:t></m:r></m:oMath></m:oMathPara>'));
-    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { trackedChangeAttribution: true })).markdown;
     expect(markdown).toBe('$$\n{--{by=Lab}\\hat{x}--}\n$$\n$$\ny\n$$\n');
   });
 
@@ -102,7 +102,7 @@ describe('a tracked change to an equation, as Word saves it', () => {
     const xml = await zip.file('word/document.xml')!.async('string');
     zip.file('word/document.xml', xml.replace(/<m:oMathPara>[\s\S]*?<\/m:oMathPara>/, () => '<m:oMathPara><m:oMath>'
       + wordAccent(wordRun('del', 2, 'x'), 'del') + '</m:oMath><w:del w:id="3" w:author="Lab"><m:oMath><m:r><m:t>y</m:t></m:r></m:oMath></w:del></m:oMathPara>'));
-    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { trackedChangeAttribution: true })).markdown;
     expect(markdown).toContain('\\hat{x}');
     expect(markdown).toContain('y');
     expect(markdown.startsWith('{--')).toBe(true);
@@ -113,7 +113,7 @@ describe('a tracked change to an equation, as Word saves it', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('$$\nq\n$$\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     zip.file('word/document.xml', xml.replace(/<m:oMathPara>[\s\S]*?<\/m:oMathPara>/, () => '<m:oMathPara>' + equations + '</m:oMathPara>'));
-    return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { trackedChangeAttribution: true })).markdown;
   };
   const plain = (text: string) => '<m:oMath><m:r><m:t>' + text + '</m:t></m:r></m:oMath>';
 
@@ -162,6 +162,6 @@ describe('a tracked change to an equation with structures', () => {
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     // No change holds a structure, which Word reads for its runs alone
     expect(xml).not.toMatch(/<w:(?:ins|del) [^>]*>(?:(?!<\/w:(?:ins|del)>).)*<m:(?:acc|f|rad|d|nary|sSub|bar)>/);
-    expect((await convertDocx(docx)).markdown).toBe(md);
+    expect((await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown).toBe(md);
   });
 });

@@ -3,6 +3,8 @@
 // Leave ordinary names and Word's dateTime spelling readable. Quote Markdown
 // punctuation, table pipes, field separators and anything that could end the
 // span (including a name ending in -- before the header's closing brace).
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 export interface RevisionMetadata {
   author?: string;
   date?: string;
@@ -23,7 +25,20 @@ function validTimestamp(value: string): boolean {
   return year > 0 && Number(match[3]) <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][Number(match[2]) - 1];
 }
 
+// Import writes headers only when asked (trackedChangeAttribution). One
+// switch for every place import writes one, as equations do in omml.ts,
+// which a conversion reaches through many awaits. Reading a header, as
+// export and the preview do, is the same either way, and so is quoting
+// text that would read as one.
+const attribution = new AsyncLocalStorage<boolean>();
+
+/** `convert` writing a header for each change only if `on` */
+export function withRevisionHeaders<T>(on: boolean, convert: () => Promise<T>): Promise<T> {
+  return attribution.run(on, convert);
+}
+
 export function revisionHeader(revision?: RevisionMetadata): string {
+  if (attribution.getStore() === false) return '';
   if (!revision?.author && !revision?.date) return '';
   const fields = [];
   if (revision.author) fields.push('by=' + field(revision.author));

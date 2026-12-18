@@ -15,8 +15,10 @@ async function exported(markdown: string, authorName = 'Alex Kim') {
   return { docx, zip, xml };
 }
 
-async function body(docx: Uint8Array) {
-  return (await convertDocx(docx)).markdown.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+const attributed = { trackedChangeAttribution: true };
+
+async function body(docx: Uint8Array, options: { trackedChangeAttribution?: boolean } = attributed) {
+  return (await convertDocx(docx, undefined, options)).markdown.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
 }
 
 test('Word revisions stay with the changed words through editing and repeated exports', async () => {
@@ -93,7 +95,7 @@ test('a title carries the same headers as the body', async () => {
   const md = '---\ntitle: A {~~' + by + 'draft~>paper~~} {++now++}\n---\n\nText.';
   const { docx, xml } = await exported(md);
   expect(xml.match(/w:date="/g)).toHaveLength(2);
-  expect((await convertDocx(docx)).markdown.trim()).toBe(md);
+  expect((await convertDocx(docx, undefined, attributed)).markdown.trim()).toBe(md);
 });
 
 test('preview shows only the text of a change in every view, leaving comments alone', () => {
@@ -136,4 +138,18 @@ test('a replacement equation never inherits one contributor’s name for a mixed
     expect(warnings.join(' ')).toContain('different revision details');
     expect(await body(docx)).toBe('${~~a  b~>a^2 x b~~}$');
   }
+});
+
+test('import writes headers only when asked, still quoting text that would read as one', async () => {
+  const md = '---\ntitle: A {~~' + by + 'draft~>paper~~}\n---\n\n# {++{by=Jo}Heading++}\n\n'
+    + 'We met {++{by=Jo}weekly++}{--{at=2025-04-01T10:15:00+02:00}daily--} and {~~' + by + '18~>24~~}, '
+    + '$x{++{by=A}y++}$ and {++{by=Jo}{by=Ann}literal++}.\n\n| A |\n| --- |\n| {++{by=A}x++} |';
+  const { docx } = await exported(md, 'Editor');
+  const plain = (await convertDocx(docx)).markdown;
+  expect(plain).not.toMatch(/\{(?:by|at)=(?!Ann)/);
+  expect(plain).toContain('title: A {~~draft~>paper~~}');
+  expect(plain).toContain('# {++Heading++}');
+  expect(plain).toContain('We met {++weekly++}{--daily--} and {~~18~>24~~}, $x{++y++}$ and {++\\{by=Ann}literal++}.');
+  expect(plain).toContain('| {++x++} |');
+  expect((await convertDocx(docx, undefined, attributed)).markdown).toBe(md + '\n');
 });

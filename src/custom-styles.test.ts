@@ -1005,11 +1005,11 @@ describe('Custom Styles — Notes and comments', () => {
     // As the body's: the break ends the paragraph's text, in its block
     const header = '{by=x;at=2026-01-01T00:00:00Z}';
     const mark = kind === 'ins' ? '{++' + header + '\n    \n    ++}' : '{--' + header + '\n    \n    --}';
-    const { markdown } = await convertDocx(docx);
+    const { markdown } = await convertDocx(docx, undefined, { trackedChangeAttribution: true });
     expect(markdown).toBe(head + 'Text.[^1]\n\n[^1]: <!-- style: box -->\n\n    A' + mark + '\n\n    <!-- /style -->\n\n    B\n');
     const again = await convertMdToDocx(markdown);
     expect(await partParagraphs(again.docx)).toEqual(['MsCustomBox: A', 'FootnoteText:B']);
-    expect((await convertDocx(again.docx)).markdown).toBe(markdown);
+    expect((await convertDocx(again.docx, undefined, { trackedChangeAttribution: true })).markdown).toBe(markdown);
   });
 });
 

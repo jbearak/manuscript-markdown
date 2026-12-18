@@ -1622,6 +1622,11 @@
           "default": false,
           "description": "Always use ID-based comment syntax ({#id}...{/id}{#id>>...<<}) even for non-overlapping comments during DOCX to Markdown conversion"
         },
+        "manuscriptMarkdown.trackedChangeAttribution": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "When converting a Word document to Markdown, write each tracked change's author and time as a header inside the change, as in `{++{by=Alex Kim;at=2025-04-01T09:08:07Z}apples++}`, which export restores in Word. Off, changes import without them."
+        },
         "manuscriptMarkdown.citekeyReferencesFromMarkdown": {
           "type": "boolean",
           "default": false,
