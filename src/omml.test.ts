@@ -782,49 +782,49 @@ describe('Tracked changes inside an equation', () => {
   const del = (...children: any[]) => ({ 'w:del': children, ':@': { '@_w:author': 'A' } });
 
   it('reads w:ins and w:del as CriticMarkup instead of dropping their runs', () => {
-    expect(ommlToLatex([makeRun('a'), ins(makeRun('b')), makeRun('c')])).toBe('a{++{by=A}b++}c');
-    expect(ommlToLatex([makeRun('a'), del(makeRun('b')), makeRun('c')])).toBe('a{--{by=A}b--}c');
-    expect(ommlToLatex([makeRun('('), ins(makeRun('b')), makeRun(')')])).toBe('({++{by=A}b++})');
+    expect(ommlToLatex([makeRun('a'), ins(makeRun('b')), makeRun('c')])).toBe('a{++b++}{@A}c');
+    expect(ommlToLatex([makeRun('a'), del(makeRun('b')), makeRun('c')])).toBe('a{--b--}{@A}c');
+    expect(ommlToLatex([makeRun('('), ins(makeRun('b')), makeRun(')')])).toBe('({++b++}{@A})');
   });
 
   it('keeps the spacing around tracked runs and separates a command from them', () => {
-    expect(ommlToLatex([makeRun('a '), ins(makeRun('b')), makeRun(' c')])).toBe('a {++{by=A}b++} c');
+    expect(ommlToLatex([makeRun('a '), ins(makeRun('b')), makeRun(' c')])).toBe('a {++b++}{@A} c');
     // \quad is an em space in Word, which comes back as the character
-    expect(ommlToLatex([makeRun('a\u2003'), ins(makeRun('b')), makeRun('c')])).toBe('a\u2003{++{by=A}b++}c');
+    expect(ommlToLatex([makeRun('a\u2003'), ins(makeRun('b')), makeRun('c')])).toBe('a\u2003{++b++}{@A}c');
     // Accepting or rejecting the change would otherwise run the command into
     // a letter. {} keeps them apart; a space would export as a space.
     const alpha = makeRun('\u03B1');
-    expect(ommlToLatex([alpha, ins(makeRun('x'))])).toBe('\\alpha{}{++{by=A}x++}');
-    expect(ommlToLatex([ins(alpha), makeRun('x')])).toBe('{++{by=A}\\alpha++}{}x');
-    expect(ommlToLatex([alpha, del(makeRun('b')), makeRun('x')])).toBe('\\alpha{}{--{by=A}b--}x');
+    expect(ommlToLatex([alpha, ins(makeRun('x'))])).toBe('\\alpha{}{++x++}{@A}');
+    expect(ommlToLatex([ins(alpha), makeRun('x')])).toBe('{++\\alpha++}{@A}{}x');
+    expect(ommlToLatex([alpha, del(makeRun('b')), makeRun('x')])).toBe('\\alpha{}{--b--}{@A}x');
     // Likewise after a \left or \right delimiter
     const angle = { 'm:d': [
       { 'm:dPr': [{ 'm:begChr': [], ':@': { '@_m:val': '\u27E8' } }, { 'm:endChr': [], ':@': { '@_m:val': '\u27E9' } }] },
       { 'm:e': [makeRun('x')] },
     ] };
-    expect(ommlToLatex([angle, ins(makeRun('y'))])).toBe('\\left\\langle{}x\\right\\rangle{}{++{by=A}y++}');
-    expect(ommlToLatex([ins(angle), makeRun('y')])).toBe('{++{by=A}\\left\\langle{}x\\right\\rangle++}{}y');
+    expect(ommlToLatex([angle, ins(makeRun('y'))])).toBe('\\left\\langle{}x\\right\\rangle{}{++y++}{@A}');
+    expect(ommlToLatex([ins(angle), makeRun('y')])).toBe('{++\\left\\langle{}x\\right\\rangle++}{@A}{}y');
   });
 
   it('keeps a tracked change that is only a space', () => {
-    expect(ommlToLatex([makeRun('a'), ins(makeRun('\u2003')), makeRun('b')])).toBe('a{++{by=A}\u2003++}b');
-    expect(ommlToLatex([makeRun('a'), del(makeRun('\u2009')), makeRun('b')])).toBe('a{--{by=A}\u2009--}b');
+    expect(ommlToLatex([makeRun('a'), ins(makeRun('\u2003')), makeRun('b')])).toBe('a{++\u2003++}{@A}b');
+    expect(ommlToLatex([makeRun('a'), del(makeRun('\u2009')), makeRun('b')])).toBe('a{--\u2009--}{@A}b');
   });
 
   it('reads a deletion followed by an insertion as a substitution', () => {
-    expect(ommlToLatex([makeRun('a'), del(makeRun('b')), ins(makeRun('d')), makeRun('c')])).toBe('a{~~{by=A}b~>d~~}c');
+    expect(ommlToLatex([makeRun('a'), del(makeRun('b')), ins(makeRun('d')), makeRun('c')])).toBe('a{~~b~>d~~}{@A}c');
   });
 
   it('keeps a deletion and an insertion by different authors apart', () => {
     const insBy = (author: string, ...children: any[]) => ({ 'w:ins': children, ':@': { '@_w:author': author } });
-    expect(ommlToLatex([makeRun('a'), del(makeRun('b')), insBy('B', makeRun('d'))])).toBe('a{--{by=A}b--}{++{by=B}d++}');
+    expect(ommlToLatex([makeRun('a'), del(makeRun('b')), insBy('B', makeRun('d'))])).toBe('a{--b--}{@A}{++d++}{@B}');
   });
 
   it('reads tracked structures and tracked runs inside them', () => {
     const frac = { 'm:f': [{ 'm:num': [makeRun('1')] }, { 'm:den': [makeRun('2')] }] };
-    expect(ommlToLatex([makeRun('x'), ins(frac)])).toBe('x{++{by=A}\\frac{1}{2}++}');
+    expect(ommlToLatex([makeRun('x'), ins(frac)])).toBe('x{++\\frac{1}{2}++}{@A}');
     const sup = { 'm:sSup': [{ 'm:e': [makeRun('x')] }, { 'm:sup': [ins(makeRun('2'))] }] };
-    expect(ommlToLatex([sup])).toBe('x^{{++{by=A}2++}}');
+    expect(ommlToLatex([sup])).toBe('x^{{++2++}{@A}}');
   });
 });
 

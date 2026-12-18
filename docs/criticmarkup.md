@@ -45,20 +45,20 @@ Import from DOCX writes a change this way when its text holds the change's own c
 
 A change of all of a link that no change around the link can hold goes inside it, a change for each of the link's runs, or each piece of its code: `` [{~~`--}`~>~~}{--*~>*--}](https://example.com) ``.
 
-### Revision headers
+### Change attribution
 
-With the `trackedChangeAttribution` [setting](configuration.md#docx-conversion) on, import from Word puts the author and timestamp just inside the opening marker of an insertion, deletion or substitution. It is off by default; the CLI turns it on with `--tracked-change-attribution`. Export reads a header either way. The preview shows the change without its header.
+With the `trackedChangeAttribution` [setting](configuration.md#docx-conversion) on, import from Word writes who made each insertion, deletion or substitution, and when, right after it. The format matches a comment's attribution: `{@Name (yyyy-mm-dd hh:mm)}`. The setting is off by default; the CLI turns it on with `--tracked-change-attribution`. Export reads attribution either way. The editor dims it, and the preview hides it.
 
 ```markdown
-We counted {~~{by=Alex Kim;at=2025-04-01T09:08:07Z}18~>24~~} visits.
-We met {++{by=Jo}weekly++}{--{at=2025-04-01T10:15:00+02:00}daily--}.
+We counted {~~18~>24~~}{@Alex Kim (2025-04-01 09:08)} visits.
+We met {++weekly++}{@Jo}{--daily--}.
 ```
 
-Keep the header with the words when you move or edit a suggestion. One header applies to both sides of a substitution. Word edits with different names or times stay separate. To accept the first example by hand, replace the entire substitution with `24`. To keep the suggestion but remove its attribution, use `{~~18~>24~~}`.
+Attribution goes right after the closing marker, with no space. Keep it with the change when you move a suggestion. One attribution covers both sides of a substitution. Changes by different people, or made in different minutes, stay separate. To accept the first example by hand, replace the substitution and its attribution with `24`. To keep the suggestion without its attribution, delete `{@…}`.
 
-Both fields are optional. Use an ISO timestamp with seconds, such as `2025-04-01T09:08:07Z`. Export keeps the offset and fractional seconds. A header with an invalid timestamp stays text. Import percent-encodes punctuation that could interfere with Markdown, such as `%7C` for a pipe and `%3B` for a semicolon. To start a change with the literal text `{by=Jo}`, escape the opening brace as `{++\{by=Jo}weekly++}`.
+The date is optional and, as in comments, is in the document's `timezone` (see [frontmatter](specification.md#yaml-frontmatter)). Export writes it to Word to the minute. Import percent-encodes characters that could end the attribution or interfere with Markdown, such as `%7C` for a pipe and `%7D` for a closing brace. A name can contain a parenthesized group that isn't a date, as in `{@Kim (Editor)}`. To write the literal text `{@Jo}` right after a change, escape the opening brace: `{++weekly++}\{@Jo}`.
 
-For a change with no header, export uses the configured author or `Unknown` and adds no date. The document’s custom properties identify the revisions that used this default, so importing the exported document leaves these changes plain. A new Word change by the same author keeps its name.
+For a change with no attribution, export uses the configured author or `Unknown` and adds no date. The document’s custom properties identify the revisions that used this default, so importing the exported document leaves these changes plain. A new Word change by the same author keeps its name.
 
 Some edits to an equation’s structure require replacing the whole equation in Word. Each side of that replacement can have only one author and time. If a side combines changes with different details, export warns you and uses the export author with no date for that side.
 

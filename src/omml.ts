@@ -3,7 +3,7 @@
 // automatically unescapes XML entities in <m:t> text content, so parsed strings
 // already contain literal characters (e.g. &amp; → &).
 
-import { revisionHeader, revisionHeaderAt } from './revision-metadata';
+import { markedRevisionHeader, placeRevisionHeaders, sameCredit } from './revision-metadata';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -1834,7 +1834,9 @@ export function ommlToLatex(children: XmlNode[], display = false): string {
   partDepth++;
   try {
     const latex = trimPart(ommlChildrenToLatex(children));
-    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex)) : escapeDollars(latex);
+    // Each change's credit after it, and a group after a change with none
+    // that would read as one kept a group (see placeRevisionHeaders)
+    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex)) : escapeDollars(placeRevisionHeaders(latex, 'math'));
   } finally {
     partDepth--;
     if (whole) highlightDepth--;
@@ -2169,7 +2171,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     let contents: string[];
     const next = trackedChange(children[i + 1]);
     // A substitution needs one author and time, as tryRenderSubstitution in converter.ts requires
-    if (change.type === 'w:del' && next?.type === 'w:ins' && next.author === change.author && next.date === change.date) {
+    if (change.type === 'w:del' && next?.type === 'w:ins' && sameCredit(next, change)) {
       contents = [trackedChangeLatex(change.children), trackedChangeLatex(next.children)];
       i++;
     } else {
@@ -2190,9 +2192,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     if (result.endsInCommand() || (markupEndsInCommand && contents.some(latex => /^[A-Za-z]/.test(latex)))) {
       result.add('{}');
     }
-    // Without a header, a group that reads as one, as {by=z} in {by=z}^2,
-    // would become one: an empty group before it keeps it LaTeX
-    result.add(markup.slice(0, 3) + (revisionHeader(change) || (revisionHeaderAt(markup, 3) ? '{}' : '')) + markup.slice(3));
+    result.add(markup.slice(0, 3) + markedRevisionHeader(change, true) + markup.slice(3));
     markupEndsInCommand = contents.some(latex => /\\[A-Za-z]+$/.test(latex));
   }
   return result.toString() + (text.lone ? '\\' : '');

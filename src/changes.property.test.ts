@@ -152,3 +152,10 @@ test('a reviewer quoting backticks cannot hide an intervening edit or reference'
 	expect(getCompletionContextAtOffset(text, offset)?.prefix).toBe('fig-');
 	expect(getCrossRefCompletionContext(text, offset)?.prefix).toBe('fig-');
 });
+
+test('Next Change selects a change with its attribution after it', () => {
+	const text = 'a {++b++}{@Jo (2025-04-01 09:08)} c {~~d~>e~~}{@Kim} {==f==}{@Jo} {++g++} {@Jo}';
+	const { matches } = open(text, 'file:///credits.md');
+	expect(matches().map(range => text.slice(range.start.offset, range.end.offset)))
+		.toEqual(['{++b++}{@Jo (2025-04-01 09:08)}', '{~~d~>e~~}{@Kim}', '{==f==}', '{++g++}']);
+});

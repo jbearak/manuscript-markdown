@@ -427,14 +427,13 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
   const [before, after] = [runs[i - 1], runs[i + 1]];
   if (runs[i]?.type !== 'paragraph' || before?.type !== 'text' || after?.type !== 'text' || before.code || after.code
     || preformattedRuns.has(before) || preformattedRuns.has(after)) return undefined;
-  const start = before.text.lastIndexOf('{');
-  const header = revisionHeaderAt(before.text, start);
-  const suffix = header?.end === before.text.length ? before.text.slice(start) : '';
-  for (const [open, closer, type] of CELL_MARK_SPANS) {
-    const opener = open + suffix;
+  for (const [opener, close, type] of CELL_MARK_SPANS) {
+    // The mark's credit, after its closer
+    const header = after.text.startsWith(close) ? revisionHeaderAt(after.text, close.length) : undefined;
+    const closer = header ? after.text.slice(0, header.end) : close;
     if (before.text.endsWith(opener) && after.text.startsWith(closer)
         && (before.html ?? before.text).endsWith(opener) && (after.html ?? after.text).startsWith(closer)) {
-      return { opener, closer, type, metadata: suffix ? header?.metadata : undefined };
+      return { opener, closer, type, metadata: header?.metadata };
     }
   }
 }

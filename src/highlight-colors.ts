@@ -2,6 +2,7 @@ import { criticCloserSearch, type CriticCloserSearch } from './critic-markup';
 import { blankCodeRegions, overlapsCodeRegion, type CodeRegion } from './code-regions';
 import { isEscapedAt } from './math-delimiters';
 import { pushAll } from './arrays';
+import { revisionHeaderAt } from './revision-metadata';
 
 // --- Implementation notes ---
 // - ==text=={color} is unambiguous with CriticMarkup {==text==} (brace is before ==, not after)
@@ -465,6 +466,8 @@ export interface AllDecorationRanges {
   substitutionNew: Array<{ start: number; end: number }>;
   highlightDelimiters: Array<{ start: number; end: number }>;
   commentDelimiters: Array<{ start: number; end: number }>;
+  /** A change's credit after it, {@Name (date)}, dimmed as a comment's text is */
+  revisionHeaders: Array<{ start: number; end: number }>;
 }
 
 export function extractAllDecorationRanges(text: string, defaultColor: string): AllDecorationRanges {
@@ -483,6 +486,15 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
   const substitutionNew: Array<{ start: number; end: number }> = [];
   const highlightDelimiters: Array<{ start: number; end: number }> = [];
   const commentDelimiters: Array<{ start: number; end: number }> = [];
+  const revisionHeaders: Array<{ start: number; end: number }> = [];
+  // Past a change that ends at `end`, and its credit, if one follows, as
+  // export and the preview read it (criticSpanAt)
+  const pastCredit = (end: number): number => {
+    const header = revisionHeaderAt(text, end);
+    if (!header) return end;
+    revisionHeaders.push({ start: end, end: header.end });
+    return header.end;
+  };
 
   // A comment's text, and the delimiters of the replies in it
   const pushComment = (contentStart: number, close: number) => {
@@ -624,7 +636,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           // Scan content for nested format and critic highlights
           scanFormatHighlights(i + 3, ci);
           scanCriticHighlights(i + 3, ci);
-          i = ci + 3; continue;
+          i = pastCredit(ci + 3); continue;
         }
       } else if (c2 === 0x2D && c3 === 0x2D) { // {--
         const ci = closers.next('--}', i + 3);
@@ -635,7 +647,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           // Scan content for nested format and critic highlights
           scanFormatHighlights(i + 3, ci);
           scanCriticHighlights(i + 3, ci);
-          i = ci + 3; continue;
+          i = pastCredit(ci + 3); continue;
         }
       } else if (c2 === 0x7E && c3 === 0x7E) { // {~~
         const ci = closers.next('~~}', i + 3);
@@ -655,7 +667,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           scanFormatHighlights(i + 3, ci);
           if (cai === -1) scanCriticHighlights(i + 3, ci);
           else { scanCriticHighlights(i + 3, i + 3 + cai); scanCriticHighlights(i + 3 + cai + 2, ci); }
-          i = ci + 3; continue;
+          i = pastCredit(ci + 3); continue;
         }
       } else if (c2 === 0x3E && c3 === 0x3E) { // {>>
         const ci = closers.matching(i + 3);
@@ -717,6 +729,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
         const snapSubNew = substitutionNew.length;
         const snapHlDelim = highlightDelimiters.length;
         const snapCmDelim = commentDelimiters.length;
+        const snapHeaders = revisionHeaders.length;
         const snapHighlightSizes = new Map<string, number>();
         for (const [key, arr] of highlights) snapHighlightSizes.set(key, arr.length);
 
@@ -770,7 +783,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
                 additionDelimiters.push({ start: ci, end: ci + 3 });
                 scanFormatHighlights(k + 3, ci);
                 scanCriticHighlights(k + 3, ci);
-                hasContent = true; k = ci + 3; continue;
+                hasContent = true; k = pastCredit(ci + 3); continue;
               }
             } else if (d2 === 0x2D && d3 === 0x2D) { // {--
               const ci = closers.next('--}', k + 3);
@@ -780,7 +793,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
                 deletionDelimiters.push({ start: ci, end: ci + 3 });
                 scanFormatHighlights(k + 3, ci);
                 scanCriticHighlights(k + 3, ci);
-                hasContent = true; k = ci + 3; continue;
+                hasContent = true; k = pastCredit(ci + 3); continue;
               }
             } else if (d2 === 0x7E && d3 === 0x7E) { // {~~
               const ci = closers.next('~~}', k + 3);
@@ -799,7 +812,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
                 scanFormatHighlights(k + 3, ci);
                 if (cai === -1) scanCriticHighlights(k + 3, ci);
                 else { scanCriticHighlights(k + 3, k + 3 + cai); scanCriticHighlights(k + 3 + cai + 2, ci); }
-                hasContent = true; k = ci + 3; continue;
+                hasContent = true; k = pastCredit(ci + 3); continue;
               }
             }
           }
@@ -856,6 +869,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
         substitutionNew.length = snapSubNew;
         highlightDelimiters.length = snapHlDelim;
         commentDelimiters.length = snapCmDelim;
+        revisionHeaders.length = snapHeaders;
         for (const [key, arr] of highlights) {
           const snap = snapHighlightSizes.get(key);
           if (snap !== undefined) arr.length = snap;
@@ -876,7 +890,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
     highlights, comments, additions, deletions,
     additionDelimiters, deletionDelimiters, substitutionDelimiters,
     substitutionOld, substitutionNew,
-    highlightDelimiters, commentDelimiters,
+    highlightDelimiters, commentDelimiters, revisionHeaders,
   };
 }
 
@@ -899,7 +913,7 @@ export function dropRangesInCode(all: AllDecorationRanges, codeRegions: readonly
     }
   }
   for (const ranges of [all.comments, all.additions, all.deletions, all.additionDelimiters, all.deletionDelimiters,
-    all.substitutionDelimiters, all.substitutionOld, all.substitutionNew, all.highlightDelimiters, all.commentDelimiters]) {
+    all.substitutionDelimiters, all.substitutionOld, all.substitutionNew, all.highlightDelimiters, all.commentDelimiters, all.revisionHeaders]) {
     let kept = 0;
     for (const range of ranges) if (keep(range)) ranges[kept++] = range;
     ranges.length = kept;

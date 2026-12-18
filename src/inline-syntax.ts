@@ -17,7 +17,7 @@ type InlineState = Pick<StateInline, 'src' | 'posMax'>;
 /** A CriticMarkup span, a comment range's marker or a comment's body with
  *  an ID. Offsets are in the state's text; `contentStart` to `contentEnd`
  *  is the text between the span's opener and closer, and `end` is just
- *  past its closer. */
+ *  past its closer, or past a change's credit right after it. */
 export type CriticSpan =
   | { kind: 'addition' | 'deletion' | 'highlight'; metadata?: RevisionMetadata; contentStart: number; contentEnd: number; end: number }
   /** `separator` is where the first ~> is, which splits the old text from the new */
@@ -72,16 +72,16 @@ export function criticSpanAt(state: InlineState, start: number): CriticSpan | un
   const closers = criticCloserSearchOf(state);
   const marker = src.slice(start + 1, start + 3);
   const closed = (closerAt: number) => closerAt !== -1 && closerAt + 3 <= max;
+  // A change's credit, {@Name (date)} right after its closer, is part of it
   const change = (contentEnd: number) => {
-    const header = marker === '==' ? undefined : revisionHeaderAt(src, start + 3);
-    return header && header.end <= contentEnd
-      ? { contentStart: header.end, metadata: header.metadata } : { contentStart: start + 3 };
+    const header = marker === '==' ? undefined : revisionHeaderAt(src, contentEnd + 3);
+    return header && header.end <= max ? { end: header.end, metadata: header.metadata } : { end: contentEnd + 3 };
   };
   if (marker === '++' || marker === '--' || marker === '==') {
     const contentEnd = closers.next(marker + '}', start + 3);
     if (!closed(contentEnd)) return undefined;
     const kind = marker === '++' ? 'addition' : marker === '--' ? 'deletion' : 'highlight';
-    return { kind, ...change(contentEnd), contentEnd, end: contentEnd + 3 };
+    return { kind, contentStart: start + 3, contentEnd, ...change(contentEnd) };
   }
   if (marker === '~~') {
     const contentEnd = closers.next('~~}', start + 3);
@@ -89,7 +89,7 @@ export function criticSpanAt(state: InlineState, start: number): CriticSpan | un
     // Only CriticMarkup with a ~> in it, before its closer
     const separator = closers.next('~>', start + 3);
     if (separator === -1 || separator >= contentEnd) return undefined;
-    return { kind: 'substitution', ...change(separator), separator, contentEnd, end: contentEnd + 3 };
+    return { kind: 'substitution', contentStart: start + 3, separator, contentEnd, ...change(contentEnd) };
   }
   if (marker === '>>') {
     const contentEnd = closers.matching(start + 3);

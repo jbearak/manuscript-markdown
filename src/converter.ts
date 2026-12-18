@@ -1,4 +1,12 @@
-import { revisionHeader, revisionHeaderAt, titleHasLiteralHeader, withRevisionHeaders } from './revision-metadata';
+import { formatLocalIsoMinute } from './local-time';
+import { markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
+
+export { formatLocalIsoMinute };
+
+/** A cell's width as written, where a change's credit, between the marks
+ *  it has until placeRevisionHeaders moves it after the change in the same
+ *  cell, counts as its text but the marks don't */
+const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(REVISION_MARKS_RE, credit => credit.slice(2, -2)));
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -21,7 +29,7 @@ import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from '
 import { footnoteRefAt } from './inline-syntax';
 import { criticPayloadRanges } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
-import { getDisplayWidth, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
+import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
@@ -1310,7 +1318,8 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
       // next isn't known, it's escaped, and so where only spaces follow it
       // and nothing after them, which the block's end trims, so that the
       // text reads back the same each time
-      if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/)/.test(text.slice(i + 1, i + 3))
+      // A {@ would start a change's credit after one
+      if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/|@)/.test(text.slice(i + 1, i + 3))
         || /^[ \t]+$/.test(text.slice(i + 1)) && (!after || after.blank)) escaped.add(i);
     } else if (c === '<') {
       // An HTML comment, which export hides, or an autolink
@@ -5906,7 +5915,9 @@ function commentBlocks(segment: ContentItem[], from: number, end: number): { tex
  *  where a comment ends in --->, which inline Markdown reads on to the next
  *  -->, as reading many of those would take time in the square of their
  *  number */
-function readsAsWord(markdown: string, items: ContentItem[]): boolean {
+function readsAsWord(written: string, items: ContentItem[]): boolean {
+  // With each change's credit where export reads it
+  const markdown = placeRevisionHeaders(written);
   if (markdown.includes('--->')) return false;
   let hidden = '';
   let shown = '';
@@ -10215,7 +10226,7 @@ function formattingEquals(a: RunFormatting, b: RunFormatting): boolean {
 function revisionsEqual(a: RevisionInfo | undefined, b: RevisionInfo | undefined): boolean {
   if (!a && !b) return true;
   if (!a || !b) return false;
-  return a.type === b.type && a.author === b.author && a.date === b.date;
+  return a.type === b.type && sameCredit(a, b);
 }
 
 // Avoid literal '$$' — tool text-replacement corrupts '$' in replacement
@@ -10401,10 +10412,16 @@ function latexRows(latex: string): string[] {
   return rows;
 }
 
-// Quoting a literal header is necessary only at the start of an
-// unattributed change. An ordinary {by=...} elsewhere stays as written.
-function revisionPrefix(rev: RevisionInfo | undefined, text: string): string {
-  return revisionHeader(rev) || (revisionHeaderAt(text, 0) ? '\\' : '');
+/** A table cell's rendered Markdown with each change's credit after it,
+ *  where its width is measured: a change ends in the cell it starts in */
+function cellSegment<T extends { text: string }>(rendered: T): T {
+  return { ...rendered, text: placeRevisionHeaders(rendered.text) };
+}
+
+// A change's credit, which goes after its closer once the Markdown is whole
+// (see placeRevisionHeaders)
+function revisionPrefix(rev: RevisionInfo | undefined, _text: string): string {
+  return markedRevisionHeader(rev);
 }
 
 /** `text` in a span of `rev`. Text with the span's closer in it, as code,
@@ -11685,7 +11702,7 @@ function renderSubstitutionRun(
   if (known && known.end === end && known.from < start && start < known.to) return undefined;
   const side = (item: ContentItem | undefined, type: RevisionInfo['type']): item is SubstitutionItem =>
     isSubstitutionItem(item)
-    && item.revision?.type === type && item.revision.author === revision.author && item.revision.date === revision.date
+    && item.revision?.type === type && sameCredit(item.revision, revision)
     && eligible(item);
   // One side's items, with highlight groups in one highlight, and where
   // each item's or group's Markdown starts in it (`starts`)
@@ -12753,7 +12770,7 @@ function linkGroup(
     if (revision?.type === 'deletion' && k >= triedUntil) {
       // Not a picture, which no substitution holds, as outside a link
       const side = (j: number, type: RevisionInfo['type']) => j < items.length && items[j].type === 'text' && items[j].revision?.type === type
-        && items[j].revision!.author === revision.author && items[j].revision!.date === revision.date;
+        && sameCredit(items[j].revision!, revision);
       let additions = k;
       while (side(additions, 'deletion')) additions++;
       let sideEnd = additions;
@@ -12930,8 +12947,7 @@ function renderInlineRange(
       const next = segment[i + 1];
       if (isSubstitutionItem(next) &&
           next.revision?.type === 'addition' &&
-          next.revision.author === item.revision.author &&
-          next.revision.date === item.revision.date &&
+          sameCredit(next.revision, item.revision) &&
           next.commentIds.size === 0 &&
           pairStandsAlone(segment, i, eligible)) {
 
@@ -13349,8 +13365,7 @@ function renderInlineRangeWithIds(
       const next = segment[i + 1];
       if (isSubstitutionItem(next) &&
           next.revision?.type === 'addition' &&
-          next.revision.author === item.revision.author &&
-          next.revision.date === item.revision.date &&
+          sameCredit(next.revision, item.revision) &&
           commentSetsEqual(item.commentIds, prevCommentIds) &&
           commentSetsEqual(next.commentIds, prevCommentIds) &&
           pairStandsAlone(segment, i, eligible)) {
@@ -13874,7 +13889,7 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
       for (let k = 0; k + 1 < paragraphs.length; k++) {
         const mark = cell.marks?.[k];
         if (!mark) continue;
-        paragraphs[k] += (mark.type === 'addition' ? '{++' : '{--') + revisionHeader(mark);
+        paragraphs[k] += (mark.type === 'addition' ? '{++' : '{--') + markedRevisionHeader(mark);
         paragraphs[k + 1] = (mark.type === 'addition' ? '++}' : '--}') + paragraphs[k + 1];
       }
       for (const html of paragraphs) lines.push(i3 + '<p>' + html + '</p>');
@@ -14124,7 +14139,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
         // Its line breaks at its end too, which renderInlineSegment drops
         // for a grid table's, as a cell of one line holds them as Word's
         const cellItems = joinSplitComments(mergeConsecutiveRuns(withoutHiddenCommentSpace(items)), !!renderOpts?.htmlCells);
-        const r = renderInlineRange(cellItems, 0, comments, { cell: true }, ranges.renderOpts);
+        const r = cellSegment(renderInlineRange(cellItems, 0, comments, { cell: true }, ranges.renderOpts));
         // A line break, which a cell's one line can't hold, as <br>, which a
         // cell reads as one, but not a line end in code, an equation or a
         // comment, which isn't one
@@ -14377,7 +14392,7 @@ function tryRenderGridTable(
                 : item)
           : para;
         const cellItems = mergeConsecutiveRuns(withoutHiddenCommentSpace(items));
-        const r = renderInlineSegment(cellItems, comments, ranges.renderOpts, { cell: true });
+        const r = cellSegment(renderInlineSegment(cellItems, comments, ranges.renderOpts, { cell: true }));
         // Split on newlines within a paragraph (e.g. hard breaks).
         // Strip the backslash of the break that ends each line but the last —
         // grid table cells treat bare newlines as hard breaks, so the
@@ -17141,7 +17156,7 @@ function joinSpansAtTrackedBreaks(text: string, marks: TrackedBreakMarks): strin
   // its span
   const markdown = text.replace(new RegExp('(' + marks.end + '|' + marks.alone + '(?:\\n[> \\t]*){2,})((?:--|\\+\\+)\\})([ \\t]+)(?=\\n|$)', 'g'),
     (_m, mark: string, closer: string, whitespace: string) => mark + closer + whitespace.replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;'));
-  const header = '(?:\\{(?:by|at)=[^{}\\n]+\\})?';
+  const header = '(?:\\{\\u0010[^\\u0012]*\\u0012\\})?';
   const boundary = '(?:(?:\\+\\+\\}\\{\\+\\+|--\\}\\{--)' + header + ')?';
   const marked = new RegExp('(' + boundary + ')(' + SPAN_AT_BREAK + '?)' + marks.start + '([^' + marks.end + ']*)' + marks.end + '(' + boundary + ')([ \\t]*)', 'g');
   let out = '';
@@ -17182,7 +17197,8 @@ function joinSpansAtTrackedBreaks(text: string, marks: TrackedBreakMarks): strin
     // md-to-docx moves a break that opens a span with text in it out of the
     // span (see moveLeadingBreakOutsideCritic). Its mark tells its opener
     // from text's.
-    const opener = !match[1] && match[2] ? /\{(?:\+\+|--)(?:\{(?:by|at)=[^{}\n]+\})?$/.exec(before)?.[0] : '';
+    // eslint-disable-next-line no-control-regex
+    const opener = !match[1] && match[2] ? /\{(?:\+\+|--)(?:\{\u0010[^\u0012]*\u0012\})?$/.exec(before)?.[0] : '';
     const closer = opener ? opener.slice(1, 3) + '}' : '';
     const after = match.index + match[0].length;
     const split = opener && !markdown.startsWith(closer, after) ? closer + opener : '';
@@ -17412,7 +17428,7 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
 export function buildMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2]): string {
   const fallback = new Set<number>();
   const markdown = buildMarkdownOnce(content, comments, options, fallback, true);
-  return fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false);
+  return placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, '');
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
@@ -19696,7 +19712,7 @@ function buildMarkdownOnce(
       if (!whole) {
         textOut = marker + textOut;
       } else if (openMatch) {
-        const start = openMatch[0].length + revisionHeader(revision).length;
+        const start = openMatch[0].length + markedRevisionHeader(revision).length;
         textOut = textOut.slice(0, start) + marker + textOut.slice(start);
       } else if (afterComments && (afterComments[1] ?? (revType === 'addition' ? '++' : '--')) === (revType === 'addition' ? '++' : '--')) {
         // After a comment's anchor or range marker, as in
@@ -20182,22 +20198,6 @@ function formatOffsetString(offsetMinutes: number): string {
   return `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 
-/** Format a timestamp to the minute, in the given UTC offset (such as -05:00) or else the system's timezone. */
-export function formatLocalIsoMinute(ts: string, timezone?: string): string {
-  const dt = new Date(ts);
-  if (isNaN(dt.getTime())) {
-    throw new Error(`Invalid timestamp: ${ts}`);
-  }
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const offset = timezone?.match(/^([+-])(\d{2}):(\d{2})$/);
-  if (offset) {
-    const minutes = (offset[1] === '-' ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3]));
-    const at = new Date(dt.getTime() + minutes * 60000);
-    return `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())} ${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
-  }
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-}
-
 export function getLocalTimezoneOffset(): string {
   return formatOffsetString(-new Date().getTimezoneOffset());
 }
@@ -20490,16 +20490,16 @@ function titleLineMarkdown(runs: TitleRun[]): string {
   let line = '';
   for (let k = 0; k < spans.length; k++) {
     const { text, revision } = spans[k];
-    const header = revisionHeader(revision) || (revision && titleHasLiteralHeader(text) ? '\\' : '');
+    const header = revision ? markedRevisionHeader(revision, true) : '';
     const next = spans[k + 1];
     if (revision?.type === 'deletion' && next?.revision?.type === 'addition'
-      && next.revision.author === revision.author && next.revision.date === revision.date) {
+      && sameCredit(next.revision, revision)) {
       line += '{~~' + header + text + '~>' + next.text + '~~}';
       k++;
     } else if (revision) line += (revision.type === 'addition' ? '{++' : '{--') + header + text + (revision.type === 'addition' ? '++}' : '--}');
     else line += text;
   }
-  return line;
+  return placeRevisionHeaders(line, 'title');
 }
 
 /** The items a paragraph holds in its text that a title line can't */
@@ -21878,7 +21878,7 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 
 
 type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable;
-  /** Write each tracked change's author and time as a {by=...;at=...} header */
+  /** Write each tracked change's author and time after it, {@Name (date)} */
   trackedChangeAttribution?: boolean };
 
 export function convertDocx(
@@ -21895,6 +21895,10 @@ async function convertDocxWith(
   options: ConvertDocxOptions | undefined,
 ): Promise<ConvertResult> {
   const zip = await loadZip(data);
+  // Credits are written in the paper's timezone, which an equation's
+  // change needs as the document is read
+  const settings = extractFrontmatterSettings(zip);
+  setRevisionTimezone((await settings)?.timezone);
   const {
     inputs,
     zoteroPrefs,
@@ -22009,7 +22013,7 @@ async function convertDocxWith(
     storedParagraphIndent: extractParagraphIndent(zip),
     storedBibHangingIndent: extractBibliographyHangingIndent(zip),
     storedCalloutLabels: extractCalloutLabels(zip),
-    storedSettings: extractFrontmatterSettings(zip),
+    storedSettings: settings,
     storedDefaultCsl: extractDefaultCsl(zip),
     storedIndentOverrides: extractIndentOverrides(zip),
     storedListIndentOverrides: extractListIndentOverrides(zip),

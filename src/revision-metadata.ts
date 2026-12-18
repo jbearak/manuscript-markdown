@@ -1,74 +1,159 @@
-// A header belongs to the span itself, just inside its opening delimiter.
-// Moving the span or editing either side of a substitution keeps its credit.
-// Leave ordinary names and Word's dateTime spelling readable. Quote Markdown
-// punctuation, table pipes, field separators and anything that could end the
-// span (including a name ending in -- before the header's closing brace).
+// Who made a tracked change and when, written right after the change as
+// a comment's credit is written in it: {++weekly++}{@Jo Kim (2025-04-01 09:08)}.
+// The change's text stays everything between its delimiters, and the credit
+// reads after the words it's for. The date is to the minute in the paper's
+// timezone, as a comment's is (formatLocalIsoMinute, normalizeToUtcIso).
+// A name keeps its letters; braces, pipes, backslashes, line ends, %, and
+// the backticks, dollar signs and angle brackets that could pair with ones
+// before the change are percent-escaped, so the credit can't end early,
+// split a table's cell or end an equation.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { formatLocalIsoMinute } from './local-time';
 
 export interface RevisionMetadata {
   author?: string;
   date?: string;
 }
 
-function field(value: string): string {
-  return value.replace(/[^\p{L}\p{M}\p{N} .,:+-]|[+-](?=[+-]?$)/gu, c =>
-    encodeURIComponent(c).replace(/[!'()*~_-]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase()));
+function encodeName(name: string): string {
+  return name.replace(/[%{}|\\\r\n`$<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 }
 
-// Validate the calendar date without parsing the timestamp into a JS Date,
-// which would lose sub-millisecond digits and the original offset.
-function validTimestamp(value: string): boolean {
-  const match = /^(\d{4})-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?|24:00:00(?:\.0+)?)(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$/.exec(value);
+// A date to the minute, as a comment's is written, or with seconds and an
+// offset as hand-written ones can be, on a day the calendar has
+const DATE = /^(\d{4})-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)?$/;
+
+function validDate(value: string): boolean {
+  const match = DATE.exec(value);
   if (!match) return false;
   const year = Number(match[1]);
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   return year > 0 && Number(match[3]) <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][Number(match[2]) - 1];
 }
 
-// Import writes headers only when asked (trackedChangeAttribution). One
-// switch for every place import writes one, as equations do in omml.ts,
-// which a conversion reaches through many awaits. Reading a header, as
-// export and the preview do, is the same either way, and so is quoting
-// text that would read as one. Outside a conversion, as when a test calls
-// ommlToLatex itself, headers are written; convertDocx always sets it.
-const attribution = new AsyncLocalStorage<boolean>();
+// Import writes credits only when asked (trackedChangeAttribution), in the
+// paper's timezone. One store for every place import writes one, as
+// equations do in omml.ts, which a conversion reaches through many awaits.
+// Reading a credit, as export and the preview do, is the same either way,
+// and so is quoting text after a change that would read as one. Outside a
+// conversion, as when a test calls ommlToLatex itself, credits are written
+// in the system's timezone; convertDocx always sets it.
+interface Attribution { on: boolean; timezone?: string }
+const attribution = new AsyncLocalStorage<Attribution>();
 
-/** `convert` writing a header for each change only if `on` */
+/** `convert` writing a credit for each change only if `on` */
 export function withRevisionHeaders<T>(on: boolean, convert: () => Promise<T>): Promise<T> {
-  return attribution.run(on, convert);
+  return attribution.run({ on }, convert);
 }
 
+/** The paper's timezone, once the conversion has read it */
+export function setRevisionTimezone(timezone: string | undefined): void {
+  const store = attribution.getStore();
+  if (store) store.timezone = timezone;
+}
+
+/** The credit written after a change of `revision`, or '' for none */
 export function revisionHeader(revision?: RevisionMetadata): string {
-  if (attribution.getStore() === false) return '';
-  if (!revision?.author && !revision?.date) return '';
-  const fields = [];
-  if (revision.author) fields.push('by=' + field(revision.author));
-  if (revision.date && validTimestamp(revision.date)) fields.push('at=' + revision.date);
-  return fields.length ? '{' + fields.join(';') + '}' : '';
+  const store = attribution.getStore();
+  if (store?.on === false || !revision?.author) return '';
+  let date = '';
+  if (revision.date) {
+    try { date = ' (' + formatLocalIsoMinute(revision.date, store?.timezone) + ')'; } catch { /* no date */ }
+  }
+  return '{@' + encodeName(revision.author) + date + '}';
 }
 
-const HEADER = /\{(?:by=([^{};\r\n]+)(?:;at=([^{};\r\n]+))?|at=([^{};\r\n]+))\}/y;
+/** Whether changes of `a` and `b` are credited alike as written, which
+ *  decides whether they join: two edits in the same minute read as one */
+export function sameCredit(a: RevisionMetadata, b: RevisionMetadata): boolean {
+  if (attribution.getStore()?.on) return revisionHeader(a) === revisionHeader(b);
+  return a.author === b.author && a.date === b.date;
+}
 
+const HEADER = /\{@([^{}\r\n]*?)(?:[ \t]*\(([^(){}\r\n]*)\))?[ \t]*\}/y;
+
+/** The credit `{@Name (date)}` at `start`, as written after a change */
 export function revisionHeaderAt(src: string, start: number): { end: number; metadata: RevisionMetadata } | undefined {
-  if (src[start] !== '{') return;
+  if (src.charCodeAt(start) !== 0x7B || src.charCodeAt(start + 1) !== 0x40) return;
   HEADER.lastIndex = start;
   const match = HEADER.exec(src);
   if (!match) return;
-  try {
-    const author = decodeURIComponent(match[1] ?? '');
-    const date = match[2] ?? match[3] ?? '';
-    if (date && !validTimestamp(date)) return;
-    return { end: HEADER.lastIndex, metadata: { author, date } };
-  } catch {
-    // An incomplete percent escape while editing is ordinary content.
-    return;
+  let name = match[1];
+  let date: string | undefined = match[2]?.trim();
+  // A group that isn't a date is the name's, as in {@Kim (Editor)}
+  if (date !== undefined && !validDate(date)) {
+    name = src.slice(start + 2, HEADER.lastIndex - 1);
+    date = undefined;
   }
+  name = name.trim();
+  if (!name) return;
+  let author = name;
+  // A % that escapes nothing, or bytes that aren't UTF-8, stay as written
+  try { author = decodeURIComponent(name.replace(/%(?![0-9A-Fa-f]{2})/g, '%25')); } catch { /* as written */ }
+  return { end: HEADER.lastIndex, metadata: { author, ...(date ? { date } : {}) } };
 }
 
-// A title takes no Markdown escapes. Only immediately before a literal
-// header do we write one extra backslash and take it back on export.
-export function titleHasLiteralHeader(text: string): boolean {
-  let start = 0;
-  while (text[start] === '\\') start++;
-  return revisionHeaderAt(text, start) !== undefined;
+// While a conversion builds its Markdown, a change with a credit carries it
+// right after its opener, in a group between these marks, where the
+// converter's passes over spans see a group of the change's text, as they
+// did a header written there. Once a cell or the whole Markdown is
+// written, placeRevisionHeaders moves each credit after its change's
+// closer. The marks' control characters are ones a Word document can't
+// hold, which XML excludes.
+const MARK_OPEN = '{\u0010';
+const MARK_CLOSE = '\u0012}';
+// eslint-disable-next-line no-control-regex
+export const REVISION_MARKS_RE = /\{\u0010[^\u0012]*\u0012\}/g;
+
+/** What a conversion writes after a change's opener for `revision`: its
+ *  credit, marked, or nothing for none, but for `always`, as a title and an
+ *  equation have, whose text after a change with none placeRevisionHeaders
+ *  quotes, where text elsewhere is escaped as it's written */
+export function markedRevisionHeader(revision?: RevisionMetadata, always = false): string {
+  const header = revisionHeader(revision);
+  return header || always ? MARK_OPEN + header + MARK_CLOSE : '';
+}
+
+/** Whether `text` starts with what would read as a credit, past any
+ *  backslashes, as a title, which takes no escapes, has one quoted (see
+ *  placeRevisionHeaders) */
+export function startsWithLiteralHeader(text: string, at = 0): boolean {
+  while (text.charCodeAt(at) === 0x5C) at++;
+  return revisionHeaderAt(text, at) !== undefined;
+}
+
+/**
+ * `markdown` with each change's credit moved from after its opener to after
+ * its closer, the first of its kind after the opener, where export ends it
+ * too. Text right after a change with no credit that would read as one is
+ * quoted: in Markdown with a backslash, in an equation with an empty group
+ * before it, and in a title, which takes no escapes, with a backslash that
+ * export takes back, as before backslashes there.
+ */
+export function placeRevisionHeaders(markdown: string, mode: 'markdown' | 'math' | 'title' = 'markdown'): string {
+  if (!markdown.includes(MARK_OPEN)) return markdown;
+  let out = '';
+  let from = 0;
+  for (let at = markdown.indexOf(MARK_OPEN); at !== -1; at = markdown.indexOf(MARK_OPEN, from)) {
+    const close = markdown.indexOf(MARK_CLOSE, at + 2) + 1;
+    const header = markdown.slice(at + 2, close - 1);
+    const opener = markdown.slice(at - 3, at);
+    const closer = opener === '{++' ? '++}' : opener === '{--' ? '--}' : opener === '{~~' ? '~~}' : '';
+    out += markdown.slice(from, at);
+    const end = closer ? markdown.indexOf(closer, close + 1) : -1;
+    // A change whose closer isn't in this piece of the Markdown keeps its
+    // credit's marks for the pass over the whole of it
+    if (end === -1) {
+      out += markdown.slice(at, close + 1);
+      from = close + 1;
+      continue;
+    }
+    // Any marks of changes in this one's text, which import doesn't write,
+    // go with it
+    out += markdown.slice(close + 1, end + 3).replace(REVISION_MARKS_RE, '');
+    from = end + 3;
+    const literal = mode === 'title' ? startsWithLiteralHeader(markdown, from) : revisionHeaderAt(markdown, from) !== undefined;
+    out += header || (literal ? (mode === 'math' ? '{}' : '\\') : '');
+  }
+  return out + markdown.slice(from);
 }

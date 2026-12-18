@@ -2110,7 +2110,7 @@ Unrecognized color values fall back to the configured default.
 
 ### Revision Attribution
 
-An addition, deletion or substitution can start with a [revision header](criticmarkup.md#revision-headers) immediately after the opening marker. Write `{by=NAME;at=TIMESTAMP}`, `{by=NAME}` or `{at=TIMESTAMP}`. Each value uses UTF-8 percent escapes for reserved characters. The timestamp is Word’s `w:date`, including its time zone when present. For example, `{~~{by=Jo;at=2025-04-01T09:08:07Z}18~>24~~}` gives both the deletion and insertion the same author and time. An absent header keeps the usual CriticMarkup syntax. Import writes headers only with `manuscriptMarkdown.trackedChangeAttribution` on (CLI: `--tracked-change-attribution`); export reads them either way.
+An addition, deletion or substitution can be followed immediately by its [attribution](criticmarkup.md#change-attribution): `{@NAME (yyyy-mm-dd hh:mm)}` or `{@NAME}`, as in a comment. The name uses UTF-8 percent escapes for `%`, braces, `|`, `\`, line ends, backticks, `$`, `<` and `>`. The date is in the frontmatter's `timezone`, as a comment's is; one with seconds or an offset is read too. A parenthesized group that isn't a date is part of the name. For example, `{~~18~>24~~}{@Jo (2025-04-01 09:08)}` gives both the deletion and insertion the same author and time. A change without one keeps the usual CriticMarkup syntax. Import writes attribution only with `manuscriptMarkdown.trackedChangeAttribution` on (CLI: `--tracked-change-attribution`); export reads it either way.
 
 ### Comment Attribution
 

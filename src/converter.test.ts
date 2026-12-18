@@ -3395,7 +3395,7 @@ describe('Task list round-trip', () => {
       '<w:del w:id="90" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve">☐ </w:delText></w:r></w:del>'
       + '<w:ins w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">☒ </w:t></w:r></w:ins>'));
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { trackedChangeAttribution: true })).markdown);
-    expect(markdown).toBe('- {~~{by=A;at=2026-01-01T00:00:00Z}☐ ~>☒ ~~}todo');
+    expect(markdown).toBe('- {~~☐ ~>☒ ~~}{@A (2026-01-01 00:00)}todo');
   });
 
   test.each([
@@ -10034,8 +10034,8 @@ describe('Notes that notes refer to', () => {
   });
 
   test.each([
-    ['an insertion', 'ins', 'A{++{by=Ann;at=2024-02-01T09:00:00Z}[^2]++} b.'],
-    ['a deletion', 'del', 'A{--{by=Ann;at=2024-02-01T09:00:00Z}[^2]--} b.'],
+    ['an insertion', 'ins', 'A{++[^2]++}{@Ann (2024-02-01 09:00)} b.'],
+    ['a deletion', 'del', 'A{--[^2]--}{@Ann (2024-02-01 09:00)} b.'],
   ])('keeps %s Word tracked on a note\'s cross-reference\'s number alone', async (_name, type, expected) => {
     // The field's end, outside the change, took no revision, so the
     // reference lost it
@@ -15118,7 +15118,7 @@ describe('An empty paragraph whose mark is tracked', () => {
     expect(id).toBe(93);
     zip.file('word/document.xml', xml);
     const first = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { trackedChangeAttribution: true });
-    expect(first.markdown).toStartWith('A{++{by=A;at=2024-01-01T00:00:00Z}\n\n\n\n++}{--{by=B;at=2024-01-02T00:00:00Z}[@smith2020]--} b\n');
+    expect(first.markdown).toStartWith('A{++\n\n\n\n++}{@A (2024-01-01 00:00)}{--[@smith2020]--}{@B (2024-01-02 00:00)} b\n');
     expect((await convertDocx((await convertMdToDocx(first.markdown, { bibtex: first.bibtex })).docx, undefined, { trackedChangeAttribution: true })).markdown).toBe(first.markdown);
   });
 
@@ -15882,8 +15882,8 @@ describe('DOCX footnote cross-reference import', () => {
     });
 
     test.each([
-      ['an insertion', 'ins', 'T[^1] U{++{by=Ann;at=2024-02-01T09:00:00Z}[^1]++} V.\n\n[^1]: N.\n'],
-      ['a deletion', 'del', 'T[^1] U{--{by=Ann;at=2024-02-01T09:00:00Z}[^1]--} V.\n\n[^1]: N.\n'],
+      ['an insertion', 'ins', 'T[^1] U{++[^1]++}{@Ann (2024-02-01 09:00)} V.\n\n[^1]: N.\n'],
+      ['a deletion', 'del', 'T[^1] U{--[^1]--}{@Ann (2024-02-01 09:00)} V.\n\n[^1]: N.\n'],
     ])('keeps %s Word tracked on a cross-reference\'s number alone', async (_name, type, expected) => {
       // The field's end, outside the change, took no revision, so the
       // reference lost it
@@ -17114,7 +17114,7 @@ describe('a line of display math that would start a Markdown block', () => {
     [' in a list item', '- A\n\n'],
   ])('of an equation whose rows each hold tracked changes reads in linear time%s', async (_name, item) => {
     const indent = item ? '  ' : '';
-    const two = (await convertMdToDocx(item + [fence, '\\begin{aligned}', 'x &= {++{by=A}a++} {++{by=A}b++} {++{by=A}c++} \\\\', 'x &= {++{by=A}a++} {++{by=A}b++} {++{by=A}c++}', '\\end{aligned}', fence].map(line => indent + line).join('\n') + '\n')).docx;
+    const two = (await convertMdToDocx(item + [fence, '\\begin{aligned}', 'x &= {++a++}{@A} {++b++}{@A} {++c++}{@A} \\\\', 'x &= {++a++}{@A} {++b++}{@A} {++c++}{@A}', '\\end{aligned}', fence].map(line => indent + line).join('\n') + '\n')).docx;
     const zip = await JSZip.loadAsync(two);
     const xml = await zip.file('word/document.xml')!.async('string');
     const row = /<m:e>[\s\S]*?<\/m:e>/.exec(xml)![0];
@@ -17128,7 +17128,7 @@ describe('a line of display math that would start a Markdown block', () => {
       const docx = await withRows(n);
       let markdown = '';
       const ms = await fastestRunAsync(async () => { markdown = (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown; });
-      expect(markdown.split('x &= {++{by=A}a++} {++{by=A}b++} {++{by=A}c++}')).toHaveLength(n + 1);
+      expect(markdown.split('x &= {++a++}{@A} {++b++}{@A} {++c++}{@A}')).toHaveLength(n + 1);
       return ms;
     };
     expect(await growthOverSixteenfoldAsync(time, 2000)).toBeLessThan(GROWTH_LIMIT);
@@ -18525,7 +18525,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{++{by=Alice;at=2024-06-01T00:00:00Z}added++}');
+      expect(result.markdown.trim()).toBe('{++added++}{@Alice (2024-06-01 00:00)}');
     });
 
     test('w:del creates deletion with author/date', async () => {
@@ -18536,7 +18536,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{--{by=Bob;at=2024-06-01T00:00:00Z}removed--}');
+      expect(result.markdown.trim()).toBe('{--removed--}{@Bob (2024-06-01 00:00)}');
     });
 
     test('w:delText handled same as w:t inside w:del', async () => {
@@ -18547,7 +18547,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{--{by=A;at=2024-01-01T00:00:00Z}hello--}');
+      expect(result.markdown.trim()).toBe('{--hello--}{@A (2024-01-01 00:00)}');
     });
 
     test('revision context does not leak to siblings', async () => {
@@ -18559,7 +18559,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{++{by=A;at=2024-01-01T00:00:00Z}new++} normal');
+      expect(result.markdown.trim()).toBe('{++new++}{@A (2024-01-01 00:00)} normal');
     });
 
     test('revision propagates through hyperlinks', async () => {
@@ -18574,7 +18574,7 @@ describe('Track changes (CriticMarkup)', () => {
         + '</Relationships>';
       const buf = await buildSyntheticDocx(xml, { 'word/_rels/document.xml.rels': relsXml });
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{++{by=A;at=2024-01-01T00:00:00Z}[link](https://example.com)++}');
+      expect(result.markdown.trim()).toBe('{++[link](https://example.com)++}{@A (2024-01-01 00:00)}');
     });
 
     test.each([
@@ -18827,7 +18827,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/footnotes.xml': footnotesXml });
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown).toContain('[^1]: {++{by=A;at=2024-01-01T00:00:00Z} added note++}');
+      expect(result.markdown).toContain('[^1]: {++ added note++}{@A (2024-01-01 00:00)}');
     });
 
     test('revision in endnote body', async () => {
@@ -18842,7 +18842,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/endnotes.xml': endnotesXml });
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown).toContain('[^1]: {--{by=B;at=2024-02-01T00:00:00Z} old note--}');
+      expect(result.markdown).toContain('[^1]: {-- old note--}{@B (2024-02-01 00:00)}');
     });
 
     test('w:moveTo creates addition', async () => {
@@ -18853,7 +18853,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{++{by=Alice;at=2024-06-01T00:00:00Z}moved here++}');
+      expect(result.markdown.trim()).toBe('{++moved here++}{@Alice (2024-06-01 00:00)}');
     });
 
     test('w:moveFrom creates deletion', async () => {
@@ -18864,7 +18864,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{--{by=Bob;at=2024-06-01T00:00:00Z}moved away--}');
+      expect(result.markdown.trim()).toBe('{--moved away--}{@Bob (2024-06-01 00:00)}');
     });
 
     test('w:moveFrom handles w:t as well as w:delText', async () => {
@@ -18875,7 +18875,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{--{by=A;at=2024-01-01T00:00:00Z}hello--}');
+      expect(result.markdown.trim()).toBe('{--hello--}{@A (2024-01-01 00:00)}');
     });
 
     test('w:moveTo in footnote body', async () => {
@@ -18890,7 +18890,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/footnotes.xml': footnotesXml });
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown).toContain('[^1]: {++{by=A;at=2024-01-01T00:00:00Z} moved note++}');
+      expect(result.markdown).toContain('[^1]: {++ moved note++}{@A (2024-01-01 00:00)}');
     });
 
     test('w:moveFrom revision context does not leak to siblings', async () => {
@@ -18902,7 +18902,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown.trim()).toBe('{--{by=A;at=2024-01-01T00:00:00Z}gone--} normal');
+      expect(result.markdown.trim()).toBe('{--gone--}{@A (2024-01-01 00:00)} normal');
     });
 
     test('moveFrom range markers are harmless', async () => {
@@ -18939,7 +18939,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'added', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{++{by=Test Author;at=2024-01-15T10:30:00Z}added++}');
+      expect(md.trim()).toBe('{++added++}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('text deletion renders {--text--}', () => {
@@ -18948,7 +18948,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'removed', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: delRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--{by=Test Author;at=2024-01-15T10:30:00Z}removed--}');
+      expect(md.trim()).toBe('{--removed--}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('bold inside addition', () => {
@@ -18957,7 +18957,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'bold', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, bold: true }, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{++{by=Test Author;at=2024-01-15T10:30:00Z}**bold**++}');
+      expect(md.trim()).toBe('{++**bold**++}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('italic inside deletion', () => {
@@ -18966,7 +18966,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'italic', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, italic: true }, revision: delRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--{by=Test Author;at=2024-01-15T10:30:00Z}*italic*--}');
+      expect(md.trim()).toBe('{--*italic*--}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('footnote ref with addition revision', async () => {
@@ -18980,7 +18980,7 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(docXml, { 'word/footnotes.xml': footnotesXml });
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown).toContain('{++{by=A;at=2024-01-01T00:00:00Z}[^1]++}');
+      expect(result.markdown).toContain('{++[^1]++}{@A (2024-01-01 00:00)}');
     });
 
     test('substitution: same author+date renders {~~old~>new~~}', () => {
@@ -18990,7 +18990,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{~~{by=Test Author;at=2024-01-15T10:30:00Z}old~>new~~}');
+      expect(md.trim()).toBe('{~~old~>new~~}{@Test Author (2024-01-15 10:30)}');
     });
 
     test.each([
@@ -19020,7 +19020,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: { ...DEFAULT_FORMATTING, italic: true }, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{~~{by=Test Author;at=2024-01-15T10:30:00Z}**old**~>*new*~~}');
+      expect(md.trim()).toBe('{~~**old**~>*new*~~}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('substitution NOT triggered when authors differ', () => {
@@ -19030,7 +19030,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: { type: 'addition', author: 'Bob', date: DATE } },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--{by=Alice;at=2024-01-15T10:30:00Z}old--}{++{by=Bob;at=2024-01-15T10:30:00Z}new++}');
+      expect(md.trim()).toBe('{--old--}{@Alice (2024-01-15 10:30)}{++new++}{@Bob (2024-01-15 10:30)}');
     });
 
     test('substitution NOT triggered when dates differ', () => {
@@ -19040,7 +19040,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'new', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: { type: 'addition', author: AUTHOR, date: '2024-12-31T00:00:00Z' } },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{--{by=Test Author;at=2024-01-01T00:00:00Z}old--}{++{by=Test Author;at=2024-12-31T00:00:00Z}new++}');
+      expect(md.trim()).toBe('{--old--}{@Test Author (2024-01-01 00:00)}{++new++}{@Test Author (2024-12-31 00:00)}');
     });
 
     test('substitution skipped when comment IDs present', () => {
@@ -19052,8 +19052,8 @@ describe('Track changes (CriticMarkup)', () => {
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
       const md = buildMarkdown(content, comments);
       // Should render separately (not as substitution) because comment IDs are present
-      expect(md).toContain('{--{by=Test Author;at=2024-01-15T10:30:00Z}old--}');
-      expect(md).toContain('{++{by=Test Author;at=2024-01-15T10:30:00Z}new++}');
+      expect(md).toContain('{--old--}{@Test Author (2024-01-15 10:30)}');
+      expect(md).toContain('{++new++}{@Test Author (2024-01-15 10:30)}');
       expect(md).not.toContain('{~~');
     });
 
@@ -19072,7 +19072,7 @@ describe('Track changes (CriticMarkup)', () => {
         ? [{ type: 'para' } as any, text('d', delRev, true), text('old', delRev), text('new', addRev)]
         : [{ type: 'para' } as any, text('old', delRev), text('new', addRev), text('n', addRev, true)];
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
-      expect(buildMarkdown(content, comments, { alwaysUseCommentIds: ids })).toContain('{~~{by=Test Author;at=2024-01-15T10:30:00Z}old~>new~~}');
+      expect(buildMarkdown(content, comments, { alwaysUseCommentIds: ids })).toContain('{~~old~>new~~}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('keeps inline math after a $ on the new side of a substitution after a comment\'s range in ID syntax', async () => {
@@ -19087,7 +19087,7 @@ describe('Track changes (CriticMarkup)', () => {
       ];
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
       const md = buildMarkdown(content, comments, { alwaysUseCommentIds: true });
-      expect(md).toContain('{~~{by=Test Author;at=2024-01-15T10:30:00Z}old~>a\\$$z$~~}');
+      expect(md).toContain('{~~old~>a\\$$z$~~}{@Test Author (2024-01-15 10:30)}');
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
       expect(xml).toContain('<m:oMath>');
     });
@@ -19105,7 +19105,7 @@ describe('Track changes (CriticMarkup)', () => {
       ];
       const comments = new Map([['c1', { author: 'R', text: 'review', date: '' } as any]]);
       const md = buildMarkdown(content, comments, { alwaysUseCommentIds: true });
-      expect(md).toContain('{~~{by=Test Author;at=2024-01-15T10:30:00Z}y~>$z$&#120;\\$a$~~}');
+      expect(md).toContain('{~~y~>$z$&#120;\\$a$~~}{@Test Author (2024-01-15 10:30)}');
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
       expect(xml.match(/<m:oMath>/g)).toHaveLength(1);
       expect(xml).toContain('<w:t>x$a$</w:t>');
@@ -19139,7 +19139,7 @@ describe('Track changes (CriticMarkup)', () => {
         + '<w:p><w:ins w:id="4" ' + revision + '><w:r><w:t xml:space="preserve">i </w:t></w:r></w:ins><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>c</w:t></w:r></w:p>'),
       { 'word/comments.xml': '<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" w:author="B" w:date="2024-01-01T00:00:00Z"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment></w:comments>' });
       const md = (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown;
-      expect(md).toContain('{~~{by=A;at=2024-01-01T00:00:00Z}g~>\n\ni ~~}a');
+      expect(md).toContain('{~~g~>\n\ni ~~}{@A (2024-01-01 00:00)}a');
       const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
       expect(/<w:p[ >](?:(?!<\/w:p>).)*?<w:rPr><w:ins (?:(?!<\/w:p>).)*?<w:t>x<\/w:t>/.test(xml)).toBe(true);
     });
@@ -19153,7 +19153,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'text', text: 'added', commentIds: new Set(), formatting: DEFAULT_FORMATTING, revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('keep {--{by=Test Author;at=2024-01-15T10:30:00Z}removed--} still here {++{by=Test Author;at=2024-01-15T10:30:00Z}added++}');
+      expect(md.trim()).toBe('keep {--removed--}{@Test Author (2024-01-15 10:30)} still here {++added++}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('inline math with revision', () => {
@@ -19162,7 +19162,7 @@ describe('Track changes (CriticMarkup)', () => {
         { type: 'math', latex: 'x^2', display: false, commentIds: new Set(), revision: addRev },
       ];
       const md = buildMarkdown(content, new Map());
-      expect(md.trim()).toBe('{++{by=Test Author;at=2024-01-15T10:30:00Z}$x^2$++}');
+      expect(md.trim()).toBe('{++$x^2$++}{@Test Author (2024-01-15 10:30)}');
     });
 
     test('a deleted paragraph mark after deleted text imports inside the deletion', async () => {
@@ -19173,20 +19173,20 @@ describe('Track changes (CriticMarkup)', () => {
       expect(await body(
         '<w:p>' + deletedMark + '<w:r><w:t>Keep </w:t></w:r>' + deletedRun('cut') + '</w:p>'
         + '<w:p>' + deletedRun('more') + '<w:r><w:t> kept</w:t></w:r></w:p>',
-      )).toBe('Keep {--{by=A;at=2024-01-01T00:00:00Z}cut\n\nmore--} kept');
+      )).toBe('Keep {--cut\n\nmore--}{@A (2024-01-01 00:00)} kept');
       // Word joins all three paragraphs on Accept All
       expect(await body(
         '<w:p>' + deletedMark + '<w:r><w:t>A </w:t></w:r>' + deletedRun('x') + '</w:p>'
         + '<w:p>' + deletedMark + deletedRun('B') + '</w:p>'
         + '<w:p><w:r><w:t>C</w:t></w:r></w:p>',
-      )).toBe('A {--{by=A;at=2024-01-01T00:00:00Z}x\n\nB\n\n--}C');
+      )).toBe('A {--x\n\nB\n\n--}{@A (2024-01-01 00:00)}C');
       // A break with no deleted text before it is a span of its own, which
       // export keeps, as it moves one that opens a span with text outside it
       expect(await body('<w:p>' + deletedMark + '<w:r><w:t>Hello</w:t></w:r></w:p><w:p><w:r><w:t>World</w:t></w:r></w:p>'))
-        .toBe('Hello{--{by=A;at=2024-01-01T00:00:00Z}\n\n--}World');
+        .toBe('Hello{--\n\n--}{@A (2024-01-01 00:00)}World');
       // A deleted heading's mark keeps its own handling
       expect(await body('<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>'
-        + deletedRun('Gone') + '</w:p><w:p><w:r><w:t>Kept</w:t></w:r></w:p>')).toBe('{--{by=A;at=2024-01-01T00:00:00Z}# Gone--}\n\nKept');
+        + deletedRun('Gone') + '</w:p><w:p><w:r><w:t>Kept</w:t></w:r></w:p>')).toBe('{--# Gone--}{@A (2024-01-01 00:00)}\n\nKept');
     });
 
     test.each([
@@ -19781,7 +19781,7 @@ describe('Track changes (CriticMarkup)', () => {
       ];
       const comments = new Map([['c1', { author: 'Rev', text: 'note', date: '', replies: [] } as any]]);
       const md = buildMarkdown(content, comments);
-      expect(md).toContain('{++{by=Test Author;at=2024-01-15T10:30:00Z}commented++}');
+      expect(md).toContain('{++commented++}{@Test Author (2024-01-15 10:30)}');
     });
   });
 
@@ -19804,10 +19804,10 @@ describe('Track changes (CriticMarkup)', () => {
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
       const md = result.markdown.trim();
       // First pair: substitution
-      expect(md).toContain('{~~{by=A;at=2024-01-01T00:00:00Z}old~>new~~}');
+      expect(md).toContain('{~~old~>new~~}{@A (2024-01-01 00:00)}');
       // Second pair: separate markers (different authors)
-      expect(md).toContain('{--{by=A;at=2024-01-01T00:00:00Z}gone--}');
-      expect(md).toContain('{++{by=B;at=2024-01-01T00:00:00Z}arrived++}');
+      expect(md).toContain('{--gone--}{@A (2024-01-01 00:00)}');
+      expect(md).toContain('{++arrived++}{@B (2024-01-01 00:00)}');
     });
 
     test('track changes across multiple paragraphs', async () => {
@@ -19818,8 +19818,8 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown).toContain('{++{by=A;at=2024-01-01T00:00:00Z}First added++}');
-      expect(result.markdown).toContain('{--{by=A;at=2024-01-01T00:00:00Z}Second removed--}');
+      expect(result.markdown).toContain('{++First added++}{@A (2024-01-01 00:00)}');
+      expect(result.markdown).toContain('{--Second removed--}{@A (2024-01-01 00:00)}');
       expect(result.markdown).toContain('Third normal');
     });
 
@@ -19840,8 +19840,8 @@ describe('Track changes (CriticMarkup)', () => {
       );
       const buf = await buildSyntheticDocx(xml);
       const result = await convertDocx(buf, undefined, { trackedChangeAttribution: true });
-      expect(result.markdown).toContain('{++{by=A;at=2024-01-01T00:00:00Z}added cell++}');
-      expect(result.markdown).toContain('{--{by=A;at=2024-01-01T00:00:00Z}removed cell--}');
+      expect(result.markdown).toContain('{++added cell++}{@A (2024-01-01 00:00)}');
+      expect(result.markdown).toContain('{--removed cell--}{@A (2024-01-01 00:00)}');
     });
   });
 
@@ -19874,7 +19874,7 @@ describe('Track changes (CriticMarkup)', () => {
       // accepting the deletion, or rejecting the insertion, left it empty
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(header(['a', 'b']), row(['c', 'd'], 'ins'), row(['e', 'f'], 'del'))));
       const markdown = (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown;
-      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++{by=A;at=2024-01-01T00:00:00Z}c++} | {++{by=A;at=2024-01-01T00:00:00Z}d++} |\n| {--{by=A;at=2024-01-01T00:00:00Z}e--} | {--{by=A;at=2024-01-01T00:00:00Z}f--} |\n');
+      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++c++}{@A (2024-01-01 00:00)} | {++d++}{@A (2024-01-01 00:00)} |\n| {--e--}{@A (2024-01-01 00:00)} | {--f--}{@A (2024-01-01 00:00)} |\n');
       const again = (await convertMdToDocx(markdown)).docx;
       expect(await rowChanges(again)).toEqual(['', 'ins', 'del']);
       expect((await convertDocx(again, undefined, { trackedChangeAttribution: true })).markdown).toBe(markdown);
@@ -19883,7 +19883,7 @@ describe('Track changes (CriticMarkup)', () => {
     test('keeps a row Word tracks as inserted whose runs it doesn\'t', async () => {
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(header(['a', 'b']), row(['c', 'd'], 'ins', false))));
       const markdown = (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown;
-      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++{by=A;at=2024-01-01T00:00:00Z}c++} | {++{by=A;at=2024-01-01T00:00:00Z}d++} |\n');
+      expect(markdown).toBe('| a | b |\n| --- | --- |\n| {++c++}{@A (2024-01-01 00:00)} | {++d++}{@A (2024-01-01 00:00)} |\n');
       expect(await rowChanges((await convertMdToDocx(markdown)).docx)).toEqual(['', 'ins']);
     });
 
@@ -19980,7 +19980,7 @@ describe('Track changes (CriticMarkup)', () => {
       const docx = await buildSyntheticDocx(wrapDocumentXml(table(row(['a', 'b']),
         insertedRow('<w:tc>' + marked('c') + marked('e') + '</w:tc><w:tc>' + marked('d') + '</w:tc>'))));
       const markdown = (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown;
-      expect(markdown).toContain('<td>\n      <p>c{++{by=A;at=2024-01-01T00:00:00Z}</p>\n      <p>++}e</p>\n    </td>\n    <td>\n      <p>d</p>\n    </td>');
+      expect(markdown).toContain('<td>\n      <p>c{++</p>\n      <p>++}{@A (2024-01-01 00:00)}e</p>\n    </td>\n    <td>\n      <p>d</p>\n    </td>');
       const again = (await convertMdToDocx(markdown)).docx;
       expect(await rowChanges(again)).toEqual(['', '']);
       expect((await convertDocx(again, undefined, { trackedChangeAttribution: true })).markdown).toBe(markdown);
