@@ -56,6 +56,8 @@ describe('parseFrontmatter', () => {
     expect(spaced).toEqual(read(['header-font-size: [14pt, 12pt]', 'title-font-size: [18, 16]']));
     expect(spaced).toEqual({ headerFontSize: [14, 12], titleFontSize: [18, 16] });
     expect(read(['header-font-size: 24, 20 16'])).toEqual({ headerFontSize: [24, 20, 16] });
+    expect(read(['header-font-size: 14  pt 12pt # 10pt'])).toEqual({ headerFontSize: [14, 12] });
+    expect(read(['header-font-size: [14, 12] # note'])).toEqual({ headerFontSize: [14, 12] });
     // A font's name can have spaces in it, and a style isn't split there.
     expect(read(['header-font: Times New Roman'])).toEqual({ headerFont: ['Times New Roman'] });
     expect(read(['header-font-style: bold italic'])).toEqual({});

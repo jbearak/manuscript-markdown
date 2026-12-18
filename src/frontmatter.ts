@@ -472,7 +472,10 @@ export function parseInlineArray(value: string): string[] {
  *  Styles keep commas only, since `bold italic` likely means `bold-italic`,
  *  and font names can have spaces. */
 export function parseSizeList(value: string): string[] {
-  return parseInlineArray(value).flatMap(item => item.split(/\s+(?!pt\b)/i)).filter(Boolean);
+  // No size has a #, so one after a space, or at the start, begins a
+  // comment (YAML 1.2.2 §6.6); `14pt # 12pt` is one size.
+  const sizes = value.replace(/(^|\s)#.*$/s, '').trim();
+  return parseInlineArray(sizes).flatMap(item => item.split(/\s+(?!\s|pt\b)/i)).filter(Boolean);
 }
 
 // Keep an ambiguous font name in a bracketed list even for one level.
