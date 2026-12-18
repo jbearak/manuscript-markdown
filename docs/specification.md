@@ -1293,9 +1293,7 @@ A tie, `~` with no backslash before it, is a space once the names are split, so 
 
 A list ending `and others`, as `Doe, Jane and others`, has more authors than it gives. Only the name `others` and nothing else ends a list so, as in BibTeX: `{others}`, `van others` and `others, Jr., Sam` are names. Where the style cuts a long list short with its et-al term, as Chicago, IEEE and Vancouver do, the names given are followed by that term, and none is called others: Chicago author-date's citation is `(Doe et al. 2020)` and its bibliography `Doe, Jane et al.`, and IEEE's bibliography `J. Doe et al.`. A list of `others` alone is then cited as a work with no author.
 
-A style that cuts a long list short with an ellipsis before the last author instead (`et-al-use-last`), as APA's bibliography does, still prints `others` as a name, as it always has: APA cites `Doe, Jane and Smith, John and others` as `(Doe et al., 2020)` and lists it as `Doe, J., Smith, J., & others.`, and `Doe, Jane and others` as `(Doe & others, 2020)` and `Doe, J., & others.` The processor, citeproc-js, can only print et al. there by joining the names with that ellipsis, as `Doe, J. … Smith, J.`, which makes Smith the last author, and leaving `others` out would cite fewer authors than the work has.
-
-The citation field a Zotero document holds keeps `others` as the list's last name, as BibTeX wrote it.
+A style that cuts a long list short with an ellipsis before the last author instead (`et-al-use-last`), as APA's bibliography does, still prints `others` as a name, as it always has: APA cites `Doe, Jane and Smith, John and others` as `(Doe et al., 2020)` and lists it as `Doe, J., Smith, J., & others.`, and `Doe, Jane and others` as `(Doe & others, 2020)` and `Doe, J., & others.` The processor, citeproc-js, can only print et al. there by joining the names with that ellipsis, as `Doe, J. … Smith, J.`, which makes Smith the last author, and leaving `others` out would cite fewer authors than the work has. The citation field a Zotero document holds keeps `others` as the list's last name, as BibTeX wrote it.
 
 Its parts are BibTeX's: First von Last, von Last, First, or von Last, Jr, First. So `Ludwig {van Beethoven}` has the given name `Ludwig` and the family name `van Beethoven`, and `{Smith, Jones} Associates` the family name `Associates`.
 
@@ -2122,9 +2120,9 @@ Comments can include author name and timestamp:
 {>>@alice (2024-01-15 14:30) | This needs revision<<}
 ```
 
-A blank line in a comment's text separates two of the Word comment's paragraphs, and a single line's end is a line break. In a quote, each of the comment's lines after the first starts with the quote's `>`. On DOCX import, a comment in a table cell whose text has more than one line takes [ID syntax](#overlapping-comments), with its body below the table, because a pipe table's cell can't hold a line's end.
+A blank line in a comment's text separates two of the Word comment's paragraphs, and a single line's end is a line break. In a quote, each of the comment's lines after the first starts with the quote's `>`.
 
-So does a comment on an HTML comment outside a table, `{#1}<!-- a -->{/1}`, because `{==...==}` would show the HTML comment as text, and a line that starts with the comment and its body is an HTML block. Its range covers all of the HTML comment where Word started or ended it inside the comment's hidden text. In ID syntax the HTML comment is a paragraph, which a blank line keeps apart from text on the lines before and after it, even where its block had none.
+On DOCX import, a comment in a table cell whose text has more than one line takes [ID syntax](#overlapping-comments), with its body below the table, because a pipe table's cell can't hold a line's end. So does a comment on an HTML comment outside a table, `{#1}<!-- a -->{/1}`, because `{==...==}` would show the HTML comment as text, and a line that starts with the comment and its body is an HTML block. Its range covers all of the HTML comment where Word started or ended it inside the comment's hidden text. In ID syntax the HTML comment is a paragraph, which a blank line keeps apart from text on the lines before and after it, even where its block had none.
 
 An HTML comment a paragraph can't hold, one with a blank line, a line of `***` or `---`, or a line that starts with `<!--`, stays an HTML block, with the Word comment after it, `{>>...<<}`, which the block shows as text.
 
