@@ -159,3 +159,10 @@ test('Next Change selects a change with its attribution after it', () => {
 	expect(matches().map(range => text.slice(range.start.offset, range.end.offset)))
 		.toEqual(['{++b++}{@Jo (2025-04-01 09:08)}', '{~~d~>e~~}{@Kim}', '{==f==}', '{++g++}']);
 });
+
+test('Next Change reads a hand-typed credit with a delimiter pair in it as the change\'s', () => {
+	const text = '{++x++}{@Jo~~Kim} {~~old~>new~~}{@A} {==y==}{@Jo==}';
+	const { matches } = open(text, 'file:///typed-credits.md');
+	expect(matches().map(range => text.slice(range.start.offset, range.end.offset)))
+		.toEqual(['{++x++}{@Jo~~Kim}', '{~~old~>new~~}{@A}', '{==y==}']);
+});

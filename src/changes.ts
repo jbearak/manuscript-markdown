@@ -2,7 +2,22 @@ import type * as vscode from 'vscode';
 import { documentCodeRegions } from './lsp/notes-as-text';
 import { blankCodeRegions, overlapsCodeRegion } from './code-regions';
 import { navigationMatches } from './navigation-matches';
-import { revisionHeaderAt } from './revision-metadata';
+import { creditAfterChangeAt, revisionHeaderAt } from './revision-metadata';
+
+/** `text` with the inside of each change's credit, {@...} right after its
+ *  closer, as x's, of the same length */
+function blankCredits(text: string): string {
+	let out = '';
+	let from = 0;
+	for (let at = text.indexOf('{@'); at !== -1; at = text.indexOf('{@', at + 2)) {
+		const end = creditAfterChangeAt(text, at);
+		if (end === -1) continue;
+		out += text.slice(from, at + 2) + 'x'.repeat(end - at - 3) + '}';
+		from = at = end;
+		at -= 2;
+	}
+	return out + text.slice(from);
+}
 
 // Combined pattern for all Manuscript Markdown syntax in a single regex
 // Using [\s\S]*? to match zero or more characters (including newlines) to support empty patterns
@@ -57,7 +72,9 @@ export function changeCommands({ window, Range, Selection }: Pick<typeof vscode,
 		const codeRegions = documentCodeRegions(text);
 		// Filtering only after the scan let an opener in a code example
 		// consume a real change's closer and hide both from navigation.
-		const source = blankCodeRegions(text, codeRegions);
+		// A change's credit's name, which a hand-typed one can have ~~ or ==
+		// in, as letters, which start no match the scan could run on from
+		const source = blankCredits(blankCodeRegions(text, codeRegions));
 		const ranges: vscode.Range[] = [];
 		// navigationMatches resumes at each match's end, so the ranges are
 		// disjoint and already sorted by start.
