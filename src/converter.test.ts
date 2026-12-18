@@ -15097,9 +15097,9 @@ describe('An empty paragraph whose mark is tracked', () => {
   });
 
   test('keeps one in the span of the mark before it, in the same revision', async () => {
-    // Both marks are unattributed.
+    // Export writes that mark with this author, and no date
     const md = 'A{++\n\n++}\n\nXX\n\nB';
-    await roundTrips(md, 'word/document.xml', await emptied(md, 'word/document.xml', 'ins', 'w:author=""'), 'A{++\n\n\n\n++}B\n');
+    await roundTrips(md, 'word/document.xml', await emptied(md, 'word/document.xml', 'ins', 'w:author="Unknown"'), 'A{++\n\n\n\n++}B\n');
   });
 
   test('keeps no space before a deleted citation after one in the span of the mark before it', async () => {
@@ -15148,7 +15148,7 @@ describe('An empty paragraph whose mark is tracked', () => {
   });
 
   test.each([
-    ['after the mark of one with text', 'A{++\n\n++}XX\n\n&#32;', 'w:author=""', 'A{++\n\n\n\n++}&#32;\n'],
+    ['after the mark of one with text', 'A{++\n\n++}XX\n\n&#32;', 'w:author="Unknown"', 'A{++\n\n\n\n++}&#32;\n'],
     ['after another', 'A\n\nXX\n\nXX\n\n&#32;', undefined, 'A\n\n{++\n\n\n\n++}&#32;\n'],
     ['after another, of a tab', 'A\n\nXX\n\nXX\n\n&#9;', undefined, 'A\n\n{++\n\n\n\n++}&#9;\n'],
   ])('keeps a paragraph of whitespace after one %s in its span', async (_name, md, author, expected) => {

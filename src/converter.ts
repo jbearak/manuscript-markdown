@@ -3019,7 +3019,8 @@ function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
 // Export has to name an author even for plain CriticMarkup. Remove only
 // the unchanged fallback on that specific revision, before grouping runs,
 // pairing substitutions or normalizing equations. A Word edit that adds a
-// date or changes the author takes precedence over an old record.
+// date or changes the author takes precedence over an old record. Only
+// when import writes credits (see readZipXml).
 async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> {
   const stored = await extractChunkedCustomProp(zip, 'MANUSCRIPT_REVISION_DEFAULTS_');
   if (!stored) return;
