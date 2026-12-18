@@ -19986,6 +19986,17 @@ describe('Track changes (CriticMarkup)', () => {
       expect((await convertDocx(again, undefined, { trackedChangeAttribution: true })).markdown).toBe(markdown);
     });
 
+    test.each([false, true])('keeps text that would read as a credit after a cell\'s tracked paragraph mark as text (attribution %p)', async on => {
+      const marked = (text: string, mark: boolean) => '<w:p>' + (mark ? '<w:pPr><w:rPr><w:ins' + attrs.replace(/w:author="[^"]*"/, 'w:author=""') + '/></w:rPr></w:pPr>' : '') + '<w:r><w:t>' + text + '</w:t></w:r></w:p>';
+      const docx = await buildSyntheticDocx(wrapDocumentXml(table(row(['a', 'b']),
+        insertedRow('<w:tc>' + marked('c', true) + marked('{@Actual}e', false) + '</w:tc><w:tc>' + marked('d', false) + '</w:tc>'))));
+      const markdown = (await convertDocx(docx, undefined, { trackedChangeAttribution: on })).markdown;
+      expect(markdown).toContain('<p>c{++</p>\n      <p>++}&#123;@Actual}e</p>');
+      const again = (await convertMdToDocx(markdown)).docx;
+      expect(await (await JSZip.loadAsync(again)).file('word/document.xml')!.async('string')).toContain('{@Actual}e');
+      expect((await convertDocx(again, undefined, { trackedChangeAttribution: on })).markdown).toBe(markdown);
+    });
+
     test('keeps the text of a row Word tracks as inserted in a table with a font a directive can\'t hold, which only HTML holds', async () => {
       // Only its shape was checked, so its cells' text came in as {++c++}
       const html = '<table data-font="A --> B">\n  <tr>\n    <th>\n      <p>a</p>\n    </th>\n  </tr>\n  <tr>\n    <td>\n      <p>c</p>\n    </td>\n  </tr>\n</table>\n';

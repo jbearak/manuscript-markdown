@@ -3,7 +3,7 @@
 // automatically unescapes XML entities in <m:t> text content, so parsed strings
 // already contain literal characters (e.g. &amp; → &).
 
-import { markedRevisionHeader, placeRevisionHeaders, sameCredit } from './revision-metadata';
+import { markedRevisionHeader, placeRevisionHeaders, revisionHeaderAt, sameCredit } from './revision-metadata';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -1858,6 +1858,15 @@ function escapeDollars(latex: string): string {
   let backslashes = 0;
   for (let at = 0; at < latex.length; at++) {
     const ch = latex[at];
+    // A change's credit after it, whose % escapes are its name's, not a
+    // comment, and which has no $ (see placeRevisionHeaders)
+    const credit = ch === '{' && /(?:\+\+|--|~~)\}$/.test(latex.slice(Math.max(0, at - 3), at)) ? revisionHeaderAt(latex, at) : undefined;
+    if (credit) {
+      escaped += latex.slice(at, credit.end);
+      at = credit.end - 1;
+      backslashes = 0;
+      continue;
+    }
     if (ch === '%' && backslashes % 2 === 0) {
       const end = latex.indexOf('\n', at);
       const stop = end === -1 ? latex.length : end;

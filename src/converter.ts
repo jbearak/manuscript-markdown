@@ -1,5 +1,5 @@
 import { formatLocalIsoMinute } from './local-time';
-import { markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
+import { markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
 
 export { formatLocalIsoMinute };
 
@@ -13889,8 +13889,12 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
       for (let k = 0; k + 1 < paragraphs.length; k++) {
         const mark = cell.marks?.[k];
         if (!mark) continue;
-        paragraphs[k] += (mark.type === 'addition' ? '{++' : '{--') + markedRevisionHeader(mark);
-        paragraphs[k + 1] = (mark.type === 'addition' ? '++}' : '--}') + paragraphs[k + 1];
+        const credit = markedRevisionHeader(mark);
+        paragraphs[k] += (mark.type === 'addition' ? '{++' : '{--') + credit;
+        // Text after the closer that would read as the mark's credit has a
+        // reference for its {, as export reads the cell's HTML
+        const after = !credit && revisionHeaderAt(paragraphs[k + 1], 0) ? '&#123;' + paragraphs[k + 1].slice(1) : paragraphs[k + 1];
+        paragraphs[k + 1] = (mark.type === 'addition' ? '++}' : '--}') + after;
       }
       for (const html of paragraphs) lines.push(i3 + '<p>' + html + '</p>');
       lines.push(i2 + '</' + tag + '>');

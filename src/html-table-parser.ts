@@ -428,8 +428,10 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
   if (runs[i]?.type !== 'paragraph' || before?.type !== 'text' || after?.type !== 'text' || before.code || after.code
     || preformattedRuns.has(before) || preformattedRuns.has(after)) return undefined;
   for (const [opener, close, type] of CELL_MARK_SPANS) {
-    // The mark's credit, after its closer
-    const header = after.text.startsWith(close) ? revisionHeaderAt(after.text, close.length) : undefined;
+    // The mark's credit, after its closer, as written: a { written as a
+    // reference there is text
+    const raw = after.html ?? after.text;
+    const header = raw.startsWith(close) ? revisionHeaderAt(raw, close.length) : undefined;
     const closer = header ? after.text.slice(0, header.end) : close;
     if (before.text.endsWith(opener) && after.text.startsWith(closer)
         && (before.html ?? before.text).endsWith(opener) && (after.html ?? after.text).startsWith(closer)) {

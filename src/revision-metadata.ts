@@ -15,8 +15,15 @@ export interface RevisionMetadata {
   date?: string;
 }
 
+const escapeChar = (c: string) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+
 function encodeName(name: string): string {
-  return name.replace(/[%{}|\\\r\n`$<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+  return name.replace(/[%{}|\\\r\n`$<>]/g, escapeChar)
+    // A last character that, with the credit's }, would close a span the
+    // change is in, as == does a comment's anchor
+    .replace(/[=+~-]$/, escapeChar)
+    // A last group that reads as a date, which would be the credit's own
+    .replace(/\(([^()]*)\)[ \t]*$/, (group, inner: string) => validDate(inner.trim()) ? '%28' + group.slice(1) : group);
 }
 
 // A date to the minute, as a comment's is written, or with seconds and an

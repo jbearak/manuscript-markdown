@@ -81,7 +81,7 @@ test('names with delimiters, XML punctuation, Unicode and a newline stay a credi
   const name = 'Zoë &amp; 李 | &quot;50%&quot; `$&lt;a&gt; &#xA;{a} ++} --} ~&gt; ; --';
   zip.file(path, xml.replace('w:author="Alex Kim"', () => 'w:author="' + name + '"'));
   const md = await body(await zip.generateAsync({ type: 'uint8array' }));
-  expect(md).toStartWith('{++x++}{@Zoë & 李 %7C "50%25" %60%24%3Ca%3E %0A%7Ba%7D ++%7D --%7D ~%3E ; --}');
+  expect(md).toStartWith('{++x++}{@Zoë & 李 %7C "50%25" %60%24%3Ca%3E %0A%7Ba%7D ++%7D --%7D ~%3E ; -%2D}');
   const again = await exported(md);
   expect(again.xml).toContain('w:author="' + name + '"');
   expect(await body(again.docx)).toBe(md);
@@ -193,4 +193,26 @@ test('an equation group that looks like a credit after a change stays LaTeX', as
       expect(again.xml).not.toContain('w:author="z"');
     }
   }
+});
+
+test('a name that would end a span or read as a dated credit keeps its own', async () => {
+  const { zip, xml } = await exported('{=={++x++}==}{>>why<<} {--old--}{++new++}');
+  const names = ['Jo==', 'Jo (2025-01-01 11:22)', 'Jo'];
+  let k = 0;
+  zip.file(path, xml.replace(/w:author="Alex Kim"/g, () => 'w:author="' + names[k++] + '"' + (k === 3 ? ' w:date="2025-01-01T11:22:00Z"' : '')));
+  const md = await body(await zip.generateAsync({ type: 'uint8array' }));
+  expect(md).toBe('{=={++x++}{@Jo=%3D}==}{>>why<<} {--old--}{@Jo %282025-01-01 11:22)}{++new++}{@Jo (2025-01-01 11:22)}');
+  const again = await exported(md);
+  expect(again.xml).toContain('w:author="Jo=="');
+  expect(again.xml).toContain('w:author="Jo (2025-01-01 11:22)"');
+  expect(again.xml).toContain('w:author="Jo" w:date="2025-01-01T11:22:00Z"');
+  expect(await body(again.docx)).toBe(md);
+});
+
+test('a name\'s escapes in an equation are no LaTeX comment', async () => {
+  const { zip, xml } = await exported('$x{++y++}z\\$q$');
+  zip.file(path, xml.replace('w:author="Alex Kim"', 'w:author="A|B"'));
+  const md = await body(await zip.generateAsync({ type: 'uint8array' }));
+  expect(md).toBe('$x{++y++}{@A%7CB}z\\$q$');
+  expect(await body((await exported(md)).docx)).toBe(md);
 });
