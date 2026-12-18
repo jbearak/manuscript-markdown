@@ -526,7 +526,8 @@ describe('Revision headers in the editor', () => {
   });
 
   it('dims no header-like text of a link or an HTML tag in a comment anchor', () => {
-    const text = '{==[one](u "{++{by=A}word++}") <a title="{--{by=B}x--}"> [two](v) {++{by=C}real++}==}{>>note<<}';
+    const text = '{==[one](u "{++{by=A}word++}") <a title="{--{by=B}x--}"> [two](v) [three](u "1) {++{by=D}w++}") '
+      + '<a title="2 > 1 {--{by=E}old--}">one</a> {++{by=C}real++}==}{>>note<<}';
     expect(slices(text, editorDecorations(text, 'yellow', []).revisionHeaders)).toEqual(['{by=C}']);
   });
 
@@ -535,9 +536,11 @@ describe('Revision headers in the editor', () => {
     expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders.length).toBeGreaterThan(0);
     expect(extractAllDecorationRanges('{=={++{by=A}a++} {--{by=B}b--}==}'.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
     // Links and tags with no end in a highlight, each scanned to its line's end
-    const unclosed = (n: number) => '{==' + '](a <b '.repeat(n) + '{++{by=A}x++}==}';
-    expect(extractAllDecorationRanges(unclosed(2), 'yellow').revisionHeaders).toHaveLength(1);
-    expect(growthOverSixteenfold(n => { const text = unclosed(n); return fastestRun(() => extractAllDecorationRanges(text, 'yellow')); }, 2500)).toBeLessThan(GROWTH_LIMIT);
+    const unclosed = (n: number) => '{==' + '](a " <b \' '.repeat(n) + '\n{++{by=A}x++}==}';
+    for (const input of [unclosed, (n: number) => '{==' + '[a](b "c") <d e="f"> '.repeat(n) + '{++{by=A}x++}==}']) {
+      expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders).toHaveLength(1);
+      expect(growthOverSixteenfold(n => { const text = input(n); return fastestRun(() => extractAllDecorationRanges(text, 'yellow')); }, 2500)).toBeLessThan(GROWTH_LIMIT);
+    }
     const time = (n: number) => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));

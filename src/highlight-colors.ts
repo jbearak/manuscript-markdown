@@ -471,6 +471,37 @@ export interface AllDecorationRanges {
 }
 
 /**
+ * Where to read on from a `](` or `<` at `at` in a highlight: past a link's
+ * destination and title, or an HTML tag, which export reads as text, as in
+ * [one](u "1) {++{by=A}x++}"), quotes and all. One with no end on its line,
+ * before `to`, is read past to where that showed, so each character is
+ * read once; a header there is left as the editor colors it.
+ */
+function literalEnd(text: string, at: number, to: number): number {
+  const link = text.charCodeAt(at) === 0x5D;
+  if (!link && !/[A-Za-z/!?]/.test(text.charAt(at + 1))) return at + 1;
+  let depth = 0;
+  let i = at + (link ? 2 : 1);
+  while (i < to) {
+    const c = text[i];
+    if (c === '\n') return i;
+    if (c === '"' || c === "'") {
+      do i++; while (i < to && text[i] !== c && text[i] !== '\n');
+      if (i >= to || text[i] === '\n') return i;
+      i++;
+      continue;
+    }
+    if (link) {
+      if (c === '(') depth++;
+      else if (c === ')' && depth-- === 0) return i + 1;
+    } else if (c === '<') return i;
+    else if (c === '>') return i + 1;
+    i++;
+  }
+  return to;
+}
+
+/**
  * Each change's revision header, where export and the preview read one
  * (criticSpanAt): in a change of its own, or in one a highlight holds, as
  * import writes a change a comment is anchored on. Import writes no change
@@ -483,18 +514,13 @@ function revisionHeaderRanges(text: string): Array<{ start: number; end: number 
   // One state, whose closer search criticSpanAt keeps, bounded in turn by
   // each span's text
   const state = { src: text, posMax: text.length };
-  // A link's destination and title, and an HTML tag, are text to export,
-  // as in a highlight's [one](u "{++{by=A}x++}"). Skipping one only leaves
-  // the text as the editor colors it.
-  const literal = /\]\((?:[^()\n]|\([^()\n]*\))*\)|<[A-Za-z/!?][^<>\n]*>/y;
   const walk = (from: number, to: number, inHighlight: boolean) => {
     const next = inHighlight ? /[{<]|\]\(/g : /\{/g;
     next.lastIndex = from;
     for (let match; (match = next.exec(text)) && match.index < to;) {
       const at = match.index;
       if (match[0] !== '{') {
-        literal.lastIndex = at;
-        if (literal.test(text) && literal.lastIndex <= to) next.lastIndex = literal.lastIndex;
+        next.lastIndex = literalEnd(text, at, to);
         continue;
       }
       if (isEscapedAt(text, at)) continue;
