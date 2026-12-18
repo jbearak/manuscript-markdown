@@ -29,7 +29,8 @@ function validTimestamp(value: string): boolean {
 // switch for every place import writes one, as equations do in omml.ts,
 // which a conversion reaches through many awaits. Reading a header, as
 // export and the preview do, is the same either way, and so is quoting
-// text that would read as one.
+// text that would read as one. Outside a conversion, as when a test calls
+// ommlToLatex itself, headers are written; convertDocx always sets it.
 const attribution = new AsyncLocalStorage<boolean>();
 
 /** `convert` writing a header for each change only if `on` */
