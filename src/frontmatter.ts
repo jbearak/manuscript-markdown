@@ -472,10 +472,17 @@ export function parseInlineArray(value: string): string[] {
  *  Styles keep commas only, since `bold italic` likely means `bold-italic`,
  *  and font names can have spaces. */
 export function parseSizeList(value: string): string[] {
-  // No size has a #, so one after a space, or at the start, begins a
-  // comment (YAML 1.2.2 §6.6); `14pt # 12pt` is one size.
-  const sizes = value.replace(/(^|\s)#.*$/s, '').trim();
-  return parseInlineArray(sizes).flatMap(item => item.split(/\s+(?!\s|pt\b)/i)).filter(Boolean);
+  // No size has a #, so one at the start or after a space begins a comment
+  // (YAML 1.2.2 §6.6): after the list's closing bracket, after the value
+  // (`14pt # 12pt` is one size), or in an item, as a block list's items
+  // come here joined in brackets (`- 14 # big`).
+  const comment = /(^|\s)#.*$/s;
+  let sizes = value.replace(/\]\s+#[^\]]*$/, ']').trim();
+  // An unclosed bracket, as while `[14, 12` is typed, can't be part of a size.
+  if (!(sizes.startsWith('[') && sizes.endsWith(']'))) sizes = sizes.replace(/^\[/, '').replace(comment, '');
+  return parseInlineArray(sizes)
+    .flatMap(item => item.replace(comment, '').split(/\s+(?!\s|pt\b)/i))
+    .filter(Boolean);
 }
 
 // Keep an ambiguous font name in a bracketed list even for one level.

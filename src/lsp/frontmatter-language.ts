@@ -1689,7 +1689,7 @@ function validateValue(def: FieldDef, line: FmLine): FrontmatterDiagnostic | und
 
 		case 'number': {
 			if (def.arrayField) {
-				const parts = parseSizeList(value.startsWith('[') && !value.endsWith(']') ? value.slice(1) : value);
+				const parts = parseSizeList(value);
 				if (parts.some(p => p.trim() !== '' && (!isFinite(parseFloat(p.trim())) || parseFloat(p.trim()) < 0))) {
 					return { message: 'Expected non-negative numbers.', severity: 'error', start: line.valueStart, end: line.valueEnd };
 				}
