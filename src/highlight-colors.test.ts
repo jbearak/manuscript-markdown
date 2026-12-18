@@ -516,6 +516,23 @@ describe('Revision headers in the editor', () => {
     expect(slices(text, all.additions)).toEqual(['b']);
   });
 
+  it('dims the header of a change in a comment anchor or in another change', () => {
+    const text = '{=={++{by=A}word++}==}{>>@Bob | note<<} {--{by=B}before {++{by=A}word++} after--}';
+    const all = editorDecorations(text, 'yellow', []);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{by=A}', '{by=B}', '{by=A}']);
+    expect(slices(text, all.deletions)).toEqual(['before {++', 'word++} after']);
+  });
+
+  it('finds headers in time linear in the text, closed or not', () => {
+    const input = (n: number) => 'x {++{by=A}a {--{at=2025-04-01T09:08:07Z}b {~~{by=B}c ~> '.repeat(n) + '++} --} ~~}';
+    expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders.length).toBeGreaterThan(0);
+    const time = (n: number) => {
+      const text = input(n);
+      return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));
+    };
+    expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
+  }, 60000);
+
   it('dims no header that export reads as text', () => {
     // Escaped, past the change's start, on the new side, or not closed by the ~>
     const text = '{++\\{by=Jo}a++} {++a{by=Jo}++} {~~a~>{by=Jo}b~~} {~~{by=Jo~>b}~~} {==x{by=Jo}==}';
