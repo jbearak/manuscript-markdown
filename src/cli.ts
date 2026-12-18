@@ -163,6 +163,7 @@ export interface CliOptions {
   cslCacheDir: string;
   tableIndent: string;
   alwaysUseCommentIds: boolean;
+  trackedChangeAttribution: boolean;
   pipeTableMaxLineWidth: number;
   pipeTableMaxLineWidthExplicit: boolean;
   gridTableMaxLineWidth: number;
@@ -190,6 +191,7 @@ export function parseArgs(argv: string[]): CliOptions {
     tableIndent: '  ',
     noTemplate: false,
     alwaysUseCommentIds: false,
+    trackedChangeAttribution: false,
     pipeTableMaxLineWidth: 120,
     pipeTableMaxLineWidthExplicit: false,
     gridTableMaxLineWidth: 120,
@@ -247,6 +249,8 @@ export function parseArgs(argv: string[]): CliOptions {
       if (!options.cslCacheDir) throw new Error('--csl-cache-dir requires a value');
     } else if (arg === '--always-use-comment-ids') {
       options.alwaysUseCommentIds = true;
+    } else if (arg === '--tracked-change-attribution') {
+      options.trackedChangeAttribution = true;
     } else if (arg === '--table-indent') {
       const val = requireValue('--table-indent');
       if (!/^\d+$/.test(val)) {
@@ -345,6 +349,7 @@ Options:
   --pipe-table-max-line-width <n> Max line width for pipe tables; 0 = always HTML (DOCX→MD, default: 120)
   --grid-table-max-line-width <n> Max line width for grid tables; 0 = always skip grid (DOCX→MD, default: 120)
   --always-use-comment-ids        Always use ID-based comment syntax (DOCX→MD)
+  --tracked-change-attribution    Keep tracked changes' authors and times as {by=...;at=...} (DOCX→MD)
   --blockquote-style <style>      Blockquote style: Quote, IntenseQuote, GitHub (MD→DOCX, default: GitHub)
   --colors <scheme>               Alert color scheme: GitHub, Guttmacher (MD→DOCX, default: Guttmacher)`);
 }
@@ -422,6 +427,7 @@ async function runDocxToMd(options: CliOptions) {
     markdownFileAvailable: sections.available,
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
+    trackedChangeAttribution: options.trackedChangeAttribution,
     existingBibtex,
     ...(options.pipeTableMaxLineWidthExplicit
       ? { pipeTableMaxLineWidth: options.pipeTableMaxLineWidth }

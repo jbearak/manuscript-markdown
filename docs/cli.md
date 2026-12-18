@@ -110,6 +110,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--pipe-table-max-line-width <n>` | DOCX→MD | Width limit for pipe tables | `120` |
 | `--grid-table-max-line-width <n>` | DOCX→MD | Width limit for grid tables | `120` |
 | `--always-use-comment-ids` | DOCX→MD | Give even non-overlapping comments IDs | `false` |
+| `--tracked-change-attribution` | DOCX→MD | Keep each tracked change's author and time as a [revision header](criticmarkup.md#revision-headers) | `false` |
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
 | `--help` | both | Show help message | — |
 | `--version` | both | Show version number | — |

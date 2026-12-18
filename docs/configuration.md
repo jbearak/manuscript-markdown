@@ -52,6 +52,7 @@ The tables omit the `manuscriptMarkdown.` prefix. In `settings.json`, use the fu
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `alwaysUseCommentIds` | boolean | `false` | Use [ID-based comments](criticmarkup.md#overlapping-comments) on import even when ranges don’t overlap. |
+| `trackedChangeAttribution` | boolean | `false` | Keep each Word tracked change's author and time on import as a [revision header](criticmarkup.md#revision-headers). |
 | `embedDtaMaxFileSize` | integer | `10485760` | Maximum size in bytes of an embedded Stata file (10 MiB by default). |
 | `gridTableMaxLineWidth` | integer | `120` | Width limit for grid tables on import. See [format selection](specification.md#format-selection-on-docxmd-conversion) for exceptions. |
 | `tableIndent` | integer | `2` | Number of spaces per indent level for HTML tables in DOCX to Markdown conversion |

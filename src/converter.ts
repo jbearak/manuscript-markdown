@@ -1,4 +1,4 @@
-import { revisionHeader, revisionHeaderAt, titleHasLiteralHeader } from './revision-metadata';
+import { revisionHeader, revisionHeaderAt, titleHasLiteralHeader, withRevisionHeaders } from './revision-metadata';
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -21877,10 +21877,22 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 }
 
 
-export async function convertDocx(
+type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable;
+  /** Write each tracked change's author and time as a {by=...;at=...} header */
+  trackedChangeAttribution?: boolean };
+
+export function convertDocx(
   data: Uint8Array,
   format: CitationKeyFormat = 'authorYearTitle',
-  options?: { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable },
+  options?: ConvertDocxOptions,
+): Promise<ConvertResult> {
+  return withRevisionHeaders(!!options?.trackedChangeAttribution, () => convertDocxWith(data, format, options));
+}
+
+async function convertDocxWith(
+  data: Uint8Array,
+  format: CitationKeyFormat,
+  options: ConvertDocxOptions | undefined,
 ): Promise<ConvertResult> {
   const zip = await loadZip(data);
   const {

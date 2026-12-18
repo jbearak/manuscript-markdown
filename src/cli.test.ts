@@ -103,6 +103,11 @@ test('parseArgs handles defaults correctly', () => {
   expect(result.cslCacheDir).toMatch(/.manuscript-markdown\/csl-cache$/);
 });
 
+test('parseArgs keeps tracked change attribution off unless asked', () => {
+  expect(parseArgs(['node', 'cli.js', 'paper.docx']).trackedChangeAttribution).toBe(false);
+  expect(parseArgs(['node', 'cli.js', 'paper.docx', '--tracked-change-attribution']).trackedChangeAttribution).toBe(true);
+});
+
 test('parseArgs throws on unknown flags', () => {
   expect(() => parseArgs(['node', 'cli.js', '--unknown'])).toThrow('Unknown option "--unknown"');
   expect(() => parseArgs(['node', 'cli.js', 'test.md', '--mixed-citation-style', 'unified']))

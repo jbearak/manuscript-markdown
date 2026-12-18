@@ -119,7 +119,7 @@ import {
 
 // --- Implementation notes ---
 // - Editor decorations: use light/dark sub-properties for theme-aware backgrounds
-// - DOCX→MD settings parity: keep alwaysUseCommentIds wired in both CLI and VS Code paths
+// - DOCX→MD settings parity: keep alwaysUseCommentIds and trackedChangeAttribution wired in both CLI and VS Code paths
 // - CSL auto-suggest retriggering: trigger only on single-character typing/backspace,
 //   not on completion acceptance
 // - Citekey auto-suggest retriggering: same gate; retrigger when cursor stays in [@… context
@@ -719,6 +719,7 @@ export function activate(context: vscode.ExtensionContext) {
 				const format = config.get<CitationKeyFormat>('citationKeyFormat', 'authorYearTitle');
 				const tableIndentSpaces = config.get<number>('tableIndent', 2);
 				const alwaysUseCommentIds = config.get<boolean>('alwaysUseCommentIds', false);
+				const trackedChangeAttribution = config.get<boolean>('trackedChangeAttribution', false);
 				const pipeTableMaxLineWidth = config.get<number>('pipeTableMaxLineWidth', 120);
 				const gridTableMaxLineWidth = config.get<number>('gridTableMaxLineWidth', 120);
 				const basePath = uri.fsPath.replace(/\.docx$/i, '');
@@ -758,6 +759,7 @@ export function activate(context: vscode.ExtensionContext) {
 					markdownFileAvailable: sections.available,
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
+					trackedChangeAttribution,
 					existingBibtex: bibtex,
 					preferredBibliographyPath,
 					pipeTableMaxLineWidthDefault: pipeTableMaxLineWidth,
