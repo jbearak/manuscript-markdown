@@ -58,7 +58,8 @@ describe('parseFrontmatter', () => {
     expect(read(['header-font-size: 24, 20 16'])).toEqual({ headerFontSize: [24, 20, 16] });
     expect(read(['header-font-size: 14  pt 12pt # 10pt'])).toEqual({ headerFontSize: [14, 12] });
     for (const lines of [['header-font-size: [14, 12 ] # note'], ['header-font-size: 14, 12 # 10, 8'], ['header-font-size: [14, 12'],
-      ['header-font-size:', '  - 14 # big', '  - 12'], ['header-font-size:', '  - "14 # x"', '  - 12']]) {
+      ['header-font-size:', '  - 14 # big', '  - 12'], ['header-font-size:', '  - "14 # x"', '  - 12'],
+      ['header-font-size: [14, 12] # formerly [18, 16]'], ['header-font-size:', '  - 14 # big 20, 18', '  - 12']]) {
       expect(read(lines)).toEqual({ headerFontSize: [14, 12] });
     }
     // A font's name can have spaces in it, and a style isn't split there.

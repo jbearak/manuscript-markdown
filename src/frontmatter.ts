@@ -315,8 +315,11 @@ function readBlockLists(lines: string[], warnings: string[]): string[] {
     } else if (array) {
       // Its items, each as a value after the key is read, as the inline
       // array reads its own, without those that are empty
+      // A size's comment goes here, before the items join and its commas
+      // or brackets could read as the list's (parseSizeList)
       const values = texts.map(text => key === 'header-font' || key === 'title-font'
-        ? writtenArrayItem(documentText(text)) : unquote(text)).filter(Boolean);
+        ? writtenArrayItem(documentText(text))
+        : SIZE_KEYS.has(key) ? unquote(text).replace(SIZE_COMMENT, '').trim() : unquote(text)).filter(Boolean);
       read.push(values.length > 0 ? key + ': [' + values.join(', ') + ']' : key + ':');
     }
     pushAll(read, itemLines);
@@ -473,17 +476,16 @@ export function parseInlineArray(value: string): string[] {
  *  and font names can have spaces. */
 export function parseSizeList(value: string): string[] {
   // No size has a #, so one at the start or after a space begins a comment
-  // (YAML 1.2.2 §6.6): after the list's closing bracket, after the value
-  // (`14pt # 12pt` is one size), or in an item, as a block list's items
-  // come here joined in brackets (`- 14 # big`).
-  const comment = /(^|\s)#.*$/s;
-  let sizes = value.replace(/\]\s+#[^\]]*$/, ']').trim();
+  // (YAML 1.2.2 §6.6): `14pt # 12pt` is one size. A block list's items
+  // come here with theirs removed (readBlockLists).
+  let sizes = value.replace(SIZE_COMMENT, '').trim();
   // An unclosed bracket, as while `[14, 12` is typed, can't be part of a size.
-  if (!(sizes.startsWith('[') && sizes.endsWith(']'))) sizes = sizes.replace(/^\[/, '').replace(comment, '');
-  return parseInlineArray(sizes)
-    .flatMap(item => item.replace(comment, '').split(/\s+(?!\s|pt\b)/i))
-    .filter(Boolean);
+  if (!(sizes.startsWith('[') && sizes.endsWith(']'))) sizes = sizes.replace(/^\[/, '');
+  return parseInlineArray(sizes).flatMap(item => item.split(/\s+(?!\s|pt\b)/i)).filter(Boolean);
 }
+
+const SIZE_COMMENT = /(^|\s)#.*$/s;
+const SIZE_KEYS: ReadonlySet<string> = new Set(['header-font-size', 'title-font-size']);
 
 // Keep an ambiguous font name in a bracketed list even for one level.
 function writtenArrayItem(item: string | number): string {
