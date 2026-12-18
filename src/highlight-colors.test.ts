@@ -526,12 +526,27 @@ describe('Revision headers in the editor', () => {
   it('finds headers in time linear in the text, closed or not', () => {
     const input = (n: number) => 'x {++{by=A}a {--{at=2025-04-01T09:08:07Z}b {~~{by=B}c ~> '.repeat(n) + '++} --} ~~}';
     expect(extractAllDecorationRanges(input(2), 'yellow').revisionHeaders.length).toBeGreaterThan(0);
+    expect(extractAllDecorationRanges('{++{by=A}a {--{by=B}b--} c++}'.repeat(2), 'yellow').revisionHeaders).toHaveLength(4);
     const time = (n: number) => {
       const text = input(n);
       return fastestRun(() => extractAllDecorationRanges(text, 'yellow'));
     };
     expect(growthOverSixteenfold(time, 2500)).toBeLessThan(GROWTH_LIMIT);
   }, 60000);
+
+  it('dims no header of a span that crosses the ~> of the substitution it is in', () => {
+    const text = '{~~{++{by=A}old~>new++}~~}';
+    const all = editorDecorations(text, 'yellow', []);
+    expect(all.revisionHeaders).toEqual([]);
+    expect(slices(text, all.substitutionOld)).toEqual(['{++{by=A}old']);
+  });
+
+  it('colors a change over code no differently for a header in it', () => {
+    const text = '{--before {++{by=A}word++} after `code`--}';
+    const all = editorDecorations(text, 'yellow', [{ start: text.indexOf('`'), end: text.lastIndexOf('`') + 1 }]);
+    expect(all.deletions).toEqual([]);
+    expect(slices(text, all.revisionHeaders)).toEqual(['{by=A}']);
+  });
 
   it('dims no header that export reads as text', () => {
     // Escaped, past the change's start, on the new side, or not closed by the ~>

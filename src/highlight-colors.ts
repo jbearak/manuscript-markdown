@@ -472,20 +472,33 @@ export interface AllDecorationRanges {
 
 /**
  * Each change's revision header, where export and the preview read one
- * (criticSpanAt), in a change of its own or one in another change or in a
- * highlight
+ * (criticSpanAt): in a change of its own, or in a change within another
+ * change's text, one side of a substitution's or a highlight's, as they
+ * read the spans there
  */
 function revisionHeaderRanges(text: string): Array<{ start: number; end: number }> {
   const headers: Array<{ start: number; end: number }> = [];
-  const opener = /\{(?:\+\+|--|~~)\{/g;
-  let state: { src: string; posMax: number } | undefined;
-  for (let match; (match = opener.exec(text));) {
-    // The header's { can open a change of its own
-    opener.lastIndex = match.index + 3;
-    if (isEscapedAt(text, match.index)) continue;
-    const span = criticSpanAt(state ??= { src: text, posMax: text.length }, match.index);
-    if (span && 'metadata' in span && span.metadata) headers.push({ start: match.index + 3, end: span.contentStart });
-  }
+  if (!/\{(?:\+\+|--|~~)\{/.test(text)) return headers;
+  // One state, whose closer search criticSpanAt keeps, bounded in turn by
+  // each span's text
+  const state = { src: text, posMax: text.length };
+  const walk = (from: number, to: number) => {
+    for (let at = text.indexOf('{', from); at !== -1 && at < to; at = text.indexOf('{', at + 1)) {
+      if (isEscapedAt(text, at)) continue;
+      state.posMax = to;
+      const span = criticSpanAt(state, at);
+      if (!span) continue;
+      if (span.kind === 'addition' || span.kind === 'deletion' || span.kind === 'highlight' || span.kind === 'substitution') {
+        if (span.metadata) headers.push({ start: at + 3, end: span.contentStart });
+        if (span.kind === 'substitution') {
+          walk(span.contentStart, span.separator);
+          walk(span.separator + 2, span.contentEnd);
+        } else walk(span.contentStart, span.contentEnd);
+      }
+      at = span.end - 1;
+    }
+  };
+  walk(0, text.length);
   return headers;
 }
 
@@ -912,11 +925,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
     i++;
   }
 
-  // A change's color and strikethrough stop at its header, which is a note on it
   const revisionHeaders = revisionHeaderRanges(text);
-  if (revisionHeaders.length) {
-    for (const ranges of [additions, deletions, substitutionOld, substitutionNew]) cutRanges(ranges, revisionHeaders);
-  }
 
   return {
     highlights, comments, additions, deletions,
@@ -957,5 +966,10 @@ export function editorDecorations(text: string, defaultColor: string, code: read
   // real closer after it. Keep the final overlap check for spans over code.
   const all = extractAllDecorationRanges(blankCodeRegions(text, code), defaultColor);
   dropRangesInCode(all, code);
+  // A change's color and strikethrough stop at its header, which is a note
+  // on it, after code has decided which changes are colored at all
+  if (all.revisionHeaders.length) {
+    for (const ranges of [all.additions, all.deletions, all.substitutionOld, all.substitutionNew]) cutRanges(ranges, all.revisionHeaders);
+  }
   return all;
 }
