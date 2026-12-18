@@ -481,7 +481,18 @@ export function parseSizeList(value: string): string[] {
   let sizes = value.replace(SIZE_COMMENT, '').trim();
   // An unclosed bracket, as while `[14, 12` is typed, can't be part of a size.
   if (!(sizes.startsWith('[') && sizes.endsWith(']'))) sizes = sizes.replace(/^\[/, '');
-  return parseInlineArray(sizes).flatMap(item => item.split(/\s+(?!\s|pt\b)/i)).filter(Boolean);
+  // A lone `pt` goes with the size before it in its item. Splitting with
+  // a lookahead for it backtracked through each space of a long run:
+  // quadratic time.
+  return parseInlineArray(sizes).flatMap(item => {
+    const words: string[] = [];
+    for (const word of item.split(/\s+/)) {
+      if (!word) continue;
+      if (words.length > 0 && word.toLowerCase() === 'pt') words[words.length - 1] += word;
+      else words.push(word);
+    }
+    return words;
+  });
 }
 
 const SIZE_COMMENT = /(^|\s)#.*$/s;

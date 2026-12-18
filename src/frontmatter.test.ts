@@ -56,6 +56,7 @@ describe('parseFrontmatter', () => {
     expect(spaced).toEqual(read(['header-font-size: [14pt, 12pt]', 'title-font-size: [18, 16]']));
     expect(spaced).toEqual({ headerFontSize: [14, 12], titleFontSize: [18, 16] });
     expect(read(['header-font-size: 24, 20 16'])).toEqual({ headerFontSize: [24, 20, 16] });
+    expect(read(['header-font-size: 14' + ' '.repeat(100_000) + 'pt 12pt'])).toEqual({ headerFontSize: [14, 12] });
     expect(read(['header-font-size: 14  pt 12pt # 10pt'])).toEqual({ headerFontSize: [14, 12] });
     for (const lines of [['header-font-size: [14, 12 ] # note'], ['header-font-size: 14, 12 # 10, 8'], ['header-font-size: [14, 12'],
       ['header-font-size:', '  - 14 # big', '  - 12'], ['header-font-size:', '  - "14 # x"', '  - 12'],
