@@ -39,7 +39,11 @@ Marks text as replaced. The `~>` separates old text from new text.
 This is {~~old text~>new text~~}.
 ```
 
-With one side empty, a substitution is a deletion or an insertion: `{~~old~>~~}` deletes `old`, and `{~~~>new~~}` inserts `new`. Import from DOCX writes a change this way when its text holds the change's own closer where a backslash can't escape it, as in code: `` {~~`--}`~>~~} ``. Where that side can't hold the code either, as the old side can't hold a `~>`, nor either side a `~~}`, the code goes in pieces split inside each closer, each in a change of its own: `` {--`a -`--}{--`-} b ~> c`--} ``, which export writes as the same deleted code. A change of all of a link that no change around the link can hold goes inside it, a change for each of the link's runs, or each piece of its code: `` [{~~`--}`~>~~}{--*~>*--}](https://example.com) ``.
+With one side empty, a substitution is a deletion or an insertion: `{~~old~>~~}` deletes `old`, and `{~~~>new~~}` inserts `new`.
+
+Import from DOCX writes a change this way when its text holds the change's own closer where a backslash can't escape it, as in code: `` {~~`--}`~>~~} ``. Where that side can't hold the code either, as the old side can't hold a `~>`, nor either side a `~~}`, the code goes in pieces split inside each closer, each in a change of its own: `` {--`a -`--}{--`-} b ~> c`--} ``, which export writes as the same deleted code.
+
+A change of all of a link that no change around the link can hold goes inside it, a change for each of the link's runs, or each piece of its code: `` [{~~`--}`~>~~}{--*~>*--}](https://example.com) ``.
 
 ### Revision headers
 
@@ -117,11 +121,17 @@ The preview has Word's four markup views. The button in the preview's title bar 
 
 A paragraph that Simple Markup drops, because all its text was deleted, has no bar.
 
-A pipe table's cell holds one line, so a change over a line end can't start in one. Its opener there is text, and the table stays a table: in `| a {++ | b |`, the `{++` is text. An opener at the start of a table's first line, before its first cell's text, starts the change before the table, which then takes the table's lines as its text: `{>>a | b`, with `--- | ---` and `c | d<<}` on the lines after, is a comment. So is one in a table whose lines a change before it already takes. Lines in an equation that only look like a table, as between two `$$` lines, are the equation's, and a change over them works as anywhere in an equation.
+A pipe table's cell holds one line, so a change over a line end can't start in one. Its opener there is text, and the table stays a table: in `| a {++ | b |`, the `{++` is text.
+
+An opener at the start of a table's first line, before its first cell's text, starts the change before the table, which then takes the table's lines as its text: `{>>a | b`, with `--- | ---` and `c | d<<}` on the lines after, is a comment. So is one in a table whose lines a change before it already takes.
+
+Lines in an equation that only look like a table, as between two `$$` lines, are the equation's, and a change over them works as anywhere in an equation.
 
 An opener in raw HTML in a paragraph's or a heading's text, as in a comment or a tag's attribute, is the HTML's, so it starts no change: in `z <!-- {++ -->`, the `{++` is the comment's, and `{++real++}` on the next line is a change of its own. Where the HTML could be in an equation, which reads CriticMarkup in it, with a dollar sign before it and another after it anywhere in the document, the opener is read as before.
 
-A change that opens in an equation ends in it, as `$a{++b++}$` does. An opener whose closer is past the end of its equation is the equation's text: in `$x^{++}$`, then a blank line and `C ++} D.`, the `{++` is the superscript's, and the two paragraphs stay apart. This holds for an equation that ends in its paragraph, where nothing before it in the paragraph is a link, a citation, a tag, code, a highlight, an escape, a URL, a quote or other markup that is read before the equation. Elsewhere, an opener is read as before. So a change between dollar signs over a blank line, as `$x {++a`, a blank line and `b++}$`, keeps the lines together.
+A change that opens in an equation ends in it, as `$a{++b++}$` does. An opener whose closer is past the end of its equation is the equation's text: in `$x^{++}$`, then a blank line and `C ++} D.`, the `{++` is the superscript's, and the two paragraphs stay apart.
+
+This holds for an equation that ends in its paragraph, where nothing before it in the paragraph is a link, a citation, a tag, code, a highlight, an escape, a URL, a quote or other markup that is read before the equation. Elsewhere, an opener is read as before. So a change between dollar signs over a blank line, as `$x {++a`, a blank line and `b++}$`, keeps the lines together.
 
 ## Nesting Rules
 

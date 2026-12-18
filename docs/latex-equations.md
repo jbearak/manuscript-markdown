@@ -12,7 +12,11 @@ Wrap equations in dollar signs:
 - **Display**: `$$E = mc^2$$` — renders as a centered block equation
 - **Bare environments**: `\begin{align}...\end{align}` — treated as `$$\begin{align}...\end{align}$$`
 
-Display math is part of a paragraph, so a line in it that would start a Markdown block ends the paragraph and the equation, as in CommonMark. Such a line starts with a code fence (```` ``` ```` or `~~~`), a list marker (`-`, `+` or `*`, or `1.`, and a space and text), a `#` heading, a `>` quote, a rule such as `---`, an HTML block's tag such as `<div>`, or a table's header row, such as `|b|`, right before its delimiter row, such as `|-|`. A line of `~~~` nonbreaking spaces, or an aligned row such as `~~~ &= 2`, opens a code block that runs to the end of the document. Indent such a line by four spaces or more: it then continues the paragraph, and LaTeX ignores the indentation. Import indents such a line of an equation from Word by four spaces, so it stays one equation on the next export. A line that starts no block there, as a row of bars before no delimiter row, `2. b` or a line of one tag such as `<x>`, stays as it is. So does each line of an equation in a tracked change, whose span export reads as one line. Pandoc's Markdown differs: it needs a blank line before a fenced code block, a heading, a quote or a list, so there such a line stays in the equation. The indented line reads the same in both.
+Display math is part of a paragraph, so a line in it that would start a Markdown block ends the paragraph and the equation, as in CommonMark. Such a line starts with a code fence (```` ``` ```` or `~~~`), a list marker (`-`, `+` or `*`, or `1.`, and a space and text), a `#` heading, a `>` quote, a rule such as `---`, an HTML block's tag such as `<div>`, or a table's header row, such as `|b|`, right before its delimiter row, such as `|-|`. A line of `~~~` nonbreaking spaces, or an aligned row such as `~~~ &= 2`, opens a code block that runs to the end of the document.
+
+Indent such a line by four spaces or more: it then continues the paragraph, and LaTeX ignores the indentation. Import indents such a line of an equation from Word by four spaces, so it stays one equation on the next export. A line that starts no block there, as a row of bars before no delimiter row, `2. b` or a line of one tag such as `<x>`, stays as it is. So does each line of an equation in a tracked change, whose span export reads as one line.
+
+Pandoc's Markdown differs: it needs a blank line before a fenced code block, a heading, a quote or a list, so there such a line stays in the equation. The indented line reads the same in both.
 
 ```latex
 \begin{align}
@@ -21,13 +25,19 @@ Display math is part of a paragraph, so a line in it that would start a Markdown
 \end{align}
 ```
 
-A heading can't go past its line, so display math that's all of a heading goes on that line, as in `# $$y = x$$`. Word gets the equation in the heading's paragraph. Import writes it back on the heading's line, as `$$...$$`, where its LaTeX holds no line end, no `$` and no `%` comment, and the equation as a whole isn't highlighted, commented or in a tracked change. A tracked change inside its LaTeX is fine. Any other display equation in a heading, as one with text beside it, as in `# Model: $$y = x$$`, comes back after the heading, on lines of its own, and the next export gives it a paragraph of its own. The heading comes back without the spaces and tabs before the equation, which Word shows nothing for at the end of the heading's line, and which Markdown would drop from the heading.
+A heading can't go past its line, so display math that's all of a heading goes on that line, as in `# $$y = x$$`. Word gets the equation in the heading's paragraph. Import writes it back on the heading's line, as `$$...$$`, where its LaTeX holds no line end, no `$` and no `%` comment, and the equation as a whole isn't highlighted, commented or in a tracked change. A tracked change inside its LaTeX is fine.
+
+Any other display equation in a heading, as one with text beside it, as in `# Model: $$y = x$$`, comes back after the heading, on lines of its own, and the next export gives it a paragraph of its own. The heading comes back without the spaces and tabs before the equation, which Word shows nothing for at the end of the heading's line, and which Markdown would drop from the heading.
 
 A list item's or a quote's text that starts with an HTML comment, before a display equation in its paragraph, as Word has a comment that started a heading in a list item, is an HTML block of its own line to Markdown, which ends there. So the equation comes back after a blank line, as a paragraph of its own, which Word gets after the next export. So does a paragraph's, where text follows the comment on its line. A paragraph's comments alone keep the equation on the next line, as export keeps the blank lines after them.
 
-Inline math right after a display equation in a paragraph, or in a note, as Word can have it, comes back on the line after the equation's closing fence, as a display equation right after one does. On the fence's line, its `$` would run into the fence and read as text. Export reads that line end as a space, as it does the line end before an opening fence, so Word gets a space between the equations. Where line ends are line breaks (`breaks: true`), that line end would be a line break in Word, so import keeps the inline math on the fence's line there, as before. A grid table's cell reads every line end as a line break, so import keeps the inline math on the fence's line in a cell too, as before.
+Inline math right after a display equation in a paragraph, or in a note, as Word can have it, comes back on the line after the equation's closing fence, as a display equation right after one does. On the fence's line, its `$` would run into the fence and read as text. Export reads that line end as a space, as it does the line end before an opening fence, so Word gets a space between the equations.
 
-A tracked change, a highlight or a comment around display math alone, as import writes one, keeps the equation in its paragraph, with text before or after it there, as display math in none is kept. Word gets the change, the highlight or the comment on the equation there. A highlight with a comment over it, or with a comment right after it in its paragraph, comes back without the highlight, as before, since `{==...==}{>>...<<}` reads as a comment over the equation. A span with a blank line between its equations still puts each in a paragraph of its own. In a heading, the equation goes in a paragraph of its own after the heading's, as above. Inline math right after such a span stays on the span's closing line, as `++}`, `--}` or `==}` keeps it apart from the fence.
+Where line ends are line breaks (`breaks: true`), that line end would be a line break in Word, so import keeps the inline math on the fence's line there, as before. A grid table's cell reads every line end as a line break, so import keeps the inline math on the fence's line in a cell too, as before.
+
+A tracked change, a highlight or a comment around display math alone, as import writes one, keeps the equation in its paragraph, with text before or after it there, as display math in none is kept. Word gets the change, the highlight or the comment on the equation there. A highlight with a comment over it, or with a comment right after it in its paragraph, comes back without the highlight, as before, since `{==...==}{>>...<<}` reads as a comment over the equation.
+
+A span with a blank line between its equations still puts each in a paragraph of its own. In a heading, the equation goes in a paragraph of its own after the heading's, as above. Inline math right after such a span stays on the span's closing line, as `++}`, `--}` or `==}` keeps it apart from the fence.
 
 The preview shows text after a display equation's closing fence on the fence's line, as in `$$&#32;b.`, after the equation, as it shows text on the line after the fence, and in one paragraph with the lines after it that go on in the equation's paragraph. VS Code's math extension ends the equation at that fence and would leave the rest of the line out. Word gets that text, and those lines, in the equation's paragraph. A `$` right after the fence shows as text, as export reads it; after a space, it opens inline math.
 
@@ -43,12 +53,14 @@ $a{~~+b~>+c~~}$
 
 The first example marks `+\tau_{g_j}^2` as an addition. The second marks `+b`
 as deleted and `+c` as inserted. These fragments render as equation content in
-the preview and become tracked math revisions when exported to Word. A change
-ends in the equation it opens in, where the equation ends in its paragraph and
+the preview and become tracked math revisions when exported to Word.
+
+A change ends in the equation it opens in, where the equation ends in its paragraph and
 no other markup comes before it there (see [CriticMarkup](criticmarkup.md)):
 the `{++` of `$x^{++}$` is the superscript's, and no `++}` after the closing
-`$` ends it. A change
-of only whitespace, as in `$a{++ ++}b$`, keeps its whitespace in Word, so Word
+`$` ends it.
+
+A change of only whitespace, as in `$a{++ ++}b$`, keeps its whitespace in Word, so Word
 keeps the change. The whitespace around a command, as in
 `$a{++ \quad ++}b$`, is the source's, which Word ignores, as LaTeX does. Where
 Word has no form for the command, as in `$a{++ \! ++}b$`, Word shows no change,
@@ -56,21 +68,25 @@ and the change doesn't come back on import.
 
 A highlight works inside an inline equation too, in a fraction or script as
 well, as in `$a{==b==}c$` or `$\frac{a}{{==b==}}$`. Word gets one equation
-with the highlighted part's runs highlighted. Word's highlight on
-part of an equation comes back in `{==...==}` where it's at the top level of
+with the highlighted part's runs highlighted.
+
+Word's highlight on part of an equation comes back in `{==...==}` where it's at the top level of
 an inline equation, as on `b` or on all of `\frac{b}{c}` in
 `$a{==\frac{b}{c}==}d$`. One inside a structure, as on the denominator alone,
 doesn't come back: the preview renders an inline equation in pieces at
 CriticMarkup, and a piece of a fraction, as `\frac{a}{`, isn't an equation it
 can render. Nor does one on an equation array, whose equation numbers it
-would hold. A highlight on all of an
-equation's content is on the equation, as Word holds it: `${==abc==}$` comes
+would hold.
+
+A highlight on all of an equation's content is on the equation, as Word holds it: `${==abc==}$` comes
 back as `==$abc$==`. A highlight inside an equation takes no color, so Word's
 in a color other than yellow doesn't come back. Nor does a highlight in a
 change, or one inside `\mathbf{}`, `\text{}` or another style's group, which
 writes its text as one run. One on syntax rather than math, as in
 `$x{==^2==}$`, or on a structure with no text, as `\sum`, is left out, and the
-equation stays whole. An inline equation still splits at a highlight with
+equation stays whole.
+
+An inline equation still splits at a highlight with
 CriticMarkup or a `%` comment in it, or one that opens a brace it doesn't
 close, and at a comment. So does one in a highlight, as `==$a{==b==}c$==`, whose pieces each
 take the highlight around them.
@@ -195,17 +211,31 @@ The aliases `\le`, `\ge`, `\ne`, `\rightarrow`, `\gets`, `\lnot`, `\wedge`, and 
 
 A `'` in math exports as the prime ′. On re-import, a ′ in a subscript, superscript, or limit comes back as `\prime`, and one at the base level of the equation as `'`. An apostrophe inside `\text{}` stays an apostrophe.
 
-A command the converter doesn't know exports as literal text, such as `\foo` in the equation. The export warns once for each such command. Escaped characters such as `\%` outside `\text{}` also export as written, backslash included, but without a warning. Inside `\text{}`, `\mathrm{}`, and the math alphabets below, they export as the plain character. `\$`, `\{`, `\}`, `\_`, `\#` and `\&` are the exceptions: they export as the character anywhere in an equation, but for all of them but `\$` in an equation whose text in Word holds LaTeX, and for `\#` and `\&` in a row of an equation array, as below. Import writes a dollar sign in a Word equation as `\$`, since a bare `$` would end the equation, so Word's `$x` comes back as `$\$x$`. A `\$` that an older version exported to Word as text, backslash included, comes back as `\$` and exports as a dollar sign.
+A command the converter doesn't know exports as literal text, such as `\foo` in the equation. The export warns once for each such command. Escaped characters such as `\%` outside `\text{}` also export as written, backslash included, but without a warning. Inside `\text{}`, `\mathrm{}`, and the math alphabets below, they export as the plain character. `\$`, `\{`, `\}`, `\_`, `\#` and `\&` are the exceptions: they export as the character anywhere in an equation, but for all of them but `\$` in an equation whose text in Word holds LaTeX, and for `\#` and `\&` in a row of an equation array, as below.
 
-Import writes a brace in a Word equation as `\{` or `\}` too, since export reads a bare one as a group's brace, which Word doesn't show: Word's `{x}` comes back as `$\{x\}$`, not as `$x$`. A brace in a style's group, as `\mathbf{\{x\}}`, or in `\text{}`, already came back so. An equation whose text in Word holds a backslash or a `%`, as the `\begin{array}{cc}` or `\foo` that export writes as text for what Word has no form for does, keeps its braces as written, as before: which of them are LaTeX's, as a command's argument, is LaTeX's reading of the text, which Word may split into runs anywhere. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.
+Import writes a dollar sign in a Word equation as `\$`, since a bare `$` would end the equation, so Word's `$x` comes back as `$\$x$`. A `\$` that an older version exported to Word as text, backslash included, comes back as `\$` and exports as a dollar sign.
+
+Import writes a brace in a Word equation as `\{` or `\}` too, since export reads a bare one as a group's brace, which Word doesn't show: Word's `{x}` comes back as `$\{x\}$`, not as `$x$`. A brace in a style's group, as `\mathbf{\{x\}}`, or in `\text{}`, already came back so.
+
+An equation whose text in Word holds a backslash or a `%`, as the `\begin{array}{cc}` or `\foo` that export writes as text for what Word has no form for does, keeps its braces as written, as before: which of them are LaTeX's, as a command's argument, is LaTeX's reading of the text, which Word may split into runs anywhere. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.
 
 A brace the equation doesn't close, as in `$x { y$`, or one that closes nothing, as in `$x } y$`, exports as the character, which comes back as `\{` or `\}`, or as written in an equation whose text in Word holds LaTeX, as `$\foo { x$`, where it's unmatched again. Export dropped it, so Word showed `x y`. The group of a command or a script that the equation doesn't close, as in `\frac{a}{b` or `x^{2`, still closes at the equation's end, as LaTeX's error recovery closes it.
 
-Import writes an underscore, a `#` or an `&` in a Word equation as `\_`, `\#` or `\&` too, in the equations whose braces it escapes, those whose text in Word holds no backslash and no `%`. Export read a bare `_` as a subscript, so Word's `a_b` came back as `$a_b$`, and the next export made `b` a subscript of `a`. An `&` in a matrix's cell split the cell in two, and a bare `#` or `&` elsewhere isn't valid LaTeX. In a row of an equation array, as in `aligned`, `gathered` or `cases`, or in display math with a `\tag`, which Word holds as such a row, a `#` or an `&` stays as it is, as before: Word reads a `#` there as the row's equation number (see Equation numbers) and an `&` as its alignment point, as LaTeX reads an `&`. Export writes `\#` and `\&` there as written, backslash included, as before. A `\_`, `\#` or `\&` that an older version exported to Word as text, backslash included, comes back as written, and exports as the character where nothing else in the equation holds LaTeX.
+Import writes an underscore, a `#` or an `&` in a Word equation as `\_`, `\#` or `\&` too, in the equations whose braces it escapes, those whose text in Word holds no backslash and no `%`. Export read a bare `_` as a subscript, so Word's `a_b` came back as `$a_b$`, and the next export made `b` a subscript of `a`. An `&` in a matrix's cell split the cell in two, and a bare `#` or `&` elsewhere isn't valid LaTeX.
 
-Import writes a backslash in a Word equation as `\backslash` where it can't start LaTeX typed in Word: at the end of the equation or of a part of it, such as a subscript, a matrix's cell, a row or a tracked change, and before a structure such as a fraction, a tracked change, a highlight, a comment, or a character that import writes as a command, such as α or ′. Before, the backslash ran into what import wrote next. Word's `x\` at the end of an inline equation came back as `$x\$`, which is no equation. Word's `x\` and `α#(1)` came back as `x\\alpha \tag{1}`, a line break and no number, and a subscript `a\` lost its closing brace. Brackets after the backslash, or at the end of whose content it is, come back with `\left` and `\right`, as `x\backslash\left(y\right)` and `\left(x\backslash\right)`, since export writes bare brackets as text, which the backslash would join. Brackets that LaTeX can't size, such as « », and brackets with a separator that `\middle` can't take, such as a comma, stay bare, and a backslash before or in them stays as it is, as before.
+In a row of an equation array, as in `aligned`, `gathered` or `cases`, or in display math with a `\tag`, which Word holds as such a row, a `#` or an `&` stays as it is, as before: Word reads a `#` there as the row's equation number (see Equation numbers) and an `&` as its alignment point, as LaTeX reads an `&`. Export writes `\#` and `\&` there as written, backslash included, as before. A `\_`, `\#` or `\&` that an older version exported to Word as text, backslash included, comes back as written, and exports as the character where nothing else in the equation holds LaTeX.
 
-Export writes `\backslash` as Word's `\` only where import is sure to read it back as `\backslash`: at the end of the equation or of a part of it other than brackets that import writes bare, and before a structure, brackets that import writes with `\left` and `\right`, a tracked change with text, a comment, a symbol such as α, or, in an inline equation, the edge of a highlight outside any structure. Elsewhere it exports as text, backslash included, as before. That's before Word text that LaTeX would read on from the backslash, such as a letter, a digit, a `#` or an `&`, and before what import might drop, or join to the backslash: an empty `\text{}`, a tracked change of spaces alone, a styled run such as `\mathit{b}`, brackets that import writes bare, such as `\left<b\right>`, which comes back as `<b>`, or a highlight where import reads none, as in a script. So `$a\backslash b$` doesn't come back as `$a\b$`, and a `\tag` or an alignment point after it keeps its number or its alignment. A tracked change next to it stays tracked in place. Before a space, it exports as text too, as before, whether the space is one TeX skips, as in `$x\backslash \alpha$`, or a control space, as in `$x\backslash\ \alpha$`. Export writes both as a space, and import reads that back as a space TeX skips, so `$x\backslash\ \alpha$` comes back as `$x\backslash \alpha$`, as before. A space at the end of a part, as import writes before a matrix's `&`, doesn't count.
+Import writes a backslash in a Word equation as `\backslash` where it can't start LaTeX typed in Word: at the end of the equation or of a part of it, such as a subscript, a matrix's cell, a row or a tracked change, and before a structure such as a fraction, a tracked change, a highlight, a comment, or a character that import writes as a command, such as α or ′.
+
+Before, the backslash ran into what import wrote next. Word's `x\` at the end of an inline equation came back as `$x\$`, which is no equation. Word's `x\` and `α#(1)` came back as `x\\alpha \tag{1}`, a line break and no number, and a subscript `a\` lost its closing brace.
+
+Brackets after the backslash, or at the end of whose content it is, come back with `\left` and `\right`, as `x\backslash\left(y\right)` and `\left(x\backslash\right)`, since export writes bare brackets as text, which the backslash would join. Brackets that LaTeX can't size, such as « », and brackets with a separator that `\middle` can't take, such as a comma, stay bare, and a backslash before or in them stays as it is, as before.
+
+Export writes `\backslash` as Word's `\` only where import is sure to read it back as `\backslash`: at the end of the equation or of a part of it other than brackets that import writes bare, and before a structure, brackets that import writes with `\left` and `\right`, a tracked change with text, a comment, a symbol such as α, or, in an inline equation, the edge of a highlight outside any structure.
+
+Elsewhere it exports as text, backslash included, as before. That's before Word text that LaTeX would read on from the backslash, such as a letter, a digit, a `#` or an `&`, and before what import might drop, or join to the backslash: an empty `\text{}`, a tracked change of spaces alone, a styled run such as `\mathit{b}`, brackets that import writes bare, such as `\left<b\right>`, which comes back as `<b>`, or a highlight where import reads none, as in a script. So `$a\backslash b$` doesn't come back as `$a\b$`, and a `\tag` or an alignment point after it keeps its number or its alignment. A tracked change next to it stays tracked in place.
+
+Before a space, it exports as text too, as before, whether the space is one TeX skips, as in `$x\backslash \alpha$`, or a control space, as in `$x\backslash\ \alpha$`. Export writes both as a space, and import reads that back as a space TeX skips, so `$x\backslash\ \alpha$` comes back as `$x\backslash \alpha$`, as before. A space at the end of a part, as import writes before a matrix's `&`, doesn't count.
 
 A backslash before Word text that LaTeX reads on from it stays as it is, as before. It may be LaTeX typed in Word, or a `\{`, `\$`, `\_`, `\#` or `\&` that an older version exported as text. So Word's `x\` and `b` come back as `$x\b$`, `x\` and `{y` as `$x\{y$`, `x\^2` as `$x\^2$`, and `x\ y` as `$x\ y$`, which LaTeX reads as a space. A backslash in a comment is the comment's text, as before.
 
@@ -253,7 +283,9 @@ To place limits above/below (instead of as subscript/superscript):
 
 `\nolimits` does the reverse and keeps the limits beside the operator. Re-import drops it, so the limits fall back to the default placement.
 
-A group in parentheses or brackets, or a `\left` and `\right` pair, right after the operator becomes its body in Word. In `\prod_{t=1}^{12}(1-\omega_t)`, all of `(1-\omega_t)` sits under the product. Otherwise the body is the one character, command or braced group after the operator, with its scripts: in `\sum_i x_i y`, only `x_i` is under the sum. To put more under it, brace the body: `\prod{(1-x)y}`. Re-import adds those braces when a body from Word is more than one piece, as an integral's `f(x)dx` comes back as `\int_0^1{f(x)dx}`, or starts with a bracket but isn't one whole group, as `(1-x)y`. An operator written without a limit gets a hidden empty slot, so Word draws no placeholder box where the limit would go.
+A group in parentheses or brackets, or a `\left` and `\right` pair, right after the operator becomes its body in Word. In `\prod_{t=1}^{12}(1-\omega_t)`, all of `(1-\omega_t)` sits under the product. Otherwise the body is the one character, command or braced group after the operator, with its scripts: in `\sum_i x_i y`, only `x_i` is under the sum. To put more under it, brace the body: `\prod{(1-x)y}`.
+
+Re-import adds those braces when a body from Word is more than one piece, as an integral's `f(x)dx` comes back as `\int_0^1{f(x)dx}`, or starts with a bracket but isn't one whole group, as `(1-x)y`. An operator written without a limit gets a hidden empty slot, so Word draws no placeholder box where the limit would go.
 
 ## Functions
 
@@ -354,7 +386,9 @@ A separator that grows with the delimiter, with `\middle`:
 \left\{ x \middle| x > 0 \right\}
 ```
 
-In Word, `\middle` splits the delimiter's content into parts, with the separator between them. A Word delimiter's separator comes back as `\middle`, with `\left` and `\right`, even around parentheses, square brackets or single bars, as `\left(a\middle|b\right)`. Word's delimiter has one separator character, so `\middle` with different ones, as `\middle|` and `\middle/` in one delimiter, exports as those characters, which don't grow. A `\middle` outside `\left` and `\right` exports as its character, as a `\right` without a `\left` does. A Word separator `\middle` can't take, as a comma, a `.` typed as itself (`\middle.` is no separator), or `∣`, which LaTeX has as the relation `\mid`, comes back as that character between the parts, as `(a,b)`. So does one in a delimiter with neither bracket, or with a bracket `\left` or `\right` can't take, as `,a|b,`.
+In Word, `\middle` splits the delimiter's content into parts, with the separator between them. A Word delimiter's separator comes back as `\middle`, with `\left` and `\right`, even around parentheses, square brackets or single bars, as `\left(a\middle|b\right)`. Word's delimiter has one separator character, so `\middle` with different ones, as `\middle|` and `\middle/` in one delimiter, exports as those characters, which don't grow. A `\middle` outside `\left` and `\right` exports as its character, as a `\right` without a `\left` does.
+
+A Word separator `\middle` can't take, as a comma, a `.` typed as itself (`\middle.` is no separator), or `∣`, which LaTeX has as the relation `\mid`, comes back as that character between the parts, as `(a,b)`. So does one in a delimiter with neither bracket, or with a bracket `\left` or `\right` can't take, as `,a|b,`.
 
 ## Matrices
 
@@ -449,7 +483,9 @@ $$
 
 All environments listed in the table above are recognized as bare environments, plus the matrix variants (`matrix`, `smallmatrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`). Bare environments are not recognized inside code blocks, HTML comments, CriticMarkup spans, or existing `$$` blocks.
 
-A bare environment in a quote, an alert or a list item is recognized at the start of a line of the quote's or the item's text, as `> \begin{equation}`, and its `$$` go on the lines of its `\begin` and its `\end`, inside the quote or the item. It stays as written where its paragraph has a line without the quote's `>` or the item's indent, where it runs past the paragraph, where it holds another `\begin`, as a nested environment, where text follows its `\end` on that line, where the next line is a lone HTML tag, a link definition, a list item or indented four spaces more, where its paragraph has a `*`, `_` or `~` outside its environments, a dollar sign that shows as text before it, or a line before it that ends in a backslash, in a quote in a list item in a quote, where it or another environment in its paragraph holds nothing its equation would show, as a `\label`, a `\notag` or a comment alone, or stays as written, or where a link, an image, a citation, a tag, a URL, a highlight or CriticMarkup comes before it in its paragraph. In a footnote's or an endnote's quote or list item, it stays as written.
+A bare environment in a quote, an alert or a list item is recognized at the start of a line of the quote's or the item's text, as `> \begin{equation}`, and its `$$` go on the lines of its `\begin` and its `\end`, inside the quote or the item.
+
+It stays as written where its paragraph has a line without the quote's `>` or the item's indent, where it runs past the paragraph, where it holds another `\begin`, as a nested environment, where text follows its `\end` on that line, where the next line is a lone HTML tag, a link definition, a list item or indented four spaces more, where its paragraph has a `*`, `_` or `~` outside its environments, a dollar sign that shows as text before it, or a line before it that ends in a backslash, in a quote in a list item in a quote, where it or another environment in its paragraph holds nothing its equation would show, as a `\label`, a `\notag` or a comment alone, or stays as written, or where a link, an image, a citation, a tag, a URL, a highlight or CriticMarkup comes before it in its paragraph. In a footnote's or an endnote's quote or list item, it stays as written.
 
 On round-trip through DOCX, bare environments are converted to the `$$`-wrapped form.
 
@@ -526,7 +562,11 @@ This is standard LaTeX behavior: because `%` starts a comment, everything from t
 
 ### Roundtrip behavior
 
-When a LaTeX equation containing `%` comments is exported to Word `.docx`, the comments are stripped from the visible equation but preserved as hidden elements within the OMML structure. They are invisible in Word. On re-import from `.docx` back to Markdown, the comments are restored at their original positions — including any whitespace before the `%`, so vertically aligned comments stay aligned after roundtrip. A comment inside `\mathbf{}`, `\mathrm{}`, or another alphabet command splits it in two: `\mathbf{x% note` with `y}` on the next line comes back as `\mathbf{x}% note` with `\mathbf{y}` on the next line. A comment inside `\text{}` splits it the same way: `\text{a b% note` with `c d}` on the next line comes back as `\text{a b}% note` with `\text{c d}` on the next line. A part of one word comes back as `\mathrm{}`, as `\text{ab}` does. A comment in an `\operatorname{}` name is still lost. A comment at the end of any other group, as `x^{a% note` with `}y` on the next line, or of a delimiter's or a root's degree's content, comes back with its line end, so the brace, bracket or delimiter that closes it stays out of the comment.
+When a LaTeX equation containing `%` comments is exported to Word `.docx`, the comments are stripped from the visible equation but preserved as hidden elements within the OMML structure. They are invisible in Word. On re-import from `.docx` back to Markdown, the comments are restored at their original positions — including any whitespace before the `%`, so vertically aligned comments stay aligned after roundtrip.
+
+A comment inside `\mathbf{}`, `\mathrm{}`, or another alphabet command splits it in two: `\mathbf{x% note` with `y}` on the next line comes back as `\mathbf{x}% note` with `\mathbf{y}` on the next line. A comment inside `\text{}` splits it the same way: `\text{a b% note` with `c d}` on the next line comes back as `\text{a b}% note` with `\text{c d}` on the next line. A part of one word comes back as `\mathrm{}`, as `\text{ab}` does. A comment in an `\operatorname{}` name is still lost.
+
+A comment at the end of any other group, as `x^{a% note` with `}y` on the next line, or of a delimiter's or a root's degree's content, comes back with its line end, so the brace, bracket or delimiter that closes it stays out of the comment.
 
 ## Binomial Coefficients
 
@@ -583,7 +623,9 @@ a \quad b  % em space
 a \qquad b % double em space
 ```
 
-At the start or end of an equation, a row, a cell or a group, re-import writes the spaces that `\quad`, `\qquad`, `\;`, `\:` and `\,` export as those commands. So it does after a number that starts an inline equation, as in `$2\quad x$`, since `$2` followed by a space reads as a dollar amount, not math. There it writes a space or tab as `\ `, as in `$2\ x$`, whether Word has it in a run of its own, as export writes `\ `, or in the number's run, as Word writes `2 x` typed in an equation. A space of another kind there, as a no-break space, is written as itself after an empty group, as `2{}` and then the space, since `\ ` would export as an ordinary space. Elsewhere it writes the space itself, as U+2003 for `\quad` or a space for `\ `. An equation, a row, a cell or a group of those spaces alone comes back as the commands too, as `$\quad$` or `\frac{\quad}{2}`. Between brackets that export writes as text, as `( )` with an em space, it writes the space itself. A space or `\ ` alone is still no equation.
+At the start or end of an equation, a row, a cell or a group, re-import writes the spaces that `\quad`, `\qquad`, `\;`, `\:` and `\,` export as those commands. So it does after a number that starts an inline equation, as in `$2\quad x$`, since `$2` followed by a space reads as a dollar amount, not math. There it writes a space or tab as `\ `, as in `$2\ x$`, whether Word has it in a run of its own, as export writes `\ `, or in the number's run, as Word writes `2 x` typed in an equation. A space of another kind there, as a no-break space, is written as itself after an empty group, as `2{}` and then the space, since `\ ` would export as an ordinary space.
+
+Elsewhere it writes the space itself, as U+2003 for `\quad` or a space for `\ `. An equation, a row, a cell or a group of those spaces alone comes back as the commands too, as `$\quad$` or `\frac{\quad}{2}`. Between brackets that export writes as text, as `( )` with an em space, it writes the space itself. A space or `\ ` alone is still no equation.
 
 ## Text Inside Equations
 
