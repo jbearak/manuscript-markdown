@@ -153,3 +153,14 @@ test('import writes headers only when asked, still quoting text that would read 
   expect(plain).toContain('| {++x++} |');
   expect((await convertDocx(docx, undefined, attributed)).markdown).toBe(md + '\n');
 });
+
+test('an equation group that looks like a header stays LaTeX when import writes no header', async () => {
+  for (const md of ['$x{++{by=A}{by=z}^2++}$', '$x{--{by=A}{by=z}^2--}$', '$x{~~{by=A}{by=z}^2~>{by=z}^3~~}$']) {
+    const { docx } = await exported(md, 'Editor');
+    const plain = await body(docx, {});
+    expect(plain).toBe(md.replace('{by=A}', '{}'));
+    const again = await exported(plain, 'Editor');
+    expect(again.xml).not.toContain('w:author="z"');
+    expect(await body(again.docx, {})).toBe(plain);
+  }
+});
