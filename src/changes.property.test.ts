@@ -165,4 +165,10 @@ test('Next Change reads a hand-typed credit with a delimiter pair in it as the c
 	const { matches } = open(text, 'file:///typed-credits.md');
 	expect(matches().map(range => text.slice(range.start.offset, range.end.offset)))
 		.toEqual(['{++x++}{@Jo~~Kim}', '{~~old~>new~~}{@A}', '{==y==}']);
+	// Text that only looks like a credit, in another span, is that span's
+	for (const other of ['{==a++}{@Jo==} tail', '{>>note ++}{@Jo<<}', '<!-- a ++}{@Jo -->}']) {
+		const found = open(other, 'file:///other-' + other.length + '.md').matches();
+		expect(found.map(range => other.slice(range.start.offset, range.end.offset)))
+			.toEqual([other.startsWith('<') ? '<!-- a ++}{@Jo -->' : other.replace(' tail', '')]);
+	}
 });

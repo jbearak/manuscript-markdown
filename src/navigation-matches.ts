@@ -44,7 +44,7 @@ function commentContentStart(text: string, at: number): number {
  * and one export pairs with none starts no match, as the preview and
  * export read none there: the scan goes on into its text, to the replies.
  */
-export function navigationMatches(pattern: RegExp, text: string): Array<{ start: number; end: number }> {
+export function navigationMatches(pattern: RegExp, text: string, extend?: (start: number, end: number) => number): Array<{ start: number; end: number }> {
   const sticky = new RegExp(pattern.source, pattern.flags.replace('g', '') + 'y');
   const lastAddition = text.lastIndexOf('++}');
   const lastDeletion = text.lastIndexOf('--}');
@@ -85,7 +85,10 @@ export function navigationMatches(pattern: RegExp, text: string): Array<{ start:
     sticky.lastIndex = at;
     const match = sticky.exec(text);
     if (match === null) continue;
-    const end = close === -1 ? at + match[0].length : close + 3;
+    // As far as `extend` takes it, as over a change's credit after it, from
+    // where the scan goes on
+    const matched = close === -1 ? at + match[0].length : close + 3;
+    const end = extend ? extend(at, matched) : matched;
     matches.push({ start: at, end });
     // Each alternative matches at least its opener and closer
     at = end - 1;
