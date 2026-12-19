@@ -5,38 +5,24 @@
  * runner, can decide the test by chance.
  */
 
-/**
- * Work that takes under a millisecond runs again until its runs together take
- * this long, up to MOST_RUNS. Three runs of work that takes a hundredth of a
- * millisecond can all be slowed by one pause on a busy runner, which made
- * one sixteenfold growth over 64 where it was about 12
- */
-const ENOUGH_MS = 5;
-const MOST_RUNS = 100;
-
-/** The fastest of `samples` runs of `work`, or more where they're quick (see
- *  ENOUGH_MS), in milliseconds */
+/** The fastest of `samples` runs of `work`, in milliseconds */
 export function fastestRun(work: () => unknown, samples = 3): number {
-  let fastest = Infinity, total = 0;
-  for (let k = 0; k < samples || total < ENOUGH_MS && k < MOST_RUNS; k++) {
+  let fastest = Infinity;
+  for (let k = 0; k < samples; k++) {
     const start = performance.now();
     work();
-    const took = performance.now() - start;
-    fastest = Math.min(fastest, took);
-    total += took;
+    fastest = Math.min(fastest, performance.now() - start);
   }
   return fastest;
 }
 
-/** As fastestRun, for `work` that is async */
+/** The fastest of `samples` runs of `work`, which is async, in milliseconds */
 export async function fastestRunAsync(work: () => Promise<unknown>, samples = 3): Promise<number> {
-  let fastest = Infinity, total = 0;
-  for (let k = 0; k < samples || total < ENOUGH_MS && k < MOST_RUNS; k++) {
+  let fastest = Infinity;
+  for (let k = 0; k < samples; k++) {
     const start = performance.now();
     await work();
-    const took = performance.now() - start;
-    fastest = Math.min(fastest, took);
-    total += took;
+    fastest = Math.min(fastest, performance.now() - start);
   }
   return fastest;
 }
@@ -55,21 +41,41 @@ export async function fastestRunAsync(work: () => Promise<unknown>, samples = 3)
  */
 export function growthOverSixteenfold(time: (size: number) => number, size: number): number {
   time(size);
-  const small = time(size);
-  return logGrowth(time(16 * size) / small);
+  let small = Infinity, large = Infinity;
+  for (let round = 0; round < ROUNDS; round++) {
+    small = Math.min(small, time(size));
+    large = Math.min(large, time(16 * size));
+    if (large / small < GROWTH_LIMIT) break;
+  }
+  return logGrowth(large / small, small, large);
 }
 
 /** As growthOverSixteenfold, for `time` that is async */
 export async function growthOverSixteenfoldAsync(time: (size: number) => Promise<number>, size: number): Promise<number> {
   await time(size);
-  const small = await time(size);
-  return logGrowth(await time(16 * size) / small);
+  let small = Infinity, large = Infinity;
+  for (let round = 0; round < ROUNDS; round++) {
+    small = Math.min(small, await time(size));
+    large = Math.min(large, await time(16 * size));
+    if (large / small < GROWTH_LIMIT) break;
+  }
+  return logGrowth(large / small, small, large);
 }
+
+/**
+ * How many rounds growthOverSixteenfold times both sizes in, where the
+ * growth is over GROWTH_LIMIT, keeping each size's fastest. A pause only
+ * slows a run, so a later round finds the work's real time at the size a
+ * pause slowed, where on CI one slow time at the larger size made a linear
+ * reader's growth 91 over 64. Work that takes time in the square of the
+ * size grows about 256 times in every round
+ */
+const ROUNDS = 3;
 
 /** The limit on growthOverSixteenfold of work that takes linear time */
 export const GROWTH_LIMIT = 64;
 
-function logGrowth(growth: number): number {
-  if (process.env.LOG_TIMING_GROWTH) console.error('growth over sixteenfold: ' + growth.toFixed(1));
+function logGrowth(growth: number, small: number, large: number): number {
+  if (process.env.LOG_TIMING_GROWTH) console.error('growth over sixteenfold: ' + growth.toFixed(1) + ' (' + small.toFixed(3) + ' ms, ' + large.toFixed(3) + ' ms)');
   return growth;
 }
