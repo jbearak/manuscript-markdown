@@ -97,10 +97,10 @@ Every reader produces a flat map from key to value, where a value is a string or
 
 ### YAML
 
-- A subset reader: nested block mappings, block lists, one-line scalars, comments. Nesting gives dotted keys, as in JSON.
-- A plain scalar that matches JSON's number grammar is a number. Anything else, and anything quoted, is a string. This avoids YAML 1.1 surprises (`no` as false, `007` as 7): `no` stays the string `no`.
-- Flow mappings and lists (`{…}`, `[…]`), anchors and aliases, multi-line scalars (`|`, `>`, or a plain value continued on the next line), and `?` keys are a diagnostic naming the line. The rest of the file is still read.
-- This extends the indentation handling in `src/frontmatter.ts` (`nestedKeys`, `blockListAfter`) and `src/yaml-scalar.ts`. If people need more of YAML, the `yaml` package (ISC license) can replace the subset later as a lazy bundle.
+- Read with the `yaml` package (ISC), all of YAML 1.2, in a bundle of its own (`out/yaml.js`) that loads the first time a document lists a YAML file. Nesting gives dotted keys, as in JSON. Anchors, flow collections and block scalars are read.
+- It reads with the failsafe schema and types values as the other readers do: a plain scalar that matches JSON's number grammar is a number, `null`, `Null`, `NULL`, `~` or none is missing, and anything else, or anything quoted or in a block, is a string. This avoids YAML 1.1 surprises (`no` as false, `007` as 7).
+- A key that's a list or a mapping is skipped with a warning. Text that isn't YAML is an error naming its line. Aliases that stand for more than a million values, or nesting deeper than 256, stop the read with an error.
+- An earlier version used a hand-written subset reader; review kept finding valid YAML it misread, so it was replaced.
 
 ### CSV and TSV
 
@@ -235,7 +235,7 @@ The JSON slice is built: `valueSpanAt` in `src/inline-syntax.ts`, the resolver a
 - A value whose text a coauthor deleted without tracking comes back as `{--…--}`, with a warning.
 - Import writes each value through a placeholder: its braces around the shortcode's other characters as private-use characters (U+E209, U+E220 to U+E27E), each shifted by a random key new for each import, so the placeholder is as long as the shortcode, which the Markdown writer's escaping leaves alone, restored to the shortcode at the end, as cross-references are. Only placeholders this import wrote are restored, so a document's own private-use text stays as it is. The owner chose to ship this and follow with a refactor that lets the writer write a run's Markdown as it is, with its formatting, for values and cross-references, which removes the placeholders.
 - A values file on another machine (a Windows network share the document isn't on) isn't read, as an embed's isn't.
-- The YAML, CSV and TSV readers and the frontmatter number settings (`value-digits`, `value-decimal-mark`, `value-digit-grouping`) are built too, in `src/values.ts`, tested in `src/value-readers.test.ts`. A YAML value that goes on to the next line is skipped with a warning, not read as its first line. A file of an extension none reads is warned of without being read.
+- The YAML, CSV and TSV readers and the frontmatter number settings (`value-digits`, `value-decimal-mark`, `value-digit-grouping`) are built too: YAML in `src/yaml-values.ts` with the `yaml` package as a lazy bundle, the rest in `src/values.ts`, tested in `src/value-readers.test.ts`. A file of an extension none reads is warned of without being read.
 - Not built yet: the editor's completion, hover, go to definition and diagnostics; docs; the preview refreshing when a values file changes; values in captions.
 
 ## Tests

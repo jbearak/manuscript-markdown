@@ -8,7 +8,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { configs } from '../esbuild.mjs';
 
 // What each bundle esbuild.mjs builds holds: the Mermaid renderer, PDF
-// export, the .xlsx and .dta embed readers, citeproc and fontkit load only
+// export, the .xlsx and .dta embed readers, the YAML values reader, citeproc and fontkit load only
 // when they're needed (see `lazy` in esbuild.mjs), so the extension, which
 // loads when a Markdown file opens, and the language server carry none of
 // them.
@@ -50,6 +50,7 @@ const LAZY: Record<string, (f: string) => boolean> = {
   'out/pdf.js': f => f === 'src/pdf-export.ts' || f.startsWith('src/pdf/') || pkg('pdf-lib', f),
   'out/xlsx.js': f => f === 'src/xlsx-parser.ts' || pkg('@e965/xlsx', f),
   'out/dta.js': f => f === 'src/dta-parser.ts' || pkg('@jbearak/dta-parser', f),
+  'out/yaml.js': f => f === 'src/yaml-values.ts' || pkg('yaml', f),
   'out/citeproc.js': f => pkg('citeproc', f),
   'out/fontkit.js': f => pkg('@pdf-lib/fontkit', f),
 };

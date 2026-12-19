@@ -19,86 +19,69 @@ function flat(read: FlatValues): Record<string, string | null> {
 }
 
 describe('flattenYaml', () => {
+  const yaml = (text: string): FlatValues => {
+    const read = flattenYaml(text);
+    if ('error' in read) throw new Error(read.error);
+    return read;
+  };
+
   test('joins nested mappings with dots, as Quarto\'s _variables.yml nests them', () => {
-    const yaml = '# results\nm1:\n  age:\n    est: 1.50   # odds ratio\n    ci: "1.01-1.50"\n  n: 4512\ntitle: Survey\n';
-    expect(flat(flattenYaml(yaml))).toEqual({ 'm1.age.est': '1.50', 'm1.age.ci': '1.01-1.50', 'm1.n': '4512', title: 'Survey' });
+    const text = '# results\nm1:\n  age:\n    est: 1.50   # odds ratio\n    ci: "1.01-1.50"\n  n: 4512\ntitle: Survey\n';
+    expect(flat(yaml(text))).toEqual({ 'm1.age.est': '1.50', 'm1.age.ci': '1.01-1.50', 'm1.n': '4512', title: 'Survey' });
   });
 
   test('reads plain values as JSON reads them, and quoted ones as text', () => {
-    const read = flattenYaml('a: no\nb: 007\nc: "1.5"\nd: 1.5\ne: ~\nf: null\ng:\nh: \'it\'\'s\'\n');
-    expect(flat(read)).toEqual({ a: 'no', b: '007', c: '1.5', d: '1.5', e: null, f: null, g: null, h: "it's" });
+    const read = yaml('a: no\nb: 007\nc: "1.5"\nd: 1.5\ne: ~\nf: null\ng:\nh: \'it\'\'s\'\nn: NULL\n');
+    expect(flat(read)).toEqual({ a: 'no', b: '007', c: '1.5', d: '1.5', e: null, f: null, g: null, h: "it's", n: null });
     expect(read.values.get('b')!.value.kind).toBe('string');
     expect(read.values.get('c')!.value.kind).toBe('string');
     expect(read.values.get('d')!.value.kind).toBe('number');
   });
 
-  test('reads block lists, a one-item list as its item, and lists of mappings', () => {
-    const yaml = 'xs:\n  - 1\n  - 2\none:\n  - 3\nmodels:\n- name: m1\n  est: 1.2\n- name: m2\n  est: 1.3\n';
-    expect(flat(flattenYaml(yaml))).toEqual({ 'xs.0': '1', 'xs.1': '2', one: '3', 'models.0.name': 'm1', 'models.0.est': '1.2', 'models.1.name': 'm2', 'models.1.est': '1.3' });
+  test('reads block lists, a one-item list as its item, lists of mappings and nested lists', () => {
+    const text = 'xs:\n  - 1\n  - 2\none:\n  - 3\nmodels:\n- name: m1\n  est: 1.2\n- name: m2\n  est: 1.3\nz:\n- - 1\n  - 2\n- - 3\n  - 4\n';
+    expect(flat(yaml(text))).toEqual({
+      'xs.0': '1', 'xs.1': '2', one: '3', 'models.0.name': 'm1', 'models.0.est': '1.2', 'models.1.name': 'm2', 'models.1.est': '1.3',
+      'z.0.0': '1', 'z.0.1': '2', 'z.1.0': '3', 'z.1.1': '4',
+    });
   });
 
-  test('keeps a list\'s indexes where an item isn\'t read, and reads nested lists and comments with colons', () => {
-    const read = flattenYaml('x:\n- 1\n- [2]\n- 3\ny:\n- 1 # note: ok\n- 2\nz:\n- - 1\n  - 2\n- - 3\n  - 4\nw: 5 # a: b\nv # c: d\n');
-    expect(flat(read)).toEqual({ 'x.0': '1', 'x.1': null, 'x.2': '3', 'y.0': '1', 'y.1': '2', 'z.0.0': '1', 'z.0.1': '2', 'z.1.0': '3', 'z.1.1': '4', w: '5' });
-    expect(read.warnings).toEqual([
-      'Line 3 has a flow collection, which values files don\'t read, so it was skipped.',
-      'Line 14 has text that isn\'t a key and a value, which values files don\'t read, so it was skipped.',
-    ]);
-  });
-
-  test('reads a quoted value with a # in it, and Null as missing', () => {
-    expect(flat(flattenYaml('label: "Model #2"  # note\nj: \'a #b\'\nxs:\n- k: "x # y"\n  j: 1\nn: NULL\n'))).toEqual({ label: 'Model #2', j: 'a #b', 'xs.k': 'x # y', 'xs.j': '1', n: null });
-  });
-
-  test('reads an apostrophe in a plain value as text, warns of a flow collection on an item\'s next line, and stops deep compact lists', () => {
-    const read = flattenYaml('xs:\n- Class of \'99 # note: ok\n- next\nys:\n-\n  {a: 1}\n- 2\n');
-    expect(flat(read)).toEqual({ 'xs.0': "Class of '99", 'xs.1': 'next', 'ys.0': null, 'ys.1': '2' });
-    expect(read.warnings).toEqual(['Line 6 has a flow collection, which values files don\'t read, so it was skipped.']);
-    expect(flat(flattenYaml('ys:\n-\n  {a: 1,\n  b: 2}\n- 3\nz: 4\n'))).toEqual({ 'ys.0': null, 'ys.1': '3', z: '4' });
-    expect(flat(flattenYaml('xs:\n-\n  {a: 1,\n b: 2}\n- 3\ny: 4\n'))).toEqual({ 'xs.0': null, 'xs.1': '3', y: '4' });
-    expect(flat(flattenYaml('a:\n  {b: 1,\n c: 2}\nz: 4\n'))).toEqual({ a: null, z: '4' });
-    expect(flat(flattenYaml('xs:\n-\n  [1,\n 2]\n- 3\nz: 4\n'))).toEqual({ 'xs.0': null, 'xs.1': '3', z: '4' });
-    const key = flattenYaml('[a, b]: 1\ny: 4\n');
-    expect(flat(key)).toEqual({ y: '4' });
-    expect(key.warnings).toEqual(['Line 1 has a complex key, which values files don\'t read, so it was skipped.']);
-    const flow = flattenYaml('xs:\n-\n  [\n    1,\n    2\n  ]\n- 3\ny: 4\n');
-    expect(flat(flow)).toEqual({ 'xs.0': null, 'xs.1': '3', y: '4' });
-    expect(flow.warnings).toHaveLength(1);
-    expect(flat(flattenYaml('xs:\n- he said "hi # x: y"\n- a-\'b # c: d\n'))).toEqual({ 'xs.0': 'he said "hi', 'xs.1': "a-'b" });
-    const deep = flattenYaml('x:\n' + '- '.repeat(5000) + '1\ny: 9\n');
-    expect(flat(deep).y).toBe('9');
-    expect(deep.warnings.some(warning => warning.includes('nesting more than'))).toBe(true);
+  test('reads what all of YAML holds: flow collections, anchors, block scalars and values over lines', () => {
+    const text = 'a: {b: 1, c: [2, 3]}\nbase: &b\n  x: 1\ncopy: *b\nd: |\n  text\ne: plain\n  continued\nlabel: "Model #2"  # note\nq: Class of \'99 # note: ok\n';
+    expect(flat(yaml(text))).toEqual({ 'a.b': '1', 'a.c.0': '2', 'a.c.1': '3', 'base.x': '1', 'copy.x': '1', d: 'text\n', e: 'plain continued', label: 'Model #2', q: "Class of '99" });
   });
 
   test('reads quoted keys, with characters no key has as _, and keys with dots', () => {
-    expect(flat(flattenYaml('"age 18-24":\n  est: 2\nconf.low: 1\n'))).toEqual({ 'age_18-24.est': '2', 'conf.low': '1' });
+    expect(flat(yaml('"age 18-24":\n  est: 2\nconf.low: 1\n'))).toEqual({ 'age_18-24.est': '2', 'conf.low': '1' });
   });
 
-  test('warns of what it doesn\'t read, naming the line, and reads the rest', () => {
-    const yaml = 'a: {b: 1}\nc: &x 2\nd: |\n  text\ne: plain\n  continued\nf: 3\n';
-    const read = flattenYaml(yaml);
-    expect(flat(read)).toEqual({ f: '3' });
-    expect(read.warnings).toEqual([
-      'Line 1 has a flow collection, which values files don\'t read, so it was skipped.',
-      'Line 2 has an anchor or alias, which values files don\'t read, so it was skipped.',
-      'Line 3 has a block scalar, which values files don\'t read, so it was skipped.',
-      'Line 6 has a value that goes on past its line, which values files don\'t read, so it was skipped.',
-    ]);
+  test('warns of a key that\'s a list or a mapping, and reads the rest', () => {
+    const read = yaml('[a, b]: 1\ny: 4\n');
+    expect(flat(read)).toEqual({ y: '4' });
+    expect(read.warnings).toEqual(['Line 1 has a key that\'s a list or a mapping, which values files don\'t read, so it was skipped.']);
+  });
+
+  test('gives an error naming the line of text that isn\'t YAML', () => {
+    const read = flattenYaml('a: 1\nb: [2\n');
+    expect('error' in read && read.error).toMatch(/at line \d/);
+  });
+
+  test('stops at aliases that stand for too many values, and at deep nesting', () => {
+    const bomb = 'a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n' + Array.from({ length: 8 }, (_, i) => String.fromCharCode(98 + i) + ': &' + String.fromCharCode(98 + i) + ' [' + Array(10).fill('*' + String.fromCharCode(97 + i)).join(', ') + ']').join('\n') + '\n';
+    expect(flattenYaml(bomb)).toEqual({ error: 'More than 1000000 values, counting each use of an alias' });
+    expect(flattenYaml('x: ' + '['.repeat(300) + '1' + ']'.repeat(300) + '\n')).toEqual({ error: 'Nested more than 256 deep' });
   });
 
   test('gives each value its line, for go to definition', () => {
-    expect(flattenYaml('\n# c\na:\n  b: 1\n').values.get('a.b')!.line).toBe(3);
+    expect(yaml('\n# c\na:\n  b: 1\n').values.get('a.b')!.line).toBe(3);
   });
 
-  test('reads deeply nested mappings in linear time', () => {
-    const time = (n: number) => {
-      const depth = Math.min(n, 200);
-      const block = Array.from({ length: depth }, (_, d) => ' '.repeat(d) + 'k' + d + ':').join('\n') + '\n' + ' '.repeat(depth) + 'v: 1\n';
-      const yaml = Array.from({ length: Math.ceil(n / depth) }, (_, i) => block.replace('k0:', 'r' + i + ':')).join('');
-      return fastestRun(() => flattenYaml(yaml));
-    };
-    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  test('holds the same number rule and depth as values.ts', async () => {
+    const own = await import('./values');
+    const reader = await import('./yaml-values');
+    expect(reader.JSON_NUMBER_RE.source).toBe(own.JSON_NUMBER_RE.source);
+    expect(reader.MAX_VALUE_DEPTH).toBe(own.MAX_VALUE_DEPTH);
+  });
 });
 
 describe('flattenTable', () => {
