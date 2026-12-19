@@ -686,6 +686,7 @@ export interface DocxGenState {
   labelsCaptioned?: Set<string>; // the labels of more than one caption
   crossRefs?: CrossRef[]; // the cross-references written so far, each a field whose caption is known once the document is (see withCrossRefs)
   values?: ValueSet; // what the frontmatter's `values:` files give, which each value's field shows (see valueFieldXml)
+  valueWarnings?: Set<string>; // the warnings about values given so far, each once
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
   captionedImages: Set<MdRun>; // the images of figures, which take a caption, and of no others (see figureImageOf)
   uncaptionedLabels: Set<string>; // the labels of images that aren't figures, each of which has had its warning
@@ -1345,7 +1346,8 @@ function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = f
   const { src, key, options } = run.value!;
   const { text, warning } = shownValue(state.values, key, options);
   const shown = text ?? src;
-  const warn = (message: string) => { if (!state.warnings.includes(message)) state.warnings.push(message); };
+  const warned = state.valueWarnings ??= new Set();
+  const warn = (message: string) => { if (!warned.has(message)) { warned.add(message); state.warnings.push(message); } };
   if (warning) warn(warning);
   if (text === undefined && !state.values?.values.has(key)) warn('Value `' + key + '` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
   const instrTag = deleted ? 'w:delInstrText' : 'w:instrText';
@@ -2644,7 +2646,9 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
       const { value: _value, ...rest } = run;
       return { ...rest, text: text ?? run.value.src };
     });
-    state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.');
+    const message = 'The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.';
+    const warned = state.valueWarnings ??= new Set();
+    if (!warned.has(message)) { warned.add(message); state.warnings.push(message); }
   }
   if (!runs.every(captionKeeps)) {
     runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });

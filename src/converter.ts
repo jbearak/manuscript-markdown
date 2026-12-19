@@ -10249,30 +10249,27 @@ function markValueResult(target: ContentItem[], start: number, payload: ValueFie
   for (let k = start; k < target.length; k++) (target[k] as TextItem).value = payload;
 }
 
-// A value's shortcode until restoreValueFields writes it back: each of its
-// characters, all printable ASCII (see valueSpanAt), as a private-use one,
-// which nothing escapes and the rest of the Markdown reads as a letter
+// A value's shortcode until restoreValueFields writes it back: its first
+// and last characters, { and }, as they are, so what's beside them, as an
+// emphasis's delimiter, is written as next to those, and a backslash
+// before it is escaped; the rest, printable ASCII or tabs (see
+// valueSpanAt), each a private-use character, which nothing escapes and
+// the rest of the Markdown reads as a letter
 const VALUE_PLACEHOLDER_BASE = 0xE200;
-const VALUE_PLACEHOLDER_RE = /[\uE220-\uE27E]+/g;
+const VALUE_PLACEHOLDER_RE = /\{[\uE209\uE220-\uE27E]+\}/g;
 
 function valuePlaceholder(src: string): string {
-  return [...src].map(c => String.fromCharCode(VALUE_PLACEHOLDER_BASE + c.charCodeAt(0))).join('');
+  return '{' + [...src.slice(1, -1)].map(c => String.fromCharCode(VALUE_PLACEHOLDER_BASE + c.charCodeAt(0))).join('') + '}';
 }
 
 /** Markdown with each value's shortcode valuePlaceholder wrote, of those
- *  in `written`, written back. Two side by side make one run, which is
- *  written back where it's shortcodes of `written` end to end; other text
- *  of those characters, as a document's own, stays as it is. */
+ *  in `written`, written back; other text of those characters, as a
+ *  document's own, stays as it is. */
 function restoreValueFields(markdown: string, written: ReadonlySet<string>): string {
   if (written.size === 0) return markdown;
   return markdown.replace(VALUE_PLACEHOLDER_RE, run => {
-    const decoded = [...run].map(c => String.fromCharCode(c.charCodeAt(0) - VALUE_PLACEHOLDER_BASE)).join('');
-    for (let at = 0; at < decoded.length;) {
-      const span = valueSpanAt(decoded, at);
-      if (!span || !written.has(decoded.slice(at, span.end))) return run;
-      at = span.end;
-    }
-    return decoded;
+    const decoded = '{' + [...run.slice(1, -1)].map(c => String.fromCharCode(c.charCodeAt(0) - VALUE_PLACEHOLDER_BASE)).join('') + '}';
+    return written.has(decoded) ? decoded : run;
   });
 }
 
@@ -10322,7 +10319,7 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
 function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[]): TextItem[] | undefined {
   const { src, shown } = payload;
   const span = valueSpanAt(src, 0);
-  if (!span || span.end !== src.length || /[^\x20-\x7E]/.test(src)) return undefined;
+  if (!span || span.end !== src.length || /[^\t\x20-\x7E]/.test(src)) return undefined;
   const [first] = group;
   if (first.formatting.code || !group.every(item => formattingEquals(item.formatting, first.formatting) && item.href === first.href
     && item.link === first.link && commentSetsEqual(item.commentIds, first.commentIds))) {
@@ -10341,9 +10338,12 @@ function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: str
   // Changed: the shortcode out, its new text in
   const tracked = deleted.length > 0 || inserted.length > 0;
   if (!tracked) warnings.push('Value ' + src + ' showed ' + shown + ' but the Word file has ' + (newText ? newText : 'nothing') + ', so import marked the change for review.');
-  const untracked = (type: RevisionInfo['type']): RevisionInfo => ({ type, author: '', date: '' });
-  const out: TextItem[] = [shortcode(deleted[0]?.revision ?? untracked('deletion'))];
-  if (newText) out.push({ type: 'text', text: newText, ...base, revision: inserted[0]?.revision ?? untracked('addition') });
+  // Where only one side was tracked, as a digit typed in or taken out, the
+  // other takes its credit, so the two read as one substitution
+  const credit = (deleted[0] ?? inserted[0])?.revision ?? { type: 'deletion', author: '', date: '' };
+  const side = (type: RevisionInfo['type'], items: TextItem[]): RevisionInfo => items[0]?.revision ?? { ...credit, type };
+  const out: TextItem[] = [shortcode(side('deletion', deleted))];
+  if (newText) out.push({ type: 'text', text: newText, ...base, revision: side('addition', inserted) });
   return out;
 }
 

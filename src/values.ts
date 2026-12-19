@@ -94,8 +94,9 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
   if (!path) return undefined;
   const file: ValueFile = { path, line };
   const options = end < 0 ? '' : body.slice(quoted ? end + 1 : end);
-  for (const option of options.matchAll(/([\w-]+)=(\S+)/g)) {
-    if (option[1] === 'prefix') file.prefix = option[2];
+  for (const word of options.split(/\s+/)) {
+    const option = /^([\w-]+)=(\S+)$/.exec(word);
+    if (option?.[1] === 'prefix') file.prefix = option[2];
   }
   return file;
 }
@@ -137,6 +138,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.warnings.push('Values file ' + file.path + ' isn\'t valid JSON: ' + read.error);
       continue;
     }
+    for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
     for (const [key, entry] of read.values) {
       const full = file.prefix ? file.prefix + '.' + key : key;
       if (set.values.has(full)) {
@@ -150,17 +152,65 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   return set;
 }
 
+/** A file's values before their keys are joined: an object's names, an
+ *  array's elements, or a value with the line it's on */
+export type ValueTree =
+  | { kind: 'object'; entries: [string, ValueTree][] }
+  | { kind: 'array'; items: ValueTree[] }
+  | { kind: 'leaf'; value: Value; line: number };
+
+/** The most a file's objects and arrays may nest, past which reading one
+ *  stops with an error, not the stack's */
+export const MAX_VALUE_DEPTH = 256;
+
+/** A file's keys and values, in its order, with a warning for each key it
+ *  gives twice, of which the first is kept */
+export interface FlatValues { values: Map<string, { value: Value; line: number }>; warnings: string[] }
+
 /**
- * The keys of a JSON text and their values: nested objects' names joined
- * with dots, a one-element array as its element (jsonlite writes 1.2 as
- * [1.2] without auto_unbox), a longer one's elements by index, a number
- * with its text as written, true and false as strings, and null missing.
- * Reads the text once, without JSON.parse, which would lose a number's
- * text. A name that holds a dot and a nested path to the same key give
- * one key twice, of which the first is kept.
+ * The keys of `tree`: nested objects' names joined with dots, an array's
+ * elements by index, as `xs.0`, but a one-element array's element as the
+ * array, as jsonlite writes 1.2 as [1.2] without auto_unbox, a top-level
+ * one's keys without a dot before them. A name that holds a dot and a
+ * nested path give one key twice, as `conf.low`, of which the first is
+ * kept, with a warning. Visits each node once.
  */
-export function flattenJson(text: string): { values: Map<string, { value: Value; line: number }> } | { error: string } {
+export function flattenTree(tree: ValueTree): FlatValues {
   const values = new Map<string, { value: Value; line: number }>();
+  const warnings: string[] = [];
+  const join = (key: string, name: string) => (key ? key + '.' + name : name);
+  const visit = (node: ValueTree, key: string): void => {
+    if (node.kind === 'leaf') {
+      if (!key) return;
+      if (values.has(key)) warnings.push('Value `' + key + '` is given twice, at lines ' + (values.get(key)!.line + 1) + ' and ' + (node.line + 1) + '; the first is used.');
+      else values.set(key, { value: node.value, line: node.line });
+    } else if (node.kind === 'object') {
+      for (const [name, child] of node.entries) visit(child, join(key, name));
+    } else if (node.items.length === 1) {
+      visit(node.items[0], key);
+    } else {
+      node.items.forEach((child, index) => visit(child, join(key, String(index))));
+    }
+  };
+  visit(tree, '');
+  return { values, warnings };
+}
+
+/** A number as JSON writes one, which a YAML or CSV value also is where its
+ *  text matches */
+export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/**
+ * The values of a JSON text (see flattenTree), each number with its text
+ * as written, true and false as strings, and null missing. Reads the text
+ * once, without JSON.parse, which would lose a number's text.
+ */
+export function flattenJson(text: string): FlatValues | { error: string } {
+  const tree = jsonTree(text);
+  return 'error' in tree ? tree : flattenTree(tree);
+}
+
+function jsonTree(text: string): ValueTree | { error: string } {
   let at = 0;
   let line = 0;
   const fail = (what: string): never => { throw new Error(what + ' at line ' + (line + 1)); };
@@ -197,78 +247,61 @@ export function flattenJson(text: string): { values: Map<string, { value: Value;
     at++;
     return out;
   };
-  // Every key set, in order, by which an array of one element finds the
-  // keys its element gave without copying the map
-  const log: string[] = [];
-  const set = (key: string, value: Value, valueLine: number) => {
-    if (key && !values.has(key)) { values.set(key, { value, line: valueLine }); log.push(key); }
-  };
-  const value = (key: string): void => {
+  const value = (depth: number): ValueTree => {
+    if (depth > MAX_VALUE_DEPTH) fail('Nested more than ' + MAX_VALUE_DEPTH + ' deep');
     space();
     const c = text[at];
     const valueLine = line;
     if (c === '{') {
       at++;
+      const entries: [string, ValueTree][] = [];
       space();
-      if (text[at] === '}') { at++; return; }
+      if (text[at] === '}') { at++; return { kind: 'object', entries }; }
       for (;;) {
         space();
         const name = string();
         space();
         if (text[at] !== ':') fail('Expected :');
         at++;
-        value(key ? key + '.' + name : name);
+        entries.push([name, value(depth + 1)]);
         space();
         if (text[at] === ',') { at++; continue; }
-        if (text[at] === '}') { at++; return; }
+        if (text[at] === '}') { at++; return { kind: 'object', entries }; }
         fail('Expected , or }');
       }
     }
     if (c === '[') {
       at++;
-      const from = log.length;
+      const items: ValueTree[] = [];
       space();
-      if (text[at] === ']') { at++; return; }
-      let index = 0;
+      if (text[at] === ']') { at++; return { kind: 'array', items }; }
       for (;;) {
-        value(key + '.' + index++);
+        items.push(value(depth + 1));
         space();
         if (text[at] === ',') { at++; continue; }
-        if (text[at] === ']') { at++; break; }
+        if (text[at] === ']') { at++; return { kind: 'array', items }; }
         fail('Expected , or ]');
       }
-      // One element stands for itself: its keys without the `.0`
-      if (index === 1) {
-        const element = key + '.0';
-        for (const k of log.slice(from)) {
-          const v = values.get(k);
-          if (!v || (k !== element && !k.startsWith(element + '.'))) continue;
-          values.delete(k);
-          set(key + k.slice(element.length), v.value, v.line);
-        }
-      }
-      return;
     }
-    if (c === '"') { set(key, { kind: 'string', text: string() }, valueLine); return; }
+    if (c === '"') return { kind: 'leaf', value: { kind: 'string', text: string() }, line: valueLine };
     const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(at, at + 400));
-    if (number) { at += number[0].length; set(key, { kind: 'number', text: number[0] }, valueLine); return; }
+    if (number) { at += number[0].length; return { kind: 'leaf', value: { kind: 'number', text: number[0] }, line: valueLine }; }
     for (const word of ['true', 'false', 'null'] as const) {
       if (text.startsWith(word, at)) {
         at += word.length;
-        set(key, word === 'null' ? { kind: 'missing' } : { kind: 'string', text: word }, valueLine);
-        return;
+        return { kind: 'leaf', value: word === 'null' ? { kind: 'missing' } : { kind: 'string', text: word }, line: valueLine };
       }
     }
-    fail('Unexpected ' + (c === undefined ? 'end of file' : JSON.stringify(c)));
+    return fail('Unexpected ' + (c === undefined ? 'end of file' : JSON.stringify(c)));
   };
   try {
-    value('');
+    const tree = value(0);
     space();
     if (at < text.length) fail('Unexpected text after the value');
+    return tree;
   } catch (error) {
     return { error: (error as Error).message };
   }
-  return { values };
 }
 
 /** A shortcode's options as valueSpanAt reads them */
@@ -278,6 +311,12 @@ export interface ValueOptions { digits?: string }
  *  `options`: its text, or undefined where `set` has no value for it,
  *  with any warning about the options */
 export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
+  const shown = shownValueText(set, key, options);
+  // A line end or tab as a space, as a sentence's text in Word is read back
+  return shown.text === undefined ? shown : { ...shown, text: shown.text.replace(/[\r\n\t]+/g, ' ') };
+}
+
+function shownValueText(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
   const value = set?.values.get(key);
   if (!value || value.kind === 'missing') return { warning: value ? 'Value `' + key + '` is empty in its file.' : undefined };
   const digits = options.digits;

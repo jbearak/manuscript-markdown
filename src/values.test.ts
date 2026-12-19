@@ -62,9 +62,32 @@ describe('flattenJson', () => {
     expect(flat('{"a": true, "b": false, "c": null}')).toEqual({ a: 'true', b: 'false', c: null });
   });
 
-  test('keeps the first of a dotted name and a nested path to the same key', () => {
+  test('keeps the first of a dotted name and a nested path to the same key, with a warning', () => {
     expect(flat('{"conf.low": 1, "conf": {"low": 2}}')).toEqual({ 'conf.low': '1' });
+    expect(flattenJson('{"conf.low": 1,\n"conf": {"low": 2}}')).toMatchObject({ warnings: ['Value `conf.low` is given twice, at lines 1 and 2; the first is used.'] });
   });
+
+  test('keeps a key beside a one-element array that would have given it', () => {
+    expect(flat('{"x.0": 3, "x": [2]}')).toEqual({ 'x.0': '3', x: '2' });
+  });
+
+  test('reads a top-level array, as jsonlite writes a data frame, without a dot before its keys', () => {
+    expect(flat('[{"a": 1}]')).toEqual({ a: '1' });
+    expect(flat('[{"a": 1}, {"a": 2}]')).toEqual({ '0.a': '1', '1.a': '2' });
+  });
+
+  test('stops at a nesting too deep to read, with an error', () => {
+    expect(flattenJson('['.repeat(300) + '1' + ']'.repeat(300))).toEqual({ error: 'Nested more than 256 deep at line 1' });
+  });
+
+  test('reads nested one-element arrays in linear time', () => {
+    const time = (n: number) => {
+      const depth = Math.min(n, 250);
+      const text = '{' + Array.from({ length: Math.ceil(n / depth) }, (_, i) => '"k' + i + '": ' + '['.repeat(depth) + i + ']'.repeat(depth)).join(',') + '}';
+      return fastestRun(() => flattenJson(text));
+    };
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
 
   test('reports the line of an error', () => {
     expect(flattenJson('{\n"a": 1,\n"b" 2}')).toEqual({ error: 'Expected : at line 3' });
@@ -81,6 +104,14 @@ describe('flattenJson', () => {
 });
 
 describe('valueFilesOf', () => {
+  test('reads options in linear time', () => {
+    const time = (n: number) => {
+      const markdown = '---\nvalues: x.json prefix=m ' + 'a'.repeat(n) + '\n---\n';
+      return fastestRun(() => valueFilesOf(markdown));
+    };
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   test.each([
     ['values: results/v.json', [{ path: 'results/v.json', line: 1 }]],
     ['values: "my results/v.json"', [{ path: 'my results/v.json', line: 1 }]],
@@ -168,6 +199,10 @@ describe('Word round trip', () => {
     '{==hi {{< var x >}}==}{>>c<<}',
     'Two {{< var x >}}{{< var y >}} side by side.',
     'Text{>>comment {{< var x >}}<<} more.',
+    'Tab {{< var\tx >}} between.',
+    'Backslash \\\\{{< var x >}} before.',
+    'abc<b>{{< var x >}}</b>def and <i>{{< var y >}}</i>ghi',
+    '![My {{< var x >}} image](x.png)',
   ])('%s', async body => {
     expect(await roundTrip(body)).toBe(FRONT + body + '\n');
   });
@@ -218,6 +253,25 @@ describe('Word round trip', () => {
     expect(result.warnings).toContain('Value {{< var x digits=2 >}} showed 1.23 but the Word file has nothing, so import marked the change for review.');
   });
 
+  test('a value with a line end in its text comes back unchanged', async () => {
+    const lines = memoryResolver({ '/paper/values.json': '{"s": "a\\nb"}' });
+    const { docx } = await convertMdToDocx(FRONT + 'A {{< var s >}} b.\n', { documentPath: DOC, embedResolver: lines });
+    expect((await convertDocx(docx)).markdown).toBe(FRONT + 'A {{< var s >}} b.\n');
+  });
+
+  test.each([
+    ['a digit typed in', '<w:r><w:t>1.23</w:t></w:r><w:ins w:id="902" CREDIT><w:r><w:t>4</w:t></w:r></w:ins>', '1.234'],
+    ['a digit taken out', '<w:r><w:t>1.2</w:t></w:r><w:del w:id="901" CREDIT><w:r><w:delText>3</w:delText></w:r></w:del>', '1.2'],
+  ])('a value with %s, tracked, comes back as one substitution', async (_name, result, newText) => {
+    const { docx } = await exported('A {{< var x digits=2 >}} b.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace('<w:r><w:t>1.23</w:t></w:r>', result.replace('CREDIT', 'w:author="Coauthor" w:date="2026-12-01T00:00:00Z"')));
+    const edited = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    expect((await convertDocx(edited)).markdown).toBe(FRONT + 'A {~~{{< var x digits=2 >}}~>' + newText + '~~} b.\n');
+  });
+
   test('a value whose text a coauthor changed in part, with track changes, comes back whole', async () => {
     const { docx } = await exported('A {{< var x digits=2 >}} b.');
     const JSZip = (await import('jszip')).default;
@@ -260,6 +314,18 @@ describe('preview', () => {
     if (markup === 'all' || markup === 'original') expect(html).toContain('>two</span>');
     else expect(html).not.toContain('>two</span>');
     expect(html).not.toContain('{{&lt;');
+  });
+
+  test('shows the value where the host parses and renders with different environments', async () => {
+    const { createMarkdownItWithPlugin } = await import('./test-helpers');
+    const md = createMarkdownItWithPlugin('github');
+    md.manuscriptEmbedResolver = resolver;
+    const tokens = md.parse(FRONT + 'Odds {{< var x digits=2 >}}.\n', { currentDocument: DOC });
+    expect(md.renderer.render(tokens, md.options, {})).toContain('>1.23</span>');
+  });
+
+  test('keeps a shortcode in an image\'s alt text as written, as Word does', async () => {
+    expect(await render('![My {{< var x >}} image](x.png)')).toContain('alt="My {{&lt; var x &gt;}} image"');
   });
 
   test('leaves an escaped shortcode as text', async () => {

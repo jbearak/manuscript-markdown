@@ -1340,7 +1340,17 @@ function valueRule(state: StateInline, silent: boolean): boolean {
   if (!silent) {
     const token = state.push('manuscript_value', '', 0);
     token.content = state.src.slice(start, span.end);
-    token.meta = { key: span.key, options: span.options, offset: inlineSourceOffset(state, start) };
+    // What it shows, read here, from the parse's environment, as the host
+    // renders with another (see manuscript_markdown_preprocess)
+    const values = (state.env as PreviewEnvironment | undefined)?.values;
+    const { text } = shownValue(values, span.key, span.options);
+    const source = values?.sources.get(span.key);
+    token.meta = {
+      key: span.key, options: span.options, offset: inlineSourceOffset(state, start), shown: text,
+      title: text === undefined
+        ? 'Value ' + span.key + ' ' + (values?.values.has(span.key) ? 'is empty in its file' : 'isn\'t in any file frontmatter `values:` lists')
+        : span.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + ':' + (source.line + 1) : ''),
+    };
   }
   state.pos = span.end;
   return true;
@@ -3097,17 +3107,10 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // A value's shortcode, which no other rule starts with {{<
   md.inline.ruler.before('emphasis', 'manuscript_markdown_value', valueRule);
   // The value its file gives, or else the shortcode, marked as missing
-  md.renderer.rules.manuscript_value = (tokens, idx, _options, env) => {
-    const token = tokens[idx];
-    const values = (env as PreviewEnvironment | undefined)?.values;
-    const { text } = shownValue(values, token.meta.key, token.meta.options);
-    if (text === undefined) {
-      const why = values?.values.has(token.meta.key) ? 'is empty in its file' : 'isn\'t in any file frontmatter `values:` lists';
-      return '<span class="mm-missing-value" title="' + escapeHtmlAttr('Value ' + token.meta.key + ' ' + why) + '">' + escapeHtmlText(token.content) + '</span>';
-    }
-    const source = values!.sources.get(token.meta.key);
-    const title = token.meta.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + ':' + (source.line + 1) : '');
-    return '<span class="manuscript-markdown-value" title="' + escapeHtmlAttr(title) + '">' + escapeHtmlText(text) + '</span>';
+  md.renderer.rules.manuscript_value = (tokens, idx) => {
+    const { content, meta } = tokens[idx];
+    if (meta.shown === undefined) return '<span class="mm-missing-value" title="' + escapeHtmlAttr(meta.title) + '">' + escapeHtmlText(content) + '</span>';
+    return '<span class="manuscript-markdown-value" title="' + escapeHtmlAttr(meta.title) + '">' + escapeHtmlText(meta.shown) + '</span>';
   };
   // A link to its figure or table, by its label, showing its title and
   // number, as Word's field does, or else, where none has its label, the
@@ -3350,14 +3353,14 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   // heading IDs and an image's alt text are made of text tokens alone.
   // Whatever the source holds, as a grid table's cells, which preprocessing
   // writes as a placeholder, have tokens of their own. So is a
-  // cross-reference or a note's reference in an image's alt text, its
+  // cross-reference, a value or a note's reference in an image's alt text, its
   // content as written, which export writes there too, as of
   // `![See @fig-map](map.png)`, though not
   // in a figure's caption, which captionsRule copied from it.
   md.core.ruler.push('manuscript_citation_text', (state: StateCore) => {
     const citationsAsText = (tokens: Token[] | null, inImage: boolean): void => {
       for (const token of tokens ?? []) {
-        if (token.type === 'manuscript_citation' || inImage && (token.type === 'manuscript_cross_reference' || token.type === 'footnote_ref')) token.type = 'text';
+        if (token.type === 'manuscript_citation' || inImage && (token.type === 'manuscript_cross_reference' || token.type === 'manuscript_value' || token.type === 'footnote_ref')) token.type = 'text';
         citationsAsText(token.children, inImage || token.type === 'image');
       }
     };
