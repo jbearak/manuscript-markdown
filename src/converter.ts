@@ -10292,19 +10292,22 @@ function hasValueField(content: ContentItem[]): boolean {
 }
 
 /**
- * Whether any of the Word file's parts that import writes Markdown from
- * holds one of the characters a value's placeholder is of, as written or
- * as a character reference: the body, notes, comments, headers and
- * footers. Import then writes no placeholder, so it can't take the
- * document's own text, as an image's alt text or a comment's, for one.
+ * Whether any of the Word file's parts import reads as text holds one of
+ * the characters a value's placeholder is of, as written in any encoding
+ * import reads (see readZipText) or as a character reference, zeros
+ * before it or not: the body, notes, comments, headers and footers, the
+ * custom properties that hold Markdown for it, as a code block's language,
+ * and a diagram's SVG, which holds its Mermaid source. Import then
+ * writes no placeholder, so it can't take the document's own text for one.
  */
 async function docxHasValuePlaceholderChars(zip: JSZip): Promise<boolean> {
-  const parts = Object.keys(zip.files).filter(name => /^word\/[^/]+\.xml$/i.test(name) && !/^word\/(?:styles|numbering|settings|fontTable|webSettings|theme)/i.test(name));
-  for (const name of parts) {
-    const xml = await zip.file(name)!.async('string');
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name].dir) continue;
+    const xml = await readZipText(zip, name);
+    if (xml === undefined) continue;
     if (VALUE_PLACEHOLDER_CHAR_RE.test(xml)) return true;
-    for (const reference of xml.matchAll(/&#(x[0-9a-fA-F]{1,6}|\d{1,7});/g)) {
-      const code = reference[1][0] === 'x' ? parseInt(reference[1].slice(1), 16) : Number(reference[1]);
+    for (const reference of xml.matchAll(/&#(?:[xX]([0-9a-fA-F]+)|(\d+));/g)) {
+      const code = reference[1] !== undefined ? parseInt(reference[1], 16) : Number(reference[2]);
       if (code === VALUE_PLACEHOLDER_BASE + 9 || (code >= VALUE_PLACEHOLDER_BASE + 0x20 && code <= VALUE_PLACEHOLDER_BASE + 0x7E)) return true;
     }
   }

@@ -278,11 +278,26 @@ describe('Word round trip', () => {
   test.each([
     'A {{< var x >}} ![{\uE241}](missing.png) after.',
     'A {{< var x >}} b{>>Own {\uE241} note<<}.',
+    'A {{< var x >}} b.\n\n```mermaid\nflowchart LR\n  A["{\uE241}"] --> B\n```',
+    'A {{< var x >}} b.\n\n```{\uE241}\ncode\n```',
   ])('a document\'s own private-use text anywhere keeps values as text: %s', async body => {
     const { docx } = await exported(body);
     const result = await convertDocx(docx);
     expect(result.markdown).not.toContain('{{<');
     expect(result.markdown).toContain('\uE241');
+  });
+
+  test.each([
+    ['UTF-16 XML', (xml: string) => new Uint8Array([0xFF, 0xFE, ...[...xml.replace('encoding="UTF-8"', 'encoding="UTF-16"')].flatMap(c => [c.charCodeAt(0) & 0xFF, c.charCodeAt(0) >> 8])])],
+    ['a zero-padded reference', (xml: string) => xml.replace('Own', 'Own &#x000E241;')],
+  ])('a document\'s own private-use text in %s keeps values as text', async (_name, edit) => {
+    const { docx } = await exported('A {{< var x >}} Own text.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = (await zip.file('word/document.xml')!.async('string')).replace('Own', 'Own \uE241');
+    zip.file('word/document.xml', (edit as (xml: string) => string | Uint8Array)(edit.length && _name === 'UTF-16 XML' ? xml : xml.replace('Own \uE241', 'Own')));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    expect(result.markdown).not.toContain('{{<');
   });
 
   test('values come back as their text, with a warning, where the document has a placeholder\'s characters', async () => {
