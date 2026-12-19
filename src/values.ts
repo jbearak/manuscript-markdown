@@ -5,9 +5,11 @@
 // wraps the text in its own markup. Where a shortcode starts and ends is
 // read in inline-syntax.ts (valueSpanAt), as other inline syntax is.
 //
-// The first version reads JSON. A file's keys are its nested objects'
-// names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`.
+// It reads JSON, YAML, CSV and TSV. A file's keys are its nested objects'
+// names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`, and a
+// table's row keys and column names, as `age.estimate`.
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
+import { parseCsv } from './csv-parser';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
@@ -22,8 +24,15 @@ export type Value =
 /** Where a key came from, for the editor's hover and go to definition */
 export interface ValueSource { file: string; line: number }
 
+/** How numbers show, from frontmatter `value-digits`, `value-decimal-mark`
+ *  and `value-digit-grouping`, each as the table setting of its name:
+ *  digits after the mark, and the characters of the mark and of the
+ *  groups of three digits, where they're set and not `source` */
+export interface ValueFormat { digits?: number; decimalMark?: string; grouping?: string }
+
 export interface ValueSet {
   values: Map<string, Value>;
+  format: ValueFormat;
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -137,12 +146,19 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
  *  `resolver` relative to `documentPath`. Of two files, or two places in
  *  one, that give a key, the first is kept, with a warning. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
-  const set: ValueSet = { values: new Map(), sources: new Map(), files: [], warnings: [] };
+  const set: ValueSet = { values: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
   for (const file of files) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
+    // Not a file of a format none reads, which isn't read at all
+    const reader = valueReaderFor(file.path);
+    if (!reader) {
+      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV or TSV, by its extension, so it wasn\'t read.');
+      continue;
+    }
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
     if (isForeignNetworkPath(absolute, documentPath)) {
@@ -160,14 +176,10 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.warnings.push('Values file ' + file.path + ' couldn\'t be read.');
       continue;
     }
-    if (!/\.json$/i.test(file.path)) {
-      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, which is the only format read so far.');
-      continue;
-    }
     const text = new TextDecoder().decode(bytes);
-    const read = flattenJson(text);
+    const read = reader.read(text);
     if ('error' in read) {
-      set.warnings.push('Values file ' + file.path + ' isn\'t valid JSON: ' + read.error);
+      set.warnings.push('Values file ' + file.path + ' isn\'t valid ' + reader.name + ': ' + read.error);
       continue;
     }
     for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
@@ -182,6 +194,64 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     }
   }
   return set;
+}
+
+const DECIMAL_MARKS: Record<string, string> = { point: '.', comma: ',', midpoint: '\u00b7' };
+const DIGIT_GROUPS: Record<string, string> = { none: '', comma: ',', period: '.', space: '\u00a0', 'thin-space': '\u202f' };
+
+/** The frontmatter's number settings for values into `set.format`, with a
+ *  warning for a setting it can't read */
+function readValueFormat(markdown: string, set: ValueSet): void {
+  const range = frontmatterRange(markdown);
+  if (!range) return;
+  for (const line of markdown.slice(range.yamlStart, range.closingStart).split('\n')) {
+    const match = /^(value-digits|value-decimal-mark|value-digit-grouping):(.*)$/.exec(line.replace(/\r$/, ''));
+    if (!match) continue;
+    const value = (yamlScalar(match[2]) ?? '').trim();
+    if (value === 'source' || !value) continue;
+    if (match[1] === 'value-digits') {
+      if (/^\d{1,2}$/.test(value)) set.format.digits = Number(value);
+      else set.warnings.push('value-digits must be source or a number from 0 to 99.');
+    } else if (match[1] === 'value-decimal-mark') {
+      if (value in DECIMAL_MARKS) set.format.decimalMark = DECIMAL_MARKS[value];
+      else set.warnings.push('value-decimal-mark must be source, point, comma or midpoint.');
+    } else if (value in DIGIT_GROUPS) {
+      set.format.grouping = DIGIT_GROUPS[value];
+    } else {
+      set.warnings.push('value-digit-grouping must be source, none, comma, period, space or thin-space.');
+    }
+  }
+  if (set.format.decimalMark !== undefined && set.format.decimalMark === set.format.grouping) {
+    set.warnings.push('value-decimal-mark and value-digit-grouping are the same character, so numbers show without either change.');
+    delete set.format.decimalMark;
+    delete set.format.grouping;
+  }
+}
+
+/**
+ * A number's text as JSON writes one, `text`, with `format` applied:
+ * rounded to its digits, its decimal mark, and its integer's digits in
+ * groups of three. A number with an exponent keeps it, and its mark and
+ * groups, unless digits are set, which write it without one.
+ */
+export function formattedNumber(text: string, format: ValueFormat): string {
+  let out = format.digits === undefined ? text : roundedNumber(text, format.digits);
+  if (/[eE]/.test(out) || (format.decimalMark === undefined && format.grouping === undefined)) return out;
+  const [, sign, integer, fraction] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(out) ?? [];
+  if (integer === undefined) return out;
+  const grouped = format.grouping ? integer.replace(/\B(?=(\d{3})+(?!\d))/g, format.grouping) : integer;
+  out = sign + grouped + (fraction !== undefined ? (format.decimalMark ?? '.') + fraction : '');
+  return out;
+}
+
+/** The reader of a values file, by its extension */
+function valueReaderFor(path: string): { name: string; read: (text: string) => FlatValues | { error: string } } | undefined {
+  const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase();
+  if (extension === 'json') return { name: 'JSON', read: flattenJson };
+  if (extension === 'yaml' || extension === 'yml') return { name: 'YAML', read: flattenYaml };
+  if (extension === 'csv') return { name: 'CSV', read: text => flattenTable(text, ',') };
+  if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', read: text => flattenTable(text, '\t') };
+  return undefined;
 }
 
 /** A file's values before their keys are joined: an object's names, an
@@ -373,10 +443,13 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
   const value = set?.values.get(key);
   if (!value || value.kind === 'missing') return { warning: value ? 'Value `' + key + '` is empty in its file.' : undefined };
   const digits = options.digits;
-  if (digits === undefined) return { text: value.text };
-  if (!/^\d{1,2}$/.test(digits)) return { text: value.text, warning: '`digits=' + digits + '` isn\'t a number from 0 to 99, so `' + key + '` shows as written.' };
-  if (value.kind === 'string') return { text: value.text, warning: '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' };
-  return { text: roundedNumber(value.text, Number(digits)) };
+  if (digits !== undefined && digits !== 'source' && !/^\d{1,2}$/.test(digits)) return { text: value.text, warning: '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows as written.' };
+  if (value.kind === 'string') return { text: value.text, warning: digits !== undefined ? '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' : undefined };
+  // A use's digits over the document's, and `source` for as written
+  const format: ValueFormat = { ...set!.format };
+  if (digits === 'source') delete format.digits;
+  else if (digits !== undefined) format.digits = Number(digits);
+  return { text: formattedNumber(value.text, format) };
 }
 
 /**
@@ -412,4 +485,174 @@ export function roundedNumber(text: string, digits: number): string {
   integer = integer.replace(/^0+(?=\d)/, '');
   const zero = /^0*$/.test(integer + fraction);
   return (sign && !zero ? '-' : '') + integer + (digits > 0 ? '.' + fraction : '');
+}
+
+/** A cell's or a plain scalar's value: a number where its text is one as
+ *  JSON writes it, missing where it's empty, and otherwise its text */
+function plainValue(text: string): Value {
+  if (!text) return { kind: 'missing' };
+  return JSON_NUMBER_RE.test(text) ? { kind: 'number', text } : { kind: 'string', text };
+}
+
+/**
+ * The values of a CSV or TSV text, of delimiter `delimiter`: the first
+ * row names the fields and the first column holds each row's key, so each
+ * other cell gives `key.field`, as broom::tidy() output gives
+ * `age.estimate`. With one value column, the row's key alone gives its
+ * value too, as a `name,value` table gives `n`. A row with no key is
+ * skipped. A cell's line is its row's, counted from 0, which a cell with
+ * a line end in it puts off by its lines.
+ */
+export function flattenTable(text: string, delimiter: ',' | '\t'): FlatValues {
+  const rows = parseCsv(text.replace(/^﻿/, ''), delimiter);
+  const [header = []] = rows;
+  const fields = header.map(name => name.trim());
+  const entries: [string, ValueTree][] = [];
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const key = (row[0] ?? '').trim();
+    if (!key) continue;
+    const cells: [string, ValueTree][] = [];
+    for (let c = 1; c < fields.length; c++) {
+      cells.push([fields[c] || String(c), { kind: 'leaf', value: plainValue((row[c] ?? '').trim()), line: r }]);
+    }
+    if (fields.length === 2) entries.push([key, cells[0][1]]);
+    entries.push([key, { kind: 'object', entries: cells }]);
+  }
+  return flattenTree({ kind: 'object', entries });
+}
+
+interface YamlLine { line: number; indent: number; text: string }
+
+/**
+ * The values of a YAML text, as flattenTree joins them: nested block
+ * mappings and block lists, with values on one line and comments. A plain
+ * value that's a number as JSON writes one is a number, `null`, `~` or
+ * none is missing, and anything else, or anything quoted, is text, so
+ * `no` stays `no`, as YAML 1.1 would read as false. Flow collections
+ * (`{…}`, `[…]`), anchors, aliases, tags, block scalars (`|`, `>`), a
+ * plain value that goes on to the next line, and `?` keys each give a
+ * warning naming the line, and the rest of the file is read.
+ *
+ * Linear time: each line is read once, by the block it's in.
+ */
+export function flattenYaml(text: string): FlatValues {
+  const lines: YamlLine[] = [];
+  const warnings: string[] = [];
+  const all = text.replace(/^﻿/, '').split('\n');
+  for (let k = 0; k < all.length; k++) {
+    const raw = all[k].replace(/\r$/, '');
+    const content = raw.trimStart();
+    if (!content || content.startsWith('#')) continue;
+    if ((raw === '---' || raw === '...') && lines.length === 0) continue;
+    const lead = raw.slice(0, raw.length - content.length);
+    if (lead.includes('\t')) { warnings.push('Line ' + (k + 1) + ' is indented with a tab, which YAML doesn\'t allow, so it wasn\'t read.'); continue; }
+    lines.push({ line: k, indent: lead.length, text: content.trimEnd() });
+  }
+  let at = 0;
+  const unsupported = (line: YamlLine, what: string) => warnings.push('Line ' + (line.line + 1) + ' has ' + what + ', which values files don\'t read, so it was skipped.');
+  // The lines more indented than `indent` after a value that ends on its
+  // line, which would continue it, skipped with a warning
+  // A value's line's warning, where `warn`, and whether there were any
+  const skipDeeper = (indent: number, warn = true): boolean => {
+    if (at >= lines.length || lines[at].indent <= indent) return false;
+    if (warn) unsupported(lines[at], 'a value that goes on past its line');
+    while (at < lines.length && lines[at].indent > indent) at++;
+    return true;
+  };
+  const isItem = (line: YamlLine) => line.text === '-' || line.text.startsWith('- ');
+  // A value written on its line: a scalar, or undefined with a warning
+  const scalar = (line: YamlLine, raw: string): ValueTree | undefined => {
+    const first = raw[0];
+    if (first === '{' || first === '[') return void unsupported(line, 'a flow collection');
+    if (first === '&' || first === '*') return void unsupported(line, 'an anchor or alias');
+    if (first === '!') return void unsupported(line, 'a tag');
+    if ((first === '|' || first === '>') && /^[|>][+-]?\d*\s*(?:#.*)?$/.test(raw)) return void unsupported(line, 'a block scalar');
+    const quoted = first === '"' || first === "'";
+    const value = yamlScalar(raw);
+    if (value === undefined) return void unsupported(line, 'a quote that doesn\'t close on its line');
+    if (quoted) return { kind: 'leaf', value: { kind: 'string', text: value }, line: line.line };
+    return { kind: 'leaf', value: value === 'null' || value === '~' ? { kind: 'missing' } : plainValue(value), line: line.line };
+  };
+  // The block whose lines start at `at`, all at `indent`
+  const block = (indent: number, depth: number): ValueTree => {
+    if (depth > MAX_VALUE_DEPTH) {
+      unsupported(lines[at], 'nesting more than ' + MAX_VALUE_DEPTH + ' deep');
+      while (at < lines.length && lines[at].indent >= indent) at++;
+      return { kind: 'object', entries: [] };
+    }
+    return isItem(lines[at]) ? sequence(indent, depth) : mapping(indent, depth);
+  };
+  // What goes with a key or an item whose value isn't on its line: the
+  // block after it, more indented, or a list at a key's own indent
+  const nested = (indent: number, line: YamlLine, depth: number, sameIndentList: boolean): ValueTree => {
+    const next = lines[at];
+    if (next && (next.indent > indent || (sameIndentList && next.indent === indent && isItem(next)))) return block(next.indent, depth + 1);
+    return { kind: 'leaf', value: { kind: 'missing' }, line: line.line };
+  };
+  const sequence = (indent: number, depth: number): ValueTree => {
+    const items: ValueTree[] = [];
+    while (at < lines.length && lines[at].indent === indent && isItem(lines[at])) {
+      const line = lines[at];
+      const rest = line.text.slice(1).trimStart();
+      if (!rest || rest.startsWith('#')) {
+        at++;
+        items.push(nested(indent, line, depth, false));
+      } else if (keyOf(rest) !== undefined) {
+        // An item that starts a mapping, as `- name: value`, whose other
+        // keys line up with its first
+        lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
+        items.push(mapping(lines[at].indent, depth + 1));
+      } else {
+        at++;
+        const value = scalar(line, rest);
+        // Not a value that goes on, which would be read as its first line
+        if (!skipDeeper(indent, !!value) && value) items.push(value);
+      }
+    }
+    return { kind: 'array', items };
+  };
+  const mapping = (indent: number, depth: number): ValueTree => {
+    const entries: [string, ValueTree][] = [];
+    while (at < lines.length && lines[at].indent === indent && !isItem(lines[at])) {
+      const line = lines[at++];
+      if (line.text.startsWith('?')) { unsupported(line, 'a complex key'); skipDeeper(indent); continue; }
+      const pair = keyOf(line.text);
+      if (!pair) { unsupported(line, 'text that isn\'t a key and a value'); skipDeeper(indent); continue; }
+      if (!pair.value || pair.value.startsWith('#')) {
+        entries.push([pair.key, nested(indent, line, depth, true)]);
+        continue;
+      }
+      const value = scalar(line, pair.value);
+      if (!skipDeeper(indent, !!value) && value) entries.push([pair.key, value]);
+    }
+    return { kind: 'object', entries };
+  };
+  const roots: ValueTree[] = [];
+  while (at < lines.length) {
+    const before = at;
+    roots.push(block(lines[at].indent, 0));
+    // A line less indented than the block before it, as the first line of
+    // a document indented as a whole, starts the next block
+    if (at === before) { unsupported(lines[at], 'text that isn\'t a key and a value'); at++; }
+  }
+  const tree: ValueTree = roots.length === 1 ? roots[0] : { kind: 'object', entries: roots.flatMap(root => root.kind === 'object' ? root.entries : []) };
+  const flat = flattenTree(tree);
+  return { values: flat.values, warnings: [...warnings, ...flat.warnings] };
+}
+
+/** A mapping line's key and the text after its colon, or undefined: a key
+ *  in quotes, or plain text to the first `: ` or a `:` that ends the line */
+function keyOf(text: string): { key: string; value: string } | undefined {
+  if (text[0] === '"' || text[0] === "'") {
+    const close = closingQuoteFrom(text, 0);
+    if (close < 0 || text[close + 1] !== ':' || (close + 2 < text.length && text[close + 2] !== ' ')) return undefined;
+    const key = yamlScalar(text.slice(0, close + 1));
+    return key === undefined ? undefined : { key, value: text.slice(close + 2).trim() };
+  }
+  const colon = text.search(/:(?: |$)/);
+  if (colon <= 0) return undefined;
+  const key = text.slice(0, colon).trim();
+  if (key.startsWith('#')) return undefined;
+  return { key, value: text.slice(colon + 1).trim() };
 }

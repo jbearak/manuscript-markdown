@@ -235,7 +235,8 @@ The JSON slice is built: `valueSpanAt` in `src/inline-syntax.ts`, the resolver a
 - A value whose text a coauthor deleted without tracking comes back as `{--…--}`, with a warning.
 - Import writes each value through a placeholder: its braces around the shortcode's other characters as private-use characters (U+E209, U+E220 to U+E27E), each shifted by a random key new for each import, so the placeholder is as long as the shortcode, which the Markdown writer's escaping leaves alone, restored to the shortcode at the end, as cross-references are. Only placeholders this import wrote are restored, so a document's own private-use text stays as it is. The owner chose to ship this and follow with a refactor that lets the writer write a run's Markdown as it is, with its formatting, for values and cross-references, which removes the placeholders.
 - A values file on another machine (a Windows network share the document isn't on) isn't read, as an embed's isn't.
-- Not built yet: YAML, CSV and TSV; the editor's completion, hover, go to definition and diagnostics; the frontmatter digit settings; docs; the preview refreshing when a values file changes; values in captions.
+- The YAML, CSV and TSV readers and the frontmatter number settings (`value-digits`, `value-decimal-mark`, `value-digit-grouping`) are built too, in `src/values.ts`, tested in `src/value-readers.test.ts`. A YAML value that goes on to the next line is skipped with a warning, not read as its first line. A file of an extension none reads is warned of without being read.
+- Not built yet: the editor's completion, hover, go to definition and diagnostics; docs; the preview refreshing when a values file changes; values in captions.
 
 ## Tests
 
