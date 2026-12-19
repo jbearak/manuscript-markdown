@@ -219,6 +219,9 @@ describe('Word round trip', () => {
     '![a](a.png){{< var x >}} after',
     '\\<div>{{< var x >}}</div>',
     '\\<div> {{< var x >}} Zz',
+    'A \\<span title="{{< var x >}}">ok</span>',
+    '\\<span title="{{< var x >}}">',
+    'A note.[^1]\n\n[^1]: A \\<span title="{{< var x >}}">ok</span>',
     'A note.[^1]\n\n[^1]: \\<div>{{< var x >}}</div>',
   ])('%s', async body => {
     expect(await roundTrip(body)).toBe(FRONT + body + '\n');

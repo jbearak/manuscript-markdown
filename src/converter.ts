@@ -1514,6 +1514,12 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
       escaped.add(i);
       continue;
     }
+    // One with a value in it, as in an attribute, is text, as export reads
+    // a value's shortcode in no tag
+    if (holdsKnownValuePlaceholder(tag)) {
+      escaped.add(i);
+      continue;
+    }
     for (let k = i + 1; k < i + tag.length; k++) {
       escaped.delete(k);
       inTag.add(k);
