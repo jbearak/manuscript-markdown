@@ -61,6 +61,11 @@ export function withRevisionHeaders<T>(on: boolean, convert: () => Promise<T>): 
   return attribution.run({ on }, convert);
 }
 
+/** Whether this conversion writes credits, as revisionHeader does */
+export function revisionHeadersOn(): boolean {
+  return attribution.getStore()?.on !== false;
+}
+
 /** The paper's timezone, once the conversion has read it */
 export function setRevisionTimezone(timezone: string | undefined): void {
   const store = attribution.getStore();

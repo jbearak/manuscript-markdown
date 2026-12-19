@@ -1,5 +1,5 @@
 import { formatLocalIsoMinute } from './local-time';
-import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
+import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
 
 export { formatLocalIsoMinute };
 
@@ -3019,7 +3019,8 @@ function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
 // Export has to name an author even for plain CriticMarkup. Remove only
 // the unchanged fallback on that specific revision, before grouping runs,
 // pairing substitutions or normalizing equations. A Word edit that adds a
-// date or changes the author takes precedence over an old record.
+// date or changes the author takes precedence over an old record. Only
+// when import writes credits (see readZipXml).
 async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> {
   const stored = await extractChunkedCustomProp(zip, 'MANUSCRIPT_REVISION_DEFAULTS_');
   if (!stored) return;
@@ -3052,7 +3053,10 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
-  if (/^word\/(?:document|footnotes|endnotes)\.xml$/.test(path) && (renamed || /<w:(?:ins|del)\s/.test(text))) {
+  // Only where credits are written: otherwise the name shows nowhere, and
+  // clearing it on some revisions but not others, as when a tool renumbers
+  // them, would keep their changes from joining as they did before
+  if (revisionHeadersOn() && /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path) && (renamed || /<w:(?:ins|del)\s/.test(text))) {
     await clearDefaultAuthors(zip, nodes);
   }
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
