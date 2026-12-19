@@ -356,11 +356,12 @@ export interface ValueOptions { digits?: string }
 export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
   const shown = shownValueText(set, key, options);
   // A line end or tab as a space, as a sentence's text in Word is read back,
-  // and as Word keeps it: without a character XML can't hold, and a lone
-  // surrogate, which UTF-8 can't hold, as U+FFFD, as it's written there
+  // and as Word keeps it: a lone surrogate, which UTF-8 can't hold, as
+  // U+FFFD, as it's written there, and then without a character XML can't
+  // hold, whose removal would otherwise join two lone surrogates into one
   return shown.text === undefined ? shown : {
     ...shown,
-    text: shown.text.replace(/[\r\n\t]+/g, ' ').replace(NON_XML_CHARACTER, '').replace(LONE_SURROGATE, '\uFFFD'),
+    text: shown.text.replace(/[\r\n\t]+/g, ' ').replace(LONE_SURROGATE, '\uFFFD').replace(NON_XML_CHARACTER, ''),
   };
 }
 

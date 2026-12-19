@@ -368,6 +368,9 @@ describe('Word round trip', () => {
     const odd = memoryResolver({ '/paper/values.json': '{"s": "a\\ud800b", "c": "c\\u0007d", "t": "e\\udc00"}' });
     expect(shownValue(readValues(FRONT, DOC, odd), 's', {}).text).toBe('a�b');
     expect(shownValue(readValues(FRONT, DOC, odd), 'c', {}).text).toBe('cd');
+    // Two lone surrogates a control character keeps apart stay two
+    const split = memoryResolver({ '/paper/values.json': '{"j": "\\ud83d\\u0007\\ude00"}' });
+    expect(shownValue(readValues(FRONT, DOC, split), 'j', {}).text).toBe('\uFFFD\uFFFD');
     const markdown = FRONT + 'A {{< var s >}}, {{< var c >}} and {{< var t >}}.\n';
     const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: odd });
     const result = await convertDocx(docx);
