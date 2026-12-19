@@ -5,24 +5,38 @@
  * runner, can decide the test by chance.
  */
 
-/** The fastest of `samples` runs of `work`, in milliseconds */
+/**
+ * Work that takes under a millisecond runs again until its runs together take
+ * this long, up to MOST_RUNS. Three runs of work that takes a hundredth of a
+ * millisecond can all be slowed by one pause on a busy runner, which made
+ * one sixteenfold growth over 64 where it was about 12
+ */
+const ENOUGH_MS = 5;
+const MOST_RUNS = 100;
+
+/** The fastest of `samples` runs of `work`, or more where they're quick (see
+ *  ENOUGH_MS), in milliseconds */
 export function fastestRun(work: () => unknown, samples = 3): number {
-  let fastest = Infinity;
-  for (let k = 0; k < samples; k++) {
+  let fastest = Infinity, total = 0;
+  for (let k = 0; k < samples || total < ENOUGH_MS && k < MOST_RUNS; k++) {
     const start = performance.now();
     work();
-    fastest = Math.min(fastest, performance.now() - start);
+    const took = performance.now() - start;
+    fastest = Math.min(fastest, took);
+    total += took;
   }
   return fastest;
 }
 
-/** The fastest of `samples` runs of `work`, which is async, in milliseconds */
+/** As fastestRun, for `work` that is async */
 export async function fastestRunAsync(work: () => Promise<unknown>, samples = 3): Promise<number> {
-  let fastest = Infinity;
-  for (let k = 0; k < samples; k++) {
+  let fastest = Infinity, total = 0;
+  for (let k = 0; k < samples || total < ENOUGH_MS && k < MOST_RUNS; k++) {
     const start = performance.now();
     await work();
-    fastest = Math.min(fastest, performance.now() - start);
+    const took = performance.now() - start;
+    fastest = Math.min(fastest, took);
+    total += took;
   }
   return fastest;
 }
