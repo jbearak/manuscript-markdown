@@ -285,7 +285,7 @@ describe('packet diagrams: drawing', () => {
       const fm = 'config:\n  packet:\n    bitsPerRow: 8\n    bitWidth: ' + bitWidth + '\n    paddingX: ' + paddingX + '\n    rowHeight: ' + rowHeight;
       // Mermaid reads a %%{ even in quotes as a directive, which takes the rest
       // of the source, so the label would be no label (see withoutDirectives)
-      const sc = scene('\n  0: ' + JSON.stringify(text.replace(/["\\%]/g, 'x')) + '\n  1-2: "AB CD"', fm);
+      const sc = scene('\n  0: ' + JSON.stringify(text.replace(/["\\]/g, 'x').replace(/%%\{/g, '%%x')) + '\n  1-2: "AB CD"', fm);
       const b = blocks(sc);
       for (const t of labels(sc)) {
         const box = textBox(t), r = b.find(x => Math.abs(x.x + x.w / 2 - t.x) < 0.01)!;

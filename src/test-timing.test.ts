@@ -9,10 +9,12 @@ describe('growthOverSixteenfold', () => {
     expect(calls).toBe(7);
   });
 
+  // At a size that takes about a millisecond, so a pause in its first run
+  // can't slow it the 4 times that would pass it
   it('finds work that took time in the square of its size by its real times', () => {
     const quadratic = (n: number) => fastestRun(() => { let s = 0; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) s += i ^ j; return s; });
-    expect(growthOverSixteenfold(quadratic, 200)).toBeGreaterThan(GROWTH_LIMIT);
-  });
+    expect(growthOverSixteenfold(quadratic, 1000)).toBeGreaterThan(GROWTH_LIMIT);
+  }, 60000);
 
   it('passes linear work where a pause slowed its first time at the larger size', () => {
     let large = 0;
