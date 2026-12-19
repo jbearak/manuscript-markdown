@@ -1511,6 +1511,8 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     for (let i = text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
       HTML_LIKE_TAG_AT.lastIndex = i;
       const sensitive = HTML_LIKE_TAG_AT.exec(text);
+      // Nor one in a citation's keys or locator, which export reads as written
+      if (keys.has(i)) continue;
       if (!sensitive || !MARKDOWN_HTML_SENSITIVE_TAGS.has(sensitive[1].toLowerCase())) escaped.add(i);
     }
   }

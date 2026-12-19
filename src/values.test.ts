@@ -330,6 +330,13 @@ describe('Word round trip', () => {
     expect(result.markdown.match(/\{\{</g)).toHaveLength(1);
   });
 
+  test('a citation\'s locator beside a value keeps its < as written, trip after trip', async () => {
+    const first = await roundTrip('A [@a, p < 3] {{< var x >}}');
+    expect(first).toContain('A [@a, p < 3] {{< var x >}}');
+    const { docx } = await convertMdToDocx(first, { documentPath: DOC, embedResolver: resolver });
+    expect((await convertDocx(docx)).markdown).toBe(first);
+  });
+
   test('a value with a line end in its text comes back unchanged', async () => {
     const lines = memoryResolver({ '/paper/values.json': '{"s": "a\\nb"}' });
     const { docx } = await convertMdToDocx(FRONT + 'A {{< var s >}} b.\n', { documentPath: DOC, embedResolver: lines });
