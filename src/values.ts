@@ -1,0 +1,323 @@
+// What a value shortcode, {{< var key >}}, shows: the files frontmatter
+// `values:` lists, the keys each gives, and a value's text with its
+// options applied. The preview, Word export and the language server all
+// read values here, so each shows a key as the others do; each side only
+// wraps the text in its own markup. Where a shortcode starts and ends is
+// read in inline-syntax.ts (valueSpanAt), as other inline syntax is.
+//
+// The first version reads JSON. A file's keys are its nested objects'
+// names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`.
+import { blockListAfter, frontmatterRange, parseInlineArray } from './frontmatter';
+import { yamlScalar } from './yaml-scalar';
+import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
+import { isForeignNetworkPath } from './network-path';
+
+/** A value as a file gives it: a number, with its text as the file has
+ *  it, so `1.50` shows as `1.50`, a string, or missing (JSON's null) */
+export type Value =
+  | { kind: 'number'; text: string }
+  | { kind: 'string'; text: string }
+  | { kind: 'missing' };
+
+/** Where a key came from, for the editor's hover and go to definition */
+export interface ValueSource { file: string; line: number }
+
+export interface ValueSet {
+  values: Map<string, Value>;
+  sources: Map<string, ValueSource>;
+  /** The files listed, resolved, in order */
+  files: string[];
+  warnings: string[];
+}
+
+/** A file frontmatter lists, with its options */
+export interface ValueFile { path: string; prefix?: string; line: number }
+
+/** The most bytes a values file may have, which is read whole */
+export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
+
+/** The Word field a value is exported as, ADDIN MANUSCRIPT_VALUE {json} */
+export const VALUE_FIELD = 'MANUSCRIPT_VALUE';
+
+/** The payload of a value's Word field: its shortcode as written and the
+ *  text export showed, by which import tells whether someone changed it */
+export interface ValueFieldPayload { src: string; shown: string }
+
+/** The payload of a field's instruction, where it's a value's */
+export function valueFieldPayload(instruction: string): ValueFieldPayload | undefined {
+  const match = /^\s*ADDIN\s+MANUSCRIPT_VALUE\s+(\{[\s\S]*\})\s*$/.exec(instruction);
+  if (!match) return undefined;
+  try {
+    const parsed = JSON.parse(match[1]);
+    return typeof parsed?.src === 'string' && typeof parsed?.shown === 'string' ? { src: parsed.src, shown: parsed.shown } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The files frontmatter `values:` lists: a path, a block list of them or
+ *  an inline list, each a path then options, as an embed directive's */
+export function valueFilesOf(markdown: string): ValueFile[] {
+  const range = frontmatterRange(markdown);
+  if (!range) return [];
+  const yaml = markdown.slice(range.yamlStart, range.closingStart);
+  const lines = yaml.split('\n');
+  const firstLine = markdown.slice(0, range.yamlStart).split('\n').length - 1;
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at].replace(/\r$/, '');
+    const match = /^values:(.*)$/.exec(line);
+    if (!match) continue;
+    const rest = match[1].trim();
+    if (!rest || rest.startsWith('#')) {
+      const list = blockListAfter(lines, at);
+      return list ? list.items.map(item => valueFileOf(yamlScalar(item.text) ?? item.text, firstLine + item.line)).filter(isFile) : [];
+    }
+    if (rest.startsWith('[')) return parseInlineArray(yamlScalar(rest) ?? rest).map(item => valueFileOf(item, firstLine + at)).filter(isFile);
+    const one = valueFileOf(yamlScalar(rest) ?? rest, firstLine + at);
+    return one ? [one] : [];
+  }
+  return [];
+}
+
+function isFile(file: ValueFile | undefined): file is ValueFile {
+  return file !== undefined;
+}
+
+/** A list item, `text`: its path, quoted where it holds text that reads as
+ *  an option, then options as `prefix=m1` */
+function valueFileOf(text: string, line: number): ValueFile | undefined {
+  const body = text.trim();
+  if (!body) return undefined;
+  const quoted = body[0] === '"' || body[0] === "'";
+  const end = quoted ? body.indexOf(body[0], 1) : embedOptionStart(body);
+  const path = body.slice(quoted ? 1 : 0, end < 0 ? body.length : end).trim();
+  if (!path) return undefined;
+  const file: ValueFile = { path, line };
+  const options = end < 0 ? '' : body.slice(quoted ? end + 1 : end);
+  for (const option of options.matchAll(/([\w-]+)=(\S+)/g)) {
+    if (option[1] === 'prefix') file.prefix = option[2];
+  }
+  return file;
+}
+
+/** The values of the files `markdown`'s frontmatter lists, read with
+ *  `resolver` relative to `documentPath`. Of two files, or two places in
+ *  one, that give a key, the first is kept, with a warning. */
+export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
+  const set: ValueSet = { values: new Map(), sources: new Map(), files: [], warnings: [] };
+  const files = valueFilesOf(markdown);
+  if (files.length === 0 || !documentPath || !resolver) return set;
+  for (const file of files) {
+    const absolute = resolver.resolveRelative(documentPath, file.path);
+    set.files.push(absolute);
+    // Not a file on another machine, whose read would connect to it, as
+    // an embed's isn't (see isForeignNetworkPath)
+    if (isForeignNetworkPath(absolute, documentPath)) {
+      set.warnings.push('Values file ' + file.path + ' is on another machine, so it wasn\'t read.');
+      continue;
+    }
+    let bytes: Uint8Array | null;
+    try {
+      bytes = resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+    } catch {
+      set.warnings.push('Values file ' + file.path + ' is larger than ' + MAX_VALUES_FILE_BYTES / 1_048_576 + ' MB, so it wasn\'t read.');
+      continue;
+    }
+    if (!bytes) {
+      set.warnings.push('Values file ' + file.path + ' couldn\'t be read.');
+      continue;
+    }
+    if (!/\.json$/i.test(file.path)) {
+      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, which is the only format read so far.');
+      continue;
+    }
+    const text = new TextDecoder().decode(bytes);
+    const read = flattenJson(text);
+    if ('error' in read) {
+      set.warnings.push('Values file ' + file.path + ' isn\'t valid JSON: ' + read.error);
+      continue;
+    }
+    for (const [key, entry] of read.values) {
+      const full = file.prefix ? file.prefix + '.' + key : key;
+      if (set.values.has(full)) {
+        set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
+        continue;
+      }
+      set.values.set(full, entry.value);
+      set.sources.set(full, { file: absolute, line: entry.line });
+    }
+  }
+  return set;
+}
+
+/**
+ * The keys of a JSON text and their values: nested objects' names joined
+ * with dots, a one-element array as its element (jsonlite writes 1.2 as
+ * [1.2] without auto_unbox), a longer one's elements by index, a number
+ * with its text as written, true and false as strings, and null missing.
+ * Reads the text once, without JSON.parse, which would lose a number's
+ * text. A name that holds a dot and a nested path to the same key give
+ * one key twice, of which the first is kept.
+ */
+export function flattenJson(text: string): { values: Map<string, { value: Value; line: number }> } | { error: string } {
+  const values = new Map<string, { value: Value; line: number }>();
+  let at = 0;
+  let line = 0;
+  const fail = (what: string): never => { throw new Error(what + ' at line ' + (line + 1)); };
+  const space = () => {
+    while (at < text.length) {
+      const c = text[at];
+      if (c === '\n') line++;
+      else if (c !== ' ' && c !== '\t' && c !== '\r' && c !== '﻿') break;
+      at++;
+    }
+  };
+  const string = (): string => {
+    if (text[at] !== '"') fail('Expected a string');
+    let out = '';
+    at++;
+    while (at < text.length && text[at] !== '"') {
+      const c = text[at];
+      if (c === '\n') fail('Unclosed string');
+      if (c !== '\\') { out += c; at++; continue; }
+      const e = text[at + 1];
+      if (e === 'u') {
+        const hex = text.slice(at + 2, at + 6);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('Bad escape');
+        out += String.fromCharCode(parseInt(hex, 16));
+        at += 6;
+      } else {
+        const simple: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+        if (!(e in simple)) fail('Bad escape');
+        out += simple[e];
+        at += 2;
+      }
+    }
+    if (text[at] !== '"') fail('Unclosed string');
+    at++;
+    return out;
+  };
+  // Every key set, in order, by which an array of one element finds the
+  // keys its element gave without copying the map
+  const log: string[] = [];
+  const set = (key: string, value: Value, valueLine: number) => {
+    if (key && !values.has(key)) { values.set(key, { value, line: valueLine }); log.push(key); }
+  };
+  const value = (key: string): void => {
+    space();
+    const c = text[at];
+    const valueLine = line;
+    if (c === '{') {
+      at++;
+      space();
+      if (text[at] === '}') { at++; return; }
+      for (;;) {
+        space();
+        const name = string();
+        space();
+        if (text[at] !== ':') fail('Expected :');
+        at++;
+        value(key ? key + '.' + name : name);
+        space();
+        if (text[at] === ',') { at++; continue; }
+        if (text[at] === '}') { at++; return; }
+        fail('Expected , or }');
+      }
+    }
+    if (c === '[') {
+      at++;
+      const from = log.length;
+      space();
+      if (text[at] === ']') { at++; return; }
+      let index = 0;
+      for (;;) {
+        value(key + '.' + index++);
+        space();
+        if (text[at] === ',') { at++; continue; }
+        if (text[at] === ']') { at++; break; }
+        fail('Expected , or ]');
+      }
+      // One element stands for itself: its keys without the `.0`
+      if (index === 1) {
+        const element = key + '.0';
+        for (const k of log.slice(from)) {
+          const v = values.get(k);
+          if (!v || (k !== element && !k.startsWith(element + '.'))) continue;
+          values.delete(k);
+          set(key + k.slice(element.length), v.value, v.line);
+        }
+      }
+      return;
+    }
+    if (c === '"') { set(key, { kind: 'string', text: string() }, valueLine); return; }
+    const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(at, at + 400));
+    if (number) { at += number[0].length; set(key, { kind: 'number', text: number[0] }, valueLine); return; }
+    for (const word of ['true', 'false', 'null'] as const) {
+      if (text.startsWith(word, at)) {
+        at += word.length;
+        set(key, word === 'null' ? { kind: 'missing' } : { kind: 'string', text: word }, valueLine);
+        return;
+      }
+    }
+    fail('Unexpected ' + (c === undefined ? 'end of file' : JSON.stringify(c)));
+  };
+  try {
+    value('');
+    space();
+    if (at < text.length) fail('Unexpected text after the value');
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+  return { values };
+}
+
+/** A shortcode's options as valueSpanAt reads them */
+export interface ValueOptions { digits?: string }
+
+/** What a value shows, for the shortcode of key `key` and options
+ *  `options`: its text, or undefined where `set` has no value for it,
+ *  with any warning about the options */
+export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
+  const value = set?.values.get(key);
+  if (!value || value.kind === 'missing') return { warning: value ? 'Value `' + key + '` is empty in its file.' : undefined };
+  const digits = options.digits;
+  if (digits === undefined) return { text: value.text };
+  if (!/^\d{1,2}$/.test(digits)) return { text: value.text, warning: '`digits=' + digits + '` isn\'t a number from 0 to 99, so `' + key + '` shows as written.' };
+  if (value.kind === 'string') return { text: value.text, warning: '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' };
+  return { text: roundedNumber(value.text, Number(digits)) };
+}
+
+/**
+ * A number's text as JSON writes one, `text`, rounded half up, away from
+ * zero, to `digits` decimals, or padded with zeros to them, without an
+ * exponent: `1.234` to 2 is `1.23`, `1e-5` to 2 is `0.00`, `-0.004` to 2
+ * is `0.00`. JSON's `.` is always the decimal mark, so this doesn't guess
+ * as a table cell's number does. The text if it isn't a JSON number.
+ */
+export function roundedNumber(text: string, digits: number): string {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!match) return text;
+  const [, sign, integerPart, fractionPart = '', exponentPart = '0'] = match;
+  const exponent = Number(exponentPart);
+  // The digits without a point, and where the point goes in them
+  let digitsText = integerPart + fractionPart;
+  let point = integerPart.length + exponent;
+  // An exponent past the number's few hundred characters isn't one to show
+  if (Math.abs(exponent) > 400) return text;
+  if (point < 0) { digitsText = '0'.repeat(-point) + digitsText; point = 0; }
+  if (point > digitsText.length) digitsText = digitsText.padEnd(point, '0');
+  let integer = digitsText.slice(0, point) || '0';
+  let fraction = digitsText.slice(point);
+  if (fraction.length > digits) {
+    const up = fraction.charCodeAt(digits) >= 53; // '5'
+    const kept = BigInt(integer + fraction.slice(0, digits)) + (up ? 1n : 0n);
+    const all = kept.toString().padStart(integer.length + digits, '0');
+    integer = all.slice(0, all.length - digits) || '0';
+    fraction = all.slice(all.length - digits);
+  } else {
+    fraction = fraction.padEnd(digits, '0');
+  }
+  integer = integer.replace(/^0+(?=\d)/, '');
+  const zero = /^0*$/.test(integer + fraction);
+  return (sign && !zero ? '-' : '') + integer + (digits > 0 ? '.' + fraction : '');
+}

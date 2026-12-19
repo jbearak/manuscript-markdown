@@ -134,6 +134,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
 
 import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
 import { crossRefLabel } from './citation-syntax';
+import { readValues, shownValue, VALUE_FIELD, type ValueSet } from './values';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
 import { normalizeNewlines } from './newlines';
 import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
@@ -684,6 +685,7 @@ export interface DocxGenState {
   captionTargets?: Map<string, CaptionTarget>; // each label's first caption, which a cross-reference to it shows (see crossRefXml)
   labelsCaptioned?: Set<string>; // the labels of more than one caption
   crossRefs?: CrossRef[]; // the cross-references written so far, each a field whose caption is known once the document is (see withCrossRefs)
+  values?: ValueSet; // what the frontmatter's `values:` files give, which each value's field shows (see valueFieldXml)
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
   captionedImages: Set<MdRun>; // the images of figures, which take a caption, and of no others (see figureImageOf)
   uncaptionedLabels: Set<string>; // the labels of images that aren't figures, each of which has had its warning
@@ -1198,6 +1200,7 @@ function generateDeletedCriticContent(
     if (run.type !== 'text' || !run.text) continue;
     const rPr = generateRPr(run, tableRunRPr(state, run));
     if (run.crossRef) emit(crossRefXml(run, state, rPr, true), run);
+    else if (run.value) emit(valueFieldXml(run, state, rPr, true), run);
     else emit('<w:r>' + (rPr ? rPr : '') + (holdsRawHtmlLineEnd(run) ? rawHtmlTextElements(run, 'w:delText') : delText(run.text)) + '</w:r>', run);
   }
   close();
@@ -1328,6 +1331,31 @@ function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition'
 /** A caption a cross-reference goes to: its bookmark's name, and what it
  *  shows of its title and number, as `Figure 1` (see captionXml) */
 interface CaptionTarget { bookmark: string; text: string }
+
+/**
+ * A value's shortcode, `run`, of runs of properties `rPr`, deleted or not:
+ * an ADDIN MANUSCRIPT_VALUE field whose instruction holds the shortcode as
+ * written and the text the field shows, by which import tells whether
+ * someone changed it (see valueFieldPayload), and whose result is that
+ * text, the value its file gives, or the shortcode where none does, with a
+ * warning. Nothing refreshes the field, so a deleted one stays a field,
+ * its instruction w:delInstrText, as a deleted REF field's.
+ */
+function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = false): string {
+  const { src, key, options } = run.value!;
+  const { text, warning } = shownValue(state.values, key, options);
+  const shown = text ?? src;
+  const warn = (message: string) => { if (!state.warnings.includes(message)) state.warnings.push(message); };
+  if (warning) warn(warning);
+  if (text === undefined && !state.values?.values.has(key)) warn('Value `' + key + '` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
+  const instrTag = deleted ? 'w:delInstrText' : 'w:instrText';
+  const payload = JSON.stringify({ src, shown });
+  return '<w:r>' + rPr + '<w:fldChar w:fldCharType="begin"/></w:r>'
+    + '<w:r>' + rPr + '<' + instrTag + ' xml:space="preserve"> ADDIN ' + VALUE_FIELD + ' ' + escapeXmlText(payload) + ' </' + instrTag + '></w:r>'
+    + '<w:r>' + rPr + '<w:fldChar w:fldCharType="separate"/></w:r>'
+    + '<w:r>' + rPr + (deleted ? delText(shown) : wt(shown)) + '</w:r>'
+    + '<w:r>' + rPr + '<w:fldChar w:fldCharType="end"/></w:r>';
+}
 
 /** A cross-reference written, as crossRefXml wrote it: its key, its
  *  Markdown, its runs' properties, and whether it's deleted */
@@ -1552,6 +1580,8 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + rawHtmlTextElements(run, 'w:t') + '</w:r>';
     } else if (run.type === 'text' && run.crossRef) {
       xml += crossRefXml(run, state, generateRPr(run, tableRunRPr(state, run)));
+    } else if (run.type === 'text' && run.value) {
+      xml += valueFieldXml(run, state, generateRPr(run, tableRunRPr(state, run)));
     } else if (run.type === 'text') {
       const rPr = generateRPr(run, tableRunRPr(state, run));
       xml += generateRun(run.text, rPr);
@@ -2605,6 +2635,17 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   if (targets.has(label)) (state.labelsCaptioned ??= new Set()).add(label);
   else targets.set(label, { bookmark: name, text });
   let runs = captionRuns;
+  // A value, as its text, which import reads in no caption, so that Word
+  // shows the number, not the shortcode, though it comes back as text
+  if (runs.some(run => run.value)) {
+    runs = runs.map(run => {
+      if (!run.value) return run;
+      const { text } = shownValue(state.values, run.value.key, run.value.options);
+      const { value: _value, ...rest } = run;
+      return { ...rest, text: text ?? run.value.src };
+    });
+    state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.');
+  }
   if (!runs.every(captionKeeps)) {
     runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
     state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
@@ -5365,7 +5406,11 @@ export async function convertMdToDocx(
   // The numbering numbers take, where it is the template's, and not export's
   // own (see withOwnNums)
   const listTemplateNumbering = listNumbering.own.has(listNumbering.decimal) ? undefined : templateNumbering;
+  // The values the frontmatter's files give, read as the preview reads them
+  const values = readValues(normalized, options?.documentPath, options?.embedResolver);
+  pushAll(earlyWarnings, values.warnings);
   const state: DocxGenState = {
+    values,
     tablePaddingLeft: { left: MAX_EMBED_CELLS },
     commentId: 0,
     comments: [],

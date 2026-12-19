@@ -41,6 +41,7 @@ function exportSpans(markdown: string): string[] {
       else if (token.type === 'highlight_open') spans.push(highlightSpan((token as Token & { color?: string }).color));
       else if (token.type === 'citation') spans.push('citation');
       else if (token.type === 'cross_reference') spans.push('cross_reference');
+      else if (token.type === 'manuscript_value') spans.push('value');
       else if (token.type === 'footnote_ref') spans.push('footnote_ref');
       else if (token.type === 'link_open') spans.push('link');
     }
@@ -95,6 +96,7 @@ function previewSpans(markdown: string): string[] {
       if (type === 'manuscript_markdown_range_marker') spans.push((meta.type === 'start' ? 'range_start#' : 'range_end#') + meta.id);
       else if (type === 'manuscript_citation') spans.push(links > 0 ? CITATION_IN_LINK : 'citation');
       else if (type === 'manuscript_cross_reference') spans.push('cross_reference');
+      else if (type === 'manuscript_value') spans.push('value');
       else if (type === 'footnote_ref') spans.push('footnote_ref');
       else if (type === 'link_open') spans.push('link');
     }
@@ -114,6 +116,7 @@ const PIECES = [
   '{#a}', '{/a}', '{#a>>', '{#fig-a}', '{red}', '{yellow}', '{', '}', '\\',
   '[@k]', '[see @k, p. 2]', '[', '](u)', ']', '@fig-a', '[@fig-a]', '[^1]', '[^',
   '*', '`', '<!--', '-->', '<b>', '</b>', 'a', 'b', ' ', '\n', '\n\n', '> ', '- ', '# ',
+  '{{< var x >}}', '{{< var x digits=2 >}}', '{{<', '>}}',
 ];
 
 describe('preview and export read the same inline syntax', () => {
@@ -139,6 +142,8 @@ describe('preview and export read the same inline syntax', () => {
     // A note's reference in a link's text, and one before a (
     '[a[^1] b](u)',
     '[^1](x)',
+    // A value in a change, a link and a comment's range, and an escaped one
+    '{~~{{< var x >}}~>1.25~~} [{{< var x >}}](u) {#a}{{< var x >}}{/a}{#a>>c<<} \\{{< var x >}}',
     // Each kind, whole
     '{++a++} {--b--} {~~c~>d~~} {==e==}{>>f<<} {#x}g{/x}{#x>>h<<} ==i=={red} [@k] [@fig-a]',
   ])('%s', (markdown: string) => {

@@ -41,7 +41,8 @@ import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitation
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange } from '../inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange, valueSpanAt } from '../inline-syntax';
+import { readValues, shownValue, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
@@ -113,6 +114,8 @@ interface PreviewEnvironment {
   citations?: PreviewCitations;
   /** The frontmatter's diagram-font, which diagrams' text is in */
   diagramFont?: string;
+  /** The values the frontmatter's `values:` files give (see values.ts) */
+  values?: ValueSet;
 }
 
 function getPreviewEnvironment(state: StateCore): PreviewEnvironment {
@@ -1325,6 +1328,21 @@ function citationRule(state: StateInline, silent: boolean): boolean {
     .map(sourceBreak => sourceBreak.sourceOffset);
   if (consumedBreakSourceOffsets.length > 0) token.meta.manuscriptCriticConsumedBreakSourceOffsets = consumedBreakSourceOffsets;
   state.pos = end + 1;
+  return true;
+}
+
+/** A value's shortcode, as export reads one (see valueSpanAt), which
+ *  shows the value its file gives (see values.ts) */
+function valueRule(state: StateInline, silent: boolean): boolean {
+  const start = state.pos;
+  const span = valueSpanAt(state.src, start, state.posMax);
+  if (!span) return false;
+  if (!silent) {
+    const token = state.push('manuscript_value', '', 0);
+    token.content = state.src.slice(start, span.end);
+    token.meta = { key: span.key, options: span.options, offset: inlineSourceOffset(state, start) };
+  }
+  state.pos = span.end;
   return true;
 }
 
@@ -2918,6 +2936,13 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       // Citations show as written, as before, where they can't be read
       env.citations = undefined;
     }
+    // The values the frontmatter's files give, read as export reads them
+    try {
+      env.values = readValues(state.src, docPath, md.manuscriptEmbedResolver);
+    } catch {
+      // Values show as missing where their files can't be read
+      env.values = undefined;
+    }
     (env as { manuscriptFootnotes?: FootnoteEnvironment }).manuscriptFootnotes = { endnotes: metadata.notes === 'endnotes' };
     const rNotes = env.manuscriptPart ? { output: state.src, map: LineMap.identity() } : preprocessFootnotesWithMap(state.src);
     const r1 = preprocessGridTablesWithMap(rNotes.output, env.gridSources);
@@ -3069,6 +3094,21 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.inline.ruler.before('emphasis', 'manuscript_markdown_citation', citationRule);
   // A cross-reference, before a citation, whose brackets it can take
   md.inline.ruler.before('manuscript_markdown_citation', 'manuscript_markdown_cross_reference', crossRefRule);
+  // A value's shortcode, which no other rule starts with {{<
+  md.inline.ruler.before('emphasis', 'manuscript_markdown_value', valueRule);
+  // The value its file gives, or else the shortcode, marked as missing
+  md.renderer.rules.manuscript_value = (tokens, idx, _options, env) => {
+    const token = tokens[idx];
+    const values = (env as PreviewEnvironment | undefined)?.values;
+    const { text } = shownValue(values, token.meta.key, token.meta.options);
+    if (text === undefined) {
+      const why = values?.values.has(token.meta.key) ? 'is empty in its file' : 'isn\'t in any file frontmatter `values:` lists';
+      return '<span class="mm-missing-value" title="' + escapeHtmlAttr('Value ' + token.meta.key + ' ' + why) + '">' + escapeHtmlText(token.content) + '</span>';
+    }
+    const source = values!.sources.get(token.meta.key);
+    const title = token.meta.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + ':' + (source.line + 1) : '');
+    return '<span class="manuscript-markdown-value" title="' + escapeHtmlAttr(title) + '">' + escapeHtmlText(text) + '</span>';
+  };
   // A link to its figure or table, by its label, showing its title and
   // number, as Word's field does, or else, where none has its label, the
   // reference, marked as missing, as a value of a .dta table's is

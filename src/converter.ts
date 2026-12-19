@@ -27,7 +27,8 @@ import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
-import { footnoteRefAt } from './inline-syntax';
+import { footnoteRefAt, valueSpanAt } from './inline-syntax';
+import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
@@ -1291,6 +1292,9 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     // A tracked change's closer, which would end one around the text (a
     // comment's range with ==} goes in ID syntax)
     if ((c === '+' || c === '-') && next === c && text[i + 2] === '}') escaped.add(i + 1);
+    // Word's text that reads as a value's shortcode, which isn't a value's
+    // field's (see resolveValueFields), as one a coauthor typed
+    if (c === '{' && next === '{' && text[i + 2] === '<' && valueSpanAt(text, i)) escaped.add(i);
     if (c === '\\') {
       // Not before a line feed, as a line break's, but before raw HTML's
       // line end (see RAW_LINE_END), which is a line end where the text
@@ -1675,6 +1679,7 @@ export type ContentItem =
       revision?: RevisionInfo;
       crossRef?: RefField;     // the REF field whose result it is, the same for each item of it (see resolveCrossRefs)
       crossRefResult?: ContentItem[]; // the items of the REF field's result it stands for as Markdown, as `@fig-map` (see resolveCrossRefs)
+      value?: ValueFieldPayload; // the value's field whose result it is, the same for each item of it (see resolveValueFields)
     }
   // noLeadingSpace: preserve the spacing in a caption or at the start of
   // a paragraph after a tracked break, which some views join to the last
@@ -6580,6 +6585,8 @@ function parseNoteBody(
   let fieldDepth = 0;
   // As in extractDocumentContent: the REF field whose result the walk is in
   let refResult: { field: RefField; depth: number; target: ContentItem[]; start: number } | undefined;
+  // A value's field (see valueFieldPayload), whose result's items markValueResult marks
+  let valueResult: { payload: ValueFieldPayload; depth: number; target: ContentItem[]; start: number } | undefined;
   // As in extractDocumentContent: a tracked paragraph mark, for breakRevision
   let trackedParaMark: { revision: RevisionInfo; target: ContentItem[]; end: number } | undefined;
   // As in extractDocumentContent: the comments whose ranges are open, but
@@ -6685,7 +6692,11 @@ function parseNoteBody(
             if (inField) {
               const instrText = fieldInstrParts.join('');
               const linkTarget = hyperlinkFieldTarget(instrText || deletedInstrParts.join(''));
-              if (linkTarget !== undefined) {
+              const valuePayload = valueFieldPayload(instrText || deletedInstrParts.join(''));
+              if (valuePayload) {
+                // A value's, whose result its shortcode stands for (see resolveValueFields)
+                valueResult = { payload: valuePayload, depth: fieldDepth, target, start: target.length };
+              } else if (linkTarget !== undefined) {
                 // Its result is a link, as a w:hyperlink's runs are
                 linkFields.push({ depth: fieldDepth, href: currentHref, link: currentLink });
                 currentHref = linkTarget;
@@ -6707,6 +6718,10 @@ function parseNoteBody(
             if (refResult?.depth === fieldDepth) {
               if (refResult.target === target) markRefResult(target, refResult.start, refResult.field);
               refResult = undefined;
+            }
+            if (valueResult?.depth === fieldDepth) {
+              if (valueResult.target === target) markValueResult(target, valueResult.start, valueResult.payload);
+              valueResult = undefined;
             }
             if (linkFields[linkFields.length - 1]?.depth === fieldDepth) ({ href: currentHref, link: currentLink } = linkFields.pop()!);
             fieldDepth = Math.max(0, fieldDepth - 1);
@@ -8511,6 +8526,8 @@ export async function extractDocumentContent(
   // The REF field whose result the walk is in, how many fields deep, and
   // where its result's items start, which its end marks (see refFieldOf)
   let refResult: { field: RefField; depth: number; target: ContentItem[]; start: number } | undefined;
+  // A value's field (see valueFieldPayload), whose result's items markValueResult marks
+  let valueResult: { payload: ValueFieldPayload; depth: number; target: ContentItem[]; start: number } | undefined;
   let zoteroBiblData: ZoteroBiblData | undefined;
   // Set after a paragraph whose mark is tracked: where its content ended,
   // so the next paragraph's para item can record the revision as breakRevision.
@@ -8662,7 +8679,11 @@ export async function extractDocumentContent(
               const instrText = fieldInstrParts.join('');
               const deletedInstrText = deletedInstrParts.join('');
               const linkTarget = hyperlinkFieldTarget(instrText || deletedInstrText);
-              if (linkTarget !== undefined) {
+              const valuePayload = valueFieldPayload(instrText || deletedInstrText);
+              if (valuePayload) {
+                // A value's, whose result its shortcode stands for (see resolveValueFields)
+                valueResult = { payload: valuePayload, depth: fieldDepth, target, start: target.length };
+              } else if (linkTarget !== undefined) {
                 // Its result is a link, as a w:hyperlink's runs are
                 linkFields.push({ depth: fieldDepth, href: currentHref, link: currentLink });
                 currentHref = linkTarget;
@@ -8703,6 +8724,10 @@ export async function extractDocumentContent(
             if (refResult?.depth === fieldDepth) {
               if (refResult.target === target) markRefResult(target, refResult.start, refResult.field);
               refResult = undefined;
+            }
+            if (valueResult?.depth === fieldDepth) {
+              if (valueResult.target === target) markValueResult(target, valueResult.start, valueResult.payload);
+              valueResult = undefined;
             }
             if (linkFields[linkFields.length - 1]?.depth === fieldDepth) ({ href: currentHref, link: currentLink } = linkFields.pop()!);
             fieldDepth = Math.max(0, fieldDepth - 1);
@@ -10211,6 +10236,115 @@ function resolveCrossRefs(content: ContentItem[], targets: ReadonlyMap<string, C
   content.length = 0;
   pushAll(content, resolved);
   return placeholders;
+}
+
+/** Marks the text items from `start` of `target`, a value's field's
+ *  result, as its, for resolveValueFields. Not where an item of it isn't
+ *  text, as an equation, which leaves it text. */
+function markValueResult(target: ContentItem[], start: number, payload: ValueFieldPayload): void {
+  // A result with nothing left, its text deleted untracked, as an empty
+  // text item of it, which resolveValueFields reads as the value deleted
+  if (start === target.length) target.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set() });
+  for (let k = start; k < target.length; k++) if (target[k].type !== 'text') return;
+  for (let k = start; k < target.length; k++) (target[k] as TextItem).value = payload;
+}
+
+// A value's shortcode until restoreValueFields writes it back: each of its
+// characters, all printable ASCII (see valueSpanAt), as a private-use one,
+// which nothing escapes and the rest of the Markdown reads as a letter
+const VALUE_PLACEHOLDER_BASE = 0xE200;
+const VALUE_PLACEHOLDER_RE = /[\uE220-\uE27E]+/g;
+
+function valuePlaceholder(src: string): string {
+  return [...src].map(c => String.fromCharCode(VALUE_PLACEHOLDER_BASE + c.charCodeAt(0))).join('');
+}
+
+/** Markdown with each value's shortcode valuePlaceholder wrote, of those
+ *  in `written`, written back. Two side by side make one run, which is
+ *  written back where it's shortcodes of `written` end to end; other text
+ *  of those characters, as a document's own, stays as it is. */
+function restoreValueFields(markdown: string, written: ReadonlySet<string>): string {
+  if (written.size === 0) return markdown;
+  return markdown.replace(VALUE_PLACEHOLDER_RE, run => {
+    const decoded = [...run].map(c => String.fromCharCode(c.charCodeAt(0) - VALUE_PLACEHOLDER_BASE)).join('');
+    for (let at = 0; at < decoded.length;) {
+      const span = valueSpanAt(decoded, at);
+      if (!span || !written.has(decoded.slice(at, span.end))) return run;
+      at = span.end;
+    }
+    return decoded;
+  });
+}
+
+/**
+ * Each value's field's result in `content`'s paragraphs and tables' cells,
+ * of text items walk marked (see markValueResult), as its shortcode:
+ *
+ * - its text as export showed it (`shown`), untracked, inserted or deleted
+ *   as a whole: the shortcode, in that revision
+ * - its text changed, with tracked changes or without: the shortcode
+ *   deleted and the new text inserted, as {~~{{< var x >}}~>1.25~~}, with
+ *   a warning where the change wasn't tracked
+ *
+ * Its items' formatting, link and comments must be alike, or a shortcode
+ * that isn't one valueSpanAt reads, or it stays text, as an unlinked
+ * field's, with a warning. Adds each shortcode it writes to `written`.
+ */
+function resolveValueFields(content: ContentItem[], warnings: string[], written: Set<string>): void {
+  let resolved: ContentItem[] | undefined;
+  for (let start = 0; start < content.length;) {
+    const item = content[start];
+    if (item.type === 'table') {
+      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written);
+    }
+    let end = start + 1;
+    const payload = item.type === 'text' ? item.value : undefined;
+    if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
+    const group = content.slice(start, end) as TextItem[];
+    const replaced = payload && valueItems(group, payload, warnings);
+    if (replaced && !resolved) resolved = content.slice(0, start);
+    if (replaced) {
+      written.add(payload!.src);
+      pushAll(resolved!, replaced);
+    } else if (resolved) {
+      for (let k = start; k < end; k++) resolved.push(content[k]);
+    }
+    start = end;
+  }
+  if (resolved) {
+    content.length = 0;
+    pushAll(content, resolved);
+  }
+}
+
+/** The items a value's field's result, `group`, stands for (see
+ *  resolveValueFields), or undefined where it stays text */
+function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[]): TextItem[] | undefined {
+  const { src, shown } = payload;
+  const span = valueSpanAt(src, 0);
+  if (!span || span.end !== src.length || /[^\x20-\x7E]/.test(src)) return undefined;
+  const [first] = group;
+  if (first.formatting.code || !group.every(item => formattingEquals(item.formatting, first.formatting) && item.href === first.href
+    && item.link === first.link && commentSetsEqual(item.commentIds, first.commentIds))) {
+    warnings.push('Value ' + src + ' has a comment, link or formatting on part of its text in Word, so import kept its text, ' + JSON.stringify(group.map(item => item.text).join('')) + ', and not the shortcode.');
+    return undefined;
+  }
+  const base = { commentIds: first.commentIds, formatting: first.formatting, ...(first.href !== undefined ? { href: first.href, link: first.link } : {}) };
+  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: valuePlaceholder(src), ...base, ...(revision ? { revision } : {}) });
+  const deleted = group.filter(item => item.revision?.type === 'deletion');
+  const inserted = group.filter(item => item.revision?.type === 'addition');
+  const oldText = group.filter(item => item.revision?.type !== 'addition').map(item => item.text).join('');
+  const newText = group.filter(item => item.revision?.type !== 'deletion').map(item => item.text).join('');
+  const one = (items: TextItem[]) => items.every(item => revisionsEqual(item.revision, items[0].revision));
+  // Untracked, or inserted or deleted as a whole, as export showed it
+  if (one(group) && (first.revision?.type === 'deletion' ? oldText : newText) === shown) return [shortcode(first.revision)];
+  // Changed: the shortcode out, its new text in
+  const tracked = deleted.length > 0 || inserted.length > 0;
+  if (!tracked) warnings.push('Value ' + src + ' showed ' + shown + ' but the Word file has ' + (newText ? newText : 'nothing') + ', so import marked the change for review.');
+  const untracked = (type: RevisionInfo['type']): RevisionInfo => ({ type, author: '', date: '' });
+  const out: TextItem[] = [shortcode(deleted[0]?.revision ?? untracked('deletion'))];
+  if (newText) out.push({ type: 'text', text: newText, ...base, revision: inserted[0]?.revision ?? untracked('addition') });
+  return out;
 }
 
 // Markdown generation
@@ -22137,6 +22271,10 @@ async function convertDocxWith(
   // to it, and the captions' labels, which Word's text that reads as one
   // is escaped for
   const crossRefPlaceholders = captionsRead.targets ? resolveCrossRefs(docContent, captionsRead.targets) : new Set<string>();
+  // Each value's field's result, as its shortcode, there and in the notes
+  const valueWarnings: string[] = [];
+  const valuesWritten = new Set<string>();
+  resolveValueFields(docContent, valueWarnings, valuesWritten);
   const crossRefLabels = captionsRead.labels ?? new Set<string>();
   // The notes the document references, in its order, which are the ones it
   // shows; their images take names after its own, footnotes' first
@@ -22151,6 +22289,7 @@ async function convertDocxWith(
       for (const placeholder of resolveCrossRefs(note.content, captionsRead.targets)) crossRefPlaceholders.add(placeholder);
     }
   }
+  for (const note of [...footnotes.values(), ...endnotes.values()]) resolveValueFields(note.content, valueWarnings, valuesWritten);
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the
   // references, a hidden one not, and writes the notes (see noteQueue).
@@ -22406,7 +22545,7 @@ async function convertDocxWith(
   };
   const render = (sectionTable?: SectionTable) => {
     lostInEmbeds.clear();
-    return restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable }), crossRefPlaceholders);
+    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
@@ -22673,7 +22812,7 @@ async function convertDocxWith(
   while (end > 0 && markdown[end - 1] === '\n') end--;
   markdown = markdown.slice(0, end) + '\n';
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
