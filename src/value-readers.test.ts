@@ -46,6 +46,10 @@ describe('flattenYaml', () => {
     ]);
   });
 
+  test('reads a quoted value with a # in it, and Null as missing', () => {
+    expect(flat(flattenYaml('label: "Model #2"  # note\nj: \'a #b\'\nxs:\n- k: "x # y"\n  j: 1\nn: NULL\n'))).toEqual({ label: 'Model #2', j: 'a #b', 'xs.k': 'x # y', 'xs.j': '1', n: null });
+  });
+
   test('reads quoted keys, with characters no key has as _, and keys with dots', () => {
     expect(flat(flattenYaml('"age 18-24":\n  est: 2\nconf.low: 1\n'))).toEqual({ 'age_18-24.est': '2', 'conf.low': '1' });
   });

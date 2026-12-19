@@ -213,7 +213,7 @@ function readValueFormat(markdown: string, set: ValueSet): void {
   for (const line of markdown.slice(range.yamlStart, range.closingStart).split('\n')) {
     const match = /^(value-digits|value-decimal-mark|value-digit-grouping):(.*)$/.exec(line.replace(/\r$/, ''));
     if (!match) continue;
-    const value = (yamlScalar(match[2]) ?? '').trim();
+    const value = (yamlScalar(match[2]) ?? '').trim().toLowerCase();
     if (value === 'source' || !value) continue;
     if (match[1] === 'value-digits') {
       if (/^\d{1,2}$/.test(value)) set.format.digits = Number(value);
@@ -585,7 +585,7 @@ export function flattenYaml(text: string): FlatValues {
     const value = yamlScalar(raw);
     if (value === undefined) return void unsupported(line, 'a quote that doesn\'t close on its line');
     if (quoted) return { kind: 'leaf', value: { kind: 'string', text: value }, line: line.line };
-    return { kind: 'leaf', value: value === 'null' || value === '~' ? { kind: 'missing' } : plainValue(value), line: line.line };
+    return { kind: 'leaf', value: /^(?:null|Null|NULL|~)$/.test(value) ? { kind: 'missing' } : plainValue(value), line: line.line };
   };
   // The block whose lines start at `at`, all at `indent`
   const block = (indent: number, depth: number): ValueTree => {
@@ -667,12 +667,27 @@ export function flattenYaml(text: string): FlatValues {
   return { values: flat.values, warnings: [...warnings, ...flat.warnings] };
 }
 
-/** A plain value's text without its comment, which a space and a # start;
- *  quoted text as it is, whose quotes yamlScalar reads */
+/** A line's text without its comment, which a space and a # start outside
+ *  quotes, as in `k: "Model #2"  # note`. One pass: a quote opens where a
+ *  key or a value can start, and closes at its mate, past \" in double
+ *  quotes and '' in single. */
 function withoutComment(text: string): string {
-  if (text[0] === '"' || text[0] === "'") return text;
-  const at = text.search(/[ \t]#/);
-  return at < 0 ? text : text.slice(0, at);
+  let quote = '';
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (quote === '"') {
+      if (c === '\\') k++;
+      else if (c === '"') quote = '';
+    } else if (quote === "'") {
+      if (c === "'" && text[k + 1] === "'") k++;
+      else if (c === "'") quote = '';
+    } else if ((c === '"' || c === "'") && (k === 0 || /[\s:-]/.test(text[k - 1]))) {
+      quote = c;
+    } else if (c === '#' && k > 0 && (text[k - 1] === ' ' || text[k - 1] === '\t')) {
+      return text.slice(0, k - 1);
+    }
+  }
+  return text;
 }
 
 /** A mapping line's key and the text after its colon, or undefined: a key
