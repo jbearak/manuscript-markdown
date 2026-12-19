@@ -599,7 +599,8 @@ export function flattenYaml(text: string): FlatValues {
     if (first.text[0] === '{' || first.text[0] === '[') {
       at++;
       unsupported(first, 'a flow collection');
-      skipDeeper(indent, false);
+      // Its lines, at its indent or deeper, as nothing else can be there
+      while (at < lines.length && lines[at].indent >= indent) at++;
       return { kind: 'leaf', value: { kind: 'missing' }, line: first.line };
     }
     return isItem(first) ? sequence(indent, depth) : mapping(indent, depth);
