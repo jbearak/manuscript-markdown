@@ -10291,24 +10291,31 @@ function hasValueField(content: ContentItem[]): boolean {
     : item.type === 'table' && item.rows.some(row => row.cells.some(cell => cell.paragraphs.some(hasValueField))));
 }
 
+/** A part's name that import writes Markdown from: the body, notes,
+ *  comments, headers and footers, the custom properties that hold Markdown
+ *  for it, as a code block's language, and a diagram's SVG, which holds its
+ *  Mermaid source (see readDiagrams). Not an embedded file, as a Visio
+ *  drawing, whose bytes read as text would hold any character. */
+const MARKDOWN_SOURCE_PART_RE = /^(?:word\/[^/]+\.xml|docProps\/custom\.xml|word\/media\/[^/]+\.svg)$/i;
+
 /**
- * Whether any of the Word file's parts import reads as text holds one of
- * the characters a value's placeholder is of, as written in any encoding
- * import reads (see readZipText) or as a character reference, zeros
- * before it or not: the body, notes, comments, headers and footers, the
- * custom properties that hold Markdown for it, as a code block's language,
- * and a diagram's SVG, which holds its Mermaid source. Import then
- * writes no placeholder, so it can't take the document's own text for one.
+ * Whether any of the Word file's parts import writes Markdown from (see
+ * MARKDOWN_SOURCE_PART_RE) holds one of the characters a value's
+ * placeholder is of: as written, in any encoding import reads (see
+ * readZipText), as a numeric character reference, zeros before it or not,
+ * or as a JSON escape, as a custom property's. Import then writes no
+ * placeholder, so it can't take the document's own text for one.
  */
 async function docxHasValuePlaceholderChars(zip: JSZip): Promise<boolean> {
+  const isPlaceholderCode = (code: number) => code === VALUE_PLACEHOLDER_BASE + 9 || (code >= VALUE_PLACEHOLDER_BASE + 0x20 && code <= VALUE_PLACEHOLDER_BASE + 0x7E);
   for (const name of Object.keys(zip.files)) {
-    if (zip.files[name].dir) continue;
+    if (zip.files[name].dir || !MARKDOWN_SOURCE_PART_RE.test(name)) continue;
     const xml = await readZipText(zip, name);
     if (xml === undefined) continue;
     if (VALUE_PLACEHOLDER_CHAR_RE.test(xml)) return true;
-    for (const reference of xml.matchAll(/&#(?:[xX]([0-9a-fA-F]+)|(\d+));/g)) {
-      const code = reference[1] !== undefined ? parseInt(reference[1], 16) : Number(reference[2]);
-      if (code === VALUE_PLACEHOLDER_BASE + 9 || (code >= VALUE_PLACEHOLDER_BASE + 0x20 && code <= VALUE_PLACEHOLDER_BASE + 0x7E)) return true;
+    for (const reference of xml.matchAll(/&#(?:[xX]([0-9a-fA-F]+)|(\d+));|\\u([0-9a-fA-F]{4})/g)) {
+      const code = reference[1] !== undefined ? parseInt(reference[1], 16) : reference[2] !== undefined ? Number(reference[2]) : parseInt(reference[3], 16);
+      if (isPlaceholderCode(code)) return true;
     }
   }
   return false;

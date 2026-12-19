@@ -300,6 +300,27 @@ describe('Word round trip', () => {
     expect(result.markdown).not.toContain('{{<');
   });
 
+  test('an embedded file whose bytes read as text would hold a placeholder\'s characters leaves values alone', async () => {
+    const { docx } = await exported('A {{< var x >}} b.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    // Bytes that read as UTF-8 hold U+E241, as random bytes often do
+    zip.file('word/embeddings/Microsoft_Visio_Drawing.vsdx', new Uint8Array([0x50, 0x4B, 0xEE, 0x89, 0x81, 0x00]));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    expect(result.markdown).toBe(FRONT + 'A {{< var x >}} b.\n');
+  });
+
+  test('a custom property with a placeholder\'s characters as JSON escapes keeps values as text', async () => {
+    const { docx } = await exported('A {{< var x >}} b.\n\n```r\ncode\n```');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    expect(custom).toContain('MANUSCRIPT_CODE_BLOCK_LANGS');
+    zip.file('docProps/custom.xml', custom.replace(/("r")/, '"{\\ue27b\\ue23c\\ue220\\ue276\\ue261\\ue272\\ue220\\ue278\\ue220\\ue23e\\ue27d}"'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    expect(result.markdown).not.toContain('{{<');
+  });
+
   test('values come back as their text, with a warning, where the document has a placeholder\'s characters', async () => {
     const { docx } = await exported('Own \uE241 text and {{< var x digits=2 >}}.');
     const result = await convertDocx(docx);
