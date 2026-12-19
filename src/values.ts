@@ -181,8 +181,13 @@ export function flattenTree(tree: ValueTree): FlatValues {
   const warnings: string[] = [];
   // A name's characters a key can't have (see valueSpanAt) as _, so
   // broom's `(Intercept)` gives `_Intercept_`, and `age 18-24` `age_18-24`
+  // A name's dots at either end as _ too, and an empty name as _
   const join = (key: string, name: string) => {
-    const safe = name.replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^\.+|\.+$/g, match => '_'.repeat(match.length));
+    let safe = name.replace(/[^A-Za-z0-9_.-]/g, '_');
+    let start = 0, end = safe.length;
+    while (start < end && safe[start] === '.') start++;
+    while (end > start && safe[end - 1] === '.') end--;
+    safe = '_'.repeat(start) + safe.slice(start, end) + '_'.repeat(safe.length - end) || '_';
     return key ? key + '.' + safe : safe;
   };
   const visit = (node: ValueTree, key: string): void => {

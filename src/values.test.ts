@@ -74,6 +74,15 @@ describe('flattenJson', () => {
     expect(flat('{"(Intercept)": 1, "age 18-24": {"est": 2}, "x~>y": 3, ".lead": 4}')).toEqual({ _Intercept_: '1', 'age_18-24.est': '2', 'x__y': '3', _lead: '4' });
   });
 
+  test('gives an empty name as _, and trims a long run of dots in linear time', () => {
+    expect(flat('{"a": {"": 1}, "": 2}')).toEqual({ 'a._': '1', _: '2' });
+    const time = (n: number) => {
+      const text = JSON.stringify({ ['a' + '.'.repeat(n) + 'b']: 1, ['.'.repeat(n) + 'c']: 2 });
+      return fastestRun(() => flattenJson(text));
+    };
+    expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   test('reads a top-level array, as jsonlite writes a data frame, without a dot before its keys', () => {
     expect(flat('[{"a": 1}]')).toEqual({ a: '1' });
     expect(flat('[{"a": 1}, {"a": 2}]')).toEqual({ '0.a': '1', '1.a': '2' });
@@ -272,6 +281,11 @@ describe('Word round trip', () => {
     expect(markdown).toContain('<table>');
     expect(markdown).toContain('v ==1.2345== w');
     expect(markdown).not.toMatch(/[\uE200-\uE2FF]/);
+    // Each value its own number, though another of the same shortcode showed another
+    zip.file('word/document.xml', xml.replace('</w:body>', '').replace(/<w:sectPr[\s\S]*$/, '') + '<w:p><w:r><w:t xml:space="preserve">Later </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN MANUSCRIPT_VALUE {"src":"{{&lt; var x &gt;}}","shown":"9.9999"} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9.9999</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' + xml.slice(xml.indexOf('<w:sectPr')));
+    const both = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
+    expect(both).toContain('v ==1.2345== w');
+    expect(both).toContain('Later {{< var x >}}');
     // And stays so through the next trip
     const again = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver });
     expect((await convertDocx(again.docx)).markdown).toContain('v ==1.2345== w');

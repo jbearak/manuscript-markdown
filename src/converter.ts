@@ -10275,9 +10275,10 @@ const VALUE_PLACEHOLDER_CHAR_RE = /[-]/;
 /** How many shifts an import's key has, used in turn */
 const VALUE_KEY_LENGTH = 16;
 
-/** Random shifts, new for each import, by which each placeholder it writes
- *  has its characters, so the document's own text of those characters, in
- *  any part, reads as one only by chance: a shortcode has at least seven
+/** Random shifts, new for each value import writes, by which its
+ *  placeholder has its characters, so each value has a placeholder of its
+ *  own, with the text its field showed, and the document's own text of
+ *  those characters, in any part, reads as one only by chance: a shortcode has at least seven
  *  printable characters between its braces besides its tabs, of 95 each,
  *  about once in 10^13 */
 function valuePlaceholderKey(): number[] {
@@ -10319,24 +10320,23 @@ function restoreValueFields(markdown: string, written: ReadonlyMap<string, { src
  *
  * Its items' formatting, link and comments must be alike, or a shortcode
  * that isn't one valueSpanAt reads, or it stays text, as an unlinked
- * field's, with a warning. Adds each placeholder it writes, of import key
- * `key`, to `written`, with its shortcode.
+ * field's, with a warning. Adds each placeholder it writes to `written`,
+ * with its shortcode and the text its field showed.
  */
-function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>, key: readonly number[]): void {
+function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>): void {
   let resolved: ContentItem[] | undefined;
   for (let start = 0; start < content.length;) {
     const item = content[start];
     if (item.type === 'table') {
-      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written, key);
+      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written);
     }
     let end = start + 1;
     const payload = item.type === 'text' ? item.value : undefined;
     if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
     const group = content.slice(start, end) as TextItem[];
-    const replaced = payload && valueItems(group, payload, warnings, key);
+    const replaced = payload && valueItems(group, payload, warnings, written);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
-      written.set(valuePlaceholder(payload!.src, key), payload!);
       pushAll(resolved!, replaced);
     } else if (resolved) {
       for (let k = start; k < end; k++) resolved.push(content[k]);
@@ -10351,7 +10351,7 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
 
 /** The items a value's field's result, `group`, stands for (see
  *  resolveValueFields), or undefined where it stays text */
-function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[], key: readonly number[]): TextItem[] | undefined {
+function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[], written: Map<string, { src: string; shown: string }>): TextItem[] | undefined {
   const { src, shown } = payload;
   const span = valueSpanAt(src, 0);
   if (!span || span.end !== src.length || /[^\t\x20-\x7E]/.test(src)) return undefined;
@@ -10362,7 +10362,11 @@ function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: str
     return undefined;
   }
   const base = { commentIds: first.commentIds, formatting: first.formatting, ...(first.href !== undefined ? { href: first.href, link: first.link } : {}) };
-  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: valuePlaceholder(src, key), ...base, ...(revision ? { revision } : {}) });
+  // A placeholder of its own, of a key none other written has
+  let placeholder: string;
+  do placeholder = valuePlaceholder(src, valuePlaceholderKey()); while (written.has(placeholder));
+  written.set(placeholder, payload);
+  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: placeholder, ...base, ...(revision ? { revision } : {}) });
   const deleted = group.filter(item => item.revision?.type === 'deletion');
   const inserted = group.filter(item => item.revision?.type === 'addition');
   const oldText = group.filter(item => item.revision?.type !== 'addition').map(item => item.text).join('');
@@ -22325,11 +22329,10 @@ async function convertDocxWith(
     }
   }
   // Each value's field's result, as its shortcode, in the body and the
-  // notes, through placeholders of this import's own key
+  // notes, each through a placeholder of its own (see valuePlaceholderKey)
   const valueWarnings: string[] = [];
   const valuesWritten = new Map<string, { src: string; shown: string }>();
-  const valueKey = valuePlaceholderKey();
-  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten, valueKey);
+  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
   const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the
