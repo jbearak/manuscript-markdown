@@ -2643,8 +2643,9 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
     runs = runs.map(run => {
       if (!run.value) return run;
       const { text } = shownValue(state.values, run.value.key, run.value.options);
-      const { value: _value, ...rest } = run;
-      return { ...rest, text: text ?? run.value.src };
+      const rest = { ...run, text: text ?? run.value.src };
+      delete rest.value;
+      return rest;
     });
     const message = 'The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.';
     const warned = state.valueWarnings ??= new Set();

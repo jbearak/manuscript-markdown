@@ -10287,9 +10287,8 @@ function markValueResult(target: ContentItem[], start: number, payload: ValueFie
 // values this way, as cross-references, until its writer can write a
 // run's Markdown as it is with its formatting (a follow-up).
 const VALUE_PLACEHOLDER_BASE = 0xE200;
-const VALUE_PLACEHOLDER_RE = /\{[-]+\}/g;
+const VALUE_PLACEHOLDER_RE = /\{[\uE209\uE220-\uE27E]+\}/g;
 const VALUE_PLACEHOLDER_AT = new RegExp(VALUE_PLACEHOLDER_RE.source, 'y');
-const VALUE_PLACEHOLDER_CHAR_RE = /[-]/;
 /** How many shifts an import's key has, used in turn */
 const VALUE_KEY_LENGTH = 16;
 
