@@ -6747,7 +6747,8 @@ function parseNoteBody(
               refResult = undefined;
             }
             if (valueResult?.depth === fieldDepth) {
-              if (valueResult.target === target) markValueResult(target, valueResult.start, valueResult.payload);
+              // Not a field Word hides, whose text isn't the document's
+              if (valueResult.target === target && fieldShows.shows()) markValueResult(target, valueResult.start, valueResult.payload);
               valueResult = undefined;
             }
             if (linkFields[linkFields.length - 1]?.depth === fieldDepth) ({ href: currentHref, link: currentLink } = linkFields.pop()!);
@@ -8753,7 +8754,8 @@ export async function extractDocumentContent(
               refResult = undefined;
             }
             if (valueResult?.depth === fieldDepth) {
-              if (valueResult.target === target) markValueResult(target, valueResult.start, valueResult.payload);
+              // Not a field Word hides, whose text isn't the document's
+              if (valueResult.target === target && fieldShows.shows()) markValueResult(target, valueResult.start, valueResult.payload);
               valueResult = undefined;
             }
             if (linkFields[linkFields.length - 1]?.depth === fieldDepth) ({ href: currentHref, link: currentLink } = linkFields.pop()!);
@@ -10349,13 +10351,18 @@ function restoreValueFields(markdown: string, written: ReadonlyMap<string, { src
  */
 function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>): void {
   let resolved: ContentItem[] | undefined;
+  // Not in a code block, whose text is code, or the title, which the
+  // frontmatter holds, as cross-references aren't (see resolveCrossRefs)
+  let paragraph: ContentItem | undefined;
   for (let start = 0; start < content.length;) {
     const item = content[start];
+    if (item.type === 'para') paragraph = item;
     if (item.type === 'table') {
       for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written);
     }
     let end = start + 1;
-    const payload = item.type === 'text' ? item.value : undefined;
+    const plain = !(paragraph?.type === 'para' && (paragraph.isTitle || paragraph.isCodeBlock));
+    const payload = item.type === 'text' && plain ? item.value : undefined;
     if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
     const group = content.slice(start, end) as TextItem[];
     const replaced = payload && valueItems(group, payload, warnings, written);
@@ -10390,7 +10397,9 @@ function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: str
   let placeholder: string;
   do placeholder = valuePlaceholder(src, valuePlaceholderKey()); while (written.has(placeholder));
   written.set(placeholder, payload);
-  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: placeholder, ...base, ...(revision ? { revision } : {}) });
+  // Each item still the field's, which a table's identity leaves out, as
+  // export does a field's result (see tableCellText)
+  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: placeholder, ...base, value: payload, ...(revision ? { revision } : {}) });
   const deleted = group.filter(item => item.revision?.type === 'deletion');
   const inserted = group.filter(item => item.revision?.type === 'addition');
   const oldText = group.filter(item => item.revision?.type !== 'addition').map(item => item.text).join('');
@@ -10406,7 +10415,7 @@ function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: str
   const credit = (deleted[0] ?? inserted[0])?.revision ?? { type: 'deletion', author: '', date: '' };
   const side = (type: RevisionInfo['type'], items: TextItem[]): RevisionInfo => items[0]?.revision ?? { ...credit, type };
   const out: TextItem[] = [shortcode(side('deletion', deleted))];
-  if (newText) out.push({ type: 'text', text: newText, ...base, revision: side('addition', inserted) });
+  if (newText) out.push({ type: 'text', text: newText, ...base, value: payload, revision: side('addition', inserted) });
   return out;
 }
 
@@ -14925,7 +14934,7 @@ function pushWithHoistedPrefix(output: string[], directivePrefix: string, body: 
 // Not a cross-reference's, a field's, which export reads none of (see
 // wordTableTexts in md-to-docx.ts)
 const tableCellText = (cell: TableRow['cells'][number]): string =>
-  cell.paragraphs.flat().map(item => item.type === 'text' && !item.crossRef ? item.text : '').join('');
+  cell.paragraphs.flat().map(item => item.type === 'text' && !item.crossRef && !item.value ? item.text : '').join('');
 
 /** A table's first row's text, as export finds it (see tableFirstRowText) */
 function tableFirstRow(rows: TableRow[]): string {
@@ -22356,12 +22365,6 @@ async function convertDocxWith(
       for (const placeholder of resolveCrossRefs(note.content, captionsRead.targets)) crossRefPlaceholders.add(placeholder);
     }
   }
-  // Each value's field's result, as its shortcode, in the body and the
-  // notes, each through a placeholder of its own (see valuePlaceholderKey)
-  const valueWarnings: string[] = [];
-  const valuesWritten = new Map<string, { src: string; shown: string }>();
-  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
-  const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the
   // references, a hidden one not, and writes the notes (see noteQueue).
@@ -22379,6 +22382,13 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
+  // Each value's field's result, as its shortcode, in the body and the
+  // notes as they're written, with their images (see withImages), each
+  // through a placeholder of its own (see valuePlaceholderKey)
+  const valueWarnings: string[] = [];
+  const valuesWritten = new Map<string, { src: string; shown: string }>();
+  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
+  const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
   for (const note of [...footnotes.values(), ...endnotes.values()]) chargeLinkTargets(note.content, linkTargetBudget);
 
   for (const note of [...footnotes.values(), ...endnotes.values()]) dropTableSeparators(note.content, item => !item.isCodeBlock && !item.breakRevision);

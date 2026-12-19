@@ -127,6 +127,8 @@ describe('valueFilesOf', () => {
   test.each([
     ['values: results/v.json', [{ path: 'results/v.json', line: 1 }]],
     ['values: "my results/v.json"', [{ path: 'my results/v.json', line: 1 }]],
+    ['values: "my prefix=data.json"', [{ path: 'my prefix=data.json', line: 1 }]],
+    ['values:\n  - "my prefix=data.json"', [{ path: 'my prefix=data.json', line: 2 }]],
     ['values:\n  - a.json\n  - b.json prefix=m2', [{ path: 'a.json', line: 2 }, { path: 'b.json', prefix: 'm2', line: 3 }]],
     ['values: [a.json, b.json]', [{ path: 'a.json', line: 1 }, { path: 'b.json', line: 1 }]],
     ['title: x', []],
@@ -335,6 +337,74 @@ describe('Word round trip', () => {
     expect(first).toContain('A [@a, p < 3] {{< var x >}}');
     const { docx } = await convertMdToDocx(first, { documentPath: DOC, embedResolver: resolver });
     expect((await convertDocx(docx)).markdown).toBe(first);
+  });
+
+  test('a value Word hides comes back as nothing, not as a deletion', async () => {
+    const { docx } = await exported('A {{< var x digits=2 >}} b.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // Each of the field's runs hidden
+    const start = xml.indexOf('<w:r><w:fldChar w:fldCharType="begin"/>');
+    const end = xml.indexOf('<w:fldChar w:fldCharType="end"/></w:r>') + '<w:fldChar w:fldCharType="end"/></w:r>'.length;
+    zip.file('word/document.xml', xml.slice(0, start) + xml.slice(start, end).replace(/<w:r>/g, '<w:r><w:rPr><w:vanish/></w:rPr>') + xml.slice(end));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    expect(result.markdown).not.toContain('{--');
+    expect(result.warnings.some(w => w.includes('marked the change'))).toBe(false);
+  });
+
+  test('a value field in a code block comes back as its text', async () => {
+    const { docx } = await exported('```\ncode\n```');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN MANUSCRIPT_VALUE {"src":"{{&lt; var x &gt;}}","shown":"1.23"} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1.23</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    zip.file('word/document.xml', xml.replace(/<w:r>(<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t>code<\/w:t><\/w:r>/, field));
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
+    expect(markdown).toContain('1.23');
+    expect(markdown).not.toContain('{{<');
+  });
+
+  test('a value in a note with a picture comes back as its shortcode', async () => {
+    const { mkdtempSync, writeFileSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const dir = mkdtempSync(tmpdir() + '/values-note-');
+    // A 1x1 PNG
+    writeFileSync(dir + '/dot.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+    const files: Record<string, string> = { [dir + '/values.json']: '{"x": 1.2345}' };
+    const resolver: EmbedResolver = { readFile: path => (path in files ? new TextEncoder().encode(files[path]) : null), resolveRelative: (base, relative) => base.slice(0, base.lastIndexOf('/') + 1) + relative };
+    const body = 'A note.[^1]\n\n[^1]: ![dot](dot.png) {{< var x >}}';
+    const { docx } = await convertMdToDocx(FRONT + body + '\n', { documentPath: dir + '/paper.md', embedResolver: resolver, sourceDir: dir });
+    const result = await convertDocx(docx);
+    expect(result.markdown).toContain('{{< var x >}}');
+  });
+
+  test('values past the document\'s budget go to Word as their shortcodes, with a warning', async () => {
+    const big = memoryResolver({ '/paper/values.json': JSON.stringify({ s: 'v'.repeat(1_048_576) }) });
+    const { docx, warnings } = await convertMdToDocx(FRONT + Array(40).fill('{{< var s >}}').join(' ') + '\n', { documentPath: DOC, embedResolver: big });
+    expect(warnings).toContain('Values in this document write more than 64 MB of text, so Word gets the rest as their shortcodes.');
+    const JSZip = (await import('jszip')).default;
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.split('ADDIN MANUSCRIPT_VALUE').length - 1).toBeLessThan(40);
+  });
+
+  test('a table with a value keeps its formatting settings where Word put a table before it', async () => {
+    const body = 'Intro.\n\n<!-- table-font-size: 9 -->\n| {{< var x >}} | b |\n| --- | --- |\n| {{< var y >}} | c |';
+    const { docx } = await exported(body);
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // A plain table of Word's own before the paragraph
+    const table = '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>new</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    zip.file('word/document.xml', xml.replace('<w:body>', '<w:body>' + table));
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
+    expect(markdown).toContain('<!-- table-font-size: 9 -->\n| {{< var x >}} | b |');
+  });
+
+  test('a value with a character XML can\'t hold comes back unchanged', async () => {
+    const nul = memoryResolver({ '/paper/values.json': '{"s": "a\\u0000b"}' });
+    const { docx } = await convertMdToDocx(FRONT + 'A {{< var s >}} b.\n', { documentPath: DOC, embedResolver: nul });
+    expect((await convertDocx(docx)).markdown).toBe(FRONT + 'A {{< var s >}} b.\n');
   });
 
   test('a value with a line end in its text comes back unchanged', async () => {

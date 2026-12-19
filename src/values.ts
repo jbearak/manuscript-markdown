@@ -70,13 +70,21 @@ export function valueFilesOf(markdown: string): ValueFile[] {
     const rest = match[1].trim();
     if (!rest || rest.startsWith('#')) {
       const list = blockListAfter(lines, at);
-      return list ? list.items.map(item => valueFileOf(yamlScalar(item.text) ?? item.text, firstLine + item.line)).filter(isFile) : [];
+      return list ? list.items.map(item => valueFileOf(fileItemText(item.text), firstLine + item.line)).filter(isFile) : [];
     }
     if (rest.startsWith('[')) return parseInlineArray(yamlScalar(rest) ?? rest).map(item => valueFileOf(item, firstLine + at)).filter(isFile);
-    const one = valueFileOf(yamlScalar(rest) ?? rest, firstLine + at);
+    const one = valueFileOf(fileItemText(rest), firstLine + at);
     return one ? [one] : [];
   }
   return [];
+}
+
+/** A list item's or a value's text for valueFileOf: quoted, as written,
+ *  so a path in quotes keeps its spaces and text that reads as an option;
+ *  plain, without its comment */
+function fileItemText(text: string): string {
+  const body = text.trim();
+  return /^["']/.test(body) ? body : yamlScalar(body) ?? body;
 }
 
 function isFile(file: ValueFile | undefined): file is ValueFile {

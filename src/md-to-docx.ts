@@ -687,6 +687,7 @@ export interface DocxGenState {
   crossRefs?: CrossRef[]; // the cross-references written so far, each a field whose caption is known once the document is (see withCrossRefs)
   values?: ValueSet; // what the frontmatter's `values:` files give, which each value's field shows (see valueFieldXml)
   valueWarnings?: Set<string>; // the warnings about values given so far, each once
+  valueTextLeft?: number; // how many more characters values' fields may write (see MAX_VALUE_FIELD_TEXT)
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
   captionedImages: Set<MdRun>; // the images of figures, which take a caption, and of no others (see figureImageOf)
   uncaptionedLabels: Set<string>; // the labels of images that aren't figures, each of which has had its warning
@@ -1333,6 +1334,10 @@ function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition'
  *  shows of its title and number, as `Figure 1` (see captionXml) */
 interface CaptionTarget { bookmark: string; text: string }
 
+/** The most characters values' fields write in a document, instruction and
+ *  result: a 1 MB value used a thousand times would write 2 GB */
+const MAX_VALUE_FIELD_TEXT = 64 * 1_048_576;
+
 /**
  * A value's shortcode, `run`, of runs of properties `rPr`, deleted or not:
  * an ADDIN MANUSCRIPT_VALUE field whose instruction holds the shortcode as
@@ -1348,10 +1353,21 @@ function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = f
   const shown = text ?? src;
   const warned = state.valueWarnings ??= new Set();
   const warn = (message: string) => { if (!warned.has(message)) { warned.add(message); state.warnings.push(message); } };
+  // Past the document's budget, as a long value used often, its shortcode
+  // as text, which a field's instruction and result would each hold
+  const cost = src.length + 2 * shown.length;
+  state.valueTextLeft ??= MAX_VALUE_FIELD_TEXT;
+  if (cost > state.valueTextLeft) {
+    warn('Values in this document write more than ' + MAX_VALUE_FIELD_TEXT / 1_048_576 + ' MB of text, so Word gets the rest as their shortcodes.');
+    return '<w:r>' + rPr + (deleted ? delText(src) : wt(src)) + '</w:r>';
+  }
+  state.valueTextLeft -= cost;
   if (warning) warn(warning);
   if (text === undefined && !state.values?.values.has(key)) warn('Value `' + key + '` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
   const instrTag = deleted ? 'w:delInstrText' : 'w:instrText';
-  const payload = JSON.stringify({ src, shown });
+  // Without the characters XML can't hold, which the result loses (see
+  // withoutNonXmlCharacters), so import compares what Word keeps
+  const payload = JSON.stringify({ src, shown: withoutNonXmlCharacters(shown).text });
   return '<w:r>' + rPr + '<w:fldChar w:fldCharType="begin"/></w:r>'
     + '<w:r>' + rPr + '<' + instrTag + ' xml:space="preserve"> ADDIN ' + VALUE_FIELD + ' ' + escapeXmlText(payload) + ' </' + instrTag + '></w:r>'
     + '<w:r>' + rPr + '<w:fldChar w:fldCharType="separate"/></w:r>'
