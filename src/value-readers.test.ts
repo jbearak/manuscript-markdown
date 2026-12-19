@@ -50,6 +50,16 @@ describe('flattenYaml', () => {
     expect(flat(flattenYaml('label: "Model #2"  # note\nj: \'a #b\'\nxs:\n- k: "x # y"\n  j: 1\nn: NULL\n'))).toEqual({ label: 'Model #2', j: 'a #b', 'xs.k': 'x # y', 'xs.j': '1', n: null });
   });
 
+  test('reads an apostrophe in a plain value as text, warns of a flow collection on an item\'s next line, and stops deep compact lists', () => {
+    const read = flattenYaml('xs:\n- Class of \'99 # note: ok\n- next\nys:\n-\n  {a: 1}\n- 2\n');
+    expect(flat(read)).toEqual({ 'xs.0': "Class of '99", 'xs.1': 'next', 'ys.0': null, 'ys.1': '2' });
+    expect(read.warnings).toEqual(['Line 6 has a flow collection, which values files don\'t read, so it was skipped.']);
+    expect(flat(flattenYaml('xs:\n- he said "hi # x: y"\n- a-\'b # c: d\n'))).toEqual({ 'xs.0': 'he said "hi', 'xs.1': "a-'b" });
+    const deep = flattenYaml('x:\n' + '- '.repeat(5000) + '1\ny: 9\n');
+    expect(flat(deep).y).toBe('9');
+    expect(deep.warnings.some(warning => warning.includes('nesting more than'))).toBe(true);
+  });
+
   test('reads quoted keys, with characters no key has as _, and keys with dots', () => {
     expect(flat(flattenYaml('"age 18-24":\n  est: 2\nconf.low: 1\n'))).toEqual({ 'age_18-24.est': '2', 'conf.low': '1' });
   });

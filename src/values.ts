@@ -594,7 +594,15 @@ export function flattenYaml(text: string): FlatValues {
       while (at < lines.length && lines[at].indent >= indent) at++;
       return { kind: 'object', entries: [] };
     }
-    return isItem(lines[at]) ? sequence(indent, depth) : mapping(indent, depth);
+    // A flow collection on a line of its own, as after an item's bare -
+    const first = lines[at];
+    if (first.text[0] === '{' || first.text[0] === '[') {
+      at++;
+      unsupported(first, 'a flow collection');
+      skipDeeper(indent, false);
+      return { kind: 'leaf', value: { kind: 'missing' }, line: first.line };
+    }
+    return isItem(first) ? sequence(indent, depth) : mapping(indent, depth);
   };
   // What goes with a key or an item whose value isn't on its line: the
   // block after it, more indented, or a list at a key's own indent
@@ -620,12 +628,12 @@ export function flattenYaml(text: string): FlatValues {
       } else if (rest === '-' || rest.startsWith('- ')) {
         // A list in an item, as `- - 1`, whose other items line up with its first
         lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
-        items.push(sequence(lines[at].indent, depth + 1));
+        items.push(block(lines[at].indent, depth + 1));
       } else if (keyOf(withoutComment(rest)) !== undefined) {
         // An item that starts a mapping, as `- name: value`, whose other
         // keys line up with its first
         lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
-        items.push(mapping(lines[at].indent, depth + 1));
+        items.push(block(lines[at].indent, depth + 1));
       } else {
         at++;
         const value = scalar(line, rest);
@@ -667,6 +675,16 @@ export function flattenYaml(text: string): FlatValues {
   return { values: flat.values, warnings: [...warnings, ...flat.warnings] };
 }
 
+/** Whether a quote at `at` of a line's text starts its key or its value:
+ *  at its start, or after the key's colon and the spaces after it, not
+ *  inside a plain value, as the ' of `Class of '99` */
+function opensValue(text: string, at: number): boolean {
+  if (at === 0) return true;
+  let k = at - 1;
+  while (k > 0 && (text[k] === ' ' || text[k] === '\t')) k--;
+  return k < at - 1 && text[k] === ':';
+}
+
 /** A line's text without its comment, which a space and a # start outside
  *  quotes, as in `k: "Model #2"  # note`. One pass: a quote opens where a
  *  key or a value can start, and closes at its mate, past \" in double
@@ -681,7 +699,7 @@ function withoutComment(text: string): string {
     } else if (quote === "'") {
       if (c === "'" && text[k + 1] === "'") k++;
       else if (c === "'") quote = '';
-    } else if ((c === '"' || c === "'") && (k === 0 || /[\s:-]/.test(text[k - 1]))) {
+    } else if ((c === '"' || c === "'") && opensValue(text, k)) {
       quote = c;
     } else if (c === '#' && k > 0 && (text[k - 1] === ' ' || text[k - 1] === '\t')) {
       return text.slice(0, k - 1);
