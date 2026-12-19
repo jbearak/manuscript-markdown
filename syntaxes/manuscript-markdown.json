@@ -150,7 +150,7 @@
 		},
 		"value": {
 			"comment": "A value's shortcode, as export reads one (see valueSpanAt in src/inline-syntax.ts): {{<, var, a key, options as name=value, then >}}, on one line. After escaped_brace, which takes a \\{ that starts at the backslash, before this could start at the brace",
-			"match": "(\\{\\{<)[ \\t]+(var)[ \\t]+(\"[\\x20\\x21\\x23-\\x7E]+\"|[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)((?:[ \\t]+[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+)*)[ \\t]*(>\\}\\})",
+			"match": "(\\{\\{<)[ \\t]+(var)[ \\t]+(\"[\\x20\\x21\\x23-\\x7B\\x7D\\x7E]+\"|[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)((?:[ \\t]+[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+)*)[ \\t]*(>\\}\\})",
 			"name": "meta.value.manuscript-markdown",
 			"captures": {
 				"1": {"name": "punctuation.definition.value.begin.manuscript-markdown"},

@@ -38,7 +38,7 @@ Quarto has the same shortcode (`{{< var key >}}`, read from `_variables.yml`) bu
 ```
 
 - The opener is `{{<` followed by spaces, `var`, and spaces. The closer is spaces then `>}}`. Spaces inside may be one or more, as in Quarto.
-- `KEY` is a run of letters, digits, `_`, `-` and `.`, not starting or ending with `.`. A key with other characters (a CSV row label with spaces) is written in double quotes: `{{< var "age 18-24.estimate" >}}`.
+- `KEY` is a run of letters, digits, `_`, `-` and `.`, not starting or ending with `.`. A key with other characters (a CSV row label with spaces) is written in double quotes, which may hold any printable ASCII but `"` and `|`: `{{< var "age 18-24.estimate" >}}`.
 - Options follow the key as `name=value`, the embed directive's form. The first version reads `digits`. Unknown options are a warning and are ignored.
 - `\{{< var x >}}` is literal text, as other syntax is escaped.
 - `{{` starts no other syntax in the codebase (checked against `criticSpanAt`, `citation-syntax.ts` and the grammar), and `{{<` can't open a CriticMarkup span, whose second character is one of `+ - = ~ > # /`.

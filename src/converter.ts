@@ -10274,9 +10274,9 @@ const VALUE_KEY_LENGTH = 16;
 
 /** Random shifts, new for each import, by which each placeholder it writes
  *  has its characters, so the document's own text of those characters, in
- *  any part, reads as one only by chance: a shortest shortcode's ten
- *  printable characters between its braces, of 95 each, about once in
- *  10^19 */
+ *  any part, reads as one only by chance: a shortcode has at least seven
+ *  printable characters between its braces besides its tabs, of 95 each,
+ *  about once in 10^13 */
 function valuePlaceholderKey(): number[] {
   return [...randomFillSync(new Uint8Array(VALUE_KEY_LENGTH))].map(b => b % 95);
 }

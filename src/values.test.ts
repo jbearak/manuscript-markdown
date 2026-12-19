@@ -35,7 +35,7 @@ describe('valueSpanAt', () => {
 
   test.each([
     '{{<var x >}}', '{{< varx >}}', '{{< var .x >}}', '{{< var x. >}}', '{{< var x digits= >}}',
-    '{{< var x\n>}}', '{{< var "" >}}', '{{< var "aé" >}}', '{{< var x >}', '{{< var x y >}}',
+    '{{< var x\n>}}', '{{< var "" >}}', '{{< var "x|y" >}}', '{{< var "aé" >}}', '{{< var x >}', '{{< var x y >}}',
   ])('reads no shortcode in %s', src => {
     expect(valueSpanAt(src, 0)).toBeUndefined();
   });

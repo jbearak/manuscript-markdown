@@ -302,7 +302,7 @@ const VALUE_OPTION_CHAR_RE = /[A-Za-z0-9_.-]/;
  * tabs, `var`, spaces or tabs, a key, options as `name=value`, then
  * optional spaces or tabs and `>}}`, all on one line. A key is letters,
  * digits, `_`, `-` and `.`, not starting or ending with `.`, or printable
- * ASCII but `"` in double quotes. An option's name and value are of the
+ * ASCII but `"` and `|` in double quotes. An option's name and value are of the
  * key's characters. A backslash before the first { makes it text, which
  * markdown-it's escape rule reads before this does.
  *
@@ -322,7 +322,8 @@ export function valueSpanAt(src: string, start: number, max = src.length): Value
     const from = ++at;
     while (at < max && src[at] !== '"') {
       const code = src.charCodeAt(at);
-      if (code < 0x20 || code > 0x7E) return undefined;
+      // Not a |, which would end a pipe table's cell where import writes one
+      if (code < 0x20 || code > 0x7E || code === 0x7C) return undefined;
       at++;
     }
     if (at >= max || at === from) return undefined;
