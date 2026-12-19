@@ -10291,12 +10291,24 @@ function hasValueField(content: ContentItem[]): boolean {
     : item.type === 'table' && item.rows.some(row => row.cells.some(cell => cell.paragraphs.some(hasValueField))));
 }
 
-/** Whether the text of `content`, in its tables' cells too, has any of the
- *  characters a value's placeholder is of, which import then writes none
- *  of, so it can't take the document's own text for one */
-function hasValuePlaceholderChars(content: ContentItem[]): boolean {
-  return content.some(item => item.type === 'text' ? VALUE_PLACEHOLDER_CHAR_RE.test(item.text)
-    : item.type === 'table' && item.rows.some(row => row.cells.some(cell => cell.paragraphs.some(hasValuePlaceholderChars))));
+/**
+ * Whether any of the Word file's parts that import writes Markdown from
+ * holds one of the characters a value's placeholder is of, as written or
+ * as a character reference: the body, notes, comments, headers and
+ * footers. Import then writes no placeholder, so it can't take the
+ * document's own text, as an image's alt text or a comment's, for one.
+ */
+async function docxHasValuePlaceholderChars(zip: JSZip): Promise<boolean> {
+  const parts = Object.keys(zip.files).filter(name => /^word\/[^/]+\.xml$/i.test(name) && !/^word\/(?:styles|numbering|settings|fontTable|webSettings|theme)/i.test(name));
+  for (const name of parts) {
+    const xml = await zip.file(name)!.async('string');
+    if (VALUE_PLACEHOLDER_CHAR_RE.test(xml)) return true;
+    for (const reference of xml.matchAll(/&#(x[0-9a-fA-F]{1,6}|\d{1,7});/g)) {
+      const code = reference[1][0] === 'x' ? parseInt(reference[1].slice(1), 16) : Number(reference[1]);
+      if (code === VALUE_PLACEHOLDER_BASE + 9 || (code >= VALUE_PLACEHOLDER_BASE + 0x20 && code <= VALUE_PLACEHOLDER_BASE + 0x7E)) return true;
+    }
+  }
+  return false;
 }
 
 function valuePlaceholder(src: string): string {
@@ -22336,7 +22348,7 @@ async function convertDocxWith(
   const valueWarnings: string[] = [];
   const valuesWritten = new Set<string>();
   const noteContents = [...footnotes.values(), ...endnotes.values()].map(note => note.content);
-  if ([docContent, ...noteContents].some(hasValuePlaceholderChars)) {
+  if (await docxHasValuePlaceholderChars(zip)) {
     if ([docContent, ...noteContents].some(content => hasValueField(content))) valueWarnings.push('The document\'s text has private-use characters (U+E209, U+E220 to U+E27E) that import uses for values, so values come back as their text, not their shortcodes.');
   } else {
     for (const content of [docContent, ...noteContents]) resolveValueFields(content, valueWarnings, valuesWritten);

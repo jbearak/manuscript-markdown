@@ -275,6 +275,16 @@ describe('Word round trip', () => {
     expect(await roundTrip(body)).toBe(FRONT + body + '\n');
   });
 
+  test.each([
+    'A {{< var x >}} ![{\uE241}](missing.png) after.',
+    'A {{< var x >}} b{>>Own {\uE241} note<<}.',
+  ])('a document\'s own private-use text anywhere keeps values as text: %s', async body => {
+    const { docx } = await exported(body);
+    const result = await convertDocx(docx);
+    expect(result.markdown).not.toContain('{{<');
+    expect(result.markdown).toContain('\uE241');
+  });
+
   test('values come back as their text, with a warning, where the document has a placeholder\'s characters', async () => {
     const { docx } = await exported('Own \uE241 text and {{< var x digits=2 >}}.');
     const result = await convertDocx(docx);
