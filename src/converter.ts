@@ -22346,15 +22346,17 @@ async function convertDocxWith(
     }
   }
   // Each value's field's result, as its shortcode, in the body and the
-  // notes, unless their text has the characters a shortcode's placeholder
-  // is of, which import would then take for one
+  // notes, unless the Word file has the characters a shortcode's
+  // placeholder is of, which import would then take for one. Import writes
+  // values through placeholders, as cross-references, until its writer can
+  // write a run's Markdown as it is with its formatting (a follow-up).
   const valueWarnings: string[] = [];
   const valuesWritten = new Set<string>();
   const noteContents = [...footnotes.values(), ...endnotes.values()].map(note => note.content);
-  if (await docxHasValuePlaceholderChars(zip)) {
-    if ([docContent, ...noteContents].some(content => hasValueField(content))) valueWarnings.push('The document\'s text has private-use characters (U+E209, U+E220 to U+E27E) that import uses for values, so values come back as their text, not their shortcodes.');
-  } else {
-    for (const content of [docContent, ...noteContents]) resolveValueFields(content, valueWarnings, valuesWritten);
+  // Only a document with values pays for the scan
+  if ([docContent, ...noteContents].some(hasValueField)) {
+    if (await docxHasValuePlaceholderChars(zip)) valueWarnings.push('The document\'s text has private-use characters (U+E209, U+E220 to U+E27E) that import uses for values, so values come back as their text, not their shortcodes.');
+    else for (const content of [docContent, ...noteContents]) resolveValueFields(content, valueWarnings, valuesWritten);
   }
   const valuePlaceholders = new Set([...valuesWritten].map(valuePlaceholder));
   // The notes the document shows, which have images: those it references,

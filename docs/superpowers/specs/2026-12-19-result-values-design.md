@@ -232,6 +232,7 @@ The JSON slice is built: `valueSpanAt` in `src/inline-syntax.ts`, the resolver a
 
 - Import warns wherever it keeps a value's field as text: a comment, link or formatting on part of it. A comment that starts or ends inside the field is one such case; LibreOffice moves that range out of the field when it saves.
 - A value whose text a coauthor deleted without tracking comes back as `{--…--}`, with a warning.
+- Import writes each value through a placeholder: its braces around private-use characters (U+E209, U+E220 to U+E27E), which the Markdown writer's escaping leaves alone, restored to the shortcode at the end, as cross-references are. Where a document with values already has those characters in any part, import keeps values as text, with a warning. The owner chose to ship this and follow with a refactor that lets the writer write a run's Markdown as it is, with its formatting, for values and cross-references, which removes the placeholders and the scan.
 - A values file on another machine (a Windows network share the document isn't on) isn't read, as an embed's isn't.
 - Not built yet: YAML, CSV and TSV; the editor's completion, hover, go to definition and diagnostics; the frontmatter digit settings; docs; the preview refreshing when a values file changes; values in captions.
 
