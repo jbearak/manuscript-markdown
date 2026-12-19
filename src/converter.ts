@@ -10258,26 +10258,27 @@ function markValueResult(target: ContentItem[], start: number, payload: ValueFie
 // A value's shortcode until restoreValueFields writes it back: its first
 // and last characters, { and }, as they are, so what's beside them, as an
 // emphasis's delimiter, is written as next to those, and a backslash
-// before it is escaped; between them, the import's tag (see
-// valuePlaceholderTag) and the rest of the shortcode, printable ASCII or
-// tabs (see valueSpanAt), each as a private-use character, which nothing
-// escapes and the rest of the Markdown reads as a letter. Import writes
+// before it is escaped; between them, the rest of the shortcode, printable
+// ASCII or tabs (see valueSpanAt), each as a private-use character, which
+// nothing escapes and the rest of the Markdown reads as a letter, shifted
+// by the import's key (see valuePlaceholderKey). It has the shortcode's
+// length, so a grid table's columns are as wide as they'll be. Import writes
 // values this way, as cross-references, until its writer can write a
 // run's Markdown as it is with its formatting (a follow-up).
 const VALUE_PLACEHOLDER_BASE = 0xE200;
 const VALUE_PLACEHOLDER_RE = /\{[-]+\}/g;
 const VALUE_PLACEHOLDER_AT = new RegExp(VALUE_PLACEHOLDER_RE.source, 'y');
 const VALUE_PLACEHOLDER_CHAR_RE = /[-]/;
-/** How many characters an import's tag has: 95 to choose from for each,
- *  so a document's own text holds one by chance about once in 10^23 */
-const VALUE_TAG_LENGTH = 12;
+/** How many shifts an import's key has, used in turn */
+const VALUE_KEY_LENGTH = 16;
 
-/** A tag of random private-use characters, new for each import, which
- *  each placeholder it writes starts with, so no text of the document's
- *  own, of those characters in any part, reads as one */
-function valuePlaceholderTag(): string {
-  const bytes = randomFillSync(new Uint8Array(VALUE_TAG_LENGTH));
-  return [...bytes].map(b => String.fromCharCode(VALUE_PLACEHOLDER_BASE + 0x20 + (b % 95))).join('');
+/** Random shifts, new for each import, by which each placeholder it writes
+ *  has its characters, so the document's own text of those characters, in
+ *  any part, reads as one only by chance: a shortest shortcode's ten
+ *  printable characters between its braces, of 95 each, about once in
+ *  10^19 */
+function valuePlaceholderKey(): number[] {
+  return [...randomFillSync(new Uint8Array(VALUE_KEY_LENGTH))].map(b => b % 95);
 }
 
 /** Whether a placeholder buildMarkdown writes starts with the { at `at` */
@@ -10298,9 +10299,11 @@ function valuePlaceholderEndsAt(text: string, at: number): boolean {
   return k >= 0 && text[k] === '{' && knownValuePlaceholders.has(text.slice(k, at + 1));
 }
 
-/** The placeholder of shortcode `src` for the import of tag `tag` */
-function valuePlaceholder(src: string, tag: string): string {
-  return '{' + tag + [...src.slice(1, -1)].map(c => String.fromCharCode(VALUE_PLACEHOLDER_BASE + c.charCodeAt(0))).join('') + '}';
+/** The placeholder of shortcode `src` for the import of key `key`: a tab
+ *  as itself's, a printable character shifted within the 95 by the key */
+function valuePlaceholder(src: string, key: readonly number[]): string {
+  return '{' + [...src.slice(1, -1)].map((c, i) => String.fromCharCode(VALUE_PLACEHOLDER_BASE
+    + (c === '\t' ? 9 : 0x20 + (c.charCodeAt(0) - 0x20 + key[i % key.length]) % 95))).join('') + '}';
 }
 
 /** Markdown with each placeholder of `written`, which maps each to its
@@ -10323,24 +10326,24 @@ function restoreValueFields(markdown: string, written: ReadonlyMap<string, strin
  *
  * Its items' formatting, link and comments must be alike, or a shortcode
  * that isn't one valueSpanAt reads, or it stays text, as an unlinked
- * field's, with a warning. Adds each placeholder it writes, of import tag
- * `tag`, to `written`, with its shortcode.
+ * field's, with a warning. Adds each placeholder it writes, of import key
+ * `key`, to `written`, with its shortcode.
  */
-function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, string>, tag: string): void {
+function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, string>, key: readonly number[]): void {
   let resolved: ContentItem[] | undefined;
   for (let start = 0; start < content.length;) {
     const item = content[start];
     if (item.type === 'table') {
-      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written, tag);
+      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written, key);
     }
     let end = start + 1;
     const payload = item.type === 'text' ? item.value : undefined;
     if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
     const group = content.slice(start, end) as TextItem[];
-    const replaced = payload && valueItems(group, payload, warnings, tag);
+    const replaced = payload && valueItems(group, payload, warnings, key);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
-      written.set(valuePlaceholder(payload!.src, tag), payload!.src);
+      written.set(valuePlaceholder(payload!.src, key), payload!.src);
       pushAll(resolved!, replaced);
     } else if (resolved) {
       for (let k = start; k < end; k++) resolved.push(content[k]);
@@ -10355,7 +10358,7 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
 
 /** The items a value's field's result, `group`, stands for (see
  *  resolveValueFields), or undefined where it stays text */
-function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[], tag: string): TextItem[] | undefined {
+function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[], key: readonly number[]): TextItem[] | undefined {
   const { src, shown } = payload;
   const span = valueSpanAt(src, 0);
   if (!span || span.end !== src.length || /[^\t\x20-\x7E]/.test(src)) return undefined;
@@ -10366,7 +10369,7 @@ function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: str
     return undefined;
   }
   const base = { commentIds: first.commentIds, formatting: first.formatting, ...(first.href !== undefined ? { href: first.href, link: first.link } : {}) };
-  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: valuePlaceholder(src, tag), ...base, ...(revision ? { revision } : {}) });
+  const shortcode = (revision?: RevisionInfo): TextItem => ({ type: 'text', text: valuePlaceholder(src, key), ...base, ...(revision ? { revision } : {}) });
   const deleted = group.filter(item => item.revision?.type === 'deletion');
   const inserted = group.filter(item => item.revision?.type === 'addition');
   const oldText = group.filter(item => item.revision?.type !== 'addition').map(item => item.text).join('');
@@ -22329,11 +22332,11 @@ async function convertDocxWith(
     }
   }
   // Each value's field's result, as its shortcode, in the body and the
-  // notes, through placeholders of this import's own tag
+  // notes, through placeholders of this import's own key
   const valueWarnings: string[] = [];
   const valuesWritten = new Map<string, string>();
-  const valueTag = valuePlaceholderTag();
-  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten, valueTag);
+  const valueKey = valuePlaceholderKey();
+  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten, valueKey);
   const valuePlaceholders = new Set(valuesWritten.keys());
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the

@@ -200,6 +200,7 @@ describe('Word round trip', () => {
     'Two {{< var x >}}{{< var y >}} side by side.',
     'Text{>>comment {{< var x >}}<<} more.',
     'Tab {{< var\tx >}} between.',
+    '+---------------+-----------------+\n| {{< var x >}} | abcdefghi | end |\n+---------------+-----------------+',
     'Backslash \\\\{{< var x >}} before.',
     'abc<b>{{< var x >}}</b>def and <i>{{< var y >}}</i>ghi',
     '![My {{< var x >}} image](x.png)',
