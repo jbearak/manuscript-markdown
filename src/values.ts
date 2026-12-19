@@ -344,7 +344,7 @@ function jsonTree(text: string): ValueTree | { error: string } {
     while (at < text.length) {
       const c = text[at];
       if (c === '\n') line++;
-      else if (c !== ' ' && c !== '\t' && c !== '\r' && c !== '﻿') break;
+      else if (c !== ' ' && c !== '\t' && c !== '\r' && c !== '\uFEFF') break;
       at++;
     }
   };
@@ -517,7 +517,7 @@ function plainValue(text: string): Value {
  * a line end in it puts off by its lines.
  */
 export function flattenTable(text: string, delimiter: ',' | '\t'): FlatValues {
-  const rows = parseCsv(text.replace(/^﻿/, ''), delimiter);
+  const rows = parseCsv(text.replace(/^\uFEFF/, ''), delimiter);
   const [header = []] = rows;
   const fields = header.map(name => name.trim());
   const entries: [string, ValueTree][] = [];
