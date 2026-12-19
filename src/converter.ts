@@ -1501,7 +1501,20 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // no escapes, which would be text there; a comment's or one
   // escapeSensitiveHtmlLikeTags writes as text has its < escaped
   const inTag = new Set<number>();
-  for (let i = text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
+  // Text with a value in it has each < escaped, so no tag in it, as one
+  // with the value in an attribute, stays raw, as export reads a value's
+  // shortcode in no tag. Escaped or raw, a tag shows as the same text. But
+  // not one escapeSensitiveHtmlLikeTags writes with references, which a
+  // backslash before would make text of its own.
+  const holdsValue = holdsKnownValuePlaceholder(text);
+  if (holdsValue) {
+    for (let i = text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
+      HTML_LIKE_TAG_AT.lastIndex = i;
+      const sensitive = HTML_LIKE_TAG_AT.exec(text);
+      if (!sensitive || !MARKDOWN_HTML_SENSITIVE_TAGS.has(sensitive[1].toLowerCase())) escaped.add(i);
+    }
+  }
+  for (let i = holdsValue ? -1 : text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
     if (escaped.has(i)) continue;
     HTML_TAG_AT.lastIndex = i;
     const tag = HTML_TAG_AT.exec(text)?.[0];
@@ -1511,12 +1524,6 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     // tag, as a \ in its attribute and a line end, is text. Raw HTML's line
     // ends, a tag's or a block's, are never one here (see RAW_LINE_END).
     if (tag.includes('\\\n')) {
-      escaped.add(i);
-      continue;
-    }
-    // One with a value in it, as in an attribute, is text, as export reads
-    // a value's shortcode in no tag
-    if (holdsKnownValuePlaceholder(tag)) {
       escaped.add(i);
       continue;
     }
