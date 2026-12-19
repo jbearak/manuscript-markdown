@@ -177,7 +177,13 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       continue;
     }
     const text = new TextDecoder().decode(bytes);
-    const read = reader.read(text);
+    let read: FlatValues | { error: string };
+    try {
+      read = reader.read(text);
+    } catch (error) {
+      // As the embed reader's limit on a table's cells
+      read = { error: (error as Error).message };
+    }
     if ('error' in read) {
       set.warnings.push('Values file ' + file.path + ' isn\'t valid ' + reader.name + ': ' + read.error);
       continue;
@@ -213,15 +219,16 @@ function readValueFormat(markdown: string, set: ValueSet): void {
       if (/^\d{1,2}$/.test(value)) set.format.digits = Number(value);
       else set.warnings.push('value-digits must be source or a number from 0 to 99.');
     } else if (match[1] === 'value-decimal-mark') {
-      if (value in DECIMAL_MARKS) set.format.decimalMark = DECIMAL_MARKS[value];
+      if (Object.hasOwn(DECIMAL_MARKS, value)) set.format.decimalMark = DECIMAL_MARKS[value];
       else set.warnings.push('value-decimal-mark must be source, point, comma or midpoint.');
-    } else if (value in DIGIT_GROUPS) {
+    } else if (Object.hasOwn(DIGIT_GROUPS, value)) {
       set.format.grouping = DIGIT_GROUPS[value];
     } else {
       set.warnings.push('value-digit-grouping must be source, none, comma, period, space or thin-space.');
     }
   }
-  if (set.format.decimalMark !== undefined && set.format.decimalMark === set.format.grouping) {
+  // The mark is a point where none is set, as JSON writes one
+  if (set.format.grouping !== undefined && (set.format.decimalMark ?? '.') === set.format.grouping) {
     set.warnings.push('value-decimal-mark and value-digit-grouping are the same character, so numbers show without either change.');
     delete set.format.decimalMark;
     delete set.format.grouping;
@@ -239,7 +246,13 @@ export function formattedNumber(text: string, format: ValueFormat): string {
   if (/[eE]/.test(out) || (format.decimalMark === undefined && format.grouping === undefined)) return out;
   const [, sign, integer, fraction] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(out) ?? [];
   if (integer === undefined) return out;
-  const grouped = format.grouping ? integer.replace(/\B(?=(\d{3})+(?!\d))/g, format.grouping) : integer;
+  let grouped = integer;
+  if (format.grouping) {
+    const head = integer.length % 3 || 3;
+    const groups = [integer.slice(0, head)];
+    for (let k = head; k < integer.length; k += 3) groups.push(integer.slice(k, k + 3));
+    grouped = groups.join(format.grouping);
+  }
   out = sign + grouped + (fraction !== undefined ? (format.decimalMark ?? '.') + fraction : '');
   return out;
 }
@@ -598,7 +611,17 @@ export function flattenYaml(text: string): FlatValues {
       if (!rest || rest.startsWith('#')) {
         at++;
         items.push(nested(indent, line, depth, false));
-      } else if (keyOf(rest) !== undefined) {
+      } else if (rest[0] === '{' || rest[0] === '[') {
+        // A flow collection, warned of, which keeps its place in the list
+        at++;
+        scalar(line, rest);
+        skipDeeper(indent, false);
+        items.push({ kind: 'leaf', value: { kind: 'missing' }, line: line.line });
+      } else if (rest === '-' || rest.startsWith('- ')) {
+        // A list in an item, as `- - 1`, whose other items line up with its first
+        lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
+        items.push(sequence(lines[at].indent, depth + 1));
+      } else if (keyOf(withoutComment(rest)) !== undefined) {
         // An item that starts a mapping, as `- name: value`, whose other
         // keys line up with its first
         lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
@@ -606,8 +629,11 @@ export function flattenYaml(text: string): FlatValues {
       } else {
         at++;
         const value = scalar(line, rest);
-        // Not a value that goes on, which would be read as its first line
-        if (!skipDeeper(indent, !!value) && value) items.push(value);
+        // Not a value that goes on, which would be read as its first line,
+        // but its place in the list kept, as an empty value, as for one
+        // that isn't read, so the items after it keep their indexes
+        const goesOn = skipDeeper(indent, !!value);
+        items.push(value && !goesOn ? value : { kind: 'leaf', value: { kind: 'missing' }, line: line.line });
       }
     }
     return { kind: 'array', items };
@@ -617,7 +643,7 @@ export function flattenYaml(text: string): FlatValues {
     while (at < lines.length && lines[at].indent === indent && !isItem(lines[at])) {
       const line = lines[at++];
       if (line.text.startsWith('?')) { unsupported(line, 'a complex key'); skipDeeper(indent); continue; }
-      const pair = keyOf(line.text);
+      const pair = keyOf(withoutComment(line.text));
       if (!pair) { unsupported(line, 'text that isn\'t a key and a value'); skipDeeper(indent); continue; }
       if (!pair.value || pair.value.startsWith('#')) {
         entries.push([pair.key, nested(indent, line, depth, true)]);
@@ -639,6 +665,14 @@ export function flattenYaml(text: string): FlatValues {
   const tree: ValueTree = roots.length === 1 ? roots[0] : { kind: 'object', entries: roots.flatMap(root => root.kind === 'object' ? root.entries : []) };
   const flat = flattenTree(tree);
   return { values: flat.values, warnings: [...warnings, ...flat.warnings] };
+}
+
+/** A plain value's text without its comment, which a space and a # start;
+ *  quoted text as it is, whose quotes yamlScalar reads */
+function withoutComment(text: string): string {
+  if (text[0] === '"' || text[0] === "'") return text;
+  const at = text.search(/[ \t]#/);
+  return at < 0 ? text : text.slice(0, at);
 }
 
 /** A mapping line's key and the text after its colon, or undefined: a key

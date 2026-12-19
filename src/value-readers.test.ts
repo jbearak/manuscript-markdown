@@ -37,6 +37,15 @@ describe('flattenYaml', () => {
     expect(flat(flattenYaml(yaml))).toEqual({ 'xs.0': '1', 'xs.1': '2', one: '3', 'models.0.name': 'm1', 'models.0.est': '1.2', 'models.1.name': 'm2', 'models.1.est': '1.3' });
   });
 
+  test('keeps a list\'s indexes where an item isn\'t read, and reads nested lists and comments with colons', () => {
+    const read = flattenYaml('x:\n- 1\n- [2]\n- 3\ny:\n- 1 # note: ok\n- 2\nz:\n- - 1\n  - 2\n- - 3\n  - 4\nw: 5 # a: b\nv # c: d\n');
+    expect(flat(read)).toEqual({ 'x.0': '1', 'x.1': null, 'x.2': '3', 'y.0': '1', 'y.1': '2', 'z.0.0': '1', 'z.0.1': '2', 'z.1.0': '3', 'z.1.1': '4', w: '5' });
+    expect(read.warnings).toEqual([
+      'Line 3 has a flow collection, which values files don\'t read, so it was skipped.',
+      'Line 14 has text that isn\'t a key and a value, which values files don\'t read, so it was skipped.',
+    ]);
+  });
+
   test('reads quoted keys, with characters no key has as _, and keys with dots', () => {
     expect(flat(flattenYaml('"age 18-24":\n  est: 2\nconf.low: 1\n'))).toEqual({ 'age_18-24.est': '2', 'conf.low': '1' });
   });
@@ -87,6 +96,13 @@ describe('flattenTable', () => {
     expect(flat(flattenTable('term\testimate\nage\t1.2\n', '\t'))).toEqual({ age: '1.2', 'age.estimate': '1.2' });
   });
 
+  test('warns, without stopping, of a table past the embed reader\'s limit on cells', () => {
+    const set = readValues('---\nvalues: big.csv\n---\n', DOC, memoryResolver({ '/paper/big.csv': 'k,v\n' + 'x,1\n'.repeat(60000) }));
+    expect(set.values.size).toBe(0);
+    expect(set.warnings).toHaveLength(1);
+    expect(set.warnings[0]).toStartWith('Values file big.csv isn\'t valid CSV: ');
+  });
+
   test('warns of a row key given twice', () => {
     expect(flattenTable('k,v\na,1\na,2\n', ',').warnings).toEqual(['Value `a` is given twice, at lines 2 and 3; the first is used.', 'Value `a.v` is given twice, at lines 2 and 3; the first is used.']);
   });
@@ -113,6 +129,8 @@ describe('number settings', () => {
     ['-1234567.891', { digits: 1, decimalMark: '·', grouping: ' ' }, '-1 234 567·9'],
     ['1e-5', { grouping: ',' }, '1e-5'],
     ['1e-5', { digits: 3, decimalMark: ',' }, '0,000'],
+    ['123', { grouping: ',' }, '123'],
+    ['1234567', { grouping: ',' }, '1,234,567'],
   ])('%s with %p', (text, format, out) => {
     expect(formattedNumber(text, format)).toBe(out);
   });
@@ -125,6 +143,17 @@ describe('number settings', () => {
     expect(shownValue(set, 'x', { digits: '0' })).toEqual({ text: '1.235' });
     expect(shownValue(set, 'x', { digits: 'source' })).toEqual({ text: '1.234,5678' });
     expect(shownValue(set, 's', {})).toEqual({ text: 'text' });
+  });
+
+  test('groups many digits in linear time', () => {
+    const time = (n: number) => { const text = '7'.repeat(n); return fastestRun(() => formattedNumber(text, { grouping: ',' })); };
+    expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
+  test.each([['value-digit-grouping: period'], ['value-digit-grouping: valueOf'], ['value-decimal-mark: toString']])('warns of %s, which numbers can\'t show', setting => {
+    const set = readValues('---\n' + setting + '\n---\n', DOC, memoryResolver({}));
+    expect(set.warnings).toHaveLength(1);
+    expect(formattedNumber('1234.5', set.format)).toBe('1234.5');
   });
 
   test('warns of a setting it can\'t read, and of a mark the same as the groups', () => {

@@ -114,7 +114,7 @@ Every reader produces a flat map from key to value, where a value is a string or
 
   gives `age.estimate`, `age.conf.low` and `age.conf.high`.
 - With exactly one value column, the bare row key is also defined: a `name,value` table gives `n_women`.
-- A cell is a number when the whole cell is numeric, by the test embedded tables already use. Otherwise it's a string, as displayed in the file.
+- A cell, its spaces at either end trimmed, is a number where JSON would read its text as one, as in the other formats. Otherwise it's a string, as written. So `1,25` is text: write numbers with a point and set `value-decimal-mark`.
 - An empty cell is a missing value.
 
 ### Excel and Stata (later)
