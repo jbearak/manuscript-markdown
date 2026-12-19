@@ -4139,7 +4139,9 @@ function htmlCellRun(text: string, fmt: RunFormatting, joins = false): string {
   let html = text.split('\\\n').map((line, k, lines) => line.replace(/[^ ]/g, (c, i: number) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
       : c === '[' && footnoteRefAt(line, i) ? '&#91;'
-      : c === '{' ? '&#123;' : c === '}' ? '&#125;' : c === '~' ? '&#126;' : c === '`' ? '&#96;'
+      // Not a value's placeholder's braces, which restoreValueFields reads (see valuePlaceholder)
+      : c === '{' && !isValuePlaceholderChar(line[i + 1]) ? '&#123;' : c === '}' && !isValuePlaceholderChar(line[i - 1]) ? '&#125;'
+      : c === '~' ? '&#126;' : c === '`' ? '&#96;'
         : c === '=' && (fmt.highlight || line[i - 1] === '=' || line[i + 1] === '=' || k === 0 && i === 0 || k === lines.length - 1 && i === line.length - 1) ? '&#61;' : c,
   )).join('<br>');
   // Around what's between the `edges` at each end, unless that's nothing,
@@ -10258,6 +10260,14 @@ function markValueResult(target: ContentItem[], start: number, payload: ValueFie
 const VALUE_PLACEHOLDER_BASE = 0xE200;
 const VALUE_PLACEHOLDER_RE = /\{[\uE209\uE220-\uE27E]+\}/g;
 
+/** Whether `c` is one of the characters valuePlaceholder writes between
+ *  a shortcode's braces */
+function isValuePlaceholderChar(c: string | undefined): boolean {
+  if (c === undefined) return false;
+  const code = c.charCodeAt(0);
+  return code === VALUE_PLACEHOLDER_BASE + 9 || (code >= VALUE_PLACEHOLDER_BASE + 0x20 && code <= VALUE_PLACEHOLDER_BASE + 0x7E);
+}
+
 function valuePlaceholder(src: string): string {
   return '{' + [...src.slice(1, -1)].map(c => String.fromCharCode(VALUE_PLACEHOLDER_BASE + c.charCodeAt(0))).join('') + '}';
 }
@@ -10853,7 +10863,8 @@ function escapeBangBeforeLink(markdown: string, segment: ContentItem[], index: n
  *  {x} after as its size. An <img> with none, which export reads no size
  *  after, takes it too, as the escape reads as the { there. */
 function escapeBraceAfterImage(markdown: string, segment: ContentItem[], index: number): string {
-  if (!readsMarkdown || markdown[0] !== '{') return markdown;
+  // Not a value's placeholder's, which export reads as the value there
+  if (!readsMarkdown || markdown[0] !== '{' || isValuePlaceholderChar(markdown[1])) return markdown;
   let k = index - 1;
   while (k >= 0 && segment[k].type === 'text' && (segment[k] as ContentItem & { type: 'text' }).text === '') k--;
   const image = segment[k];

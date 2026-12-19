@@ -203,6 +203,7 @@ describe('Word round trip', () => {
     'Backslash \\\\{{< var x >}} before.',
     'abc<b>{{< var x >}}</b>def and <i>{{< var y >}}</i>ghi',
     '![My {{< var x >}} image](x.png)',
+    '![a](a.png){{< var x >}} after',
   ])('%s', async body => {
     expect(await roundTrip(body)).toBe(FRONT + body + '\n');
   });
@@ -251,6 +252,22 @@ describe('Word round trip', () => {
     const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
     expect(result.markdown).toBe(FRONT + 'A {--{{< var x digits=2 >}}--} b.\n');
     expect(result.warnings).toContain('Value {{< var x digits=2 >}} showed 1.23 but the Word file has nothing, so import marked the change for review.');
+  });
+
+  test('a value in an HTML table cell with a highlight comes back as written', async () => {
+    const { docx } = await exported('| a | b |\n| --- | --- |\n| v =={{< var x >}}== w | c |\n| d | e |');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    let xml = await zip.file('word/document.xml')!.async('string');
+    // Merge the last column's two body cells, which only an HTML table holds
+    const cells = [...xml.matchAll(/<w:tcPr>/g)].map(m => m.index!);
+    xml = xml.slice(0, cells[5]) + '<w:tcPr><w:vMerge/>' + xml.slice(cells[5] + 8);
+    xml = xml.slice(0, cells[3]) + '<w:tcPr><w:vMerge w:val="restart"/>' + xml.slice(cells[3] + 8);
+    zip.file('word/document.xml', xml);
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
+    expect(markdown).toContain('<table>');
+    expect(markdown).toContain('v =={{< var x >}}== w');
+    expect(markdown).not.toMatch(/[\uE200-\uE2FF]/);
   });
 
   test('a value with a line end in its text comes back unchanged', async () => {
