@@ -270,6 +270,18 @@ describe('Word round trip', () => {
     expect(markdown).not.toMatch(/[\uE200-\uE2FF]/);
   });
 
+  test('a document\'s own private-use text in braces after an image stays escaped', async () => {
+    const body = 'A ![a](missing.png)\\{\uE241} after.';
+    expect(await roundTrip(body)).toBe(FRONT + body + '\n');
+  });
+
+  test('values come back as their text, with a warning, where the document has a placeholder\'s characters', async () => {
+    const { docx } = await exported('Own \uE241 text and {{< var x digits=2 >}}.');
+    const result = await convertDocx(docx);
+    expect(result.markdown).toBe(FRONT + 'Own \uE241 text and 1.23.\n');
+    expect(result.warnings).toContain('The document\'s text has private-use characters (U+E209, U+E220 to U+E27E) that import uses for values, so values come back as their text, not their shortcodes.');
+  });
+
   test('a value with a line end in its text comes back unchanged', async () => {
     const lines = memoryResolver({ '/paper/values.json': '{"s": "a\\nb"}' });
     const { docx } = await convertMdToDocx(FRONT + 'A {{< var s >}} b.\n', { documentPath: DOC, embedResolver: lines });

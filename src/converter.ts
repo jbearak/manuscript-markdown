@@ -336,6 +336,9 @@ let htmlBlockRun: { raw: string; escaped: string } | undefined;
 // text where it can't write the citation, as for a missing key or in a
 // deletion, so that text, as [@a], stays a citation (see citationKnown)
 let knownCitationKeys: ReadonlySet<string> = new Set();
+// The placeholders of values' shortcodes buildMarkdown writes (see
+// valuePlaceholder), whose braces nothing escapes
+let knownValuePlaceholders: ReadonlySet<string> = new Set();
 
 // Whether export notes the missing citation data of a citation here, which
 // it doesn't for one in a note, whose text, as [@a], stays a citation
@@ -4140,7 +4143,7 @@ function htmlCellRun(text: string, fmt: RunFormatting, joins = false): string {
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
       : c === '[' && footnoteRefAt(line, i) ? '&#91;'
       // Not a value's placeholder's braces, which restoreValueFields reads (see valuePlaceholder)
-      : c === '{' && !isValuePlaceholderChar(line[i + 1]) ? '&#123;' : c === '}' && !isValuePlaceholderChar(line[i - 1]) ? '&#125;'
+      : c === '{' && !valuePlaceholderStartsAt(line, i) ? '&#123;' : c === '}' && !valuePlaceholderEndsAt(line, i) ? '&#125;'
       : c === '~' ? '&#126;' : c === '`' ? '&#96;'
         : c === '=' && (fmt.highlight || line[i - 1] === '=' || line[i + 1] === '=' || k === 0 && i === 0 || k === lines.length - 1 && i === line.length - 1) ? '&#61;' : c,
   )).join('<br>');
@@ -10260,12 +10263,40 @@ function markValueResult(target: ContentItem[], start: number, payload: ValueFie
 const VALUE_PLACEHOLDER_BASE = 0xE200;
 const VALUE_PLACEHOLDER_RE = /\{[\uE209\uE220-\uE27E]+\}/g;
 
-/** Whether `c` is one of the characters valuePlaceholder writes between
- *  a shortcode's braces */
-function isValuePlaceholderChar(c: string | undefined): boolean {
-  if (c === undefined) return false;
-  const code = c.charCodeAt(0);
-  return code === VALUE_PLACEHOLDER_BASE + 9 || (code >= VALUE_PLACEHOLDER_BASE + 0x20 && code <= VALUE_PLACEHOLDER_BASE + 0x7E);
+const VALUE_PLACEHOLDER_AT = new RegExp(VALUE_PLACEHOLDER_RE.source, 'y');
+const VALUE_PLACEHOLDER_CHAR_RE = /[\uE209\uE220-\uE27E]/;
+
+/** Whether a placeholder buildMarkdown writes starts with the { at `at` */
+function valuePlaceholderStartsAt(text: string, at: number): boolean {
+  if (knownValuePlaceholders.size === 0) return false;
+  VALUE_PLACEHOLDER_AT.lastIndex = at;
+  const match = VALUE_PLACEHOLDER_AT.exec(text);
+  return !!match && knownValuePlaceholders.has(match[0]);
+}
+
+/** Whether a placeholder buildMarkdown writes ends with the } at `at`.
+ *  Import writes none where the document's text has the characters a
+ *  placeholder is of (see hasValuePlaceholderChars), so the scan back is
+ *  over one placeholder's. */
+function valuePlaceholderEndsAt(text: string, at: number): boolean {
+  if (knownValuePlaceholders.size === 0) return false;
+  let k = at - 1;
+  while (k >= 0 && VALUE_PLACEHOLDER_CHAR_RE.test(text[k])) k--;
+  return k >= 0 && text[k] === '{' && knownValuePlaceholders.has(text.slice(k, at + 1));
+}
+
+/** Whether `content`, in its tables' cells too, has a value's field's text */
+function hasValueField(content: ContentItem[]): boolean {
+  return content.some(item => item.type === 'text' ? item.value !== undefined
+    : item.type === 'table' && item.rows.some(row => row.cells.some(cell => cell.paragraphs.some(hasValueField))));
+}
+
+/** Whether the text of `content`, in its tables' cells too, has any of the
+ *  characters a value's placeholder is of, which import then writes none
+ *  of, so it can't take the document's own text for one */
+function hasValuePlaceholderChars(content: ContentItem[]): boolean {
+  return content.some(item => item.type === 'text' ? VALUE_PLACEHOLDER_CHAR_RE.test(item.text)
+    : item.type === 'table' && item.rows.some(row => row.cells.some(cell => cell.paragraphs.some(hasValuePlaceholderChars))));
 }
 
 function valuePlaceholder(src: string): string {
@@ -10864,7 +10895,7 @@ function escapeBangBeforeLink(markdown: string, segment: ContentItem[], index: n
  *  after, takes it too, as the escape reads as the { there. */
 function escapeBraceAfterImage(markdown: string, segment: ContentItem[], index: number): string {
   // Not a value's placeholder's, which export reads as the value there
-  if (!readsMarkdown || markdown[0] !== '{' || isValuePlaceholderChar(markdown[1])) return markdown;
+  if (!readsMarkdown || markdown[0] !== '{' || valuePlaceholderStartsAt(markdown, 0)) return markdown;
   let k = index - 1;
   while (k >= 0 && segment[k].type === 'text' && (segment[k] as ContentItem & { type: 'text' }).text === '') k--;
   const image = segment[k];
@@ -17594,7 +17625,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlySet<string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -17606,6 +17637,7 @@ function buildMarkdownOnce(
     ...deletedCitationKeys(content),
   ]);
   knownCrossRefLabels = options?.crossRefLabels ?? new Set();
+  knownValuePlaceholders = options?.valuePlaceholders ?? new Set();
   const marks = () => {
     if (!breakMarks) trackedBreakStart = (breakMarks = trackedBreakMarks([content, [...comments.values()], options])).start;
     return breakMarks;
@@ -20314,6 +20346,7 @@ function buildMarkdownOnce(
   trackedBreakStart = undefined;
   knownCitationKeys = new Set();
   knownCrossRefLabels = new Set();
+  knownValuePlaceholders = new Set();
   citationsNoted = true;
   return breakMarks ? joinSpansAtTrackedBreaks(output.join(''), breakMarks) : output.join('');
 }
@@ -22282,10 +22315,7 @@ async function convertDocxWith(
   // to it, and the captions' labels, which Word's text that reads as one
   // is escaped for
   const crossRefPlaceholders = captionsRead.targets ? resolveCrossRefs(docContent, captionsRead.targets) : new Set<string>();
-  // Each value's field's result, as its shortcode, there and in the notes
-  const valueWarnings: string[] = [];
-  const valuesWritten = new Set<string>();
-  resolveValueFields(docContent, valueWarnings, valuesWritten);
+
   const crossRefLabels = captionsRead.labels ?? new Set<string>();
   // The notes the document references, in its order, which are the ones it
   // shows; their images take names after its own, footnotes' first
@@ -22300,7 +22330,18 @@ async function convertDocxWith(
       for (const placeholder of resolveCrossRefs(note.content, captionsRead.targets)) crossRefPlaceholders.add(placeholder);
     }
   }
-  for (const note of [...footnotes.values(), ...endnotes.values()]) resolveValueFields(note.content, valueWarnings, valuesWritten);
+  // Each value's field's result, as its shortcode, in the body and the
+  // notes, unless their text has the characters a shortcode's placeholder
+  // is of, which import would then take for one
+  const valueWarnings: string[] = [];
+  const valuesWritten = new Set<string>();
+  const noteContents = [...footnotes.values(), ...endnotes.values()].map(note => note.content);
+  if ([docContent, ...noteContents].some(hasValuePlaceholderChars)) {
+    if ([docContent, ...noteContents].some(content => hasValueField(content))) valueWarnings.push('The document\'s text has private-use characters (U+E209, U+E220 to U+E27E) that import uses for values, so values come back as their text, not their shortcodes.');
+  } else {
+    for (const content of [docContent, ...noteContents]) resolveValueFields(content, valueWarnings, valuesWritten);
+  }
+  const valuePlaceholders = new Set([...valuesWritten].map(valuePlaceholder));
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the
   // references, a hidden one not, and writes the notes (see noteQueue).
@@ -22556,7 +22597,7 @@ async function convertDocxWith(
   };
   const render = (sectionTable?: SectionTable) => {
     lostInEmbeds.clear();
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable }), crossRefPlaceholders), valuesWritten);
+    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
