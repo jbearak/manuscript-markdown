@@ -7,7 +7,7 @@
 //
 // The first version reads JSON. A file's keys are its nested objects'
 // names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`.
-import { blockListAfter, frontmatterRange, parseInlineArray } from './frontmatter';
+import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
@@ -70,38 +70,62 @@ export function valueFilesOf(markdown: string): ValueFile[] {
     const rest = match[1].trim();
     if (!rest || rest.startsWith('#')) {
       const list = blockListAfter(lines, at);
-      return list ? list.items.map(item => valueFileOf(fileItemText(item.text), firstLine + item.line)).filter(isFile) : [];
+      return list ? list.items.map(item => valueFileOf(item.text, firstLine + item.line)).filter(isFile) : [];
     }
-    if (rest.startsWith('[')) return parseInlineArray(yamlScalar(rest) ?? rest).map(item => valueFileOf(item, firstLine + at)).filter(isFile);
-    const one = valueFileOf(fileItemText(rest), firstLine + at);
+    if (rest.startsWith('[')) return inlineItems(rest).map(item => valueFileOf(item, firstLine + at)).filter(isFile);
+    const one = valueFileOf(rest, firstLine + at);
     return one ? [one] : [];
   }
   return [];
 }
 
-/** A list item's or a value's text for valueFileOf: quoted, as written,
- *  so a path in quotes keeps its spaces and text that reads as an option;
- *  plain, without its comment */
-function fileItemText(text: string): string {
-  const body = text.trim();
-  return /^["']/.test(body) ? body : yamlScalar(body) ?? body;
+/** The items of an inline list, `[a.json, "b c.json" prefix=m]`, each as
+ *  written, quotes and all, so valueFileOf can tell a quoted path from the
+ *  options after it. A comma or `]` inside quotes is the path's. */
+function inlineItems(text: string): string[] {
+  const items: string[] = [];
+  let item = 1;
+  for (let at = 1; at < text.length; at++) {
+    const c = text[at];
+    if ((c === '"' || c === "'") && /^[ \t]*$/.test(text.slice(item, at))) {
+      const close = closingQuoteFrom(text, at);
+      if (close < 0) break;
+      at = close;
+    } else if (c === ',' || c === ']') {
+      items.push(text.slice(item, at));
+      item = at + 1;
+      if (c === ']') return items;
+    }
+  }
+  items.push(text.slice(item));
+  return items;
 }
 
 function isFile(file: ValueFile | undefined): file is ValueFile {
   return file !== undefined;
 }
 
-/** A list item, `text`: its path, quoted where it holds text that reads as
- *  an option, then options as `prefix=m1` */
+/** A list item, `text`, as written: its path, in quotes, read as YAML
+ *  reads them, where it holds text that reads as an option, then options
+ *  as `prefix=m1`, to a comment, which a space and a # start */
 function valueFileOf(text: string, line: number): ValueFile | undefined {
   const body = text.trim();
   if (!body) return undefined;
-  const quoted = body[0] === '"' || body[0] === "'";
-  const end = quoted ? body.indexOf(body[0], 1) : embedOptionStart(body);
-  const path = body.slice(quoted ? 1 : 0, end < 0 ? body.length : end).trim();
+  let path: string | undefined;
+  let options: string;
+  if (body[0] === '"' || body[0] === "'") {
+    const close = closingQuoteFrom(body, 0);
+    if (close < 0) return undefined;
+    path = yamlScalar(body.slice(0, close + 1));
+    options = body.slice(close + 1).replace(/(^|[ \t])#.*$/s, '');
+  } else {
+    const plain = yamlScalar(body) ?? body;
+    const end = embedOptionStart(plain);
+    path = (end < 0 ? plain : plain.slice(0, end)).trim();
+    options = end < 0 ? '' : plain.slice(end);
+  }
   if (!path) return undefined;
   const file: ValueFile = { path, line };
-  const options = end < 0 ? '' : body.slice(quoted ? end + 1 : end);
   for (const word of options.split(/\s+/)) {
     const option = /^([\w-]+)=(\S+)$/.exec(word);
     if (option?.[1] === 'prefix') file.prefix = option[2];
@@ -331,9 +355,18 @@ export interface ValueOptions { digits?: string }
  *  with any warning about the options */
 export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
   const shown = shownValueText(set, key, options);
-  // A line end or tab as a space, as a sentence's text in Word is read back
-  return shown.text === undefined ? shown : { ...shown, text: shown.text.replace(/[\r\n\t]+/g, ' ') };
+  // A line end or tab as a space, as a sentence's text in Word is read back,
+  // and as Word keeps it: without a character XML can't hold, and a lone
+  // surrogate, which UTF-8 can't hold, as U+FFFD, as it's written there
+  return shown.text === undefined ? shown : {
+    ...shown,
+    text: shown.text.replace(/[\r\n\t]+/g, ' ').replace(NON_XML_CHARACTER, '').replace(LONE_SURROGATE, '\uFFFD'),
+  };
 }
+
+// eslint-disable-next-line no-control-regex
+const NON_XML_CHARACTER = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 function shownValueText(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
   const value = set?.values.get(key);

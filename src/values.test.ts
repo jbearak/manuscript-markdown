@@ -131,6 +131,13 @@ describe('valueFilesOf', () => {
     ['values:\n  - "my prefix=data.json"', [{ path: 'my prefix=data.json', line: 2 }]],
     ['values:\n  - a.json\n  - b.json prefix=m2', [{ path: 'a.json', line: 2 }, { path: 'b.json', prefix: 'm2', line: 3 }]],
     ['values: [a.json, b.json]', [{ path: 'a.json', line: 1 }, { path: 'b.json', line: 1 }]],
+    ["values: 'O''Brien.json'", [{ path: "O'Brien.json", line: 1 }]],
+    ['values: "C:\\\\data\\\\v.json"', [{ path: 'C:\\data\\v.json', line: 1 }]],
+    ['values: "a\\"b.json"', [{ path: 'a"b.json', line: 1 }]],
+    ['values:\n  - "C:\\\\d\\\\v.json" prefix=m', [{ path: 'C:\\d\\v.json', prefix: 'm', line: 2 }]],
+    ['values: "v.json" # prefix=old', [{ path: 'v.json', line: 1 }]],
+    ['values: v.json # prefix=old', [{ path: 'v.json', line: 1 }]],
+    ['values: ["my prefix=data.json", "a, b].json" prefix=m, c.json]', [{ path: 'my prefix=data.json', line: 1 }, { path: 'a, b].json', prefix: 'm', line: 1 }, { path: 'c.json', line: 1 }]],
     ['title: x', []],
   ])('reads %s', (yaml, files) => {
     expect(valueFilesOf('---\n' + yaml + '\n---\n\nText\n')).toEqual(files);
@@ -350,6 +357,47 @@ describe('Word round trip', () => {
     zip.file('word/document.xml', xml.slice(0, start) + xml.slice(start, end).replace(/<w:r>/g, '<w:r><w:rPr><w:vanish/></w:rPr>') + xml.slice(end));
     const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
     expect(result.markdown).not.toContain('{--');
+    expect(result.markdown).not.toContain('{{<');
+    expect(result.markdown).not.toContain('1.23');
+    expect(result.markdown).toContain('A ');
+    expect(result.markdown).toContain(' b.');
+    expect(result.warnings.some(w => w.includes('marked the change'))).toBe(false);
+  });
+
+  test('a value with a lone surrogate or a character XML can\'t hold comes back unchanged', async () => {
+    const odd = memoryResolver({ '/paper/values.json': '{"s": "a\\ud800b", "c": "c\\u0007d", "t": "e\\udc00"}' });
+    expect(shownValue(readValues(FRONT, DOC, odd), 's', {}).text).toBe('a�b');
+    expect(shownValue(readValues(FRONT, DOC, odd), 'c', {}).text).toBe('cd');
+    const markdown = FRONT + 'A {{< var s >}}, {{< var c >}} and {{< var t >}}.\n';
+    const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: odd });
+    const result = await convertDocx(docx);
+    expect(result.markdown).toBe(markdown);
+  });
+
+  test.each(['{{< var s >}}', 'A\n\n{{< var s >}}\n\nB', '**{{< var s >}}**'])('a value of spaces alone in its paragraph comes back: %p', async body => {
+    const spaces = memoryResolver({ '/paper/values.json': '{"s": "   "}' });
+    const markdown = FRONT + body + '\n';
+    const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: spaces });
+    expect((await convertDocx(docx)).markdown).toBe(markdown);
+  });
+
+  test('a value whose result alone Word hides comes back as nothing, not as a deletion', async () => {
+    const { docx } = await exported('A {{< var x digits=2 >}} b.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // The result's runs hidden, the field's characters shown
+    const start = xml.indexOf('<w:fldChar w:fldCharType="separate"/></w:r>') + '<w:fldChar w:fldCharType="separate"/></w:r>'.length;
+    const end = xml.indexOf('<w:r><w:fldChar w:fldCharType="end"/>');
+    const hidden = xml.slice(start, end).replace('<w:r><w:t>', '<w:r><w:rPr><w:vanish/></w:rPr><w:t>');
+    expect(hidden).toContain('<w:vanish/>');
+    zip.file('word/document.xml', xml.slice(0, start) + hidden + xml.slice(end));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    expect(result.markdown).not.toContain('{--');
+    expect(result.markdown).not.toContain('{{<');
+    expect(result.markdown).not.toContain('1.23');
+    expect(result.markdown).toContain('A ');
+    expect(result.markdown).toContain(' b.');
     expect(result.warnings.some(w => w.includes('marked the change'))).toBe(false);
   });
 
@@ -380,12 +428,15 @@ describe('Word round trip', () => {
   });
 
   test('values past the document\'s budget go to Word as their shortcodes, with a warning', async () => {
-    const big = memoryResolver({ '/paper/values.json': JSON.stringify({ s: 'v'.repeat(1_048_576) }) });
-    const { docx, warnings } = await convertMdToDocx(FRONT + Array(40).fill('{{< var s >}}').join(' ') + '\n', { documentPath: DOC, embedResolver: big });
+    const big = memoryResolver({ '/paper/values.json': JSON.stringify({ s: 'v'.repeat(1_048_576), x: 1 }) });
+    // A small value after the budget's spent goes as text too
+    const { docx, warnings } = await convertMdToDocx(FRONT + Array(40).fill('{{< var s >}}').join(' ') + ' {{< var x >}}\n', { documentPath: DOC, embedResolver: big });
     expect(warnings).toContain('Values in this document write more than 64 MB of text, so Word gets the rest as their shortcodes.');
     const JSZip = (await import('jszip')).default;
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
     expect(xml.split('ADDIN MANUSCRIPT_VALUE').length - 1).toBeLessThan(40);
+    expect(xml).not.toContain('var x &gt;}}","shown"');
+    expect(xml).toContain('{{&lt; var x &gt;}}');
   });
 
   test('a table with a value keeps its formatting settings where Word put a table before it', async () => {
@@ -436,6 +487,22 @@ describe('Word round trip', () => {
       '<w:r><w:t>1.2</w:t></w:r><w:del w:id="901" ' + credit + '><w:r><w:delText>3</w:delText></w:r></w:del><w:ins w:id="902" ' + credit + '><w:r><w:t>5</w:t></w:r></w:ins>'));
     const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
     expect(result.markdown).toBe(FRONT + 'A {~~{{< var x digits=2 >}}~>1.25~~} b.\n');
+  });
+
+  test('a value two coauthors changed, with track changes, keeps its text and each one\'s change', async () => {
+    const { docx } = await exported('A {{< var x digits=2 >}} b.');
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const alice = 'w:author="Alice" w:date="2026-12-01T00:00:00Z"';
+    const bob = 'w:author="Bob" w:date="2026-12-02T00:00:00Z"';
+    zip.file('word/document.xml', xml.replace('<w:r><w:t>1.23</w:t></w:r>',
+      '<w:r><w:t>1.2</w:t></w:r><w:del w:id="901" ' + alice + '><w:r><w:delText>3</w:delText></w:r></w:del><w:ins w:id="902" ' + alice + '><w:r><w:t>5</w:t></w:r></w:ins><w:ins w:id="903" ' + bob + '><w:r><w:t>6</w:t></w:r></w:ins>'));
+    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), 'authorYearTitle', { trackedChangeAttribution: true });
+    expect(result.markdown).not.toContain('{{<');
+    expect(result.markdown).toContain('Alice');
+    expect(result.markdown).toContain('Bob');
+    expect(result.warnings.some(w => w.includes('more than one revision'))).toBe(true);
   });
 });
 

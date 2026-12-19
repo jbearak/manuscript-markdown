@@ -780,9 +780,10 @@ function dropBlankParagraphText(target: ContentItem[], from: number): boolean {
 }
 
 /** Whether `item` is spaces and tabs alone, or nothing, that Markdown writes
- *  as they are (see dropBlankParagraphText) */
+ *  as they are (see dropBlankParagraphText), and not a value's, whose
+ *  shortcode it stands for (see markValueResult) */
 function isBlankText(item: ContentItem): item is Extract<ContentItem, { type: 'text' }> {
-  return isPlainText(item) && /^[ \t]*$/.test(item.text);
+  return isPlainText(item) && /^[ \t]*$/.test(item.text) && !item.value;
 }
 
 /** Whether `item` is text whose whitespace Markdown writes as it is, in no
@@ -6613,7 +6614,7 @@ function parseNoteBody(
   // As in extractDocumentContent: the REF field whose result the walk is in
   let refResult: { field: RefField; depth: number; target: ContentItem[]; start: number } | undefined;
   // A value's field (see valueFieldPayload), whose result's items markValueResult marks
-  let valueResult: { payload: ValueFieldPayload; depth: number; target: ContentItem[]; start: number } | undefined;
+  let valueResult: { payload: ValueFieldPayload; depth: number; target: ContentItem[]; start: number; hidden?: boolean } | undefined;
   // As in extractDocumentContent: a tracked paragraph mark, for breakRevision
   let trackedParaMark: { revision: RevisionInfo; target: ContentItem[]; end: number } | undefined;
   // As in extractDocumentContent: the comments whose ranges are open, but
@@ -6701,6 +6702,7 @@ function parseNoteBody(
           if (Array.isArray(node[key])) walkNoteBody(node[key], currentFormatting, target, inTableCell, rev);
         } else if (key === HIDDEN_TEXT) {
           if (noterefInfo) noterefNumber.hidden = true;
+          if (valueResult?.depth === fieldDepth) valueResult.hidden = true;
         } else if (key === 'w:fldChar' && context) {
           const fldType = getAttr(node, 'fldCharType');
           if (fldType === 'begin') {
@@ -6748,7 +6750,7 @@ function parseNoteBody(
             }
             if (valueResult?.depth === fieldDepth) {
               // Not a field Word hides, whose text isn't the document's
-              if (valueResult.target === target && fieldShows.shows()) markValueResult(target, valueResult.start, valueResult.payload);
+              if (valueResult.target === target && fieldShows.shows()) markValueResult(target, valueResult.start, valueResult.payload, valueResult.hidden);
               valueResult = undefined;
             }
             if (linkFields[linkFields.length - 1]?.depth === fieldDepth) ({ href: currentHref, link: currentLink } = linkFields.pop()!);
@@ -7076,11 +7078,13 @@ function parseNoteBody(
           // A hidden mark is still the note's, which Word's space or tab
           // after it follows
           if (walked !== runChildren && !skippedSelfRef && runChildren.some(child => child[selfRefTag] !== undefined)) passMark(target);
-          // A hidden run of a cross-reference's number, which goes unread;
-          // one with a field's characters marks its text (see HIDDEN_TEXT)
-          if (walked.length === 0 && noterefInfo && runChildren.some(child => (child['w:t'] ?? child['w:delText']) !== undefined
+          // A hidden run of a cross-reference's number or a value's result,
+          // which goes unread; one with a field's characters marks its text
+          // (see HIDDEN_TEXT)
+          if (walked.length === 0 && runChildren.some(child => (child['w:t'] ?? child['w:delText']) !== undefined
               && nodeText(asXmlNodes(child['w:t'] ?? child['w:delText'])) !== '')) {
-            noterefNumber.hidden = true;
+            if (noterefInfo) noterefNumber.hidden = true;
+            if (valueResult?.depth === fieldDepth) valueResult.hidden = true;
           }
           fieldShows.run(runChildren, walked);
           const runStart = target.length;
@@ -8555,7 +8559,7 @@ export async function extractDocumentContent(
   // where its result's items start, which its end marks (see refFieldOf)
   let refResult: { field: RefField; depth: number; target: ContentItem[]; start: number } | undefined;
   // A value's field (see valueFieldPayload), whose result's items markValueResult marks
-  let valueResult: { payload: ValueFieldPayload; depth: number; target: ContentItem[]; start: number } | undefined;
+  let valueResult: { payload: ValueFieldPayload; depth: number; target: ContentItem[]; start: number; hidden?: boolean } | undefined;
   let zoteroBiblData: ZoteroBiblData | undefined;
   // Set after a paragraph whose mark is tracked: where its content ended,
   // so the next paragraph's para item can record the revision as breakRevision.
@@ -8686,6 +8690,7 @@ export async function extractDocumentContent(
 
         if (key === HIDDEN_TEXT) {
           if (inNoterefField) noterefNumber.hidden = true;
+          if (valueResult?.depth === fieldDepth) valueResult.hidden = true;
         } else if (key === 'w:fldChar') {
           const fldType = getAttr(node, 'fldCharType');
           if (fldType === 'begin') {
@@ -8755,7 +8760,7 @@ export async function extractDocumentContent(
             }
             if (valueResult?.depth === fieldDepth) {
               // Not a field Word hides, whose text isn't the document's
-              if (valueResult.target === target && fieldShows.shows()) markValueResult(target, valueResult.start, valueResult.payload);
+              if (valueResult.target === target && fieldShows.shows()) markValueResult(target, valueResult.start, valueResult.payload, valueResult.hidden);
               valueResult = undefined;
             }
             if (linkFields[linkFields.length - 1]?.depth === fieldDepth) ({ href: currentHref, link: currentLink } = linkFields.pop()!);
@@ -8924,11 +8929,13 @@ export async function extractDocumentContent(
           }
 
           const walked = readHiddenRun(runChildren, rPrChildren, target, activeComments, currentRevision, currentHref ? { href: currentHref, link: currentLink } : undefined);
-          // A hidden run of a cross-reference's number, which goes unread;
-          // one with a field's characters marks its text (see HIDDEN_TEXT)
-          if (walked.length === 0 && inNoterefField && runChildren.some(child => (child['w:t'] ?? child['w:delText']) !== undefined
+          // A hidden run of a cross-reference's number or a value's result,
+          // which goes unread; one with a field's characters marks its text
+          // (see HIDDEN_TEXT)
+          if (walked.length === 0 && runChildren.some(child => (child['w:t'] ?? child['w:delText']) !== undefined
               && nodeText(asXmlNodes(child['w:t'] ?? child['w:delText'])) !== '')) {
-            noterefNumber.hidden = true;
+            if (inNoterefField) noterefNumber.hidden = true;
+            if (valueResult?.depth === fieldDepth) valueResult.hidden = true;
           }
           fieldShows.run(runChildren, walked);
           const runStart = target.length;
@@ -10270,9 +10277,11 @@ function resolveCrossRefs(content: ContentItem[], targets: ReadonlyMap<string, C
 /** Marks the text items from `start` of `target`, a value's field's
  *  result, as its, for resolveValueFields. Not where an item of it isn't
  *  text, as an equation, which leaves it text. */
-function markValueResult(target: ContentItem[], start: number, payload: ValueFieldPayload): void {
+function markValueResult(target: ContentItem[], start: number, payload: ValueFieldPayload, hidden = false): void {
   // A result with nothing left, its text deleted untracked, as an empty
-  // text item of it, which resolveValueFields reads as the value deleted
+  // text item of it, which resolveValueFields reads as the value deleted.
+  // Not one Word hides (see HIDDEN_TEXT), whose text is there but not shown.
+  if (start === target.length && hidden) return;
   if (start === target.length) target.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set() });
   for (let k = start; k < target.length; k++) if (target[k].type !== 'text') return;
   for (let k = start; k < target.length; k++) (target[k] as TextItem).value = payload;
@@ -10409,6 +10418,12 @@ function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: str
   if (one(group) && (first.revision?.type === 'deletion' ? oldText : newText) === shown) return [shortcode(first.revision)];
   // Changed: the shortcode out, its new text in
   const tracked = deleted.length > 0 || inserted.length > 0;
+  // Changes of two people's, or two times', on one side, as a digit Bob
+  // typed into Alice's, which one substitution's side can't credit to both
+  if (!one(deleted) || !one(inserted)) {
+    warnings.push('Value ' + src + ' has changes by more than one revision in Word, so import kept its text, ' + JSON.stringify(newText) + ', with them, and not the shortcode.');
+    return undefined;
+  }
   if (!tracked) warnings.push('Value ' + src + ' showed ' + shown + ' but the Word file has ' + (newText ? newText : 'nothing') + ', so import marked the change for review.');
   // Where only one side was tracked, as a digit typed in or taken out, the
   // other takes its credit, so the two read as one substitution

@@ -1354,10 +1354,13 @@ function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = f
   const warned = state.valueWarnings ??= new Set();
   const warn = (message: string) => { if (!warned.has(message)) { warned.add(message); state.warnings.push(message); } };
   // Past the document's budget, as a long value used often, its shortcode
-  // as text, which a field's instruction and result would each hold
+  // as text, which a field's instruction and result would each hold, and
+  // every value's after it, so a value is a field only before the first
+  // that isn't, as a document's order goes
   const cost = src.length + 2 * shown.length;
   state.valueTextLeft ??= MAX_VALUE_FIELD_TEXT;
   if (cost > state.valueTextLeft) {
+    state.valueTextLeft = -1;
     warn('Values in this document write more than ' + MAX_VALUE_FIELD_TEXT / 1_048_576 + ' MB of text, so Word gets the rest as their shortcodes.');
     return '<w:r>' + rPr + (deleted ? delText(src) : wt(src)) + '</w:r>';
   }
