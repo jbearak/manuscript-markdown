@@ -289,3 +289,50 @@ export function crossRefSpanAt(state: StateInline, start: number, silent: boolea
   if (silent && state.src.charCodeAt(start) === 0x5B /* [ */) return undefined;
   return crossRefAt(state, start);
 }
+
+/** A value's shortcode, as `{{< var m1.age.est digits=2 >}}`: its key,
+ *  its options and the offset past its `>}}`. See values.ts. */
+export interface ValueSpan { key: string; options: Record<string, string>; end: number }
+
+const VALUE_KEY_CHAR_RE = /[A-Za-z0-9_.-]/;
+const VALUE_OPTION_CHAR_RE = /[A-Za-z0-9_.-]/;
+
+/**
+ * The value shortcode at `start`, which ends by `max`: `{{<`, spaces or
+ * tabs, `var`, spaces or tabs, a key, options as `name=value`, then
+ * optional spaces or tabs and `>}}`, all on one line. A key is letters,
+ * digits, `_`, `-` and `.`, not starting or ending with `.`, none of which
+ * is syntax anywhere a shortcode can be, as a table's cell or a tracked
+ * change (values.ts gives a file's other characters in names as `_`). An
+ * option's name and value are of the key's characters. A backslash before the first { makes it text, which
+ * markdown-it's escape rule reads before this does.
+ *
+ * Linear time: it reads forward once from `start`, and none of the
+ * characters it reads before failing can start another shortcode.
+ */
+export function valueSpanAt(src: string, start: number, max = src.length): ValueSpan | undefined {
+  if (!src.startsWith('{{<', start)) return undefined;
+  let at = start + 3;
+  const blanks = (): number => { const from = at; while (at < max && (src[at] === ' ' || src[at] === '\t')) at++; return at - from; };
+  if (blanks() === 0 || !src.startsWith('var', at)) return undefined;
+  at += 3;
+  if (blanks() === 0) return undefined;
+  const from = at;
+  while (at < max && VALUE_KEY_CHAR_RE.test(src[at])) at++;
+  const key = src.slice(from, at);
+  if (!key || key.startsWith('.') || key.endsWith('.')) return undefined;
+  const options: Record<string, string> = {};
+  for (;;) {
+    const gap = blanks();
+    if (src.startsWith('>}}', at) && at + 3 <= max) return { key, options, end: at + 3 };
+    if (gap === 0) return undefined;
+    const nameFrom = at;
+    while (at < max && VALUE_OPTION_CHAR_RE.test(src[at])) at++;
+    if (at === nameFrom || src[at] !== '=') return undefined;
+    const name = src.slice(nameFrom, at++);
+    const valueFrom = at;
+    while (at < max && VALUE_OPTION_CHAR_RE.test(src[at])) at++;
+    if (at === valueFrom) return undefined;
+    options[name] = src.slice(valueFrom, at);
+  }
+}

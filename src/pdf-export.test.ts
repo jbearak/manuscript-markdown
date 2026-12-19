@@ -181,6 +181,17 @@ describe('PDF export edge cases', () => {
     expect(doc.getPageCount()).toBe(2);
   });
 
+  it('draws a value as the number its field shows, not its field\'s instruction', async () => {
+    const embedResolver = {
+      readFile: (p: string) => (p === '/paper/values.json' ? new TextEncoder().encode('{"x": 1.2345}') : null),
+      resolveRelative: (base: string, relative: string) => base.slice(0, base.lastIndexOf('/') + 1) + relative,
+    };
+    const { docx } = await convertMdToDocx('---\nvalues: values.json\n---\n\nOdds rose by {{< var x digits=2 >}} per year.\n', { documentPath: '/paper/paper.md', embedResolver });
+    const text = (await drawnText(docx)).flat().map(run => run.text).join('').replace(/\s/g, '');
+    expect(text).toContain('Oddsroseby1.23peryear.');
+    expect(text).not.toContain('MANUSCRIPT_VALUE');
+  });
+
   it('draws the local numbers of a diagram and appendix tables in captions and references', async () => {
     const source = [
       'See @fig-route, @tbl-jump and @tbl-next.',
