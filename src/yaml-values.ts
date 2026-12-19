@@ -39,13 +39,18 @@ export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } 
   // goes to the last of before it, as YAML reads one, without a search of
   // the document for each alias, as Alias.resolve does
   const anchors = new Map<string, { at: number; node: Node }[]>();
+  // And the first alias with no anchor before it, anywhere, as under a key
+  // that's skipped, which is an error as where it's read
+  let unanchored: Alias | undefined;
   visitYaml(doc, (_key, node) => {
+    if (isAlias(node) && !anchors.has(node.source)) unanchored ??= node;
     if (isNode(node) && !isAlias(node) && node.anchor) {
       const list = anchors.get(node.anchor) ?? [];
       list.push({ at: node.range?.[0] ?? 0, node });
       anchors.set(node.anchor, list);
     }
   });
+  if (unanchored) return { error: 'Alias *' + unanchored.source + ' has no anchor before it at line ' + (lineOf(unanchored.range?.[0]) + 1) };
   const resolve = (alias: Alias): Node => {
     const at = alias.range?.[0] ?? 0;
     const list = anchors.get(alias.source) ?? [];
@@ -75,10 +80,11 @@ export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } 
           continue;
         }
         if (isScalar(key) && key.value === '<<' && key.type === 'PLAIN' && !key.tag) {
-          const sources = isSeq(pair.value) ? pair.value.items : [pair.value];
+          const value = isAlias(pair.value) ? resolve(pair.value) : pair.value;
+          const sources = isSeq(value) ? value.items : [value];
           for (const source of sources) {
             const tree = visit(source, depth + 1, keyLine);
-            if (tree.kind === 'object') merged.push(...tree.entries);
+            if (tree.kind === 'object') for (const entry of tree.entries) merged.push(entry);
             else warnings.push('Line ' + (keyLine + 1) + ' merges what isn\'t a mapping, which values files don\'t read, so it was skipped.');
           }
           continue;

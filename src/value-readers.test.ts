@@ -85,6 +85,9 @@ describe('flattenYaml', () => {
     expect(flat(read)).toMatchObject({ 'm.x': '1', 'm.y': '2', 'm.z': '3', t: '123' });
     expect(read.values.get('t')!.value.kind).toBe('string');
     expect(read.warnings).toEqual([]);
+    expect(flat(yaml('bases: &b [{x: 1}, {x: 2, y: 3}]\nm: {<<: *b, z: 4}\n'))).toMatchObject({ 'm.x': '1', 'm.y': '3', 'm.z': '4' });
+    expect(Object.keys(flat(yaml('m: {<<: {' + Array.from({ length: 150000 }, (_, i) => 'k' + i + ': 1').join(',') + '}}\n')))).toHaveLength(150000);
+    expect(flattenYaml('[a, b]: *missing\nx: 1\n')).toEqual({ error: 'Alias *missing has no anchor before it at line 1' });
     expect(flattenYaml('a: 1\n---\nb: 2\n')).toEqual({ error: 'More than one YAML document (a second ---) at line 2' });
     expect(yaml('42\n').warnings).toEqual(['The file is one value with no key, which values files don\'t read.']);
   });
