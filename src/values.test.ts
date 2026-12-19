@@ -276,56 +276,28 @@ describe('Word round trip', () => {
   });
 
   test.each([
-    'A {{< var x >}} ![{\uE241}](missing.png) after.',
-    'A {{< var x >}} b{>>Own {\uE241} note<<}.',
-    'A {{< var x >}} b.\n\n```mermaid\nflowchart LR\n  A["{\uE241}"] --> B\n```',
-    'A {{< var x >}} b.\n\n```{\uE241}\ncode\n```',
-  ])('a document\'s own private-use text anywhere keeps values as text: %s', async body => {
-    const { docx } = await exported(body);
-    const result = await convertDocx(docx);
-    expect(result.markdown).not.toContain('{{<');
-    expect(result.markdown).toContain('\uE241');
+    'A {{< var x >}} ![{}](missing.png) after.',
+    'A {{< var x >}} b{>>Own {} note<<}.',
+    'A {{< var x >}} b.\n\n```mermaid\nflowchart LR\n  A["{}"] --> B\n```',
+    'A {{< var x >}} b.\n\n```{}\ncode\n```',
+    'Own {} text and {{< var x >}}.',
+  ])('a document\'s own private-use text stays as it is, beside a value: %s', async body => {
+    expect(await roundTrip(body)).toBe(FRONT + body + '\n');
   });
 
-  test.each([
-    ['UTF-16 XML', (xml: string) => new Uint8Array([0xFF, 0xFE, ...[...xml.replace('encoding="UTF-8"', 'encoding="UTF-16"')].flatMap(c => [c.charCodeAt(0) & 0xFF, c.charCodeAt(0) >> 8])])],
-    ['a zero-padded reference', (xml: string) => xml.replace('Own', 'Own &#x000E241;')],
-  ])('a document\'s own private-use text in %s keeps values as text', async (_name, edit) => {
-    const { docx } = await exported('A {{< var x >}} Own text.');
-    const JSZip = (await import('jszip')).default;
-    const zip = await JSZip.loadAsync(docx);
-    const xml = (await zip.file('word/document.xml')!.async('string')).replace('Own', 'Own \uE241');
-    zip.file('word/document.xml', (edit as (xml: string) => string | Uint8Array)(edit.length && _name === 'UTF-16 XML' ? xml : xml.replace('Own \uE241', 'Own')));
-    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
-    expect(result.markdown).not.toContain('{{<');
-  });
-
-  test('an embedded file whose bytes read as text would hold a placeholder\'s characters leaves values alone', async () => {
-    const { docx } = await exported('A {{< var x >}} b.');
-    const JSZip = (await import('jszip')).default;
-    const zip = await JSZip.loadAsync(docx);
-    // Bytes that read as UTF-8 hold U+E241, as random bytes often do
-    zip.file('word/embeddings/Microsoft_Visio_Drawing.vsdx', new Uint8Array([0x50, 0x4B, 0xEE, 0x89, 0x81, 0x00]));
-    const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
-    expect(result.markdown).toBe(FRONT + 'A {{< var x >}} b.\n');
-  });
-
-  test('a custom property with a placeholder\'s characters as JSON escapes keeps values as text', async () => {
-    const { docx } = await exported('A {{< var x >}} b.\n\n```r\ncode\n```');
+  test('a custom property and a link target with a shortcode\'s private-use encoding stay as they are', async () => {
+    const encoded = '{}';
+    const { docx } = await exported('A {{< var x >}} [link](https://e.org/hello).\n\n```r\ncode\n```');
     const JSZip = (await import('jszip')).default;
     const zip = await JSZip.loadAsync(docx);
     const custom = await zip.file('docProps/custom.xml')!.async('string');
-    expect(custom).toContain('MANUSCRIPT_CODE_BLOCK_LANGS');
-    zip.file('docProps/custom.xml', custom.replace(/("r")/, '"{\\ue27b\\ue23c\\ue220\\ue276\\ue261\\ue272\\ue220\\ue278\\ue220\\ue23e\\ue27d}"'));
+    zip.file('docProps/custom.xml', custom.replace('"r"', '"' + encoded + '"'));
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    zip.file('word/_rels/document.xml.rels', rels.replace('hello', encodeURIComponent(encoded)));
     const result = await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
-    expect(result.markdown).not.toContain('{{<');
-  });
-
-  test('values come back as their text, with a warning, where the document has a placeholder\'s characters', async () => {
-    const { docx } = await exported('Own \uE241 text and {{< var x digits=2 >}}.');
-    const result = await convertDocx(docx);
-    expect(result.markdown).toBe(FRONT + 'Own \uE241 text and 1.23.\n');
-    expect(result.warnings).toContain('The document\'s text has private-use characters (U+E209, U+E220 to U+E27E) that import uses for values, so values come back as their text, not their shortcodes.');
+    expect(result.markdown).toContain('A {{< var x >}} [link](');
+    expect(result.markdown).toContain('```' + encoded);
+    expect(result.markdown.match(/\{\{</g)).toHaveLength(1);
   });
 
   test('a value with a line end in its text comes back unchanged', async () => {
