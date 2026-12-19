@@ -56,6 +56,8 @@ describe('flattenYaml', () => {
     expect(read.warnings).toEqual(['Line 6 has a flow collection, which values files don\'t read, so it was skipped.']);
     expect(flat(flattenYaml('ys:\n-\n  {a: 1,\n  b: 2}\n- 3\nz: 4\n'))).toEqual({ 'ys.0': null, 'ys.1': '3', z: '4' });
     expect(flat(flattenYaml('xs:\n-\n  {a: 1,\n b: 2}\n- 3\ny: 4\n'))).toEqual({ 'xs.0': null, 'xs.1': '3', y: '4' });
+    expect(flat(flattenYaml('a:\n  {b: 1,\n c: 2}\nz: 4\n'))).toEqual({ a: null, z: '4' });
+    expect(flat(flattenYaml('xs:\n-\n  [1,\n 2]\n- 3\nz: 4\n'))).toEqual({ 'xs.0': null, 'xs.1': '3', z: '4' });
     const key = flattenYaml('[a, b]: 1\ny: 4\n');
     expect(flat(key)).toEqual({ y: '4' });
     expect(key.warnings).toEqual(['Line 1 has a complex key, which values files don\'t read, so it was skipped.']);
