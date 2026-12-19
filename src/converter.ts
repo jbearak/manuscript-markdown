@@ -14015,7 +14015,11 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
         // text comes in untracked, as a change to the text alone would,
         // where the table is HTML, as for its merged cells or a font no
         // directive can hold (see renderTableOrFallback)
-        const resultPara = withCrossRefResults(cellPara);
+        // A value as the text its field showed, as export reads no value in
+        // an HTML cell (see valuePlaceholder), whichever way the cell's
+        // paragraph is written
+        const resultPara = withCrossRefResults(cellPara).map(item => item.type === 'text' && knownValuePlaceholders.has(item.text)
+          ? { ...item, text: knownValuePlaceholders.get(item.text)! } : item);
         const para = row.revision ? resultPara.map(item => 'revision' in item && item.revision === row.revision ? { ...item, revision: undefined } : item) : resultPara;
         // Export makes a header cell bold, as for a pipe table
         const runs = rawLineEndsAsBreaks(para);

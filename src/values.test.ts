@@ -267,8 +267,8 @@ describe('Word round trip', () => {
     expect(result.warnings).toContain('Value {{< var x digits=2 >}} showed 1.23 but the Word file has nothing, so import marked the change for review.');
   });
 
-  test('a value in a table import writes as HTML comes back as its number, as an HTML cell holds no value', async () => {
-    const { docx } = await exported('| a | b |\n| --- | --- |\n| v =={{< var x >}}== w | c |\n| d | e |');
+  test.each(['v =={{< var x >}}== w', 'v {{< var x >}} w'])('a value in a table import writes as HTML comes back as its number, as an HTML cell holds no value: %s', async cell => {
+    const { docx } = await exported('| a | b |\n| --- | --- |\n| ' + cell + ' | c |\n| d | e |');
     const JSZip = (await import('jszip')).default;
     const zip = await JSZip.loadAsync(docx);
     let xml = await zip.file('word/document.xml')!.async('string');
@@ -279,16 +279,17 @@ describe('Word round trip', () => {
     zip.file('word/document.xml', xml);
     const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
     expect(markdown).toContain('<table>');
-    expect(markdown).toContain('v ==1.2345== w');
+    const number = cell.replace('{{< var x >}}', '1.2345');
+    expect(markdown).toContain(number);
     expect(markdown).not.toMatch(/[\uE200-\uE2FF]/);
     // Each value its own number, though another of the same shortcode showed another
     zip.file('word/document.xml', xml.replace('</w:body>', '').replace(/<w:sectPr[\s\S]*$/, '') + '<w:p><w:r><w:t xml:space="preserve">Later </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ADDIN MANUSCRIPT_VALUE {"src":"{{&lt; var x &gt;}}","shown":"9.9999"} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9.9999</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' + xml.slice(xml.indexOf('<w:sectPr')));
     const both = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
-    expect(both).toContain('v ==1.2345== w');
+    expect(both).toContain(number);
     expect(both).toContain('Later {{< var x >}}');
     // And stays so through the next trip
     const again = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver });
-    expect((await convertDocx(again.docx)).markdown).toContain('v ==1.2345== w');
+    expect((await convertDocx(again.docx)).markdown).toContain(number);
   });
 
   test('a document\'s own private-use text in braces after an image stays escaped', async () => {
