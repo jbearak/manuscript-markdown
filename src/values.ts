@@ -588,19 +588,22 @@ export function flattenYaml(text: string): FlatValues {
     return { kind: 'leaf', value: /^(?:null|Null|NULL|~)$/.test(value) ? { kind: 'missing' } : plainValue(value), line: line.line };
   };
   // The block whose lines start at `at`, all at `indent`
-  const block = (indent: number, depth: number): ValueTree => {
+  // The block at `indent`, inside one at `parent`, -1 for none
+  const block = (indent: number, depth: number, parent: number): ValueTree => {
     if (depth > MAX_VALUE_DEPTH) {
       unsupported(lines[at], 'nesting more than ' + MAX_VALUE_DEPTH + ' deep');
       while (at < lines.length && lines[at].indent >= indent) at++;
       return { kind: 'object', entries: [] };
     }
-    // A flow collection on a line of its own, as after an item's bare -
+    // A flow collection on a line of its own, as after an item's bare -,
+    // but not one that's a mapping's key, as `[a, b]: 1` (see mapping)
     const first = lines[at];
-    if (first.text[0] === '{' || first.text[0] === '[') {
+    if ((first.text[0] === '{' || first.text[0] === '[') && !/^[[{].*[\]}]\s*:(?:\s|$)/.test(withoutComment(first.text))) {
       at++;
       unsupported(first, 'a flow collection');
-      // Its lines, at its indent or deeper, as nothing else can be there
-      while (at < lines.length && lines[at].indent >= indent) at++;
+      // Its lines, which go on past the block it's in, less indented than
+      // its first, and its closing bracket
+      while (at < lines.length && lines[at].indent > parent) at++;
       return { kind: 'leaf', value: { kind: 'missing' }, line: first.line };
     }
     return isItem(first) ? sequence(indent, depth) : mapping(indent, depth);
@@ -609,7 +612,7 @@ export function flattenYaml(text: string): FlatValues {
   // block after it, more indented, or a list at a key's own indent
   const nested = (indent: number, line: YamlLine, depth: number, sameIndentList: boolean): ValueTree => {
     const next = lines[at];
-    if (next && (next.indent > indent || (sameIndentList && next.indent === indent && isItem(next)))) return block(next.indent, depth + 1);
+    if (next && (next.indent > indent || (sameIndentList && next.indent === indent && isItem(next)))) return block(next.indent, depth + 1, indent);
     return { kind: 'leaf', value: { kind: 'missing' }, line: line.line };
   };
   const sequence = (indent: number, depth: number): ValueTree => {
@@ -629,12 +632,12 @@ export function flattenYaml(text: string): FlatValues {
       } else if (rest === '-' || rest.startsWith('- ')) {
         // A list in an item, as `- - 1`, whose other items line up with its first
         lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
-        items.push(block(lines[at].indent, depth + 1));
+        items.push(block(lines[at].indent, depth + 1, indent));
       } else if (keyOf(withoutComment(rest)) !== undefined) {
         // An item that starts a mapping, as `- name: value`, whose other
         // keys line up with its first
         lines[at] = { line: line.line, indent: indent + line.text.length - rest.length, text: rest };
-        items.push(block(lines[at].indent, depth + 1));
+        items.push(block(lines[at].indent, depth + 1, indent));
       } else {
         at++;
         const value = scalar(line, rest);
@@ -651,7 +654,7 @@ export function flattenYaml(text: string): FlatValues {
     const entries: [string, ValueTree][] = [];
     while (at < lines.length && lines[at].indent === indent && !isItem(lines[at])) {
       const line = lines[at++];
-      if (line.text.startsWith('?')) { unsupported(line, 'a complex key'); skipDeeper(indent); continue; }
+      if (/^[?[{]/.test(line.text)) { unsupported(line, 'a complex key'); skipDeeper(indent, false); continue; }
       const pair = keyOf(withoutComment(line.text));
       if (!pair) { unsupported(line, 'text that isn\'t a key and a value'); skipDeeper(indent); continue; }
       if (!pair.value || pair.value.startsWith('#')) {
@@ -666,7 +669,7 @@ export function flattenYaml(text: string): FlatValues {
   const roots: ValueTree[] = [];
   while (at < lines.length) {
     const before = at;
-    roots.push(block(lines[at].indent, 0));
+    roots.push(block(lines[at].indent, 0, -1));
     // A line less indented than the block before it, as the first line of
     // a document indented as a whole, starts the next block
     if (at === before) { unsupported(lines[at], 'text that isn\'t a key and a value'); at++; }
