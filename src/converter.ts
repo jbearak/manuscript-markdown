@@ -536,6 +536,9 @@ function checkedHtmlBlock(text: string, write: (text: string) => string, linePre
   const markdown = write(text);
   if (block?.escaped !== text) return markdown;
   const raw = write(block.raw);
+  // Not a block with a value in it, whose shortcode export reads in no
+  // HTML block, so it goes as escaped text, which keeps the value
+  if (holdsKnownValuePlaceholder(raw)) return markdown;
   const prefix = linePrefix().split('\n').map(line => line.replace(CONTAINER_PREFIX, '')).join('\n');
   const open = !HTML_BLOCK_ENDS_AT_MARKER.test(raw.trimStart());
   if (linesAfter || !showsAsText(prefix + raw, block.raw)) return markdown;
@@ -10291,6 +10294,13 @@ function valuePlaceholderStartsAt(text: string, at: number): boolean {
   VALUE_PLACEHOLDER_AT.lastIndex = at;
   const match = VALUE_PLACEHOLDER_AT.exec(text);
   return !!match && knownValuePlaceholders.has(match[0]);
+}
+
+/** Whether `text` holds a placeholder buildMarkdown writes */
+function holdsKnownValuePlaceholder(text: string): boolean {
+  if (knownValuePlaceholders.size === 0) return false;
+  for (const match of text.matchAll(VALUE_PLACEHOLDER_RE)) if (knownValuePlaceholders.has(match[0])) return true;
+  return false;
 }
 
 /** The placeholder of shortcode `src` for the import of key `key`: a tab
