@@ -72,6 +72,28 @@ describe('flattenYaml', () => {
     expect(flattenYaml('x: ' + '['.repeat(300) + '1' + ']'.repeat(300) + '\n')).toEqual({ error: 'Nested more than 256 deep' });
   });
 
+  test('gives an error for an alias with no anchor, keeps a tag\'s text, and gives a key with no value its line', () => {
+    expect(flattenYaml('n: 1\nm: *absent\n')).toEqual({ error: 'Alias *absent has no anchor before it at line 2' });
+    expect(flattenYaml('n: 1\n*absent : 2\n')).toEqual({ error: 'Alias *absent has no anchor before it at line 2' });
+    expect(flat(yaml('d: !!timestamp "2020-01-01"\ns: !!binary SGVsbG8=\n'))).toEqual({ d: '2020-01-01', s: 'SGVsbG8=' });
+    expect(yaml('a: 1\nz: {b, b}\n').warnings).toEqual(['Value `z.b` is given twice, at lines 2 and 2; the first is used.']);
+  });
+
+  test('applies merge keys, the mapping\'s own keys first, reads a tagged plain scalar as text, and words its own errors', () => {
+    const text = 'base: &b\n  x: 1\n  y: 1\nother: &o\n  y: 3\n  z: 3\nm:\n  <<: [*b, *o]\n  y: 2\nt: !!str 123\n';
+    const read = yaml(text);
+    expect(flat(read)).toMatchObject({ 'm.x': '1', 'm.y': '2', 'm.z': '3', t: '123' });
+    expect(read.values.get('t')!.value.kind).toBe('string');
+    expect(read.warnings).toEqual([]);
+    expect(flattenYaml('a: 1\n---\nb: 2\n')).toEqual({ error: 'More than one YAML document (a second ---) at line 2' });
+    expect(yaml('42\n').warnings).toEqual(['The file is one value with no key, which values files don\'t read.']);
+  });
+
+  test('resolves many aliases in linear time', () => {
+    const time = (n: number) => { const text = 'x: &x 1\nlist:\n' + ' - *x\n'.repeat(n); return fastestRun(() => flattenYaml(text)); };
+    expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   test('gives each value its line, for go to definition', () => {
     expect(yaml('\n# c\na:\n  b: 1\n').values.get('a.b')!.line).toBe(3);
   });

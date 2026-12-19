@@ -9,7 +9,7 @@
 // writes one is a number, `null`, `Null`, `NULL`, `~` or none is missing,
 // and anything else, or anything quoted or in a block, is text, so `no`
 // stays `no`, as YAML 1.1 would read as false.
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node } from 'yaml';
+import { isAlias, isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, visit as visitYaml, type Alias, type Node } from 'yaml';
 import type { Value, ValueTree } from './values';
 
 // As values.ts's of their names, held here so this bundle holds none of
@@ -26,38 +26,83 @@ export const MAX_YAML_NODES = 1_000_000;
  *  error naming the line of the first thing that isn't YAML */
 export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } | { error: string } {
   const lineCounter = new LineCounter();
-  const doc = parseDocument(text, { schema: 'failsafe', lineCounter, uniqueKeys: false, prettyErrors: false });
+  // Known tags, as !!binary or !!timestamp, not read, so a scalar is its text
+  const doc = parseDocument(text, { schema: 'failsafe', lineCounter, uniqueKeys: false, prettyErrors: false, resolveKnownTags: false });
   const lineOf = (offset: number | undefined) => offset === undefined ? 0 : lineCounter.linePos(offset).line - 1;
   if (doc.errors.length > 0) {
     const [error] = doc.errors;
-    return { error: error.message.split('\n')[0] + ' at line ' + (lineOf(error.pos[0]) + 1) };
+    const message = error.code === 'MULTIPLE_DOCS' ? 'More than one YAML document (a second ---)' : error.message.split('\n')[0];
+    return { error: message + ' at line ' + (lineOf(error.pos[0]) + 1) };
   }
   const warnings: string[] = [];
+  // Each anchor's nodes by where they start, found once, which an alias
+  // goes to the last of before it, as YAML reads one, without a search of
+  // the document for each alias, as Alias.resolve does
+  const anchors = new Map<string, { at: number; node: Node }[]>();
+  visitYaml(doc, (_key, node) => {
+    if (isNode(node) && !isAlias(node) && node.anchor) {
+      const list = anchors.get(node.anchor) ?? [];
+      list.push({ at: node.range?.[0] ?? 0, node });
+      anchors.set(node.anchor, list);
+    }
+  });
+  const resolve = (alias: Alias): Node => {
+    const at = alias.range?.[0] ?? 0;
+    const list = anchors.get(alias.source) ?? [];
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].at < at) lo = mid + 1; else hi = mid; }
+    if (lo === 0) throw new Error('Alias *' + alias.source + ' has no anchor before it at line ' + (lineOf(at) + 1));
+    return list[lo - 1].node;
+  };
   let nodes = 0;
-  const visit = (node: unknown, depth: number): ValueTree => {
+  const visit = (node: unknown, depth: number, keyLine = 0): ValueTree => {
     if (++nodes > MAX_YAML_NODES) throw new Error('More than ' + MAX_YAML_NODES + ' values, counting each use of an alias');
     if (depth > MAX_VALUE_DEPTH) throw new Error('Nested more than ' + MAX_VALUE_DEPTH + ' deep');
-    if (isAlias(node)) return visit(node.resolve(doc as Document), depth + 1);
-    const line = lineOf((node as Node | null)?.range?.[0]);
+    if (isAlias(node)) return visit(resolve(node), depth + 1, keyLine);
+    // A value's line, or its key's where it has none, as `n:`
+    const line = node ? lineOf((node as Node).range?.[0]) : keyLine;
     if (isMap(node)) {
       const entries: [string, ValueTree][] = [];
+      // A merge key's mappings' entries, as `<<: *base`, which R's yaml
+      // package and Quarto apply: after the mapping's own, which win, the
+      // first mapping's over a later one's
+      const merged: [string, ValueTree][] = [];
       for (const pair of node.items) {
-        const key = isAlias(pair.key) ? pair.key.resolve(doc as Document) : pair.key;
+        const keyLine = lineOf((pair.key as Node | null)?.range?.[0]);
+        const key = isAlias(pair.key) ? resolve(pair.key) : pair.key;
         if (key !== null && !isScalar(key)) {
-          warnings.push('Line ' + (lineOf((key as Node).range?.[0]) + 1) + ' has a key that\'s a list or a mapping, which values files don\'t read, so it was skipped.');
+          warnings.push('Line ' + (keyLine + 1) + ' has a key that\'s a list or a mapping, which values files don\'t read, so it was skipped.');
           continue;
         }
-        entries.push([key === null ? '' : String(key.value ?? ''), visit(pair.value, depth + 1)]);
+        if (isScalar(key) && key.value === '<<' && key.type === 'PLAIN' && !key.tag) {
+          const sources = isSeq(pair.value) ? pair.value.items : [pair.value];
+          for (const source of sources) {
+            const tree = visit(source, depth + 1, keyLine);
+            if (tree.kind === 'object') merged.push(...tree.entries);
+            else warnings.push('Line ' + (keyLine + 1) + ' merges what isn\'t a mapping, which values files don\'t read, so it was skipped.');
+          }
+          continue;
+        }
+        entries.push([key === null ? '' : String(key.value ?? ''), visit(pair.value, depth + 1, keyLine)]);
+      }
+      const own = new Set(entries.map(([name]) => name));
+      for (const entry of merged) {
+        if (own.has(entry[0])) continue;
+        own.add(entry[0]);
+        entries.push(entry);
       }
       return { kind: 'object', entries };
     }
-    if (isSeq(node)) return { kind: 'array', items: node.items.map(item => visit(item, depth + 1)) };
-    if (isScalar(node)) return { kind: 'leaf', value: scalarValue(String(node.value ?? ''), node.type), line };
+    if (isSeq(node)) return { kind: 'array', items: node.items.map(item => visit(item, depth + 1, line)) };
+    // A plain scalar with a tag, as `!!str 123`, is its text
+    if (isScalar(node)) return { kind: 'leaf', value: scalarValue(String(node.value ?? ''), node.tag ? 'TAGGED' : node.type), line };
     // A key with no value, as `n:`
     return { kind: 'leaf', value: { kind: 'missing' }, line };
   };
   try {
-    return { tree: visit(doc.contents, 0), warnings };
+    const tree = visit(doc.contents, 0);
+    if (tree.kind === 'leaf' && doc.contents) warnings.push('The file is one value with no key, which values files don\'t read.');
+    return { tree, warnings };
   } catch (error) {
     return { error: (error as Error).message };
   }
