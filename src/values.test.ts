@@ -28,14 +28,13 @@ describe('valueSpanAt', () => {
     ['{{<  var\tx   >}}', 'x', {}],
     ['{{< var m1.age digits=2 >}}', 'm1.age', { digits: '2' }],
     ['{{< var x>}}', 'x', {}],
-    ['{{< var "age 18-24.est" >}}', 'age 18-24.est', {}],
   ])('reads %s', (src, key, options) => {
     expect(valueSpanAt(src, 0)).toEqual({ key, options, end: src.length });
   });
 
   test.each([
     '{{<var x >}}', '{{< varx >}}', '{{< var .x >}}', '{{< var x. >}}', '{{< var x digits= >}}',
-    '{{< var x\n>}}', '{{< var "" >}}', '{{< var "x|y" >}}', '{{< var "aé" >}}', '{{< var x >}', '{{< var x y >}}',
+    '{{< var x\n>}}', '{{< var "" >}}', '{{< var "x|y" >}}', '{{< var "age 18-24" >}}', '{{< var "aé" >}}', '{{< var x >}', '{{< var x y >}}',
   ])('reads no shortcode in %s', src => {
     expect(valueSpanAt(src, 0)).toBeUndefined();
   });
@@ -69,6 +68,10 @@ describe('flattenJson', () => {
 
   test('keeps a key beside a one-element array that would have given it', () => {
     expect(flat('{"x.0": 3, "x": [2]}')).toEqual({ 'x.0': '3', x: '2' });
+  });
+
+  test('gives a name\'s characters no key can have as _', () => {
+    expect(flat('{"(Intercept)": 1, "age 18-24": {"est": 2}, "x~>y": 3, ".lead": 4}')).toEqual({ _Intercept_: '1', 'age_18-24.est': '2', 'x__y': '3', _lead: '4' });
   });
 
   test('reads a top-level array, as jsonlite writes a data frame, without a dot before its keys', () => {
@@ -255,7 +258,7 @@ describe('Word round trip', () => {
     expect(result.warnings).toContain('Value {{< var x digits=2 >}} showed 1.23 but the Word file has nothing, so import marked the change for review.');
   });
 
-  test('a value in an HTML table cell with a highlight comes back as written', async () => {
+  test('a value in a table import writes as HTML comes back as its number, as an HTML cell holds no value', async () => {
     const { docx } = await exported('| a | b |\n| --- | --- |\n| v =={{< var x >}}== w | c |\n| d | e |');
     const JSZip = (await import('jszip')).default;
     const zip = await JSZip.loadAsync(docx);
@@ -267,8 +270,11 @@ describe('Word round trip', () => {
     zip.file('word/document.xml', xml);
     const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).markdown;
     expect(markdown).toContain('<table>');
-    expect(markdown).toContain('v =={{< var x >}}== w');
+    expect(markdown).toContain('v ==1.2345== w');
     expect(markdown).not.toMatch(/[\uE200-\uE2FF]/);
+    // And stays so through the next trip
+    const again = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver });
+    expect((await convertDocx(again.docx)).markdown).toContain('v ==1.2345== w');
   });
 
   test('a document\'s own private-use text in braces after an image stays escaped', async () => {

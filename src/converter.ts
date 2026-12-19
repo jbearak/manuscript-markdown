@@ -338,8 +338,9 @@ let htmlBlockRun: { raw: string; escaped: string } | undefined;
 // deletion, so that text, as [@a], stays a citation (see citationKnown)
 let knownCitationKeys: ReadonlySet<string> = new Set();
 // The placeholders of values' shortcodes buildMarkdown writes (see
-// valuePlaceholder), whose braces nothing escapes
-let knownValuePlaceholders: ReadonlySet<string> = new Set();
+// valuePlaceholder), whose braces nothing escapes, each with the text its
+// field showed, which an HTML cell, which holds no value, gets
+let knownValuePlaceholders: ReadonlyMap<string, string> = new Map();
 
 // Whether export notes the missing citation data of a citation here, which
 // it doesn't for one in a note, whose text, as [@a], stays a citation
@@ -4140,11 +4141,13 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
  *  grammar and navigation would read as CriticMarkup, strikethrough, code,
  *  or a highlight with the == around it, or no highlight, are references. */
 function htmlCellRun(text: string, fmt: RunFormatting, joins = false): string {
+  // A value as the text its field showed, as export reads no value in an
+  // HTML cell (see valuePlaceholder)
+  if (knownValuePlaceholders.size > 0) text = text.replace(VALUE_PLACEHOLDER_RE, run => knownValuePlaceholders.get(run) ?? run);
   let html = text.split('\\\n').map((line, k, lines) => line.replace(/[^ ]/g, (c, i: number) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '\t' ? '&#9;' : c === '\u00a0' ? '&nbsp;'
       : c === '[' && footnoteRefAt(line, i) ? '&#91;'
-      // Not a value's placeholder's braces, which restoreValueFields reads (see valuePlaceholder)
-      : c === '{' && !valuePlaceholderStartsAt(line, i) ? '&#123;' : c === '}' && !valuePlaceholderEndsAt(line, i) ? '&#125;'
+      : c === '{' ? '&#123;' : c === '}' ? '&#125;'
       : c === '~' ? '&#126;' : c === '`' ? '&#96;'
         : c === '=' && (fmt.highlight || line[i - 1] === '=' || line[i + 1] === '=' || k === 0 && i === 0 || k === lines.length - 1 && i === line.length - 1) ? '&#61;' : c,
   )).join('<br>');
@@ -10289,16 +10292,6 @@ function valuePlaceholderStartsAt(text: string, at: number): boolean {
   return !!match && knownValuePlaceholders.has(match[0]);
 }
 
-/** Whether a placeholder buildMarkdown writes ends with the } at `at`:
- *  the scan back stops at the first character no placeholder has, as the
- *  } of the one before it */
-function valuePlaceholderEndsAt(text: string, at: number): boolean {
-  if (knownValuePlaceholders.size === 0) return false;
-  let k = at - 1;
-  while (k >= 0 && VALUE_PLACEHOLDER_CHAR_RE.test(text[k])) k--;
-  return k >= 0 && text[k] === '{' && knownValuePlaceholders.has(text.slice(k, at + 1));
-}
-
 /** The placeholder of shortcode `src` for the import of key `key`: a tab
  *  as itself's, a printable character shifted within the 95 by the key */
 function valuePlaceholder(src: string, key: readonly number[]): string {
@@ -10309,9 +10302,9 @@ function valuePlaceholder(src: string, key: readonly number[]): string {
 /** Markdown with each placeholder of `written`, which maps each to its
  *  shortcode, written back as that shortcode; other text, as the
  *  document's own private-use characters, stays as it is. */
-function restoreValueFields(markdown: string, written: ReadonlyMap<string, string>): string {
+function restoreValueFields(markdown: string, written: ReadonlyMap<string, { src: string }>): string {
   if (written.size === 0) return markdown;
-  return markdown.replace(VALUE_PLACEHOLDER_RE, run => written.get(run) ?? run);
+  return markdown.replace(VALUE_PLACEHOLDER_RE, run => written.get(run)?.src ?? run);
 }
 
 /**
@@ -10329,7 +10322,7 @@ function restoreValueFields(markdown: string, written: ReadonlyMap<string, strin
  * field's, with a warning. Adds each placeholder it writes, of import key
  * `key`, to `written`, with its shortcode.
  */
-function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, string>, key: readonly number[]): void {
+function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>, key: readonly number[]): void {
   let resolved: ContentItem[] | undefined;
   for (let start = 0; start < content.length;) {
     const item = content[start];
@@ -10343,7 +10336,7 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
     const replaced = payload && valueItems(group, payload, warnings, key);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
-      written.set(valuePlaceholder(payload!.src, key), payload!.src);
+      written.set(valuePlaceholder(payload!.src, key), payload!);
       pushAll(resolved!, replaced);
     } else if (resolved) {
       for (let k = start; k < end; k++) resolved.push(content[k]);
@@ -17626,7 +17619,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlySet<string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -17638,7 +17631,7 @@ function buildMarkdownOnce(
     ...deletedCitationKeys(content),
   ]);
   knownCrossRefLabels = options?.crossRefLabels ?? new Set();
-  knownValuePlaceholders = options?.valuePlaceholders ?? new Set();
+  knownValuePlaceholders = options?.valuePlaceholders ?? new Map();
   const marks = () => {
     if (!breakMarks) trackedBreakStart = (breakMarks = trackedBreakMarks([content, [...comments.values()], options])).start;
     return breakMarks;
@@ -20347,7 +20340,7 @@ function buildMarkdownOnce(
   trackedBreakStart = undefined;
   knownCitationKeys = new Set();
   knownCrossRefLabels = new Set();
-  knownValuePlaceholders = new Set();
+  knownValuePlaceholders = new Map();
   citationsNoted = true;
   return breakMarks ? joinSpansAtTrackedBreaks(output.join(''), breakMarks) : output.join('');
 }
@@ -22334,10 +22327,10 @@ async function convertDocxWith(
   // Each value's field's result, as its shortcode, in the body and the
   // notes, through placeholders of this import's own key
   const valueWarnings: string[] = [];
-  const valuesWritten = new Map<string, string>();
+  const valuesWritten = new Map<string, { src: string; shown: string }>();
   const valueKey = valuePlaceholderKey();
   for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten, valueKey);
-  const valuePlaceholders = new Set(valuesWritten.keys());
+  const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the
   // references, a hidden one not, and writes the notes (see noteQueue).

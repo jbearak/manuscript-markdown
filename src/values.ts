@@ -173,12 +173,18 @@ export interface FlatValues { values: Map<string, { value: Value; line: number }
  * array, as jsonlite writes 1.2 as [1.2] without auto_unbox, a top-level
  * one's keys without a dot before them. A name that holds a dot and a
  * nested path give one key twice, as `conf.low`, of which the first is
- * kept, with a warning. Visits each node once.
+ * kept, with a warning. A name's characters no key can have are `_`.
+ * Visits each node once.
  */
 export function flattenTree(tree: ValueTree): FlatValues {
   const values = new Map<string, { value: Value; line: number }>();
   const warnings: string[] = [];
-  const join = (key: string, name: string) => (key ? key + '.' + name : name);
+  // A name's characters a key can't have (see valueSpanAt) as _, so
+  // broom's `(Intercept)` gives `_Intercept_`, and `age 18-24` `age_18-24`
+  const join = (key: string, name: string) => {
+    const safe = name.replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^\.+|\.+$/g, match => '_'.repeat(match.length));
+    return key ? key + '.' + safe : safe;
+  };
   const visit = (node: ValueTree, key: string): void => {
     if (node.kind === 'leaf') {
       if (!key) return;

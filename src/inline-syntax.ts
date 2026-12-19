@@ -301,14 +301,14 @@ const VALUE_OPTION_CHAR_RE = /[A-Za-z0-9_.-]/;
  * The value shortcode at `start`, which ends by `max`: `{{<`, spaces or
  * tabs, `var`, spaces or tabs, a key, options as `name=value`, then
  * optional spaces or tabs and `>}}`, all on one line. A key is letters,
- * digits, `_`, `-` and `.`, not starting or ending with `.`, or printable
- * ASCII but `"` and `|` in double quotes. An option's name and value are of the
- * key's characters. A backslash before the first { makes it text, which
+ * digits, `_`, `-` and `.`, not starting or ending with `.`, none of which
+ * is syntax anywhere a shortcode can be, as a table's cell or a tracked
+ * change (values.ts gives a file's other characters in names as `_`). An
+ * option's name and value are of the key's characters. A backslash before the first { makes it text, which
  * markdown-it's escape rule reads before this does.
  *
  * Linear time: it reads forward once from `start`, and none of the
- * characters it reads before failing can start another shortcode but a
- * quoted key's, which ends at the next ", where the next can start.
+ * characters it reads before failing can start another shortcode.
  */
 export function valueSpanAt(src: string, start: number, max = src.length): ValueSpan | undefined {
   if (!src.startsWith('{{<', start)) return undefined;
@@ -317,23 +317,10 @@ export function valueSpanAt(src: string, start: number, max = src.length): Value
   if (blanks() === 0 || !src.startsWith('var', at)) return undefined;
   at += 3;
   if (blanks() === 0) return undefined;
-  let key: string;
-  if (src[at] === '"') {
-    const from = ++at;
-    while (at < max && src[at] !== '"') {
-      const code = src.charCodeAt(at);
-      // Not a |, which would end a pipe table's cell where import writes one
-      if (code < 0x20 || code > 0x7E || code === 0x7C) return undefined;
-      at++;
-    }
-    if (at >= max || at === from) return undefined;
-    key = src.slice(from, at++);
-  } else {
-    const from = at;
-    while (at < max && VALUE_KEY_CHAR_RE.test(src[at])) at++;
-    key = src.slice(from, at);
-    if (!key || key.startsWith('.') || key.endsWith('.')) return undefined;
-  }
+  const from = at;
+  while (at < max && VALUE_KEY_CHAR_RE.test(src[at])) at++;
+  const key = src.slice(from, at);
+  if (!key || key.startsWith('.') || key.endsWith('.')) return undefined;
   const options: Record<string, string> = {};
   for (;;) {
     const gap = blanks();
