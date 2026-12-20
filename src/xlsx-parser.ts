@@ -448,13 +448,15 @@ function numberShape(text: string): string {
   return text.replace(/[\d,]+/g, '9').replace(/(^|[^9])\./g, (_match, before: string) => before + '9.');
 }
 
-/** Whether a number's format shows no 0 before its point, as #.00 shows
- *  0.25 and -0.25 as .25 and -.25, by its section for the number */
+/** Whether a number's format shows no 0 before its point, as #.00 and
+ *  .00 show 0.25 and -0.25 as .25 and -.25, by its section for the number */
 function noIntegerZero(excel: { raw: number; sourceFormat?: string }): boolean {
   if (!excel.sourceFormat) return false;
   const section = stripExcelFormatLiterals(selectExcelFormatSection(excel.sourceFormat, excel.raw));
-  const point = section.indexOf('.');
-  return point >= 0 && /[#?]/.test(section.slice(0, point)) && !section.slice(0, point).includes('0');
+  // Its decimal point, before a digit's placeholder, and nothing before
+  // it that shows a 0, as #.00, ?.00 and .00 do
+  const point = section.search(/\.[0#?]/);
+  return point >= 0 && !/0/.test(section.slice(0, point));
 }
 
 /** Whether a number's format shows it as a fraction, as # ?/? does, by its

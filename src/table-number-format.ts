@@ -352,7 +352,32 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   return output + text.slice(cursor);
 }
 
+/**
+ * A typed cell's text, `display`, with `format` applied (see
+ * formatTypedCellText), but `display` where that loses text its number
+ * format writes literally, as "Fig."0 writes Fig., whose point would read
+ * as part of the number, with a warning.
+ */
 export function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
+  const out = formatTypedCellText(sourceMeta, display, format, warnings);
+  const sourceFormat = sourceMeta?.sourceFormat;
+  const raw = sourceMeta?.rawValue;
+  if (out === display || !sourceFormat || raw === undefined || !/["\\]/.test(sourceFormat)) return out;
+  let from = 0;
+  for (const match of selectExcelFormatSection(sourceFormat, raw).matchAll(/"([^"]*)"|\\(.)/g)) {
+    const literal = match[1] ?? match[2];
+    if (!literal.trim()) continue;
+    const at = out.indexOf(literal, from);
+    if (at < 0) {
+      warnings.push('Numeric table cell left unchanged, as its format\'s text would be lost: ' + display.trim());
+      return display;
+    }
+    from = at + literal.length;
+  }
+  return out;
+}
+
+function formatTypedCellText(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
   const raw = sourceMeta?.rawValue;
   const kind = sourceMeta?.kind;
   if (raw === undefined || !kind) return formatTextCell(display, format, warnings);
