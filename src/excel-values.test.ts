@@ -271,6 +271,10 @@ describe('review fixes', () => {
     expect(shownValue(set, 'x.v', { digits: '3' }).text).toBe('1.005 kg');
     expect(shownValue(set, 'x.w', {}).text).toBe('-');
     expect(shownValue(set, 'x.w', { digits: '2' }).text).toBe('$0.00');
+    const more = book([['S', [['k', 'v', 'w'], ['x', [9.995, '0.00" kg" "net"'], [0, '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)']]]]])('values: w.xlsx');
+    expect(shownValue(more, 'x.v', {}).text).toBe('10.00 kg net');
+    expect(shownValue(more, 'x.v', { digits: '3' })).toEqual({ text: '9.995 kg net' });
+    expect(shownValue(more, 'x.w', { digits: '2' }).warning).toBeUndefined();
   });
 
   test('of two sheets whose names give the same keys, warns and uses the first\'s', () => {

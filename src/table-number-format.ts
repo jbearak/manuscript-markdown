@@ -358,8 +358,9 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
  * its first digit's placeholder and after its last, where `display` has
  * it: each at the same place from the start, or from the end, as the
  * number between them changes. So "Fig."0's Fig. and 0.00" kg"'s kg stay,
- * where a point of its own would read as the number's (Fig12.00). A
- * section with no placeholder, as an accounting zero's "-", has none.
+ * where a point of its own would read as the number's (Fig12.00). Blanks
+ * between literals are theirs. A section with no 0 or # placeholder, as
+ * an accounting zero's "-" or "-"??, has none.
  * Ends' blanks aren't compared, as a value's text is trimmed.
  */
 export function keepsFormatLiterals(display: string, out: string, sourceFormat: string, raw: number): boolean {
@@ -378,10 +379,21 @@ export function keepsFormatLiterals(display: string, out: string, sourceFormat: 
       const close = section.indexOf(']', at);
       at = close < 0 ? section.length : close;
       continue;
-    } else if (c === '0' || c === '#' || c === '?') {
+    } else if (c === '_' || c === '*') {
+      // A width or fill of the next character, which isn't text
+      at++;
+      continue;
+    } else if (c === '0' || c === '#') {
       seen = true;
       after = '';
       continue;
+    } else if (c === '?') {
+      // A digit's place, or with no 0 or # an accounting zero's blanks,
+      // as "-"?? is, which formatting writes as a number
+      after = '';
+      continue;
+    } else if (c === ' ') {
+      literal = ' ';
     } else {
       continue;
     }
