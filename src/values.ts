@@ -57,7 +57,7 @@ export interface Field {
   list?: Field[];
   below?: Field;
   duplicate?: boolean;
-  blank?: boolean;
+  span?: 'lo' | 'hi';
   alias?: boolean;
 }
 export interface ValueRow {
@@ -811,20 +811,6 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   const leaf = (r: number, c: number): Extract<ValueTree, { kind: 'leaf' }> => ({
     kind: 'leaf', ...place(r, c), ...(rows.get(r)!.cells.get(c)?.field ?? { value: { kind: 'missing' } }),
   });
-  // Keep blank-key continuations in order, including standard errors.
-  // Share these between address and key lookups. A gap ends the run.
-  const previous = new Map<number, Field>();
-  let lastRow = -1;
-  for (const r of numbers) {
-    if (lastRow !== r - 1 || text(r, keyColumn)) previous.clear();
-    lastRow = r;
-    for (const [c, cell] of rows.get(r)!.cells) {
-      const above = previous.get(c);
-      if (above) above.below = cell.field;
-      previous.set(c, cell.field);
-    }
-  }
-
   const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
   const originalLast = columns.at(-1) ?? keyColumn;
   let last = originalLast;
@@ -848,12 +834,20 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     const name = fieldName(keyName(text(start, c)));
     return name.interval || name.words.at(-1) === 'conf';
   };
-  if (last > keyColumn && spans(last) && stats.some(r => text(r, last + 1))) last++;
+  if (last > keyColumn && spans(last) && stats.some(r => rows.get(r)!.cells.has(last + 1))) last++;
+  // A spanning header assigns both roles to whole columns, even on
+  // rows with an absent or unreadable partner. Keep the role on the
+  // cell so aliases, addresses and row shorthands agree.
+  const span = new Map<number, 'lo' | 'hi'>();
   const named: { c: number; name: string; variable: string; equation?: string; blank: boolean }[] = [];
   const counts = new Map<string, number>();
   for (let c = keyColumn + 1; c <= last; c++) {
     const raw = text(start, c);
-    const blank = !raw && !!spans(c - 1);
+    if (c > keyColumn + 1 && !span.has(c - 1) && (!raw || /^interval\b/i.test(raw)) && spans(c - 1)) {
+      span.set(c - 1, 'lo');
+      span.set(c, 'hi');
+    }
+    const blank = !raw && span.has(c);
     const name = raw || (blank ? '_' + columnLetters(c) : blankName(c));
     const equation = twoLevels ? text(header, c) : colon && raw ? name.split(':')[0] : undefined;
     const variable = !twoLevels && colon && raw ? name.slice(name.indexOf(':') + 1) : name;
@@ -861,6 +855,21 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     counts.set(safe, (counts.get(safe) ?? 0) + 1);
     named.push({ c, name, variable, equation, blank });
   }
+  // Keep blank-key continuations in order, including standard errors.
+  // Share these between address and key lookups. A gap ends the run.
+  const previous = new Map<number, Field>();
+  let lastRow = -1;
+  for (const r of numbers) {
+    if (lastRow !== r - 1 || text(r, keyColumn)) previous.clear();
+    lastRow = r;
+    for (const [c, cell] of rows.get(r)!.cells) {
+      if (r > start && span.has(c)) cell.field.span = span.get(c);
+      const above = previous.get(c);
+      if (above) above.below = cell.field;
+      previous.set(c, cell.field);
+    }
+  }
+
   // Preserve the original header names and one-column shorthand. The
   // second header and spanned blank names add aliases only in free slots.
   const original = named.map(({ c }) => text(header, c) || blankName(c));
@@ -875,7 +884,6 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
         budget.left--;
       } else if (!text(r, c)) continue;
       const item = leaf(r, c);
-      if (blank) item.blank = true;
       if (c <= originalLast) cells.push([original[c - keyColumn - 1], item]);
       if ((blank || twoLevels) && !taken.has(keyName(name))) cells.push([name, { ...item, alias: true }]);
       if (transpose) {

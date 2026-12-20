@@ -41,6 +41,7 @@ function candidate(name: string, field: Field): Candidate {
   const { value, date, list } = field;
   const numeric = date ? undefined : numberPart(value);
   let parsed: ParsedCell = {};
+  if (field.span) return { ...fieldName(name), span: field.span, field, parsed, numeric };
   if (list) {
     const [lo, hi] = list.map(item => numberPart(item.value));
     if (lo && hi) {
@@ -51,7 +52,7 @@ function candidate(name: string, field: Field): Candidate {
   } else if (date) parsed = { error: 'A date or time cannot supply an estimate or bounds.' };
   else if (value.kind === 'string') parsed = parseValueCell(value.text);
   else if (numeric) parsed = { est: numeric };
-  return { ...fieldName(name), blank: field.blank, field, parsed, numeric };
+  return { ...fieldName(name), field, parsed, numeric };
 }
 
 function interval(from: Candidate): Bounds | undefined {
@@ -260,8 +261,7 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
       if (named.length) chosen = chooseEstimate(named, bounds);
       else if (isScale(qualifier)) chosen = 'These bounds name ' + qualifier + ', which is missing. Choose with est=.';
     }
-    // A sparse two-column header can make the plain row key an alias
-    // for the first cell of a spanned interval, already used as a bound.
+    // A mapped bound may also be the plain row shorthand.
     const pair = search.bounds;
     const isBound = pair && (own?.field.value === pair.lo.from.field.value || own?.field.value === pair.hi.from.field.value);
     chosen ??= chooseEstimate(estimates, bounds) ?? (isBound ? undefined : own);

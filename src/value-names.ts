@@ -29,7 +29,7 @@ export interface FieldName {
   level?: number;
   interval?: string;
   qualifier: string;
-  blank?: boolean;
+  span?: 'lo' | 'hi';
 }
 
 export function fieldName(name: string): FieldName {
@@ -128,7 +128,7 @@ export function* pairs<T extends FieldName>(fields: T[]): Generator<PairGroup<T>
   for (const [at, low] of fields.entries()) {
     const { words } = low;
     const next = fields[at + 1];
-    if (next && (low.interval || words.at(-1) === 'conf') && (next.blank || next.words[0] === 'interval')) {
+    if (low.span === 'lo' && next?.span === 'hi') {
       yield { low, highs: [next], rank: 1, qualifier: low.qualifier, level: low.level };
     }
     for (const [i, w] of words.entries()) {

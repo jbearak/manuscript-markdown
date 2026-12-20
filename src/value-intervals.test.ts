@@ -463,6 +463,26 @@ describe('formatted value provenance', () => {
 });
 
 describe('additive table layouts', () => {
+  test.each(['NA', '', 'Inf'])('a spanned header reserves both bounds even when the upper cell is "%s"', upper => {
+    const set = csv('term,95% CI\nbmi,3,4\nage,1,' + upper);
+    expect(shownValue(set, 'age', {})).toEqual({ text: '1' });
+    expect(show(set, 'bmi', 'ci')).toEqual({ text: '3 to 4' });
+    expect(show(set, 'age', 'est')).toEqual({ warning: expect.stringContaining('No estimate') });
+  });
+
+  test('spanned bounds stay bounds through field names, aliases, addresses and mappings', () => {
+    for (const [header, low, high] of [['95% CI,', '95__CI', '_C'], ['[95% Conf.,Interval]', '_95__Conf_', 'Interval_']]) {
+      const set = csv('term,' + header + '\nage,1,3');
+      for (const name of [low, high]) {
+        expect(show(set, 'age.' + name, 'est').warning).toContain('No estimate');
+        expect(show(set, 'age', 'est', { est: name }).warning).toContain('No estimate');
+      }
+      for (const address of ['B2', 'C2']) {
+        expect(shownValue(set, address, { format: 'est' }, 'cell').warning).toContain('No estimate');
+      }
+    }
+  });
+
   test.each(['CSV', 'XLSX'])('%s keeps a spanned bound as a plain shorthand only', kind => {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['term', '95% CI'], ['age', 1, 3]]), 'Results');
