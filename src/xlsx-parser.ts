@@ -462,13 +462,24 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   // a %, a thousandth for each comma after its last place, or a scientific
   // number's mantissa, as Excel rounds, where SheetJS rounds the binary number
   let fixed: string | undefined;
+  let scaled: { mantissa: string; exponent: number } | undefined;
   if (digits !== undefined && value !== 0) {
     if (scientific) {
-      const exponent = Math.floor(Math.log10(Math.abs(value)));
-      let mantissa = roundedDecimal(Number((value / 10 ** exponent).toPrecision(15)).toString(), digits);
-      let shift = exponent;
-      if (Math.abs(Number(mantissa)) >= 10) { shift++; mantissa = roundedDecimal(Number((value / 10 ** shift).toPrecision(15)).toString(), digits); }
-      if (integerPlaces(section) === 1) value = Number(mantissa + 'e' + shift);
+      // The exponent as Excel picks it: with k places before the point, a
+      // multiple of k where they're #, as ##0.0E+0 shows 1.6E+3 as 1.6E+3,
+      // or the mantissa's k digits where they're 0, as 00.0E+0 shows 15.7E+2
+      const places = Math.max(1, integerPlaces(section));
+      const engineering = section.some(token => token.type === 'place' && token.text !== '0' && section.indexOf(token) < section.findIndex(t => t.type === 'point' || t.type === 'exponent'));
+      const step = engineering ? places : 1;
+      const exponentOf = (magnitude: number) => engineering ? Math.floor(magnitude / step) * step : magnitude - (places - 1);
+      let shift = exponentOf(Math.floor(Math.log10(Math.abs(value))));
+      let mantissa = roundedDecimal(Number((value / 10 ** shift).toPrecision(15)).toString(), digits);
+      if (Math.abs(Number(mantissa)) >= 10 ** (engineering ? step : places)) {
+        shift += step;
+        mantissa = roundedDecimal(Number((value / 10 ** shift).toPrecision(15)).toString(), digits);
+      }
+      value = Number(mantissa + 'e' + shift);
+      scaled = { mantissa: mantissa.replace(/^-/, ''), exponent: shift };
     } else {
       const scale = scaleOf(section);
       fixed = roundedDecimal(Number((value * scale).toPrecision(15)).toString(), digits);
@@ -489,30 +500,52 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   } catch {
     return undefined;
   }
-  // SheetJS writes a fixed number past its range with JavaScript's exponent,
-  // as 1e-8.00000000, which is written from the decimal rounded in its place
-  if (fixed !== undefined && /\de[+-]?\d/.test(out)) {
-    out = out.replace(/\d[\d.,]*e[+-]?\d+(?:\.\d*)?/, run => (fixed!.startsWith('-') ? fixed!.slice(1) : fixed!).replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
+  // The number's digits from the decimal rounded, where its places after
+  // the point are all 0, as a binary number past 15 digits can't hold them,
+  // and SheetJS writes one past its range with JavaScript's exponent, as
+  // 1e-8.00000000; or where it writes that exponent anyway
+  if (fixed !== undefined && (allZeroDecimals(section) || /\de,?[+-]?\d/.test(out))) {
+    const digitsText = fixed.startsWith('-') ? fixed.slice(1) : fixed;
+    out = out.replace(/\d[\d.,]*(?:e,?[+-]?\d+(?:\.\d*)?)?|\.\d+/, run => digitsText.replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
   }
-  // A scientific mantissa without digits, which SheetJS writes with some
-  if (scientific && digits === 0) out = out.replace(/(\d)\.\d+(?=[Ee][+-])/, (_match, digit: string) => digit);
+  // A scientific number's mantissa and exponent as rounded here, as SheetJS
+  // writes some mantissas with other digits, as 0E+00 as 1.2E+03, and
+  // ##0.00E+0 as 1.24E+4, not 12.35E+3
+  if (scaled) {
+    const at = section.findIndex(token => token.type === 'exponent');
+    let places = 0;
+    for (let next = at + 1; next < section.length && section[next].type === 'place'; next++) places++;
+    const marker = section[at].text;
+    const exponent = (scaled.exponent < 0 ? '-' : marker[1] === '+' ? '+' : '') + String(Math.abs(scaled.exponent)).padStart(places, '0');
+    out = out.replace(/\d[\d.,]*[Ee][+-]?\d+/, scaled.mantissa + marker[0] + exponent);
+  }
   // No 0 before the point where the format shows none, as #.00 and ?.00
   // show .15, which SheetJS writes as 0.15 for ? and -0.15 for a negative
-  if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|[^\d-])0(?=\.)/, (_match, before: string) => before);
+  if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|\D)0(?=\.)/, (_match, before: string) => before);
   // The number's decimal mark and grouping, where they're set: its first run
   // of digits, which the literal text, masked, can't be part of
   if (options.decimalMark !== undefined || options.grouping !== undefined) {
-    const run = /\d[\d,]*(?:\.\d+)?/.exec(out);
+    const run = /\d[\d,]*(?:\.\d+)?|\.\d+/.exec(out);
     if (run) {
       const [integer, fraction = ''] = run[0].split('.');
-      const group = options.grouping ?? (integer.includes(',') ? ',' : '');
+      // A format's own groups, where grouping isn't set, as a period where the
+      // mark is a comma, as 1.234,50 is written
+      const group = options.grouping ?? (integer.includes(',') ? (options.decimalMark === ',' ? '.' : ',') : '');
       const mark = options.decimalMark ?? '.';
       if (fraction && group && group === mark) return undefined;
       const text = grouped(integer.replace(/,/g, ''), group) + (run[0].includes('.') ? mark + fraction : '');
       out = out.slice(0, run.index) + text + out.slice(run.index + run[0].length);
     }
   }
-  return out.replace(/[-]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c).trim();
+  return out.replace(/[\uE000-\uF8FF]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c).trim();
+}
+
+/** Whether a section's places after its point are all 0, as 0.00 */
+function allZeroDecimals(tokens: FormatToken[]): boolean {
+  const point = tokens.findIndex(token => token.type === 'point');
+  if (point < 0) return true;
+  for (let at = point + 1; at < tokens.length && tokens[at].type === 'place'; at++) if (tokens[at].text !== '0') return false;
+  return true;
 }
 
 /** Digits in groups of three, joined by `mark` */
@@ -582,6 +615,13 @@ function formatTokens(format: string, semicolons = false): FormatToken[] {
  *  one, the third for zero, where there are, or one a condition, as [<5],
  *  picks */
 function activeSectionIndex(sections: FormatToken[][], raw: number): number {
+  // By its sign, unless a section has a condition, as two sections the same
+  // can't be told apart by their text
+  if (!sections.some(tokens => tokens.some(token => token.type === 'other' && /^\[[<>=]/.test(token.text)))) {
+    if (raw > 0 || Number.isNaN(raw)) return 0;
+    if (raw < 0) return sections.length >= 2 ? 1 : 0;
+    return sections.length >= 3 ? 2 : 0;
+  }
   const text = sections.map(tokens => tokens.map(token => token.text).join('')).join(';');
   const chosen = selectExcelFormatSection(text, raw);
   const index = sections.findIndex(tokens => tokens.map(token => token.text).join('') === chosen);

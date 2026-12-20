@@ -362,7 +362,19 @@ describe('excelText', () => {
     expect(one(1234.2, '#,##0.00', 'value-digit-grouping: none\n').text).toBe('1234.20');
   });
 
-  test('shows Excel\'s text, with a warning, where its grouping would be the decimal mark', () => {
-    expect(one(1234.2, '#,##0.00', 'value-decimal-mark: comma\n')).toEqual({ text: '1,234.20', warning: 'Its number format can\'t show it so, as a fraction can\'t show digits, or its grouping would be the decimal mark, so it shows as Excel shows it.' });
+  test('groups with a period where the decimal mark is a comma and grouping isn\'t set', () => {
+    expect(one(1234.2, '#,##0.00', 'value-decimal-mark: comma\n')).toEqual({ text: '1.234,20' });
+  });
+
+  test.each([
+    [-3.14, '0.00;0.00', {}, '3.14'],
+    [0.1451, '#.0000', {}, ',1451'],
+    [1567, '##0.0E+0', { digits: '0' }, '2E+3'],
+    [12345, '##0.0E+0', { digits: '2' }, '12.35E+3'],
+    [0.145, '0.00%', { digits: '15' }, '14.500000000000000%'],
+    [1e24, '#,##0.00', {}, '1,000,000,000,000,000,000,000,000.00'],
+  ])('writes %p in %s with %p as %s', (raw, format, options, shown) => {
+    const front = format === '#.0000' ? 'value-decimal-mark: comma\nvalue-digit-grouping: period\n' : '';
+    expect(one(raw, format, front, options as Record<string, string>).text).toBe(shown);
   });
 });
