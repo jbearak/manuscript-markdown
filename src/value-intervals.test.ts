@@ -372,3 +372,52 @@ describe('source and ambiguity safeguards', () => {
     expect(findValueProblems('---\ntitle: Other\nauthor: Me\n---\n', set, [], true)).toEqual([]);
   });
 });
+
+describe('formatted value provenance', () => {
+  test('an estimate takes siblings only from its own parent', () => {
+    const set = read('r.json', '{"age":{"estimate":2,"lo":1,"hi":3},"age.estimate":{"lo":0,"hi":4}}');
+    expect(show(set, 'age.estimate')).toEqual({ text: '2 (1 to 3)' });
+    const unrelated = read('r.json', '{"age":{"x":2},"age.x":{"lo":0,"hi":4}}');
+    expect(show(unrelated, 'age.x').text).toBeUndefined();
+  });
+
+  test('the first file wins for formatting across scalar and row keys', () => {
+    const files = resolver({ 'a.json': '{"age":"5 (3 to 6)"}', 'b.json': '{"age":{"estimate":100,"lo":90,"hi":110}}' });
+    for (const [order, expected] of [['a.json, b.json', '5 (3 to 6)'], ['b.json, a.json', '100 (90 to 110)']]) {
+      const set = readValues('---\nvalues: [' + order + ']\n---\n', documentPath, files);
+      expect(shownValue(set, 'age', {}).text).toBe('5 (3 to 6)');
+      expect(show(set).text).toBe(expected);
+      expect(set.warnings.join(' ')).toContain('Value `age`');
+    }
+  });
+
+  test('a column and a row in different files warn and keep the first', () => {
+    const files = resolver({ 'rt.csv': ',age,_cons\nb,0.21,1.5\nll,0.15,1.1\nul,0.27,1.9', 'r.json': '{"age":{"estimate":9,"lo":8,"hi":10}}' });
+    const set = readValues('---\nvalues: [rt.csv, r.json]\n---\n', documentPath, files);
+    expect(show(set).text).toBe('0.21 (0.15 to 0.27)');
+    expect(set.warnings.join(' ')).toMatch(/Value `age`.*r.json.*rt.csv/);
+  });
+
+  test('missing explicit mappings fail even for unused parts', () => {
+    const set = csv('term,estimate,OR (95% CI)\nage,0.2,1.2 (1.1 to 1.4)', '\nvalue-format-note: "{estimate}"');
+    for (const format of ['est', 'ci', 'note']) {
+      const result = show(set, 'age', format, format === 'ci' ? { est: 'typo' } : { ci: 'typo' });
+      expect(result.text).toBeUndefined();
+      expect(result.warning).toContain('typo');
+    }
+  });
+
+  test('positive scale qualifiers cannot select exp(-coef)', () => {
+    const set = csv('term,exp(-coef),exp(coef) lower 95%,exp(coef) upper 95%\nage,0.8,0.5,1.5');
+    expect(show(set).text).toBeUndefined();
+    expect(show(set).warning).toContain('est=');
+    expect(show(set, 'age', 'est-ci', { est: 'exp_-coef_' }).text).toBe('0.8 (0.5 to 1.5)');
+  });
+
+  test('repeated placeholders cannot expand past the text budget', () => {
+    const set = json({ note: 'x'.repeat(1_048_576) }, '\nvalue-format-big: "' + '{note}'.repeat(512) + '"');
+    const result = show(set, 'age', 'big');
+    expect(result.text === undefined).toBe(true);
+    expect(result.warning).toContain('MB');
+  });
+});

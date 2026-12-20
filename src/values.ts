@@ -13,7 +13,7 @@
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { templatesOf, type Template } from './value-templates';
-import { formattedValue, type ResolvedValue } from './value-intervals';
+import { formattedValue, rowFor, type ResolvedValue } from './value-intervals';
 import { fieldName, pairs } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
@@ -265,20 +265,29 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     for (const [part, name] of Object.entries(defaults)) {
       if (name && ![...read.rows.values()].some(row => row.fields.has(name))) issue(file.path + ' has no field for ' + part + '=' + name + '.');
     }
+    // A format uses the first file supplying the key in either view.
+    // Keep the plain scalar index independent, as before formats existed.
+    const duplicate = (key: string, earlier: string) => {
+      set.warnings.push('Value `' + key + '` in ' + file.path + ' is already given by ' + earlier + ', which is used.');
+    };
     for (const [key, row] of read.rows) {
       const full = fullKey(key);
-      if (!set.rows.has(full)) set.rows.set(full, { ...row, file: absolute, defaults });
+      const earlier = set.rows.get(full) ?? set.entries.get(full);
+      if (!earlier) set.rows.set(full, { ...row, file: absolute, defaults });
+      else if (!read.values.has(key) || !set.values.has(full)) duplicate(full, earlier.file);
     }
     for (const [key, field] of read.fields) {
       const full = fullKey(key);
-      if (set.entries.has(full)) continue;
+      const earlier = set.rows.get(full);
+      if (earlier && !read.rows.has(key) && !set.entries.has(full)) duplicate(full, earlier.file);
+      if (set.entries.has(full) || earlier && earlier.defaults !== defaults) continue;
       const member = read.members.get(key);
       set.entries.set(full, { field, file: absolute, parent: member && fullKey(member.parent), name: member?.name });
     }
     for (const [key, entry] of read.values) {
       const full = file.prefix ? file.prefix + '.' + key : key;
       if (set.values.has(full)) {
-        set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
+        duplicate(full, set.sources.get(full)!.file);
         continue;
       }
       set.values.set(full, entry.value);
@@ -606,7 +615,8 @@ export function shownValue(set: ValueSet | undefined, key: string, options: Reco
 export function resolveValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): ResolvedValue {
   const row = shortcode === 'var' ? set?.rows.get(key) : undefined;
   const entry = shortcode === 'var' ? set?.entries.get(key) : undefined;
-  const source = row && options.format ? { file: row.file, line: row.line, cell: row.cell }
+  const direct = row && options.format && rowFor(set!, key) === row;
+  const source = direct ? { file: row.file, line: row.line, cell: row.cell }
     : valueSourceOf(set, key, shortcode) ?? (entry && { file: entry.file, line: entry.field.line });
   const result: ResolvedValue = { source, warnings: [], parts: new Map() };
   const template = set?.templates.get(options.format);
