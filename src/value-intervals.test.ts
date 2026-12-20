@@ -463,6 +463,27 @@ describe('formatted value provenance', () => {
 });
 
 describe('additive table layouts', () => {
+  test.each(['CSV', 'XLSX'])('%s keeps a spanned bound as a plain shorthand only', kind => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['term', '95% CI'], ['age', 1, 3]]), 'Results');
+    const set = kind === 'CSV' ? csv('term,95% CI\nage,1,3')
+      : read('r.xlsx', new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
+    expect(shownValue(set, 'age', {})).toEqual({ text: '1' });
+    expect(show(set, 'age', 'ci')).toEqual({ text: '1 to 3' });
+    for (const format of ['est-ci', 'est']) {
+      const result = show(set, 'age', format);
+      expect(result.text).toBeUndefined();
+      expect(result.warning).toContain('No estimate');
+    }
+  });
+
+  test('a sparse spanned header adds no key for an absent cell', () => {
+    const set = csv('term,95% CI\nage,1,3\nage._C,9');
+    expect(shownValue(set, 'age._C', {})).toEqual({ text: '9' });
+    expect(set.values.has('age._C._C')).toBe(false);
+    expect(show(set, 'age', 'ci')).toEqual({ text: '1 to 3' });
+  });
+
   test('spanned headers keep numbered blanks and the single-column value', () => {
     const blank = csv('term,95% CI,\nage,1,3');
     expect(shownValue(blank, 'age.2', {}).text).toBe('3');

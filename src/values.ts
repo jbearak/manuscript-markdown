@@ -866,7 +866,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
       if (c <= originalLast) {
         if (budget.left === 0) { budget.over = true; break; }
         budget.left--;
-      }
+      } else if (!text(r, c)) continue;
       const item = leaf(r, c);
       if (blank) item.blank = true;
       if (c <= originalLast) cells.push([original[c - keyColumn - 1], item]);

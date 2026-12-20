@@ -243,7 +243,10 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
       if (named.length) chosen = chooseEstimate(named, bounds);
       else if (isScale(qualifier)) chosen = 'These bounds name ' + qualifier + ', which is missing. Choose with est=.';
     }
-    chosen ??= chooseEstimate(estimates, bounds) ?? own;
+    // A sparse two-column header can make the plain row key an alias
+    // for the first cell of a spanned interval, already used as a bound.
+    const isBound = bounds && (own?.field.value === bounds.lo.from.field.value || own?.field.value === bounds.hi.from.field.value);
+    chosen ??= chooseEstimate(estimates, bounds) ?? (isBound ? undefined : own);
   }
   const selected = typeof chosen === 'object' ? chosen : undefined;
   if (!bounds && !explicit && !search.ambiguous && !search.bounds) {
