@@ -99,7 +99,7 @@ export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } 
         for (const [name] of kept) given.add(name);
         for (const entry of kept) entries.push(entry);
       }
-      return { kind: 'object', entries };
+      return { kind: 'object', entries, line: keyLine };
     }
     if (isSeq(node)) return { kind: 'array', items: node.items.map(item => visit(item, depth + 1, line)) };
     // A plain scalar with a tag, as `!!str 123`, is its text

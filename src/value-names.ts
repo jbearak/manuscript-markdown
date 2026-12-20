@@ -1,0 +1,117 @@
+// Compare words, not substrings. In particular "lower" in HRLowerCL
+// pairs with "upper" at the same position and leaves HR as the scale.
+const estimates = ('estimate est coefficient coefficients coef expcoef expb or aor hr ahr rr arr irr ratio rate ' +
+  'emmean lsmean response prob fit pred predicted surv margin dydx difference effect value b beta rrr mean median').split(' ');
+for (const name of ('stdcoefficient stdmedian cohensd cohensw hedgesg glassdelta eta2 eta2partial eta2generalized ' +
+  'omega2 omega2partial epsilon2 cramersv phi r rho').split(' ')) estimates.push(name, name + 'adjusted');
+
+function canonical(name: string): string {
+  return name.replace(/^(a|adjusted)?(oddsratioest|oddsratio|or|hazardratio|hazratio|hr|riskratio|rr)$/,
+    (_, adjusted, ratio) => (adjusted ? 'a' : '') + ({ o: 'or', h: 'hr', r: 'rr' } as Record<string, string>)[ratio[0]]);
+}
+
+export function levelOf(n: number): number | undefined {
+  if (n >= 50 && n <= 99.9) return n;
+  if (n >= .5 && n <= .999) return Number((100 * n).toFixed(10));
+}
+
+const intervalWord = /^(?:conf|ci|cl|cri|hdi|eti)$/;
+const discard = /^(?:confidence|interval|bound|for|of|confint|iqr|range|ui|pi)$/;
+function remainder(words: string[]): string {
+  return canonical(words.filter(w => !intervalWord.test(w) && !discard.test(w) && !levelOf(Number(w))).join(''));
+}
+
+export interface FieldName {
+  name: string;
+  words: string[];
+  scale: string;
+  order: number;
+  level?: number;
+  interval?: string;
+  qualifier: string;
+}
+
+export function fieldName(name: string): FieldName {
+  const raw = name.match(/\d+(?:\.\d+)?|\.\d+|[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
+  const words: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    let w = raw[i].toLowerCase();
+    if (/^[a-z]$/.test(w)) {
+      while (/^[A-Za-z]$/.test(raw[i + 1] ?? '')) w += raw[++i].toLowerCase();
+    }
+    // CrI and HDI, or SPSS's C.I.for (the I is a separate word).
+    if (intervalWord.test(w + raw[i + 1]?.toLowerCase())) w += raw[++i].toLowerCase();
+    words.push(w);
+  }
+  const scale = canonical(words.join(''));
+  const order = /.-[a-z]/i.test(name) ? -1 : words.at(-1) === 'trend' ? estimates.length : estimates.indexOf(scale);
+  const level = words.map(w => levelOf(Number(w))).find(n => n !== undefined);
+  const rest = words.filter(w => !levelOf(Number(w)));
+  const last = rest.at(-1) ?? '';
+  const interval = /^(ci|cri|hdi|iqr|interval|range)$/.test(last) || level && /^(ui|pi)$/.test(last)
+    || /^(confint|confidenceinterval)$/.test(rest.join('')) ? last : undefined;
+  return { name, words, scale, order, level, interval, qualifier: remainder(words) };
+}
+
+export function isScale(name: string): boolean {
+  return estimates.includes(name) || name.endsWith('trend');
+}
+
+const opposites = new Map(Object.entries({
+  lo: 'hi', low: 'high', lower: 'upper', l: 'u', ll: 'ul', lb: 'ub', lwr: 'upr',
+  min: 'max', lcl: 'ucl', lci: 'uci', llci: 'ulci',
+}));
+
+export interface Pair<T> {
+  low: T;
+  high: T;
+  rank: number;
+  qualifier: string;
+  level?: number;
+}
+
+// Look up each possible partner in an index. A wide table can have
+// thousands of columns, almost none of which can start a pair.
+export function* pairs<T extends FieldName>(fields: T[], estimate?: string): Generator<Pair<T>> {
+  const index = new Map<string, T[]>();
+  const signature = (words: string[]) => words.map(w => /^\d|^\./.test(w) ? String(Number(w)) : w).join(' ');
+  for (const field of fields) {
+    const key = signature(field.words);
+    const group = index.get(key) ?? [];
+    group.push(field);
+    index.set(key, group);
+  }
+  for (const [at, low] of fields.entries()) {
+    const { words } = low;
+    const next = fields[at + 1];
+    if (next && (low.interval || words.at(-1) === 'conf') && (/^_[A-Z]+$/.test(next.name) || next.words[0] === 'interval')) {
+      yield { low, high: next, rank: 1, qualifier: low.qualifier, level: low.level };
+    }
+    for (const [i, w] of words.entries()) {
+      const partner = opposites.get(w);
+      const n = Number(w);
+      if (!partner && !(n >= 0 && n < 25)) continue;
+      const other = words.filter((_, j) => j !== i);
+      const qualifier = remainder(other);
+      const lookup = (opposite: string) => {
+        const wanted = words.slice();
+        wanted[i] = opposite;
+        return index.get(signature(wanted)) ?? [];
+      };
+      if (partner) {
+        if (w === 'min' && !low.level) continue;
+        const rank = low.level || other.some(word => intervalWord.test(word)) || /^(lcl|lci|llci)$/.test(w) ? 1 : 3;
+        if (rank === 3 && qualifier && (qualifier !== estimate || qualifier === 'predicted')) continue;
+        for (const high of lookup(partner)) yield { low, high, qualifier, rank, level: low.level };
+      } else if (n === 0) {
+        if (low.name === '0') for (const high of lookup('1')) if (high.name === '1') yield { low, high, qualifier, rank: 2 };
+      } else {
+        for (const total of n < .25 ? [1, 100] : [100]) {
+          const complement = (total - n).toFixed(12);
+          const level = Number((100 - 200 * n / total).toFixed(10));
+          for (const high of lookup(complement)) yield { low, high, qualifier, rank: 2, level };
+        }
+      }
+    }
+  }
+}

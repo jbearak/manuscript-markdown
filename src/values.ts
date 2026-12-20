@@ -12,6 +12,8 @@
 // none, for its first sheet. A table's cells are also read by address, as
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
+import { fieldName, pairs } from './value-names';
+import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
 import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
@@ -44,14 +46,38 @@ export interface ValueSource { file: string; line: number; cell?: string }
  *  groups of three digits, where they're set and not `source` */
 export interface ValueFormat { digits?: number; decimalMark?: string; grouping?: string }
 
+export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string }
+export interface Field {
+  line: number;
+  cell?: string;
+  value: Value;
+  date?: boolean;
+  list?: Field[];
+  below?: Field[];
+  duplicate?: boolean;
+  blank?: boolean;
+}
+export interface ValueRow {
+  line: number;
+  cell?: string;
+  fields: Map<string, Field>;
+  column?: boolean;
+}
+export interface LoadedRow extends ValueRow { file: string; defaults: Mapping }
+interface IndexedField { field: Field; file: string; parent?: string; name?: string }
+export interface ValueIssue { line: number; message: string; fix?: string }
+
 export interface ValueSet {
+  rows: Map<string, LoadedRow>;
+  entries: Map<string, IndexedField>;
+  issues: ValueIssue[];
   values: Map<string, Value>;
   /** Each table's cells, by `{{< cell >}}`'s key lowercased, as Excel reads
    *  addresses and sheet names without regard to case: the sheet's name,
    *  a dot and the address, as `results.b2`, or the address alone in a CSV
    *  or TSV file or a workbook's first sheet, after the file's prefix,
    *  with the key as the file writes it, as `Results.B2` */
-  cells: Map<string, { key: string; value: Value; source: ValueSource }>;
+  cells: Map<string, { key: string; value: Value; source: ValueSource; field: Field; prefix: string }>;
   format: ValueFormat;
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
@@ -61,7 +87,7 @@ export interface ValueSet {
 
 /** A file frontmatter lists, with its options: `prefix=`, and
  *  `header-row=`, a table's row of column names, as written */
-export interface ValueFile { path: string; prefix?: string; headerRow?: string; line: number }
+export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number }
 
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
@@ -160,6 +186,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     const option = /^([\w-]+)=(\S+)$/.exec(word);
     if (option?.[1] === 'prefix') file.prefix = option[2];
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
+    else if (option && /^(est|lo|hi|ci)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
 }
@@ -168,7 +195,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
  *  `resolver` relative to `documentPath`. Of two files, or two places in
  *  one, that give a key, the first is kept, with a warning. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
-  const set: ValueSet = { values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: new Map(), entries: new Map(), issues: [], values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
   readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
@@ -217,6 +244,30 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       continue;
     }
     for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
+    const fullKey = (key: string) => file.prefix ? file.prefix + '.' + key : key;
+    const defaults: Mapping = { est: file.est, lo: file.lo, hi: file.hi, ci: file.ci };
+    const issue = (message: string) => {
+      set.issues.push({ line: file.line, message });
+      set.warnings.push(message);
+    };
+    if (!!file.lo !== !!file.hi) {
+      issue(file.path + ' needs lo= and hi= together. The incomplete mapping is ignored.');
+      delete defaults.lo;
+      delete defaults.hi;
+    }
+    for (const [part, name] of Object.entries(defaults)) {
+      if (name && ![...read.rows.values()].some(row => row.fields.has(name))) issue(file.path + ' has no field for ' + part + '=' + name + '.');
+    }
+    for (const [key, row] of read.rows) {
+      const full = fullKey(key);
+      if (!set.rows.has(full)) set.rows.set(full, { ...row, file: absolute, defaults });
+    }
+    for (const [key, field] of read.fields) {
+      const full = fullKey(key);
+      if (set.entries.has(full)) continue;
+      const member = read.members.get(key);
+      set.entries.set(full, { field, file: absolute, parent: member && fullKey(member.parent), name: member?.name });
+    }
     for (const [key, entry] of read.values) {
       const full = file.prefix ? file.prefix + '.' + key : key;
       if (set.values.has(full)) {
@@ -237,7 +288,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
         clash ??= had.source.file;
         continue;
       }
-      set.cells.set(lower, { key, value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
+      set.cells.set(lower, { key, field: entry, prefix: file.prefix ? file.prefix + '.' : '', value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
     }
     if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
   }
@@ -319,9 +370,9 @@ function valueReaderFor(path: string): ValueReader | undefined {
 /** A file's values before their keys are joined: an object's names, an
  *  array's elements, or a value with the line it's on */
 export type ValueTree =
-  | { kind: 'object'; entries: [string, ValueTree][] }
+  | { kind: 'object'; entries: [string, ValueTree][]; line?: number; cell?: string; column?: boolean; container?: boolean }
   | { kind: 'array'; items: ValueTree[] }
-  | { kind: 'leaf'; value: Value; line: number; cell?: string };
+  | ({ kind: 'leaf' } & Field);
 
 /** The most a file's objects and arrays may nest, past which reading one
  *  stops with an error, not the stack's */
@@ -332,9 +383,12 @@ export const MAX_VALUE_DEPTH = 256;
  *  address (see ValueSet.cells), each with its line, or a workbook's its
  *  cell, as `Results!B2` */
 export interface FlatValues {
-  values: Map<string, { value: Value; line: number; cell?: string }>;
+  values: Map<string, Field>;
+  fields: Map<string, Field>;
+  rows: Map<string, ValueRow>;
+  members: Map<string, { parent: string; name: string }>;
   warnings: string[];
-  cells?: Map<string, { value: Value; line: number; cell?: string }>;
+  cells?: Map<string, Field>;
 }
 
 /**
@@ -347,7 +401,21 @@ export interface FlatValues {
  * Visits each node once.
  */
 export function flattenTree(tree: ValueTree): FlatValues {
-  const values = new Map<string, { value: Value; line: number; cell?: string }>();
+  const values = new Map<string, Field>();
+  const rows = new Map<string, ValueRow>();
+  const fields = new Map<string, Field>();
+  const members: FlatValues['members'] = new Map();
+  function fieldOf(node: ValueTree): Field | undefined {
+    if (node.kind === 'leaf') {
+      const { kind: _kind, ...field } = node;
+      return field;
+    }
+    if (node.kind !== 'array') return;
+    if (node.items.length === 1) return fieldOf(node.items[0]);
+    if (node.items.length !== 2 || !node.items.every(item => item.kind === 'leaf')) return;
+    const list = node.items as Field[];
+    return { line: list[0].line, value: { kind: 'missing' }, list };
+  }
   const warnings: string[] = [];
   const join = (key: string, name: string) => {
     const safe = keyName(name);
@@ -361,18 +429,42 @@ export function flattenTree(tree: ValueTree): FlatValues {
         warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
           ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
       } else {
-        values.set(key, { value: node.value, line: node.line, ...(node.cell !== undefined ? { cell: node.cell } : {}) });
+        const field = fieldOf(node)!;
+        values.set(key, field);
+        if (!fields.has(key)) fields.set(key, field);
       }
     } else if (node.kind === 'object') {
-      for (const [name, child] of node.entries) visit(child, join(key, name));
+      // Only direct members belong to this row. Never reconstruct it by
+      // scanning dotted keys, which can also name another row or file.
+      const index = new Map<string, Field>();
+      for (const [name, child] of node.entries) {
+        const full = join(key, name);
+        if (key && !node.container) {
+          const safe = keyName(name);
+          const field = fieldOf(child);
+          if (field) {
+            const previous = index.get(safe);
+            if (previous) previous.duplicate = true;
+            else index.set(safe, field);
+            if (!node.column && !fields.has(full)) members.set(full, { parent: key, name: safe });
+          }
+        }
+        if (!node.column) visit(child, full);
+      }
+      if (key && index.size && (!rows.has(key) || rows.get(key)?.column && !node.column)) {
+        const first = index.values().next().value!;
+        rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
+      }
     } else if (node.items.length === 1) {
       visit(node.items[0], key);
     } else {
+      const list = fieldOf(node);
+      if (key && list && !fields.has(key)) fields.set(key, list);
       node.items.forEach((child, index) => visit(child, join(key, String(index))));
     }
   };
   visit(tree, '');
-  return { values, warnings };
+  return { values, warnings, rows, fields, members };
 }
 
 /** A name as a key's part: its characters a key can't have (see
@@ -447,7 +539,7 @@ function jsonTree(text: string): ValueTree | { error: string } {
       at++;
       const entries: [string, ValueTree][] = [];
       space();
-      if (text[at] === '}') { at++; return { kind: 'object', entries }; }
+      if (text[at] === '}') { at++; return { kind: 'object', entries, line: valueLine }; }
       for (;;) {
         space();
         const name = string();
@@ -457,7 +549,7 @@ function jsonTree(text: string): ValueTree | { error: string } {
         entries.push([name, value(depth + 1)]);
         space();
         if (text[at] === ',') { at++; continue; }
-        if (text[at] === '}') { at++; return { kind: 'object', entries }; }
+        if (text[at] === '}') { at++; return { kind: 'object', entries, line: valueLine }; }
         fail('Expected , or }');
       }
     }
@@ -598,7 +690,7 @@ function plainValue(text: string): Value {
 
 /** A table's cell: the text it shows, which names a column or a row, and
  *  its value */
-interface TableCell { text: string; value: Value }
+interface TableCell { text: string; field: Field }
 
 /** A table's row: the line it starts on, from 0, or -1 in a workbook, and
  *  its cells by column, from 0 */
@@ -639,29 +731,136 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     keyColumn = Infinity;
     for (const r of numbers) if (r >= header) for (const c of rows.get(r)!.cells.keys()) keyColumn = Math.min(keyColumn, c);
   }
-  const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
-  // Each column to the header's last, a blank one named by blankName
-  const last = columns.length > 0 ? columns[columns.length - 1] : keyColumn;
-  const named: [number, string][] = [];
-  for (let c = keyColumn + 1; c <= last; c++) named.push([c, names.get(c)?.text.trim() || blankName(c)]);
-  const entries: [string, ValueTree][] = [];
+  const text = (r: number, c: number) => rows.get(r)?.cells.get(c)?.text.trim() ?? '';
+  const place = (r: number, c: number) => ({ line: rows.get(r)!.line, cell: sheet === undefined ? undefined : sheetCell(sheet, r, c) });
+  const leaf = (r: number, c: number): Extract<ValueTree, { kind: 'leaf' }> => ({
+    kind: 'leaf', ...place(r, c), ...(rows.get(r)!.cells.get(c)?.field ?? { value: { kind: 'missing' } }),
+  });
+  // Keep blank-key continuations in order, including standard errors.
+  // Share these between address and key lookups. A gap ends the run.
+  let anchor: TableRow | undefined;
+  let previous = -1;
   for (const r of numbers) {
-    if (r <= header) continue;
-    const row = rows.get(r)!;
-    const key = row.cells.get(keyColumn)?.text.trim() ?? '';
-    if (!key) continue;
+    if (previous !== r - 1) anchor = undefined;
+    previous = r;
+    if (text(r, keyColumn)) anchor = rows.get(r);
+    else if (anchor) for (const [c, cell] of rows.get(r)!.cells) {
+      const above = anchor.cells.get(c)?.field;
+      if (above) (above.below ??= []).push(cell.field);
+    }
+  }
+
+  const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
+  let last = columns.at(-1) ?? keyColumn;
+  const entries: [string, ValueTree][] = [];
+  // modelsummary writes the statistics down each model's column.
+  const part = keyColumn + (text(header, keyColumn) ? 0 : 1);
+  if (['part', 'term', 'statistic'].every((label, i) => text(header, part + i) === label)) {
+    const terms = new Map<string, number[]>();
+    for (const r of numbers) {
+      if (r <= header) continue;
+      const term = text(r, part + 1);
+      if (!term) continue;
+      if (text(r, part) === 'estimates') {
+        const group = terms.get(term) ?? [];
+        group.push(r);
+        terms.set(term, group);
+      } else if (text(r, part) === 'gof') {
+        const cells: [string, ValueTree][] = [];
+        for (let c = part + 3; c <= last; c++) {
+          if (budget.left-- <= 0) { budget.over = true; return entries; }
+          cells.push([text(header, c), leaf(r, c)]);
+        }
+        if (cells.length === 1) entries.push([term, cells[0][1]]);
+        entries.push([term, { kind: 'object', entries: cells, ...place(r, part + 1) }]);
+      }
+    }
+    for (const [term, group] of terms) {
+      const models: [string, ValueTree][] = [];
+      for (let c = part + 3; c <= last; c++) {
+        const stats: [string, ValueTree][] = [];
+        const model = text(header, c);
+        for (const r of group) {
+          if (budget.left-- <= 0) { budget.over = true; return entries; }
+          const stat = text(r, part + 2);
+          const item = leaf(r, c);
+          // Only here does (0.030) mean 0.030.
+          const parens = /^\((.*)\)$/.exec(text(r, c));
+          if (parens && item.value.kind === 'string' && !item.date) {
+            const inner = plainValue(parens[1]);
+            if (numberPart(inner)) item.value = inner;
+          }
+          stats.push([stat, item]);
+          if (stat === 'estimate') models.push([model, item]);
+        }
+        const row: ValueTree = { kind: 'object', entries: stats, ...place(group[0], c) };
+        models.push([model, row]);
+        if (last === part + 3) for (const [, entry] of models) entries.push([term, entry]);
+      }
+      entries.push([term, { kind: 'object', entries: models, ...place(group[0], part + 1) }]);
+    }
+    return entries;
+  }
+
+  // putexcel may split equation and variable across two header rows.
+  // A repeated equation distinguishes this from esttab's model numbers.
+  const headers = columns.map(c => text(header, c)).filter(Boolean);
+  const twoLevels = new Set(headers).size < headers.length && !text(header + 1, keyColumn)
+    && columns.every(c => text(header + 1, c));
+  const colon = headers.length > 0 && headers.every(name => name.includes(':'));
+  const start = twoLevels ? header + 1 : header;
+  const stats = numbers.filter(r => r > start && text(r, keyColumn));
+  const rowNames = stats.map(r => fieldName(keyName(text(r, keyColumn))));
+  const transpose = rowNames.some(name => name.order >= 0) || !pairs(rowNames).next().done;
+  // Stata's last interval heading can span two cells, the second
+  // completely absent from a sparse worksheet.
+  const spans = (c: number) => {
+    const name = fieldName(keyName(text(start, c)));
+    return name.interval || name.words.at(-1) === 'conf';
+  };
+  if (spans(last) && stats.some(r => text(r, last + 1))) last++;
+  const named: { c: number; name: string; variable: string; equation?: string; blank: boolean }[] = [];
+  const counts = new Map<string, number>();
+  for (let c = keyColumn + 1; c <= last; c++) {
+    const raw = text(start, c);
+    const blank = !raw && !!spans(c - 1);
+    const name = raw || (blank ? '_' + columnLetters(c) : blankName(c));
+    const equation = twoLevels ? text(header, c) : colon && raw ? name.split(':')[0] : undefined;
+    const variable = !twoLevels && colon && raw ? name.slice(name.indexOf(':') + 1) : name;
+    const safe = keyName(variable);
+    counts.set(safe, (counts.get(safe) ?? 0) + 1);
+    named.push({ c, name, variable, equation, blank });
+  }
+  const byColumn = new Map<number, [string, ValueTree][]>();
+  for (const r of stats) {
+    const key = text(r, keyColumn);
     const cells: [string, ValueTree][] = [];
-    for (const [c, name] of named) {
+    for (const { c, name, blank } of named) {
       if (budget.left === 0) { budget.over = true; break; }
       budget.left--;
-      const value = row.cells.get(c)?.value ?? { kind: 'missing' };
-      cells.push([name, { kind: 'leaf', value, line: row.line, ...(sheet !== undefined ? { cell: sheetCell(sheet, r, c) } : {}) }]);
+      const item = leaf(r, c);
+      if (blank) item.blank = true;
+      cells.push([name, item]);
+      if (transpose) {
+        const column = byColumn.get(c) ?? [];
+        column.push([key, item]);
+        byColumn.set(c, column);
+      }
     }
     if (named.length === 1 && cells.length === 1) entries.push([key, cells[0][1]]);
-    entries.push([key, { kind: 'object', entries: cells }]);
+    entries.push([key, { kind: 'object', entries: cells, ...place(r, keyColumn) }]);
     if (budget.over) break;
   }
+  // Virtual rows share the leaves. They add no ordinary value keys.
+  for (const { c, variable, equation } of named) {
+    const column = byColumn.get(c);
+    if (!column) continue;
+    const row: ValueTree = { kind: 'object', entries: column, column: true, ...place(start, c) };
+    if (counts.get(keyName(variable)) === 1) entries.push([variable, row]);
+    if (equation) entries.push([keyName(equation) + '.' + keyName(variable), row]);
+  }
   return entries;
+
 }
 
 /**
@@ -716,9 +915,9 @@ function sheetCell(sheet: string, r: number, c: number): string {
  * before it.
  */
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
-  const parsed = parseCsv(text.replace(/^\uFEFF/, ''), delimiter);
+  const parsed = parseCsv(text.replace(/^\uFEFF/, ''), delimiter, { excelText: true });
   const rows = new Map<number, TableRow>();
-  const cells = new Map<string, { value: Value; line: number }>();
+  const cells = new Map<string, Field>();
   // The line each row starts on: one per row before it, and one per line
   // end inside its cells, which only a quoted cell holds
   let line = 0;
@@ -727,8 +926,9 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     const row: TableRow = { line, cells: new Map() };
     parsed[r].forEach((cell, c) => {
       const value = plainValue(cell.trim());
-      row.cells.set(c, { text: cell, value });
-      cells.set(columnLetters(c) + (r + 1), { value, line });
+      const field = { value, line };
+      row.cells.set(c, { text: cell, field });
+      cells.set(columnLetters(c) + (r + 1), field);
     });
     rows.set(r, row);
   }
@@ -802,16 +1002,18 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
     for (const cell of sheet.cells) {
       let row = rows.get(cell.r);
       if (!row) rows.set(cell.r, row = { line: -1, cells: new Map() });
-      row.cells.set(cell.c, { text: cell.display, value: cell.value });
+
       const at = sheetCell(sheet.name, cell.r, cell.c);
       const address = columnLetters(cell.c) + (cell.r + 1);
       const sheetKey = keyName(sheet.name) + '.' + address;
-      keep(sheetKey, { value: cell.value, line: -1, cell: at });
-      if (index === 0) keep(address, { value: cell.value, line: -1, cell: at });
+      const field = { value: cell.value, line: -1, cell: at, date: cell.date };
+      row.cells.set(cell.c, { text: cell.display, field });
+      keep(sheetKey, field);
+      if (index === 0) keep(address, field);
     }
     if (rows.size === 0) return;
     const table = tableEntries(rows, headerRow, undefined, columnLetters, budget, sheet.name);
-    entries.push([sheet.name, { kind: 'object', entries: table }]);
+    entries.push([sheet.name, { kind: 'object', entries: table, container: true }]);
     // The first sheet's keys without its name, before the other sheets',
     // so the first of two that give a key is the workbook's first
     if (index === 0) pushAll(entries, table);
@@ -839,5 +1041,5 @@ export function flattenYaml(text: string): FlatValues | { error: string } {
   const read = yamlValues().yamlTree(text);
   if ('error' in read) return read;
   const flat = flattenTree(read.tree);
-  return { values: flat.values, warnings: [...read.warnings, ...flat.warnings] };
+  return { ...flat, warnings: [...read.warnings, ...flat.warnings] };
 }
