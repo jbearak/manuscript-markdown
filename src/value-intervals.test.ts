@@ -335,7 +335,7 @@ describe('Word, preview and the editor', () => {
 
   test('invalid formats, a quote quick fix and bad mappings point to their own lines', () => {
     const source = ['---', 'values:', '  - r.csv est=typo', 'value-format-a: {est} # keep', 'value-format-b: ""',
-      'value-format-c: "{est"', 'value-format-d: "}"', 'value-format-e: "{}"', 'value-format-f: "{est:2}"',
+      'value-format-c: "{est"', 'value-format-d: "}"', 'value-format-e: "{}"', 'value-format-f: "{est:bold}"',
       "value-format-ok: '{est}'", 'value-format-ok: "{hi}"', '---', ''].join('\n');
     const values = readValues(source, documentPath, embedResolver);
     const problems = findValueProblems(source, values, [], true);

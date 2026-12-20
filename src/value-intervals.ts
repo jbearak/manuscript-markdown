@@ -2,7 +2,8 @@
 // its name to a dotted key: the flattened key may belong to another row.
 import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } from './value-cell';
 import { fieldName, isScale, levelOf, pairs, type FieldName, type PairGroup } from './value-names';
-import type { Template } from './value-templates';
+import type { PlaceholderFormat, Template } from './value-templates';
+import { styleOfOptions } from './value-styles';
 import type { Field, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
 import type { ValueShortcode } from './inline-syntax';
 
@@ -330,12 +331,13 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   result.template = template.text;
   const map = mapping(options, row, warnings);
   const { parts, errors, bounds } = findParts(analysis, own, sibling, map, lookup, needEst, needBounds);
-  const format = { ...set.format };
+  const format: ValueFormat = { ...set.format, ...styleOfOptions(options).style };
   const digits = options.digits;
   if (digits === 'source') delete format.digits;
   else if (digits && /^\d{1,2}$/.test(digits)) format.digits = Number(digits);
   const grouping = parts.est?.part.grouping ?? parts.lo?.part.grouping ?? parts.hi?.part.grouping;
-  const rendered = new Map<string, string>();
+  // Each placeholder's text in a format, its own over the shortcode's
+  const displays = new Map<string, (own?: PlaceholderFormat) => { text?: string; warning?: string }>();
   let failed = false;
   const fail = (message: string) => {
     failed = true;
@@ -359,9 +361,11 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     const from = located ? located.from : field && { name, field };
     if (!from || !located && from.field.value.kind === 'missing') { fail('Missing field {' + name + '}.'); continue; }
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
-    const shown = located ? displayPart(located.part, format, grouping, show) : show(from.field.value, set.format);
-    if (shown.warning) warnings.push(shown.warning);
-    rendered.set(name, shown.text ?? '');
+    const value = from.field.value;
+    displays.set(name, own => {
+      const base = withOwn(located ? format : set.format, own);
+      return located ? displayPart(located.part, base, grouping, show) : show(value, base);
+    });
     const { line, cell: address } = from.field;
     result.parts.set(name, { name: from.name, source: { file: file!, line, cell: address } });
   }
@@ -380,10 +384,33 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   let left = 16 * 1_048_576;
   const chunks: string[] = [];
   for (const token of template.tokens) {
-    const chunk = 'literal' in token ? token.literal : rendered.get(token.name)!;
+    let chunk: string;
+    if ('literal' in token) chunk = token.literal;
+    else {
+      const shown = displays.get(token.name)!(token.format);
+      if (shown.warning && !warnings.includes(shown.warning)) warnings.push(shown.warning);
+      if (shown.text === undefined && shown.warning) return fail('{' + token.name + '} can\'t be shown so.');
+      chunk = shown.text ?? '';
+      // p = {p:p} with a p-value below what it shows reads p < 0.001
+      const before = chunks.length - 1;
+      if (/^[<>] /.test(chunk) && before >= 0 && /=\s*$/.test(chunks[before])) {
+        const op = chunk[0];
+        chunks[before] = chunks[before].replace(/=(\s*)$/, (_, space: string) => op + space);
+        chunk = chunk.slice(2);
+      }
+    }
     left -= chunk.length;
     if (left < 0) return fail('The formatted value exceeds 16 MB of text.');
     chunks.push(chunk);
   }
   result.text = chunks.join('');
+}
+
+/** A format with a placeholder's own over it (see PlaceholderFormat) */
+function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined): ValueFormat {
+  if (!own) return format;
+  const out: ValueFormat = { ...format, ...own.style };
+  if (own.digits === 'source') delete out.digits;
+  else if (own.digits !== undefined) out.digits = own.digits;
+  return out;
 }

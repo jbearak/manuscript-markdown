@@ -104,6 +104,17 @@ const BOOLEAN_VALUES: readonly EnumValue[] = [
 	{ value: 'false' },
 ];
 
+const MINUS_SIGN_VALUES: readonly EnumValue[] = [
+	{ value: 'source', description: 'As the file writes it' },
+	{ value: 'hyphen', description: 'A hyphen-minus (-)' },
+	{ value: 'minus', description: 'A true minus sign (−)' },
+];
+
+const ROUNDING_VALUES: readonly EnumValue[] = [
+	{ value: 'half-up', description: 'A tie rounds away from zero: 1.005 to 1.01' },
+	{ value: 'half-even', description: 'A tie rounds to an even digit: 0.125 to 0.12, as R\'s round()' },
+];
+
 const NOTES_VALUES: readonly EnumValue[] = [
 	{ value: 'footnotes', description: 'Output notes as footnotes' },
 	{ value: 'endnotes', description: 'Output notes as endnotes' },
@@ -244,6 +255,12 @@ export const FRONTMATTER_SCHEMA: readonly FieldDef[] = [
 		description: 'Decimal mark for numbers that `{{< var >}}` and `{{< cell >}}` show.\n\n**Accepted values:** `source`, `point`, `comma`, `midpoint`.' },
 	{ key: 'value-digit-grouping', kind: 'enum', enumValues: TABLE_DIGIT_GROUPING_VALUES,
 		description: 'Digit grouping for numbers that `{{< var >}}` and `{{< cell >}}` show.\n\n**Accepted values:** `source`, `none`, `comma`, `period`, `space`, `thin-space`.' },
+	{ key: 'value-leading-zero', kind: 'boolean', enumValues: BOOLEAN_VALUES,
+		description: 'Whether numbers that `{{< var >}}` and `{{< cell >}}` show keep a zero before the decimal mark. `false` writes `.05`, as APA does for values that can\'t exceed 1. A shortcode\'s `leading-zero=` takes precedence.\n\n**Accepted values:** `true` (default), `false`.' },
+	{ key: 'value-minus-sign', kind: 'enum', enumValues: MINUS_SIGN_VALUES,
+		description: 'The sign of negative numbers that `{{< var >}}` and `{{< cell >}}` show: `minus` writes a true minus sign (−), as journals typeset it.\n\n**Accepted values:** `source` (default), `hyphen`, `minus`.' },
+	{ key: 'value-rounding', kind: 'enum', enumValues: ROUNDING_VALUES,
+		description: 'How numbers from JSON, YAML, CSV and TSV round a tie when `digits=` shortens them: `half-up` (away from zero, 1.005 to 1.01) or `half-even` (to an even digit, 0.125 to 0.12, as R\'s round() gives). Excel and Stata numbers round as Excel does.\n\n**Accepted values:** `half-up` (default), `half-even`.' },
 	{ key: 'value-strict', kind: 'boolean', enumValues: BOOLEAN_VALUES,
 		description: 'Whether export stops, writing nothing, when any value has a warning: a key no file gives, a key two places give differently, an option it can\'t read, or text nearly a shortcode. The editor shows the same warnings.\n\n**Accepted values:** `true`, `false` (default).' },
 	{ key: 'code-background-color', kind: 'color-hex', aliases: ['code-background'], enumValues: COLOR_HEX_SPECIAL_VALUES,

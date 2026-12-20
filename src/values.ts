@@ -23,6 +23,7 @@ import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
+import { decimalsForSig, finishedNumber, plainDecimal, STYLE_OPTIONS, styleOfOptions, type NumberStyle } from './value-styles';
 
 /** A value as a file gives it: a number, with its text as the file has
  *  it, so `1.50` shows as `1.50`, a string, or missing (JSON's null). A
@@ -48,7 +49,7 @@ export interface ValueSource { file: string; line: number; cell?: string }
  *  and `value-digit-grouping`, each as the table setting of its name:
  *  digits after the mark, and the characters of the mark and of the
  *  groups of three digits, where they're set and not `source` */
-export interface ValueFormat { digits?: number; decimalMark?: string; grouping?: string }
+export interface ValueFormat extends NumberStyle { digits?: number; decimalMark?: string; grouping?: string }
 
 export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string }
 export interface Field {
@@ -410,12 +411,27 @@ function readValueFormat(markdown: string, set: ValueSet): void {
   const range = frontmatterRange(markdown);
   if (!range) return;
   for (const line of markdown.slice(range.yamlStart, range.closingStart).split('\n')) {
-    const match = /^(value-digits|value-decimal-mark|value-digit-grouping|value-strict):(.*)$/.exec(line.replace(/\r$/, ''));
+    const match = /^(value-digits|value-decimal-mark|value-digit-grouping|value-strict|value-leading-zero|value-minus-sign|value-rounding):(.*)$/.exec(line.replace(/\r$/, ''));
     if (!match) continue;
     const value = (yamlScalar(match[2]) ?? '').trim().toLowerCase();
     if (match[1] === 'value-strict') {
       if (value === 'true') set.strict = true;
       else if (value !== 'false' && value) set.warnings.push('value-strict must be true or false.');
+      continue;
+    }
+    if (match[1] === 'value-leading-zero') {
+      if (value === 'false') set.format.leadingZero = false;
+      else if (value !== 'true' && value) set.warnings.push('value-leading-zero must be true or false.');
+      continue;
+    }
+    if (match[1] === 'value-minus-sign') {
+      if (value === 'minus') set.format.minus = true;
+      else if (value !== 'hyphen' && value !== 'source' && value) set.warnings.push('value-minus-sign must be source, hyphen or minus.');
+      continue;
+    }
+    if (match[1] === 'value-rounding') {
+      if (value === 'half-even') set.format.rounding = 'half-even';
+      else if (value !== 'half-up' && value) set.warnings.push('value-rounding must be half-up or half-even.');
       continue;
     }
     if (value === 'source' || !value) continue;
@@ -446,7 +462,7 @@ function readValueFormat(markdown: string, set: ValueSet): void {
  * groups, unless digits are set, which write it without one.
  */
 export function formattedNumber(text: string, format: ValueFormat): string {
-  let out = format.digits === undefined ? text : roundedNumber(text, format.digits);
+  let out = format.digits === undefined ? text : roundedNumber(text, format.digits, format.rounding === 'half-even');
   if (/[eE]/.test(out) || (format.decimalMark === undefined && format.grouping === undefined)) return out;
   const [, sign, integer, fraction] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(out) ?? [];
   if (integer === undefined) return out;
@@ -815,7 +831,7 @@ export function rowExample(set: ValueSet, key: string) {
 }
 
 /** The options a value's shortcode reads */
-export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci'];
+export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', ...STYLE_OPTIONS];
 
 const validDigits = (digits: string) => digits === 'source' || /^\d{1,2}$/.test(digits);
 const invalidDigits = (key: string, digits: string) => '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows its shortcode.';
@@ -840,6 +856,12 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
   if (options.digits !== undefined && !validDigits(options.digits)) {
     delete result.text;
     const warning = invalidDigits(key, options.digits);
+    if (!result.warnings.includes(warning)) result.warnings.unshift(warning);
+  }
+  const styleError = styleOfOptions(options).error;
+  if (styleError) {
+    delete result.text;
+    const warning = styleError + ', so `' + key + '` shows its shortcode.';
     if (!result.warnings.includes(warning)) result.warnings.unshift(warning);
   }
   for (const warning of unknown) result.warnings.push(warning);
@@ -901,19 +923,75 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
   if (!value || value.kind === 'missing') return { warning: value ? (shortcode === 'cell' ? 'Cell `' : 'Value `') + key + '` is empty in its file.' : undefined };
   const digits = options.digits;
   if (digits !== undefined && !validDigits(digits)) return { warning: invalidDigits(key, digits) };
-  if (value.kind === 'string') return { text: value.text, warning: digits !== undefined ? '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' : undefined };
-  // A use's digits over the document's, and `source` for as written
-  const format: ValueFormat = { ...set!.format };
+  const styled = styleOfOptions(options);
+  if (styled.error) return { warning: styled.error + ', so `' + key + '` shows its shortcode.' };
+  const styling = STYLE_OPTIONS.filter(name => options[name] !== undefined).map(name => '`' + name + '=' + options[name] + '`');
+  if (value.kind === 'string') {
+    const used = [...(digits !== undefined ? ['`digits=' + digits + '`'] : []), ...styling];
+    return { text: value.text, warning: used.length ? '`' + key + '` is text, so ' + used.join(' and ') + ' doesn\'t apply.' : undefined };
+  }
+  // A use's digits and style over the document's, and `source` for as written
+  const format: ValueFormat = { ...set!.format, ...styled.style };
   if (digits === 'source') delete format.digits;
   else if (digits !== undefined) format.digits = Number(digits);
-  return displayValue(value, format);
+  const shown = displayValue(value, format);
+  // A number written with an exponent, as R writes a tiny p-value, which no
+  // manuscript shows
+  if (shown.text !== undefined && !shown.warning && format.digits === undefined && !format.style && format.sig === undefined
+    && /\d[eE][+-]?\d/.test(shown.text) && value.excel?.kind !== 'scientific') {
+    return { text: shown.text, warning: '`' + key + '` is ' + shown.text + ', in scientific notation. Add digits=, or style=p for a p-value, to write it as a decimal.' };
+  }
+  return shown;
 }
 
 function displayValue(value: Value, format: ValueFormat): { text?: string; warning?: string } {
   if (value.kind === 'missing') return {};
   if (value.kind === 'string') return { text: value.text };
-  if (value.excel) return excelNumberText(value.text, value.excel, format);
-  return { text: formattedNumber(value.text, format) };
+  const shown = format.style || format.sig !== undefined ? styledNumber(value, format)
+    : value.excel ? excelNumberText(value.text, value.excel, format)
+    : { text: formattedNumber(value.text, format) };
+  return shown.text === undefined ? shown : { ...shown, text: finishedNumber(shown.text, format) };
+}
+
+/**
+ * A number in a style (see NumberStyle), from its full value, a
+ * workbook's or a data set's as well as a text file's: a p-value to
+ * `digits`, 3 if none, as `0.035`, `< 0.001` below the smallest those
+ * show and `> 0.999` where it rounds to 1, never `0.000`; a percent, times
+ * 100, to `digits` if set, with %; or to `sig` significant digits.
+ */
+function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFormat): { text?: string; warning?: string } {
+  const halfEven = format.rounding === 'half-even';
+  const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
+  const source = value.excel ? String(value.excel.raw) : value.text;
+  if (format.style === 'p') {
+    const plain = plainDecimal(source);
+    const n = Number(plain);
+    if (plain === undefined || !(n >= 0 && n <= 1)) return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
+    const digits = Math.max(1, format.digits ?? 3);
+    const smallest = '0.' + '0'.repeat(digits - 1) + '1';
+    if (n < Number(smallest)) return { text: '< ' + formattedNumber(smallest, marks) };
+    const rounded = roundedNumber(plain, digits, halfEven);
+    if (Number(rounded) >= 1) return { text: '> ' + formattedNumber('0.' + '9'.repeat(digits), marks) };
+    return { text: formattedNumber(rounded, marks) };
+  }
+  const percent = format.style === 'percent';
+  let plain = plainDecimal(source, percent ? 2 : 0);
+  if (plain === undefined) return { text: value.text };
+  if (format.sig !== undefined) plain = significant(plain, format.sig, halfEven);
+  else if (format.digits !== undefined) plain = roundedNumber(plain, format.digits, halfEven);
+  return { text: formattedNumber(plain, marks) + (percent ? '%' : '') };
+}
+
+/** `plain`, a plain decimal, to `sig` significant digits: 0.012345 to 3 is
+ *  0.0123, 9.99 to 2 is 10, and 12345 to 2 is 12000 */
+function significant(plain: string, sig: number, halfEven: boolean): string {
+  const decimals = decimalsForSig(plain, sig);
+  if (decimals < 0) return plainDecimal(roundedNumber(plainDecimal(plain, decimals)!, 0, halfEven), -decimals)!;
+  const rounded = roundedNumber(plain, decimals, halfEven);
+  // Rounding up a digit, as 9.99 to 10.0, gives one digit too many
+  const count = rounded.replace(/[-.]/g, '').replace(/^0+/, '').length;
+  return count > sig && decimals > 0 ? roundedNumber(plain, decimals - 1, halfEven) : rounded;
 }
 
 /** A workbook's number, `shown` as Excel shows it, with `format` applied:
@@ -944,7 +1022,7 @@ function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat)
  * is `0.00`. JSON's `.` is always the decimal mark, so this doesn't guess
  * as a table cell's number does. The text if it isn't a JSON number.
  */
-export function roundedNumber(text: string, digits: number): string {
+export function roundedNumber(text: string, digits: number, halfEven = false): string {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) return text;
   const [, sign, integerPart, fractionPart = '', exponentPart = '0'] = match;
@@ -959,7 +1037,10 @@ export function roundedNumber(text: string, digits: number): string {
   let integer = digitsText.slice(0, point) || '0';
   let fraction = digitsText.slice(point);
   if (fraction.length > digits) {
-    const up = fraction.charCodeAt(digits) >= 53; // '5'
+    // A tie, exactly 5 past the digits kept, goes to an even digit half-even
+    const tie = fraction[digits] === '5' && /^0*$/.test(fraction.slice(digits + 1));
+    const last = (integer + fraction.slice(0, digits)).slice(-1);
+    const up = tie && halfEven ? Number(last) % 2 === 1 : fraction.charCodeAt(digits) >= 53; // '5'
     const kept = BigInt(integer + fraction.slice(0, digits)) + (up ? 1n : 0n);
     const all = kept.toString().padStart(integer.length + digits, '0');
     integer = all.slice(0, all.length - digits) || '0';
