@@ -505,15 +505,26 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   } catch {
     return undefined;
   }
-  // The number's digits from the decimal rounded, where its places after
-  // the point are all 0 and it has more than 15 significant digits, which a
-  // binary number can't hold, and SheetJS writes it as one run of digits,
-  // points and commas, not as # ##0.00 writes 12 345,
-  // and SheetJS writes one past its range with JavaScript's exponent, as
-  // 1e-8.00000000; or where it writes that exponent anyway
-  if (fixed !== undefined && ((allZeroDecimals(section) && significantDigits(fixed) > 15 && (out.match(/\d[\d.,]*/g) ?? []).length === 1) || /\de,?[+-]?\d/.test(out))) {
+  // The number's digits from the decimal rounded where it has more than 15
+  // significant digits, which a binary number can't hold: digit for digit
+  // where SheetJS wrote as many, so its groups stay, as 123 456.789000000000000
+  // in # ##0.00; and the run SheetJS writes with JavaScript's exponent past
+  // its range, as 1e-8.00000000, in place
+  if (fixed !== undefined) {
     const digitsText = fixed.startsWith('-') ? fixed.slice(1) : fixed;
-    out = out.replace(/\d[\d.,]*(?:e,?[+-]?\d+(?:\.\d*)?)?|\.\d+/, run => digitsText.replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
+    const span = NUMBER_SPAN.exec(out);
+    if (/\de,?[+-]?\d/.test(out)) {
+      out = out.replace(/\d[\d.,]*(?:e,?[+-]?\d+(?:\.\d*)?)?|\.\d+/, run => digitsText.replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
+    } else if (span && significantDigits(fixed) > 15) {
+      const want = digitsText.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+      const have = span[0].replace(/\D/g, '');
+      const from = have.length - want.length;
+      if (from >= 0 && /^0*$/.test(have.slice(0, from))) {
+        let next = 0;
+        const text = span[0].replace(/\d/g, digit => next++ < from ? digit : want[next - 1 - from]);
+        out = out.slice(0, span.index) + text + out.slice(span.index + span[0].length);
+      }
+    }
   }
   // A scientific number's mantissa and exponent as rounded here, as SheetJS
   // writes some mantissas with other digits, as 0E+00 as 1.2E+03, and
@@ -529,19 +540,23 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   // No 0 before the point where the format shows none, as #.00 and ?.00
   // show .15, which SheetJS writes as 0.15 for ? and -0.15 for a negative
   if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|\D)0(?=\.)/, (_match, before: string) => before);
-  // The number's decimal mark and grouping, where they're set: its first run
-  // of digits, which the literal text, masked, can't be part of
+  // The number's decimal mark and grouping, where they're set: its digits,
+  // with the points, commas and single blanks between them, which the
+  // literal text, masked, can't be part of
   if (options.decimalMark !== undefined || options.grouping !== undefined) {
-    const run = /\d[\d,]*(?:\.\d+)?|\.\d+/.exec(out);
-    if (run) {
-      const [integer, fraction = ''] = run[0].split('.');
-      // A format's own groups, where grouping isn't set, as a period where the
-      // mark is a comma, as 1.234,50 is written
-      const group = options.grouping ?? (integer.includes(',') ? (options.decimalMark === ',' ? '.' : ',') : '');
+    const span = NUMBER_SPAN.exec(out);
+    if (span) {
+      const point = span[0].lastIndexOf('.');
+      const integer = point < 0 ? span[0] : span[0].slice(0, point);
+      const fraction = point < 0 ? '' : span[0].slice(point + 1);
+      // A format's own groups, where grouping isn't set: its blanks, or its
+      // commas, as a period where the mark is a comma, as 1.234,50
+      const own = integer.includes(',') ? (options.decimalMark === ',' ? '.' : ',') : integer.includes(' ') ? ' ' : '';
+      const group = options.grouping ?? own;
       const mark = options.decimalMark ?? '.';
       if (fraction && group && group === mark) return undefined;
-      const text = grouped(integer.replace(/,/g, ''), group) + (run[0].includes('.') ? mark + fraction : '');
-      out = out.slice(0, run.index) + text + out.slice(run.index + run[0].length);
+      const text = grouped(integer.replace(/[, ]/g, ''), group) + (point < 0 ? '' : mark + fraction);
+      out = out.slice(0, span.index) + text + out.slice(span.index + span[0].length);
     }
   }
   return out.replace(/[\uE000-\uF8FF]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c).trim();
@@ -552,13 +567,9 @@ function significantDigits(text: string): number {
   return text.replace(/[^\d]/g, '').replace(/^0+/, '').length;
 }
 
-/** Whether a section's places after its point are all 0, as 0.00 */
-function allZeroDecimals(tokens: FormatToken[]): boolean {
-  const point = tokens.findIndex(token => token.type === 'point');
-  if (point < 0) return true;
-  for (let at = point + 1; at < tokens.length && tokens[at].type === 'place'; at++) if (tokens[at].text !== '0') return false;
-  return true;
-}
+/** A number in SheetJS's text: digits with the points, commas and single
+ *  blanks between them, or a point and digits, as .15 */
+const NUMBER_SPAN = /\d(?:[\d.,]| (?=\d))*|\.\d+/;
 
 /** Digits in groups of three, joined by `mark` */
 function grouped(integer: string, mark: string): string {

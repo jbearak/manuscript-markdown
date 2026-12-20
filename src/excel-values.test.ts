@@ -360,6 +360,7 @@ describe('excelText', () => {
     expect(one(1.25, '"Fig."General', 'value-decimal-mark: comma\n').text).toBe('Fig.1,25');
     expect(one(1234.2, '0.00', 'value-digit-grouping: space\n').text).toBe('1\u00a0234.20');
     expect(one(1234.2, '#,##0.00', 'value-digit-grouping: none\n').text).toBe('1234.20');
+    expect(one(12345.67, '# ##0.00', 'value-decimal-mark: comma\n').text).toBe('12 345,67');
   });
 
   test('groups with a period where the decimal mark is a comma and grouping isn\'t set', () => {
@@ -374,6 +375,7 @@ describe('excelText', () => {
     [0.145, '0.00%', { digits: '15' }, '14.500000000000000%'],
     [1e24, '#,##0.00', {}, '1,000,000,000,000,000,000,000,000.00'],
     [12345, '# ##0.00', {}, '12 345.00'],
+    [123456.789, '# ##0.00', { digits: '15' }, '123 456.789000000000000'],
     [1234567890123.456, '#,##0.000', { digits: '5' }, '1,234,567,890,123.46000'],
     [0.1234, '0.00E+00%', {}, '1.23E+01%'],
     [0, '0.00E+00', { digits: '0' }, '0E+00'],
