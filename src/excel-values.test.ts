@@ -260,7 +260,17 @@ describe('review fixes', () => {
 
   test('keeps a format\'s literal text where digits= would lose it, with a warning', () => {
     const set = book([['S', [['k', 'v'], ['x', [12, '"Fig."0']]]]])('values: w.xlsx');
-    expect(shownValue(set, 'x.v', { digits: '2' })).toEqual({ text: 'Fig.12', warning: 'Numeric table cell left unchanged, as its format\'s text would be lost: Fig.12' });
+    expect(shownValue(set, 'x.v', { digits: '2' })).toEqual({ text: 'Fig.12', warning: 'Its number format\'s text would be lost, so it shows as Excel shows it.' });
+    const escaped = book([['S', [['k', 'v'], ['x', [12, '"Fig"\\.0']]]]])('values: w.xlsx');
+    expect(shownValue(escaped, 'x.v', { digits: '2' }).text).toBe('Fig.12');
+  });
+
+  test('rounds a number with a unit that has blanks around it, and an accounting zero as a number with digits=', () => {
+    const set = book([['S', [['k', 'v', 'w'], ['x', [1.005, '0.00" kg "'], [0, '$#,##0.00;($#,##0.00);"-"']]]]])('values: w.xlsx');
+    expect(shownValue(set, 'x.v', {}).text).toBe('1.01 kg');
+    expect(shownValue(set, 'x.v', { digits: '3' }).text).toBe('1.005 kg');
+    expect(shownValue(set, 'x.w', {}).text).toBe('-');
+    expect(shownValue(set, 'x.w', { digits: '2' }).text).toBe('$0.00');
   });
 
   test('of two sheets whose names give the same keys, warns and uses the first\'s', () => {

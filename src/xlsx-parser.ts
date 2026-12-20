@@ -3,7 +3,7 @@
 import * as XLSX from '@e965/xlsx';
 import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { formatTypedCell, isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
+import { formatTypedCell, isCurrencySourceFormat, keepsFormatLiterals, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 import type { Value } from './values';
 
 export interface XlsxParseOptions {
@@ -438,7 +438,7 @@ function excelShown(display: string, excel: { raw: number; kind: HtmlTableCellSo
   const out = zero ? rounded.slice(0, zero.index + zero[1].length) + rounded.slice(zero.index + zero[1].length + 1) : rounded;
   // Only its digits changed, or else the text SheetJS shows, as where a
   // literal reads as part of the number, as "Fig."0 does
-  return numberShape(out) === numberShape(display) ? out : display;
+  return numberShape(out) === numberShape(display) && (!excel.sourceFormat || keepsFormatLiterals(display, out, excel.sourceFormat, excel.raw)) ? out : display;
 }
 
 /** A number's text with each run of digits and grouping commas as 9, and

@@ -353,31 +353,50 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
 }
 
 /**
- * A typed cell's text, `display`, with `format` applied (see
- * formatTypedCellText), but `display` where that loses text its number
- * format writes literally, as "Fig."0 writes Fig., whose point would read
- * as part of the number, with a warning.
+ * Whether `out`, a typed cell's text after formatting, keeps the text its
+ * number format `sourceFormat` writes literally, quoted or escaped, before
+ * its first digit's placeholder and after its last, where `display` has
+ * it: each at the same place from the start, or from the end, as the
+ * number between them changes. So "Fig."0's Fig. and 0.00" kg"'s kg stay,
+ * where a point of its own would read as the number's (Fig12.00). A
+ * section with no placeholder, as an accounting zero's "-", has none.
+ * Ends' blanks aren't compared, as a value's text is trimmed.
  */
-export function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
-  const out = formatTypedCellText(sourceMeta, display, format, warnings);
-  const sourceFormat = sourceMeta?.sourceFormat;
-  const raw = sourceMeta?.rawValue;
-  if (out === display || !sourceFormat || raw === undefined || !/["\\]/.test(sourceFormat)) return out;
-  let from = 0;
-  for (const match of selectExcelFormatSection(sourceFormat, raw).matchAll(/"([^"]*)"|\\(.)/g)) {
-    const literal = match[1] ?? match[2];
-    if (!literal.trim()) continue;
-    const at = out.indexOf(literal, from);
-    if (at < 0) {
-      warnings.push('Numeric table cell left unchanged, as its format\'s text would be lost: ' + display.trim());
-      return display;
+export function keepsFormatLiterals(display: string, out: string, sourceFormat: string, raw: number): boolean {
+  const section = selectExcelFormatSection(sourceFormat, raw);
+  let before = '', after = '', seen = false;
+  for (let at = 0; at < section.length; at++) {
+    const c = section[at];
+    let literal = '';
+    if (c === '"') {
+      const close = section.indexOf('"', at + 1);
+      literal = section.slice(at + 1, close < 0 ? section.length : close);
+      at = close < 0 ? section.length : close;
+    } else if (c === '\\') {
+      literal = section[++at] ?? '';
+    } else if (c === '[') {
+      const close = section.indexOf(']', at);
+      at = close < 0 ? section.length : close;
+      continue;
+    } else if (c === '0' || c === '#' || c === '?') {
+      seen = true;
+      after = '';
+      continue;
+    } else {
+      continue;
     }
-    from = at + literal.length;
+    if (seen) after += literal;
+    else before += literal;
   }
-  return out;
+  if (!seen) return true;
+  const start = before.trimStart();
+  const end = after.trimEnd();
+  if (start && out.indexOf(start) !== display.indexOf(start)) return false;
+  if (end && out.length - out.lastIndexOf(end) !== display.length - display.lastIndexOf(end)) return false;
+  return true;
 }
 
-function formatTypedCellText(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
+export function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
   const raw = sourceMeta?.rawValue;
   const kind = sourceMeta?.kind;
   if (raw === undefined || !kind) return formatTextCell(display, format, warnings);

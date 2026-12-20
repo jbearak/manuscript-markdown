@@ -17,7 +17,7 @@ import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
-import { formatTypedCell, type TableDecimalMark, type TableDigitGrouping } from './table-number-format';
+import { formatTypedCell, keepsFormatLiterals, type TableDecimalMark, type TableDigitGrouping } from './table-number-format';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
 
@@ -555,6 +555,11 @@ function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat)
     decimalMark: format.decimalMark === undefined ? 'source' : nameOf(DECIMAL_MARKS, format.decimalMark) as TableDecimalMark,
     digitGrouping: format.grouping === undefined ? 'source' : nameOf(DIGIT_GROUPS, format.grouping) as TableDigitGrouping,
   }, warnings);
+  // Not one that loses its format's text, as "Fig."0 to 2 digits would
+  // read as Fig12.00, which shows as Excel shows it
+  if (excel.sourceFormat && !keepsFormatLiterals(shown, text, excel.sourceFormat, excel.raw)) {
+    return { text: shown, warning: 'Its number format\'s text would be lost, so it shows as Excel shows it.' };
+  }
   return warnings.length > 0 ? { text, warning: warnings[0] } : { text };
 }
 
