@@ -764,8 +764,13 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
   read.sheets.forEach((sheet, index) => {
     const named = keyName(sheet.name).toLowerCase();
     const other = sheetNames.get(named);
-    if (other !== undefined) warnings.push('Sheets `' + other + '` and `' + sheet.name + '` give the same keys, as `' + keyName(sheet.name) + '`; the first\'s are used.');
-    else sheetNames.set(named, sheet.name);
+    // The later sheet not read at all, so its keys and cells don't fill in
+    // the first's blanks
+    if (other !== undefined) {
+      warnings.push('Sheets `' + other + '` and `' + sheet.name + '` give the same keys, as `' + keyName(sheet.name) + '`; the first\'s are used.');
+      return;
+    }
+    sheetNames.set(named, sheet.name);
     const rows = new Map<number, TableRow>();
     for (const cell of sheet.cells) {
       let row = rows.get(cell.r);

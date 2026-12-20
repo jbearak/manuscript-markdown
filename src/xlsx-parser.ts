@@ -418,10 +418,12 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
  * rounded again from its value to the digits that text has, half up on
  * the decimal digits, as Excel and LibreOffice round, where SheetJS
  * rounds the binary number, so 0.145 in 0% is 15%, not 14%, and 1.005 in
- * 0.00 is 1.01. A scientific number's text is kept as it is.
+ * 0.00 is 1.01. A scientific number's text is kept as it is, and so is a
+ * fraction's, as 1/2, and a number's without a digit before its point, as
+ * .25, whose digits rounding again would lose.
  */
 function excelShown(display: string, excel: { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }): string {
-  if (excel.kind === 'scientific') return display;
+  if (excel.kind === 'scientific' || display.includes('/') || /(?:^|\D)\.\d/.test(display)) return display;
   const number = /\d[\d,]*(?:\.(\d+))?/.exec(display);
   if (!number) return display;
   return formatTypedCell({ kind: excel.kind, display, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) },

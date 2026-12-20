@@ -265,6 +265,19 @@ describe('review fixes', () => {
     expect(set.warnings[0]).toBe('w.xlsx: Sheets `A B` and `A_B` give the same keys, as `A_B`; the first\'s are used.');
   });
 
+  test('reads nothing of the later of two sheets whose names give the same keys', () => {
+    const set = book([['S', [['k', 'v']]], ['A B', [['k', 'v'], ['item', null]]], ['A_B', [['k', 'v'], ['item', 42]]]])('values: w.xlsx');
+    expect(shownValue(set, 'A_B.B2', {}, 'cell')).toEqual({});
+    expect(set.values.has('A_B.item.v')).toBe(true);
+    expect(shownValue(set, 'A_B.item.v', {}).text).toBeUndefined();
+  });
+
+  test.each([[0.5, '# ?/?', '1/2'], [0.25, '#.00', '.25'], [1.75, '# ?/?', '1 3/4']])('keeps %p in %s as Excel shows it, %s', (raw, format, shown) => {
+    const set = book([['S', [['k', 'v'], ['x', [raw, format]]]]])('values: w.xlsx');
+    expect(shownValue(set, 'x.v', {}).text).toBe(shown);
+    expect(shownValue(set, 'x.v', { digits: 'source' }).text).toBe(shown);
+  });
+
   test('the first sheet\'s keys without its name come before a later sheet\'s', () => {
     const set = book([['First', [['k', 'estimate'], ['age', 1]]], ['age', [['k', 'v'], ['estimate', 2]]]])('values: w.xlsx');
     expect(shownValue(set, 'age.estimate', {}).text).toBe('1');
