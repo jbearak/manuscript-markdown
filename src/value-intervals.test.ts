@@ -477,6 +477,12 @@ describe('additive table layouts', () => {
     }
   });
 
+  test('rejecting reversed bounds does not turn the first bound into an estimate', () => {
+    const set = csv('term,95% CI\nage,3,1');
+    expect(show(set, 'age', 'est').warning).toContain('No estimate');
+    expect(show(set, 'age', 'ci').warning).toContain('exceeds');
+  });
+
   test('a sparse spanned header adds no key for an absent cell', () => {
     const set = csv('term,95% CI\nage,1,3\nage._C,9');
     expect(shownValue(set, 'age._C', {})).toEqual({ text: '9' });
