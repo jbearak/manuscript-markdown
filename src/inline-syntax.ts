@@ -355,16 +355,21 @@ export interface ValueNearMiss { end: number; message: string; fix?: string }
  * shortcode but valueSpanAt doesn't read: `{{<`, `var` or `cell` in any
  * case, and a `>}}` later on the line, as `{{< VAR n >}}`,
  * `{{< var (Intercept).estimate >}}` (broom's term as written) or
- * `{{< var n digits="2" >}}`. The preview and export show it as text, with
- * the reason, so a typo is never silent. Only where valueSpanAt reads none.
+ * `{{< var n digits="2" >}}`, with no { or } inside. The preview and
+ * export show it as text, with the reason, so a typo is never silent. Only
+ * where valueSpanAt reads none. Each { or } ends the scan, so text of many
+ * `{{<` takes linear time.
  */
 export function valueNearMissAt(src: string, start: number, max = src.length): ValueNearMiss | undefined {
   if (!src.startsWith('{{<', start)) return undefined;
-  // The line's first >}}, within a shortcode's reach
+  // The line's first >}}, within a shortcode's reach, before any { or }
+  // that may start other syntax, as a tracked change, which it leaves to
+  // read; so a run of {{< scans each once
   const limit = Math.min(max, start + 1000);
   let close = -1;
   for (let i = start + 3; i + 3 <= limit; i++) {
-    if (src[i] === '\n' || src[i] === '\r') break;
+    const c = src[i];
+    if (c === '\n' || c === '\r' || c === '{' || c === '}') break;
     if (src.startsWith('>}}', i)) { close = i; break; }
   }
   if (close < 0) return undefined;

@@ -4,6 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
 import { valueNearMissAt } from './inline-syntax';
+import { convertDocx } from './converter';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { readValues, shownValue } from './values';
 import { convertMdToDocx, ValueStrictError } from './md-to-docx';
 import { createMarkdownItWithPlugin } from './test-helpers';
@@ -63,6 +65,24 @@ describe('text nearly a value\'s shortcode', () => {
     ]);
   });
 
+  test('leaves other syntax inside it to read, and takes linear time on many {{<', () => {
+    expect(valueNearMissAt('{{< var a {++x++} >}}', 0)).toBeUndefined();
+    expect(valueNearMissAt('{{< VAR a {{< var b >}}', 0)).toBeUndefined();
+    const md = createMarkdownItWithPlugin();
+    expect(md.render('{{< VAR a {{< var b >}}')).toContain('{{&lt; var b &gt;}}');
+    const growth = growthOverSixteenfold(size => {
+      const text = '{{<'.repeat(size);
+      return fastestRun(() => { for (let i = 0; i < text.length; i += 3) valueNearMissAt(text, i); });
+    }, 2000);
+    expect(growth).toBeLessThan(GROWTH_LIMIT);
+  });
+
+  test('keeps its backslash through Word', async () => {
+    const markdown = front + 'A \\{{< VAR n >}} b.\n';
+    const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver(files) });
+    expect((await convertDocx(docx)).markdown).toBe(markdown);
+  });
+
   test('isn\'t read in code', () => {
     expect(scanValues('`{{< VAR n >}}`\n\n```\n{{< VAR n >}}\n```\n')).toEqual([]);
   });
@@ -90,6 +110,13 @@ describe('a key two places give differently', () => {
     expect(shownValue(set, 'age', { format: 'est' })).toEqual({ warning: 'Row `age` is given twice, at lines 2 and 3, with different values, so it shows its shortcode.' });
     const same = read('values: m.csv', { '/paper/m.csv': 'term,estimate,se\nage,1,3\nage,1,3' });
     expect(shownValue(same, 'age', { format: 'est' })).toEqual({ text: '1' });
+  });
+
+  test('a row two files give differently shows its shortcode with a format', () => {
+    const set = read('values: [a.csv, b.csv]', { '/paper/a.csv': 'term,estimate,conf.low,conf.high\nage,1.5,1,2', '/paper/b.csv': 'term,estimate,conf.low,conf.high\nage,2.5,2,3' });
+    for (const format of ['est-ci', 'est', 'ci']) {
+      expect(shownValue(set, 'age', { format })).toEqual({ warning: 'Row `age` is given by /paper/a.csv and b.csv with different values, so it shows its shortcode. Give one file a prefix=.' });
+    }
   });
 
   test('a later file\'s own two values conflict though one is the earlier file\'s', () => {

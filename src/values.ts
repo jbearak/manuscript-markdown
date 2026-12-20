@@ -332,7 +332,14 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // a clash between the two, so resolveValue reports it at the use.
     for (const [key, row] of read.rows) {
       const full = fullKey(key);
-      if (set.rows.has(full) || set.shadowedRows.has(full)) continue;
+      const earlier = set.rows.get(full);
+      // An earlier file's row of the key, a field of both with another
+      // value: neither shows. Its field's own key is warned of below, so
+      // the row's is warned of where it's used.
+      if (earlier && earlier.file !== absolute && !earlier.column && !row.column && !set.conflicts.has(full) && !fieldsAgree(earlier.fields, row.fields)) {
+        set.conflicts.set(full, 'Row `' + full + '` is given by ' + earlier.file + ' and ' + file.path + ' with different values, so it shows its shortcode. Give one file a prefix=.');
+      }
+      if (earlier || set.shadowedRows.has(full)) continue;
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
       else set.rows.set(full, { ...row, file: absolute, defaults });
     }
@@ -594,10 +601,9 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       const plain = key && index.size && !node.column && !node.repeated;
       const earlier = plain ? ordinary.get(key) : undefined;
       if (plain && !earlier) ordinary.set(key, { fields: index, place: String((node.line ?? -1) + 1), cell: node.cell });
-      if (earlier && !conflicts.has(key) && !sameFields(earlier.fields, index)) {
-        const message = 'Row `' + key + '` is given twice, at ' + (earlier.cell !== undefined && node.cell !== undefined ? earlier.cell + ' and ' + node.cell : 'lines ' + earlier.place + ' and ' + ((node.line ?? -1) + 1)) + ', with different values, so it shows its shortcode.';
-        conflicts.set(key, message);
-        warnings.push(message);
+      // Its fields' own keys are warned of, so it's warned of where it's used
+      if (earlier && !conflicts.has(key) && !fieldsAgree(earlier.fields, index)) {
+        conflicts.set(key, 'Row `' + key + '` is given twice, at ' + (earlier.cell !== undefined && node.cell !== undefined ? earlier.cell + ' and ' + node.cell : 'lines ' + earlier.place + ' and ' + ((node.line ?? -1) + 1)) + ', with different values, so it shows its shortcode.');
       }
       if (key && index.size && (!rows.has(key) || rows.get(key)?.column && !node.column)) {
         const first = index.values().next().value!;
@@ -615,12 +621,12 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
 }
 
-/** Whether two rows' fields are the same: the same names, with the same values */
-function sameFields(a: Map<string, Field>, b: Map<string, Field>): boolean {
-  if (a.size !== b.size) return false;
+/** Whether two rows agree: each field both have has the same value in
+ *  each, as two tables of one term's different statistics do */
+function fieldsAgree(a: Map<string, Field>, b: Map<string, Field>): boolean {
   for (const [name, field] of a) {
     const other = b.get(name);
-    if (!other || !sameValue(field.value, other.value)) return false;
+    if (other && !sameValue(field.value, other.value)) return false;
   }
   return true;
 }
