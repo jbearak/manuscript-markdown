@@ -279,33 +279,22 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     for (const [part, name] of Object.entries(defaults)) {
       if (name && ![...read.rows.values()].some(row => row.fields.has(name))) issue(file.path + ' has no field for ' + part + '=' + name + '.');
     }
-    // A format uses the first file supplying the key in either view.
-    // Keep the plain scalar index independent, as before formats existed.
-    const duplicate = (key: string, earlier: string) => {
-      set.warnings.push('Value `' + key + '` in ' + file.path + ' is already given by ' + earlier + ', which is used.');
-    };
+    // Index rows alongside plain values. Only a format can encounter
+    // a clash between the two, so resolveValue reports it at the use.
     for (const [key, row] of read.rows) {
       const full = fullKey(key);
-      const earlier = set.rows.get(full) ?? set.entry(full);
-      if (!earlier) set.rows.set(full, { ...row, file: absolute, defaults });
-      else if (!read.values.has(key) || !set.values.has(full)) duplicate(full, earlier.file);
+      if (!set.rows.has(full) && !set.entry(full)) set.rows.set(full, { ...row, file: absolute, defaults });
     }
-    const warnRowClash = (key: string, full: string) => {
-      const earlier = set.rows.get(full);
-      if (earlier && !read.rows.has(key) && !set.values.has(full)) duplicate(full, earlier.file);
-    };
-    if (loaded.length) for (const key of read.lists.keys()) warnRowClash(key, fullKey(key));
     const { values, lists, rows } = read;
     loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
     for (const [key, entry] of read.values) {
       const full = fullKey(key);
-      if (loaded.length > 1) warnRowClash(key, full);
       if (entry.alias) {
         if (!aliases.has(full)) aliases.set(full, { field: entry, file: absolute });
         continue;
       }
       if (set.values.has(full)) {
-        duplicate(full, set.sources.get(full)!.file);
+        set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         continue;
       }
       set.values.set(full, entry.value);
@@ -638,12 +627,16 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
   const row = shortcode === 'var' ? set?.rows.get(key) : undefined;
   const entry = options.format && shortcode === 'var' ? set?.entry(key) : undefined;
   const direct = row && options.format && rowFor(set!, key, entry) === row;
+  const plain = valueSourceOf(set, key, shortcode);
   const source = direct ? { file: row.file, line: row.line, cell: row.cell }
-    : entry ? { file: entry.file, line: entry.field.line, cell: entry.field.cell } : valueSourceOf(set, key, shortcode);
+    : entry ? { file: entry.file, line: entry.field.line, cell: entry.field.cell } : plain;
   const result: ResolvedValue = { source, warnings: [], parts: new Map() };
   const template = set?.templates.get(options.format);
   if (options.format && !template && set) result.warnings.push('Unknown value format ' + options.format + '.');
-  else if (options.format && set && template && source) formattedValue(set, key, options, shortcode, template, result, displayValue);
+  else if (options.format && plain && source && source.file !== plain.file) {
+    result.source = plain;
+    result.warnings.push('Value `' + key + '` comes from ' + plain.file + ' but the format would use ' + source.file + '. Give one file a prefix=.');
+  } else if (options.format && set && template && source) formattedValue(set, key, options, shortcode, template, result, displayValue);
   else if (!valueOf(set, key, shortcode)) {
     if (row) {
       result.warnings.push(key + ' is a row. Try format=est-ci.');

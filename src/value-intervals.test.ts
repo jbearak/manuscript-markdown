@@ -383,21 +383,59 @@ describe('formatted value provenance', () => {
     expect(show(unrelated, 'age.x').text).toBeUndefined();
   });
 
-  test('the first file wins for formatting across scalar and row keys', () => {
+  test('only a formatted use warns when its row would change the plain value’s file', () => {
     const files = resolver({ 'a.json': '{"age":"5 (3 to 6)"}', 'b.json': '{"age":{"estimate":100,"lo":90,"hi":110}}' });
-    for (const [order, expected] of [['a.json, b.json', '5 (3 to 6)'], ['b.json, a.json', '100 (90 to 110)']]) {
+    for (const order of ['a.json, b.json', 'b.json, a.json']) {
       const set = readValues('---\nvalues: [' + order + ']\n---\n', documentPath, files);
-      expect(shownValue(set, 'age', {}).text).toBe('5 (3 to 6)');
-      expect(show(set).text).toBe(expected);
-      expect(set.warnings.join(' ')).toContain('Value `age`');
+      expect(shownValue(set, 'age', {})).toEqual({ text: '5 (3 to 6)' });
+      expect(set.warnings).toEqual([]);
+      if (order.startsWith('a')) expect(show(set)).toEqual({ text: '5 (3 to 6)' });
+      else {
+        expect(show(set).text).toBeUndefined();
+        expect(show(set).warning).toMatch(/age.*a.json.*b.json/);
+      }
     }
   });
 
-  test('a column and a row in different files warn and keep the first', () => {
+  test.each([
+    'term,estimate,conf.low,conf.high\nage,0.21,0.15,0.27',
+    'stat,age,bmi\nmean,42,25\nsd,9,4',
+  ])('row and column indexes leave plain values and warnings unchanged for %s', table => {
+    const set = readValues('---\nvalues: [model.csv, desc.json]\n---\n', documentPath,
+      resolver({ 'model.csv': table, 'desc.json': '{"age":42.3,"n":500}' }));
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, 'age', {})).toEqual({ text: '42.3' });
+    expect(set.sources.get('age')).toEqual({ file: 'desc.json', line: 0 });
+    expect(show(set, 'age', 'est').warning).toMatch(/age.*desc.json.*model.csv/);
+  });
+
+  test('shared terms in tables with different fields warn only about cell addresses', () => {
+    const set = readValues('---\nvalues: [a.csv, b.csv]\n---\n', documentPath,
+      resolver({ 'a.csv': 'term,estimate,lo,hi\nage,2,1,3', 'b.csv': 'term,mean,sd\nage,42,9' }));
+    expect(set.warnings).toEqual(['Cells of b.csv have the addresses of cells of a.csv, which are used; give one of them a prefix=.']);
+    expect(show(set)).toEqual({ text: '2 (1 to 3)' });
+  });
+
+  test('a column and a row in different files keep the first when neither has a plain value', () => {
     const files = resolver({ 'rt.csv': ',age,_cons\nb,0.21,1.5\nll,0.15,1.1\nul,0.27,1.9', 'r.json': '{"age":{"estimate":9,"lo":8,"hi":10}}' });
     const set = readValues('---\nvalues: [rt.csv, r.json]\n---\n', documentPath, files);
-    expect(show(set).text).toBe('0.21 (0.15 to 0.27)');
-    expect(set.warnings.join(' ')).toMatch(/Value `age`.*r.json.*rt.csv/);
+    expect(show(set)).toEqual({ text: '0.21 (0.15 to 0.27)' });
+    expect(set.warnings).toEqual([]);
+  });
+
+  test.each([
+    ['a.json', '{"age":{"ci":[1,3]}}', 'age.ci', '8 to 10', 'ci'],
+    ['a.csv', 'term,95% CI,\nage,1,3', 'age._C', '9', 'est'],
+  ])('a list or alias cannot switch the source of %s %s %s', (file, data, key, plain, format) => {
+    const set = readValues('---\nvalues: [' + file + ', b.json]\n---\n', documentPath,
+      resolver({ [file]: data, 'b.json': JSON.stringify({ [key]: format === 'est' ? 9 : plain }) }));
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, key, {})).toEqual({ text: plain });
+    const result = resolveValue(set, key, { format });
+    expect(result.text).toBeUndefined();
+    expect(result.source?.file).toBe('b.json');
+    expect(result.warnings.join(' ')).toContain(file);
+    expect(result.warnings.join(' ')).toContain('b.json');
   });
 
   test('missing explicit mappings fail even for unused parts', () => {
