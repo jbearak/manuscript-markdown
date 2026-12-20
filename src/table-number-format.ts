@@ -367,7 +367,7 @@ export function keepsFormatLiterals(display: string, out: string, sourceFormat: 
   let before = '', after = '', seen = false;
   for (let at = 0; at < section.length; at++) {
     const c = section[at];
-    let literal = '';
+    let literal: string;
     if (c === '"') {
       const close = section.indexOf('"', at + 1);
       literal = section.slice(at + 1, close < 0 ? section.length : close);
