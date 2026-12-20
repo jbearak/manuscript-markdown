@@ -70,7 +70,9 @@ describe('style=percent and sig=', () => {
 
 describe('a number in scientific notation', () => {
   test('is warned of, unless digits or a style writes it as a decimal', () => {
-    expect(shownValue(read(), 'age.p.value', {}).warning).toBe('`age.p.value` is 2.56545851198374e-20, in scientific notation. Add digits=, or style=p for a p-value, to write it as a decimal.');
+    expect(shownValue(read(), 'age.p.value', {}).warning).toBe('`2.56545851198374e-20` is in scientific notation. Add digits=, or style=p for a p-value, to write it as a decimal.');
+    const set = read('value-format-raw: "{est} ({p.value})"\n');
+    expect(shownValue(set, 'age', { format: 'raw' }).warning).toContain('`2.56545851198374e-20` is in scientific notation.');
     expect(shownValue(read(), 'age.p.value', { digits: '3' })).toEqual({ text: '0.000' });
   });
 });
@@ -123,6 +125,29 @@ describe('a placeholder\'s own format', () => {
     expect(typeof specOf('bold')).toBe('string');
     const set = read('value-format-bad: "{est:bold}"\n');
     expect(set.warnings[0]).toStartWith('value-format-bad: {est:bold}: `bold` isn\'t a placeholder format');
+  });
+
+  test('a packed estimate takes a style signed, keeping its stars, and a percent takes none', () => {
+    const packed = (cell: string, format: string) => shownValue(read('value-format-x: "' + format + '"\n', 'term,result\nage,' + cell + '\n'), 'age', { format: 'x' });
+    expect(packed('0.0004** (0.0001 to 0.003)', '{est:p}')).toEqual({ text: '< 0.001**' });
+    expect(packed('-0.04* (-0.1 to 0.3)', '{est:p}').text).toBeUndefined();
+    expect(packed('12% (10% to 14%)', '{est:percent}').text).toBeUndefined();
+    expect(packed('0.123 (0.1 to 0.3)', '{est:sig=2}')).toEqual({ text: '0.12' });
+  });
+
+  test('a p-value is judged as the decimal written', () => {
+    const p = (text: string) => shownValue(read('', '{"p": ' + text + '}', 'r.json'), 'p', { style: 'p' });
+    expect(p('1.00000000000000001').text).toBeUndefined();
+    expect(p('0.00099999999999999999')).toEqual({ text: '< 0.001' });
+    expect(p('0.001')).toEqual({ text: '0.001' });
+    expect(p('0.9995')).toEqual({ text: '> 0.999' });
+    expect(p('1')).toEqual({ text: '> 0.999' });
+    expect(p('0')).toEqual({ text: '< 0.001' });
+  });
+
+  test('an = only of the template\'s own text becomes <', () => {
+    const set = read('value-format-x: "{label}{p.value:p}"\n', 'term,label,p.value\nage,P=,0.0001\n');
+    expect(shownValue(set, 'age', { format: 'x' })).toEqual({ text: 'P=< 0.001' });
   });
 
   test('a p-value that can\'t be one shows the shortcode', () => {

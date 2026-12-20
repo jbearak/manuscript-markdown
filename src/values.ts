@@ -934,14 +934,7 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
   const format: ValueFormat = { ...set!.format, ...styled.style };
   if (digits === 'source') delete format.digits;
   else if (digits !== undefined) format.digits = Number(digits);
-  const shown = displayValue(value, format);
-  // A number written with an exponent, as R writes a tiny p-value, which no
-  // manuscript shows
-  if (shown.text !== undefined && !shown.warning && format.digits === undefined && !format.style && format.sig === undefined
-    && /\d[eE][+-]?\d/.test(shown.text) && value.excel?.kind !== 'scientific') {
-    return { text: shown.text, warning: '`' + key + '` is ' + shown.text + ', in scientific notation. Add digits=, or style=p for a p-value, to write it as a decimal.' };
-  }
-  return shown;
+  return displayValue(value, format);
 }
 
 function displayValue(value: Value, format: ValueFormat): { text?: string; warning?: string } {
@@ -950,7 +943,13 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
   const shown = format.style || format.sig !== undefined ? styledNumber(value, format)
     : value.excel ? excelNumberText(value.text, value.excel, format)
     : { text: formattedNumber(value.text, format) };
-  return shown.text === undefined ? shown : { ...shown, text: finishedNumber(shown.text, format) };
+  if (shown.text === undefined) return shown;
+  // A number written with an exponent, as R writes a tiny p-value, which no
+  // manuscript shows, unless its format is scientific
+  if (!shown.warning && /\d[eE][+-]?\d/.test(shown.text) && value.excel?.kind !== 'scientific') {
+    return { text: finishedNumber(shown.text, format), warning: '`' + shown.text + '` is in scientific notation. Add digits=, or style=p for a p-value, to write it as a decimal.' };
+  }
+  return { ...shown, text: finishedNumber(shown.text, format) };
 }
 
 /**
@@ -965,14 +964,18 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
   if (format.style === 'p') {
+    // Compared as the decimal written, not as a binary number, so
+    // 1.00000000000000001 is past 1 and 0.00099999999999999999 below 0.001
     const plain = plainDecimal(source);
-    const n = Number(plain);
-    if (plain === undefined || !(n >= 0 && n <= 1)) return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
+    const [integer, fraction = ''] = (plain ?? '').split('.');
+    if (plain === undefined || plain.startsWith('-') || integer !== '0' && !(integer === '1' && /^0*$/.test(fraction))) {
+      return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
+    }
     const digits = Math.max(1, format.digits ?? 3);
     const smallest = '0.' + '0'.repeat(digits - 1) + '1';
-    if (n < Number(smallest)) return { text: '< ' + formattedNumber(smallest, marks) };
+    if (integer === '0' && /^0*$/.test(fraction.slice(0, digits))) return { text: '< ' + formattedNumber(smallest, marks) };
     const rounded = roundedNumber(plain, digits, halfEven);
-    if (Number(rounded) >= 1) return { text: '> ' + formattedNumber('0.' + '9'.repeat(digits), marks) };
+    if (!rounded.startsWith('0')) return { text: '> ' + formattedNumber('0.' + '9'.repeat(digits), marks) };
     return { text: formattedNumber(rounded, marks) };
   }
   const percent = format.style === 'percent';

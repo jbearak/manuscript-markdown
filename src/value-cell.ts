@@ -64,6 +64,15 @@ export function displayPart(part: Part, format: ValueFormat, inherited: string |
   show: (value: Value, format: ValueFormat) => { text?: string; warning?: string }) {
   let grouping = format.grouping ?? part.grouping ?? inherited;
   if (grouping === ',' && format.decimalMark === ',') grouping = '.';
+  // A style shows the signed number, as a p-value must be one, and keeps
+  // only stars after it: a percent already one takes no style
+  if ((format.style || format.sig !== undefined) && part.suffix !== undefined && part.value.kind === 'number') {
+    if (format.style && part.percent) return { warning: '`' + part.value.text + part.suffix + '` is already a percent, so style=' + format.style + ' doesn\'t apply.' };
+    const signed: Value = { kind: 'number', text: (part.number < 0 ? '-' : '') + part.value.text };
+    const styled = show(signed, { ...format, grouping });
+    if (styled.text === undefined) return styled;
+    return { ...styled, text: (part.sign === '\u2212' ? styled.text.replace(/^([<>] )?-/, (_, op: string | undefined) => (op ?? '') + '\u2212') : styled.text) + part.suffix };
+  }
   const shown = show(part.value, { ...format, grouping });
   if (part.suffix === undefined || !shown.text) return shown;
   let text = part.exponentMinus ? shown.text.replace('-', '−') : shown.text;
