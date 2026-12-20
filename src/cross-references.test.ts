@@ -325,6 +325,11 @@ describe('importing a cross-reference', () => {
     expect(back).toContain('[^1]: See @fig-map and @tbl-x.');
   });
 
+  it('reads one back in a note with a picture, which import reads again with its images', async () => {
+    const back = await imported((await convertMdToDocx('Text.[^1]\n\n[^1]: ![dot](map.png) See @fig-map.' + FIGURES, { sourceDir: dir })).docx);
+    expect(back).toContain('See @fig-map.');
+  });
+
   it('escapes Word\'s text that reads as a reference to a label the document has, but no other', async () => {
     const md = 'See @fig-map and @fig-none.' + FIGURES;
     const { docx } = await convertMdToDocx(md, { sourceDir: dir });

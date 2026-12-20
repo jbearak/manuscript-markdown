@@ -10295,8 +10295,11 @@ function markValueResult(target: ContentItem[], start: number, payload: ValueFie
 // nothing escapes and the rest of the Markdown reads as a letter, shifted
 // by the import's key (see valuePlaceholderKey). It has the shortcode's
 // length, so a grid table's columns are as wide as they'll be. Import writes
-// values this way, as cross-references, until its writer can write a
-// run's Markdown as it is with its formatting (a follow-up).
+// values this way, as cross-references, as the writer escapes text items
+// after joining them, and escapeMarkdownChars, the HTML block and tag
+// checks, HTML cells, escapeBraceAfterImage and grid tables' widths read
+// the joined text, where an item's own Markdown is no longer apart from
+// the text around it.
 const VALUE_PLACEHOLDER_BASE = 0xE200;
 const VALUE_PLACEHOLDER_RE = /\{[\uE209\uE220-\uE27E]+\}/g;
 const VALUE_PLACEHOLDER_AT = new RegExp(VALUE_PLACEHOLDER_RE.source, 'y');
@@ -22374,12 +22377,6 @@ async function convertDocxWith(
   const endnoteParts = await extractEndnotes(zip, enContext);
   const footnotes = footnoteParts.notes;
   const endnotes = endnoteParts.notes;
-  // And each in the notes
-  if (captionsRead.targets) {
-    for (const note of [...footnotes.values(), ...endnotes.values()]) {
-      for (const placeholder of resolveCrossRefs(note.content, captionsRead.targets)) crossRefPlaceholders.add(placeholder);
-    }
-  }
   // The notes the document shows, which have images: those it references,
   // and those they reference in turn, in either part, as import read the
   // references, a hidden one not, and writes the notes (see noteQueue).
@@ -22397,6 +22394,13 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
+  // And each in the notes as they're written, with their images, which
+  // withImages reads again (see resolveValueFields below)
+  if (captionsRead.targets) {
+    for (const note of [...footnotes.values(), ...endnotes.values()]) {
+      for (const placeholder of resolveCrossRefs(note.content, captionsRead.targets)) crossRefPlaceholders.add(placeholder);
+    }
+  }
   // Each value's field's result, as its shortcode, in the body and the
   // notes as they're written, with their images (see withImages), each
   // through a placeholder of its own (see valuePlaceholderKey)
