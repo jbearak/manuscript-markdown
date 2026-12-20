@@ -500,16 +500,22 @@ export interface ValueUsage {
 	options: Record<string, string>;
 	start: number;
 	end: number;
+	/** Why text nearly a shortcode isn't one, and the shortcode it may
+	 *  have meant (see valueNearMissAt), its key empty */
+	problem?: string;
+	fix?: string;
 }
 
 /** The values' shortcodes among `tokens`, in order, but not in an image's
  *  alt text, which is text (see the preview's alt text) */
-type ParsedValue = ParsedCrossRef & { options: Record<string, string>; shortcode: ValueShortcode };
+type ParsedValue = ParsedCrossRef & { options: Record<string, string>; shortcode: ValueShortcode; problem?: string; fix?: string };
 
 function parsedValues(tokens: Token[] | null, out: ParsedValue[]): ParsedValue[] {
 	for (const token of tokens ?? []) {
 		if (token.type === 'manuscript_value' && typeof token.meta?.key === 'string') {
 			out.push({ shortcode: token.meta.shortcode === 'cell' ? 'cell' : 'var', key: token.meta.key, options: token.meta.options ?? {}, form: 'literal', source: token.content, offset: typeof token.meta.offset === 'number' ? token.meta.offset : undefined });
+		} else if (token.type === 'manuscript_value' && typeof token.meta?.problem === 'string') {
+			out.push({ shortcode: 'var', key: '', options: {}, problem: token.meta.problem, fix: token.meta.fix, form: 'literal', source: token.content, offset: typeof token.meta.offset === 'number' ? token.meta.offset : undefined });
 		}
 		if (token.type !== 'image') parsedValues(token.children, out);
 	}
@@ -528,6 +534,7 @@ export function scanValues(text: string): ValueUsage[] {
 		options: (ref as ParsedValue).options,
 		start,
 		end,
+		...((ref as ParsedValue).problem ? { problem: (ref as ParsedValue).problem, fix: (ref as ParsedValue).fix } : {}),
 	})).sort((a, b) => a.start - b.start);
 }
 

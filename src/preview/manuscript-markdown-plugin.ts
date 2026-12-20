@@ -41,7 +41,7 @@ import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitation
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange, valueSpanAt } from '../inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange, valueNearMissAt, valueSpanAt } from '../inline-syntax';
 import { readValues, resolveValue, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
@@ -1332,11 +1332,22 @@ function citationRule(state: StateInline, silent: boolean): boolean {
 }
 
 /** A value's shortcode, as export reads one (see valueSpanAt), which
- *  shows the value its file gives (see values.ts) */
+ *  shows the value its file gives (see values.ts), or text nearly one
+ *  (see valueNearMissAt), shown as text marked with why it isn't */
 function valueRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
   const span = valueSpanAt(state.src, start, state.posMax);
-  if (!span) return false;
+  if (!span) {
+    const nearMiss = valueNearMissAt(state.src, start, state.posMax);
+    if (!nearMiss) return false;
+    if (!silent) {
+      const token = state.push('manuscript_value', '', 0);
+      token.content = state.src.slice(start, nearMiss.end);
+      token.meta = { offset: inlineSourceOffset(state, start), problem: nearMiss.message, fix: nearMiss.fix, title: nearMiss.message };
+    }
+    state.pos = nearMiss.end;
+    return true;
+  }
   if (!silent) {
     const token = state.push('manuscript_value', '', 0);
     token.content = state.src.slice(start, span.end);

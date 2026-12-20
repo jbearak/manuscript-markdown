@@ -20,7 +20,7 @@ import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, referencesInChange, valueSpanAt, type ValueShortcode } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
@@ -188,7 +188,7 @@ export interface MdRun {
   crossRef?: { key: string; form: CrossRefSource['form'] };
   // A value's shortcode as written, as {{< var m1.age >}}, with its key and
   // options, which Word gets a MANUSCRIPT_VALUE field for (see valueFieldXml)
-  value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string> };
+  value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string>; problem?: string };
   // Math specific
   display?: boolean;        // display math ($$...$$) vs inline ($...$)
   // Image specific
@@ -374,7 +374,7 @@ interface ManuscriptToken extends Token {
   footnoteLabel?: string;
   criticMathParts?: CriticMathPart[];
   crossRef?: CrossRefSource;
-  value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string> };
+  value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string>; problem?: string };
 }
 
 function pushManuscriptToken(state: StateInline, type: string, tag: string, nesting: 1 | 0 | -1): ManuscriptToken {
@@ -1011,17 +1011,21 @@ function crossRefRule(state: StateInline, silent: boolean): boolean {
 }
 
 /** A value's shortcode (see valueSpanAt), which Word gets as a field
- *  showing the value its file gives (see valueFieldXml) */
+ *  showing the value its file gives (see valueFieldXml), or text nearly
+ *  one (see valueNearMissAt), which Word gets as text, with a warning */
 function valueRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
   const span = valueSpanAt(state.src, start, state.posMax);
-  if (!span) return false;
+  const nearMiss = span ? undefined : valueNearMissAt(state.src, start, state.posMax);
+  if (!span && !nearMiss) return false;
+  const end = span?.end ?? nearMiss!.end;
   if (!silent) {
     const token = pushManuscriptToken(state, 'manuscript_value', '', 0);
-    token.content = state.src.slice(start, span.end);
-    token.value = { src: token.content, shortcode: span.shortcode, key: span.key, options: span.options };
+    token.content = state.src.slice(start, end);
+    token.value = span ? { src: token.content, shortcode: span.shortcode, key: span.key, options: span.options }
+      : { src: token.content, shortcode: 'var', key: '', options: {}, problem: nearMiss!.message };
   }
-  state.pos = span.end;
+  state.pos = end;
   return true;
 }
 

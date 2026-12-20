@@ -1,0 +1,126 @@
+import { describe, expect, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import JSZip from 'jszip';
+import { valueNearMissAt } from './inline-syntax';
+import { readValues, shownValue } from './values';
+import { convertMdToDocx, ValueStrictError } from './md-to-docx';
+import { createMarkdownItWithPlugin } from './test-helpers';
+import { scanValues } from './lsp/crossref-language';
+import { findValueProblems } from './lsp/value-language';
+import { main } from './cli';
+
+const DOC = '/paper/paper.md';
+const resolver = (files: Record<string, string>) => ({
+  resolveRelative: (_: string, relative: string) => '/paper/' + relative,
+  readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null),
+});
+const files = { '/paper/r.json': '{"n": 1250, "age": {"estimate": 41.237}}' };
+const front = '---\nvalues: r.json\n---\n\n';
+
+async function exported(markdown: string, strict = false): Promise<{ text: string; warnings: string[] }> {
+  const { docx, warnings } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver(files), strictValues: strict });
+  const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+  return { text: xml.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>/g, '').replace(/<[^>]+>/g, ''), warnings };
+}
+
+describe('text nearly a value\'s shortcode', () => {
+  test.each([
+    ['{{< VAR n >}}', 'It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.', '{{< var n >}}'],
+    ['{{< var (Intercept).p.value >}}', 'It isn\'t read as a value: a key has only letters, digits, `_`, `.` and `-`, other characters as `_`, as `_Intercept_.p.value`.', '{{< var _Intercept_.p.value >}}'],
+    ['{{< var n digits="2" >}}', 'It isn\'t read as a value: an option\'s value isn\'t in quotes.', '{{< var n digits=2 >}}'],
+    ['{{< Var "age 18-24" >}}', 'It isn\'t read as a value: a shortcode\'s name is lower case, as `var`; a key isn\'t in quotes; a key has only letters, digits, `_`, `.` and `-`, other characters as `_`, as `age_18-24`.', '{{< var age_18-24 >}}'],
+    ['{{< cell "B2" >}}', 'It isn\'t read as a value: a key isn\'t in quotes.', '{{< cell B2 >}}'],
+  ])('%s says why, with the shortcode it may have meant', (src: string, message: string, fix: string) => {
+    expect(valueNearMissAt(src, 0)).toEqual({ end: src.length, message, fix });
+  });
+
+  test('names no fix where none would be read', () => {
+    expect(valueNearMissAt('{{< var n digits=2= >}}', 0)?.fix).toBeUndefined();
+    expect(valueNearMissAt('{{< var >}}', 0)).toEqual({ end: 11, message: 'It names no key, so it isn\'t read as a value.' });
+  });
+
+  test('is none where no var or cell starts it, or no >}} ends it on its line', () => {
+    expect(valueNearMissAt('{{< pagebreak >}}', 0)).toBeUndefined();
+    expect(valueNearMissAt('{{< VAR n\n>}}', 0)).toBeUndefined();
+  });
+
+  test('shows as text, marked, in the preview, and Word gets it as text, with a warning', async () => {
+    const md = createMarkdownItWithPlugin();
+    const html = md.render('N = {{< VAR n >}}.');
+    expect(html).toContain('<span class="mm-missing-value" title="It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.">{{&lt; VAR n &gt;}}</span>');
+    const { text, warnings } = await exported(front + 'N = {{< VAR n >}}.');
+    expect(text).toContain('N = {{&lt; VAR n &gt;}}.');
+    expect(warnings).toContain('{{< VAR n >}}: It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.');
+  });
+
+  test('is an editor warning with a quick fix, whether or not the document lists files', () => {
+    const text = 'N = {{< VAR n >}} and {{< var n >}}.';
+    const set = readValues(text, undefined, undefined);
+    expect(findValueProblems(text, set, scanValues(text).filter(usage => usage.problem), false)).toEqual([
+      { start: 4, end: 17, message: 'It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.', severity: 'warning', fix: '{{< var n >}}', fixTitle: 'Change to {{< var n >}}' },
+    ]);
+  });
+
+  test('isn\'t read in code', () => {
+    expect(scanValues('`{{< VAR n >}}`\n\n```\n{{< VAR n >}}\n```\n')).toEqual([]);
+  });
+});
+
+describe('a value\'s options', () => {
+  const set = () => readValues(front, DOC, resolver(files));
+
+  test('an option it doesn\'t know is warned of, with the one meant', () => {
+    expect(shownValue(set(), 'age.estimate', { digts: '1' })).toEqual({ text: '41.237', warning: '`digts=` isn\'t an option; did you mean `digits=`?' });
+    expect(shownValue(set(), 'n', { colour: 'red' }).warning).toBe('`colour=` isn\'t an option; the options are `digits=`, `format=`, `est=`, `lo=`, `hi=`, `ci=`.');
+  });
+
+  test('a digits= it can\'t read shows the shortcode, not an unrounded number', () => {
+    expect(shownValue(set(), 'age.estimate', { digits: 'x' })).toEqual({ warning: '`digits=x` isn\'t source or a number from 0 to 99, so `age.estimate` shows its shortcode.' });
+    expect(shownValue(set(), 'age', { digits: 'x', format: 'est' }).text).toBeUndefined();
+  });
+});
+
+describe('value-strict', () => {
+  test('stops export at a value\'s warning, and exports a document without one', async () => {
+    const bad = front + 'N = {{< var nn >}}.';
+    await expect(exported(bad, true)).rejects.toThrow(ValueStrictError);
+    await expect(exported('---\nvalues: r.json\nvalue-strict: true\n---\n\nN = {{< var n digts=2 >}}.')).rejects.toThrow('Export stopped because value-strict is on and a value has a warning:\n- `digts=` isn\'t an option; did you mean `digits=`?');
+    expect((await exported(front + 'N = {{< var n >}}.', true)).text).toContain('N = 1250.');
+    expect((await exported(bad)).text).toContain('N = {{&lt; var nn &gt;}}.');
+  });
+
+  test('stops at a file\'s warning and at text nearly a shortcode', async () => {
+    await expect(exported('---\nvalues: [r.json, gone.json]\n---\n\nN = {{< var n >}}.', true)).rejects.toThrow('Values file gone.json couldn\'t be read.');
+    await expect(exported(front + 'N = {{< VAR n >}}.', true)).rejects.toThrow('lower case');
+  });
+
+  test('is a frontmatter setting of true or false', () => {
+    expect(readValues('---\nvalue-strict: true\n---\n', DOC, undefined).strict).toBe(true);
+    expect(readValues('---\nvalue-strict: yes\n---\n', DOC, undefined).warnings).toEqual(['value-strict must be true or false.']);
+  });
+
+  test('--strict stops the CLI, writing nothing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-strict-'));
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1250}');
+    fs.writeFileSync(paper, '---\nvalues: r.json\n---\n\nN = {{< var nn >}}.\n');
+    const { argv } = process;
+    const { log, error } = console;
+    try {
+      process.argv = ['node', 'cli.js', paper, '--strict'];
+      console.log = () => {};
+      console.error = () => {};
+      await expect(main()).rejects.toThrow('Export stopped because value-strict is on');
+      expect(fs.existsSync(path.join(dir, 'paper.docx'))).toBe(false);
+      process.argv = ['node', 'cli.js', paper];
+      await main();
+      expect(fs.existsSync(path.join(dir, 'paper.docx'))).toBe(true);
+    } finally {
+      process.argv = argv;
+      console.log = log;
+      console.error = error;
+    }
+  });
+});

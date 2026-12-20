@@ -244,6 +244,8 @@ export const FRONTMATTER_SCHEMA: readonly FieldDef[] = [
 		description: 'Decimal mark for numbers that `{{< var >}}` and `{{< cell >}}` show.\n\n**Accepted values:** `source`, `point`, `comma`, `midpoint`.' },
 	{ key: 'value-digit-grouping', kind: 'enum', enumValues: TABLE_DIGIT_GROUPING_VALUES,
 		description: 'Digit grouping for numbers that `{{< var >}}` and `{{< cell >}}` show.\n\n**Accepted values:** `source`, `none`, `comma`, `period`, `space`, `thin-space`.' },
+	{ key: 'value-strict', kind: 'boolean', enumValues: BOOLEAN_VALUES,
+		description: 'Whether export stops, writing nothing, when any value has a warning: a key no file gives, a key two places give differently, an option it can\'t read, or text nearly a shortcode. The editor shows the same warnings.\n\n**Accepted values:** `true`, `false` (default).' },
 	{ key: 'code-background-color', kind: 'color-hex', aliases: ['code-background'], enumValues: COLOR_HEX_SPECIAL_VALUES,
 		description: 'Background color for code blocks.\n\n**Accepted values:** 6-digit hex without `#` (e.g. `F0F0F0`), `none`, or `transparent`.' },
 	{ key: 'code-font-color', kind: 'color-hex-only', aliases: ['code-color'],

@@ -83,7 +83,7 @@ values:
 
 `prefix=m1` puts `m1.` before each key of that file, so two models with the same column names don't collide: `{{< var m1.age.estimate >}}` and `{{< var m2.age.estimate >}}`. Put a path with spaces in quotes, as `"my results.json"`.
 
-When two files, or two places in one file, give the same key, the first one is used and the editor warns about the second.
+When two files, or two places in one file, give the same key the same value, the first one is used and the editor warns about the second. When they give it different values, neither is surely the one you meant, so the key shows its shortcode, with a warning naming both. Give one file a `prefix=`, or remove the extra row.
 
 ## Keys
 
@@ -119,6 +119,26 @@ N = {{< cell B2 >}}, and in the second sheet {{< cell Table_2.C5 >}}.
 Letters can be upper or lower case, so `b2` and `B2` are the same cell, and so are `results.b2` and `Results.B2`. A file's `prefix=` goes first, as `{{< cell m1.B2 >}}`. Every cell has an address, including those in rows above `header-row=`. Without a prefix, if two files have a cell at the same address, the first file's cell is used, with a warning.
 
 Write `\{{< var n >}}` to show the shortcode itself. In a code span or code block it's always shown as written.
+
+### Typos
+
+A shortcode with a typo never shows a number silently.
+
+- A key no file gives shows its shortcode, with a warning.
+- An option the shortcode doesn't know, as `digts=2`, is warned of, with the option you may have meant. The value still shows.
+- A `digits=` it can't read, as `digits=x`, shows the shortcode.
+- Text that is nearly a shortcode stays as text, marked in the preview, with a warning that says why and a quick fix to the shortcode you may have meant: an upper-case name, as `{{< VAR n >}}`, a key with other characters, as broom's `{{< var (Intercept).estimate >}}` (write `_Intercept_.estimate`), or a value in quotes, as `digits="2"`.
+
+`{{<var n>}}`, without spaces, works, as in Quarto.
+
+To stop export when anything is wrong, set `value-strict: true` in the frontmatter, or run the command line with `--strict`. Export then writes nothing while any value has a warning, and lists the warnings. It stops for a file it can't read, a key no file gives, a key two places give differently, an option it can't read and text nearly a shortcode.
+
+```yaml
+---
+values: results.json
+value-strict: true
+---
+```
 
 ## Estimates and intervals
 
@@ -256,7 +276,7 @@ Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table c
 - Type `{{< var ` to see the keys, each with what it shows and where it comes from, or `{{< cell ` to see the cells' addresses.
 - Hover over a value to see what it shows, or why it shows its shortcode.
 - **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead, and for a Stata data set's, its cell.
-- The editor warns about a key no file gives, an empty value, a file it can't find or read, and a key given twice.
+- The editor warns about a key no file gives, an empty value, a file it can't find or read, a key given twice, an option it doesn't know, and text nearly a shortcode, with a quick fix (see [Typos](#typos)).
 
 A section included from another file uses the `values:` of the parent that includes it, when the parent is open. See [the language server](language-server.md#values).
 
@@ -264,6 +284,6 @@ A section included from another file uses the `values:` of the parent that inclu
 
 - A values file can be up to 16 MB.
 - Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
-- A CSV or TSV file is read up to 100,000 cells. A workbook is read up to 1,000,000 cells, and gives up to 1,000,000 values by row and column. A Stata data set is read up to 1,000,000 values, and the observations past them aren't.
+- A CSV, TSV or Stata file is read up to 1,000,000 cells, and a workbook up to 1,000,000 cells in all. Past that, the rows that fit are read, with a warning, and the rest aren't. Each table gives up to 1,000,000 values by row and column.
 - On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
 - The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.

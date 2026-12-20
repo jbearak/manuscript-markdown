@@ -28,12 +28,15 @@ describe('valueSpanAt', () => {
     ['{{<  var\tx   >}}', 'x', {}],
     ['{{< var m1.age digits=2 >}}', 'm1.age', { digits: '2' }],
     ['{{< var x>}}', 'x', {}],
+    // As Quarto reads it
+    ['{{<var x >}}', 'x', {}],
+    ['{{<var x>}}', 'x', {}],
   ])('reads %s', (src, key, options) => {
     expect(valueSpanAt(src, 0)).toEqual({ shortcode: 'var', key, options, end: src.length });
   });
 
   test.each([
-    '{{<var x >}}', '{{< varx >}}', '{{< var .x >}}', '{{< var x. >}}', '{{< var x digits= >}}',
+    '{{<varx >}}', '{{< varx >}}', '{{< var .x >}}', '{{< var x. >}}', '{{< var x digits= >}}',
     '{{< var x\n>}}', '{{< var "" >}}', '{{< var "x|y" >}}', '{{< var "age 18-24" >}}', '{{< var "aé" >}}', '{{< var x >}', '{{< var x y >}}',
   ])('reads no shortcode in %s', src => {
     expect(valueSpanAt(src, 0)).toBeUndefined();
@@ -69,9 +72,9 @@ describe('flattenJson', () => {
     expect(flat('{"a": true, "b": false, "c": null}')).toEqual({ a: 'true', b: 'false', c: null });
   });
 
-  test('keeps the first of a dotted name and a nested path to the same key, with a warning', () => {
-    expect(flat('{"conf.low": 1, "conf": {"low": 2}}')).toEqual({ 'conf.low': '1' });
-    expect(flattenJson('{"conf.low": 1,\n"conf": {"low": 2}}')).toMatchObject({ warnings: ['Value `conf.low` is given twice, at lines 1 and 2; the first is used.'] });
+  test('marks a dotted name and a nested path to the same key with different values, with a warning', () => {
+    expect(flattenJson('{"conf.low": 1,\n"conf": {"low": 2}}')).toMatchObject({ warnings: ['Value `conf.low` is given twice, at lines 1 and 2, as `1` and `2`, so it shows its shortcode.'] });
+    expect(flattenJson('{"conf.low": 1,\n"conf": {"low": 1}}')).toMatchObject({ warnings: ['Value `conf.low` is given twice, at lines 1 and 2; the first is used.'] });
   });
 
   test('keeps a key beside a one-element array that would have given it', () => {
@@ -154,10 +157,24 @@ describe('valueFilesOf', () => {
 
 describe('readValues', () => {
   test('prefixes a file\'s keys and keeps the first of a duplicate, with a warning', () => {
-    const resolver = memoryResolver({ '/paper/m1.json': '{"age": 1.2}', '/paper/m2.json': '{"age": 1.3}', '/paper/v.json': '{"m1": {"age": 9}}' });
+    const resolver = memoryResolver({ '/paper/m1.json': '{"age": 1.2}', '/paper/m2.json': '{"age": 1.3}', '/paper/v.json': '{"m1": {"age": 1.2}}' });
     const set = readValues('---\nvalues:\n  - m1.json prefix=m1\n  - m2.json prefix=m2\n  - v.json\n---\n', DOC, resolver);
     expect(Object.fromEntries([...set.values].map(([k, v]) => [k, v.kind === 'missing' ? null : v.text]))).toEqual({ 'm1.age': '1.2', 'm2.age': '1.3' });
     expect(set.warnings).toEqual(['Value `m1.age` in v.json is already given by /paper/m1.json, which is used.']);
+  });
+
+  test('shows the shortcode of a key two files give different values', () => {
+    const resolver = memoryResolver({ '/paper/r.json': '{"age": {"estimate": 1.2}, "n": 10}', '/paper/m.csv': 'term,estimate\nage,9\n' });
+    const set = readValues('---\nvalues: [r.json, m.csv]\n---\n', DOC, resolver);
+    const message = 'Value `age.estimate` is `1.2` in /paper/r.json but `9` in m.csv, so it shows its shortcode. Give one file a prefix=.';
+    expect(set.warnings).toEqual([message]);
+    expect(shownValue(set, 'age.estimate', {})).toEqual({ warning: message });
+    expect(shownValue(set, 'n', {})).toEqual({ text: '10' });
+  });
+
+  test('shows the shortcode of a key one file gives twice with different values', () => {
+    const set = readValues('---\nvalues: m.csv prefix=m\n---\n', DOC, memoryResolver({ '/paper/m.csv': 'term,estimate\nage,1.005\nage,9\n' }));
+    expect(shownValue(set, 'm.age.estimate', {})).toEqual({ warning: 'Value `m.age.estimate` is given twice, at lines 2 and 3, as `1.005` and `9`, so it shows its shortcode.' });
   });
 
   test('warns of a file it can\'t read or parse', () => {
