@@ -37,8 +37,8 @@ Any of these works. Write one file per analysis, or one for the whole paper. In 
 jsonlite::write_json(list(age = list(estimate = 41.237, low = 39.8, high = 42.61), n = 1250),
                      "results.json", digits = NA, auto_unbox = TRUE)
 
-# YAML
-yaml::write_yaml(list(age = list(estimate = 41.237), n = 1250), "results.yaml")
+# YAML. write_yaml writes 1250 as 1250.0, so write a whole number as 1250L
+yaml::write_yaml(list(age = list(estimate = 41.237), n = 1250L), "results.yaml")
 
 # CSV from a model: each row's first column and each other column make a key
 readr::write_csv(broom::tidy(model), "model.csv")
@@ -77,7 +77,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 | File | What gives a key | Example |
 | --- | --- | --- |
 | JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1` |
-| CSV or TSV | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
+| CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`.
 
@@ -85,7 +85,7 @@ Write `\{{< var n >}}` to show the shortcode itself. In a code span or code bloc
 
 ## How numbers look
 
-A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. An empty value or JSON's `null` shows the shortcode, with a warning.
+A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number. `null`, `~` and an empty value are missing, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. A missing value, or JSON's `null`, shows the shortcode, with a warning.
 
 To round, add `digits=` to the shortcode, or set a default for the whole document in the frontmatter.
 
@@ -100,7 +100,7 @@ value-digit-grouping: thin-space
 
 | Setting | Values | What it does |
 | --- | --- | --- |
-| `digits=` in a shortcode | `source` or 0 to 99 | Digits after the decimal mark for this value, rounded half up. `source` shows the number as written, even with `value-digits` set. |
+| `digits=` in a shortcode | `source` or 0 to 99 | Digits after the decimal mark for this value, rounded half up. `source` keeps the file's digits even with `value-digits` set. The decimal mark and grouping still apply. |
 | `value-digits` | `source` or 0 to 99 | The same for every number in the document. Whole numbers get decimals too, so `1250` shows as `1250.00` with 2. |
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
@@ -115,8 +115,9 @@ When you import their copy:
 
 - An unchanged value comes back as its shortcode.
 - A changed number comes back as a suggested replacement, `{~~{{< var age.estimate >}}~>41.5~~}`, so you can check it against your analysis. Import compares with what export showed, not with today's file, so rerunning the analysis in between doesn't mark every value as changed.
-- A tracked edit comes back the same way, credited to whoever made it. A value two people edited keeps its text with both tracked changes, with a warning.
+- A tracked edit comes back the same way, credited to whoever made it. If one person deleted the old number and another typed the new one, each keeps their part. If two people's insertions, or two people's deletions, are in one value, it keeps its text with their tracked changes, with a warning.
 - A deleted value comes back as a deletion, `{--{{< var n >}}--}`.
+- In a table that import writes as HTML, because someone merged its cells in Word, a value comes back as its number.
 
 Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table cells, links and inside tracked changes. In a figure or table caption, export writes the number as text, with a warning, and import brings back the number. A value in an HTML table, a comment or image alt text stays a shortcode.
 

@@ -66,7 +66,7 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `table-digits` | Digits after the decimal mark in table numbers: `source` or an integer from 0 to 1000. The safety limit bounds generated document size and prevents a precision setting from exhausting memory. |
 | `table-decimal-mark` | Table decimal mark: `source`, `point`, `comma`, or `midpoint`. |
 | `table-digit-grouping` | Table digit grouping: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
-| `values` | Files whose values `{{< var key >}}` shows: a `.json`, `.yaml`, `.yml`, `.csv` or `.tsv` path, or a list of them, each with an optional `prefix=name`. See [Values from your analysis](values.md). |
+| `values` | Files whose values `{{< var key >}}` shows: a `.json`, `.yaml`, `.yml`, `.csv`, `.tsv` or `.tab` path, or a list of them, each with an optional `prefix=name`. See [Values from your analysis](values.md). |
 | `value-digits` | Digits after the decimal mark in numbers that `{{< var >}}` shows: `source` or an integer from 0 to 99. A shortcode's own `digits=` wins. |
 | `value-decimal-mark` | Decimal mark for those numbers: `source`, `point`, `comma`, or `midpoint`. |
 | `value-digit-grouping` | Digit grouping for those numbers: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
