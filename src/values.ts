@@ -825,7 +825,13 @@ const invalidDigits = (key: string, digits: string) => '`digits=' + digits + '` 
  *  shortcode, and an option it doesn't know is warned of */
 export function resolveValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): ResolvedValue {
   const unknown = Object.keys(options).filter(name => !VALUE_OPTIONS.includes(name)).map(name => {
-    const near = VALUE_OPTIONS.find(option => editDistance(option, name) <= 2);
+    // The nearest, within two edits, the first of those as near
+    let near: string | undefined;
+    let best = 3;
+    for (const option of VALUE_OPTIONS) {
+      const distance = editDistance(option, name);
+      if (distance < best) { best = distance; near = option; }
+    }
     return '`' + name + '=` isn\'t an option' + (near ? '; did you mean `' + near + '=`?' : '; the options are ' + VALUE_OPTIONS.map(option => '`' + option + '=`').join(', ') + '.');
   });
   const conflict = shortcode === 'var' ? set?.conflicts.get(key) : undefined;
