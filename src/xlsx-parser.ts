@@ -542,7 +542,7 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   }
   // No 0 before the point where the format shows none, as #.00 and ?.00
   // show .15, which SheetJS writes as 0.15 for ? and -0.15 for a negative
-  if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|\D)0(?=\.)/, (_match, before: string) => before);
+  if (!scientific && lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|\D)0(?=\.)/, (_match, before: string) => before);
   // The number's decimal mark and grouping, where they're set: its digits,
   // with the points, commas and single blanks between them, which the
   // literal text, masked, can't be part of
