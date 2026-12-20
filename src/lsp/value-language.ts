@@ -60,9 +60,9 @@ export interface ValueCompletion {
 export function valueCompletions(set: ValueSet, prefix: string, shortcode: ValueShortcode = 'var'): { items: ValueCompletion[]; incomplete: boolean } {
 	const items: ValueCompletion[] = [];
 	const lower = prefix.toLowerCase();
-	const keys = shortcode === 'cell' ? [...set.cells.values()].map(cell => cell.key).filter(key => key.toLowerCase().startsWith(lower)) : set.values.keys();
+	const keys = shortcode === 'cell' ? (function* () { for (const cell of set.cells.values()) yield cell.key; })() : set.values.keys();
 	for (const key of keys) {
-		if (shortcode === 'var' && !key.startsWith(prefix)) continue;
+		if (shortcode === 'cell' ? !key.toLowerCase().startsWith(lower) : !key.startsWith(prefix)) continue;
 		if (items.length === MAX_VALUE_COMPLETIONS) return { items, incomplete: true };
 		items.push({ key, shown: shownValue(set, key, {}, shortcode).text, where: whereOf(set, key, shortcode) });
 	}

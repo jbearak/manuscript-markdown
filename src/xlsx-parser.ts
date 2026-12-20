@@ -464,7 +464,10 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   let fixed: string | undefined;
   let scaled: { mantissa: string; exponent: number } | undefined;
   if (digits !== undefined && scientific && value === 0) {
-    scaled = { mantissa: roundedDecimal('0', digits), exponent: 0 };
+    // As many zeros before the point as the section's 0 places, as 00.0E+0
+    // shows zero as 00.0E+0
+    const zeros = Math.max(1, section.slice(0, section.findIndex(token => token.type === 'point' || token.type === 'exponent')).filter(token => token.type === 'place' && token.text === '0').length);
+    scaled = { mantissa: '0'.repeat(zeros) + (digits > 0 ? '.' + '0'.repeat(digits) : ''), exponent: 0 };
   } else if (digits !== undefined && value !== 0) {
     if (scientific) {
       // The exponent as Excel picks it: with k places before the point, a

@@ -388,6 +388,8 @@ describe('excelText', () => {
     [1234567890123.456, '#,##0.000', { digits: '5' }, '1,234,567,890,123.46000'],
     [0.1234, '0.00E+00%', {}, '1.23E+01%'],
     [0, '0.00E+00', { digits: '0' }, '0E+00'],
+    [0, '00.0E+0', {}, '00.0E+0'],
+    [0, '##0.0E+0', {}, '0.0E+0'],
   ])('writes %p in %s with %p as %s', (raw, format, options, shown) => {
     const front = format === '#.0000' ? 'value-decimal-mark: comma\nvalue-digit-grouping: period\n' : '';
     expect(one(raw, format, front, options as Record<string, string>).text).toBe(shown);
