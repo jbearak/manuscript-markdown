@@ -123,6 +123,7 @@ describe('a placeholder\'s own format', () => {
     expect(specOf('p,2')).toEqual({ digits: 2, style: { style: 'p' } });
     expect(specOf('source,sig=3')).toEqual({ digits: 'source', style: { sig: 3 } });
     expect(typeof specOf('bold')).toBe('string');
+    expect(typeof specOf('sig=2=bad')).toBe('string');
     const set = read('value-format-bad: "{est:bold}"\n');
     expect(set.warnings[0]).toStartWith('value-format-bad: {est:bold}: `bold` isn\'t a placeholder format');
   });
@@ -132,6 +133,7 @@ describe('a placeholder\'s own format', () => {
     expect(packed('0.0004** (0.0001 to 0.003)', '{est:p}')).toEqual({ text: '< 0.001**' });
     expect(packed('-0.04* (-0.1 to 0.3)', '{est:p}').text).toBeUndefined();
     expect(packed('12% (10% to 14%)', '{est:percent}').text).toBeUndefined();
+    expect(packed('-1e-325* (-0.1 to 0.3)', '{est:p}').text).toBeUndefined();
     expect(packed('0.123 (0.1 to 0.3)', '{est:sig=2}')).toEqual({ text: '0.12' });
   });
 

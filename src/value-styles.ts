@@ -54,7 +54,7 @@ export function specOf(spec: string): { digits?: number | 'source'; style: Numbe
     if (/^\d{1,2}$/.test(token)) digits = Number(token);
     else if (token === 'source') digits = 'source';
     else if (token === 'p' || token === 'percent') options.style = token;
-    else if (/^(?:sig|leading-zero|style|digits)=/.test(token)) {
+    else if (/^(?:sig|leading-zero|style|digits)=[^=]*$/.test(token)) {
       const [name, value] = token.split('=');
       if (name === 'digits') {
         if (!/^(?:\d{1,2}|source)$/.test(value)) return '`digits=' + value + '` isn\'t source or a number from 0 to 99.';

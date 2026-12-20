@@ -69,7 +69,9 @@ export function displayPart(part: Part, format: ValueFormat, inherited: string |
   // only stars after it: a percent already one takes no style
   if ((format.style || format.sig !== undefined) && part.suffix !== undefined && part.value.kind === 'number') {
     if (format.style && part.percent) return { warning: '`' + part.value.text + part.suffix + '` is already a percent, so style=' + format.style + ' doesn\'t apply.' };
-    const signed: Value = { kind: 'number', text: (part.number < 0 ? '-' : '') + part.value.text };
+    // Its sign as written, which a tiny number's underflow to -0 loses
+    const negative = part.sign !== undefined && part.sign !== '+';
+    const signed: Value = { kind: 'number', text: (negative ? '-' : '') + part.value.text };
     const styled = show(signed, { ...format, grouping });
     if (styled.text === undefined) return styled;
     const sign = signOf(format, part.sign ?? '-');
