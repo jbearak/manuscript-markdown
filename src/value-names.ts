@@ -54,6 +54,11 @@ export function fieldName(name: string): FieldName {
   return { name, words, scale, order, level, interval, qualifier: remainder(words) };
 }
 
+// Checking for statistics down a table must not tokenize every row id.
+export function isEstimateName(name: string): boolean {
+  return !/.-[a-z]/i.test(name) && isScale(canonical(name.toLowerCase().replace(/[^a-z0-9]/g, '')));
+}
+
 export function isScale(name: string): boolean {
   return estimates.includes(name) || name.endsWith('trend');
 }

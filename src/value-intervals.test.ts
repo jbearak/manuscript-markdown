@@ -421,3 +421,41 @@ describe('formatted value provenance', () => {
     expect(result.warning).toContain('MB');
   });
 });
+
+describe('additive table layouts', () => {
+  test('spanned headers keep numbered blanks and the single-column value', () => {
+    const blank = csv('term,95% CI,\nage,1,3');
+    expect(shownValue(blank, 'age.2', {}).text).toBe('3');
+    expect(shownValue(blank, 'age._C', {}).text).toBe('3');
+    const sparse = csv('term,95% CI\nage,1,3');
+    expect(shownValue(sparse, 'age', {}).text).toBe('1');
+    expect(show(sparse, 'age', 'ci').text).toBe('1 to 3');
+    const collision = csv('term,95% CI,,_C\nage,1,3,4');
+    expect(shownValue(collision, 'age._C', {}).text).toBe('4');
+    expect(show(collision, 'age', 'ci').text).toBe('1 to 3');
+  });
+
+  test('modelsummary keeps the original part keys and raw cells', () => {
+    const set = csv('part,term,statistic,A\ngof,Num.Obs.,,32\nestimates,age,estimate,(2)');
+    expect(shownValue(set, 'gof.A', {}).text).toBe('32');
+    expect(shownValue(set, 'estimates.A', {}).text).toBe('(2)');
+    expect(shownValue(set, 'age.A', {}).text).toBe('2');
+  });
+
+  test('only Stata statistics add second-level headers alongside the first', () => {
+    const sheet = csv('term,Model 1,Model 1\n,OR,CI\nage,2,1-3');
+    expect(shownValue(sheet, 'age.Model_1', {}).text).toBe('2');
+    expect(sheet.values.has('age.OR')).toBe(false);
+    const stata = csv(',foreign,foreign\n,mpg,weight\nb,2,9\nll,1,8\nul,3,10');
+    expect(shownValue(stata, 'b.foreign', {}).text).toBe('2');
+    expect(shownValue(stata, 'b.weight', {}).text).toBe('9');
+    expect(show(stata, 'foreign.weight').text).toBe('9 (8 to 10)');
+  });
+
+  test('numeric row ids do not create percentile column rows', () => {
+    const set = csv('id,amount\n' + Array.from({ length: 150 }, (_, i) => (i + 1) + ',3').join('\n'));
+    expect(set.rows.has('amount')).toBe(false);
+    expect(valueCompletions(set, 'amount').items).toEqual([]);
+    expect(show(csv(',age\nestimate,2\n1,1\n99,3')).text).toBe('2 (1 to 3)');
+  });
+});

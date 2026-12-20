@@ -14,7 +14,7 @@
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { templatesOf, type Template } from './value-templates';
 import { formattedValue, rowFor, type ResolvedValue } from './value-intervals';
-import { fieldName, pairs } from './value-names';
+import { fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
 import { pushAll } from './arrays';
@@ -58,6 +58,7 @@ export interface Field {
   below?: Field;
   duplicate?: boolean;
   blank?: boolean;
+  alias?: boolean;
 }
 export interface ValueRow {
   line: number;
@@ -206,6 +207,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
+  const aliases = new Map<string, IndexedField>();
   for (const file of files) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
@@ -286,6 +288,10 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     }
     for (const [key, entry] of read.values) {
       const full = file.prefix ? file.prefix + '.' + key : key;
+      if (entry.alias) {
+        if (!aliases.has(full)) aliases.set(full, { field: entry, file: absolute });
+        continue;
+      }
       if (set.values.has(full)) {
         duplicate(full, set.sources.get(full)!.file);
         continue;
@@ -307,6 +313,12 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.cells.set(lower, { key, field: entry, prefix: file.prefix ? file.prefix + '.' : '', value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
     }
     if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
+  }
+  // An extra layout key cannot shadow an ordinary key, even in a later file.
+  for (const [key, { field, file }] of aliases) {
+    if (set.values.has(key)) continue;
+    set.values.set(key, field.value);
+    set.sources.set(key, { file, line: field.line, cell: field.cell });
   }
   return set;
 }
@@ -438,12 +450,13 @@ export function flattenTree(tree: ValueTree): FlatValues {
     if (node.kind === 'leaf') {
       if (!key) return;
       const had = values.get(key);
-      if (had) {
+      if (had && node.alias) return;
+      if (had && !had.alias) {
         warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
           ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
       } else {
         values.set(key, node);
-        if (!fields.has(key)) fields.set(key, node);
+        if (!fields.has(key) || had?.alias) fields.set(key, node);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
@@ -804,11 +817,81 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   }
 
   const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
-  let last = columns.at(-1) ?? keyColumn;
+  const originalLast = columns.at(-1) ?? keyColumn;
+  let last = originalLast;
   const entries: [string, ValueTree][] = [];
+  // putexcel may split equation and variable across two header rows.
+  // A repeated equation distinguishes this from esttab's model numbers.
+  const headers = columns.map(c => text(header, c)).filter(Boolean);
+  const stats = numbers.filter(r => r > header && text(r, keyColumn));
+  const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
+  const twoLevels = new Set(headers).size < headers.length && !text(header + 1, keyColumn)
+    && columns.every(c => text(header + 1, c)) && stats.length > 0 && stats.every(r => stata.test(text(r, keyColumn)));
+  const colon = headers.length > 0 && headers.every(name => name.includes(':'));
+  const start = twoLevels ? header + 1 : header;
+  const transpose = stats.some(r => {
+    const key = text(r, keyColumn);
+    return stata.test(key) || isEstimateName(key);
+  });
+  // Stata's last interval heading can span two cells, the second
+  // completely absent from a sparse worksheet.
+  const spans = (c: number) => {
+    const name = fieldName(keyName(text(start, c)));
+    return name.interval || name.words.at(-1) === 'conf';
+  };
+  if (last > keyColumn && spans(last) && stats.some(r => text(r, last + 1))) last++;
+  const named: { c: number; name: string; variable: string; equation?: string; blank: boolean }[] = [];
+  const counts = new Map<string, number>();
+  for (let c = keyColumn + 1; c <= last; c++) {
+    const raw = text(start, c);
+    const blank = !raw && !!spans(c - 1);
+    const name = raw || (blank ? '_' + columnLetters(c) : blankName(c));
+    const equation = twoLevels ? text(header, c) : colon && raw ? name.split(':')[0] : undefined;
+    const variable = !twoLevels && colon && raw ? name.slice(name.indexOf(':') + 1) : name;
+    const safe = keyName(variable);
+    counts.set(safe, (counts.get(safe) ?? 0) + 1);
+    named.push({ c, name, variable, equation, blank });
+  }
+  // Preserve the original header names and one-column shorthand. The
+  // second header and spanned blank names add aliases only in free slots.
+  const original = named.map(({ c }) => text(header, c) || blankName(c));
+  const taken = new Set(original.slice(0, originalLast - keyColumn).map(keyName));
+  const byColumn = new Map<number, [string, ValueTree][]>();
+  for (const r of stats) {
+    const key = text(r, keyColumn);
+    const cells: [string, ValueTree][] = [];
+    for (const { c, name, blank } of named) {
+      if (c <= originalLast) {
+        if (budget.left === 0) { budget.over = true; break; }
+        budget.left--;
+      }
+      const item = leaf(r, c);
+      if (blank) item.blank = true;
+      if (c <= originalLast) cells.push([original[c - keyColumn - 1], item]);
+      if ((blank || twoLevels) && !taken.has(keyName(name))) cells.push([name, { ...item, alias: true }]);
+      if (transpose) {
+        const column = byColumn.get(c) ?? [];
+        column.push([key, item]);
+        byColumn.set(c, column);
+      }
+    }
+    if (originalLast === keyColumn + 1 && cells.length) entries.push([key, cells[0][1]]);
+    entries.push([key, { kind: 'object', entries: cells, ...place(r, keyColumn) }]);
+    if (budget.over) break;
+  }
+  // Virtual rows share the leaves. They add no ordinary value keys.
+  for (const { c, variable, equation } of named) {
+    const column = byColumn.get(c);
+    if (!column) continue;
+    const row: ValueTree = { kind: 'object', entries: column, column: true, ...place(start, c) };
+    if (counts.get(keyName(variable)) === 1) entries.push([variable, row]);
+    if (equation) entries.push([keyName(equation) + '.' + keyName(variable), row]);
+  }
   // modelsummary writes the statistics down each model's column.
   const part = keyColumn + (text(header, keyColumn) ? 0 : 1);
   if (['part', 'term', 'statistic'].every((label, i) => text(header, part + i) === label)) {
+    let extraLeft = MAX_TABLE_VALUES;
+    const modelCell = (r: number, c: number) => ({ ...leaf(r, c), alias: true });
     const terms = new Map<string, number[]>();
     for (const r of numbers) {
       if (r <= header) continue;
@@ -821,8 +904,8 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
       } else if (text(r, part) === 'gof') {
         const cells: [string, ValueTree][] = [];
         for (let c = part + 3; c <= last; c++) {
-          if (budget.left-- <= 0) { budget.over = true; return entries; }
-          cells.push([text(header, c), leaf(r, c)]);
+          if (extraLeft-- <= 0) { budget.over = true; return entries; }
+          cells.push([text(header, c), modelCell(r, c)]);
         }
         if (cells.length === 1) entries.push([term, cells[0][1]]);
         entries.push([term, { kind: 'object', entries: cells, ...place(r, part + 1) }]);
@@ -834,9 +917,9 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
         const stats: [string, ValueTree][] = [];
         const model = text(header, c);
         for (const r of group) {
-          if (budget.left-- <= 0) { budget.over = true; return entries; }
+          if (extraLeft-- <= 0) { budget.over = true; return entries; }
           const stat = text(r, part + 2);
-          const item = leaf(r, c);
+          const item = modelCell(r, c);
           // Only here does (0.030) mean 0.030.
           const parens = /^\((.*)\)$/.exec(text(r, c));
           if (parens && item.value.kind === 'string' && !item.date) {
@@ -852,65 +935,6 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
       }
       entries.push([term, { kind: 'object', entries: models, ...place(group[0], part + 1) }]);
     }
-    return entries;
-  }
-
-  // putexcel may split equation and variable across two header rows.
-  // A repeated equation distinguishes this from esttab's model numbers.
-  const headers = columns.map(c => text(header, c)).filter(Boolean);
-  const twoLevels = new Set(headers).size < headers.length && !text(header + 1, keyColumn)
-    && columns.every(c => text(header + 1, c));
-  const colon = headers.length > 0 && headers.every(name => name.includes(':'));
-  const start = twoLevels ? header + 1 : header;
-  const stats = numbers.filter(r => r > start && text(r, keyColumn));
-  const rowNames = stats.map(r => fieldName(keyName(text(r, keyColumn))));
-  const transpose = rowNames.some(name => name.order >= 0) || !pairs(rowNames).next().done;
-  // Stata's last interval heading can span two cells, the second
-  // completely absent from a sparse worksheet.
-  const spans = (c: number) => {
-    const name = fieldName(keyName(text(start, c)));
-    return name.interval || name.words.at(-1) === 'conf';
-  };
-  if (spans(last) && stats.some(r => text(r, last + 1))) last++;
-  const named: { c: number; name: string; variable: string; equation?: string; blank: boolean }[] = [];
-  const counts = new Map<string, number>();
-  for (let c = keyColumn + 1; c <= last; c++) {
-    const raw = text(start, c);
-    const blank = !raw && !!spans(c - 1);
-    const name = raw || (blank ? '_' + columnLetters(c) : blankName(c));
-    const equation = twoLevels ? text(header, c) : colon && raw ? name.split(':')[0] : undefined;
-    const variable = !twoLevels && colon && raw ? name.slice(name.indexOf(':') + 1) : name;
-    const safe = keyName(variable);
-    counts.set(safe, (counts.get(safe) ?? 0) + 1);
-    named.push({ c, name, variable, equation, blank });
-  }
-  const byColumn = new Map<number, [string, ValueTree][]>();
-  for (const r of stats) {
-    const key = text(r, keyColumn);
-    const cells: [string, ValueTree][] = [];
-    for (const { c, name, blank } of named) {
-      if (budget.left === 0) { budget.over = true; break; }
-      budget.left--;
-      const item = leaf(r, c);
-      if (blank) item.blank = true;
-      cells.push([name, item]);
-      if (transpose) {
-        const column = byColumn.get(c) ?? [];
-        column.push([key, item]);
-        byColumn.set(c, column);
-      }
-    }
-    if (named.length === 1 && cells.length === 1) entries.push([key, cells[0][1]]);
-    entries.push([key, { kind: 'object', entries: cells, ...place(r, keyColumn) }]);
-    if (budget.over) break;
-  }
-  // Virtual rows share the leaves. They add no ordinary value keys.
-  for (const { c, variable, equation } of named) {
-    const column = byColumn.get(c);
-    if (!column) continue;
-    const row: ValueTree = { kind: 'object', entries: column, column: true, ...place(start, c) };
-    if (counts.get(keyName(variable)) === 1) entries.push([variable, row]);
-    if (equation) entries.push([keyName(equation) + '.' + keyName(variable), row]);
   }
   return entries;
 }
