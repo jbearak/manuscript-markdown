@@ -2672,15 +2672,23 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   // A value, as its text, which import reads in no caption, so that Word
   // shows the number, not the shortcode, though it comes back as text
   if (runs.some(run => run.value)) {
+    const warned = state.valueWarnings ??= new Set();
     runs = runs.map(run => {
       if (!run.value) return run;
-      const { text } = run.value.problem ? { text: undefined } : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
-      const rest = { ...run, text: text ?? run.value.src };
+      const { src, problem } = run.value;
+      const { text, warnings } = problem ? { text: undefined, warnings: [src + ': ' + problem] } : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
+      // Its warnings, as a value's outside a caption, which value-strict stops at
+      for (const warning of warnings) {
+        if (warned.has(warning)) continue;
+        warned.add(warning);
+        state.warnings.push(warning);
+        (state.valueProblems ??= []).push(warning);
+      }
+      const rest = { ...run, text: text ?? src };
       delete rest.value;
       return rest;
     });
     const message = 'The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.';
-    const warned = state.valueWarnings ??= new Set();
     if (!warned.has(message)) { warned.add(message); state.warnings.push(message); }
   }
   if (!runs.every(captionKeeps)) {

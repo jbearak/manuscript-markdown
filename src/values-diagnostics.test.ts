@@ -82,6 +82,31 @@ describe('a value\'s options', () => {
   });
 });
 
+describe('a key two places give differently', () => {
+  const read = (frontmatter: string, given: Record<string, string>) => readValues('---\n' + frontmatter + '\n---\n', DOC, resolver(given));
+
+  test('a row given twice with different fields shows its shortcode with a format', () => {
+    const set = read('values: m.csv', { '/paper/m.csv': 'term,estimate,se\nage,1,3\nage,2,3' });
+    expect(shownValue(set, 'age', { format: 'est' })).toEqual({ warning: 'Row `age` is given twice, at lines 2 and 3, with different values, so it shows its shortcode.' });
+    const same = read('values: m.csv', { '/paper/m.csv': 'term,estimate,se\nage,1,3\nage,1,3' });
+    expect(shownValue(same, 'age', { format: 'est' })).toEqual({ text: '1' });
+  });
+
+  test('a later file\'s own two values conflict though one is the earlier file\'s', () => {
+    const set = read('values: [a.csv, b.csv]', { '/paper/a.csv': 'term,estimate\nage,1', '/paper/b.csv': 'term,estimate\nage,1\nage,2' });
+    expect(shownValue(set, 'age.estimate', {}).text).toBeUndefined();
+  });
+
+  test('modelsummary\'s repeated parts and terms are no conflict', async () => {
+    const body = 'part,term,statistic,(1)\nestimates,wt,estimate,-3.878\nestimates,wt,conf.int,"[-5.172, -2.584]"\nestimates,hp,estimate,-0.032\nestimates,hp,conf.int,"[-0.05, -0.01]"\ngof,Num.Obs.,,32\n';
+    const set = read('values: m.csv', { '/paper/m.csv': body });
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, 'wt', { format: 'est-ci' })).toEqual({ text: '-3.878 (-5.172 to -2.584)' });
+    const { docx } = await convertMdToDocx('---\nvalues: m.csv\n---\n\nB = {{< var wt format=est-ci >}}.', { documentPath: DOC, embedResolver: resolver({ '/paper/m.csv': body }), strictValues: true });
+    expect(docx.length).toBeGreaterThan(0);
+  });
+});
+
 describe('value-strict', () => {
   test('stops export at a value\'s warning, and exports a document without one', async () => {
     const bad = front + 'N = {{< var nn >}}.';
@@ -94,6 +119,13 @@ describe('value-strict', () => {
   test('stops at a file\'s warning and at text nearly a shortcode', async () => {
     await expect(exported('---\nvalues: [r.json, gone.json]\n---\n\nN = {{< var n >}}.', true)).rejects.toThrow('Values file gone.json couldn\'t be read.');
     await expect(exported(front + 'N = {{< VAR n >}}.', true)).rejects.toThrow('lower case');
+  });
+
+  test('stops at a value in a caption', async () => {
+    const table = '| a |\n| --- |\n| 1 |\n\n: Rates {{< VAR n >}} {#tbl-rates}\n';
+    await expect(exported(front + table, true)).rejects.toThrow('lower case');
+    await expect(exported(front + table.replace('VAR n', 'var nn'), true)).rejects.toThrow('Value `nn`');
+    expect((await exported(front + table.replace('VAR n', 'var n'), true)).text).toContain('Rates 1250');
   });
 
   test('is a frontmatter setting of true or false', () => {

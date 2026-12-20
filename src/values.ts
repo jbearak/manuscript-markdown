@@ -61,10 +61,12 @@ export interface Field {
   duplicate?: boolean;
   span?: 'lo' | 'hi';
   alias?: 'format' | 'model';
-  /** A cell whose column's name an earlier column of its row has, as a
-   *  model's two columns under one spanned name, which gives no value of
-   *  its own: the first is kept, as it always was */
-  repeated?: boolean;
+  /** A cell whose key an earlier cell gives by design, which gives no value
+   *  of its own, the first kept: `column`, where an earlier column of its
+   *  row has its name, as a model's two columns under one spanned name,
+   *  with a warning, or `layout`, a key modelsummary's layout repeats, as
+   *  `estimates.term`, without one */
+  repeated?: 'column' | 'layout';
 }
 export interface ValueRow {
   line: number;
@@ -345,7 +347,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       if (set.values.has(full)) {
         const had = set.values.get(full)!;
-        if (sameValue(had, entry.value)) {
+        const own = read.conflicts?.get(key);
+        // This file's own two values, one the same as the earlier file's
+        if (own && !set.conflicts.has(full)) {
+          const message = own.replace('`' + key + '`', '`' + full + '`').replace(', so it', ' in ' + file.path + ', and the earlier ' + set.sources.get(full)!.file + ' gives ' + shownText(had) + ', so it');
+          set.conflicts.set(full, message);
+          set.warnings.push(message);
+        } else if (sameValue(had, entry.value)) {
           set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         } else if (!set.conflicts.has(full)) {
           const message = 'Value `' + full + '` is ' + shownText(had) + ' in ' + set.sources.get(full)!.file + ' but ' + shownText(entry.value) + ' in ' + file.path + ', so it shows its shortcode. Give one file a prefix=.';
@@ -355,8 +363,14 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         continue;
       }
       addValue(full, entry, absolute);
-      const conflict = read.conflicts?.get(key);
-      if (conflict) set.conflicts.set(full, conflict.replace('`' + key + '`', '`' + full + '`'));
+    }
+    // Its keys and rows given twice with different values, where it's the
+    // file that gives them
+    for (const [key, message] of read.conflicts ?? []) {
+      const full = fullKey(key);
+      if (set.conflicts.has(full)) continue;
+      const here = set.values.has(full) ? set.sources.get(full)?.file === absolute : set.rows.get(full)?.file === absolute;
+      if (here) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
     }
     // Its cells by address, of which a file without a prefix gives the
     // same as another's, as two CSV files' B2, which is warned of once
@@ -477,7 +491,7 @@ function valueReaderFor(path: string): ValueReader | undefined {
 /** A file's values before their keys are joined: an object's names, an
  *  array's elements, or a value with the line it's on */
 export type ValueTree =
-  | { kind: 'object'; entries: [string, ValueTree][]; line?: number; cell?: string; column?: boolean; container?: boolean }
+  | { kind: 'object'; entries: [string, ValueTree][]; line?: number; cell?: string; column?: boolean; container?: boolean; repeated?: boolean }
   | { kind: 'array'; items: ValueTree[] }
   | ({ kind: 'leaf' } & Field);
 
@@ -517,6 +531,9 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const rows = new Map<string, ValueRow>();
   const lists = new Map<string, FlatField>();
   const conflicts = new Map<string, string>();
+  // The first row of each key a file writes as a row, not a layout's
+  // repeat, with where it is
+  const ordinary = new Map<string, { fields: Map<string, Field>; place: string; cell?: string }>();
   function fieldOf(node: ValueTree): Field | undefined {
     if (node.kind === 'leaf') return node;
     if (node.kind !== 'array') return;
@@ -535,7 +552,9 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       if (had && node.alias && !(node.alias === 'model' && had.alias === 'format')) return;
       if (had && !had.alias) {
         const places = node.cell !== undefined && had.cell !== undefined ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1);
-        if (node.repeated || sameValue(had.value, node.value)) {
+        if (node.repeated === 'layout') {
+          // A layout's repeat, which nobody reads
+        } else if (node.repeated || sameValue(had.value, node.value)) {
           warnings.push('Value `' + key + '` is given twice, at ' + places + '; the first is used.');
         } else if (!conflicts.has(key)) {
           // Neither is surely the one meant, so neither shows
@@ -571,6 +590,15 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         }
         if (!node.column) visit(child, full, owner, safe);
       }
+      // Two ordinary rows of one key whose fields differ: neither shows
+      const plain = key && index.size && !node.column && !node.repeated;
+      const earlier = plain ? ordinary.get(key) : undefined;
+      if (plain && !earlier) ordinary.set(key, { fields: index, place: String((node.line ?? -1) + 1), cell: node.cell });
+      if (earlier && !conflicts.has(key) && !sameFields(earlier.fields, index)) {
+        const message = 'Row `' + key + '` is given twice, at ' + (earlier.cell !== undefined && node.cell !== undefined ? earlier.cell + ' and ' + node.cell : 'lines ' + earlier.place + ' and ' + ((node.line ?? -1) + 1)) + ', with different values, so it shows its shortcode.';
+        conflicts.set(key, message);
+        warnings.push(message);
+      }
       if (key && index.size && (!rows.has(key) || rows.get(key)?.column && !node.column)) {
         const first = index.values().next().value!;
         rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
@@ -585,6 +613,16 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   };
   visit(tree, '');
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
+}
+
+/** Whether two rows' fields are the same: the same names, with the same values */
+function sameFields(a: Map<string, Field>, b: Map<string, Field>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [name, field] of a) {
+    const other = b.get(name);
+    if (!other || !sameValue(field.value, other.value)) return false;
+  }
+  return true;
 }
 
 /** Whether two values are the same: of one kind, with the same text */
@@ -1055,6 +1093,11 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   const original = named.map(({ c }) => text(header, c) || blankName(c));
   const taken = new Set(original.slice(0, originalLast - keyColumn).map(keyName));
   const byColumn = new Map<number, [string, ValueTree][]>();
+  // modelsummary writes the statistics down each model's column, its key
+  // column the part, as estimates, which repeats by design, as do its
+  // terms' rows below: of each, the first is kept, as it always was
+  const part = keyColumn + (text(header, keyColumn) ? 0 : 1);
+  const modelsummary = ['part', 'term', 'statistic'].every((label, i) => text(header, part + i) === label);
   for (const r of stats) {
     const key = text(r, keyColumn);
     const cells: [string, ValueTree][] = [];
@@ -1067,7 +1110,8 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
       const item = leaf(r, c);
       if (c <= originalLast) {
         const name = original[c - keyColumn - 1];
-        cells.push([name, seen.has(keyName(name)) ? { ...item, repeated: true } : item]);
+        const repeated = modelsummary ? 'layout' as const : seen.has(keyName(name)) ? 'column' as const : undefined;
+        cells.push([name, repeated ? { ...item, repeated } : item]);
         seen.add(keyName(name));
       }
       if ((blank || twoLevels) && !taken.has(keyName(name))) cells.push([name, { ...item, alias: 'format' }]);
@@ -1078,7 +1122,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
       }
     }
     if (originalLast === keyColumn + 1 && cells.length) entries.push([key, cells[0][1]]);
-    entries.push([key, { kind: 'object', entries: cells, ...place(r, keyColumn) }]);
+    entries.push([key, { kind: 'object', entries: cells, ...place(r, keyColumn), ...(modelsummary ? { repeated: true } : {}) }]);
     if (budget.over) break;
   }
   // Virtual rows share the leaves. They add no ordinary value keys.
@@ -1089,9 +1133,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     if (counts.get(keyName(variable)) === 1) entries.push([variable, row]);
     if (equation) entries.push([keyName(equation) + '.' + keyName(variable), row]);
   }
-  // modelsummary writes the statistics down each model's column.
-  const part = keyColumn + (text(header, keyColumn) ? 0 : 1);
-  if (['part', 'term', 'statistic'].every((label, i) => text(header, part + i) === label)) {
+  if (modelsummary) {
     let extraLeft = MAX_TABLE_VALUES;
     const modelCell = (r: number, c: number) => ({ ...leaf(r, c), alias: 'model' as const });
     const terms = new Map<string, number[]>();
@@ -1110,7 +1152,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
           cells.push([text(header, c), modelCell(r, c)]);
         }
         if (cells.length === 1) entries.push([term, cells[0][1]]);
-        entries.push([term, { kind: 'object', entries: cells, ...place(r, part + 1) }]);
+        entries.push([term, { kind: 'object', entries: cells, ...place(r, part + 1), repeated: true }]);
       }
     }
     for (const [term, group] of terms) {
@@ -1131,11 +1173,11 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
           stats.push([stat, { ...item, alias: 'format' }]);
           if (stat === 'estimate') models.push([model, item]);
         }
-        const row: ValueTree = { kind: 'object', entries: stats, ...place(group[0], c) };
+        const row: ValueTree = { kind: 'object', entries: stats, ...place(group[0], c), repeated: true };
         models.push([model, row]);
         if (originalLast === part + 3) for (const [, entry] of models) entries.push([term, entry]);
       }
-      entries.push([term, { kind: 'object', entries: models, ...place(group[0], part + 1) }]);
+      entries.push([term, { kind: 'object', entries: models, ...place(group[0], part + 1), repeated: true }]);
     }
   }
   return entries;
