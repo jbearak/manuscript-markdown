@@ -550,7 +550,7 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
 function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat): { text: string; warning?: string } {
   if (format.digits === undefined && format.decimalMark === undefined && format.grouping === undefined) return { text: shown };
   const text = xlsxParser().excelText(excel.raw, excel.sourceFormat, { digits: format.digits, decimalMark: format.decimalMark, grouping: format.grouping });
-  return text === undefined ? { text: shown, warning: 'Its number format, as a fraction\'s, can\'t show digits, so it shows as Excel shows it.' } : { text };
+  return text === undefined ? { text: shown, warning: 'Its number format can\'t show it so, as a fraction can\'t show digits, or its grouping would be the decimal mark, so it shows as Excel shows it.' } : { text };
 }
 
 

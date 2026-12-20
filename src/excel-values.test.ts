@@ -282,7 +282,7 @@ describe('review fixes', () => {
     expect(shownValue(more, 'x.v', { digits: '3' })).toEqual({ text: '9.995 kg net' });
     expect(shownValue(more, 'x.w', { digits: '2' })).toEqual({ text: '$-' });
     const fraction = book([['S', [['k', 'v'], ['x', [0.5, '# ?/?']]]]])('values: w.xlsx');
-    expect(shownValue(fraction, 'x.v', { digits: '2' })).toEqual({ text: '1/2', warning: 'Its number format, as a fraction\'s, can\'t show digits, so it shows as Excel shows it.' });
+    expect(shownValue(fraction, 'x.v', { digits: '2' })).toEqual({ text: '1/2', warning: 'Its number format can\'t show it so, as a fraction can\'t show digits, or its grouping would be the decimal mark, so it shows as Excel shows it.' });
   });
 
   test('of two sheets whose names give the same keys, warns and uses the first\'s', () => {
@@ -328,5 +328,41 @@ describe('review fixes', () => {
   test('export warns of a cell no file gives, though a key of its name is given', async () => {
     const { warnings } = await convertMdToDocx('---\nvalues: v.json\n---\n\nA {{< cell B2 >}}.\n', { documentPath: DOC, embedResolver: resolver({ '/paper/v.json': '{"B2": 1}' }) });
     expect(warnings).toContain('Cell `B2` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
+  });
+});
+
+describe('excelText', () => {
+  const one = (raw: number, format: string, front = '', options: Record<string, string> = {}) => {
+    const set = readValues('---\nvalues: w.xlsx\n' + front + '---\n', DOC, resolver({ '/paper/w.xlsx': workbook([['S', [['k', 'v'], ['x', [raw, format]]]]]) }));
+    return shownValue(set, 'x.v', options);
+  };
+  const ACCOUNTING = '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)';
+
+  test.each([
+    [-0.001, ACCOUNTING, '$(0.00)'], [-0.004, '0.00;(0.00)', '(0.00)'], [-0.4, '0;(0)', '(0)'], [0.004, '0.00;-0.00;"zero"', '0.00'],
+    [99.96, '[>=100]0;0.0', '100.0'], [4.999, '[<5]0.00" low";0.00" high"', '5.00 low'], [1e-8, '0.00000000', '0.00000001'],
+    [1.005, '0.00E+00', '1.01E+00'], [1.25, '"Fig."General', 'Fig.1.25'],
+  ])('picks the section by %p in %s before rounding, as Excel does: %s', (raw, format, shown) => {
+    expect(one(raw, format).text).toBe(shown);
+  });
+
+  test.each([
+    [1.4, '.00', { digits: '0' }, '1'],
+    [1234.5, '#,##0.00', { digits: '25' }, '1,234.5000000000000000000000000'],
+    [1.25, '"Fig."General', { digits: '1' }, 'Fig.1.3'],
+    [1234.5, '0.00E+00', { digits: '0' }, '1E+03'],
+    [0.145, '.00', { digits: '2' }, '.15'],
+  ])('writes %p in %s with %p as %s', (raw, format, options, shown) => {
+    expect(one(raw, format, '', options as Record<string, string>).text).toBe(shown);
+  });
+
+  test('sets the decimal mark and grouping on the number alone, adding groups a format lacks', () => {
+    expect(one(1.25, '"Fig."General', 'value-decimal-mark: comma\n').text).toBe('Fig.1,25');
+    expect(one(1234.2, '0.00', 'value-digit-grouping: space\n').text).toBe('1\u00a0234.20');
+    expect(one(1234.2, '#,##0.00', 'value-digit-grouping: none\n').text).toBe('1234.20');
+  });
+
+  test('shows Excel\'s text, with a warning, where its grouping would be the decimal mark', () => {
+    expect(one(1234.2, '#,##0.00', 'value-decimal-mark: comma\n')).toEqual({ text: '1,234.20', warning: 'Its number format can\'t show it so, as a fraction can\'t show digits, or its grouping would be the decimal mark, so it shows as Excel shows it.' });
   });
 });

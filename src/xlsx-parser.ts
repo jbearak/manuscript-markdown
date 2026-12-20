@@ -435,59 +435,106 @@ export interface ExcelTextOptions { digits?: number; decimalMark?: string; group
  * digits, as 0 with that many after the point.
  */
 export function excelText(raw: number, format: string | undefined, options: ExcelTextOptions = {}): string | undefined {
-  let sections = formatSections(format && !/^general$/i.test(format.trim()) ? format : 'General');
-  const active = activeSection(sections, raw);
-  if (active.some(token => token.type === 'general')) {
-    if (options.digits === undefined) return swapMarks(SSF().format(format ?? 'General', raw), options);
-    sections = [formatTokens(options.digits > 0 ? '0.' + '0'.repeat(options.digits) : '0')];
-  }
-  const section = activeSection(sections, raw);
-  // A section shows digits where it has a 0 or #, or a ? and isn't the
-  // zero's, as an accounting zero's "-"?? is, whose ? places pad its dash
-  const showsDigits = (tokens: FormatToken[]) => tokens.some(token => token.type === 'place' && (token.text !== '?' || sections.indexOf(tokens) !== 2));
-  const digitPlaces = showsDigits(section);
+  const sections = formatSections(format && format.trim() ? format : 'General');
+  // The section Excel picks by the cell's value, before any rounding, alone,
+  // without its condition, so SheetJS doesn't pick another for the number
+  // rounded, as -0.004 in 0.00;(0.00) is (0.00), not 0.00
+  const index = activeSectionIndex(sections, raw);
+  let section = sections[index].filter(token => !(token.type === 'other' && /^\[[<>=]/.test(token.text)));
+  // A negative number in a section of its own shows without its minus,
+  // which the section writes as it wants, as (2.50)
+  const conditional = sections.some(tokens => tokens.some(token => token.type === 'other' && /^\[[<>=]/.test(token.text)));
+  let value = index === 1 && !conditional && raw < 0 ? -raw : raw;
   const fraction = section.some(token => token.type === 'other' && token.text === '/');
-  const scientific = section.some(token => token.type === 'exponent');
   if (options.digits !== undefined && fraction) return undefined;
-  const digits = fraction || !digitPlaces ? undefined : options.digits ?? decimalsOf(section);
-  if (digits !== undefined && options.digits !== undefined) sections = sections.map(tokens => showsDigits(tokens) ? withDecimals(tokens, digits) : tokens);
-  // Rounded half up in the units shown, but not a scientific number, whose
-  // mantissa's units depend on its exponent
-  let value = raw;
-  if (digits !== undefined && !scientific) {
-    const scale = scaleOf(section);
-    const rounded = roundedDecimal(Number((raw * scale).toPrecision(15)).toString(), digits);
-    value = Number(rounded) / scale;
+  // General with digits as 0 with that many after the point, in place of
+  // the General, so text around it stays
+  if (section.some(token => token.type === 'general') && options.digits !== undefined) {
+    section = section.flatMap(token => token.type === 'general' ? withDecimals([{ type: 'place', text: '0', value: '0' }], options.digits!) : [token]);
   }
-  // The literal text, as private-use characters, so the marks swapped are
-  // the number's alone
+  // Shows digits where it has a 0 or #, or a ? and isn't the zero's, as an
+  // accounting zero's "-"?? is, whose ? places pad its dash
+  const showsDigits = section.some(token => token.type === 'place' && (token.text !== '?' || index !== 2));
+  const scientific = section.some(token => token.type === 'exponent');
+  const digits = fraction || !showsDigits ? undefined : options.digits ?? decimalsOf(section);
+  if (digits !== undefined && options.digits !== undefined) section = withDecimals(section, digits);
+  // Rounded half up on its decimal digits in the units shown: times 100 for
+  // a %, a thousandth for each comma after its last place, or a scientific
+  // number's mantissa, as Excel rounds, where SheetJS rounds the binary number
+  let fixed: string | undefined;
+  if (digits !== undefined && value !== 0) {
+    if (scientific) {
+      const exponent = Math.floor(Math.log10(Math.abs(value)));
+      let mantissa = roundedDecimal(Number((value / 10 ** exponent).toPrecision(15)).toString(), digits);
+      let shift = exponent;
+      if (Math.abs(Number(mantissa)) >= 10) { shift++; mantissa = roundedDecimal(Number((value / 10 ** shift).toPrecision(15)).toString(), digits); }
+      if (integerPlaces(section) === 1) value = Number(mantissa + 'e' + shift);
+    } else {
+      const scale = scaleOf(section);
+      fixed = roundedDecimal(Number((value * scale).toPrecision(15)).toString(), digits);
+      value = Number(fixed) / scale;
+    }
+  }
+  // The literal text, as private-use characters, so the number in what
+  // SheetJS writes is told from it
   const literals: string[] = [];
-  const masked = sections.map(tokens => tokens.map(token => {
+  const masked = section.map(token => {
     if (token.type !== 'literal') return token.text;
     literals.push(token.value);
     return '"' + String.fromCharCode(0xE000 + literals.length - 1) + '"';
-  }).join('')).join(';');
+  }).join('');
   let out: string;
   try {
-    out = SSF().format(masked, value);
+    out = SSF().format(masked || 'General', value);
   } catch {
     return undefined;
   }
+  // SheetJS writes a fixed number past its range with JavaScript's exponent,
+  // as 1e-8.00000000, which is written from the decimal rounded in its place
+  if (fixed !== undefined && /\de[+-]?\d/.test(out)) {
+    out = out.replace(/\d[\d.,]*e[+-]?\d+(?:\.\d*)?/, run => (fixed!.startsWith('-') ? fixed!.slice(1) : fixed!).replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
+  }
+  // A scientific mantissa without digits, which SheetJS writes with some
+  if (scientific && digits === 0) out = out.replace(/(\d)\.\d+(?=[Ee][+-])/, (_match, digit: string) => digit);
   // No 0 before the point where the format shows none, as #.00 and ?.00
   // show .15, which SheetJS writes as 0.15 for ? and -0.15 for a negative
-  if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|[^\d\uE000-\uF8FF])0(?=\.)/, (_match, before: string) => before);
-  out = swapMarks(out, options).replace(/[-]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c);
-  return out.trim();
+  if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|[^\d-])0(?=\.)/, (_match, before: string) => before);
+  // The number's decimal mark and grouping, where they're set: its first run
+  // of digits, which the literal text, masked, can't be part of
+  if (options.decimalMark !== undefined || options.grouping !== undefined) {
+    const run = /\d[\d,]*(?:\.\d+)?/.exec(out);
+    if (run) {
+      const [integer, fraction = ''] = run[0].split('.');
+      const group = options.grouping ?? (integer.includes(',') ? ',' : '');
+      const mark = options.decimalMark ?? '.';
+      if (fraction && group && group === mark) return undefined;
+      const text = grouped(integer.replace(/,/g, ''), group) + (run[0].includes('.') ? mark + fraction : '');
+      out = out.slice(0, run.index) + text + out.slice(run.index + run[0].length);
+    }
+  }
+  return out.replace(/[-]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c).trim();
+}
+
+/** Digits in groups of three, joined by `mark` */
+function grouped(integer: string, mark: string): string {
+  if (!mark) return integer;
+  const head = integer.length % 3 || 3;
+  const groups = [integer.slice(0, head)];
+  for (let at = head; at < integer.length; at += 3) groups.push(integer.slice(at, at + 3));
+  return groups.join(mark);
+}
+
+/** How many digit places a section has before its point or exponent */
+function integerPlaces(tokens: FormatToken[]): number {
+  let count = 0;
+  for (const token of tokens) {
+    if (token.type === 'point' || token.type === 'exponent') break;
+    if (token.type === 'place') count++;
+  }
+  return count;
 }
 
 const SSF = (): { format: (format: string, value: number) => string } => XLSX.SSF as unknown as { format: (format: string, value: number) => string };
-
-/** `text` with its . and , as `options`' decimal mark and grouping, where
- *  they're set */
-function swapMarks(text: string, options: ExcelTextOptions): string {
-  if (options.decimalMark === undefined && options.grouping === undefined) return text;
-  return text.replace(/[.,]/g, c => c === '.' ? options.decimalMark ?? '.' : options.grouping ?? ',');
-}
 
 /** A number format's token: a literal (quoted or escaped) with its text, a
  *  digit's place (0, # or ?), the decimal point, a comma, a percent sign,
@@ -530,14 +577,15 @@ function formatTokens(format: string, semicolons = false): FormatToken[] {
   return tokens;
 }
 
-/** The section of `sections` that shows `raw`, as Excel picks it: the
- *  first for a positive number, the second for a negative one, the third
- *  for zero, where there are, or one a condition, as [<5], picks */
-function activeSection(sections: FormatToken[][], raw: number): FormatToken[] {
+/** The index of the section of `sections` that shows `raw`, as Excel
+ *  picks it: the first for a positive number, the second for a negative
+ *  one, the third for zero, where there are, or one a condition, as [<5],
+ *  picks */
+function activeSectionIndex(sections: FormatToken[][], raw: number): number {
   const text = sections.map(tokens => tokens.map(token => token.text).join('')).join(';');
   const chosen = selectExcelFormatSection(text, raw);
   const index = sections.findIndex(tokens => tokens.map(token => token.text).join('') === chosen);
-  return sections[index < 0 ? 0 : index];
+  return index < 0 ? 0 : index;
 }
 
 /** Whether a section shows no 0 before its point, as #.00, ?.00 and .00 */
@@ -567,7 +615,9 @@ function withDecimals(tokens: FormatToken[], digits: number): FormatToken[] {
   if (point >= 0) {
     let end = point + 1;
     while (end < tokens.length && tokens[end].type === 'place') end++;
-    return [...tokens.slice(0, point), ...zeros, ...tokens.slice(end)];
+    // A 0 before the point where none is left, as .00 to 0 digits is 0
+    const lead: FormatToken[] = digits > 0 || tokens.slice(0, point).some(token => token.type === 'place') ? [] : [{ type: 'place', text: '0', value: '0' }];
+    return [...tokens.slice(0, point), ...lead, ...zeros, ...tokens.slice(end)];
   }
   let last = -1;
   for (let at = 0; at < mantissaEnd; at++) if (tokens[at].type === 'place') last = at;
@@ -588,7 +638,8 @@ function scaleOf(tokens: FormatToken[]): number {
 }
 
 /** A decimal's text, rounded half up, away from zero, to `digits` after
- *  its point, as values.ts's roundedNumber rounds */
+ *  its point, or padded with zeros to them, as values.ts's roundedNumber
+ *  rounds */
 function roundedDecimal(text: string, digits: number): string {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) return text;
@@ -601,7 +652,7 @@ function roundedDecimal(text: string, digits: number): string {
   if (point > all.length) all = all.padEnd(point, '0');
   const integer = all.slice(0, point) || '0';
   const fraction = all.slice(point);
-  if (fraction.length <= digits) return sign + integer + (fraction ? '.' + fraction : '');
+  if (fraction.length <= digits) return sign + integer + (digits > 0 ? '.' + fraction.padEnd(digits, '0') : '');
   const up = fraction.charCodeAt(digits) >= 53;
   const kept = (BigInt(integer + fraction.slice(0, digits)) + (up ? 1n : 0n)).toString().padStart(integer.length + digits, '0');
   return sign + (kept.slice(0, kept.length - digits) || '0') + (digits > 0 ? '.' + kept.slice(kept.length - digits) : '');
