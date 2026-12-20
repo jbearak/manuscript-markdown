@@ -754,7 +754,9 @@ function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat)
   // Stata's digits with other marks, as 1234.0145, held as 1234.01449...,
   // shows 1234.014, which Excel's rounding of its decimals would make .015
   if (excel.stata && format.digits === undefined && !/e/i.test(shown)) {
-    const grouping = format.grouping ?? (shown.includes(',') ? ',' : undefined);
+    // Stata's comma groups become periods where the mark is a comma, as
+    // excelText regroups a workbook's
+    const grouping = format.grouping ?? (shown.includes(',') ? (format.decimalMark === ',' ? '.' : ',') : undefined);
     if (grouping && grouping === (format.decimalMark ?? '.')) return { text: shown, warning: 'Its grouping would be the decimal mark, so it shows as Stata shows it.' };
     return { text: formattedNumber(shown.replace(/,/g, '').replace(/^(-?)\./, (_, sign: string) => sign + '0.'), { decimalMark: format.decimalMark, grouping }) };
   }

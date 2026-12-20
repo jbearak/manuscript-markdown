@@ -153,6 +153,19 @@ describe('a .dta number in a %g format', () => {
     });
     expect(shownValue(grouped, 'a.v', {})).toEqual({ text: '1.234.567' });
   });
+
+  test('regroups Stata\'s commas with periods under a comma mark alone', () => {
+    const european = readValues('---\nvalues: r.dta\nvalue-decimal-mark: comma\n---\n', '/paper/paper.md', {
+      resolveRelative: (_: string, relative: string) => relative,
+      readFile: () => writeDta({ variables: [
+        { name: 'term', type: 'str8', values: ['a'] },
+        { name: 'money', type: 'double', format: '%12.2fc', values: [1234567.891] },
+        { name: 'n', type: 'double', format: '%9.0gc', values: [1234567] },
+      ] }),
+    });
+    expect(shownValue(european, 'a.money', {})).toEqual({ text: '1.234.567,89' });
+    expect(shownValue(european, 'a.n', {})).toEqual({ text: '1.234.567' });
+  });
 });
 
 test('a .dta number in e-notation takes the document\'s decimal mark', () => {
