@@ -1314,7 +1314,7 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 		try { return statSync(file).mtimeMs; } catch { return -1; }
 	});
 }
-const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv)$/i;
+const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab)$/i;
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */

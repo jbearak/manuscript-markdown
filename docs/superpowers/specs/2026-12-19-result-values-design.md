@@ -237,7 +237,8 @@ The JSON slice is built: `valueSpanAt` in `src/inline-syntax.ts`, the resolver a
 - A values file on another machine (a Windows network share the document isn't on) isn't read, as an embed's isn't.
 - The YAML, CSV and TSV readers and the frontmatter number settings (`value-digits`, `value-decimal-mark`, `value-digit-grouping`) are built too: YAML in `src/yaml-values.ts` with the `yaml` package as a lazy bundle, the rest in `src/values.ts`, tested in `src/value-readers.test.ts`. A file of an extension none reads is warned of without being read.
 - The editor's features are built: `src/lsp/value-language.ts`, with shortcodes found by `scanValues` (`src/lsp/crossref-language.ts`) through the preview's parser, so none in code, comments or alt text. The server keeps each document's values until its frontmatter or a listed file changes, which the client's watcher reports. Completion lists at most 500 keys starting with what's typed and asks again as more is typed. Diagnostics give export's own messages. A file's problems (not found, not read, a key given twice) and a number setting's show at the `values:` key; a decimal mark or grouping not known shows at its value, from the frontmatter schema. A section with no `values:` of its own uses the values of a parent open in the editor that includes it; with none open, its keys aren't checked, as its parent may give them. The preview refreshes when a JSON or YAML file it read changes, as it does for an embedded CSV or TSV.
-- Not built yet: docs; values in captions.
+- The user docs are `docs/values.md`, linked from the user guide's index, the README, the frontmatter table in `docs/specification.md` and `docs/language-server.md#values`.
+- Not built yet: values in captions (they export as text).
 
 ## Tests
 

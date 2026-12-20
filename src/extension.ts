@@ -1282,9 +1282,9 @@ export function activate(context: vscode.ExtensionContext) {
 	embedWatcher.onDidDelete(uri => embedFileChanged(uri));
 	context.subscriptions.push(embedWatcher);
 	// A values file a preview read (see readValues), of a kind no embed is
-	// (CSV and TSV files are above): only one it read, as a workspace's
+	// (CSV and .tsv files are above; a .tab file is TSV only as values): only one it read, as a workspace's
 	// other JSON and YAML files change often
-	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml}');
+	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,tab}');
 	const valuesFileChanged = (uri: vscode.Uri) => {
 		if (embedFiles.invalidate(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
@@ -1425,7 +1425,7 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 	const cslCacheWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(cslCacheDir), '*.csl'));
 	const cslWorkspaceWatcher = vscode.workspace.createFileSystemWatcher('**/*.csl');
 	// The files frontmatter `values:` can list, whose keys the server checks
-	const valuesWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,csv,tsv}');
+	const valuesWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,csv,tsv,tab}');
 	languageClientDisposables = [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher];
 
 	const clientOptions: LanguageClientOptions = {
