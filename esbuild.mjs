@@ -32,6 +32,8 @@ const lazy = {
   // The .xlsx and .dta embed readers, with SheetJS and @jbearak/dta-parser
   'src/xlsx-parser.ts': './xlsx.js',
   'src/dta-parser.ts': './dta.js',
+  // The YAML values reader, with the yaml package (see src/values.ts)
+  'src/yaml-values.ts': './yaml.js',
   // citeproc, which src/citation-engine.ts requires the first time it's asked for
   citeproc: './citeproc.js',
   // fontkit, which PDF export and the Mermaid renderer's PNGs both read fonts with
@@ -75,7 +77,7 @@ export const configs = [
   // The files in `lazy`: each its own bundle, without splitting
   {
     ...shared,
-    entryPoints: { mermaid: 'src/mermaid/renderer.ts', pdf: 'src/pdf-export.ts', xlsx: 'src/xlsx-parser.ts', dta: 'src/dta-parser.ts' },
+    entryPoints: { mermaid: 'src/mermaid/renderer.ts', pdf: 'src/pdf-export.ts', xlsx: 'src/xlsx-parser.ts', dta: 'src/dta-parser.ts', yaml: 'src/yaml-values.ts' },
     plugins: [lazyFiles],
   },
   {

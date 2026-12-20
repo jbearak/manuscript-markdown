@@ -153,11 +153,11 @@ describe('readValues', () => {
   });
 
   test('warns of a file it can\'t read or parse', () => {
-    const set = readValues('---\nvalues: [gone.json, bad.json, t.csv]\n---\n', DOC, memoryResolver({ '/paper/bad.json': '{', '/paper/t.csv': 'a,b' }));
+    const set = readValues('---\nvalues: [gone.json, bad.json, t.txt]\n---\n', DOC, memoryResolver({ '/paper/bad.json': '{', '/paper/t.txt': 'a,b' }));
     expect(set.warnings).toEqual([
       'Values file gone.json couldn\'t be read.',
       'Values file bad.json isn\'t valid JSON: Expected a string at line 1',
-      'Values file t.csv isn\'t JSON, which is the only format read so far.',
+      'Values file t.txt isn\'t JSON, YAML, CSV or TSV, by its extension, so it wasn\'t read.',
     ]);
   });
 });

@@ -5,9 +5,11 @@
 // wraps the text in its own markup. Where a shortcode starts and ends is
 // read in inline-syntax.ts (valueSpanAt), as other inline syntax is.
 //
-// The first version reads JSON. A file's keys are its nested objects'
-// names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`.
+// It reads JSON, YAML, CSV and TSV. A file's keys are its nested objects'
+// names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`, and a
+// table's row keys and column names, as `age.estimate`.
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
+import { parseCsv } from './csv-parser';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
@@ -22,8 +24,15 @@ export type Value =
 /** Where a key came from, for the editor's hover and go to definition */
 export interface ValueSource { file: string; line: number }
 
+/** How numbers show, from frontmatter `value-digits`, `value-decimal-mark`
+ *  and `value-digit-grouping`, each as the table setting of its name:
+ *  digits after the mark, and the characters of the mark and of the
+ *  groups of three digits, where they're set and not `source` */
+export interface ValueFormat { digits?: number; decimalMark?: string; grouping?: string }
+
 export interface ValueSet {
   values: Map<string, Value>;
+  format: ValueFormat;
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -137,12 +146,19 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
  *  `resolver` relative to `documentPath`. Of two files, or two places in
  *  one, that give a key, the first is kept, with a warning. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
-  const set: ValueSet = { values: new Map(), sources: new Map(), files: [], warnings: [] };
+  const set: ValueSet = { values: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
   for (const file of files) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
+    // Not a file of a format none reads, which isn't read at all
+    const reader = valueReaderFor(file.path);
+    if (!reader) {
+      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV or TSV, by its extension, so it wasn\'t read.');
+      continue;
+    }
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
     if (isForeignNetworkPath(absolute, documentPath)) {
@@ -160,14 +176,16 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.warnings.push('Values file ' + file.path + ' couldn\'t be read.');
       continue;
     }
-    if (!/\.json$/i.test(file.path)) {
-      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, which is the only format read so far.');
-      continue;
-    }
     const text = new TextDecoder().decode(bytes);
-    const read = flattenJson(text);
+    let read: FlatValues | { error: string };
+    try {
+      read = reader.read(text);
+    } catch (error) {
+      // As the embed reader's limit on a table's cells
+      read = { error: (error as Error).message };
+    }
     if ('error' in read) {
-      set.warnings.push('Values file ' + file.path + ' isn\'t valid JSON: ' + read.error);
+      set.warnings.push('Values file ' + file.path + ' isn\'t valid ' + reader.name + ': ' + read.error);
       continue;
     }
     for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
@@ -182,6 +200,71 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     }
   }
   return set;
+}
+
+const DECIMAL_MARKS: Record<string, string> = { point: '.', comma: ',', midpoint: '\u00b7' };
+const DIGIT_GROUPS: Record<string, string> = { none: '', comma: ',', period: '.', space: '\u00a0', 'thin-space': '\u202f' };
+
+/** The frontmatter's number settings for values into `set.format`, with a
+ *  warning for a setting it can't read */
+function readValueFormat(markdown: string, set: ValueSet): void {
+  const range = frontmatterRange(markdown);
+  if (!range) return;
+  for (const line of markdown.slice(range.yamlStart, range.closingStart).split('\n')) {
+    const match = /^(value-digits|value-decimal-mark|value-digit-grouping):(.*)$/.exec(line.replace(/\r$/, ''));
+    if (!match) continue;
+    const value = (yamlScalar(match[2]) ?? '').trim().toLowerCase();
+    if (value === 'source' || !value) continue;
+    if (match[1] === 'value-digits') {
+      if (/^\d{1,2}$/.test(value)) set.format.digits = Number(value);
+      else set.warnings.push('value-digits must be source or a number from 0 to 99.');
+    } else if (match[1] === 'value-decimal-mark') {
+      if (Object.hasOwn(DECIMAL_MARKS, value)) set.format.decimalMark = DECIMAL_MARKS[value];
+      else set.warnings.push('value-decimal-mark must be source, point, comma or midpoint.');
+    } else if (Object.hasOwn(DIGIT_GROUPS, value)) {
+      set.format.grouping = DIGIT_GROUPS[value];
+    } else {
+      set.warnings.push('value-digit-grouping must be source, none, comma, period, space or thin-space.');
+    }
+  }
+  // The mark is a point where none is set, as JSON writes one
+  if (set.format.grouping !== undefined && (set.format.decimalMark ?? '.') === set.format.grouping) {
+    set.warnings.push('value-decimal-mark and value-digit-grouping are the same character, so numbers show without either change.');
+    delete set.format.decimalMark;
+    delete set.format.grouping;
+  }
+}
+
+/**
+ * A number's text as JSON writes one, `text`, with `format` applied:
+ * rounded to its digits, its decimal mark, and its integer's digits in
+ * groups of three. A number with an exponent keeps it, and its mark and
+ * groups, unless digits are set, which write it without one.
+ */
+export function formattedNumber(text: string, format: ValueFormat): string {
+  let out = format.digits === undefined ? text : roundedNumber(text, format.digits);
+  if (/[eE]/.test(out) || (format.decimalMark === undefined && format.grouping === undefined)) return out;
+  const [, sign, integer, fraction] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(out) ?? [];
+  if (integer === undefined) return out;
+  let grouped = integer;
+  if (format.grouping) {
+    const head = integer.length % 3 || 3;
+    const groups = [integer.slice(0, head)];
+    for (let k = head; k < integer.length; k += 3) groups.push(integer.slice(k, k + 3));
+    grouped = groups.join(format.grouping);
+  }
+  out = sign + grouped + (fraction !== undefined ? (format.decimalMark ?? '.') + fraction : '');
+  return out;
+}
+
+/** The reader of a values file, by its extension */
+function valueReaderFor(path: string): { name: string; read: (text: string) => FlatValues | { error: string } } | undefined {
+  const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase();
+  if (extension === 'json') return { name: 'JSON', read: flattenJson };
+  if (extension === 'yaml' || extension === 'yml') return { name: 'YAML', read: flattenYaml };
+  if (extension === 'csv') return { name: 'CSV', read: text => flattenTable(text, ',') };
+  if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', read: text => flattenTable(text, '\t') };
+  return undefined;
 }
 
 /** A file's values before their keys are joined: an object's names, an
@@ -261,7 +344,7 @@ function jsonTree(text: string): ValueTree | { error: string } {
     while (at < text.length) {
       const c = text[at];
       if (c === '\n') line++;
-      else if (c !== ' ' && c !== '\t' && c !== '\r' && c !== '﻿') break;
+      else if (c !== ' ' && c !== '\t' && c !== '\r' && c !== '\uFEFF') break;
       at++;
     }
   };
@@ -373,10 +456,13 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
   const value = set?.values.get(key);
   if (!value || value.kind === 'missing') return { warning: value ? 'Value `' + key + '` is empty in its file.' : undefined };
   const digits = options.digits;
-  if (digits === undefined) return { text: value.text };
-  if (!/^\d{1,2}$/.test(digits)) return { text: value.text, warning: '`digits=' + digits + '` isn\'t a number from 0 to 99, so `' + key + '` shows as written.' };
-  if (value.kind === 'string') return { text: value.text, warning: '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' };
-  return { text: roundedNumber(value.text, Number(digits)) };
+  if (digits !== undefined && digits !== 'source' && !/^\d{1,2}$/.test(digits)) return { text: value.text, warning: '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows as written.' };
+  if (value.kind === 'string') return { text: value.text, warning: digits !== undefined ? '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' : undefined };
+  // A use's digits over the document's, and `source` for as written
+  const format: ValueFormat = { ...set!.format };
+  if (digits === 'source') delete format.digits;
+  else if (digits !== undefined) format.digits = Number(digits);
+  return { text: formattedNumber(value.text, format) };
 }
 
 /**
@@ -412,4 +498,62 @@ export function roundedNumber(text: string, digits: number): string {
   integer = integer.replace(/^0+(?=\d)/, '');
   const zero = /^0*$/.test(integer + fraction);
   return (sign && !zero ? '-' : '') + integer + (digits > 0 ? '.' + fraction : '');
+}
+
+/** A cell's or a plain scalar's value: a number where its text is one as
+ *  JSON writes it, missing where it's empty, and otherwise its text */
+function plainValue(text: string): Value {
+  if (!text) return { kind: 'missing' };
+  return JSON_NUMBER_RE.test(text) ? { kind: 'number', text } : { kind: 'string', text };
+}
+
+/**
+ * The values of a CSV or TSV text, of delimiter `delimiter`: the first
+ * row names the fields and the first column holds each row's key, so each
+ * other cell gives `key.field`, as broom::tidy() output gives
+ * `age.estimate`. With one value column, the row's key alone gives its
+ * value too, as a `name,value` table gives `n`. A row with no key is
+ * skipped. A cell's line is its row's first, counted from 0, past the line
+ * ends inside quoted cells of the rows before it.
+ */
+export function flattenTable(text: string, delimiter: ',' | '\t'): FlatValues {
+  const rows = parseCsv(text.replace(/^\uFEFF/, ''), delimiter);
+  const [header = []] = rows;
+  const fields = header.map(name => name.trim());
+  const entries: [string, ValueTree][] = [];
+  // The line each row starts on: one per row before it, and one per line
+  // end inside its cells, which only a quoted cell holds
+  let line = 0;
+  for (let r = 1; r < rows.length; r++) {
+    line += 1 + lineEndsIn(rows[r - 1]);
+    const row = rows[r];
+    const key = (row[0] ?? '').trim();
+    if (!key) continue;
+    const cells: [string, ValueTree][] = [];
+    for (let c = 1; c < fields.length; c++) {
+      cells.push([fields[c] || String(c), { kind: 'leaf', value: plainValue((row[c] ?? '').trim()), line }]);
+    }
+    if (fields.length === 2) entries.push([key, cells[0][1]]);
+    entries.push([key, { kind: 'object', entries: cells }]);
+  }
+  return flattenTree({ kind: 'object', entries });
+}
+
+/** How many line ends a row's cells hold, as \r\n, \r or \n */
+function lineEndsIn(row: readonly string[]): number {
+  let ends = 0;
+  for (const cell of row) ends += cell.match(/\r\n?|\n/g)?.length ?? 0;
+  return ends;
+}
+
+/** The YAML reader, a bundle of its own (see yaml-values.ts), required the
+ *  first time a document lists a YAML file */
+const yamlValues = (): typeof import('./yaml-values') => require('./yaml-values');
+
+/** The values of a YAML text, as flattenTree joins them (see yaml-values.ts) */
+export function flattenYaml(text: string): FlatValues | { error: string } {
+  const read = yamlValues().yamlTree(text);
+  if ('error' in read) return read;
+  const flat = flattenTree(read.tree);
+  return { values: flat.values, warnings: [...read.warnings, ...flat.warnings] };
 }
