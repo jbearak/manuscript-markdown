@@ -543,10 +543,12 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   // The number's decimal mark and grouping, where they're set: its digits,
   // with the points, commas and single blanks between them, which the
   // literal text, masked, can't be part of
-  // A fraction's whole number, before its blank, grouped, as it has no mark
+  // A fraction's whole number grouped, as it has no mark, with its fraction
+  // shown or not, as 12345 in # ?/? is
   if (fraction && options.grouping !== undefined) {
-    const whole = /\d[\d,]*(?= +\d+\/)/.exec(out);
-    if (whole) out = out.slice(0, whole.index) + grouped(whole[0].replace(/,/g, ''), options.grouping) + out.slice(whole.index + whole[0].length);
+    // Its first digits, unless they're a numerator, as 1/2's
+    const whole = /\d[\d,]*/.exec(out);
+    if (whole && out[whole.index + whole[0].length] !== '/') out = out.slice(0, whole.index) + grouped(whole[0].replace(/,/g, ''), options.grouping) + out.slice(whole.index + whole[0].length);
   }
   if (!fraction && (options.decimalMark !== undefined || options.grouping !== undefined)) {
     const span = numberSpan(section).exec(out);
