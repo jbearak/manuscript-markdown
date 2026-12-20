@@ -551,6 +551,12 @@ describe('additive table layouts', () => {
     expect(show(set, 'age', 'ci').text).toBeUndefined();
   });
 
+  test('an alias to a mapping in a YAML list is a row at the alias\'s line', () => {
+    const set = read('r.yaml', 'base: &b\n  estimate: 2\n  lo: 1.5\n  hi: 2.5\nrows:\n  - estimate: 1\n    lo: 0.5\n    hi: 1.5\n  - *b\n');
+    expect(show(set, 'rows.1')).toEqual({ text: '2 (1.5 to 2.5)' });
+    expect(resolveValue(set, 'rows.1', { format: 'est-ci' }).source?.line).toBe(8);
+  });
+
   test('each mapping in a YAML list is a row at its own line', () => {
     const set = read('r.yaml', 'rows:\n  - estimate: 1\n    lo: 0.5\n    hi: 1.5\n  - estimate: 2\n    lo: 1.5\n    hi: 2.5\n');
     expect(show(set, 'rows.1')).toEqual({ text: '2 (1.5 to 2.5)' });
