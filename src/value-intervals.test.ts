@@ -541,6 +541,10 @@ describe('additive table layouts', () => {
     expect(show(csv('term,b,_95__Conf_,Interval_\nage,2,1,3'))).toEqual({ text: '2 (1 to 3)' });
   });
 
+  test('a column whose name only starts with interval is not a spanned header\'s partner', () => {
+    expect(show(csv('term,estimate,CI,interval_width,lower,upper\nage,2,0.95,2,1,3'))).toEqual({ text: '2 (1 to 3)' });
+  });
+
   test.each(['NA', '', 'Inf'])('a spanned header reserves both bounds even when the upper cell is "%s"', upper => {
     const set = csv('term,95% CI\nbmi,3,4\nage,1,' + upper);
     expect(shownValue(set, 'age', {})).toEqual({ text: '1' });
@@ -634,6 +638,13 @@ describe('additive table layouts', () => {
       expect(shownValue(set, 'age.A', {})).toEqual({ text: '2' });
       expect(shownValue(set, 'Num.Obs_', {})).toEqual({ text: '32' });
     }
+  });
+
+  test('a modelsummary term wins over another term\'s statistic alias of the same name', () => {
+    const set = csv('part,term,statistic,(1)\nestimates,age,estimate,2\nestimates,age,std.error,(0.3)\nestimates,age.std.error,estimate,5');
+    expect(shownValue(set, 'age.std.error', {})).toEqual({ text: '5' });
+    expect(shownValue(set, 'age.std.error._1_', {})).toEqual({ text: '5' });
+    expect(show(set, 'age', 'est')).toEqual({ text: '2' });
   });
 
   test('a modelsummary term cannot replace a part key in the same file', () => {

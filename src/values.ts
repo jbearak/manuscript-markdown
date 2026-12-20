@@ -457,7 +457,9 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
     if (node.kind === 'leaf') {
       if (!key) return;
       const had = values.get(key);
-      if (had && node.alias) return;
+      // A modelsummary term's own key wins over a statistic alias that
+      // only formats read, as term `age.std.error` over `age`'s std.error
+      if (had && node.alias && !(node.alias === 'model' && had.alias === 'format')) return;
       if (had && !had.alias) {
         warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
           ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
@@ -886,7 +888,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   for (let c = keyColumn + 1; c <= last; c++) {
     const raw = text(start, c);
     if (c > keyColumn + 1 && !span.has(c - 1) && spans(c - 1)
-        && (!raw || fieldName(keyName(raw)).words[0] === 'interval') && hasData(c)) {
+        && (!raw || fieldName(keyName(raw)).words.join(' ') === 'interval') && hasData(c)) {
       span.set(c - 1, 'lo');
       span.set(c, 'hi');
     }
