@@ -371,13 +371,12 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       addValue(full, entry, absolute);
     }
-    // Its keys and rows given twice with different values, where it's the
-    // file that gives them
+    // Its keys and rows given twice with different values, which conflict
+    // whichever file gives the key, as one of its two values differs from
+    // an earlier file's too
     for (const [key, message] of read.conflicts ?? []) {
       const full = fullKey(key);
-      if (set.conflicts.has(full)) continue;
-      const here = set.values.has(full) ? set.sources.get(full)?.file === absolute : set.rows.get(full)?.file === absolute;
-      if (here) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
+      if (!set.conflicts.has(full)) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
     }
     // Its cells by address, of which a file without a prefix gives the
     // same as another's, as two CSV files' B2, which is warned of once

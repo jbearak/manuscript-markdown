@@ -28,7 +28,7 @@ import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
-import { footnoteRefAt, valueNearMissAt, valueSpanAt } from './inline-syntax';
+import { footnoteRefAt, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
@@ -1303,8 +1303,10 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     if ((c === '+' || c === '-') && next === c && text[i + 2] === '}') escaped.add(i + 1);
     // Word's text that reads as a value's shortcode, which isn't a value's
     // field's (see resolveValueFields), as one a coauthor typed
-    // or nearly one, which the backslash keeps from being warned of
-    if (c === '{' && next === '{' && text[i + 2] === '<' && (valueSpanAt(text, i) || valueNearMissAt(text, i))) escaped.add(i);
+    // Not text nearly one (see valueNearMissAt), which export writes as
+    // text, a typo's as an escaped one's, so a typo still warns after a
+    // trip through Word, and an escaped one warns, falsely, once back
+    if (c === '{' && next === '{' && text[i + 2] === '<' && valueSpanAt(text, i)) escaped.add(i);
     if (c === '\\') {
       // Not before a line feed, as a line break's, but before raw HTML's
       // line end (see RAW_LINE_END), which is a line end where the text

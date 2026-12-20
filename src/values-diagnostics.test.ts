@@ -77,10 +77,12 @@ describe('text nearly a value\'s shortcode', () => {
     expect(growth).toBeLessThan(GROWTH_LIMIT);
   });
 
-  test('keeps its backslash through Word', async () => {
-    const markdown = front + 'A \\{{< VAR n >}} b.\n';
+  test('still warns after a trip through Word', async () => {
+    const markdown = front + 'A {{< VAR n >}} b.\n';
     const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver(files) });
-    expect((await convertDocx(docx)).markdown).toBe(markdown);
+    const back = (await convertDocx(docx)).markdown;
+    expect(back).toBe(markdown);
+    await expect(exported(back, true)).rejects.toThrow('lower case');
   });
 
   test('isn\'t read in code', () => {
@@ -110,6 +112,11 @@ describe('a key two places give differently', () => {
     expect(shownValue(set, 'age', { format: 'est' })).toEqual({ warning: 'Row `age` is given twice, at lines 2 and 3, with different values, so it shows its shortcode.' });
     const same = read('values: m.csv', { '/paper/m.csv': 'term,estimate,se\nage,1,3\nage,1,3' });
     expect(shownValue(same, 'age', { format: 'est' })).toEqual({ text: '1' });
+  });
+
+  test('a later file\'s own row conflict counts though its first row is the earlier file\'s', () => {
+    const set = read('values: [a.csv, b.csv]', { '/paper/a.csv': 'term,estimate,se\nage,1,0.1', '/paper/b.csv': 'term,estimate,se\nage,1,0.1\nage,2,0.2' });
+    expect(shownValue(set, 'age', { format: 'est' }).text).toBeUndefined();
   });
 
   test('a row two files give differently shows its shortcode with a format', () => {
