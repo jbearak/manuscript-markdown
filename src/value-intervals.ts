@@ -1,7 +1,7 @@
 // Resolve a template against one row. Never look up a field by appending
 // its name to a dotted key: the flattened key may belong to another row.
 import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } from './value-cell';
-import { fieldName, isScale, levelOf, pairs, type FieldName, type Pair } from './value-names';
+import { fieldName, isScale, levelOf, pairs, type FieldName, type PairGroup } from './value-names';
 import type { Template } from './value-templates';
 import type { Field, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
 import type { ValueShortcode } from './inline-syntax';
@@ -79,7 +79,7 @@ function duplicate(name: string): string {
 interface Analysis {
   byName: Map<string, Candidate>;
   fields: Candidate[];
-  pairs: Pair<Candidate>[];
+  pairs?: PairGroup<Candidate>[];
 }
 const analyses = new WeakMap<LoadedRow, Analysis>();
 function analyze(row: LoadedRow): Analysis {
@@ -88,32 +88,49 @@ function analyze(row: LoadedRow): Analysis {
   const byName = new Map<string, Candidate>();
   for (const [name, field] of row.fields) byName.set(name, candidate(name, field));
   const fields = [...byName.values()];
-  const analysis = { byName, fields, pairs: [...pairs(fields)] };
+  const analysis = { byName, fields };
   analyses.set(row, analysis);
   return analysis;
 }
 
 function findBounds(analysis: Analysis, scale: string | undefined): Search {
   const { fields } = analysis;
-  const ranked: Array<Bounds & { rank: number }> = [];
-  for (const { low, high, rank, qualifier, level } of analysis.pairs) {
+  const ranked: PairGroup<Candidate>[] = [];
+  const numeric = new Map<Candidate[], Candidate[]>();
+  analysis.pairs ??= [...pairs(fields)];
+  for (const group of analysis.pairs) {
+    const { low, highs, rank, qualifier } = group;
     if (rank === 3 && qualifier && (qualifier !== scale || qualifier === 'predicted')) continue;
-    if (!low.numeric || !high.numeric) continue;
-    ranked.push({ lo: { part: low.numeric, from: low }, hi: { part: high.numeric, from: high }, rank, qualifier, level });
+    if (!low.numeric) continue;
+    if (!numeric.has(highs)) numeric.set(highs, highs.filter(h => h.numeric));
+    if (numeric.get(highs)!.length) ranked.push(group);
   }
   if (ranked.length) {
     const best = ranked.reduce((rank, p) => Math.min(rank, p.rank), 3);
     const scales = new Set(fields.map(f => f.scale));
-    // Equal pairs are interchangeable (Excel's Lower 95% and Lower 95.0%).
-    // Otherwise prefer the estimate's qualifier, then a real field's.
     let top = ranked.filter(p => p.rank === best);
-    for (const matches of [(p: Bounds) => p.qualifier === scale, (p: Bounds) => !!p.qualifier && scales.has(p.qualifier)]) {
+    for (const matches of [(p: PairGroup<Candidate>) => p.qualifier === scale, (p: PairGroup<Candidate>) => !!p.qualifier && scales.has(p.qualifier)]) {
       const preferred = top.filter(matches);
       if (preferred.length) top = preferred;
     }
-    const first = top[0];
-    if (top.every(p => p.lo.part.number === first.lo.part.number && p.hi.part.number === first.hi.part.number)) return { bounds: first };
-    return { ambiguous: true, error: 'Several bound pairs fit (' + top.map(p => p.lo.from.name + '/' + p.hi.from.name).join(', ') + '). Choose with est= or lo= and hi=.' };
+    // Equal pairs are interchangeable (Excel's Lower 95% and Lower 95.0%).
+    // Compare each side once, even if every low matches every high.
+    const groups = new Map<Candidate[], Candidate[]>();
+    for (const { low, highs } of top) {
+      const partners = numeric.get(highs)!;
+      const lows = groups.get(partners) ?? [];
+      lows.push(low);
+      groups.set(partners, lows);
+    }
+    const { low, highs, qualifier, level } = top[0];
+    const high = numeric.get(highs)![0];
+    for (const [upper, lower] of groups) {
+      if (lower.some(l => l.numeric!.number !== low.numeric!.number) || upper.some(h => h.numeric!.number !== high.numeric!.number)) {
+        const choices = [...groups].map(([hi, lo]) => names(lo) + '/' + names(hi));
+        return { ambiguous: true, error: 'Several bound pairs fit (' + choices.join(', ') + '). Choose with est= or lo= and hi=.' };
+      }
+    }
+    return { bounds: { lo: { part: low.numeric!, from: low }, hi: { part: high.numeric!, from: high }, qualifier, level } };
   }
   const intervals = fields.filter(f => f.interval && f.parsed.lo);
   if (intervals.length > 1) return { ambiguous: true, error: 'Several interval fields fit (' + names(intervals) + '). Choose with ci=.' };

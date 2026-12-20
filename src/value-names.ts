@@ -68,9 +68,11 @@ const opposites = new Map(Object.entries({
   min: 'max', lcl: 'ucl', lci: 'uci', llci: 'ulci',
 }));
 
-export interface Pair<T> {
+// Each low points at the shared group of matching highs. Distinct keys
+// can have identical words, making the product of the two groups huge.
+export interface PairGroup<T> {
   low: T;
-  high: T;
+  highs: T[];
   rank: number;
   qualifier: string;
   level?: number;
@@ -95,7 +97,7 @@ function complement(word: string, total: number): string {
 
 // Intern prefixes and reversed suffixes one word at a time. Replacing
 // one word then costs one lookup, even in a long series of percentiles.
-export function* pairs<T extends FieldName>(fields: T[]): Generator<Pair<T>> {
+export function* pairs<T extends FieldName>(fields: T[]): Generator<PairGroup<T>> {
   const paths = new Map<string, number>();
   const extend = (path: number, word: string) => {
     const key = path + ':' + word;
@@ -127,7 +129,7 @@ export function* pairs<T extends FieldName>(fields: T[]): Generator<Pair<T>> {
     const { words } = low;
     const next = fields[at + 1];
     if (next && (low.interval || words.at(-1) === 'conf') && (next.blank || next.words[0] === 'interval')) {
-      yield { low, high: next, rank: 1, qualifier: low.qualifier, level: low.level };
+      yield { low, highs: [next], rank: 1, qualifier: low.qualifier, level: low.level };
     }
     for (const [i, w] of words.entries()) {
       const partner = opposites.get(w);
@@ -141,16 +143,18 @@ export function* pairs<T extends FieldName>(fields: T[]): Generator<Pair<T>> {
         const other = words.filter((_, j) => j !== i);
         const qualifier = remainder(other);
         const rank = low.level || other.some(word => intervalWord.test(word)) || /^(lcl|lci|llci)$/.test(w) ? 1 : 3;
-        for (const high of matches) yield { low, high, qualifier, rank, level: low.level };
+        yield { low, highs: matches, qualifier, rank, level: low.level };
       } else if (n === 0) {
-        if (low.name === '0') for (const high of lookup('1')) if (high.name === '1') yield { low, high, qualifier: '', rank: 2 };
+        if (low.name !== '0') continue;
+        const highs = lookup('1').filter(high => high.name === '1');
+        if (highs.length) yield { low, highs, qualifier: '', rank: 2 };
       } else {
         for (const total of n < .25 ? [1, 100] : [100]) {
           const matches = lookup(complement(w, total));
           if (!matches.length) continue;
           const qualifier = remainder(words.filter((_, j) => j !== i));
           const level = Number((100 - 200 * n / total).toFixed(10));
-          for (const high of matches) yield { low, high, qualifier, rank: 2, level };
+          yield { low, highs: matches, qualifier, rank: 2, level };
         }
       }
     }

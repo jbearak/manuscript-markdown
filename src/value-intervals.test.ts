@@ -522,6 +522,19 @@ describe('additive table layouts', () => {
 });
 
 describe('interval analysis cost', () => {
+  test('equivalent bound names stay grouped across scales on a wide row', () => {
+    const headers = Array.from({ length: 1024 }, (_, i) => {
+      const prefix = 'x' + i.toString(2).padStart(10, '0').replaceAll('0', '.').replaceAll('1', '_');
+      return prefix + '_lo,' + prefix + '_hi';
+    });
+    const set = csv('term,estimate,x,' + headers.join(',') + '\nage,2,2' + ',1,3'.repeat(headers.length));
+    expect(show(set, 'age', 'est')).toEqual({ text: '2' });
+    expect([...names.pairs(headers.flatMap(h => h.split(',').map(names.fieldName)))].length).toBeLessThanOrEqual(headers.length);
+    expect(show(set, 'age', 'est-ci', { est: 'x' })).toEqual({ text: '2 (1 to 3)' });
+    const different = csv('term,x,' + headers.join(',') + '\nage,2' + ',1,3'.repeat(headers.length - 1) + ',1,4');
+    expect(show(different, 'age', 'ci', { est: 'x' }).warning).toContain('Several bound pairs');
+  });
+
   test('a long numeric header takes linear time to pair', () => {
     const growth = growthOverSixteenfold(size => {
       const prefix = '1_'.repeat(size);
