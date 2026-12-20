@@ -256,7 +256,7 @@ describe('statistical tables', () => {
       const set = csv(body.map((line, i) => (prefix && i ? i : '') + prefix + line).join('\n'));
       expect(show(set, 'wt').text).toBe('-3.878 (-5.172 to -2.584)');
       expect(show(set, 'wt._1_').text).toBe('-3.878 (-5.172 to -2.584)');
-      expect(shownValue(set, 'Num.Obs_', {}).text).toBe('32');
+      expect(show(set, 'Num.Obs_', 'est')).toEqual({ text: '32' });
     }
     const models = csv('part,term,statistic,A,B\nestimates,age,estimate,1,2\nestimates,age,conf.low,(0),(1)\nestimates,age,conf.high,(2),(3)\nestimates,age,std.error,(0.010),(0.030)', '\nvalue-format-se: "{est} ({lo} to {hi}) (SE {std.error})"');
     expect(show(models, 'age.B', 'se').text).toBe('2 (1 to 3) (SE 0.030)');
@@ -547,7 +547,8 @@ describe('additive table layouts', () => {
   test('spanned headers keep numbered blanks and the single-column value', () => {
     const blank = csv('term,95% CI,\nage,1,3');
     expect(shownValue(blank, 'age.2', {}).text).toBe('3');
-    expect(shownValue(blank, 'age._C', {}).text).toBe('3');
+    expect([...blank.values.keys()]).toEqual(['age.95__CI', 'age.2']);
+    expect(show(blank, 'age', 'ci', { lo: '95__CI', hi: '_C' })).toEqual({ text: '1 to 3' });
     const sparse = csv('term,95% CI\nage,1,3');
     expect(shownValue(sparse, 'age', {}).text).toBe('1');
     expect(show(sparse, 'age', 'ci').text).toBe('1 to 3');
@@ -560,7 +561,8 @@ describe('additive table layouts', () => {
     const set = csv('part,term,statistic,A\ngof,Num.Obs.,,32\nestimates,age,estimate,(2)');
     expect(shownValue(set, 'gof.A', {}).text).toBe('32');
     expect(shownValue(set, 'estimates.A', {}).text).toBe('(2)');
-    expect(shownValue(set, 'age.A', {}).text).toBe('2');
+    expect([...set.values.keys()]).toEqual(['gof.term', 'gof.statistic', 'gof.A', 'estimates.term', 'estimates.statistic', 'estimates.A']);
+    expect(show(set, 'age.A', 'est')).toEqual({ text: '2' });
   });
 
   test('only Stata statistics add second-level headers alongside the first', () => {
@@ -569,7 +571,8 @@ describe('additive table layouts', () => {
     expect(sheet.values.has('age.OR')).toBe(false);
     const stata = csv(',foreign,foreign\n,mpg,weight\nb,2,9\nll,1,8\nul,3,10');
     expect(shownValue(stata, 'b.foreign', {}).text).toBe('2');
-    expect(shownValue(stata, 'b.weight', {}).text).toBe('9');
+    expect(stata.values.has('b.weight')).toBe(false);
+    expect(show(stata, 'b.weight', 'est')).toEqual({ text: '9' });
     expect(show(stata, 'foreign.weight').text).toBe('9 (8 to 10)');
   });
 

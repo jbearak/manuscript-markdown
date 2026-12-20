@@ -222,7 +222,6 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
-  const aliases = new Map<string, IndexedField>();
   for (const file of files) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
@@ -294,10 +293,8 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
     for (const [key, entry] of read.values) {
       const full = fullKey(key);
-      if (entry.alias) {
-        if (!aliases.has(full)) aliases.set(full, { field: entry, file: absolute });
-        continue;
-      }
+      // Layout aliases stay in the reader index for format= only.
+      if (entry.alias) continue;
       if (set.values.has(full)) {
         set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         continue;
@@ -319,12 +316,6 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.cells.set(lower, { key, field: entry, prefix: file.prefix ? file.prefix + '.' : '', value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
     }
     if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
-  }
-  // An extra layout key cannot shadow an ordinary key, even in a later file.
-  for (const [key, { field, file }] of aliases) {
-    if (set.values.has(key)) continue;
-    set.values.set(key, field.value);
-    set.sources.set(key, { file, line: field.line, cell: field.cell });
   }
   return set;
 }
