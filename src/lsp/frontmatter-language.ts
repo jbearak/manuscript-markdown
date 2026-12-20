@@ -237,7 +237,7 @@ export const FRONTMATTER_SCHEMA: readonly FieldDef[] = [
 	{ key: 'table-digit-grouping', kind: 'enum', enumValues: TABLE_DIGIT_GROUPING_VALUES,
 		description: 'Digit grouping for table numbers.\n\n**Accepted values:** `source`, `none`, `comma`, `period`, `space`, `thin-space`.' },
 	{ key: 'values', kind: 'free-text',
-		description: 'Files whose values `{{< var key >}}` and `{{< cell B2 >}}` show in the text, as an analysis writes them.\n\n**Accepted values:** A path to a `.json`, `.yaml`, `.yml`, `.csv`, `.tsv` or `.xlsx` file relative to the document, or a list of them. Add `prefix=name` after a path to put `name.` before its keys, and `header-row=2` after a table\'s to name its columns from that row.' },
+		description: 'Files whose values `{{< var key >}}` and `{{< cell B2 >}}` show in the text, as an analysis writes them.\n\n**Accepted values:** A path to a `.json`, `.yaml`, `.yml`, `.csv`, `.tsv` or `.xlsx` file relative to the document, or a list of them. Add `prefix=name` after a path to put `name.` before its keys, and `header-row=2` after a table\'s to name its columns from that row. Set default fields for formatted values with `est=` for the estimate and either `lo=` and `hi=` for the bounds or `ci=` for one interval field.' },
 	{ key: 'value-digits', kind: 'free-text',
 		description: 'Digits after the decimal mark in numbers that `{{< var >}}` and `{{< cell >}}` show, including an Excel cell\'s, in place of the digits Excel shows. A shortcode\'s own `digits=` takes precedence.\n\n**Accepted values:** `source` or an integer from 0 to 99.' },
 	{ key: 'value-decimal-mark', kind: 'enum', enumValues: TABLE_DECIMAL_MARK_VALUES,
@@ -343,6 +343,10 @@ function resolveCanonical(key: string): string {
 }
 
 function lookupDef(key: string): FieldDef | undefined {
+	if (/^value-format-[\w-]+$/.test(key)) return {
+		key, kind: 'free-text',
+		description: 'A quoted plain-text template for the format= option of var and cell. Use {est}, {lo}, {hi} or a field name such as {p.value}.',
+	};
 	return SCHEMA_MAP.get(resolveCanonical(key));
 }
 
@@ -1544,6 +1548,10 @@ export async function validateFrontmatter(
 			}
 			continue;
 		}
+
+		// Template syntax and duplicate definitions share one diagnostic
+		// pass with export (value-templates.ts).
+		if (line.key.startsWith('value-format-')) continue;
 
 		// Duplicate key check
 		if (seenCanonical.has(canonical)) {

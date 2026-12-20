@@ -49,6 +49,14 @@ describe('valueSpanAt', () => {
 });
 
 describe('flattenJson', () => {
+  test('the JSON row and plain indexes share each field, including a single-item array', () => {
+    const flat = flattenJson('{"age":{"estimate":[2],"conf.low":1,"conf.high":3}}');
+    if ('error' in flat) throw new Error(flat.error);
+    for (const name of ['estimate', 'conf.low', 'conf.high']) {
+      expect(flat.values.get('age.' + name)).toBe(flat.rows.get('age')!.fields.get(name)!);
+    }
+  });
+
   test('joins nested names with dots and keeps a number as written', () => {
     expect(flat('{"m1": {"age": {"est": 1.50, "lo": 1e-5}}, "n": "4,512"}')).toEqual({ 'm1.age.est': '1.50', 'm1.age.lo': '1e-5', n: '4,512' });
   });

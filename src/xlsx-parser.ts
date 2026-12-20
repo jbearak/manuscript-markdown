@@ -356,7 +356,7 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, index: () => Return
 
 /** A workbook cell as a values file gives it (see values.ts): its row and
  *  column, from 0, the text Excel shows, and its value */
-export interface ValueSheetCell { r: number; c: number; display: string; value: Value }
+export interface ValueSheetCell { r: number; c: number; display: string; value: Value; date?: boolean }
 
 /** A sheet's cells that hold something, in row then column order */
 export interface ValueSheet { name: string; cells: ValueSheetCell[] }
@@ -404,7 +404,7 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
       } else {
         value = { kind: 'string', text: shown };
       }
-      cells.push({ r, c, display: shown, value });
+      cells.push({ r, c, display: shown, value, ...(kind === 'date' ? { date: true } : {}) });
     }
     cells.sort((a, b) => a.r - b.r || a.c - b.c);
     sheets.push({ name, cells });

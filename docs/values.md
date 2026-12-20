@@ -105,6 +105,84 @@ Letters can be upper or lower case, so `b2` and `B2` are the same cell, and so a
 
 Write `\{{< var n >}}` to show the shortcode itself. In a code span or code block it's always shown as written.
 
+## Estimates and intervals
+
+Use a row key with `format=` to show an estimate, its interval, or both. For example, write a model from R with its confidence limits.
+
+```r
+readr::write_csv(broom::tidy(model, conf.int = TRUE), "model.csv")
+```
+
+If the `age` row has `estimate` 1.2, `conf.low` 0.9 and `conf.high` 1.5, this shows “The coefficient was 1.20 (95% CI 0.90–1.50).”
+
+```markdown
+---
+values: model.csv
+value-format-result: "{est} (95% CI {lo}–{hi})"
+---
+
+The coefficient was {{< var age format=result digits=2 >}}.
+```
+
+Five formats work without a template in the frontmatter.
+
+| Format | Example with the same row |
+| --- | --- |
+| `{{< var age format=est >}}` | 1.2 |
+| `{{< var age format=lo >}}` | 0.9 |
+| `{{< var age format=hi >}}` | 1.5 |
+| `{{< var age format=ci >}}` | 0.9 to 1.5 |
+| `{{< var age format=est-ci >}}` | 1.2 (0.9 to 1.5) |
+
+Use `format=ci` with `confint()` output even when the file has no estimate. If you already have `{{< var age.estimate >}}`, adding `format=est-ci` lets it find the bounds beside `estimate`. A JSON or YAML row can also give a list of two bounds, as in `{"age": {"est": 1.2, "ci": [0.9, 1.5]}}`. Use `{{< var age.ci format=ci >}}` for the list itself.
+
+### Journal formats
+
+Define a format or replace a built-in one in the frontmatter. Use a quoted, single-line template. The name is case-sensitive and can contain letters, digits, underscores and hyphens.
+
+```yaml
+value-format-ci: "{lo}–{hi}"
+value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
+```
+
+`{est}`, `{lo}` and `{hi}` stand for the selected parts. Other placeholders name fields in the same row. The text is plain text. Write `{{` and `}}` for literal braces. A colon inside a placeholder is reserved.
+
+With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`. Quarto ignores `format=` and `digits=`.
+
+### Choosing the columns
+
+Hover over the shortcode to check which fields supplied the numbers. The reader looks for named limits such as `conf.low` and `conf.high` first, then percentiles such as `2.5 %` and `97.5 %`, then bare names such as `lo` and `hi`. With no pair, it looks for an interval field such as `95% CI` or `IQR`. It can also read a single cell containing `1.2 (0.9 to 1.5)`.
+
+If the file gives several estimates, a name like `mean_ci_lower` points to `mean`. Otherwise, a single estimate inside the bounds can settle the choice. When both are inside, the reader prefers the mean for a CI and the median for an IQR or range. It prefers SPSS's `B` to `Beta`. If a choice remains ambiguous, the shortcode stays visible with a warning. A warning also flags a lone estimate outside its bounds, a CI label on an IQR or range, or a known level that differs from the template's. Check the level before writing it in a template.
+
+Name the fields explicitly to choose a scale or use less common column names. Put defaults after a file's path, or override them for one shortcode.
+
+```markdown
+---
+values:
+  - emm.csv prefix=m1 est=emmean lo=lower.CL hi=upper.CL
+  - odds.csv prefix=m2 est=OR ci=adjusted_ci
+---
+
+{{< var m1.age format=est-ci >}}
+{{< var m2.age format=est-ci est=aOR ci=95__CI >}}
+```
+
+Use the exact field keys, so `95% CI` becomes `95__CI`. Use `lo=` and `hi=` together, or `ci=` for one interval field. A shortcode replaces the file's choice of bounds as a unit. A missing default lets that row use automatic detection. A missing field named on the shortcode leaves the shortcode visible. To show a minimum and maximum on purpose, write `{{< var age format=ci lo=min hi=max >}}`.
+
+### Recipes
+
+- **R**. The same `format=est-ci` works with `parameters` (`Coefficient`, `CI_low`, `CI_high`), `emmeans` (`emmean`, `lower.CL`, `upper.CL`), `marginaleffects` and `brms`. Use the first column for row keys. For `modelsummary::modelsummary(model, output = "x.csv", statistic = "conf.int")`, use `age` for one model, or `age._1_` for model (1). Without `format=`, these keys give the estimate. Use `{{< var Num.Obs_ >}}` or `{{< var Num.Obs_._1_ >}}` for the observation count. An existing ordinary key takes precedence over a modelsummary key. Separate `statistic = c("conf.low", "conf.high")` rows work too. In this layout alone, a statistic such as `(0.030)` supplies `0.030` for `{std.error}`.
+- **Stata**. After estimation, `putexcel set results.xlsx, replace` followed by `putexcel A1 = matrix(r(table)), names` gives `{{< var age format=est-ci >}}` even though the statistics run down the rows. Use `Model2.age` on a later sheet. For repeated variable names, qualify by equation, as in `foreign.mpg`. A unique variable can use `mpg` alone. The `/` equation gives `cut1` or `_.cut1`. Factor and interaction keys include `2.rep78` and `1.foreign_c.mpg`. A transposed matrix also works.
+- **Stata tables**. Use `esttab using x.csv, ci` with the default quoting and model labels. Write `{{< var age._1_ format=est-ci >}}` for model (1). The reader looks down the same column through blank-key rows for one interval, skipping a standard error. This also works with `etable`. In CSV and TSV values files, `="…"` keeps commas inside the cell and supplies the text between the quotes.
+- **Excel**. For the Analysis ToolPak regression output, set `header-row=17` if row 17 names the coefficient columns. Or use `{{< cell Table_2.B2 format=est-ci lo=C2 hi=D2 >}}`. A bare address uses the same sheet. `hi=Table_3.D2` uses another sheet in the same file. The file's prefix applies to both. Cell shortcodes use their own mappings and only the three part placeholders.
+
+### Intervals in text
+
+`0.9 to 1.5`, `0.9–1.5`, `(0.9, 1.5)`, `[0.9,1.5]`, `1.2 (95% CI 0.9–1.5)` and `41 (35–50)` all work. Without `format=`, a packed cell shows as written. With a format, each number is rounded separately and keeps its sign, percent sign and significance stars. Stars after a closing bracket go with the estimate. A date or time in Excel cannot supply a part.
+
+Use a decimal point in the source and `value-decimal-mark: comma` for decimal commas in the document. For integer bounds, put a space after a comma. A single space in `5 250` groups thousands, so use `[5  250]` with two spaces or `5 to 250` for an interval. Put `%` on both bounds or neither. A lone parenthesized number such as `(0.03)` gives no interval.
+
 ## How numbers look
 
 A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number. `null` (or `Null`, `NULL`), `~` and an empty value are missing, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. A missing value, or JSON's `null`, shows the shortcode, with a warning.
@@ -127,7 +205,7 @@ value-digit-grouping: thin-space
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
 
-These settings change only numbers. `digits=` on a text value is ignored, with a warning.
+Without `format=`, these settings change only numbers. `digits=` on a text value is ignored, with a warning.
 
 ## Excel workbooks
 
@@ -165,7 +243,7 @@ A section included from another file uses the `values:` of the parent that inclu
 ## Limits
 
 - A values file can be up to 16 MB.
-- Stata files aren't read yet. Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
+- For Stata `.dta` files, export the results to CSV or Excel first. Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
 - A CSV or TSV file is read up to 100,000 cells. A workbook is read up to 1,000,000 cells, and gives up to 1,000,000 values by row and column.
 - On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
 - The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.

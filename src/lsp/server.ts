@@ -45,7 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
-import { readValues, valueSourceOf, type ValueSet } from '../values';
+import { readValues, resolveValue, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -340,6 +340,7 @@ connection.onInitialize((params: InitializeParams) => {
 				triggerCharacters: ['@'],
 			},
 			definitionProvider: true,
+			codeActionProvider: { codeActionKinds: ['quickfix'] },
 			documentLinkProvider: { resolveProvider: false },
 			documentSymbolProvider: true,
 			hoverProvider: true,
@@ -536,7 +537,7 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 	// the files frontmatter lists
 	const valueContext = open ? getValueCompletionContext(text, offset) : undefined;
 	if (valueContext) {
-		const { items, incomplete } = valueCompletions(valuesFor(open!).set, valueContext.prefix, valueContext.shortcode);
+		const { items, incomplete } = valueCompletions(valuesFor(open!).set, valueContext.prefix, valueContext.shortcode, valueContext);
 		// Over the rest of a key the cursor is in, as `m1.|age`
 		let replaceEnd = offset;
 		while (replaceEnd < text.length && /[A-Za-z0-9_.-]/.test(text.charAt(replaceEnd))) replaceEnd++;
@@ -625,7 +626,7 @@ connection.onDefinition(async (params: DefinitionParams): Promise<Location | nul
 		// a workbook's cell, which has no line, and which VS Code would open
 		// as text
 		const value = valueUsageAt(scanValues(text), doc.offsetAt(params.position));
-		const source = value && valueSourceOf(valuesFor(doc).set, value.key, value.shortcode);
+		const source = value && resolveValue(valuesFor(doc).set, value.key, value.options, value.shortcode).source;
 		if (source && source.line >= 0) return Location.create(fsPathToUri(source.file), Range.create(source.line, 0, source.line, 0));
 	}
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
@@ -633,6 +634,19 @@ connection.onDefinition(async (params: DefinitionParams): Promise<Location | nul
 		return null;
 	}
 	return (await getDefinitionLocationForKey(symbol.key, symbol.bibPath)) ?? null;
+});
+
+connection.onCodeAction(params => {
+	const uri = params.textDocument.uri;
+	const doc = documents.get(uri);
+	if (!doc || !isMarkdownUri(uri, doc.languageId)) return [];
+	const { set, listed } = valuesFor(doc);
+	if (!set.issues.some(issue => issue.fix)) return [];
+	return findValueProblems(doc.getText(), set, [], listed).flatMap(problem => {
+		if (!problem.fix || problem.end < doc.offsetAt(params.range.start) || problem.start > doc.offsetAt(params.range.end)) return [];
+		const range = Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end));
+		return [{ title: 'Quote the value template', kind: 'quickfix', edit: { changes: { [uri]: [{ range, newText: problem.fix }] } } }];
+	});
 });
 
 // The bibliography written in a Markdown document's frontmatter, linked to

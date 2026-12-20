@@ -1490,3 +1490,9 @@ describe('validateFrontmatter: keys indented under another key', () => {
 		expect(parseFrontmatter(text).metadata.bibliography).toBeUndefined();
 	});
 });
+
+test('values hover lists the default interval mappings', () => {
+	const text = '---\nvalues: data.csv\n---\n';
+	const hover = getFrontmatterHover(getFrontmatterLocation(text, text.indexOf('values') + 1));
+	for (const option of ['est=', 'lo=', 'hi=', 'ci=']) expect(hover?.markdown).toContain(option);
+});

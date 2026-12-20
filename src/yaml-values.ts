@@ -99,9 +99,10 @@ export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } 
         for (const [name] of kept) given.add(name);
         for (const entry of kept) entries.push(entry);
       }
-      return { kind: 'object', entries };
+      return { kind: 'object', entries, line: keyLine };
     }
-    if (isSeq(node)) return { kind: 'array', items: node.items.map(item => visit(item, depth + 1, line)) };
+    // A mapping in a list is a row at its own first line, not the list's
+    if (isSeq(node)) return { kind: 'array', items: node.items.map(item => visit(item, depth + 1, isMap(item) ? lineOf(item.range?.[0]) : line)) };
     // A plain scalar with a tag, as `!!str 123`, is its text
     if (isScalar(node)) return { kind: 'leaf', value: scalarValue(String(node.value ?? ''), node.tag ? 'TAGGED' : node.type), line };
     // A key with no value, as `n:`

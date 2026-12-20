@@ -8,7 +8,8 @@
 // suggest policy (auto-suggest.ts) loads with the extension and asks it on
 // each keystroke.
 import { frontmatterRange } from '../frontmatter';
-import { shownValue, valueFilesOf, valueOf, valueSourceOf, type ValueSet } from '../values';
+import { resolveValue, rowExample, valueFilesOf, type ValueSet, type ValueSource } from '../values';
+import { rowFor } from '../value-intervals';
 import type { ValueShortcode } from '../inline-syntax';
 import type { ValueUsage } from './crossref-language';
 
@@ -24,6 +25,8 @@ export interface ValueCompletionContext {
 	shortcode: ValueShortcode;
 	replaceStart: number;
 	prefix: string;
+	option?: string;
+	key?: string;
 }
 
 // A shortcode's start to a key typed so far at the end of the text before
@@ -40,7 +43,11 @@ export function getValueCompletionContext(text: string, offset: number): ValueCo
 	const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
 	const before = text.slice(Math.max(lineStart, offset - MAX_CONTEXT), offset);
 	const match = VALUE_COMPLETION_RE.exec(before);
-	if (!match) return undefined;
+	if (!match) {
+		const option = /\{\{<[ \t]*(var|cell)[ \t]+([\w.-]+)(?:[ \t]+[\w.-]+=[\w.-]+)*[ \t]+(format|est|lo|hi|ci)=([\w.-]*)$/.exec(before);
+		if (!option) return undefined;
+		return { shortcode: option[1] as ValueShortcode, key: option[2], option: option[3], prefix: option[4], replaceStart: offset - option[4].length };
+	}
 	return { shortcode: match[1] as ValueShortcode, replaceStart: offset - match[2].length, prefix: match[2] };
 }
 
@@ -57,22 +64,59 @@ export interface ValueCompletion {
  *  most MAX_VALUE_COMPLETIONS, and whether there were more: a `cell`
  *  shortcode's cells, by address, without regard to case, as Excel reads
  *  them, or a `var` shortcode's keys */
-export function valueCompletions(set: ValueSet, prefix: string, shortcode: ValueShortcode = 'var'): { items: ValueCompletion[]; incomplete: boolean } {
+export function valueCompletions(set: ValueSet, prefix: string, shortcode: ValueShortcode = 'var', context?: ValueCompletionContext): { items: ValueCompletion[]; incomplete: boolean } {
 	const items: ValueCompletion[] = [];
 	const lower = prefix.toLowerCase();
-	const keys = shortcode === 'cell' ? (function* () { for (const cell of set.cells.values()) yield cell.key; })() : set.values.keys();
-	for (const key of keys) {
-		if (shortcode === 'cell' ? !key.toLowerCase().startsWith(lower) : !key.startsWith(prefix)) continue;
+	function* suggestions(): Generator<ValueCompletion> {
+		if (context?.option === 'format') {
+			for (const [key, template] of set.templates) if (key.startsWith(prefix)) yield { key, shown: template.text, where: undefined };
+		} else if (shortcode === 'cell') {
+			const origin = context?.key && set.cells.get(context.key.toLowerCase());
+			const sheet = origin && origin.key.slice(0, origin.key.lastIndexOf('.') + 1);
+			for (const cell of set.cells.values()) {
+				if (origin && (cell.prefix !== origin.prefix || cell.source.file !== origin.source.file)) continue;
+				// A bare mapping is local to the origin sheet. Keep qualified
+				// suggestions for every sheet with the same file and prefix.
+				if (origin && sheet && sheet !== origin.prefix) {
+					if (cell.key.startsWith(sheet)) {
+						const address = cell.key.slice(sheet.length);
+						if (!address.includes('.') && address.toLowerCase().startsWith(lower)) {
+							yield { key: address, shown: resolveValue(set, cell.key, {}, shortcode).text, where: whereOf(cell.source) };
+						}
+					}
+					if (!cell.key.slice(origin.prefix.length).includes('.')) continue;
+				}
+				const key = origin ? cell.key.slice(origin.prefix.length) : cell.key;
+				if (key.toLowerCase().startsWith(lower)) yield { key, shown: resolveValue(set, cell.key, {}, shortcode).text, where: whereOf(cell.source) };
+			}
+		} else if (context?.option) {
+			const row = rowFor(set, context.key!);
+			if (row) for (const [key, field] of row.fields) {
+				if (key.startsWith(prefix) && !field.duplicate) yield { key, shown: field.value.kind === 'missing' ? undefined : field.value.text, where: whereOf({ ...field, file: row.file }) };
+			}
+		} else {
+			for (const key of set.values.keys()) {
+				if (!key.startsWith(prefix)) continue;
+				const { text, source } = resolveValue(set, key, {});
+				const example = set.rows.has(key) && resolveValue(set, key, { format: 'est-ci' });
+				if (example && example.text !== undefined) yield { key, shown: 'format=est-ci → ' + example.text, where: whereOf(example.source) };
+				else yield { key, shown: text, where: whereOf(source) };
+			}
+			for (const key of set.rows.keys()) {
+				if (!key.startsWith(prefix) || set.values.has(key)) continue;
+				const example = rowExample(set, key);
+				if (example) yield { key, shown: 'format=' + example.format + ' → ' + example.text, where: whereOf(example.source) };
+			}
+		}
+	}
+	for (const item of suggestions()) {
 		if (items.length === MAX_VALUE_COMPLETIONS) return { items, incomplete: true };
-		items.push({ key, shown: shownValue(set, key, {}, shortcode).text, where: whereOf(set, key, shortcode) });
+		items.push(item);
 	}
 	return { items, incomplete: false };
 }
 
-/** Where a key's value comes from: its file's name and line, from 1, or
- *  a workbook's and its cell */
-function whereOf(set: ValueSet, key: string, shortcode: ValueShortcode): string | undefined {
-	const source = valueSourceOf(set, key, shortcode);
+function whereOf(source?: ValueSource): string | undefined {
 	return source && fileName(source.file) + (source.cell ? ', ' + source.cell : ':' + (source.line + 1));
 }
 
@@ -89,21 +133,15 @@ export function valueUsageAt(usages: readonly ValueUsage[], offset: number): Val
 /** A hover's Markdown for `usage`: what it shows, or why it shows its
  *  shortcode, and the file and line its key comes from */
 export function valueHoverMarkdown(set: ValueSet, usage: ValueUsage): string {
-	const { text, warning } = shownValue(set, usage.key, usage.options, usage.shortcode);
+	const { text, warnings, template, parts, source, missing } = resolveValue(set, usage.key, usage.options, usage.shortcode);
 	const lines: string[] = [];
 	if (text !== undefined) lines.push('**' + escapeMarkdown(text === '' ? '(empty text)' : text) + '**');
-	const message = warning ?? (text === undefined ? missingMessage(set, usage.key, usage.shortcode) : undefined);
-	if (message) lines.push(message);
-	const where = whereOf(set, usage.key, usage.shortcode);
+	if (warnings.length) lines.push(warnings.map(message => template && !missing ? escapeMarkdown(message) : message).join(' '));
+	const where = whereOf(source);
 	if (where) lines.push('`' + usage.key + '` from ' + escapeMarkdown(where));
+	if (template) lines.push(escapeMarkdown(template));
+	for (const [role, part] of parts) lines.push('`' + role + '` from `' + part.name + '` in ' + escapeMarkdown(whereOf(part.source)!));
 	return lines.join('\n\n');
-}
-
-function missingMessage(set: ValueSet, key: string, shortcode: ValueShortcode): string {
-	const what = shortcode === 'cell' ? 'Cell `' : 'Value `';
-	return valueOf(set, key, shortcode)
-		? what + key + '` is empty in its file, so it shows its shortcode.'
-		: what + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.';
 }
 
 function escapeMarkdown(text: string): string {
@@ -117,6 +155,7 @@ export interface ValueProblem {
 	message: string;
 	/** A key that isn't given, which export writes as its shortcode */
 	severity: 'warning' | 'information';
+	fix?: string;
 }
 
 /**
@@ -133,14 +172,27 @@ export function findValueProblems(text: string, set: ValueSet, usages: readonly 
 	const problems: ValueProblem[] = [];
 	if (listed) {
 		for (const usage of usages) {
-			const { text: shown, warning } = shownValue(set, usage.key, usage.options, usage.shortcode);
-			const message = warning ?? (shown === undefined ? missingMessage(set, usage.key, usage.shortcode) : undefined);
-			if (message) problems.push({ start: usage.start, end: usage.end, message, severity: 'warning' });
+			const { warnings } = resolveValue(set, usage.key, usage.options, usage.shortcode);
+			if (warnings.length) problems.push({ start: usage.start, end: usage.end, message: warnings.join(' '), severity: 'warning' });
 		}
 	}
 	// Not a decimal mark or grouping not known, which frontmatter's own
 	// checks show at its value (see value-decimal-mark in frontmatter-language.ts)
-	const warnings = set.warnings.filter(warning => !/^value-(?:decimal-mark|digit-grouping) must be /.test(warning));
+	const placed = new Set(set.issues.map(issue => issue.message));
+	// An included section can inherit its parent's set. Never place a
+	// diagnostic or a quote edit at a parent offset in the section.
+	if (listed && !listsValueFiles(text)) return problems;
+	if (set.issues.length && frontmatterRange(text)) {
+		const starts = [0];
+		for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1);
+		for (const { line, message, fix } of set.issues) {
+			const start = starts[line];
+			if (start === undefined) continue;
+			const end = start + text.slice(start, starts[line + 1]).replace(/[\r\n]+$/, '').length;
+			problems.push({ start, end, message, severity: 'warning', fix });
+		}
+	}
+	const warnings = set.warnings.filter(warning => !placed.has(warning) && !/^value-(?:decimal-mark|digit-grouping) must be /.test(warning));
 	if (warnings.length > 0) {
 		const at = frontmatterKeyRange(text);
 		if (at) for (const warning of warnings) problems.push({ ...at, message: warning, severity: 'warning' });

@@ -142,3 +142,10 @@ describe('findValueProblems', () => {
 		expect(listsValueFiles(FRONT)).toBe(true);
 	});
 });
+
+test('a missing formatted key keeps Markdown code spans in hover', () => {
+	const usage = scanValues('{{< var missing_key format=est-ci >}}')[0];
+	const hover = valueHoverMarkdown(setOf(FRONT), usage);
+	expect(hover).toContain('`missing_key`');
+	expect(hover).toContain('`values:`');
+});

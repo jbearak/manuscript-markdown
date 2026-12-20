@@ -134,7 +134,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
 
 import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
 import { crossRefLabel } from './citation-syntax';
-import { readValues, shownValue, valueOf, VALUE_FIELD, type ValueSet } from './values';
+import { readValues, resolveValue, VALUE_FIELD, type ValueSet } from './values';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
 import { normalizeNewlines } from './newlines';
 import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
@@ -1349,7 +1349,7 @@ const MAX_VALUE_FIELD_TEXT = 64 * 1_048_576;
  */
 function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = false): string {
   const { src, shortcode, key, options } = run.value!;
-  const { text, warning } = shownValue(state.values, key, options, shortcode);
+  const { text, warnings, missing } = resolveValue(state.values, key, options, shortcode);
   const shown = text ?? src;
   const warned = state.valueWarnings ??= new Set();
   const warn = (message: string) => { if (!warned.has(message)) { warned.add(message); state.warnings.push(message); } };
@@ -1365,8 +1365,7 @@ function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = f
     return '<w:r>' + rPr + (deleted ? delText(src) : wt(src)) + '</w:r>';
   }
   state.valueTextLeft -= cost;
-  if (warning) warn(warning);
-  if (text === undefined && !valueOf(state.values, key, shortcode)) warn((shortcode === 'cell' ? 'Cell `' : 'Value `') + key + '` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
+  if (warnings.length) warn(missing ? warnings[0].replace('it shows its shortcode.', 'Word gets its shortcode as text.') : warnings.join(' '));
   const instrTag = deleted ? 'w:delInstrText' : 'w:instrText';
   // Without the characters XML can't hold, which the result loses (see
   // withoutNonXmlCharacters), so import compares what Word keeps
@@ -2661,7 +2660,7 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   if (runs.some(run => run.value)) {
     runs = runs.map(run => {
       if (!run.value) return run;
-      const { text } = shownValue(state.values, run.value.key, run.value.options, run.value.shortcode);
+      const { text } = resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
       const rest = { ...run, text: text ?? run.value.src };
       delete rest.value;
       return rest;

@@ -65,10 +65,10 @@ The server reads each note separately. A backtick in one note cannot start a cod
 
 The server reads the files a document's frontmatter `values:` lists, as the preview and export do (see [Values from your analysis](values.md)). It finds shortcodes with the preview's parser, so it skips any in code, comments and alt text.
 
-- **Completion**: after `{{< var `, the keys that start with what you've typed, each with what it shows and the file and line it comes from. After `{{< cell `, the cells' addresses, as `Results.B2`, in any case. Up to 500 come at a time. Keep typing to narrow the list.
-- **Hover**: what a value shows, with the document's number settings, or why it shows its shortcode.
-- **Go to Definition**: the file that gives the key, at its line. An Excel cell has no line, so hover shows its sheet and cell instead.
-- **Diagnostics**: a warning on a key no file gives, a value that's empty in its file, and a `digits=` that doesn't apply. A file that can't be found or read, or a key two files give, is reported at the `values:` key.
+- **Completion** offers keys and row examples after `{{< var ` and cell addresses after `{{< cell `. Type `format=` for built-in and document formats, or `est=`, `lo=`, `hi=` or `ci=` for fields or addresses. Up to 500 suggestions appear at a time. Keep typing to narrow the list.
+- **Hover** shows the result, template and source of each part, along with any warnings. Check the fields here when a model gives estimates on several scales.
+- **Go to Definition** opens the source line for the key, including a row key or a column header for Stata's `r(table)`. For Excel, hover gives the sheet and cell.
+- **Diagnostics** flag missing or ambiguous parts, conflicting labels, unknown formats, empty values and inapplicable options at the shortcode. An unreadable file or duplicate key is reported at `values:`. Invalid defaults and templates are reported on their own lines. A quick fix adds quotes around an unquoted template.
 
 The server reads a file again when its frontmatter or the file changes. A section with no `values:` of its own uses the values of a parent that includes it, if the parent is open. If not, the server doesn't check the section's keys, since its parent may give them.
 
