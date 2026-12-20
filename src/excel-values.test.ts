@@ -181,6 +181,7 @@ describe('header-row', () => {
     ['a title and a blank row', 'Table 1\n\nterm,est\nage,1.2\n'],
     ['a title and a subtitle', 'Table 1\nModel A\nterm,est\nage,1.2\n'],
     ['a title with empty fields', 'Table 1,,\n,,\nterm,est,\nage,1.2,\n'],
+    ['a title over names whose key column has none', 'Table 1\n,est\nage,1.2\n'],
   ])('without header-row, passes over %s above a CSV table', (_name, text) => {
     expect(flattenTable(text, ',').values.get('age.est')?.value).toEqual({ kind: 'number', text: '1.2' });
   });
@@ -189,6 +190,7 @@ describe('header-row', () => {
     ['a header whose key column has no name, as R\'s write.csv() writes', '"","x"\n"1",5\n', '1.x', '5'],
     ['a header of two columns', 'name,value\nn,100\n', 'n.value', '100'],
     ['a table one column wide', 'Table 1\nage\n', 'age', undefined],
+    ['a header whose value column has no name', 'name,\nage,10\nheight,5\n', 'age.1', '10'],
   ])('without header-row, keeps the first row of %s', (_name, text, key, shown) => {
     const value = flattenTable(text, ',').values.get(key)?.value;
     expect(value && value.kind !== 'missing' ? value.text : undefined).toBe(shown);

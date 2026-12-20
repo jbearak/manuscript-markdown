@@ -671,9 +671,12 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
  * first column or left of it, as `Table 2: Results`, with a wider row
  * below; a blank row is passed over too. A header with its key column's
  * name blank, as R's write.csv() gives `"","x"`, has its one name right of
- * the first column, so it isn't a title. A lone cell in the first column
- * names no value column, so passing it over loses no key. Where no row
- * is wider than one cell, it's the first row.
+ * the first column, so it isn't a title. The row past the titles names
+ * the columns only where it's all text or its key's cell is blank, as a
+ * header's is; one with a number in it is data, so the lone cell above
+ * it was the header, as `name,` is with its value column unnamed, and
+ * it's the first row. Where no row is wider than one cell, it's the
+ * first row too.
  */
 function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number {
   // Each row's columns with something in them
@@ -692,7 +695,13 @@ function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number 
     if (!wideBelow[i]) break;
     if (filled[i].length === 0) continue;
     if (filled[i].length === 1 && filled[i][0] <= leftBelow[i]) continue;
-    return numbers[i];
+    if (i === 0) return numbers[0];
+    // Past a title, a row of names: all text, or its key's cell blank, as
+    // `,2019,2020`. A row with a number after a lone first cell is data,
+    // as a header `name,` with its value column unnamed gives `age,10`
+    const cells = rows.get(numbers[i])!.cells;
+    const names = filled[i].every(c => cells.get(c)!.value.kind !== 'number');
+    return names || filled[i].every(c => c > leftBelow[i]) ? numbers[i] : numbers[0];
   }
   return numbers[0];
 }
