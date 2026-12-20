@@ -343,6 +343,10 @@ function resolveCanonical(key: string): string {
 }
 
 function lookupDef(key: string): FieldDef | undefined {
+	if (/^value-format-[\w-]+$/.test(key)) return {
+		key, kind: 'free-text',
+		description: 'A quoted plain-text template for the format= option of var and cell. Use {est}, {lo}, {hi} or a field name such as {p.value}.',
+	};
 	return SCHEMA_MAP.get(resolveCanonical(key));
 }
 
@@ -1544,6 +1548,10 @@ export async function validateFrontmatter(
 			}
 			continue;
 		}
+
+		// Template syntax and duplicate definitions share one diagnostic
+		// pass with export (value-templates.ts).
+		if (line.key.startsWith('value-format-')) continue;
 
 		// Duplicate key check
 		if (seenCanonical.has(canonical)) {

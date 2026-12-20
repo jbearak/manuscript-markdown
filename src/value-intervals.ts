@@ -1,0 +1,289 @@
+// Resolve a template against one row. Never look up a field by appending
+// its name to a dotted key: the flattened key may belong to another row.
+import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } from './value-cell';
+import { fieldName, isScale, levelOf, pairs, type FieldName } from './value-names';
+import type { Template } from './value-templates';
+import type { Field, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
+import type { ValueShortcode } from './inline-syntax';
+
+interface Candidate extends FieldName {
+  field: Field;
+  parsed: ParsedCell;
+  numeric?: Part;
+}
+type Role = 'est' | 'lo' | 'hi';
+interface Located { part: Part; from: Candidate }
+interface Bounds {
+  lo: Located;
+  hi: Located;
+  packed?: Located;
+  qualifier: string;
+  kind?: string;
+  level?: number;
+}
+interface Search {
+  bounds?: Bounds;
+  error?: string;
+  // An unreadable interval field permits the packed estimate fallback.
+  // Ambiguity or an explicit mapping never does.
+  ambiguous?: boolean;
+}
+export interface ResolvedValue {
+  text?: string;
+  source?: ValueSource;
+  template?: string;
+  parts: Map<string, { name: string; source: ValueSource }>;
+  warnings: string[];
+  missing?: boolean;
+}
+
+function candidate(name: string, field: Field): Candidate {
+  const { value, date, list } = field;
+  const numeric = date ? undefined : numberPart(value);
+  let parsed: ParsedCell = {};
+  if (list) {
+    const [lo, hi] = list.map(item => numberPart(item.value));
+    if (lo && hi) parsed = { lo, hi };
+  } else if (date) parsed = { error: 'A date or time cannot supply an estimate or bounds.' };
+  else if (value.kind === 'string') parsed = parseValueCell(value.text);
+  else if (numeric) parsed = { est: numeric };
+  return { ...fieldName(name), field, parsed, numeric };
+}
+
+function interval(from: Candidate): Bounds | undefined {
+  const { lo, hi, est, level, kind } = from.parsed;
+  if (!lo || !hi) return;
+  const [lower, upper] = from.field.list ?? [];
+  return {
+    lo: { part: lo, from: lower ? { ...from, field: lower } : from },
+    hi: { part: hi, from: upper ? { ...from, field: upper } : from },
+    packed: est && { part: est, from }, level: level ?? from.level,
+    kind: kind ?? from.interval, qualifier: from.interval ? from.qualifier : '',
+  };
+}
+
+function names(fields: Candidate[]): string {
+  return fields.map(field => field.name).join(', ');
+}
+
+function duplicate(name: string): string {
+  return 'The field ' + name + ' occurs more than once. Use cell or rename the columns.';
+}
+
+function findBounds(fields: Candidate[], scale: string | undefined): Search {
+  const ranked: Array<Bounds & { rank: number }> = [];
+  for (const { low, high, rank, qualifier, level } of pairs(fields, scale)) {
+    if (!low.numeric || !high.numeric) continue;
+    ranked.push({ lo: { part: low.numeric, from: low }, hi: { part: high.numeric, from: high }, rank, qualifier, level });
+  }
+  if (ranked.length) {
+    const best = ranked.reduce((rank, p) => Math.min(rank, p.rank), 3);
+    const scales = new Set(fields.map(f => f.scale));
+    // Equal pairs are interchangeable (Excel's Lower 95% and Lower 95.0%).
+    // Otherwise prefer the estimate's qualifier, then a real field's.
+    let top = ranked.filter(p => p.rank === best);
+    for (const matches of [(p: Bounds) => p.qualifier === scale, (p: Bounds) => !!p.qualifier && scales.has(p.qualifier)]) {
+      const preferred = top.filter(matches);
+      if (preferred.length) top = preferred;
+    }
+    const first = top[0];
+    if (top.every(p => p.lo.part.number === first.lo.part.number && p.hi.part.number === first.hi.part.number)) return { bounds: first };
+    return { ambiguous: true, error: 'Several bound pairs fit (' + top.map(p => p.lo.from.name + '/' + p.hi.from.name).join(', ') + '). Choose with est= or lo= and hi=.' };
+  }
+  const intervals = fields.filter(f => f.interval && f.parsed.lo);
+  if (intervals.length > 1) return { ambiguous: true, error: 'Several interval fields fit (' + names(intervals) + '). Choose with ci=.' };
+  if (intervals.length) return { bounds: interval(intervals[0]) };
+  return { error: fields.find(f => f.interval && f.parsed.error)?.parsed.error };
+}
+
+function chooseEstimate(candidates: Candidate[], bounds?: Bounds): Candidate | string | undefined {
+  if (!candidates.length) return;
+  const readable = candidates.filter(c => c.parsed.est);
+  if (!readable.length) return candidates[0];
+  if (readable.every(c => c.parsed.est!.number === readable[0].parsed.est!.number)) return readable[0];
+  if (bounds) {
+    let inside = readable.filter(c => c.parsed.est!.number >= bounds.lo.part.number && c.parsed.est!.number <= bounds.hi.part.number);
+    const median = bounds.kind === 'iqr' || bounds.kind === 'range';
+    for (const [prefer, over] of [median ? ['median', 'mean'] : ['mean', 'median'], ['b', 'beta']]) {
+      if (inside.some(c => c.scale === prefer)) inside = inside.filter(c => c.scale !== over);
+    }
+    if (inside.length && inside.every(c => c.parsed.est!.number === inside[0].parsed.est!.number)) return inside[0];
+  }
+  return 'Several estimates fit (' + names(readable) + '). Choose with est=.';
+}
+
+export function rowFor(set: ValueSet, key: string): LoadedRow | undefined {
+  const row = set.rows.get(key);
+  if (row) return row;
+  const member = set.entries.get(key);
+  if (!member?.parent || !member.name || fieldName(member.name).order < 0) return;
+  const parent = set.rows.get(member.parent);
+  if (parent?.file === member.file && parent.fields.get(member.name)?.value === member.field.value) return parent;
+}
+
+function below(field: Field, key: string): Search {
+  const cells = field.below?.map((f, i) => candidate(key + ' (+' + (i + 1) + ')', f)) ?? [];
+  const valid = cells.filter(c => c.parsed.lo);
+  if (valid.length > 1) return { error: 'Several intervals follow this row. Choose with ci=.' };
+  if (valid.length) return { bounds: interval(valid[0]) };
+  return { error: cells.find(c => c.parsed.ambiguousGrouping)?.parsed.error };
+}
+
+function mapping(options: Mapping, row: LoadedRow | undefined, warnings: string[]): Mapping {
+  const defaults = row?.defaults;
+  const has = (name?: string) => name && row?.fields.has(name);
+  const est = options.est ?? (has(defaults?.est) ? defaults?.est : undefined);
+  if (!!options.lo !== !!options.hi) warnings.push('Use lo= and hi= together. The incomplete mapping is ignored.');
+  if (options.lo && options.hi) return { est, lo: options.lo, hi: options.hi };
+  if (options.ci) return { est, ci: options.ci };
+  if (has(defaults?.lo) && has(defaults?.hi)) return { est, lo: defaults!.lo, hi: defaults!.hi };
+  return { est, ci: has(defaults?.ci) ? defaults?.ci : undefined };
+}
+
+function mappedBounds(map: Mapping, lookup: (name: string) => Candidate | undefined): Search {
+  if (map.ci) {
+    const ci = lookup(map.ci);
+    if (!ci) return { error: 'No field or cell for ci=' + map.ci + '.' };
+    const bounds = interval(ci);
+    return bounds ? { bounds } : { error: ci.parsed.error ?? map.ci + ' has no interval.' };
+  }
+  if (!map.lo || !map.hi) return {};
+  const lo = lookup(map.lo), hi = lookup(map.hi);
+  const errors: string[] = [];
+  if (!lo?.numeric) errors.push('No numeric field or cell for lo=' + map.lo + '.');
+  if (!hi?.numeric) errors.push('No numeric field or cell for hi=' + map.hi + '.');
+  if (!lo?.numeric || !hi?.numeric) return { error: errors.join(' ') };
+  const pair = pairs([lo, hi], lo.qualifier).next().value;
+  return { bounds: {
+    lo: { part: lo.numeric, from: lo }, hi: { part: hi.numeric, from: hi },
+    qualifier: pair?.qualifier ?? '', level: pair?.level,
+  } };
+}
+
+function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boolean, map: Mapping,
+  lookup: (name: string) => Candidate | undefined, needEst: boolean, needBounds: boolean) {
+  const errors: Partial<Record<Role, string>> = {};
+  const parts: Partial<Record<Role, Located>> = {};
+  if (!needEst && !needBounds) return { parts, errors };
+  const mapped = map.est ? lookup(map.est) : undefined;
+  const hasEstimate = fields.some(f => f.scale === 'estimate');
+  const estimates = fields.filter(c => c.order >= 0 && (c.scale !== 'predicted' || !hasEstimate))
+    .sort((a, b) => a.order - b.order);
+  const numeric = estimates.filter(c => c.parsed.est);
+  const scale = mapped?.scale ?? (sibling ? own?.scale : numeric.length === 1 ? numeric[0].scale : undefined);
+  // A packed estimate owns its interval. Only a plain estimate borrows
+  // siblings. For a row, separate fields precede the packed fallback.
+  const explicit = map.ci || map.lo;
+  const search = explicit ? mappedBounds(map, lookup)
+    : sibling && own?.parsed.lo ? { bounds: interval(own) } : findBounds(fields, scale);
+  let { bounds, error } = search;
+  let chosen: Candidate | string | undefined;
+  const qualifier = bounds?.qualifier;
+  if (map.est) chosen = mapped ?? 'No field or cell for est=' + map.est + '.';
+  else if (sibling && qualifier && isScale(qualifier) && qualifier !== own?.scale) {
+    chosen = error = 'These bounds name ' + qualifier + '. Choose est= on the row.';
+    bounds = undefined;
+  } else if (sibling) chosen = own;
+  else if (bounds?.packed) chosen = bounds.packed.from;
+  else {
+    if (qualifier) {
+      const named = fields.filter(c => c.scale === qualifier && !c.interval);
+      if (named.length) chosen = chooseEstimate(named, bounds);
+      else if (isScale(qualifier)) chosen = 'These bounds name ' + qualifier + ', which is missing. Choose with est=.';
+    }
+    chosen ??= chooseEstimate(estimates, bounds) ?? own;
+  }
+  const selected = typeof chosen === 'object' ? chosen : undefined;
+  if (!bounds && !explicit && !search.ambiguous && !search.bounds) {
+    bounds = (selected && interval(selected)) ?? (own && interval(own));
+    if (!bounds && own?.field.below) {
+      const next = below(own.field, own.name);
+      bounds = next.bounds;
+      error ??= next.error;
+    }
+  }
+  if (selected?.parsed.est) parts.est = { part: selected.parsed.est, from: selected };
+  else if (needEst) errors.est = typeof chosen === 'string' ? chosen : selected?.parsed.error ?? 'No estimate. Choose a field with est=.';
+  if (bounds) {
+    const { lo, hi } = bounds;
+    if (lo.from.field.duplicate || hi.from.field.duplicate) {
+      error = duplicate(lo.from.field.duplicate ? lo.from.name : hi.from.name);
+      bounds = undefined;
+    } else if (lo.part.number > hi.part.number || !!lo.part.percent !== !!hi.part.percent) {
+      error = lo.part.number > hi.part.number ? 'The lower bound exceeds the upper bound.' : 'A % written once applies to one bound only.';
+      bounds = undefined;
+    }
+  }
+  if (bounds) {
+    parts.lo = bounds.lo;
+    parts.hi = bounds.hi;
+    bounds.level ??= fields.filter(f => f.scale === 'width' || f.scale === 'ci').map(f => levelOf(f.numeric?.number ?? NaN)).find(n => n !== undefined);
+  } else if (needBounds) {
+    errors.lo = errors.hi = error ?? own?.parsed.error ?? selected?.parsed.error ??
+      'No bounds from a pair of fields or an interval. Map them with lo= and hi= or ci=.';
+  }
+  return { parts, errors, bounds };
+}
+
+export function formattedValue(set: ValueSet, key: string, options: Record<string, string>, shortcode: ValueShortcode,
+  template: Template, result: ResolvedValue, show: (value: Value, format: ValueFormat) => { text?: string; warning?: string }) {
+  const cell = shortcode === 'cell' ? set.cells.get(key.toLowerCase()) : undefined;
+  const row = shortcode === 'var' ? rowFor(set, key) : undefined;
+  const entry = shortcode === 'var' ? set.entries.get(key) : undefined;
+  const sibling = !!row && !set.rows.has(key);
+  const file = row?.file ?? cell?.source.file ?? entry?.file;
+  const ownField = cell?.field ?? (entry?.file === file ? entry?.field : undefined);
+  const placeholders = new Set(template.tokens.flatMap(token => 'name' in token ? [token.name] : []));
+  const needEst = placeholders.has('est'), needBounds = placeholders.has('lo') || placeholders.has('hi');
+  const own = (needEst || needBounds) && ownField ? candidate(sibling ? entry!.name! : key, ownField) : undefined;
+  const fields = new Map<string, Candidate>();
+  if (needEst || needBounds) for (const [name, field] of row?.fields ?? []) fields.set(name, candidate(name, field));
+  const lookup = (name: string) => {
+    if (!cell) return fields.get(name);
+    const prefix = name.includes('.') ? cell.prefix : key.slice(0, key.lastIndexOf('.') + 1);
+    const other = set.cells.get((prefix + name).toLowerCase());
+    if (other?.source.file === file && other?.prefix === cell.prefix) return candidate(other.key, other.field);
+  };
+  const warnings = result.warnings;
+  result.template = template.text;
+  const map = mapping(options, row, warnings);
+  const { parts, errors, bounds } = findParts([...fields.values()], own, sibling, map, lookup, needEst, needBounds);
+  const format = { ...set.format };
+  const digits = options.digits;
+  if (digits === 'source') delete format.digits;
+  else if (digits && /^\d{1,2}$/.test(digits)) format.digits = Number(digits);
+  const grouping = parts.est?.part.grouping ?? parts.lo?.part.grouping ?? parts.hi?.part.grouping;
+  const rendered = new Map<string, string>();
+  let failed = false;
+  const fail = (message: string) => {
+    failed = true;
+    const warning = key + ': ' + message;
+    if (!warnings.includes(warning)) warnings.push(warning);
+  };
+  for (const name of placeholders) {
+    const role = name === 'est' || name === 'lo' || name === 'hi' ? name : undefined;
+    if (!role && cell) { fail('A cell has no field {' + name + '}.'); continue; }
+    if (role && errors[role]) { fail(errors[role]!); continue; }
+    const located = role && parts[role];
+    const field = row?.fields.get(name);
+    const from = located ? located.from : field && { name, field };
+    if (!from || !located && from.field.value.kind === 'missing') { fail('Missing field {' + name + '}.'); continue; }
+    if (from.field.duplicate || sibling && fields.get(from.name)?.field.duplicate) { fail(duplicate(from.name)); continue; }
+    const shown = located ? displayPart(located.part, format, grouping, show) : show(from.field.value, set.format);
+    if (shown.warning) warnings.push(shown.warning);
+    rendered.set(name, shown.text ?? '');
+    const { line, cell: address } = from.field;
+    result.parts.set(name, { name: from.name, source: { file: file!, line, cell: address } });
+  }
+  if (bounds && needEst && parts.est && (parts.est.part.number < bounds.lo.part.number || parts.est.part.number > bounds.hi.part.number)) {
+    warnings.push(key + ': The estimate lies outside its bounds.');
+  }
+  if (bounds && needBounds) {
+    const literal = template.tokens.map(t => 'literal' in t ? t.literal : ' ').join(' ');
+    const ci = /(?:(\d+(?:\.\d+)?)\s*%\s*)?\b(CI|confidence)\b/i.exec(literal);
+    if (ci && (bounds.kind === 'iqr' || bounds.kind === 'range')) warnings.push(key + ': The template calls a ' + bounds.kind.toUpperCase() + ' a CI.');
+    if (ci?.[1] && bounds.level !== undefined && Number(ci[1]) !== bounds.level) warnings.push(key + ': The template says ' + ci[1] + '% CI but the interval is ' + bounds.level + '%.');
+  }
+  if (digits && digits !== 'source' && !/^\d{1,2}$/.test(digits)) warnings.push('Invalid digits=' + digits + '. Use source or 0 to 99.');
+  if (!failed) result.text = template.tokens.map(t => 'literal' in t ? t.literal : rendered.get(t.name)).join('');
+}

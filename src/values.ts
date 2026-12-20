@@ -12,6 +12,8 @@
 // none, for its first sheet. A table's cells are also read by address, as
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
+import { templatesOf, type Template } from './value-templates';
+import { formattedValue, type ResolvedValue } from './value-intervals';
 import { fieldName, pairs } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
@@ -71,6 +73,7 @@ export interface ValueSet {
   rows: Map<string, LoadedRow>;
   entries: Map<string, IndexedField>;
   issues: ValueIssue[];
+  templates: Map<string, Template>;
   values: Map<string, Value>;
   /** Each table's cells, by `{{< cell >}}`'s key lowercased, as Excel reads
    *  addresses and sheet names without regard to case: the sheet's name,
@@ -195,7 +198,11 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
  *  `resolver` relative to `documentPath`. Of two files, or two places in
  *  one, that give a key, the first is kept, with a warning. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
-  const set: ValueSet = { rows: new Map(), entries: new Map(), issues: [], values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: new Map(), entries: new Map(), issues: [], templates: new Map(), values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  const range = frontmatterRange(markdown);
+  const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
+  set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
+  for (const issue of set.issues) set.warnings.push(issue.message);
   readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
@@ -406,10 +413,7 @@ export function flattenTree(tree: ValueTree): FlatValues {
   const fields = new Map<string, Field>();
   const members: FlatValues['members'] = new Map();
   function fieldOf(node: ValueTree): Field | undefined {
-    if (node.kind === 'leaf') {
-      const { kind: _kind, ...field } = node;
-      return field;
-    }
+    if (node.kind === 'leaf') return node;
     if (node.kind !== 'array') return;
     if (node.items.length === 1) return fieldOf(node.items[0]);
     if (node.items.length !== 2 || !node.items.every(item => item.kind === 'leaf')) return;
@@ -429,9 +433,8 @@ export function flattenTree(tree: ValueTree): FlatValues {
         warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
           ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
       } else {
-        const field = fieldOf(node)!;
-        values.set(key, field);
-        if (!fields.has(key)) fields.set(key, field);
+        values.set(key, node);
+        if (!fields.has(key)) fields.set(key, node);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
@@ -444,7 +447,7 @@ export function flattenTree(tree: ValueTree): FlatValues {
           const field = fieldOf(child);
           if (field) {
             const previous = index.get(safe);
-            if (previous) previous.duplicate = true;
+            if (previous) index.set(safe, { ...previous, duplicate: true });
             else index.set(safe, field);
             if (!node.column && !fields.has(full)) members.set(full, { parent: key, name: safe });
           }
@@ -588,21 +591,55 @@ function jsonTree(text: string): ValueTree | { error: string } {
 }
 
 /** A shortcode's options as valueSpanAt reads them */
-export interface ValueOptions { digits?: string }
+export interface ValueOptions extends Mapping { digits?: string; format?: string }
 
 /** What a value shows, for the shortcode `shortcode` of key `key` and
  *  options `options`: its text, or undefined where `set` has no value for
  *  it, with any warning about the options */
 export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): { text?: string; warning?: string } {
-  const shown = shownValueText(set, key, options, shortcode);
-  // A line end or tab as a space, as a sentence's text in Word is read back,
-  // and as Word keeps it: a lone surrogate, which UTF-8 can't hold, as
-  // U+FFFD, as it's written there, and then without a character XML can't
-  // hold, whose removal would otherwise join two lone surrogates into one
-  return shown.text === undefined ? shown : {
-    ...shown,
-    text: shown.text.replace(/[\r\n\t]+/g, ' ').replace(LONE_SURROGATE, '\uFFFD').replace(NON_XML_CHARACTER, ''),
-  };
+  const result = resolveValue(set, key, options, shortcode);
+  const warning = result.missing && !options.format ? undefined : result.warnings.join(' ');
+  return { ...(result.text !== undefined ? { text: result.text } : {}), ...(warning ? { warning } : {}) };
+}
+
+/** The common result used by Word, preview and the language server. */
+export function resolveValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): ResolvedValue {
+  const row = shortcode === 'var' ? set?.rows.get(key) : undefined;
+  const entry = shortcode === 'var' ? set?.entries.get(key) : undefined;
+  const source = row && options.format ? { file: row.file, line: row.line, cell: row.cell }
+    : valueSourceOf(set, key, shortcode) ?? (entry && { file: entry.file, line: entry.field.line });
+  const result: ResolvedValue = { source, warnings: [], parts: new Map() };
+  const template = set?.templates.get(options.format);
+  if (options.format && !template && set) result.warnings.push('Unknown value format ' + options.format + '.');
+  else if (options.format && set && template && source) formattedValue(set, key, options, shortcode, template, result, displayValue);
+  else if (!valueOf(set, key, shortcode)) {
+    if (row) {
+      result.warnings.push(key + ' is a row. Try format=est-ci.');
+      result.source = { file: row.file, line: row.line, cell: row.cell };
+    } else {
+      result.missing = true;
+      result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.');
+    }
+  } else {
+    const shown = shownValueText(set, key, options, shortcode);
+    result.text = shown.text;
+    if (shown.warning) result.warnings.push(shown.warning);
+  }
+  // r(table)'s b.age is just the coefficient. Its interval belongs to
+  // the virtual column key age, possibly qualified by a sheet or prefix.
+  if (result.text === undefined && shortcode === 'var' && set) {
+    const match = /^(.*\.)?b\.(.+)$/.exec(key);
+    if (match) {
+      const column = (match[1] ?? '') + match[2];
+      if (set.rows.get(column)?.column) {
+        result.missing = false;
+        result.warnings.push('Try ' + column + ' with format=est-ci.');
+      }
+    }
+  }
+  // Word reads line breaks and tabs in a sentence as spaces.
+  if (result.text !== undefined) result.text = result.text.replace(/[\r\n\t]+/g, ' ').replace(LONE_SURROGATE, '\uFFFD').replace(NON_XML_CHARACTER, '');
+  return result;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -630,6 +667,12 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
   const format: ValueFormat = { ...set!.format };
   if (digits === 'source') delete format.digits;
   else if (digits !== undefined) format.digits = Number(digits);
+  return displayValue(value, format);
+}
+
+function displayValue(value: Value, format: ValueFormat): { text?: string; warning?: string } {
+  if (value.kind === 'missing') return {};
+  if (value.kind === 'string') return { text: value.text };
   if (value.excel) return excelNumberText(value.text, value.excel, format);
   return { text: formattedNumber(value.text, format) };
 }
@@ -860,7 +903,6 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     if (equation) entries.push([keyName(equation) + '.' + keyName(variable), row]);
   }
   return entries;
-
 }
 
 /**

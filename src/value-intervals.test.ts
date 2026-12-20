@@ -1,0 +1,333 @@
+import { describe, expect, test } from 'bun:test';
+import * as XLSX from '@e965/xlsx';
+import JSZip from 'jszip';
+import { readValues, resolveValue, shownValue, type ValueSet } from './values';
+import { parseCsv } from './csv-parser';
+import { convertDocx } from './converter';
+import { convertMdToDocx } from './md-to-docx';
+import { createMarkdownItWithPlugin } from './test-helpers';
+import { scanValues } from './lsp/crossref-language';
+import { findValueProblems, getValueCompletionContext, valueCompletions, valueHoverMarkdown } from './lsp/value-language';
+
+const documentPath = '/paper/paper.md';
+function resolver(files: Record<string, string | Uint8Array>) {
+  return {
+    resolveRelative: (_: string, relative: string) => relative,
+    readFile(path: string) {
+      const data = files[path];
+      return typeof data === 'string' ? new TextEncoder().encode(data) : data ?? null;
+    },
+  };
+}
+
+function read(file: string, data: string | Uint8Array, extra = '') {
+  return readValues('---\nvalues: ' + file + extra + '\n---\n', documentPath, resolver({ [file]: data }));
+}
+const json = (age: unknown, extra = '') => read('r.json', JSON.stringify({ age }), extra);
+const csv = (body: string, extra = '') => read('r.csv', body, extra);
+const show = (set: ValueSet, key = 'age', format = 'est-ci', options: Record<string, string> = {}) =>
+  shownValue(set, key, { format, ...options });
+
+describe('reading one cell', () => {
+  for (const [expected, inputs] of [
+    ['0.9 to 1.5', ['0.9 to 1.5', '0.9 TO 1.5', '0.9-1.5', '0.9 - 1.5', '0.9–1.5', '(0.9 to 1.5)', '(0.9-1.5)',
+      '(0.9 - 1.5)', '[0.9–1.5]', '(0.9, 1.5)', '[0.9, 1.5]', '(0.9; 1.5)', '(0.9,1.5)', '95% CI 0.9 to 1.5',
+      '95% CI: 0.9–1.5', '95%CI:0.9-1.5', '95 % CI 0.9-1.5', '0.9 1.5', '0.9, 1.5']],
+    ['0.90 to 1.50', ['95% CI [0.90, 1.50]']],
+    ['-344.7 to -133.0', ['[-344.7,-133.0]']],
+    ['-0.52 to -0.08', ['-0.52 -0.08']],
+    ['−0.52 to −0.08', ['–0.52 –0.08']],
+    ['-344.68 to -133.03', ['[-344.68  -133.03]']],
+    ['0 to 100', ['0 100', '[0 100]']],
+    ['5 to 250', ['[5  250]']],
+    ['−0.5 to −0.1', ['–0.5 – –0.1', '−0.5–−0.1']],
+    ['-0.5 to -0.1', ['-0.5--0.1']],
+    ['-0.5 to 0.1', ['-0.5-0.1']],
+    ['1,234 to 2,345', ['(1,234, 2,345)']],
+  ] as const) {
+    for (const input of inputs) test(input, () => {
+      expect(show(json(input), 'age', 'ci')).toEqual({ text: expected });
+      expect(show(json(input), 'age', 'est').text).toBeUndefined();
+    });
+  }
+
+  for (const [expected, inputs] of [
+    ['1.2 (0.9 to 1.5)', ['1.2 [0.9  1.5]', '1.2 (0.9 to 1.5)', '1.2 (0.9–1.5)', '1.2 [0.9, 1.5]', '1.2 [0.9,1.5]',
+      '1.2 (95% CI 0.9 to 1.5)', '1.2 (95% CI: 0.9-1.5)', '1.2 (CI 0.9 to 1.5)', '1.2 (95% CI, 0.9 to 1.5)',
+      '1.2, 95% CI 0.9 to 1.5', '1.2 95% CI (0.9–1.5)', '1.2\u00a0(0.9–1.5)', '1.2 CI 0.9 to 1.5']],
+    ['1.20 (0.90 to 1.50)', ['1.20 (95% CI, 0.90-1.50)', '1.20, 95% CI [0.90, 1.50]', '1.20\n(0.90–1.50)']],
+    ['-0.3 (-0.5 to -0.1)', ['-0.3 (-0.5 to -0.1)']],
+    ['−0.30 (−0.52 to −0.08)', ['–0.30 (–0.52 to –0.08)']],
+    ['−.3 (−.5 to −.1)', ['−.3 (−.5 to −.1)']],
+    ['41.2% (39.8% to 42.6%)', ['41.2% (39.8% to 42.6%)']],
+    ['41.2% (39.8 to 42.6)', ['41.2% (39.8–42.6)']],
+    ['41.2 (39.8% to 42.6%)', ['41.2 (39.8% to 42.6%)']],
+    ['0.21*** (0.10 to 0.32)', ['0.21*** (0.10, 0.32)', '0.21 (0.10, 0.32)***']],
+    ['1.2e-3 (1.0e-4 to 2.0e-3)', ['1.2e-3 (1.0e-4 to 2.0e-3)']],
+    ['1.2e−3 (1e−4 to 2e−3)', ['1.2e−3 (1e−4–2e−3)']],
+    ['41 (35 to 50)', ['41 (35–50)']],
+  ] as const) {
+    for (const input of inputs) test(input, () => expect(show(json(input))).toEqual({ text: expected }));
+  }
+  test.each(['12 345', '1 234.5', '-1 234.5', '0.21***', '1,234', '1\u202f234', '9\u2009345'])('one number %s', input => {
+    expect(show(json(input), 'age', 'est')).toEqual({ text: input });
+    expect(show(json(input), 'age', 'ci').text).toBeUndefined();
+  });
+  test.each(['0.9 -1.5', '0.9 –1.5', '(12 345)', '[5 250]', '1.2, 0.9 to 1.5', '0.21 (0.03)', '(0.03)',
+    '(1,234,567)', '(1,234.50)', '0,95', '(1,50)', '(35,50)', '(1,2; 1,5)', '1,2–1,5', '1.5-0.9', '1.2 (0.9 to 1.5%)',
+    '(39.8–42.6%)', '(12 0.9 to 1.5)', '1.2, 95 0.9 to 1.5', '0.21*** (0.10, 0.32)***', '(0.9 to 1.5]', 'n/a', 'NA', '',
+    '0.9\n1.5', '0.9\u00a01.5', '0.9- 1.5', '0.9to1.5'])('rejects %p', input => {
+    for (const format of ['est', 'ci']) {
+      const result = show(json(input), 'age', format);
+      expect(result.text).toBeUndefined();
+      expect(result.warning).toBeTruthy();
+    }
+  });
+  test('explains ambiguous separators, units and an estimate outside its bounds', () => {
+    expect(show(json('95% (0.9–1.5)')).warning).toContain('outside');
+    expect(show(json({ ci: '100 200' })).warning).toContain('grouped number');
+    expect(show(json('[5 250]')).warning).toContain('two spaces');
+    expect(show(json('0,95')).warning).toContain('decimal comma');
+    expect(show(json('(39.8–42.6%)')).warning).toContain('one bound');
+  });
+});
+
+describe('pairs and scales', () => {
+  test.each([
+    'conf.low/conf.high', 'CI_low/CI_high', 'lower.CL/upper.CL', 'asymp.LCL/asymp.UCL', 'LowerCL/UpperCL',
+    'ci.lb/ci.ub', 'mean_ci_lower/mean_ci_upper', 'lower_.95/upper_.95', 'Lower_95_/Upper_95_', 'l-95__CI/u-95__CI',
+    'min95/max95', 'eti89_lb/eti89_ub', 'coef_lower_95_/coef_upper_95_', 'CrI_low/CrI_high', 'HRLowerCL/HRUpperCL',
+    'LLCI/ULCI', 'BootLLCI/BootULCI', '2.5__/97.5__', '2.5_/97.5_', 'Q2.5/Q97.5', 'q5/q95', '10_/90_', '_0.025/0.975_',
+    '5__/95__', '0/1', 'lower/upper', 'lo/hi', 'low/high', 'll/ul', 'lb/ub', 'lwr/upr', 'Lower_Bound/Upper_Bound',
+    '.lower/.upper', 'or_lo/or_hi',
+  ])('%s', pair => {
+    const [lo, hi] = pair.split('/');
+    expect(show(json({ OR: 2, [hi]: 3, [lo]: 1 }), 'age', 'ci').text).toBe('1 to 3');
+  });
+  test.each(['min/max', '25/75', 'mean0/mean1', 'other_lo/other_hi', 'predicted_lo/predicted_hi'])('rejects %s', pair => {
+    const [lo, hi] = pair.split('/');
+    const row = json({ predicted: 2, [lo]: 1, [hi]: 3 });
+    expect(show(row).text).toBeUndefined();
+    expect(show(row, 'age', 'est-ci', { lo, hi }).text).toBe('2 (1 to 3)');
+  });
+  test.each([
+    ['broom', { effect: 'fixed', estimate: 2, 'conf.low': 1, 'conf.high': 3, q5: 0, q95: 4 }],
+    ['confint', { Estimate: .1, OR: 2, '2.5 %': 1, '97.5 %': 3, lo: 0, hi: 4 }],
+    ['gtsummary', { OR: 2, '**95% CI**': '1, 3' }],
+    ['parameters', { Coefficient: 2, CI: .95, CI_low: 1, CI_high: 3 }],
+    ['effectsize', { Glass_delta_adjusted: 2, CI_low: 1, CI_high: 3 }],
+    ['emmeans', { emmean: 2, 'asymp.LCL': 1, 'asymp.UCL': 3 }],
+    ['emtrends', { 'x.trend': 2, 'lower.CL': 1, 'upper.CL': 3 }],
+    ['marginaleffects', { estimate: 2, contrast: '+1', predicted: 1.5, predicted_lo: 4, predicted_hi: 6, 'conf.low': 1, 'conf.high': 3 }],
+    ['brms', { Estimate: 2, 'Q2.5': 1, 'Q97.5': 3 }],
+    ['posterior', { mean: 2, median: 1.8, q5: 1, q95: 3 }],
+    ['IQR', { mean: 1.8, median: 2, IQR: '1–3' }],
+    ['SPSS', { B: 2, Beta: 1.8, '95.0% Confidence Interval for B Lower Bound': 1, '95.0% Confidence Interval for B Upper Bound': 3 }],
+    ['SPSS logistic', { B: 1.8, 'Exp(B)': 2, '95% C.I.for EXP(B) Lower': 1, '95% C.I.for EXP(B) Upper': 3 }],
+    ['SAS', { HazardRatio: 2, HRLowerCL: 1, HRUpperCL: 3 }],
+    ['SAS Wald', { Estimate: 2, LowerWaldCL: 1, UpperWaldCL: 3 }],
+    ['coxph', { 'exp(coef)': 2, 'exp(-coef)': 1.5, 'lower .95': 1, 'upper .95': 3 }],
+    ['packed prefers separate bounds', { estimate: '2 (0.9 to 3.1)', low: 1, high: 3 }],
+    ['packed scale', { estimate: 1.4, 'OR (95% CI)': '2 (1 to 3)' }],
+    ['adjusted', { OR: 1.5, aOR: 2, 'Adjusted OR (95% CI)': '1 to 3' }],
+    ['statsmodels', { mean: 2, mean_ci_lower: 1, mean_ci_upper: 3, obs_ci_lower: 0, obs_ci_upper: 4 }],
+    ['list', { est: 2, ci: [1, 3] }],
+    ['Excel duplicate bounds', { Coefficients: 2, 'Lower 95%': 1, 'Upper 95%': 3, 'Lower 95.0%': 1, 'Upper 95.0%': 3 }],
+  ] as const)('%s', (_, row) => {
+    expect(show(json(row))).toEqual({ text: '2 (1 to 3)' });
+    expect(show(json(row), 'age', 'est')).toEqual({ text: '2' });
+  });
+});
+
+describe('choosing only the parts requested', () => {
+  test('ambiguity names the alternatives, with explicit choices', () => {
+    const scales = json({ Estimate: 1, OR: 2.7, '2.5 %': .84, '97.5 %': 8.81 });
+    expect(show(scales, 'age', 'est').warning).toContain('Estimate, OR');
+    expect(show(scales, 'age', 'ci').text).toBe('0.84 to 8.81');
+    expect(show(scales, 'age', 'est-ci', { est: 'OR' }).text).toBe('2.7 (0.84 to 8.81)');
+    const ambiguous = json({ estimate: 2, CI: '[1, 3]', HDI: '[0, 4]' });
+    expect(show(ambiguous).warning).toContain('ci=');
+    expect(show(ambiguous, 'age', 'est').text).toBe('2');
+    const pairs = json({ estimate: 2, lower90: 1, upper90: 3, lower95: 0, upper95: 4 });
+    expect(show(pairs).warning).toContain('est=');
+    expect(show(pairs, 'age', 'est').text).toBe('2');
+    const lifelines = json({ coef: 1, 'exp(coef)': 2.7, 'coef lower 95%': 0, 'coef upper 95%': 2, 'exp(coef) lower 95%': 1, 'exp(coef) upper 95%': 7 });
+    expect(show(lifelines).text).toBeUndefined();
+    expect(show(lifelines, 'age', 'est-ci', { est: 'exp_coef_' }).text).toBe('2.7 (1 to 7)');
+  });
+  test('does not mix scales on the row or an estimate key', () => {
+    const adjusted = json({ OR: 2, 'aOR (95% CI)': '1 to 3' });
+    expect(show(adjusted).warning).toContain('est=');
+    expect(show(adjusted, 'age.OR').warning).toContain('est=');
+    expect(show(adjusted, 'age', 'ci').text).toBe('1 to 3');
+    expect(show(adjusted, 'age', 'est-ci', { est: 'OR' }).text).toBe('2 (1 to 3)');
+    expect(show(json({ estimate: 'Ref.', CI: '1 to 3' })).warning).toContain('Ref.');
+    expect(show(json({ estimate: 5, CI: '1 to 3' })).warning).toContain('outside');
+  });
+  test('uses siblings, arrays, YAML and row-relative fields', () => {
+    const set = read('r.yml', 'age:\n  estimate: 2\n  ci: [1, 3]\n  p.value: 0.003\n', '\nvalue-format-p: "{{{est}}} ({lo}, {hi}) p={p.value}"');
+    expect(show(set, 'age.estimate', 'p', { digits: '2' }).text).toBe('{2.00} (1.00, 3.00) p=0.003');
+    expect(show(set, 'age.ci', 'ci').text).toBe('1 to 3');
+    expect(show(set, 'age', 'lo').text).toBe('1');
+    expect(show(set, 'age', 'hi').text).toBe('3');
+    expect(shownValue(set, 'age', {}).warning).toContain('format=est-ci');
+    expect(show(set, 'age', 'P').warning).toContain('Unknown');
+    expect(show(json({ estimate: 2, xx: 1, yy: 3 }), 'age.estimate', 'est-ci', { lo: 'xx', hi: 'yy' }).text).toBe('2 (1 to 3)');
+  });
+  test('defaults are per row and bounds replace one another as a unit', () => {
+    const set = read('r.json', '{"age":{"x":2,"l":1,"u":3,"ci":"0 to 4"},"other":{"estimate":10,"lo":9,"hi":11}}', ' est=x lo=l hi=u');
+    expect(show(set).text).toBe('2 (1 to 3)');
+    expect(show(set, 'age', 'est-ci', { ci: 'ci' }).text).toBe('2 (0 to 4)');
+    expect(show(set, 'other').text).toBe('10 (9 to 11)');
+    expect(show(set, 'age', 'est-ci', { lo: 'l' }).warning).toContain('together');
+    expect(show(set, 'age', 'est-ci', { est: 'z' }).text).toBeUndefined();
+    expect(show(set, 'age', 'est-ci', { lo: 'missing', hi: 'gone', digits: 'bad' }).warning).toMatch(/missing.*gone.*digits/);
+    expect(show(json({ estimate: 2, low: 3, high: 1 })).text).toBeUndefined();
+  });
+  test('a dotted key, repeated column or later file cannot complete a row', () => {
+    expect(show(csv('term,estimate,lo,hi\nage,2,,\nage.group,,1,3')).text).toBeUndefined();
+    expect(show(csv('term,0,0,1\nage,2,1,3'), 'age', 'ci').warning).toContain('rename');
+    const set = readValues('---\nvalues: [a.json, b.json]\n---\n', documentPath, resolver({ 'a.json': '{"age":{"estimate":2}}', 'b.json': '{"age":{"lo":1,"hi":3}}' }));
+    expect(show(set).text).toBeUndefined();
+    expect(show(set, 'age.estimate').text).toBeUndefined();
+  });
+  test('reports mismatches in kind and known level', () => {
+    const front = '\nvalue-format-ci: "95% CI {lo}–{hi}"';
+    for (const row of ['90% CI 1–3', { q5: 1, q95: 3 }, { 'l-90% CI': 1, 'u-90% CI': 3 }, { CI: .9, CI_low: 1, CI_high: 3 }, { '.width': .9, '.lower': 1, '.upper': 3 }]) {
+      expect(show(json(row, front), 'age', 'ci').warning).toContain('90%');
+    }
+    expect(show(json({ 'Median (IQR)': '41 (35–50)' }, front), 'age', 'ci').warning).toContain('IQR');
+  });
+});
+
+describe('number display', () => {
+  test.each([
+    ['9,999.6', '10,000'], ['9 999.6', '10 000'], ['9\u00a0999.6', '10\u00a0000'], ['+9\u202f999.6†', '+10\u202f000†'],
+  ])('regroups %s', (input, expected) => expect(show(json(input), 'age', 'est', { digits: '0' }).text).toBe(expected));
+  test('inherits grouping, changes decimal marks, retains decorations and rounds negative zero', () => {
+    expect(show(json('999.6 (950.2 to 1 040.8)'), 'age', 'est-ci', { digits: '0' }).text).toBe('1 000 (950 to 1 041)');
+    expect(show(json('1,234.50 (1,100.20 to 1,400.80)', '\nvalue-decimal-mark: comma')).text).toBe('1.234,50 (1.100,20 to 1.400,80)');
+    expect(show(json('−0.004 (−.05 to +.003)'), 'age', 'est-ci', { digits: '2' }).text).toBe('0.00 (−.05 to +.00)');
+    expect(show(json('41.21% (39.83% to 42.62%)***', '\nvalue-digits: 1')).text).toBe('41.2%*** (39.8% to 42.6%)');
+    expect(show(json('1.20 (0.9 to 1.5)', '\nvalue-digits: 1'), 'age', 'est-ci', { digits: 'source' }).text).toBe('1.20 (0.9 to 1.5)');
+  });
+});
+
+describe('statistical tables', () => {
+  test('esttab with Excel text, standard errors, intervals and a following model', () => {
+    const set = csv('="",="(1)",="(2)"\n="age",="0.21***",="-224.0"\n,="(0.03)",="(2)"\n,="[0.10,0.32]",="[-344.7,-133.0]"\n');
+    expect(show(set, 'age._1_').text).toBe('0.21*** (0.10 to 0.32)');
+    expect(show(set, 'age._2_').text).toBe('-224.0 (-344.7 to -133.0)');
+    expect(shownValue(set, 'B2', { format: 'est-ci' }, 'cell').text).toBe('0.21*** (0.10 to 0.32)');
+    expect(shownValue(set, 'C4', {}, 'cell').text).toBe('[-344.7,-133.0]');
+    expect(parseCsv('a,="b,c"', ',')).toEqual([['a', '="b', 'c"']]);
+    expect(read('r.tsv', 'k\tv\nage\t="a""b"').values.get('age')).toEqual({ kind: 'string', text: 'a"b' });
+  });
+  test('etable, spanned headers and two possible continuation intervals', () => {
+    expect(show(csv('term,model\nage,-225\n,[-344.68  -133.03]')).text).toBe('-225 (-344.68 to -133.03)');
+    expect(show(csv('term,model\nage,2\n,[1  3]\n,[0  4]')).warning).toContain('Several');
+    for (const header of ['[95% Conf.,Interval]', '[95% Conf.,', '95% CI']) expect(show(csv('term,Coef.,' + header + '\nage,2,1,3')).text).toBe('2 (1 to 3)');
+  });
+  test.each([
+    ['regress', ',age,2.rep78,1.foreign#c.mpg', ['age', '2.rep78', '1.foreign_c.mpg']],
+    ['logit', ',foreign:mpg,foreign:weight', ['mpg', 'foreign.mpg']],
+    ['logistic', ',foreign,foreign\n,mpg,weight', ['mpg', 'foreign.mpg']],
+    ['mlogit', ',one:mpg,two:mpg', ['one.mpg', 'two.mpg']],
+    ['ologit', ',rep78:mpg,/:cut1', ['cut1', '_.cut1']],
+    ['nbreg', ',rep78,rep78,/\n,mpg,weight,lnalpha', ['lnalpha', '_.lnalpha', 'rep78.mpg']],
+  ] as const)('r(table) after %s', (model, header, keys) => {
+    const set = csv(header + '\nb,2,2,2\nse,.1,.1,.1\nll,1,1,1\nul,3,3,3');
+    for (const key of keys) expect(show(set, key).text).toBe('2 (1 to 3)');
+    if (model === 'mlogit') expect(show(set, 'mpg').text).toBeUndefined();
+  });
+  test('modelsummary 2.6.0 output, single and named models, optional row names and gof', () => {
+    for (const prefix of ['', ',']) {
+      const body = ['part,term,statistic,(1)', 'estimates,wt,estimate,-3.878', 'estimates,wt,conf.int,"[-5.172, -2.584]"', 'gof,Num.Obs.,,32'];
+      const set = csv(body.map((line, i) => (prefix && i ? i : '') + prefix + line).join('\n'));
+      expect(show(set, 'wt').text).toBe('-3.878 (-5.172 to -2.584)');
+      expect(show(set, 'wt._1_').text).toBe('-3.878 (-5.172 to -2.584)');
+      expect(shownValue(set, 'Num.Obs_', {}).text).toBe('32');
+    }
+    const models = csv('part,term,statistic,A,B\nestimates,age,estimate,1,2\nestimates,age,conf.low,(0),(1)\nestimates,age,conf.high,(2),(3)\nestimates,age,std.error,(0.010),(0.030)', '\nvalue-format-se: "{est} ({lo} to {hi}) (SE {std.error})"');
+    expect(show(models, 'age.B', 'se').text).toBe('2 (1 to 3) (SE 0.030)');
+  });
+
+  test('ToolPak header row, Excel dates, relative addresses and another sheet of column keys', () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([['SUMMARY OUTPUT'], ['Regression Statistics', 2], [null, 'Coefficients', 'Lower 95%', 'Upper 95%'], ['age', 2.123, 1, 3, 45658]]);
+    ws.B4.z = '0.00';
+    ws.E4.z = 'yyyy';
+    XLSX.utils.book_append_sheet(wb, ws, 'Table 2');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[], [], [null, 'age'], ['b', 2], ['ll', 1], ['ul', 3]]), 'Model2');
+    const set = read('r.xlsx', new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), ' prefix=m header-row=3');
+    expect(show(set, 'm.age').text).toBe('2.12 (1 to 3)');
+    expect(show(set, 'm.Model2.age').text).toBe('2 (1 to 3)');
+    expect(resolveValue(set, 'm.Model2.age', { format: 'ci' }).source?.cell).toBe('Model2!B3');
+    expect(shownValue(set, 'm.table_2.b4', { format: 'est-ci', lo: 'C4', hi: 'model2.B6', digits: '3' }, 'cell').text).toBe('2.123 (1.000 to 3.000)');
+    expect(shownValue(set, 'm.E4', { format: 'est' }, 'cell').text).toBeUndefined();
+    expect(shownValue(set, 'm.E4', {}, 'cell').text).toBe('2025');
+  });
+});
+
+describe('Word, preview and the editor', () => {
+  const embedResolver = resolver({ 'r.csv': 'term,estimate,conf.low,conf.high,p.value\nage,2,1,3,0.003' });
+  const front = '---\nvalues: r.csv\nvalue-format-or: "{est} (95% CI {lo}–{hi})"\n---\n\n';
+  const src = '{{< var age format=or digits=1 >}}';
+  const text = front + 'Odds ' + src + '.\n';
+  const set = readValues(text, documentPath, embedResolver);
+
+  test('one field, an unchanged round trip and a coauthor edit', async () => {
+    const { docx, warnings } = await convertMdToDocx(text, { documentPath, embedResolver });
+    expect(warnings.filter(w => w.includes('age'))).toEqual([]);
+    expect((await convertDocx(docx)).markdown).toBe(text);
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml.match(/ADDIN MANUSCRIPT_VALUE/g)).toHaveLength(1);
+    expect(xml).toContain('<w:t>2.0 (95% CI 1.0–3.0)</w:t>');
+    zip.file('word/document.xml', xml.replace('<w:t>2.0 (95% CI 1.0–3.0)</w:t>', '<w:t>2.1 (95% CI 1.0–3.0)</w:t>'));
+    const edited = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(edited.markdown).toBe(front + 'Odds {~~' + src + '~>2.1 (95% CI 1.0–3.0)~~}.\n');
+  });
+
+  test('a missing part leaves the shortcode and the same warning in preview, diagnostics and Word', async () => {
+    const bad = text.replace('digits=1', 'est=absent');
+    const problems = findValueProblems(bad, set, scanValues(bad), true);
+    expect(problems).toHaveLength(1);
+    const md = createMarkdownItWithPlugin('github');
+    md.manuscriptEmbedResolver = embedResolver;
+    expect(md.render(text, { currentDocument: documentPath })).toContain('2.0 (95% CI 1.0–3.0)');
+    const html = md.render(bad, { currentDocument: documentPath });
+    expect(html).toContain(problems[0].message);
+    expect(html).toContain('mm-missing-value');
+    const { docx, warnings } = await convertMdToDocx(bad, { documentPath, embedResolver });
+    expect(warnings).toContain(problems[0].message);
+    expect((await convertDocx(docx)).markdown).toBe(bad);
+  });
+
+  test('completion and hover use the row, its template and each part’s actual source', () => {
+    const complete = (before: string) => {
+      const ctx = getValueCompletionContext(before, before.length)!;
+      return valueCompletions(set, ctx.prefix, ctx.shortcode, ctx).items;
+    };
+    expect(complete('{{< var ag')).toContainEqual({ key: 'age', shown: 'format=est-ci → 2 (1 to 3)', where: 'r.csv:2' });
+    expect(complete('{{< var age format=').map(i => i.key)).toEqual(['est', 'lo', 'hi', 'ci', 'est-ci', 'or']);
+    expect(complete('{{< var age.estimate format=ci lo=conf.').map(i => i.key)).toEqual(['conf.low', 'conf.high']);
+    const hover = valueHoverMarkdown(set, scanValues(text)[0]);
+    expect(hover).toContain('95% CI');
+    expect(hover).toContain('conf.low');
+    expect(hover).toContain('r\\.csv:2');
+    expect(resolveValue(set, 'age', { format: 'ci' }).source?.line).toBe(1);
+  });
+
+  test('invalid formats, a quote quick fix and bad mappings point to their own lines', () => {
+    const source = ['---', 'values:', '  - r.csv est=typo', 'value-format-a: {est} # keep', 'value-format-b: ""',
+      'value-format-c: "{est"', 'value-format-d: "}"', 'value-format-e: "{}"', 'value-format-f: "{est:2}"',
+      "value-format-ok: '{est}'", 'value-format-ok: "{hi}"', '---', ''].join('\n');
+    const values = readValues(source, documentPath, embedResolver);
+    const problems = findValueProblems(source, values, [], true);
+    expect(problems.map(p => source.slice(p.start, p.end)).sort()).toEqual(source.split('\n').filter((_, i) => [2,3,4,5,6,7,8,10].includes(i)).sort());
+    expect(problems.find(p => p.fix)?.fix).toBe('value-format-a: "{est}" # keep');
+    expect(show(values, 'age', 'ok').text).toBe('2');
+    expect(show(values, 'age', 'f').text).toBeUndefined();
+  });
+});

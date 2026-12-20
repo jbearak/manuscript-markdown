@@ -9,6 +9,7 @@ export interface Part {
   sign?: string;
   suffix?: string;
   noZero?: boolean;
+  exponentMinus?: boolean;
   percent?: boolean;
 }
 
@@ -19,6 +20,7 @@ export interface ParsedCell {
   level?: number;
   kind?: string;
   error?: string;
+  ambiguousGrouping?: boolean;
 }
 
 const space = String.raw`[ \t\r\n\u00a0\u2009\u202f]`;
@@ -43,7 +45,7 @@ function textPart(text: string, stars = ''): Part {
   return {
     number: Number(plain) * (sign && sign !== '+' ? -1 : 1),
     value: { kind: 'number', text: plain }, grouping: group.exec(core)?.[0],
-    sign, suffix, noZero: core.startsWith('.'), percent: suffix.includes('%'),
+    sign, suffix, exponentMinus: core.includes('−'), noZero: core.startsWith('.'), percent: suffix.includes('%'),
   };
 }
 
@@ -62,7 +64,7 @@ export function displayPart(part: Part, format: ValueFormat, inherited: string |
   if (grouping === ',' && format.decimalMark === ',') grouping = '.';
   const shown = show(part.value, { ...format, grouping });
   if (part.suffix === undefined || !shown.text) return shown;
-  let text = shown.text;
+  let text = part.exponentMinus ? shown.text.replace('-', '−') : shown.text;
   let sign = part.sign ?? '';
   if (format.digits !== undefined && !/[1-9]/.test(text) && sign !== '+') sign = '';
   if (part.noZero && text.startsWith('0' + (format.decimalMark ?? '.'))) text = text.slice(1);
@@ -80,7 +82,7 @@ function bounds(text: string, needsLabel: boolean): ParsedCell | undefined {
     if (!tag && (tag = label.exec(text))) text = text.slice(tag[0].length).trim();
   }
   if (needsLabel && !tag) return;
-  if (single.test(text)) return { error: group.test(text) ? grouped : undefined };
+  if (single.test(text)) return group.test(text) ? { error: grouped, ambiguousGrouping: true } : invalid(text);
   const match = interval.exec(text);
   if (!match) return;
   const [, left, separator, right] = match;
@@ -97,7 +99,7 @@ export function parseValueCell(text: string): ParsedCell {
   // over an estimate, so 95% CI never supplies an estimate of 95%.
   if (single.test(text)) {
     const est = textPart(text);
-    return { est, error: est.grouping && est.grouping !== ',' ? grouped : undefined };
+    return est.grouping && est.grouping !== ',' ? { est, error: grouped, ambiguousGrouping: true } : { est };
   }
   const alone = bounds(text, false);
   if (alone?.lo || label.test(text) || /^[([]/.test(text)) return alone ?? invalid(text);
