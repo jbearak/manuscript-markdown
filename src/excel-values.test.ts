@@ -182,6 +182,8 @@ describe('header-row', () => {
     ['a title and a subtitle', 'Table 1\nModel A\nterm,est\nage,1.2\n'],
     ['a title with empty fields', 'Table 1,,\n,,\nterm,est,\nage,1.2,\n'],
     ['a title over names whose key column has none', 'Table 1\n,est\nage,1.2\n'],
+    ['a padded title over names, over starred numbers', 'Table 1,\nterm,est\nsex,0.3***\nage,1.2\n'],
+    ['a title over names, over text', 'Table 1\nterm,est\nage,1.2\nsex,n/a\n'],
   ])('without header-row, passes over %s above a CSV table', (_name, text) => {
     expect(flattenTable(text, ',').values.get('age.est')?.value).toEqual({ kind: 'number', text: '1.2' });
   });
@@ -191,6 +193,11 @@ describe('header-row', () => {
     ['a header of two columns', 'name,value\nn,100\n', 'n.value', '100'],
     ['a table one column wide', 'Table 1\nage\n', 'age', undefined],
     ['a header whose value column has no name', 'name,\nage,10\nheight,5\n', 'age.1', '10'],
+    ['a header whose value column has no name, over starred numbers', 'estimate,\nage,0.21***\nsex,0.3\n', 'age.1', '0.21***'],
+    ['a header whose value column has no name, over percents', 'name,\nage,41.2%\nsex,0.3\n', 'age.1', '41.2%'],
+    ['a header whose value column has no name, over NA', 'name,\nage,NA\nsex,0.3\n', 'age.1', 'NA'],
+    ['a header whose value column has no name, over grouped numbers', 'name,\nage,"1,190"\nsex,5\n', 'age.1', '1,190'],
+    ['a header whose value column has no name, over text', 'name,\nage,high\nsex,low\n', 'age.1', 'high'],
   ])('without header-row, keeps the first row of %s', (_name, text, key, shown) => {
     const value = flattenTable(text, ',').values.get(key)?.value;
     expect(value && value.kind !== 'missing' ? value.text : undefined).toBe(shown);

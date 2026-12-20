@@ -671,12 +671,14 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
  * first column or left of it, as `Table 2: Results`, with a wider row
  * below; a blank row is passed over too. A header with its key column's
  * name blank, as R's write.csv() gives `"","x"`, has its one name right of
- * the first column, so it isn't a title. The row past the titles names
- * the columns only where it's all text or its key's cell is blank, as a
- * header's is; one with a number in it is data, so the lone cell above
- * it was the header, as `name,` is with its value column unnamed, and
- * it's the first row. Where no row is wider than one cell, it's the
- * first row too.
+ * the first column, so it isn't a title. Where no row is wider than one
+ * cell, it's the first row.
+ *
+ * A title with no cell right of its one, as a workbook's or a CSV line
+ * `Table 1`, names no value column, so passing it over loses no key. One
+ * with blank fields after it, as Excel saves `Table 1,,` to CSV, is a
+ * header that names its value columns by number, as `name,` is, unless the
+ * row past it holds names (see namesRow); otherwise it's the first row.
  */
 function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number {
   // Each row's columns with something in them
@@ -691,19 +693,39 @@ function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number 
     leftBelow[i] = left;
     wideBelow[i] = wide;
   }
+  // Whether a title passed over has a cell, blank, right of its one
+  let padded = false;
   for (let i = 0; i < numbers.length; i++) {
     if (!wideBelow[i]) break;
     if (filled[i].length === 0) continue;
-    if (filled[i].length === 1 && filled[i][0] <= leftBelow[i]) continue;
-    if (i === 0) return numbers[0];
-    // Past a title, a row of names: all text, or its key's cell blank, as
-    // `,2019,2020`. A row with a number after a lone first cell is data,
-    // as a header `name,` with its value column unnamed gives `age,10`
-    const cells = rows.get(numbers[i])!.cells;
-    const names = filled[i].every(c => cells.get(c)!.value.kind !== 'number');
-    return names || filled[i].every(c => c > leftBelow[i]) ? numbers[i] : numbers[0];
+    if (filled[i].length === 1 && filled[i][0] <= leftBelow[i]) {
+      for (const c of rows.get(numbers[i])!.cells.keys()) padded ||= c > filled[i][0];
+      continue;
+    }
+    return !padded || namesRow(rows, numbers, filled, i, leftBelow[i]) ? numbers[i] : numbers[0];
   }
   return numbers[0];
+}
+
+/** Whether the row `numbers[i]`, its columns with something in them
+ *  `filled[i]`, names columns, not data: its key's cell is blank, as
+ *  `,2019,2020`, or nothing in it reads as data while a row below does */
+function namesRow(rows: Map<number, TableRow>, numbers: number[], filled: number[][], i: number, left: number): boolean {
+  if (filled[i].every(c => c > left)) return true;
+  const dataIn = (j: number) => filled[j].some(c => readsAsData(rows.get(numbers[j])!.cells.get(c)!.text));
+  if (dataIn(i)) return false;
+  for (let j = i + 1; j < numbers.length; j++) if (dataIn(j)) return true;
+  return false;
+}
+
+/** Whether a cell's text reads as data, not a column's name: a number,
+ *  with stars, a percent sign, a currency sign, grouping commas or
+ *  parentheses, as `0.21***`, `41.2%`, `$1,190` or `(0.03)`, or a mark of
+ *  a missing value, as `NA` */
+function readsAsData(text: string): boolean {
+  const t = text.trim();
+  if (/^(?:NA|N\/A|NaN|-?Inf|\.|-|\u2013|\u2014)$/i.test(t)) return true;
+  return /^[([]?[-+\u2212]?[$\u20ac\u00a3]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][-+]?\d+)?%?[)\]]?[*\u2020\u2021]*$/.test(t) && /\d/.test(t);
 }
 
 /** A workbook cell's place, as Excel writes it in a formula: `Results!B2`,

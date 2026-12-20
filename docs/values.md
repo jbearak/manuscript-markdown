@@ -85,7 +85,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.
 
-A table's first row names its columns. A title above the table is passed over: a row with just one cell filled, in the table's first column, as `Table 2: Results`, and blank rows, where the row after them holds names, not numbers. The rows above the names don't give keys. To name the columns from another row, add `header-row=` with the row's number.
+A table's first row names its columns. A title above the table is passed over: a row with just one cell filled, in the table's first column, as `Table 2: Results`, and blank rows. In a CSV file, a first row of one name and empty fields after it, as `estimate,`, names its columns, unless the row after it is all names and a row below holds numbers, as under a title Excel saved as `Table 1,,`. The rows above the names don't give keys. To name the columns from another row, add `header-row=` with the row's number.
 
 ```yaml
 values: results/model.csv header-row=2
