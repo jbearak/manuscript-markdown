@@ -233,7 +233,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
-      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV or Excel (.xlsx), by its extension, so it wasn\'t read.');
+      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx) or Stata (.dta), by its extension, so it wasn\'t read.');
       continue;
     }
     // A table's row of column names, from 1, where it isn't its first
@@ -401,6 +401,7 @@ function valueReaderFor(path: string): ValueReader | undefined {
   if (extension === 'csv') return { name: 'CSV', table: true, read: (bytes, headerRow) => flattenTable(decoded(bytes), ',', headerRow) };
   if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', table: true, read: (bytes, headerRow) => flattenTable(decoded(bytes), '\t', headerRow) };
   if (extension === 'xlsx') return { name: 'Excel', table: true, read: flattenWorkbook };
+  if (extension === 'dta') return { name: 'Stata', table: true, read: flattenDta };
   return undefined;
 }
 
@@ -1173,6 +1174,62 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
   const result: FlatValues = { ...flat, cells };
   let byHeader = workbookCache.get(bytes);
   if (!byHeader) workbookCache.set(bytes, byHeader = new Map());
+  byHeader.set(headerRow, result);
+  return result;
+}
+
+/** The .dta reader, of the bundle with @jbearak/dta-parser (see
+ *  dta-parser.ts), required the first time a document lists a data set */
+const dtaParser = (): typeof import('./dta-parser') => require('./dta-parser');
+
+/** A data set's values as each header row reads them, by its bytes, as
+ *  workbookCache keeps a workbook's */
+const dtaCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues>>();
+
+/**
+ * The values of a Stata data set, `bytes`, as of a workbook's one sheet
+ * (see tableEntries) whose columns its variables' names name, its first
+ * variable holding each row's key, as `age.estimate`; or, with
+ * `headerRow`, an observation, from 0, whose values name them, the
+ * observations above it skipped. A number shows as Stata shows it, in its
+ * variable's format (see valueTable). Its cells by address too, a row an
+ * observation, so `B1` is the second variable's first value.
+ */
+export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
+  const cached = dtaCache.get(bytes)?.get(headerRow);
+  if (cached) return cached;
+  let read: ReturnType<typeof import('./dta-parser').valueTable>;
+  try {
+    read = dtaParser().valueTable(bytes, MAX_TABLE_VALUES);
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+  const rows = new Map<number, TableRow>();
+  const cells = new Map<string, Field>();
+  // The variables' names as a row above the first observation's
+  if (headerRow === undefined) {
+    const names = new Map<number, TableCell>();
+    read.names.forEach((name, c) => names.set(c, { text: name, field: { value: { kind: 'string', text: name }, line: -1 } }));
+    rows.set(-1, { line: -1, cells: names });
+  }
+  read.rows.forEach((row, r) => {
+    const tableRow: TableRow = { line: -1, cells: new Map() };
+    row.forEach((cell, c) => {
+      const address = columnLetters(c) + (r + 1);
+      const field: Field = { value: cell.value, line: -1, cell: address, ...(cell.date ? { date: true } : {}) };
+      tableRow.cells.set(c, { text: cell.display, field });
+      cells.set(address, field);
+    });
+    rows.set(r, tableRow);
+  });
+  const budget = { left: MAX_TABLE_VALUES, over: false };
+  const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow ?? -1, 0, columnLetters, budget) });
+  if (headerRow !== undefined && headerRow >= read.rows.length) flat.warnings.push('The data set has no observation ' + (headerRow + 1) + ', so header-row= gives no keys.');
+  if (read.truncated) flat.warnings.push('The data set has more than ' + MAX_TABLE_VALUES + ' values, so the observations past them weren\'t read.');
+  if (budget.over) flat.warnings.push('The data set gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
+  const result: FlatValues = { ...flat, cells };
+  let byHeader = dtaCache.get(bytes);
+  if (!byHeader) dtaCache.set(bytes, byHeader = new Map());
   byHeader.set(headerRow, result);
   return result;
 }

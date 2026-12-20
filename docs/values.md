@@ -45,6 +45,18 @@ readr::write_csv(broom::tidy(model), "model.csv")
 
 # Excel: each sheet is a table, as in a CSV file
 writexl::write_xlsx(list(Model = broom::tidy(model)), "results.xlsx")
+
+# Stata: Stata's names can't have dots, so std.error becomes std_error
+tidy <- broom::tidy(model, conf.int = TRUE)
+names(tidy) <- gsub(".", "_", names(tidy), fixed = TRUE)
+haven::write_dta(tidy, "model.dta")
+```
+
+In Stata, save a data set with one row per term, as `parmest` or `regsave` does:
+
+```stata
+regress price mpg weight
+parmest, saving(model.dta, replace)
 ```
 
 In Python:
@@ -82,6 +94,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 | JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1` |
 | CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
 | Excel (`.xlsx`) | As in a CSV file, for each sheet, after the sheet's name and a dot. The first sheet's keys also work without its name. | A `Model` sheet gives `Model.age.estimate`, and `age.estimate` too if it's the first sheet |
+| Stata (`.dta`) | As in a CSV file whose first row holds the variables' names: the first variable's value, a dot and the variable's name. | `parmest` output gives `mpg.estimate` and `mpg.min95` |
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.
 
@@ -93,9 +106,11 @@ values: results/model.csv header-row=2
 
 `header-row=1` reads the first row as the names even where it looks like a title. In a workbook, each sheet's title is passed over on its own, and `header-row=` applies to every sheet.
 
+A Stata data set's variables' names name its columns, and nothing is passed over as a title. `header-row=` counts observations, so `header-row=1` names the columns from the first observation's values, as `import excel` without `firstrow` leaves a sheet's names.
+
 ### Cells
 
-`{{< cell >}}` shows one cell of a CSV, TSV or Excel file by its address, as Excel writes it: the column's letter and the row's number, counting from 1. In a workbook, put the sheet's name and a dot before it. The first sheet's cells also work without a name.
+`{{< cell >}}` shows one cell of a CSV, TSV, Excel or Stata file by its address, as Excel writes it: the column's letter and the row's number, counting from 1. In a workbook, put the sheet's name and a dot before it. The first sheet's cells also work without a name. In a Stata data set, a column is a variable, in order, and a row is an observation, so `B1` is the second variable's first value; the variables' names have no address.
 
 ```markdown
 N = {{< cell B2 >}}, and in the second sheet {{< cell Table_2.C5 >}}.
@@ -174,6 +189,7 @@ Use the exact field keys, so `95% CI` becomes `95__CI`. Use `lo=` and `hi=` toge
 
 - **R**. The same `format=est-ci` works with `parameters` (`Coefficient`, `CI_low`, `CI_high`), `emmeans` (`emmean`, `lower.CL`, `upper.CL`), `marginaleffects` and `brms`. Use the first column for row keys. For `modelsummary::modelsummary(model, output = "x.csv", statistic = "conf.int")`, use `age` for one model, or `age._1_` for model (1). Without `format=`, these keys give the estimate. Use `{{< var Num.Obs_ >}}` or `{{< var Num.Obs_._1_ >}}` for the observation count. An existing ordinary key takes precedence over a modelsummary key. Separate `statistic = c("conf.low", "conf.high")` rows work too. In this layout alone, a statistic such as `(0.030)` supplies `0.030` for `{std.error}`.
 - **Stata**. After estimation, `putexcel set results.xlsx, replace` followed by `putexcel A1 = matrix(r(table)), names` gives `{{< var age format=est-ci >}}` even though the statistics run down the rows. Use `Model2.age` on a later sheet. For repeated variable names, qualify by equation, as in `foreign.mpg`. A unique variable can use `mpg` alone. The `/` equation gives `cut1` or `_.cut1`. Factor and interaction keys include `2.rep78` and `1.foreign_c.mpg`. A transposed matrix also works.
+- **Stata data sets**. `parmest, saving(model.dta)` (`estimate`, `min95`, `max95`) and `regsave using model, ci` (`coef`, `ci_lower`, `ci_upper`) give `{{< var mpg format=est-ci >}}`, keyed by `parm` or `var`. So does R's `broom::tidy(model, conf.int = TRUE)` written with `haven::write_dta()` (see [Writing the file](#writing-the-file)).
 - **Stata tables**. Use `esttab using x.csv, ci` with the default quoting and model labels. Write `{{< var age._1_ format=est-ci >}}` for model (1). The reader looks down the same column through blank-key rows for one interval, skipping a standard error. This also works with `etable`. In CSV and TSV values files, `="…"` keeps commas inside the cell and supplies the text between the quotes.
 - **Excel**. For the Analysis ToolPak regression output, set `header-row=17` if row 17 names the coefficient columns. Or use `{{< cell Table_2.B2 format=est-ci lo=C2 hi=D2 >}}`. A bare address uses the same sheet. `hi=Table_3.D2` uses another sheet in the same file. The file's prefix applies to both. Cell shortcodes use their own mappings and only the three part placeholders.
 
@@ -217,6 +233,10 @@ A date, a yes/no (TRUE or FALSE) or an error such as `#N/A` shows as Excel shows
 
 Each sheet is read from its first column with something in it, at or below the row that names its columns, which holds each row's key, and the first row past any title, or `header-row=`, which names its columns.
 
+## Stata data sets
+
+A `.dta` file's numbers show as Stata shows them, in each variable's display format, so `0.21349` in `%9.3f` shows `0.213`, and `12000.5` in `%9.2fc` shows `12,000.50`. As in a workbook, `digits=` rounds again from the full value, not from what Stata shows, and `value-decimal-mark` and `value-digit-grouping` apply. A value with a value label shows its label, and a date shows as an embedded table shows it. A missing value is empty, unless it has a label, as `.d` labelled `Refused`.
+
 ## In Word
 
 Export writes each value as its number, so Word, a PDF and your coauthors see `41.2`. Behind the number Word keeps a field that remembers the shortcode. Coauthors can edit the number like any other text.
@@ -235,7 +255,7 @@ Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table c
 
 - Type `{{< var ` to see the keys, each with what it shows and where it comes from, or `{{< cell ` to see the cells' addresses.
 - Hover over a value to see what it shows, or why it shows its shortcode.
-- **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead.
+- **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead, and for a Stata data set's, its cell.
 - The editor warns about a key no file gives, an empty value, a file it can't find or read, and a key given twice.
 
 A section included from another file uses the `values:` of the parent that includes it, when the parent is open. See [the language server](language-server.md#values).
@@ -243,7 +263,7 @@ A section included from another file uses the `values:` of the parent that inclu
 ## Limits
 
 - A values file can be up to 16 MB.
-- For Stata `.dta` files, export the results to CSV or Excel first. Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
-- A CSV or TSV file is read up to 100,000 cells. A workbook is read up to 1,000,000 cells, and gives up to 1,000,000 values by row and column.
+- Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
+- A CSV or TSV file is read up to 100,000 cells. A workbook is read up to 1,000,000 cells, and gives up to 1,000,000 values by row and column. A Stata data set is read up to 1,000,000 values, and the observations past them aren't.
 - On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
 - The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.

@@ -154,7 +154,7 @@ describe('readValues by format', () => {
     });
     const set = readValues('---\nvalues:\n  - v.yml\n  - m1.csv prefix=m1\n  - m2.tsv prefix=m2\n  - x.txt\n---\n', DOC, resolver);
     expect(Object.fromEntries([...set.values].map(([k, v]) => [k, v.kind === 'missing' ? null : v.text]))).toEqual({ n: '10', 'm1.age': '1.2', 'm1.age.estimate': '1.2', 'm2.age': '1.3', 'm2.age.estimate': '1.3' });
-    expect(set.warnings).toEqual(['Values file x.txt isn\'t JSON, YAML, CSV, TSV or Excel (.xlsx), by its extension, so it wasn\'t read.']);
+    expect(set.warnings).toEqual(['Values file x.txt isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx) or Stata (.dta), by its extension, so it wasn\'t read.']);
   });
 });
 
