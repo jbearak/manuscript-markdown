@@ -72,7 +72,7 @@ export interface ValueIssue { line: number; message: string; fix?: string }
 
 export interface ValueSet {
   rows: Map<string, LoadedRow>;
-  entries: Map<string, IndexedField>;
+  entry(key: string): IndexedField | undefined;
   issues: ValueIssue[];
   templates: Map<string, Template>;
   values: Map<string, Value>;
@@ -199,7 +199,19 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
  *  `resolver` relative to `documentPath`. Of two files, or two places in
  *  one, that give a key, the first is kept, with a warning. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
-  const set: ValueSet = { rows: new Map(), entries: new Map(), issues: [], templates: new Map(), values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  // Retain the reader's index. Only a format needs a field's parent,
+  // so avoid copying every field into another map when loading large files.
+  const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
+  function entry(full: string): IndexedField | undefined {
+    for (const { read, prefix, file } of loaded) {
+      if (!full.startsWith(prefix)) continue;
+      const key = full.slice(prefix.length);
+      const field = read.lists.get(key) ?? read.values.get(key);
+      if (field) return { field, file, parent: field.parent && prefix + field.parent, name: field.name };
+      if (read.rows.has(key)) return;
+    }
+  }
+  const set: ValueSet = { rows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
   const range = frontmatterRange(markdown);
   const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
   set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
@@ -274,20 +286,20 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     };
     for (const [key, row] of read.rows) {
       const full = fullKey(key);
-      const earlier = set.rows.get(full) ?? set.entries.get(full);
+      const earlier = set.rows.get(full) ?? set.entry(full);
       if (!earlier) set.rows.set(full, { ...row, file: absolute, defaults });
       else if (!read.values.has(key) || !set.values.has(full)) duplicate(full, earlier.file);
     }
-    for (const [key, field] of read.fields) {
-      const full = fullKey(key);
+    const warnRowClash = (key: string, full: string) => {
       const earlier = set.rows.get(full);
-      if (earlier && !read.rows.has(key) && !set.entries.has(full)) duplicate(full, earlier.file);
-      if (set.entries.has(full) || earlier && earlier.defaults !== defaults) continue;
-      const member = read.members.get(key);
-      set.entries.set(full, { field, file: absolute, parent: member && fullKey(member.parent), name: member?.name });
-    }
+      if (earlier && !read.rows.has(key) && !set.values.has(full)) duplicate(full, earlier.file);
+    };
+    if (loaded.length) for (const key of read.lists.keys()) warnRowClash(key, fullKey(key));
+    const { values, lists, rows } = read;
+    loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
     for (const [key, entry] of read.values) {
-      const full = file.prefix ? file.prefix + '.' + key : key;
+      const full = fullKey(key);
+      if (loaded.length > 1) warnRowClash(key, full);
       if (entry.alias) {
         if (!aliases.has(full)) aliases.set(full, { field: entry, file: absolute });
         continue;
@@ -406,15 +418,18 @@ export type ValueTree =
  *  stops with an error, not the stack's */
 export const MAX_VALUE_DEPTH = 256;
 
+// Carry membership on the flattened value itself so ordinary reads do
+// not need two more full-size indexes for fields and their parents.
+interface FlatField extends Field { parent?: string; name?: string }
+
 /** A file's keys and values, in its order, with a warning for each key it
  *  gives twice, of which the first is kept, and a table's cells by
  *  address (see ValueSet.cells), each with its line, or a workbook's its
  *  cell, as `Results!B2` */
 export interface FlatValues {
-  values: Map<string, Field>;
-  fields: Map<string, Field>;
+  values: Map<string, FlatField>;
+  lists: Map<string, FlatField>;
   rows: Map<string, ValueRow>;
-  members: Map<string, { parent: string; name: string }>;
   warnings: string[];
   cells?: Map<string, Field>;
 }
@@ -429,10 +444,9 @@ export interface FlatValues {
  * Visits each node once.
  */
 export function flattenTree(tree: ValueTree): FlatValues {
-  const values = new Map<string, Field>();
+  const values = new Map<string, FlatField>();
   const rows = new Map<string, ValueRow>();
-  const fields = new Map<string, Field>();
-  const members: FlatValues['members'] = new Map();
+  const lists = new Map<string, FlatField>();
   function fieldOf(node: ValueTree): Field | undefined {
     if (node.kind === 'leaf') return node;
     if (node.kind !== 'array') return;
@@ -442,11 +456,7 @@ export function flattenTree(tree: ValueTree): FlatValues {
     return { line: list[0].line, value: { kind: 'missing' }, list };
   }
   const warnings: string[] = [];
-  const join = (key: string, name: string) => {
-    const safe = keyName(name);
-    return key ? key + '.' + safe : safe;
-  };
-  const visit = (node: ValueTree, key: string): void => {
+  const visit = (node: ValueTree, key: string, parent?: string, name?: string): void => {
     if (node.kind === 'leaf') {
       if (!key) return;
       const had = values.get(key);
@@ -455,41 +465,40 @@ export function flattenTree(tree: ValueTree): FlatValues {
         warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
           ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
       } else {
-        values.set(key, node);
-        if (!fields.has(key) || had?.alias) fields.set(key, node);
+        values.set(key, parent ? { ...node, parent, name } : node);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
       // scanning dotted keys, which can also name another row or file.
       const index = new Map<string, Field>();
       for (const [name, child] of node.entries) {
-        const full = join(key, name);
-        if (key && !node.container) {
-          const safe = keyName(name);
+        const safe = keyName(name);
+        const full = key ? key + '.' + safe : safe;
+        const owner = key && !node.container ? key : undefined;
+        if (owner) {
           const field = fieldOf(child);
           if (field) {
             const previous = index.get(safe);
             if (previous) index.set(safe, { ...previous, duplicate: true });
             else index.set(safe, field);
-            if (!node.column && !fields.has(full)) members.set(full, { parent: key, name: safe });
           }
         }
-        if (!node.column) visit(child, full);
+        if (!node.column) visit(child, full, owner, safe);
       }
       if (key && index.size && (!rows.has(key) || rows.get(key)?.column && !node.column)) {
         const first = index.values().next().value!;
         rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
       }
     } else if (node.items.length === 1) {
-      visit(node.items[0], key);
+      visit(node.items[0], key, parent, name);
     } else {
       const list = fieldOf(node);
-      if (key && list && !fields.has(key)) fields.set(key, list);
-      node.items.forEach((child, index) => visit(child, join(key, String(index))));
+      if (key && list && !values.has(key) && !lists.has(key)) lists.set(key, { ...list, parent, name });
+      node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index)));
     }
   };
   visit(tree, '');
-  return { values, warnings, rows, fields, members };
+  return { values, warnings, rows, lists };
 }
 
 /** A name as a key's part: its characters a key can't have (see
@@ -627,10 +636,10 @@ export function shownValue(set: ValueSet | undefined, key: string, options: Reco
 /** The common result used by Word, preview and the language server. */
 export function resolveValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): ResolvedValue {
   const row = shortcode === 'var' ? set?.rows.get(key) : undefined;
-  const entry = shortcode === 'var' ? set?.entries.get(key) : undefined;
-  const direct = row && options.format && rowFor(set!, key) === row;
+  const entry = options.format && shortcode === 'var' ? set?.entry(key) : undefined;
+  const direct = row && options.format && rowFor(set!, key, entry) === row;
   const source = direct ? { file: row.file, line: row.line, cell: row.cell }
-    : valueSourceOf(set, key, shortcode) ?? (entry && { file: entry.file, line: entry.field.line });
+    : entry ? { file: entry.file, line: entry.field.line, cell: entry.field.cell } : valueSourceOf(set, key, shortcode);
   const result: ResolvedValue = { source, warnings: [], parts: new Map() };
   const template = set?.templates.get(options.format);
   if (options.format && !template && set) result.warnings.push('Unknown value format ' + options.format + '.');

@@ -93,17 +93,36 @@ function complement(word: string, total: number): string {
   return String(total - Number(whole) - 1) + '.' + tail;
 }
 
-// Look up each possible partner in an index. A wide table can have
-// thousands of columns, almost none of which can start a pair.
-export function* pairs<T extends FieldName>(fields: T[], estimate?: string, mapped = false): Generator<Pair<T>> {
+// Intern prefixes and reversed suffixes one word at a time. Replacing
+// one word then costs one lookup, even in a long series of percentiles.
+export function* pairs<T extends FieldName>(fields: T[]): Generator<Pair<T>> {
+  const paths = new Map<string, number>();
+  const extend = (path: number, word: string) => {
+    const key = path + ':' + word;
+    let id = paths.get(key);
+    if (id === undefined) paths.set(key, id = paths.size + 1);
+    return id;
+  };
   const index = new Map<string, T[]>();
-  const signature = (words: string[]) => words.map(decimal).join(' ');
-  for (const field of fields) {
-    const key = signature(field.words);
-    const group = index.get(key) ?? [];
-    group.push(field);
-    index.set(key, group);
-  }
+  const positions = fields.map(field => {
+    const words = field.words.map(decimal);
+    const suffix: number[] = [];
+    let tail = 0;
+    for (let i = words.length - 1; i >= 0; i--) {
+      suffix[i] = tail;
+      tail = extend(tail, words[i]);
+    }
+    let prefix = 0;
+    return words.map((word, i) => {
+      const position = prefix + ':' + suffix[i] + ':';
+      prefix = extend(prefix, word);
+      const key = position + word;
+      const group = index.get(key) ?? [];
+      group.push(field);
+      index.set(key, group);
+      return position;
+    });
+  });
   for (const [at, low] of fields.entries()) {
     const { words } = low;
     const next = fields[at + 1];
@@ -114,24 +133,24 @@ export function* pairs<T extends FieldName>(fields: T[], estimate?: string, mapp
       const partner = opposites.get(w);
       const n = Number(w);
       if (!partner && !(n >= 0 && n < 25)) continue;
-      const other = words.filter((_, j) => j !== i);
-      const qualifier = remainder(other);
-      const lookup = (opposite: string) => {
-        const wanted = words.slice();
-        wanted[i] = opposite;
-        return index.get(signature(wanted)) ?? [];
-      };
+      const lookup = (opposite: string) => index.get(positions[at][i] + opposite) ?? [];
       if (partner) {
         if (w === 'min' && !low.level) continue;
+        const matches = lookup(partner);
+        if (!matches.length) continue;
+        const other = words.filter((_, j) => j !== i);
+        const qualifier = remainder(other);
         const rank = low.level || other.some(word => intervalWord.test(word)) || /^(lcl|lci|llci)$/.test(w) ? 1 : 3;
-        if (!mapped && rank === 3 && qualifier && (qualifier !== estimate || qualifier === 'predicted')) continue;
-        for (const high of lookup(partner)) yield { low, high, qualifier, rank, level: low.level };
+        for (const high of matches) yield { low, high, qualifier, rank, level: low.level };
       } else if (n === 0) {
-        if (low.name === '0') for (const high of lookup('1')) if (high.name === '1') yield { low, high, qualifier, rank: 2 };
+        if (low.name === '0') for (const high of lookup('1')) if (high.name === '1') yield { low, high, qualifier: '', rank: 2 };
       } else {
         for (const total of n < .25 ? [1, 100] : [100]) {
+          const matches = lookup(complement(w, total));
+          if (!matches.length) continue;
+          const qualifier = remainder(words.filter((_, j) => j !== i));
           const level = Number((100 - 200 * n / total).toFixed(10));
-          for (const high of lookup(complement(w, total))) yield { low, high, qualifier, rank: 2, level };
+          for (const high of matches) yield { low, high, qualifier, rank: 2, level };
         }
       }
     }

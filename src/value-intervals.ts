@@ -1,7 +1,7 @@
 // Resolve a template against one row. Never look up a field by appending
 // its name to a dotted key: the flattened key may belong to another row.
 import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } from './value-cell';
-import { fieldName, isScale, levelOf, pairs, type FieldName } from './value-names';
+import { fieldName, isScale, levelOf, pairs, type FieldName, type Pair } from './value-names';
 import type { Template } from './value-templates';
 import type { Field, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
 import type { ValueShortcode } from './inline-syntax';
@@ -74,9 +74,30 @@ function duplicate(name: string): string {
   return 'The field ' + name + ' occurs more than once. Use cell or rename the columns.';
 }
 
-function findBounds(fields: Candidate[], scale: string | undefined): Search {
+// The fields, their parsed values and possible pairs belong to the row.
+// Which pair wins depends on the shortcode, so never cache that choice.
+interface Analysis {
+  byName: Map<string, Candidate>;
+  fields: Candidate[];
+  pairs: Pair<Candidate>[];
+}
+const analyses = new WeakMap<LoadedRow, Analysis>();
+function analyze(row: LoadedRow): Analysis {
+  const cached = analyses.get(row);
+  if (cached) return cached;
+  const byName = new Map<string, Candidate>();
+  for (const [name, field] of row.fields) byName.set(name, candidate(name, field));
+  const fields = [...byName.values()];
+  const analysis = { byName, fields, pairs: [...pairs(fields)] };
+  analyses.set(row, analysis);
+  return analysis;
+}
+
+function findBounds(analysis: Analysis, scale: string | undefined): Search {
+  const { fields } = analysis;
   const ranked: Array<Bounds & { rank: number }> = [];
-  for (const { low, high, rank, qualifier, level } of pairs(fields, scale)) {
+  for (const { low, high, rank, qualifier, level } of analysis.pairs) {
+    if (rank === 3 && qualifier && (qualifier !== scale || qualifier === 'predicted')) continue;
     if (!low.numeric || !high.numeric) continue;
     ranked.push({ lo: { part: low.numeric, from: low }, hi: { part: high.numeric, from: high }, rank, qualifier, level });
   }
@@ -118,10 +139,14 @@ function chooseEstimate(candidates: Candidate[], bounds?: Bounds): Candidate | s
   return 'Several estimates fit (' + names(readable) + '). Choose with est=.';
 }
 
-export function rowFor(set: ValueSet, key: string): LoadedRow | undefined {
+function owns(row: LoadedRow, field: Field): boolean {
+  for (const member of row.fields.values()) if (member.value === field.value) return true;
+  return false;
+}
+
+export function rowFor(set: ValueSet, key: string, member = set.entry(key)): LoadedRow | undefined {
   const row = set.rows.get(key);
-  const member = set.entries.get(key);
-  if (row && member && [...row.fields.values()].includes(member.field)) return row;
+  if (row && member && owns(row, member.field)) return row;
   if (!member?.parent || !member.name || fieldName(member.name).order < 0) return row;
   const parent = set.rows.get(member.parent);
   if (parent?.file === member.file && parent.fields.get(member.name)?.value === member.field.value) return parent;
@@ -167,18 +192,19 @@ function mappedBounds(map: Mapping, lookup: (name: string) => Candidate | undefi
   if (!lo?.numeric) errors.push('No numeric field or cell for lo=' + map.lo + '.');
   if (!hi?.numeric) errors.push('No numeric field or cell for hi=' + map.hi + '.');
   if (!lo?.numeric || !hi?.numeric) return { error: errors.join(' ') };
-  const pair = pairs([lo, hi], undefined, true).next().value;
+  const pair = pairs([lo, hi]).next().value;
   return { bounds: {
     lo: { part: lo.numeric, from: lo }, hi: { part: hi.numeric, from: hi },
     qualifier: pair?.qualifier ?? '', level: pair?.level,
   } };
 }
 
-function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boolean, map: Mapping,
+function findParts(analysis: Analysis | undefined, own: Candidate | undefined, sibling: boolean, map: Mapping,
   lookup: (name: string) => Candidate | undefined, needEst: boolean, needBounds: boolean) {
   const errors: Partial<Record<Role, string>> = {};
   const parts: Partial<Record<Role, Located>> = {};
   if (!needEst && !needBounds) return { parts, errors };
+  const fields = analysis?.fields ?? [];
   const mapped = map.est ? lookup(map.est) : undefined;
   const hasEstimate = fields.some(f => f.scale === 'estimate');
   const estimates = fields.filter(c => c.order >= 0 && (c.scale !== 'predicted' || !hasEstimate))
@@ -189,7 +215,7 @@ function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boo
   // siblings. For a row, separate fields precede the packed fallback.
   const explicit = map.ci || map.lo;
   const search = explicit ? mappedBounds(map, lookup)
-    : sibling && own?.parsed.lo ? { bounds: interval(own) } : findBounds(fields, scale);
+    : sibling && own?.parsed.lo ? { bounds: interval(own) } : analysis ? findBounds(analysis, scale) : {};
   let { bounds, error } = search;
   // Even if only one bound is printed, both must be usable. Neither
   // side of an ambiguous pair may select an estimate on another scale.
@@ -244,20 +270,19 @@ function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boo
 export function formattedValue(set: ValueSet, key: string, options: Record<string, string>, shortcode: ValueShortcode,
   template: Template, result: ResolvedValue, show: (value: Value, format: ValueFormat) => { text?: string; warning?: string }) {
   const cell = shortcode === 'cell' ? set.cells.get(key.toLowerCase()) : undefined;
-  const row = shortcode === 'var' ? rowFor(set, key) : undefined;
-  const entry = shortcode === 'var' ? set.entries.get(key) : undefined;
+  const entry = shortcode === 'var' ? set.entry(key) : undefined;
+  const row = shortcode === 'var' ? rowFor(set, key, entry) : undefined;
   const sibling = !!row && row !== set.rows.get(key);
   const file = row?.file ?? cell?.source.file ?? entry?.file;
   // A table's single value (or a model's estimate) doubles as its row
   // key. An unrelated scalar whose dotted name matches the row does not.
-  const ownField = cell?.field ?? (entry && (!row || sibling || [...row.fields.values()].includes(entry.field)) ? entry.field : undefined);
+  const ownField = cell?.field ?? (entry && (!row || sibling || owns(row, entry.field)) ? entry.field : undefined);
   const placeholders = new Set(template.tokens.flatMap(token => 'name' in token ? [token.name] : []));
   const needEst = placeholders.has('est'), needBounds = placeholders.has('lo') || placeholders.has('hi');
   const own = (needEst || needBounds) && ownField ? candidate(sibling ? entry!.name! : key, ownField) : undefined;
-  const fields = new Map<string, Candidate>();
-  if (needEst || needBounds) for (const [name, field] of row?.fields ?? []) fields.set(name, candidate(name, field));
+  const analysis = row && (needEst || needBounds) ? analyze(row) : undefined;
   const lookup = (name: string) => {
-    if (!cell) return fields.get(name);
+    if (!cell) return analysis?.byName.get(name);
     const prefix = name.includes('.') ? cell.prefix : key.slice(0, key.lastIndexOf('.') + 1);
     const other = set.cells.get((prefix + name).toLowerCase());
     if (other?.source.file === file && other?.prefix === cell.prefix) return candidate(other.key, other.field);
@@ -265,7 +290,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   const warnings = result.warnings;
   result.template = template.text;
   const map = mapping(options, row, warnings);
-  const { parts, errors, bounds } = findParts([...fields.values()], own, sibling, map, lookup, needEst, needBounds);
+  const { parts, errors, bounds } = findParts(analysis, own, sibling, map, lookup, needEst, needBounds);
   const format = { ...set.format };
   const digits = options.digits;
   if (digits === 'source') delete format.digits;
@@ -294,7 +319,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     const field = row?.fields.get(name);
     const from = located ? located.from : field && { name, field };
     if (!from || !located && from.field.value.kind === 'missing') { fail('Missing field {' + name + '}.'); continue; }
-    if (from.field.duplicate || sibling && fields.get(from.name)?.field.duplicate) { fail(duplicate(from.name)); continue; }
+    if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const shown = located ? displayPart(located.part, format, grouping, show) : show(from.field.value, set.format);
     if (shown.warning) warnings.push(shown.warning);
     rendered.set(name, shown.text ?? '');

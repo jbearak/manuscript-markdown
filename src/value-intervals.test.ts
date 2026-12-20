@@ -1,4 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import * as names from './value-names';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
 import { readValues, resolveValue, shownValue, type ValueSet } from './values';
@@ -457,5 +459,30 @@ describe('additive table layouts', () => {
     expect(set.rows.has('amount')).toBe(false);
     expect(valueCompletions(set, 'amount').items).toEqual([]);
     expect(show(csv(',age\nestimate,2\n1,1\n99,3')).text).toBe('2 (1 to 3)');
+  });
+});
+
+describe('interval analysis cost', () => {
+  test('a long numeric header takes linear time to pair', () => {
+    const growth = growthOverSixteenfold(size => {
+      const prefix = '1_'.repeat(size);
+      const fields = ['5', '95'].map(n => names.fieldName(prefix + n));
+      return fastestRun(() => [...names.pairs(fields)]);
+    }, 50);
+    expect(growth).toBeLessThan(GROWTH_LIMIT);
+  });
+
+  test('only a formatted row runs pair analysis, once across scales', () => {
+    const analysis = spyOn(names, 'pairs');
+    try {
+      const set = csv('term,OR,or_lo,or_hi,HR,hr_lo,hr_hi\nage,2,1,3,5,4,6\nother,1,0,2,4,3,5');
+      expect(shownValue(set, 'age.OR', {}).text).toBe('2');
+      expect(analysis).not.toHaveBeenCalled();
+      expect(show(set, 'age', 'est-ci', { est: 'OR' }).text).toBe('2 (1 to 3)');
+      expect(show(set, 'age', 'est-ci', { est: 'HR' }).text).toBe('5 (4 to 6)');
+      expect(analysis).toHaveBeenCalledTimes(1);
+    } finally {
+      analysis.mockRestore();
+    }
   });
 });
