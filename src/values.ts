@@ -668,64 +668,35 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
  * The row that names a table's columns where header-row= doesn't say, from
  * its rows by number, `numbers` sorted: the first past any title above it.
  * A title is a row with one cell with something in it, in the table's
- * first column or left of it, as `Table 2: Results`, with a wider row
- * below; a blank row is passed over too. A header with its key column's
- * name blank, as R's write.csv() gives `"","x"`, has its one name right of
- * the first column, so it isn't a title. Where no row is wider than one
- * cell, it's the first row.
- *
- * A title with no cell right of its one, as a workbook's or a CSV line
- * `Table 1`, names no value column, so passing it over loses no key. One
- * with blank fields after it, as Excel saves `Table 1,,` to CSV, is a
- * header that names its value columns by number, as `name,` is, unless the
- * row past it holds names (see namesRow); otherwise it's the first row.
+ * first column or left of it, as `Table 2: Results`, and no cell right of
+ * it, with a wider row below; a blank row of no more than one cell is
+ * passed over too. Neither names a value column, so passing it over loses
+ * no key. A row with cells after its one, even blank, as Excel saves
+ * `Table 1,,` to CSV, can't be told from a header that names its value
+ * columns by number, as `name,` or `,` does, so it's the header. A header
+ * with its key column's name blank, as R's write.csv() gives `"","x"`, has
+ * its one name right of the first column, so it isn't a title. Where no
+ * row is wider than one cell, it's the first row.
  */
 function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number {
-  // Each row's columns with something in them
-  const filled = numbers.map(r => [...rows.get(r)!.cells].filter(([, cell]) => cell.text.trim() !== '').map(([c]) => c));
-  // The first column with something in it, and whether a row has two
-  // cells with something in them, in each row and the rows below it
-  const leftBelow: number[] = [];
+  // Whether a row has two cells with something in them, in it or a row below
   const wideBelow: boolean[] = [];
+  // The first column with something in it, in each row and the rows below
+  const leftBelow: number[] = [];
+  const filled = numbers.map(r => [...rows.get(r)!.cells].filter(([, cell]) => cell.text.trim() !== '').map(([c]) => c));
   for (let i = numbers.length - 1, left = Infinity, wide = false; i >= 0; i--) {
     for (const c of filled[i]) left = Math.min(left, c);
     wide ||= filled[i].length > 1;
     leftBelow[i] = left;
     wideBelow[i] = wide;
   }
-  // Whether a title passed over has a cell, blank, right of its one
-  let padded = false;
-  for (let i = 0; i < numbers.length; i++) {
-    if (!wideBelow[i]) break;
-    if (filled[i].length === 0) continue;
-    if (filled[i].length === 1 && filled[i][0] <= leftBelow[i]) {
-      for (const c of rows.get(numbers[i])!.cells.keys()) padded ||= c > filled[i][0];
-      continue;
-    }
-    return !padded || namesRow(rows, numbers, filled, i, leftBelow[i]) ? numbers[i] : numbers[0];
+  for (let i = 0; i < numbers.length && wideBelow[i]; i++) {
+    const cells = rows.get(numbers[i])!.cells;
+    if (filled[i].length === 0 && cells.size <= 1) continue;
+    if (filled[i].length === 1 && filled[i][0] <= leftBelow[i] && cells.size === 1) continue;
+    return numbers[i];
   }
   return numbers[0];
-}
-
-/** Whether the row `numbers[i]`, its columns with something in them
- *  `filled[i]`, names columns, not data: its key's cell is blank, as
- *  `,2019,2020`, or nothing in it reads as data while a row below does */
-function namesRow(rows: Map<number, TableRow>, numbers: number[], filled: number[][], i: number, left: number): boolean {
-  if (filled[i].every(c => c > left)) return true;
-  const dataIn = (j: number) => filled[j].some(c => readsAsData(rows.get(numbers[j])!.cells.get(c)!.text));
-  if (dataIn(i)) return false;
-  for (let j = i + 1; j < numbers.length; j++) if (dataIn(j)) return true;
-  return false;
-}
-
-/** Whether a cell's text reads as data, not a column's name: a number,
- *  with stars, a percent sign, a currency sign, grouping commas or
- *  parentheses, as `0.21***`, `41.2%`, `$1,190` or `(0.03)`, or a mark of
- *  a missing value, as `NA` */
-function readsAsData(text: string): boolean {
-  const t = text.trim();
-  if (/^(?:NA|N\/A|NaN|-?Inf|\.|-|\u2013|\u2014)$/i.test(t)) return true;
-  return /^[([]?[-+\u2212]?[$\u20ac\u00a3]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][-+]?\d+)?%?[)\]]?[*\u2020\u2021]*$/.test(t) && /\d/.test(t);
 }
 
 /** A workbook cell's place, as Excel writes it in a formula: `Results!B2`,
