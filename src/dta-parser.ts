@@ -12,6 +12,7 @@ import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-par
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
+import type { Value } from './values';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
@@ -141,9 +142,17 @@ interface DtaTable {
    * Read only before release 118, where it is evidence of the encoding.
    */
   otherText: string[];
+  /** Whether observations past `limit` cells weren't read (see readTableAs) */
+  truncated?: boolean;
 }
 
-function readTableAs(data: Uint8Array, encoding: EncodingName): DtaTable {
+/**
+ * The file's table, its text as `encoding`. Past MAX_EMBED_CELLS cells
+ * it's refused, as an embedded table may have no more; with `limit`, the
+ * observations that fit in that many cells are read instead, with
+ * `truncated` set.
+ */
+function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number): DtaTable {
   const reader = openDta(data, { encoding });
   try {
     const { info, variables } = reader;
@@ -168,13 +177,16 @@ function readTableAs(data: Uint8Array, encoding: EncodingName): DtaTable {
     // Each value becomes a table cell: refuse a file with more than an
     // embedded table may have before reading any. A row with no variables
     // still becomes a row, and takes no bytes, so counts as a cell.
-    if (info.nobs * Math.max(variables.length, 1) > MAX_EMBED_CELLS) {
+    const width = Math.max(variables.length, 1);
+    if (limit === undefined && info.nobs * width > MAX_EMBED_CELLS) {
       throw new Error('The data set is too large to embed (limit ' + MAX_EMBED_CELLS + ' cells)');
     }
+    const nobs = limit === undefined ? info.nobs : Math.min(info.nobs, Math.floor(limit / width));
     return {
       release: info.release,
       variables,
-      rows: reader.readRows(0, info.nobs),
+      rows: reader.readRows(0, nobs),
+      ...(nobs < info.nobs ? { truncated: true } : {}),
       valueLabelTables: variables.map(v => (v.valueLabels ? labelsOf(v.valueLabels) : undefined)),
       otherText,
     };
@@ -245,13 +257,13 @@ function endsCutMidCharacter(bytes: string, type: string): boolean {
  * wins only if some other non-ASCII text reads as UTF-8.
  * Release 118 and later declare UTF-8 and are read once, as is.
  */
-function readTable(data: Uint8Array): DtaTable {
-  const table = readTableAs(data, 'windows-1252');
+function readTable(data: Uint8Array, limit?: number): DtaTable {
+  const table = readTableAs(data, 'windows-1252', limit);
   if (table.release >= 118) return table;
   const text = otherTableText(table);
   const isText = (cell: Cell): cell is string => typeof cell === 'string' && NON_ASCII.test(cell);
   if (!text.some(t => NON_ASCII.test(t)) && !table.rows.some(row => row.some(isText))) return table;
-  const utf8 = readTableAs(data, 'utf-8');
+  const utf8 = readTableAs(data, 'utf-8', limit);
   const utf8Text = otherTableText(utf8);
   if (utf8Text.length !== text.length || utf8Text.some((t, i) => unreadableCount(t, text[i]) > 0)) return table;
   let evidence = utf8Text.some(t => NON_ASCII.test(t));
@@ -265,7 +277,7 @@ function readTable(data: Uint8Array): DtaTable {
       if (typeof cell !== 'string') continue;
       const unreadable = unreadableCount(cell, table.rows[r][c] as string);
       if (unreadable > 0) {
-        bytes ??= readTableAs(data, 'latin1').rows;
+        bytes ??= readTableAs(data, 'latin1', limit).rows;
         if (unreadable > 1 || !cell.endsWith(REPLACEMENT)
           || !endsCutMidCharacter(bytes[r][c] as string, utf8.variables[c].type)) return table;
         cut.push([r, c]);
@@ -278,6 +290,79 @@ function readTable(data: Uint8Array): DtaTable {
   if (!evidence) return table;
   for (const [r, c] of cut) utf8.rows[r][c] = (utf8.rows[r][c] as string).slice(0, -1);
   return utf8;
+}
+
+/** A data set's cell as a values file gives it (see values.ts): the text
+ *  Stata shows, which names a column or a row, and its value */
+export interface ValueTableCell { display: string; value: Value; date?: boolean }
+
+/**
+ * A .dta file read as a values file: its variables' names and its
+ * observations, each cell as Stata shows it, read as an embedded table's
+ * cells are (see formatCell). A number shown in a %f, %g or %e format is a
+ * number, with the text Stata shows, its value and its format in Excel's
+ * terms (see excelFormatOf), so values.ts can show it as Stata does or
+ * round it again from its value, as a workbook's; a labelled value shows
+ * its label, a date its date, and a missing value, unless labelled, is
+ * missing. Past `limit` cells, the rest of the observations aren't read,
+ * with `truncated` set.
+ */
+export function valueTable(data: Uint8Array, limit: number): { names: string[]; rows: ValueTableCell[][]; truncated: boolean } {
+  const { variables, rows, valueLabelTables, truncated } = readTable(data, limit);
+  return {
+    names: variables.map(v => v.name),
+    rows: rows.map(row => row.map((cell, c): ValueTableCell => {
+      const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
+      const display = formatted.kind === 'missing' ? formatValue(cell, variables[c].format, valueLabelTables[c]) : formatted.html;
+      if (formatted.kind === 'missing') {
+        // A missing value shows its label where it has one, as .a "refused"
+        const label = typeof cell !== 'string' && valueLabelTables[c] ? display.trim() : '';
+        return label && !/^\.[a-z]?$/.test(label) ? { display: label, value: { kind: 'string', text: label } } : { display: '', value: { kind: 'missing' } };
+      }
+      const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variables[c], valueLabelTables[c]) : display).trim();
+      if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
+        const sourceFormat = excelFormatOf(variables[c].format, shown);
+        const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}), stata: true as const };
+        return { display: shown, value: { kind: 'number', text: shown, excel } };
+      }
+      if (!shown) return { display: '', value: { kind: 'missing' } };
+      return { display: shown, value: { kind: 'string', text: shown }, ...(formatted.kind === 'date' || formatted.kind === 'time' ? { date: true } : {}) };
+    })),
+    truncated: truncated ?? false,
+  };
+}
+
+/** A cell's text before escaping: its label, string or display */
+function plainText(cell: Cell, variable: Variable, labels: ValueLabels | undefined): string {
+  if (typeof cell === 'number' && labels) {
+    const label = labels.get(cell);
+    if (label !== undefined) return label;
+  }
+  return typeof cell === 'string' ? cell : formatValue(cell, variable.format);
+}
+
+/**
+ * A Stata number format as Excel's, so a number in it can be written again
+ * to other digits or marks as a workbook's is: %9.2f as 0.00, %9.2fc as
+ * #,##0.00, and %10.3e as 0.000E+00. A %g format's digits depend on the
+ * number, so it's the format of what Stata shows, `shown`: 1234.568 as
+ * 0.000, 1.23e+08 as 0.00E+00, so a changed mark keeps the digits shown.
+ * Undefined for any other, which values.ts reads as General.
+ */
+export function excelFormatOf(format: string, shown: string): string | undefined {
+  const match = /^%-?0?\d*[.,](\d+)([fge])(c?)$/.exec(format);
+  if (!match) return undefined;
+  const comma = match[3];
+  let [, digits, type] = match;
+  if (type === 'g') {
+    const parts = /^-?[\d,]*(?:[.,](\d*))?(e[+-]\d+)?$/i.exec(shown.trim());
+    if (!parts) return undefined;
+    digits = String(parts[1]?.length ?? 0);
+    type = parts[2] ? 'e' : 'f';
+  }
+  const decimals = Number(digits) > 0 ? '.' + '0'.repeat(Math.min(Number(digits), 30)) : '';
+  if (type === 'e') return '0' + decimals + 'E+00';
+  return (comma ? '#,##0' : '0') + decimals;
 }
 
 interface FormattedCell {
