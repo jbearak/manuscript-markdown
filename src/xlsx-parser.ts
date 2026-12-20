@@ -423,18 +423,29 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
  */
 function excelShown(display: string, excel: { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }): string {
   if (excel.kind === 'scientific' || isFractionFormat(excel)) return display;
-  // A number without a digit before its point, as .25, rounded with a 0
-  // there, which is then taken out again, as it is where the format shows
-  // none, so .145 in #.00 is .15, and -0.145 -.15
-  const bare = /(^|\D)\.(\d)/.exec(display);
+  // Where the format shows no digit before its point, a number without
+  // one, as .25, rounded with a 0 there, which is then taken out again, as
+  // it is from one SheetJS shows with it, so .145 in #.00 is .15, and
+  // -0.145 -.15. A point in the format's literal text, as "Fig."0, isn't one.
+  const dropZero = noIntegerZero(excel);
+  const bare = dropZero ? /(^|\D)\.(\d)/.exec(display) : null;
   const text = bare ? display.slice(0, bare.index + bare[1].length) + '0' + display.slice(bare.index + bare[1].length) : display;
   const number = /\d[\d,]*(?:\.(\d+))?/.exec(text);
   if (!number) return display;
   const rounded = formatTypedCell({ kind: excel.kind, display: text, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) },
     text, { digits: number[1]?.length ?? 0, decimalMark: 'source', digitGrouping: 'source' }, []);
-  if (!bare && !noIntegerZero(excel)) return rounded;
-  const zero = /(^|\D)0\.(\d)/.exec(rounded);
-  return zero ? rounded.slice(0, zero.index + zero[1].length) + rounded.slice(zero.index + zero[1].length + 1) : rounded;
+  const zero = dropZero ? /(^|\D)0\.(\d)/.exec(rounded) : null;
+  const out = zero ? rounded.slice(0, zero.index + zero[1].length) + rounded.slice(zero.index + zero[1].length + 1) : rounded;
+  // Only its digits changed, or else the text SheetJS shows, as where a
+  // literal reads as part of the number, as "Fig."0 does
+  return numberShape(out) === numberShape(display) ? out : display;
+}
+
+/** A number's text with each run of digits and grouping commas as 9, and
+ *  a 9 before a point with none, so 9.995 and 10.00, or .99 and 1.00, have
+ *  one shape, and Fig.12 and Fig12 don't */
+function numberShape(text: string): string {
+  return text.replace(/[\d,]+/g, '9').replace(/(^|[^9])\./g, (_match, before: string) => before + '9.');
 }
 
 /** Whether a number's format shows no 0 before its point, as #.00 shows
