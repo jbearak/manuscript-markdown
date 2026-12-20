@@ -55,7 +55,7 @@ export interface Field {
   value: Value;
   date?: boolean;
   list?: Field[];
-  below?: Field[];
+  below?: Field;
   duplicate?: boolean;
   blank?: boolean;
 }
@@ -781,15 +781,15 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   });
   // Keep blank-key continuations in order, including standard errors.
   // Share these between address and key lookups. A gap ends the run.
-  let anchor: TableRow | undefined;
-  let previous = -1;
+  const previous = new Map<number, Field>();
+  let lastRow = -1;
   for (const r of numbers) {
-    if (previous !== r - 1) anchor = undefined;
-    previous = r;
-    if (text(r, keyColumn)) anchor = rows.get(r);
-    else if (anchor) for (const [c, cell] of rows.get(r)!.cells) {
-      const above = anchor.cells.get(c)?.field;
-      if (above) (above.below ??= []).push(cell.field);
+    if (lastRow !== r - 1 || text(r, keyColumn)) previous.clear();
+    lastRow = r;
+    for (const [c, cell] of rows.get(r)!.cells) {
+      const above = previous.get(c);
+      if (above) above.below = cell.field;
+      previous.set(c, cell.field);
     }
   }
 
@@ -957,7 +957,14 @@ function sheetCell(sheet: string, r: number, c: number): string {
  * before it.
  */
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
-  const parsed = parseCsv(text.replace(/^\uFEFF/, ''), delimiter, { excelText: true });
+  const forced = new Map<number, Set<number>>();
+  const parsed = parseCsv(text.replace(/^\uFEFF/, ''), delimiter, {
+    excelText(r, c) {
+      const columns = forced.get(r) ?? new Set();
+      columns.add(c);
+      forced.set(r, columns);
+    },
+  });
   const rows = new Map<number, TableRow>();
   const cells = new Map<string, Field>();
   // The line each row starts on: one per row before it, and one per line
@@ -967,7 +974,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     if (r > 0) line += 1 + lineEndsIn(parsed[r - 1]);
     const row: TableRow = { line, cells: new Map() };
     parsed[r].forEach((cell, c) => {
-      const value = plainValue(cell.trim());
+      const value: Value = forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
       const field = { value, line };
       row.cells.set(c, { text: cell, field });
       cells.set(columnLetters(c) + (r + 1), field);

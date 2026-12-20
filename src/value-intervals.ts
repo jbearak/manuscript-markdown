@@ -43,11 +43,15 @@ function candidate(name: string, field: Field): Candidate {
   let parsed: ParsedCell = {};
   if (list) {
     const [lo, hi] = list.map(item => numberPart(item.value));
-    if (lo && hi) parsed = { lo, hi };
+    if (lo && hi) {
+      if (lo.number > hi.number) parsed = { error: 'The lower bound exceeds the upper bound.' };
+      else if (!!lo.percent !== !!hi.percent) parsed = { error: 'A % written once applies to one bound only.' };
+      else parsed = { lo, hi };
+    }
   } else if (date) parsed = { error: 'A date or time cannot supply an estimate or bounds.' };
   else if (value.kind === 'string') parsed = parseValueCell(value.text);
   else if (numeric) parsed = { est: numeric };
-  return { ...fieldName(name), field, parsed, numeric };
+  return { ...fieldName(name), blank: field.blank, field, parsed, numeric };
 }
 
 function interval(from: Candidate): Bounds | undefined {
@@ -98,6 +102,8 @@ function findBounds(fields: Candidate[], scale: string | undefined): Search {
 
 function chooseEstimate(candidates: Candidate[], bounds?: Bounds): Candidate | string | undefined {
   if (!candidates.length) return;
+  const repeated = candidates.find(c => c.field.duplicate);
+  if (repeated) return duplicate(repeated.name);
   const readable = candidates.filter(c => c.parsed.est);
   if (!readable.length) return candidates[0];
   if (readable.every(c => c.parsed.est!.number === readable[0].parsed.est!.number)) return readable[0];
@@ -122,11 +128,18 @@ export function rowFor(set: ValueSet, key: string): LoadedRow | undefined {
 }
 
 function below(field: Field, key: string): Search {
-  const cells = field.below?.map((f, i) => candidate(key + ' (+' + (i + 1) + ')', f)) ?? [];
-  const valid = cells.filter(c => c.parsed.lo);
+  const valid: Candidate[] = [];
+  let error: string | undefined;
+  let distance = 0;
+  for (let next = field.below; next; next = next.below) {
+    const cell = candidate(key + ' (+' + (++distance) + ')', next);
+    if (cell.parsed.ambiguousGrouping) error = cell.parsed.error;
+    if (cell.parsed.lo) valid.push(cell);
+    if (valid.length > 1) break;
+  }
   if (valid.length > 1) return { error: 'Several intervals follow this row. Choose with ci=.' };
   if (valid.length) return { bounds: interval(valid[0]) };
-  return { error: cells.find(c => c.parsed.ambiguousGrouping)?.parsed.error };
+  return { error };
 }
 
 function mapping(options: Mapping, row: LoadedRow | undefined, warnings: string[]): Mapping {
@@ -153,7 +166,7 @@ function mappedBounds(map: Mapping, lookup: (name: string) => Candidate | undefi
   if (!lo?.numeric) errors.push('No numeric field or cell for lo=' + map.lo + '.');
   if (!hi?.numeric) errors.push('No numeric field or cell for hi=' + map.hi + '.');
   if (!lo?.numeric || !hi?.numeric) return { error: errors.join(' ') };
-  const pair = pairs([lo, hi], lo.qualifier).next().value;
+  const pair = pairs([lo, hi], undefined, true).next().value;
   return { bounds: {
     lo: { part: lo.numeric, from: lo }, hi: { part: hi.numeric, from: hi },
     qualifier: pair?.qualifier ?? '', level: pair?.level,
@@ -169,7 +182,7 @@ function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boo
   const hasEstimate = fields.some(f => f.scale === 'estimate');
   const estimates = fields.filter(c => c.order >= 0 && (c.scale !== 'predicted' || !hasEstimate))
     .sort((a, b) => a.order - b.order);
-  const numeric = estimates.filter(c => c.parsed.est);
+  const numeric = estimates.filter(c => c.parsed.est && !c.field.duplicate);
   const scale = mapped?.scale ?? (sibling ? own?.scale : numeric.length === 1 ? numeric[0].scale : undefined);
   // A packed estimate owns its interval. Only a plain estimate borrows
   // siblings. For a row, separate fields precede the packed fallback.
@@ -177,6 +190,18 @@ function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boo
   const search = explicit ? mappedBounds(map, lookup)
     : sibling && own?.parsed.lo ? { bounds: interval(own) } : findBounds(fields, scale);
   let { bounds, error } = search;
+  // Even if only one bound is printed, both must be usable. Neither
+  // side of an ambiguous pair may select an estimate on another scale.
+  if (bounds) {
+    const { lo, hi } = bounds;
+    if (lo.from.field.duplicate || hi.from.field.duplicate) {
+      error = duplicate(lo.from.field.duplicate ? lo.from.name : hi.from.name);
+      bounds = undefined;
+    } else if (lo.part.number > hi.part.number || !!lo.part.percent !== !!hi.part.percent) {
+      error = lo.part.number > hi.part.number ? 'The lower bound exceeds the upper bound.' : 'A % written once applies to one bound only.';
+      bounds = undefined;
+    }
+  }
   let chosen: Candidate | string | undefined;
   const qualifier = bounds?.qualifier;
   if (map.est) chosen = mapped ?? 'No field or cell for est=' + map.est + '.';
@@ -204,16 +229,6 @@ function findParts(fields: Candidate[], own: Candidate | undefined, sibling: boo
   }
   if (selected?.parsed.est) parts.est = { part: selected.parsed.est, from: selected };
   else if (needEst) errors.est = typeof chosen === 'string' ? chosen : selected?.parsed.error ?? 'No estimate. Choose a field with est=.';
-  if (bounds) {
-    const { lo, hi } = bounds;
-    if (lo.from.field.duplicate || hi.from.field.duplicate) {
-      error = duplicate(lo.from.field.duplicate ? lo.from.name : hi.from.name);
-      bounds = undefined;
-    } else if (lo.part.number > hi.part.number || !!lo.part.percent !== !!hi.part.percent) {
-      error = lo.part.number > hi.part.number ? 'The lower bound exceeds the upper bound.' : 'A % written once applies to one bound only.';
-      bounds = undefined;
-    }
-  }
   if (bounds) {
     parts.lo = bounds.lo;
     parts.hi = bounds.hi;

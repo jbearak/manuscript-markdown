@@ -331,3 +331,40 @@ describe('Word, preview and the editor', () => {
     expect(show(values, 'age', 'f').text).toBeUndefined();
   });
 });
+
+describe('source and ambiguity safeguards', () => {
+  test('a forced text cell stays text and keeps embedded quotes', () => {
+    const set = csv('k,v\nage,="1.20"\nx,="a""b"', '\nvalue-digits: 3');
+    expect(shownValue(set, 'age', {}).text).toBe('1.20');
+    expect(show(set, 'age', 'est').text).toBe('1.200');
+    expect(shownValue(set, 'x', {}).text).toBe('a"b');
+  });
+  test('a cell with a blank key can still have a row below', () => {
+    const set = csv('term,model\n,2\n,(.1)\n,[1  3]');
+    expect(shownValue(set, 'b2', { format: 'est-ci' }, 'cell').text).toBe('2 (1 to 3)');
+  });
+  test('the column key has the header source and a hint from the coefficient', () => {
+    const set = csv(',age\nb,2\nll,1\nul,3');
+    expect(show(set, 'b.age').warning).toContain('age with format=est-ci');
+    expect(resolveValue(set, 'age', { format: 'ci' }).source?.line).toBe(0);
+    expect(valueCompletions(set, 'ag').items[0].where).toBe('r.csv:1');
+  });
+  test('a nearly complementary decimal percentile is not a match', () => {
+    expect(show(json({ estimate: 2, '0.025': 1, '0.97500000000001': 3 })).text).toBeUndefined();
+    expect(show(json({ estimate: 2, '0.0250': 1, '0.975': 3 })).text).toBe('2 (1 to 3)');
+  });
+  test('a repeated high field cannot select an estimate or supply just the low bound', () => {
+    const set = csv('term,Estimate,OR,lo,hi,hi\nage,1,2,0,1.5,3');
+    expect(show(set, 'age', 'lo').warning).toContain('rename');
+    expect(show(set, 'age', 'est').text).toBeUndefined();
+  });
+  test('a bad override cannot display the built-in format, and a field-only template needs no parts', () => {
+    const set = json({ estimate: 'Ref.', ci: '1–3', note: 'uncertain' }, '\nvalue-format-ci: {lo} to {hi}\nvalue-format-note: "{note}"');
+    expect(show(set, 'age', 'ci').text).toBeUndefined();
+    expect(show(set, 'age', 'note')).toEqual({ text: 'uncertain' });
+  });
+  test('no quote fix from a parent can land in a section', () => {
+    const set = json(1, '\nvalue-format-test: {est}');
+    expect(findValueProblems('---\ntitle: Other\nauthor: Me\n---\n', set, [], true)).toEqual([]);
+  });
+});

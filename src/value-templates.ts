@@ -46,6 +46,9 @@ export function templatesOf(lines: string[], firstLine: number, issues: ValueIss
     if (!/^[\w-]+$/.test(name)) { warn('Use only letters, digits, _ and - in a format name.'); continue; }
     if (seen.has(name)) { warn('This format is defined twice. The first definition is used.'); continue; }
     seen.add(name);
+    // A malformed override must not silently use different punctuation
+    // (or a different set of parts) from the built-in template.
+    templates.delete(name);
     const text = yamlScalar(raw);
     if (!/^['"]/.test(raw.trim()) || text === undefined) {
       const fix = text === undefined ? undefined : 'value-format-' + name + ': ' + JSON.stringify(text) + raw.slice(raw.indexOf(text) + text.length);

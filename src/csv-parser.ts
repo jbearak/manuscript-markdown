@@ -5,7 +5,7 @@ import { embedLineBreaks, MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow
  * Handles quoted fields with embedded newlines, escaped quotes (""), and
  * fields containing the delimiter.
  */
-export function parseCsv(content: string, delimiter: string, options?: { excelText?: boolean }): string[][] {
+export function parseCsv(content: string, delimiter: string, options?: { excelText?: (row: number, column: number) => void }): string[][] {
   if (!content || content.trim() === '') return [];
 
   const rows: string[][] = [];
@@ -24,7 +24,10 @@ export function parseCsv(content: string, delimiter: string, options?: { excelTe
 
   while (i < content.length) {
     // esttab forces text with ="…". Only the values reader opts in.
-    if (options?.excelText && content.startsWith('="', i)) i++;
+    if (options?.excelText && content.startsWith('="', i)) {
+      options.excelText(rows.length, row.length);
+      i++;
+    }
     if (content[i] === '"') {
       // Quoted field
       i++; // skip opening quote

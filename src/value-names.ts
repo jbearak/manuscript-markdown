@@ -29,6 +29,7 @@ export interface FieldName {
   level?: number;
   interval?: string;
   qualifier: string;
+  blank?: boolean;
 }
 
 export function fieldName(name: string): FieldName {
@@ -70,11 +71,28 @@ export interface Pair<T> {
   level?: number;
 }
 
+// Percentiles are decimal names. Avoid floating-point tolerances:
+// 0.025 and 0.975 pair, but 0.025 and 0.97500000000001 do not.
+function decimal(word: string): string {
+  if (!/^[.\d]/.test(word)) return word;
+  const [whole, fraction = ''] = word.split('.');
+  const tail = fraction.replace(/0+$/, '');
+  return (whole.replace(/^0+/, '') || '0') + (tail ? '.' + tail : '');
+}
+
+function complement(word: string, total: number): string {
+  const [whole, fraction] = decimal(word).split('.');
+  if (!fraction) return String(total - Number(whole));
+  // Subtract the last digit from ten and the rest from nine.
+  const tail = fraction.replace(/\d/g, (digit, i) => String((i === fraction.length - 1 ? 10 : 9) - Number(digit)));
+  return String(total - Number(whole) - 1) + '.' + tail;
+}
+
 // Look up each possible partner in an index. A wide table can have
 // thousands of columns, almost none of which can start a pair.
-export function* pairs<T extends FieldName>(fields: T[], estimate?: string): Generator<Pair<T>> {
+export function* pairs<T extends FieldName>(fields: T[], estimate?: string, mapped = false): Generator<Pair<T>> {
   const index = new Map<string, T[]>();
-  const signature = (words: string[]) => words.map(w => /^\d|^\./.test(w) ? String(Number(w)) : w).join(' ');
+  const signature = (words: string[]) => words.map(decimal).join(' ');
   for (const field of fields) {
     const key = signature(field.words);
     const group = index.get(key) ?? [];
@@ -84,7 +102,7 @@ export function* pairs<T extends FieldName>(fields: T[], estimate?: string): Gen
   for (const [at, low] of fields.entries()) {
     const { words } = low;
     const next = fields[at + 1];
-    if (next && (low.interval || words.at(-1) === 'conf') && (/^_[A-Z]+$/.test(next.name) || next.words[0] === 'interval')) {
+    if (next && (low.interval || words.at(-1) === 'conf') && (next.blank || next.words[0] === 'interval')) {
       yield { low, high: next, rank: 1, qualifier: low.qualifier, level: low.level };
     }
     for (const [i, w] of words.entries()) {
@@ -101,15 +119,14 @@ export function* pairs<T extends FieldName>(fields: T[], estimate?: string): Gen
       if (partner) {
         if (w === 'min' && !low.level) continue;
         const rank = low.level || other.some(word => intervalWord.test(word)) || /^(lcl|lci|llci)$/.test(w) ? 1 : 3;
-        if (rank === 3 && qualifier && (qualifier !== estimate || qualifier === 'predicted')) continue;
+        if (!mapped && rank === 3 && qualifier && (qualifier !== estimate || qualifier === 'predicted')) continue;
         for (const high of lookup(partner)) yield { low, high, qualifier, rank, level: low.level };
       } else if (n === 0) {
         if (low.name === '0') for (const high of lookup('1')) if (high.name === '1') yield { low, high, qualifier, rank: 2 };
       } else {
         for (const total of n < .25 ? [1, 100] : [100]) {
-          const complement = (total - n).toFixed(12);
           const level = Number((100 - 200 * n / total).toFixed(10));
-          for (const high of lookup(complement)) yield { low, high, qualifier, rank: 2, level };
+          for (const high of lookup(complement(w, total))) yield { low, high, qualifier, rank: 2, level };
         }
       }
     }
