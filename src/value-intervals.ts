@@ -392,10 +392,11 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
       if (shown.text === undefined && shown.warning) return fail('{' + token.name + '} can\'t be shown so.');
       chunk = shown.text ?? '';
       // p = {p:p} with a p-value below what it shows reads p < 0.001, where
-      // the = is the template's own text, not another placeholder's
+      // the = is the template's own text, after a name, as `p =` or `P=`,
+      // not after <, >, ! or =, nor another placeholder's text
       const before = chunks.length - 1;
       const previous = template.tokens[template.tokens.indexOf(token) - 1];
-      if (/^[<>] /.test(chunk) && before >= 0 && previous && 'literal' in previous && /=\s*$/.test(chunks[before])) {
+      if (/^[<>] /.test(chunk) && before >= 0 && previous && 'literal' in previous && /[^<>!=\s]\s*=\s*$/.test(chunks[before])) {
         const op = chunk[0];
         chunks[before] = chunks[before].replace(/=(\s*)$/, (_, space: string) => op + space);
         chunk = chunk.slice(2);

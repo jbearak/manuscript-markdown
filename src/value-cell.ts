@@ -1,6 +1,7 @@
 // Only text goes through this grammar. In particular, a workbook number
 // shown in parentheses is a number already, and a date is never a part.
 import type { Value, ValueFormat } from './values';
+import { signOf } from './value-styles';
 
 export interface Part {
   number: number;
@@ -71,14 +72,15 @@ export function displayPart(part: Part, format: ValueFormat, inherited: string |
     const signed: Value = { kind: 'number', text: (part.number < 0 ? '-' : '') + part.value.text };
     const styled = show(signed, { ...format, grouping });
     if (styled.text === undefined) return styled;
-    return { ...styled, text: (part.sign === '\u2212' ? styled.text.replace(/^([<>] )?-/, (_, op: string | undefined) => (op ?? '') + '\u2212') : styled.text) + part.suffix };
+    const sign = signOf(format, part.sign ?? '-');
+    return { ...styled, text: styled.text.replace(/^([<>] )?[-\u2212]/, (_, op: string | undefined) => (op ?? '') + sign) + part.suffix };
   }
   const shown = show(part.value, { ...format, grouping });
   if (part.suffix === undefined || !shown.text) return shown;
   let text = part.exponentMinus ? shown.text.replace('-', '−') : shown.text;
-  let sign = part.sign ?? '';
+  let sign = signOf(format, part.sign ?? '');
   if (format.digits !== undefined && !/[1-9]/.test(text) && sign !== '+') sign = '';
-  if (part.noZero && text.startsWith('0' + (format.decimalMark ?? '.'))) text = text.slice(1);
+  if (part.noZero && format.leadingZero !== true && text.startsWith('0' + (format.decimalMark ?? '.'))) text = text.slice(1);
   return { text: sign + text + part.suffix };
 }
 

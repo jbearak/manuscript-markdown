@@ -425,8 +425,8 @@ function readValueFormat(markdown: string, set: ValueSet): void {
       continue;
     }
     if (match[1] === 'value-minus-sign') {
-      if (value === 'minus') set.format.minus = true;
-      else if (value !== 'hyphen' && value !== 'source' && value) set.warnings.push('value-minus-sign must be source, hyphen or minus.');
+      if (value === 'minus' || value === 'hyphen') set.format.minus = value;
+      else if (value !== 'source' && value) set.warnings.push('value-minus-sign must be source, hyphen or minus.');
       continue;
     }
     if (match[1] === 'value-rounding') {
@@ -960,7 +960,8 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
  * 100, to `digits` if set, with %; or to `sig` significant digits.
  */
 function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFormat): { text?: string; warning?: string } {
-  const halfEven = format.rounding === 'half-even';
+  // Excel and Stata numbers round as Excel does, a text file's as set
+  const halfEven = format.rounding === 'half-even' && !value.excel;
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
   if (format.style === 'p') {

@@ -145,6 +145,30 @@ describe('a placeholder\'s own format', () => {
     expect(p('0')).toEqual({ text: '< 0.001' });
   });
 
+  test('a packed cell takes the shortcode\'s style as an estimate column does', () => {
+    const cell = (text: string, options: Record<string, string>, frontmatter = '') => shownValue(read(frontmatter, 'term,result\nq,"' + text + '"\n'), 'q', { format: 'est-ci', ...options });
+    expect(cell('45% (40%, 50%)', { style: 'percent' }).text).toBeUndefined();
+    expect(cell('\u22120.25 (\u22120.40, \u22120.10)', { style: 'p' }).text).toBeUndefined();
+    expect(cell('-0.25 (-0.40, -0.10)', {}, 'value-minus-sign: minus\n')).toEqual({ text: '\u22120.25 (\u22120.40 to \u22120.10)' });
+    expect(cell('\u22120.25 (\u22120.40, \u22120.10)', {}, 'value-minus-sign: hyphen\n')).toEqual({ text: '-0.25 (-0.40 to -0.10)' });
+    expect(cell('.25 (.1, .4)', { 'leading-zero': 'yes' })).toEqual({ text: '0.25 (0.1 to 0.4)' });
+  });
+
+  test('an = after <, >, ! or = stays', () => {
+    for (const [template, text] of [['p <= {p.value:p}', 'p <= < 0.001'], ['x != {p.value:p}', 'x != < 0.001'], ['{est:p}={p.value:p}', '< 0.001=< 0.001']]) {
+      const set = read('value-format-x: "' + template + '"\n', 'term,estimate,p.value\nage,0,0\n');
+      expect(shownValue(set, 'age', { format: 'x' })).toEqual({ text });
+    }
+  });
+
+  test('half-even leaves a workbook\'s number to Excel\'s rounding, in a style too', () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['term', 'v'], ['a', 0.125]]), 'S');
+    const set = read('value-rounding: half-even\n', new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), 'w.xlsx');
+    expect(shownValue(set, 'a.v', { digits: '2' })).toEqual({ text: '0.13' });
+    expect(shownValue(set, 'a.v', { sig: '2' })).toEqual({ text: '0.13' });
+  });
+
   test('an = only of the template\'s own text becomes <', () => {
     const set = read('value-format-x: "{label}{p.value:p}"\n', 'term,label,p.value\nage,P=,0.0001\n');
     expect(shownValue(set, 'age', { format: 'x' })).toEqual({ text: 'P=< 0.001' });

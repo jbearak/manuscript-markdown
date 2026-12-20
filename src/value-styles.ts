@@ -15,8 +15,9 @@ export interface NumberStyle {
   sig?: number;
   /** false to drop a leading zero, as APA writes `.05` */
   leadingZero?: boolean;
-  /** true for a minus sign (U+2212) in place of a hyphen */
-  minus?: boolean;
+  /** `minus` for a minus sign (U+2212) in place of a hyphen, `hyphen`
+   *  for a hyphen in place of a minus sign */
+  minus?: 'minus' | 'hyphen';
   /** `half-even` to round a tie to an even digit, as R's round() does */
   rounding?: 'half-even';
 }
@@ -96,11 +97,18 @@ export function decimalsForSig(text: string, sig: number): number {
   return zeros === fraction.length ? sig - 1 : sig + zeros;
 }
 
+/** A number's sign, `sign` as written, as `style.minus` says: a minus
+ *  sign, a hyphen, or as written */
+export function signOf(style: NumberStyle, sign: string): string {
+  if (sign !== '-' && sign !== '\u2212') return sign;
+  return style.minus === 'minus' ? '\u2212' : style.minus === 'hyphen' ? '-' : sign;
+}
+
 /** `text`, a number shown, without its leading zero where `leadingZero`
- *  is false, as `.05`, and with a minus sign where `minus` is true */
+ *  is false, as `.05`, and its sign as `minus` says (see NumberStyle) */
 export function finishedNumber(text: string, style: NumberStyle): string {
   let out = text;
   if (style.leadingZero === false) out = out.replace(/^([<>]\s?)?([-−]?)0(?=[.,·]\d)/, (_, op: string | undefined, sign: string) => (op ?? '') + sign);
-  if (style.minus) out = out.replace(/^([<>]\s?)?-(?=[\d.,·])/, (_, op: string | undefined) => (op ?? '') + '\u2212');
+  if (style.minus) out = out.replace(/^([<>]\s?)?[-\u2212](?=[\d.,·])/, (_, op: string | undefined) => (op ?? '') + signOf(style, '-'));
   return out;
 }
