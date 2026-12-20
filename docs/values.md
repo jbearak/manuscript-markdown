@@ -1,0 +1,137 @@
+# Values from your analysis
+
+Write the numbers in your text as shortcodes, and let your analysis write the numbers to a file. When you rerun the analysis, the preview and the next Word export show the new numbers. You don't copy anything by hand.
+
+```markdown
+Mean age was {{< var age.estimate >}} years (95% CI {{< var age.low >}} to {{< var age.high >}}).
+```
+
+The shortcode is Quarto's `{{< var >}}`. Quarto takes its values from a project's `_variables.yml`, not from `values:`, so a Quarto project needs that file as well.
+
+## Try it
+
+Save this as `results.json` beside `paper.md`.
+
+```json
+{ "age": { "estimate": 41.237, "low": 39.8, "high": 42.61 }, "n": 1250 }
+```
+
+List the file in the frontmatter of `paper.md` and use two of its values.
+
+```markdown
+---
+values: results.json
+---
+
+We surveyed {{< var n >}} adults. Mean age was {{< var age.estimate digits=1 >}} years.
+```
+
+The preview shows "We surveyed 1250 adults. Mean age was 41.2 years." Change `41.237` in the file and save it. The preview updates.
+
+## Writing the file
+
+Any of these works. Write one file per analysis, or one for the whole paper. In R:
+
+```r
+# JSON: nested lists become dotted keys, as age.estimate
+jsonlite::write_json(list(age = list(estimate = 41.237, low = 39.8, high = 42.61), n = 1250),
+                     "results.json", digits = NA, auto_unbox = TRUE)
+
+# YAML
+yaml::write_yaml(list(age = list(estimate = 41.237), n = 1250), "results.yaml")
+
+# CSV from a model: each row's first column and each other column make a key
+readr::write_csv(broom::tidy(model), "model.csv")
+```
+
+In Python:
+
+```python
+import json
+json.dump({"age": {"estimate": 41.237}, "n": 1250}, open("results.json", "w"))
+```
+
+With `broom::tidy()` output, `{{< var age.estimate >}}` is the `estimate` column of the row whose `term` is `age`. `digits = NA` keeps every digit R has, so the manuscript decides how many to show.
+
+## Listing files
+
+`values:` takes one path, a list, or an inline list. Paths are relative to the Markdown file.
+
+```yaml
+---
+values:
+  - results/descriptives.json
+  - results/model.csv prefix=m1
+  - results/model2.csv prefix=m2
+---
+```
+
+`prefix=m1` puts `m1.` before each key of that file, so two models with the same column names don't collide: `{{< var m1.age.estimate >}}` and `{{< var m2.age.estimate >}}`. Put a path with spaces in quotes, as `"my results.json"`.
+
+When two files, or two places in one file, give the same key, the first one is used and the editor warns about the second.
+
+## Keys
+
+A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
+
+| File | What gives a key | Example |
+| --- | --- | --- |
+| JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1` |
+| CSV or TSV | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
+
+A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`.
+
+Write `\{{< var n >}}` to show the shortcode itself. In a code span or code block it's always shown as written.
+
+## How numbers look
+
+A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. An empty value or JSON's `null` shows the shortcode, with a warning.
+
+To round, add `digits=` to the shortcode, or set a default for the whole document in the frontmatter.
+
+```yaml
+---
+values: results.json
+value-digits: 2
+value-decimal-mark: comma
+value-digit-grouping: thin-space
+---
+```
+
+| Setting | Values | What it does |
+| --- | --- | --- |
+| `digits=` in a shortcode | `source` or 0 to 99 | Digits after the decimal mark for this value, rounded half up. `source` shows the number as written, even with `value-digits` set. |
+| `value-digits` | `source` or 0 to 99 | The same for every number in the document. Whole numbers get decimals too, so `1250` shows as `1250.00` with 2. |
+| `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
+| `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
+
+These settings change only numbers. `digits=` on a text value is ignored, with a warning.
+
+## In Word
+
+Export writes each value as its number, so Word, a PDF and your coauthors see `41.2`. Behind the number Word keeps a field that remembers the shortcode. Coauthors can edit the number like any other text.
+
+When you import their copy:
+
+- An unchanged value comes back as its shortcode.
+- A changed number comes back as a suggested replacement, `{~~{{< var age.estimate >}}~>41.5~~}`, so you can check it against your analysis. Import compares with what export showed, not with today's file, so rerunning the analysis in between doesn't mark every value as changed.
+- A tracked edit comes back the same way, credited to whoever made it. A value two people edited keeps its text with both tracked changes, with a warning.
+- A deleted value comes back as a deletion, `{--{{< var n >}}--}`.
+
+Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table cells, links and inside tracked changes. In a figure or table caption, export writes the number as text, with a warning, and import brings back the number. A value in an HTML table, a comment or image alt text stays a shortcode.
+
+## In the editor
+
+- Type `{{< var ` to see the keys, each with what it shows and where it comes from.
+- Hover over a value to see what it shows, or why it shows its shortcode.
+- **Go to Definition** opens the file at the key's line.
+- The editor warns about a key no file gives, an empty value, a file it can't find or read, and a key given twice.
+
+A section included from another file uses the `values:` of the parent that includes it, when the parent is open. See [the language server](language-server.md#values).
+
+## Limits
+
+- A values file can be up to 16 MB.
+- Excel and Stata files aren't read yet.
+- On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
+- The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.

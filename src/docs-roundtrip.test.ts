@@ -177,6 +177,7 @@ const fixtures: Fixture[] = [
   { path: 'docs/latex-equations.md' },
   { path: 'docs/specification.md' },
   { path: 'docs/ui.md' },
+  { path: 'docs/values.md' },
   { path: 'docs/zotero-roundtrip.md' },
   // root files
   { path: 'sample.md', bibtex: sampleBib },

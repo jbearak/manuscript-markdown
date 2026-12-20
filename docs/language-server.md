@@ -1,6 +1,6 @@
 # Language Server
 
-The language server provides IDE features for pandoc-style citations (`[@citekey]`) in markdown files paired with `.bib` files, for cross-references to figures and tables (`@fig-map`), for footnotes (`[^1]`), and hover information for non-inline comments.
+The language server provides IDE features for pandoc-style citations (`[@citekey]`) in markdown files paired with `.bib` files, for cross-references to figures and tables (`@fig-map`), for footnotes (`[^1]`), for [values from your analysis](values.md) (`{{< var n >}}`), and hover information for non-inline comments.
 
 Try it with the [two-file paper](guides/research-paper.md#document-structure). In `paper.md`, type `[@` and choose `chen2024` from the suggestions. Use **Go to Definition** on the key to jump to the book in `paper.bib`. If the key doesn’t appear, check [file pairing](#bib-file-pairing) and [language server settings](#configuration).
 
@@ -60,6 +60,17 @@ The server reads each note separately. A backtick in one note cannot start a cod
 - **Go to Definition** (Cmd-click, or F12): from a reference, to its note's definition. From a definition's label, VS Code shows the note's references instead.
 - **Find References**: from a reference or a definition's label, the note's references, with its definition where VS Code asks for it.
 - **Hover**: over a reference, the note's text, CriticMarkup tags stripped.
+
+### Values
+
+The server reads the files a document's frontmatter `values:` lists, as the preview and export do (see [Values from your analysis](values.md)). It finds shortcodes with the preview's parser, so it skips any in code, comments and alt text.
+
+- **Completion**: after `{{< var `, the keys that start with what you've typed, each with what it shows and the file and line it comes from. Up to 500 keys come at a time. Keep typing to narrow the list.
+- **Hover**: what a value shows, with the document's number settings, or why it shows its shortcode.
+- **Go to Definition**: the file that gives the key, at its line.
+- **Diagnostics**: a warning on a key no file gives, a value that's empty in its file, and a `digits=` that doesn't apply. A file that can't be found or read, or a key two files give, is reported at the `values:` key.
+
+The server reads a file again when its frontmatter or the file changes. A section with no `values:` of its own uses the values of a parent that includes it, if the parent is open. If not, the server doesn't check the section's keys, since its parent may give them.
 
 ### Comment Hover
 

@@ -66,6 +66,10 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `table-digits` | Digits after the decimal mark in table numbers: `source` or an integer from 0 to 1000. The safety limit bounds generated document size and prevents a precision setting from exhausting memory. |
 | `table-decimal-mark` | Table decimal mark: `source`, `point`, `comma`, or `midpoint`. |
 | `table-digit-grouping` | Table digit grouping: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
+| `values` | Files whose values `{{< var key >}}` shows: a `.json`, `.yaml`, `.yml`, `.csv` or `.tsv` path, or a list of them, each with an optional `prefix=name`. See [Values from your analysis](values.md). |
+| `value-digits` | Digits after the decimal mark in numbers that `{{< var >}}` shows: `source` or an integer from 0 to 99. A shortcode's own `digits=` wins. |
+| `value-decimal-mark` | Decimal mark for those numbers: `source`, `point`, `comma`, or `midpoint`. |
+| `value-digit-grouping` | Digit grouping for those numbers: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
 | `header-font` | Heading font family. Accepts a single value or a comma-separated list for per-level control (H1–H6). Falls back to `font` if not set. With a template, export sets a font as a style's `w:ascii` and `w:hAnsi`, in place of a theme font there, and keeps what the style names for other scripts, as `w:eastAsia`, for this and the other font keys. |
 | `header-font-size` | Heading font sizes in points. Accepts a single value or a list separated by commas or spaces (`14pt 12pt`). Overrides proportional scaling from `font-size`. |
 | `header-font-style` | Heading font styles. Default: `bold`. See [valid font style values](#heading-and-title-font-configuration) below. |
