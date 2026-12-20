@@ -1281,6 +1281,17 @@ export function activate(context: vscode.ExtensionContext) {
 	embedWatcher.onDidCreate(uri => embedFileChanged(uri));
 	embedWatcher.onDidDelete(uri => embedFileChanged(uri));
 	context.subscriptions.push(embedWatcher);
+	// A values file a preview read (see readValues), of a kind no embed is
+	// (CSV and TSV files are above): only one it read, as a workspace's
+	// other JSON and YAML files change often
+	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml}');
+	const valuesFileChanged = (uri: vscode.Uri) => {
+		if (embedFiles.invalidate(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
+	};
+	valuesFileWatcher.onDidChange(valuesFileChanged);
+	valuesFileWatcher.onDidCreate(valuesFileChanged);
+	valuesFileWatcher.onDidDelete(valuesFileChanged);
+	context.subscriptions.push(valuesFileWatcher);
 
 	// The preview's citations read the .bib file from disk and the CSL
 	// styles in the workspace and the download cache, as export does, so a
@@ -1413,7 +1424,9 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 	const bibWatcher = vscode.workspace.createFileSystemWatcher('**/*.bib');
 	const cslCacheWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(cslCacheDir), '*.csl'));
 	const cslWorkspaceWatcher = vscode.workspace.createFileSystemWatcher('**/*.csl');
-	languageClientDisposables = [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher];
+	// The files frontmatter `values:` can list, whose keys the server checks
+	const valuesWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,csv,tsv}');
+	languageClientDisposables = [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher];
 
 	const clientOptions: LanguageClientOptions = {
 		documentSelector: [
@@ -1425,7 +1438,7 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 		],
 		initializationOptions: getLspSettings(),
 		synchronize: {
-			fileEvents: [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher],
+			fileEvents: [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher],
 		},
 		markdown: {
 			isTrusted: {
