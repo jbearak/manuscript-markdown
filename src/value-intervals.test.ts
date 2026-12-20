@@ -497,6 +497,37 @@ describe('formatted value provenance', () => {
 });
 
 describe('additive table layouts', () => {
+  test('a blank neighbour preserves the packed OR over a competing estimate', () => {
+    const set = csv('term,estimate,OR (95% CI),,n\nage,0.2,1.22 (1.03 to 1.45),,100');
+    expect(show(set, 'age', 'est')).toEqual({ text: '1.22' });
+    expect(show(set, 'age', 'ci')).toEqual({ text: '1.03 to 1.45' });
+    expect(show(set, 'age', 'est-ci', { ci: 'OR__95__CI_' })).toEqual({ text: '1.22 (1.03 to 1.45)' });
+  });
+
+  test.each([
+    ['term,est,95% CI\nage,2,1 to 3,', 'est-ci', '2 (1 to 3)'],
+    ['term,95% CI\nage,"1.2 (0.9 to 1.5)",', 'est-ci', '1.2 (0.9 to 1.5)'],
+    ['term,95% CI,\nage,1 to 3', 'ci', '1 to 3'],
+  ])('an empty trailing column preserves the interval in %s', (table, format, text) => {
+    expect(show(csv(table), 'age', format)).toEqual({ text });
+  });
+
+  test('split and packed intervals can share a column', () => {
+    const set = csv('term,est,95% CI\nage,2,1,3\nbmi,2,1 to 3,');
+    expect(show(set, 'age')).toEqual({ text: '2 (1 to 3)' });
+    expect(show(set, 'bmi')).toEqual({ text: '2 (1 to 3)' });
+  });
+
+  test('a packed estimate survives a split interval on another row', () => {
+    const set = csv('term,estimate,OR (95% CI),,n\nbmi,0.4,1,2,200\nage,0.2,1.22 (1.03 to 1.45),,100');
+    expect(show(set)).toEqual({ text: '1.22 (1.03 to 1.45)' });
+    expect(shownValue(set, 'C3', { format: 'est' }, 'cell')).toEqual({ text: '1.22' });
+  });
+
+  test('normalised Stata confidence interval headers still span two columns', () => {
+    expect(show(csv('term,b,_95__Conf_,Interval_\nage,2,1,3'))).toEqual({ text: '2 (1 to 3)' });
+  });
+
   test.each(['NA', '', 'Inf'])('a spanned header reserves both bounds even when the upper cell is "%s"', upper => {
     const set = csv('term,95% CI\nbmi,3,4\nage,1,' + upper);
     expect(shownValue(set, 'age', {})).toEqual({ text: '1' });

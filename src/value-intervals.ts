@@ -41,7 +41,6 @@ function candidate(name: string, field: Field): Candidate {
   const { value, date, list } = field;
   const numeric = date ? undefined : numberPart(value);
   let parsed: ParsedCell = {};
-  if (field.span) return { ...fieldName(name), span: field.span, field, parsed, numeric };
   if (list) {
     const [lo, hi] = list.map(item => numberPart(item.value));
     if (lo && hi) {
@@ -52,7 +51,10 @@ function candidate(name: string, field: Field): Candidate {
   } else if (date) parsed = { error: 'A date or time cannot supply an estimate or bounds.' };
   else if (value.kind === 'string') parsed = parseValueCell(value.text);
   else if (numeric) parsed = { est: numeric };
-  return { ...fieldName(name), field, parsed, numeric };
+  // A split interval reserves bare numbers as bounds, but another row
+  // in the same columns can give the whole interval in one cell.
+  if (field.span && parsed.est && !parsed.lo) parsed = {};
+  return { ...fieldName(name), span: field.span, field, parsed, numeric };
 }
 
 function interval(from: Candidate): Bounds | undefined {

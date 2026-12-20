@@ -836,7 +836,19 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     const name = fieldName(keyName(text(start, c)));
     return name.interval || name.words.at(-1) === 'conf';
   };
-  if (last > keyColumn && spans(last) && stats.some(r => rows.get(r)!.cells.has(last + 1))) last++;
+  // Empty CSV cells are present even when a whole column is blank.
+  // Scan the populated cells once, even on a wide, sparse sheet.
+  let populated: Set<number> | undefined;
+  const hasData = (column: number) => {
+    if (!populated) {
+      populated = new Set();
+      for (const r of stats) for (const [c, cell] of rows.get(r)!.cells) {
+        if (cell.text.trim()) populated.add(c);
+      }
+    }
+    return populated.has(column);
+  };
+  if (last > keyColumn && spans(last) && hasData(last + 1)) last++;
   // A spanning header assigns both roles to whole columns, even on
   // rows with an absent or unreadable partner. Keep the role on the
   // cell so aliases, addresses and row shorthands agree.
@@ -845,7 +857,8 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   const counts = new Map<string, number>();
   for (let c = keyColumn + 1; c <= last; c++) {
     const raw = text(start, c);
-    if (c > keyColumn + 1 && !span.has(c - 1) && (!raw || /^interval\b/i.test(raw)) && spans(c - 1)) {
+    if (c > keyColumn + 1 && !span.has(c - 1) && spans(c - 1)
+        && (!raw || fieldName(keyName(raw)).words[0] === 'interval') && hasData(c)) {
       span.set(c - 1, 'lo');
       span.set(c, 'hi');
     }
