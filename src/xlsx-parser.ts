@@ -512,7 +512,7 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   // its range, as 1e-8.00000000, in place
   if (fixed !== undefined) {
     const digitsText = fixed.startsWith('-') ? fixed.slice(1) : fixed;
-    const span = NUMBER_SPAN.exec(out);
+    const span = numberSpan(section).exec(out);
     if (/\de,?[+-]?\d/.test(out)) {
       out = out.replace(/\d[\d.,]*(?:e,?[+-]?\d+(?:\.\d*)?)?|\.\d+/, run => digitsText.replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
     } else if (span && significantDigits(fixed) > 15) {
@@ -543,8 +543,13 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   // The number's decimal mark and grouping, where they're set: its digits,
   // with the points, commas and single blanks between them, which the
   // literal text, masked, can't be part of
-  if (options.decimalMark !== undefined || options.grouping !== undefined) {
-    const span = NUMBER_SPAN.exec(out);
+  // A fraction's whole number, before its blank, grouped, as it has no mark
+  if (fraction && options.grouping !== undefined) {
+    const whole = /\d[\d,]*(?= +\d+\/)/.exec(out);
+    if (whole) out = out.slice(0, whole.index) + grouped(whole[0].replace(/,/g, ''), options.grouping) + out.slice(whole.index + whole[0].length);
+  }
+  if (!fraction && (options.decimalMark !== undefined || options.grouping !== undefined)) {
+    const span = numberSpan(section).exec(out);
     if (span) {
       const point = span[0].lastIndexOf('.');
       const integer = point < 0 ? span[0] : span[0].slice(0, point);
@@ -567,9 +572,18 @@ function significantDigits(text: string): number {
   return text.replace(/[^\d]/g, '').replace(/^0+/, '').length;
 }
 
-/** A number in SheetJS's text: digits with the points, commas and single
- *  blanks between them, or a point and digits, as .15 */
-const NUMBER_SPAN = /\d(?:[\d.,]| (?=\d))*|\.\d+/;
+/** A number in SheetJS's text, for a section: digits with the points and
+ *  commas between them, or a point and digits, as .15, and single blanks
+ *  between digits where the section groups digits with them, as # ##0.00
+ *  does, and not a mixed fraction's, as # ?/? writes 2 3/4 */
+function numberSpan(tokens: FormatToken[]): RegExp {
+  const end = tokens.findIndex(token => token.type === 'point' || token.type === 'exponent');
+  const integer = end < 0 ? tokens : tokens.slice(0, end);
+  const blankGroups = integer.some((token, at) => token.type === 'other' && token.text === ' '
+    && integer.slice(0, at).some(t => t.type === 'place') && integer.slice(at + 1).some(t => t.type === 'place'))
+    && !tokens.some(token => token.type === 'other' && token.text === '/');
+  return blankGroups ? /\d(?:[\d.,]| (?=\d))*|\.\d+/ : /\d[\d.,]*|\.\d+/;
+}
 
 /** Digits in groups of three, joined by `mark` */
 function grouped(integer: string, mark: string): string {

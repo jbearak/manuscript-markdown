@@ -361,6 +361,11 @@ describe('excelText', () => {
     expect(one(1234.2, '0.00', 'value-digit-grouping: space\n').text).toBe('1\u00a0234.20');
     expect(one(1234.2, '#,##0.00', 'value-digit-grouping: none\n').text).toBe('1234.20');
     expect(one(12345.67, '# ##0.00', 'value-decimal-mark: comma\n').text).toBe('12 345,67');
+    expect(one(2.75, '# ?/?', 'value-decimal-mark: comma\n').text).toBe('2 3/4');
+    expect(one(1.75, '# ?/?', 'value-digit-grouping: none\n').text).toBe('1 3/4');
+    expect(one(12345.75, '# ?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('12.345 3/4');
+    expect(one(-2.75, '# ?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('-2 3/4');
+    expect(one(1234.5, '0.0 "x" 0', 'value-decimal-mark: comma\n').text).toBe(one(1234.5, '0.0 "x" 0').text!.replace('.', ','));
   });
 
   test('groups with a period where the decimal mark is a comma and grouping isn\'t set', () => {
