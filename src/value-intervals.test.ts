@@ -545,6 +545,12 @@ describe('additive table layouts', () => {
     expect(show(csv('term,estimate,p\nage,0.21***,0.01\n,"[0.10,0.32]",'))).toEqual({ text: '0.21*** (0.10 to 0.32)' });
   });
 
+  test('a repeated estimate column\'s row below is never read', () => {
+    const set = csv('term,estimate,estimate\nage,2,8\n,1 to 3,7 to 9');
+    expect(show(set, 'age', 'ci', { est: 'estimate' }).text).toBeUndefined();
+    expect(show(set, 'age', 'ci').text).toBeUndefined();
+  });
+
   test('each mapping in a YAML list is a row at its own line', () => {
     const set = read('r.yaml', 'rows:\n  - estimate: 1\n    lo: 0.5\n    hi: 1.5\n  - estimate: 2\n    lo: 1.5\n    hi: 2.5\n');
     expect(show(set, 'rows.1')).toEqual({ text: '2 (1.5 to 2.5)' });

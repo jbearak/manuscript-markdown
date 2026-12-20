@@ -287,7 +287,9 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
     bounds = (selected && interval(selected)) ?? (own && interval(own));
     // Below the estimate chosen, as a multi-column row has no shorthand
     const origin = selected ?? own;
-    if (!bounds && origin?.field.below) {
+    // A repeated column name is never read, nor the row below it
+    if (!bounds && origin?.field.duplicate) error ??= duplicate(origin.name);
+    else if (!bounds && origin?.field.below) {
       const next = below(origin.field, origin.name);
       bounds = next.bounds;
       error ??= next.error;
