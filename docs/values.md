@@ -85,13 +85,13 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.
 
-A table's first row names its columns. When the names are on a later row, as under a title, add `header-row=` with the row's number. The rows above it don't give keys.
+A table's first row names its columns. A title above the table is passed over: a row with just one cell filled, in the table's first column, as `Table 2: Results`, and blank rows. The rows above the names don't give keys. To name the columns from another row, add `header-row=` with the row's number.
 
 ```yaml
 values: results/model.csv header-row=2
 ```
 
-In a workbook, `header-row=` applies to every sheet.
+`header-row=1` reads the first row as the names even where it looks like a title. In a workbook, each sheet's title is passed over on its own, and `header-row=` applies to every sheet.
 
 ### Cells
 
@@ -137,7 +137,7 @@ To show more or fewer digits, add `digits=`, or set `value-digits` for the whole
 
 A date, a yes/no (TRUE or FALSE) or an error such as `#N/A` shows as Excel shows it, as text. A formula shows the value Excel saved with the file, so save the workbook in Excel (or the program that wrote it) after it recalculates. A cell in General format shows as Excel does in a column of the standard width, so 1/3 shows as `0.333333333`.
 
-Each sheet is read from its first column with something in it, at or below the row that names its columns, which holds each row's key, and the first row with something in it, or `header-row=`, which names its columns.
+Each sheet is read from its first column with something in it, at or below the row that names its columns, which holds each row's key, and the first row past any title, or `header-row=`, which names its columns.
 
 ## In Word
 

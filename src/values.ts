@@ -186,7 +186,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     if (file.headerRow !== undefined) {
       if (!reader.table) set.warnings.push('Values file ' + file.path + ' isn\'t a table, so header-row= doesn\'t apply.');
       else if (/^[1-9]\d{0,6}$/.test(file.headerRow)) headerRow = Number(file.headerRow) - 1;
-      else set.warnings.push('Values file ' + file.path + ': header-row=' + file.headerRow + ' isn\'t a row number, so its first row names its columns.');
+      else set.warnings.push('Values file ' + file.path + ': header-row=' + file.headerRow + ' isn\'t a row number, so its first row past any title names its columns.');
     }
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
@@ -617,7 +617,8 @@ export function columnLetters(column: number): string {
 
 /**
  * A table's values by row and column, from its rows by number, from 0: the
- * row `headerRow`, or its first, names the columns, and each row after it
+ * row `headerRow`, or its first past any title (see detectedHeader), names
+ * the columns, and each row after it
  * gives its cells as `key.column`, its key the text of its cell in column
  * `keyColumn`. With one other column, the row's key alone gives its value
  * too, as a `name,value` table gives `n`. A row with no key is skipped, as
@@ -631,7 +632,7 @@ export function columnLetters(column: number): string {
 function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined, keyColumn: number | undefined, blankName: (column: number) => string,
   budget: { left: number; over: boolean }, sheet?: string): [string, ValueTree][] {
   const numbers = [...rows.keys()].sort((a, b) => a - b);
-  const header = headerRow ?? numbers[0];
+  const header = headerRow ?? detectedHeader(rows, numbers);
   const names = rows.get(header)?.cells;
   if (!names) return [];
   if (keyColumn === undefined) {
@@ -663,6 +664,39 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   return entries;
 }
 
+/**
+ * The row that names a table's columns where header-row= doesn't say, from
+ * its rows by number, `numbers` sorted: the first past any title above it.
+ * A title is a row with one cell with something in it, in the table's
+ * first column or left of it, as `Table 2: Results`, with a wider row
+ * below; a blank row is passed over too. A header with its key column's
+ * name blank, as R's write.csv() gives `"","x"`, has its one name right of
+ * the first column, so it isn't a title. A lone cell in the first column
+ * names no value column, so passing it over loses no key. Where no row
+ * is wider than one cell, it's the first row.
+ */
+function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number {
+  // Each row's columns with something in them
+  const filled = numbers.map(r => [...rows.get(r)!.cells].filter(([, cell]) => cell.text.trim() !== '').map(([c]) => c));
+  // The first column with something in it, and whether a row has two
+  // cells with something in them, in each row and the rows below it
+  const leftBelow: number[] = [];
+  const wideBelow: boolean[] = [];
+  for (let i = numbers.length - 1, left = Infinity, wide = false; i >= 0; i--) {
+    for (const c of filled[i]) left = Math.min(left, c);
+    wide ||= filled[i].length > 1;
+    leftBelow[i] = left;
+    wideBelow[i] = wide;
+  }
+  for (let i = 0; i < numbers.length; i++) {
+    if (!wideBelow[i]) break;
+    if (filled[i].length === 0) continue;
+    if (filled[i].length === 1 && filled[i][0] <= leftBelow[i]) continue;
+    return numbers[i];
+  }
+  return numbers[0];
+}
+
 /** A workbook cell's place, as Excel writes it in a formula: `Results!B2`,
  *  the sheet's name in quotes where it isn't letters, digits and _ */
 function sheetCell(sheet: string, r: number, c: number): string {
@@ -672,7 +706,7 @@ function sheetCell(sheet: string, r: number, c: number): string {
 
 /**
  * The values of a CSV or TSV text, of delimiter `delimiter` (see
- * tableEntries): the row `headerRow`, from 0, or the first, names the
+ * tableEntries): the row `headerRow`, from 0, or the first past any title, names the
  * fields and the first column holds each row's key, so each other cell
  * gives `key.field`, as broom::tidy() output gives `age.estimate`. Its
  * cells by address too, as `B2`. A cell's line is its row's first,
@@ -722,7 +756,7 @@ const workbookCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues
 /**
  * The values of an Excel workbook, `bytes`: each sheet's table (see
  * tableEntries), its first column holding each row's key, the row
- * `headerRow`, from 0, or its first, naming its columns, as
+ * `headerRow`, from 0, or its first past any title, naming its columns, as
  * `Results.age.estimate`, and its first sheet's also without the sheet's
  * name, as `age.estimate`. A number shows as Excel shows it (see
  * valueSheets). Its cells by address too, as `Results.B2`, and the first
