@@ -72,9 +72,9 @@ function fileName(path: string): string {
 }
 
 /** The usage of `usages` whose shortcode holds `offset`, from its first {
- *  to its last } */
+ *  to just past its last }: of two side by side, the one that starts there */
 export function valueUsageAt(usages: readonly ValueUsage[], offset: number): ValueUsage | undefined {
-	return usages.find(usage => offset >= usage.start && offset <= usage.end);
+	return usages.find(usage => offset >= usage.start && offset < usage.end) ?? usages.find(usage => offset === usage.end);
 }
 
 /** A hover's Markdown for `usage`: what it shows, or why it shows its

@@ -89,6 +89,12 @@ describe('hover', () => {
 		expect(valueUsageAt(usages, usages[0].end + 1)).toBeUndefined();
 	});
 
+	test('of two shortcodes side by side, finds the one that starts at an offset', () => {
+		const adjacent = scanValues(FRONT + '{{< var m1.age >}}{{< var label >}}\n');
+		expect(valueUsageAt(adjacent, adjacent[1].start)?.key).toBe('label');
+		expect(valueUsageAt(adjacent, adjacent[1].end)?.key).toBe('label');
+	});
+
 	test('shows what a value shows and where its key comes from', () => {
 		expect(valueHoverMarkdown(set, usages[0])).toBe('**1\\.23**\n\n`m1.age` from results\\.json:3');
 	});

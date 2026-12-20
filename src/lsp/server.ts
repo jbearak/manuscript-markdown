@@ -1,4 +1,4 @@
-import { promises as fsp } from 'fs';
+import { promises as fsp, statSync } from 'fs';
 import * as path from 'path';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
@@ -391,6 +391,7 @@ documents.onDidChangeContent((event) => {
 
 documents.onDidClose((event) => {
 	openDocumentVersion++;
+	valueSets.delete(event.document.uri);
 	const fsPath = uriToFsPath(event.document.uri);
 	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
@@ -1296,10 +1297,19 @@ function validateBibKeys(doc: TextDocument): void {
 // Values (see value-language.ts). A document's values are read from the
 // files its frontmatter lists, or its parent's, for a section a parent
 // open in the editor includes, as export reads a section's values from its
-// parent's. Kept per document whose frontmatter lists them until that
-// frontmatter or one of its files changes, since a file can be large.
+// parent's. Kept per open document whose frontmatter lists them until that
+// frontmatter or one of its files changes, since a file can be large: a
+// change the client's watcher reports, or one to a file it doesn't watch,
+// as one outside the workspace, which its time of change shows.
 const valueFiles = createEmbedFileCache();
-const valueSets = new Map<string, { frontmatter: string; set: ValueSet }>();
+const valueSets = new Map<string, { frontmatter: string; set: ValueSet; changed: number[] }>();
+
+/** When each of `files` last changed, or -1 for one that can't be read */
+function changeTimes(files: readonly string[]): number[] {
+	return files.map(file => {
+		try { return statSync(file).mtimeMs; } catch { return -1; }
+	});
+}
 const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv)$/i;
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
@@ -1318,9 +1328,13 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
 	const cached = valueSets.get(owner.uri);
-	if (cached && cached.frontmatter === frontmatter) return { set: cached.set, listed: true };
+	if (cached && cached.frontmatter === frontmatter) {
+		const changed = changeTimes(cached.set.files);
+		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: true };
+		for (const file of cached.set.files) valueFiles.invalidate(file);
+	}
 	const set = readValues(ownerText, uriToFsPath(owner.uri) ?? undefined, valueFiles.resolver);
-	valueSets.set(owner.uri, { frontmatter, set });
+	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes(set.files) });
 	return { set, listed: true };
 }
 
