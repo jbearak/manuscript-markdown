@@ -127,6 +127,18 @@ describe('a .dta number in a %g format', () => {
     expect(shownValue(set('value-decimal-mark: comma\nvalue-digit-grouping: period\n'), 'a.v', {})).toEqual({ text: '1.234,568' });
   });
 
+  test('keeps the last digit Stata rounded from its binary value', () => {
+    const held = readValues('---\nvalues: r.dta\nvalue-decimal-mark: comma\n---\n', '/paper/paper.md', {
+      resolveRelative: (_: string, relative: string) => relative,
+      readFile: () => writeDta({ variables: [
+        { name: 'term', type: 'str8', values: ['a', 'b'] },
+        { name: 'v', type: 'double', format: '%9.0g', values: [1234.0145, 0.5] },
+      ] }),
+    });
+    expect(shownValue(held, 'a.v', {})).toEqual({ text: '1234,014' });
+    expect(shownValue(held, 'b.v', {})).toEqual({ text: '0,5' });
+  });
+
   test('rounds again to digits= from its value', () => {
     expect(shownValue(set(''), 'a.v', { digits: '5' })).toEqual({ text: '1234.56789' });
   });
@@ -141,4 +153,15 @@ describe('a .dta number in a %g format', () => {
     });
     expect(shownValue(grouped, 'a.v', {})).toEqual({ text: '1.234.567' });
   });
+});
+
+test('a .dta number in e-notation takes the document\'s decimal mark', () => {
+  const set = readValues('---\nvalues: r.dta\nvalue-decimal-mark: comma\n---\n', '/paper/paper.md', {
+    resolveRelative: (_: string, relative: string) => relative,
+    readFile: () => writeDta({ variables: [
+      { name: 'term', type: 'str8', values: ['a'] },
+      { name: 'v', type: 'double', format: '%10.3e', values: [0.3] },
+    ] }),
+  });
+  expect(shownValue(set, 'a.v', {})).toEqual({ text: '3,000E-01' });
 });

@@ -322,7 +322,7 @@ export function valueTable(data: Uint8Array, limit: number): { names: string[]; 
       const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variables[c], valueLabelTables[c]) : display).trim();
       if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
         const sourceFormat = excelFormatOf(variables[c].format, shown);
-        const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}) };
+        const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}), stata: true as const };
         return { display: shown, value: { kind: 'number', text: shown, excel } };
       }
       if (!shown) return { display: '', value: { kind: 'missing' } };

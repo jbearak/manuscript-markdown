@@ -34,8 +34,10 @@ export type Value =
   | { kind: 'missing' };
 
 /** A workbook cell's number: its value, the kind of number its format
- *  shows, and the format, as an embedded table's cell has them */
-export interface ExcelNumber { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }
+ *  shows, and the format, as an embedded table's cell has them. `stata`
+ *  for a data set's, whose shown digits Stata rounded from its binary
+ *  value, so a changed mark keeps them (see excelNumberText) */
+export interface ExcelNumber { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string; stata?: true }
 
 /** Where a key came from, for the editor's hover and go to definition: a
  *  text file's line, from 0, or a workbook's cell, as `Results!B2`, which
@@ -749,6 +751,13 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
  *  warning, where its format can't show digits, as a fraction's */
 function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat): { text: string; warning?: string } {
   if (format.digits === undefined && format.decimalMark === undefined && format.grouping === undefined) return { text: shown };
+  // Stata's digits with other marks, as 1234.0145, held as 1234.01449...,
+  // shows 1234.014, which Excel's rounding of its decimals would make .015
+  if (excel.stata && format.digits === undefined && !/e/i.test(shown)) {
+    const grouping = format.grouping ?? (shown.includes(',') ? ',' : undefined);
+    if (grouping && grouping === (format.decimalMark ?? '.')) return { text: shown, warning: 'Its grouping would be the decimal mark, so it shows as Stata shows it.' };
+    return { text: formattedNumber(shown.replace(/,/g, '').replace(/^(-?)\./, (_, sign: string) => sign + '0.'), { decimalMark: format.decimalMark, grouping }) };
+  }
   const text = xlsxParser().excelText(excel.raw, excel.sourceFormat, { digits: format.digits, decimalMark: format.decimalMark, grouping: format.grouping });
   return text === undefined ? { text: shown, warning: 'Its number format can\'t show it so, as a fraction can\'t show digits, or its grouping would be the decimal mark, so it shows as Excel shows it.' } : { text };
 }
