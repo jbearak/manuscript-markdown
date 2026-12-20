@@ -541,6 +541,16 @@ describe('additive table layouts', () => {
     expect(show(csv('term,b,_95__Conf_,Interval_\nage,2,1,3'))).toEqual({ text: '2 (1 to 3)' });
   });
 
+  test('the row below the chosen estimate field gives its bounds on a multi-column row', () => {
+    expect(show(csv('term,estimate,p\nage,0.21***,0.01\n,"[0.10,0.32]",'))).toEqual({ text: '0.21*** (0.10 to 0.32)' });
+  });
+
+  test('each mapping in a YAML list is a row at its own line', () => {
+    const set = read('r.yaml', 'rows:\n  - estimate: 1\n    lo: 0.5\n    hi: 1.5\n  - estimate: 2\n    lo: 1.5\n    hi: 2.5\n');
+    expect(show(set, 'rows.1')).toEqual({ text: '2 (1.5 to 2.5)' });
+    expect(resolveValue(set, 'rows.1', { format: 'est-ci' }).source?.line).toBe(4);
+  });
+
   test('a column whose name only starts with interval is not a spanned header\'s partner', () => {
     expect(show(csv('term,estimate,CI,interval_width,lower,upper\nage,2,0.95,2,1,3'))).toEqual({ text: '2 (1 to 3)' });
   });

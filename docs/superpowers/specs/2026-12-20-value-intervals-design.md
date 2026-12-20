@@ -348,7 +348,8 @@ Notes:
 | `0.21***` (text) | 0.21*** | | | a plain number is an estimate only |
 | `0.21 (0.03)` | | | | one number in brackets: a standard error (modelsummary's form), not read, so `format=est` shows the shortcode, with a warning |
 | `(0.03)` | | | | accounting negative, not read |
-| `1,234`, `(1,234,567)`, `(1,234.50)` | | | | grouping: one number |
+| `1,234` | 1,234 | | | grouping: one number, an estimate |
+| `(1,234,567)`, `(1,234.50)` | | | | one grouped number in parentheses, not read |
 | `0,95`, `(1,50)`, `(1,2; 1,5)`, `1,2–1,5` | | | | decimal commas, not read, with a warning |
 | `1.5-0.9` | | | | lo > hi |
 | `1.2 (0.9 to 1.5%)` | | | | bounds' units differ, with a warning |

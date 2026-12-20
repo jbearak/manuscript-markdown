@@ -285,8 +285,10 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
   const selected = typeof chosen === 'object' ? chosen : undefined;
   if (!bounds && !explicit && !search.ambiguous && !search.bounds) {
     bounds = (selected && interval(selected)) ?? (own && interval(own));
-    if (!bounds && own?.field.below) {
-      const next = below(own.field, own.name);
+    // Below the estimate chosen, as a multi-column row has no shorthand
+    const origin = selected ?? own;
+    if (!bounds && origin?.field.below) {
+      const next = below(origin.field, origin.name);
       bounds = next.bounds;
       error ??= next.error;
     }
