@@ -95,6 +95,14 @@ describe('reading one cell', () => {
 });
 
 describe('pairs and scales', () => {
+  test('ambiguous equivalent headers name each lower/upper choice together', () => {
+    const header = 'term,b,lower 95%,upper 95%,lower 95.0%,upper 95.0%\n';
+    expect(show(csv(header + 'age,2,1,3,1,4'))).toEqual({
+      warning: 'age: Several bound pairs fit (lower_95_/upper_95_ or lower_95.0_/upper_95.0_). Choose with est= or lo= and hi=.',
+    });
+    expect(show(csv(header + 'age,2,1,3,1,3'))).toEqual({ text: '2 (1 to 3)' });
+  });
+
   test.each([
     'conf.low/conf.high', 'CI_low/CI_high', 'lower.CL/upper.CL', 'asymp.LCL/asymp.UCL', 'LowerCL/UpperCL',
     'ci.lb/ci.ub', 'mean_ci_lower/mean_ci_upper', 'lower_.95/upper_.95', 'Lower_95_/Upper_95_', 'l-95__CI/u-95__CI',

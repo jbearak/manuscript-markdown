@@ -94,6 +94,20 @@ function analyze(row: LoadedRow): Analysis {
   return analysis;
 }
 
+function pairChoices(groups: Map<Candidate[], Candidate[]>): string {
+  // Every low in a group fits every high. Show corresponding columns
+  // in file order, never the Cartesian product. Bound the repetition
+  // of a long field name when one side has many more candidates.
+  const choices: string[] = [];
+  for (const [highs, lows] of groups) {
+    for (let i = 0; i < Math.max(lows.length, highs.length); i++) {
+      if (choices.length === 10) return choices.join(' or ') + ' or …';
+      choices.push((lows[i] ?? lows[0]).name + '/' + (highs[i] ?? highs[0]).name);
+    }
+  }
+  return choices.join(' or ');
+}
+
 function findBounds(analysis: Analysis, scale: string | undefined): Search {
   const { fields } = analysis;
   const ranked: PairGroup<Candidate>[] = [];
@@ -127,8 +141,7 @@ function findBounds(analysis: Analysis, scale: string | undefined): Search {
     const high = numeric.get(highs)![0];
     for (const [upper, lower] of groups) {
       if (lower.some(l => l.numeric!.number !== low.numeric!.number) || upper.some(h => h.numeric!.number !== high.numeric!.number)) {
-        const choices = [...groups].map(([hi, lo]) => names(lo) + '/' + names(hi));
-        return { ambiguous: true, error: 'Several bound pairs fit (' + choices.join(', ') + '). Choose with est= or lo= and hi=.' };
+        return { ambiguous: true, error: 'Several bound pairs fit (' + pairChoices(groups) + '). Choose with est= or lo= and hi=.' };
       }
     }
     return { bounds: { lo: { part: low.numeric!, from: low }, hi: { part: high.numeric!, from: high }, qualifier, level } };
