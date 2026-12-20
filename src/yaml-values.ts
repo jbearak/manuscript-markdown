@@ -71,7 +71,7 @@ export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } 
       // A merge key's mappings' entries, as `<<: *base`, which R's yaml
       // package and Quarto apply: after the mapping's own, which win, the
       // first mapping's over a later one's
-      const merged: [string, ValueTree][] = [];
+      const merged: [string, ValueTree][][] = [];
       for (const pair of node.items) {
         const keyLine = lineOf((pair.key as Node | null)?.range?.[0]);
         const key = isAlias(pair.key) ? resolve(pair.key) : pair.key;
@@ -84,18 +84,20 @@ export function yamlTree(text: string): { tree: ValueTree; warnings: string[] } 
           const sources = isSeq(value) ? value.items : [value];
           for (const source of sources) {
             const tree = visit(source, depth + 1, keyLine);
-            if (tree.kind === 'object') for (const entry of tree.entries) merged.push(entry);
+            if (tree.kind === 'object') merged.push(tree.entries);
             else warnings.push('Line ' + (keyLine + 1) + ' merges what isn\'t a mapping, which values files don\'t read, so it was skipped.');
           }
           continue;
         }
         entries.push([key === null ? '' : String(key.value ?? ''), visit(pair.value, depth + 1, keyLine)]);
       }
-      const own = new Set(entries.map(([name]) => name));
-      for (const entry of merged) {
-        if (own.has(entry[0])) continue;
-        own.add(entry[0]);
-        entries.push(entry);
+      // A key the mapping gives, or a mapping merged before, wins; one a
+      // merged mapping gives twice goes on twice, which flattenTree warns of
+      const given = new Set(entries.map(([name]) => name));
+      for (const source of merged) {
+        const kept = source.filter(([name]) => !given.has(name));
+        for (const [name] of kept) given.add(name);
+        for (const entry of kept) entries.push(entry);
       }
       return { kind: 'object', entries };
     }

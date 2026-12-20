@@ -77,6 +77,9 @@ describe('flattenYaml', () => {
     expect(flattenYaml('n: 1\n*absent : 2\n')).toEqual({ error: 'Alias *absent has no anchor before it at line 2' });
     expect(flat(yaml('d: !!timestamp "2020-01-01"\ns: !!binary SGVsbG8=\n'))).toEqual({ d: '2020-01-01', s: 'SGVsbG8=' });
     expect(yaml('a: 1\nz: {b, b}\n').warnings).toEqual(['Value `z.b` is given twice, at lines 2 and 2; the first is used.']);
+    // A key a merged mapping gives twice is warned of, as one any mapping gives twice
+    expect(yaml('stats: {<<: {n: 1, n: 2}}\n').warnings).toEqual(['Value `stats.n` is given twice, at lines 1 and 1; the first is used.']);
+    expect(yaml('stats: {<<: [{n: 1}, {n: 2}], m: 3}\n').warnings).toEqual([]);
   });
 
   test('applies merge keys, the mapping\'s own keys first, reads a tagged plain scalar as text, and words its own errors', () => {
@@ -137,6 +140,8 @@ describe('flattenTable', () => {
 
   test('warns of a row key given twice', () => {
     expect(flattenTable('k,v\na,1\na,2\n', ',').warnings).toEqual(['Value `a` is given twice, at lines 2 and 3; the first is used.', 'Value `a.v` is given twice, at lines 2 and 3; the first is used.']);
+    // A quoted cell over two lines puts the rows after it a line further down
+    expect(flattenTable('key,value\na,"a\nb"\nn,1\nn,2', ',').warnings).toEqual(['Value `n` is given twice, at lines 4 and 5; the first is used.', 'Value `n.value` is given twice, at lines 4 and 5; the first is used.']);
   });
 });
 

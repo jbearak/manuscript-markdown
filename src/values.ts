@@ -513,26 +513,37 @@ function plainValue(text: string): Value {
  * other cell gives `key.field`, as broom::tidy() output gives
  * `age.estimate`. With one value column, the row's key alone gives its
  * value too, as a `name,value` table gives `n`. A row with no key is
- * skipped. A cell's line is its row's, counted from 0, which a cell with
- * a line end in it puts off by its lines.
+ * skipped. A cell's line is its row's first, counted from 0, past the line
+ * ends inside quoted cells of the rows before it.
  */
 export function flattenTable(text: string, delimiter: ',' | '\t'): FlatValues {
   const rows = parseCsv(text.replace(/^\uFEFF/, ''), delimiter);
   const [header = []] = rows;
   const fields = header.map(name => name.trim());
   const entries: [string, ValueTree][] = [];
+  // The line each row starts on: one per row before it, and one per line
+  // end inside its cells, which only a quoted cell holds
+  let line = 0;
   for (let r = 1; r < rows.length; r++) {
+    line += 1 + lineEndsIn(rows[r - 1]);
     const row = rows[r];
     const key = (row[0] ?? '').trim();
     if (!key) continue;
     const cells: [string, ValueTree][] = [];
     for (let c = 1; c < fields.length; c++) {
-      cells.push([fields[c] || String(c), { kind: 'leaf', value: plainValue((row[c] ?? '').trim()), line: r }]);
+      cells.push([fields[c] || String(c), { kind: 'leaf', value: plainValue((row[c] ?? '').trim()), line }]);
     }
     if (fields.length === 2) entries.push([key, cells[0][1]]);
     entries.push([key, { kind: 'object', entries: cells }]);
   }
   return flattenTree({ kind: 'object', entries });
+}
+
+/** How many line ends a row's cells hold, as \r\n, \r or \n */
+function lineEndsIn(row: readonly string[]): number {
+  let ends = 0;
+  for (const cell of row) ends += cell.match(/\r\n?|\n/g)?.length ?? 0;
+  return ends;
 }
 
 /** The YAML reader, a bundle of its own (see yaml-values.ts), required the
