@@ -45,7 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
-import { readValues, type ValueSet } from '../values';
+import { readValues, valueSourceOf, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -532,10 +532,11 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 		if (fmLocation.frontmatterClosed) return [];
 	}
 
-	// A value's key, after `{{< var `, from the files frontmatter lists
+	// A value's key, after `{{< var `, or a cell's, after `{{< cell `, from
+	// the files frontmatter lists
 	const valueContext = open ? getValueCompletionContext(text, offset) : undefined;
 	if (valueContext) {
-		const { items, incomplete } = valueCompletions(valuesFor(open!).set, valueContext.prefix);
+		const { items, incomplete } = valueCompletions(valuesFor(open!).set, valueContext.prefix, valueContext.shortcode);
 		// Over the rest of a key the cursor is in, as `m1.|age`
 		let replaceEnd = offset;
 		while (replaceEnd < text.length && /[A-Za-z0-9_.-]/.test(text.charAt(replaceEnd))) replaceEnd++;
@@ -620,10 +621,12 @@ connection.onDefinition(async (params: DefinitionParams): Promise<Location | nul
 		const note = findNoteAt(text, doc.offsetAt(params.position));
 		const noteDefinition = note && scanNoteDefinitions(text).get(note.label);
 		if (noteDefinition) return Location.create(doc.uri, Range.create(doc.positionAt(noteDefinition.start), doc.positionAt(noteDefinition.end)));
-		// A value's key, in the file and on the line that gives it
+		// A value's key, in the file and on the line that gives it, but not
+		// a workbook's cell, which has no line, and which VS Code would open
+		// as text
 		const value = valueUsageAt(scanValues(text), doc.offsetAt(params.position));
-		const source = value && valuesFor(doc).set.sources.get(value.key);
-		if (source) return Location.create(fsPathToUri(source.file), Range.create(source.line, 0, source.line, 0));
+		const source = value && valueSourceOf(valuesFor(doc).set, value.key, value.shortcode);
+		if (source && source.line >= 0) return Location.create(fsPathToUri(source.file), Range.create(source.line, 0, source.line, 0));
 	}
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
 	if (!symbol || !symbol.bibPath) {
@@ -1314,7 +1317,7 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 		try { return statSync(file).mtimeMs; } catch { return -1; }
 	});
 }
-const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab)$/i;
+const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx)$/i;
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */

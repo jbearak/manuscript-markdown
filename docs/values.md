@@ -6,7 +6,7 @@ Write the numbers in your text as shortcodes, and let your analysis write the nu
 Mean age was {{< var age.estimate >}} years (95% CI {{< var age.low >}} to {{< var age.high >}}).
 ```
 
-The shortcode is Quarto's `{{< var >}}`. Quarto takes its values from a project's `_variables.yml`, not from `values:`, so a Quarto project needs that file as well.
+The shortcode is Quarto's `{{< var >}}`. Quarto takes its values from a project's `_variables.yml`, not from `values:`, so a Quarto project needs that file as well. To show one cell of a table, as Excel names it, write `{{< cell B2 >}}` (see [Excel workbooks](#excel-workbooks)); Quarto doesn't have that shortcode.
 
 ## Try it
 
@@ -42,6 +42,9 @@ yaml::write_yaml(list(age = list(estimate = 41.237), n = 1250L), "results.yaml")
 
 # CSV from a model: each row's first column and each other column make a key
 readr::write_csv(broom::tidy(model), "model.csv")
+
+# Excel: each sheet is a table, as in a CSV file
+writexl::write_xlsx(list(Model = broom::tidy(model)), "results.xlsx")
 ```
 
 In Python:
@@ -78,8 +81,27 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 | --- | --- | --- |
 | JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1` |
 | CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
+| Excel (`.xlsx`) | As in a CSV file, for each sheet, after the sheet's name and a dot. The first sheet's keys also work without its name. | A `Model` sheet gives `Model.age.estimate`, and `age.estimate` too if it's the first sheet |
 
-A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`.
+A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.
+
+A table's first row names its columns. When the names are on a later row, as under a title, add `header-row=` with the row's number. The rows above it don't give keys.
+
+```yaml
+values: results/model.csv header-row=2
+```
+
+In a workbook, `header-row=` applies to every sheet.
+
+### Cells
+
+`{{< cell >}}` shows one cell of a CSV, TSV or Excel file by its address, as Excel writes it: the column's letter and the row's number, counting from 1. In a workbook, put the sheet's name and a dot before it. The first sheet's cells also work without a name.
+
+```markdown
+N = {{< cell B2 >}}, and in the second sheet {{< cell Table_2.C5 >}}.
+```
+
+Letters can be upper or lower case, so `b2` and `B2` are the same cell, and so are `results.b2` and `Results.B2`. A file's `prefix=` goes first, as `{{< cell m1.B2 >}}`. Every cell has an address, including those in rows above `header-row=`. Without a prefix, if two files have a cell at the same address, the first file's cell is used, with a warning.
 
 Write `\{{< var n >}}` to show the shortcode itself. In a code span or code block it's always shown as written.
 
@@ -107,6 +129,16 @@ value-digit-grouping: thin-space
 
 These settings change only numbers. `digits=` on a text value is ignored, with a warning.
 
+## Excel workbooks
+
+A `.xlsx` file's numbers show as Excel shows them, in each cell's number format. A cell that shows `41.2%` shows `41.2%` in the text, and one that shows `1,234.50` shows `1,234.50`.
+
+To show more or fewer digits, add `digits=`, or set `value-digits` for the whole document. The number is rounded again from the cell's full value, not from what Excel shows, and stays in its format, so `41.2%` with `digits=2` is `41.24%`. `digits=source` keeps the digits Excel shows, even with `value-digits` set. `value-decimal-mark` and `value-digit-grouping` apply too, so with `comma` and `period`, `1,234.50` shows as `1.234,50`.
+
+A date, a yes/no (TRUE or FALSE) or an error such as `#N/A` shows as Excel shows it, as text. A formula shows the value Excel saved with the file, so save the workbook in Excel (or the program that wrote it) after it recalculates. A cell in General format shows as Excel does in a column of the standard width, so 1/3 shows as `0.333333333`.
+
+Each sheet is read from its first column with something in it, which holds each row's key, and the first row with something in it, or `header-row=`, which names its columns.
+
 ## In Word
 
 Export writes each value as its number, so Word, a PDF and your coauthors see `41.2`. Behind the number Word keeps a field that remembers the shortcode. Coauthors can edit the number like any other text.
@@ -123,9 +155,9 @@ Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table c
 
 ## In the editor
 
-- Type `{{< var ` to see the keys, each with what it shows and where it comes from.
+- Type `{{< var ` to see the keys, each with what it shows and where it comes from, or `{{< cell ` to see the cells' addresses.
 - Hover over a value to see what it shows, or why it shows its shortcode.
-- **Go to Definition** opens the file at the key's line.
+- **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead.
 - The editor warns about a key no file gives, an empty value, a file it can't find or read, and a key given twice.
 
 A section included from another file uses the `values:` of the parent that includes it, when the parent is open. See [the language server](language-server.md#values).
@@ -133,6 +165,7 @@ A section included from another file uses the `values:` of the parent that inclu
 ## Limits
 
 - A values file can be up to 16 MB.
-- Excel and Stata files aren't read yet.
+- Stata files aren't read yet. Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
+- A workbook is read up to 1,000,000 cells, and a table up to 1,000,000 values by row and column.
 - On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
 - The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.

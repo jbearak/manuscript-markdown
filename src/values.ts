@@ -5,24 +5,38 @@
 // wraps the text in its own markup. Where a shortcode starts and ends is
 // read in inline-syntax.ts (valueSpanAt), as other inline syntax is.
 //
-// It reads JSON, YAML, CSV and TSV. A file's keys are its nested objects'
-// names joined with dots, as {"m1": {"age": 1.2}} gives `m1.age`, and a
-// table's row keys and column names, as `age.estimate`.
+// It reads JSON, YAML, CSV, TSV and Excel workbooks. A file's keys are its
+// nested objects' names joined with dots, as {"m1": {"age": 1.2}} gives
+// `m1.age`, and a table's row keys and column names, as `age.estimate`,
+// before which a workbook's sheet's name, as `Results.age.estimate`, or
+// none, for its first sheet. A table's cells are also read by address, as
+// {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { parseCsv } from './csv-parser';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
+import { formatTypedCell, type TableDecimalMark, type TableDigitGrouping } from './table-number-format';
+import type { ValueShortcode } from './inline-syntax';
+import type { HtmlTableCellSource } from './html-table-parser';
 
 /** A value as a file gives it: a number, with its text as the file has
- *  it, so `1.50` shows as `1.50`, a string, or missing (JSON's null) */
+ *  it, so `1.50` shows as `1.50`, a string, or missing (JSON's null). A
+ *  workbook's number's text is what Excel shows, as `41.2%`, with its
+ *  value and format, from which it's rounded again (see formatTypedCell). */
 export type Value =
-  | { kind: 'number'; text: string }
+  | { kind: 'number'; text: string; excel?: ExcelNumber }
   | { kind: 'string'; text: string }
   | { kind: 'missing' };
 
-/** Where a key came from, for the editor's hover and go to definition */
-export interface ValueSource { file: string; line: number }
+/** A workbook cell's number: its value, the kind of number its format
+ *  shows, and the format, as an embedded table's cell has them */
+export interface ExcelNumber { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }
+
+/** Where a key came from, for the editor's hover and go to definition: a
+ *  text file's line, from 0, or a workbook's cell, as `Results!B2`, which
+ *  has no line (-1) */
+export interface ValueSource { file: string; line: number; cell?: string }
 
 /** How numbers show, from frontmatter `value-digits`, `value-decimal-mark`
  *  and `value-digit-grouping`, each as the table setting of its name:
@@ -32,6 +46,12 @@ export interface ValueFormat { digits?: number; decimalMark?: string; grouping?:
 
 export interface ValueSet {
   values: Map<string, Value>;
+  /** Each table's cells, by `{{< cell >}}`'s key lowercased, as Excel reads
+   *  addresses and sheet names without regard to case: the sheet's name,
+   *  a dot and the address, as `results.b2`, or the address alone in a CSV
+   *  or TSV file or a workbook's first sheet, after the file's prefix,
+   *  with the key as the file writes it, as `Results.B2` */
+  cells: Map<string, { key: string; value: Value; source: ValueSource }>;
   format: ValueFormat;
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
@@ -39,8 +59,9 @@ export interface ValueSet {
   warnings: string[];
 }
 
-/** A file frontmatter lists, with its options */
-export interface ValueFile { path: string; prefix?: string; line: number }
+/** A file frontmatter lists, with its options: `prefix=`, and
+ *  `header-row=`, a table's row of column names, as written */
+export interface ValueFile { path: string; prefix?: string; headerRow?: string; line: number }
 
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
@@ -138,6 +159,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
   for (const word of options.split(/\s+/)) {
     const option = /^([\w-]+)=(\S+)$/.exec(word);
     if (option?.[1] === 'prefix') file.prefix = option[2];
+    else if (option?.[1] === 'header-row') file.headerRow = option[2];
   }
   return file;
 }
@@ -146,7 +168,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
  *  `resolver` relative to `documentPath`. Of two files, or two places in
  *  one, that give a key, the first is kept, with a warning. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
-  const set: ValueSet = { values: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  const set: ValueSet = { values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
   readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
@@ -156,8 +178,15 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
-      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV or TSV, by its extension, so it wasn\'t read.');
+      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV or Excel (.xlsx), by its extension, so it wasn\'t read.');
       continue;
+    }
+    // A table's row of column names, from 1, where it isn't its first
+    let headerRow: number | undefined;
+    if (file.headerRow !== undefined) {
+      if (!reader.table) set.warnings.push('Values file ' + file.path + ' isn\'t a table, so header-row= doesn\'t apply.');
+      else if (/^[1-9]\d{0,6}$/.test(file.headerRow)) headerRow = Number(file.headerRow) - 1;
+      else set.warnings.push('Values file ' + file.path + ': header-row=' + file.headerRow + ' isn\'t a row number, so its first row names its columns.');
     }
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
@@ -176,10 +205,9 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.warnings.push('Values file ' + file.path + ' couldn\'t be read.');
       continue;
     }
-    const text = new TextDecoder().decode(bytes);
     let read: FlatValues | { error: string };
     try {
-      read = reader.read(text);
+      read = reader.read(bytes, headerRow);
     } catch (error) {
       // As the embed reader's limit on a table's cells
       read = { error: (error as Error).message };
@@ -196,8 +224,22 @@ export function readValues(markdown: string, documentPath: string | undefined, r
         continue;
       }
       set.values.set(full, entry.value);
-      set.sources.set(full, { file: absolute, line: entry.line });
+      set.sources.set(full, { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) });
     }
+    // Its cells by address, of which a file without a prefix gives the
+    // same as another's, as two CSV files' B2, which is warned of once
+    let clash: string | undefined;
+    for (const [address, entry] of read.cells ?? []) {
+      const key = file.prefix ? file.prefix + '.' + address : address;
+      const lower = key.toLowerCase();
+      const had = set.cells.get(lower);
+      if (had) {
+        clash ??= had.source.file;
+        continue;
+      }
+      set.cells.set(lower, { key, value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
+    }
+    if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
   }
   return set;
 }
@@ -257,13 +299,20 @@ export function formattedNumber(text: string, format: ValueFormat): string {
   return out;
 }
 
+/** A values file's reader, of its bytes, and a table's row of column
+ *  names, from 0, where the file is a table (`table`) and it's given */
+interface ValueReader { name: string; table?: boolean; read: (bytes: Uint8Array, headerRow?: number) => FlatValues | { error: string } }
+
+const decoded = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
 /** The reader of a values file, by its extension */
-function valueReaderFor(path: string): { name: string; read: (text: string) => FlatValues | { error: string } } | undefined {
+function valueReaderFor(path: string): ValueReader | undefined {
   const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase();
-  if (extension === 'json') return { name: 'JSON', read: flattenJson };
-  if (extension === 'yaml' || extension === 'yml') return { name: 'YAML', read: flattenYaml };
-  if (extension === 'csv') return { name: 'CSV', read: text => flattenTable(text, ',') };
-  if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', read: text => flattenTable(text, '\t') };
+  if (extension === 'json') return { name: 'JSON', read: bytes => flattenJson(decoded(bytes)) };
+  if (extension === 'yaml' || extension === 'yml') return { name: 'YAML', read: bytes => flattenYaml(decoded(bytes)) };
+  if (extension === 'csv') return { name: 'CSV', table: true, read: (bytes, headerRow) => flattenTable(decoded(bytes), ',', headerRow) };
+  if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', table: true, read: (bytes, headerRow) => flattenTable(decoded(bytes), '\t', headerRow) };
+  if (extension === 'xlsx') return { name: 'Excel', table: true, read: flattenWorkbook };
   return undefined;
 }
 
@@ -272,15 +321,21 @@ function valueReaderFor(path: string): { name: string; read: (text: string) => F
 export type ValueTree =
   | { kind: 'object'; entries: [string, ValueTree][] }
   | { kind: 'array'; items: ValueTree[] }
-  | { kind: 'leaf'; value: Value; line: number };
+  | { kind: 'leaf'; value: Value; line: number; cell?: string };
 
 /** The most a file's objects and arrays may nest, past which reading one
  *  stops with an error, not the stack's */
 export const MAX_VALUE_DEPTH = 256;
 
 /** A file's keys and values, in its order, with a warning for each key it
- *  gives twice, of which the first is kept */
-export interface FlatValues { values: Map<string, { value: Value; line: number }>; warnings: string[] }
+ *  gives twice, of which the first is kept, and a table's cells by
+ *  address (see ValueSet.cells), each with its line, or a workbook's its
+ *  cell, as `Results!B2` */
+export interface FlatValues {
+  values: Map<string, { value: Value; line: number; cell?: string }>;
+  warnings: string[];
+  cells?: Map<string, { value: Value; line: number; cell?: string }>;
+}
 
 /**
  * The keys of `tree`: nested objects' names joined with dots, an array's
@@ -292,24 +347,22 @@ export interface FlatValues { values: Map<string, { value: Value; line: number }
  * Visits each node once.
  */
 export function flattenTree(tree: ValueTree): FlatValues {
-  const values = new Map<string, { value: Value; line: number }>();
+  const values = new Map<string, { value: Value; line: number; cell?: string }>();
   const warnings: string[] = [];
-  // A name's characters a key can't have (see valueSpanAt) as _, so
-  // broom's `(Intercept)` gives `_Intercept_`, and `age 18-24` `age_18-24`
-  // A name's dots at either end as _ too, and an empty name as _
   const join = (key: string, name: string) => {
-    let safe = name.replace(/[^A-Za-z0-9_.-]/g, '_');
-    let start = 0, end = safe.length;
-    while (start < end && safe[start] === '.') start++;
-    while (end > start && safe[end - 1] === '.') end--;
-    safe = '_'.repeat(start) + safe.slice(start, end) + '_'.repeat(safe.length - end) || '_';
+    const safe = keyName(name);
     return key ? key + '.' + safe : safe;
   };
   const visit = (node: ValueTree, key: string): void => {
     if (node.kind === 'leaf') {
       if (!key) return;
-      if (values.has(key)) warnings.push('Value `' + key + '` is given twice, at lines ' + (values.get(key)!.line + 1) + ' and ' + (node.line + 1) + '; the first is used.');
-      else values.set(key, { value: node.value, line: node.line });
+      const had = values.get(key);
+      if (had) {
+        warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
+          ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
+      } else {
+        values.set(key, { value: node.value, line: node.line, ...(node.cell !== undefined ? { cell: node.cell } : {}) });
+      }
     } else if (node.kind === 'object') {
       for (const [name, child] of node.entries) visit(child, join(key, name));
     } else if (node.items.length === 1) {
@@ -320,6 +373,18 @@ export function flattenTree(tree: ValueTree): FlatValues {
   };
   visit(tree, '');
   return { values, warnings };
+}
+
+/** A name as a key's part: its characters a key can't have (see
+ *  valueSpanAt) as _, so broom's `(Intercept)` gives `_Intercept_`, and
+ *  `age 18-24` `age_18-24`, its dots at either end as _ too, and an empty
+ *  name as _ */
+export function keyName(name: string): string {
+  const safe = name.replace(/[^A-Za-z0-9_.-]/g, '_');
+  let start = 0, end = safe.length;
+  while (start < end && safe[start] === '.') start++;
+  while (end > start && safe[end - 1] === '.') end--;
+  return '_'.repeat(start) + safe.slice(start, end) + '_'.repeat(safe.length - end) || '_';
 }
 
 /** A number as JSON writes one, which a YAML or CSV value also is where its
@@ -433,11 +498,11 @@ function jsonTree(text: string): ValueTree | { error: string } {
 /** A shortcode's options as valueSpanAt reads them */
 export interface ValueOptions { digits?: string }
 
-/** What a value shows, for the shortcode of key `key` and options
- *  `options`: its text, or undefined where `set` has no value for it,
- *  with any warning about the options */
-export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
-  const shown = shownValueText(set, key, options);
+/** What a value shows, for the shortcode `shortcode` of key `key` and
+ *  options `options`: its text, or undefined where `set` has no value for
+ *  it, with any warning about the options */
+export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): { text?: string; warning?: string } {
+  const shown = shownValueText(set, key, options, shortcode);
   // A line end or tab as a space, as a sentence's text in Word is read back,
   // and as Word keeps it: a lone surrogate, which UTF-8 can't hold, as
   // U+FFFD, as it's written there, and then without a character XML can't
@@ -452,9 +517,20 @@ export function shownValue(set: ValueSet | undefined, key: string, options: Reco
 const NON_XML_CHARACTER = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-function shownValueText(set: ValueSet | undefined, key: string, options: Record<string, string>): { text?: string; warning?: string } {
-  const value = set?.values.get(key);
-  if (!value || value.kind === 'missing') return { warning: value ? 'Value `' + key + '` is empty in its file.' : undefined };
+/** The value of the shortcode `shortcode` of key `key` in `set`: a key's,
+ *  or a cell's, by its address, without regard to case */
+export function valueOf(set: ValueSet | undefined, key: string, shortcode: ValueShortcode = 'var'): Value | undefined {
+  return shortcode === 'cell' ? set?.cells.get(key.toLowerCase())?.value : set?.values.get(key);
+}
+
+/** Where the shortcode `shortcode` of key `key` gets its value in `set` */
+export function valueSourceOf(set: ValueSet | undefined, key: string, shortcode: ValueShortcode = 'var'): ValueSource | undefined {
+  return shortcode === 'cell' ? set?.cells.get(key.toLowerCase())?.source : set?.sources.get(key);
+}
+
+function shownValueText(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode): { text?: string; warning?: string } {
+  const value = valueOf(set, key, shortcode);
+  if (!value || value.kind === 'missing') return { warning: value ? (shortcode === 'cell' ? 'Cell `' : 'Value `') + key + '` is empty in its file.' : undefined };
   const digits = options.digits;
   if (digits !== undefined && digits !== 'source' && !/^\d{1,2}$/.test(digits)) return { text: value.text, warning: '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows as written.' };
   if (value.kind === 'string') return { text: value.text, warning: digits !== undefined ? '`' + key + '` is text, so `digits=' + digits + '` doesn\'t apply.' : undefined };
@@ -462,7 +538,28 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
   const format: ValueFormat = { ...set!.format };
   if (digits === 'source') delete format.digits;
   else if (digits !== undefined) format.digits = Number(digits);
+  if (value.excel) return excelNumberText(value.text, value.excel, format);
   return { text: formattedNumber(value.text, format) };
+}
+
+/** A workbook's number, `shown` as Excel shows it, with `format` applied:
+ *  as shown where it sets nothing, and otherwise rounded again from its
+ *  value and written in its format, as an embedded table's cell is (see
+ *  formatTypedCell), so `41.2%` to 2 digits is `41.24%` */
+function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat): { text: string; warning?: string } {
+  if (format.digits === undefined && format.decimalMark === undefined && format.grouping === undefined) return { text: shown };
+  const warnings: string[] = [];
+  const text = formatTypedCell({ kind: excel.kind, display: shown, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) }, shown, {
+    digits: format.digits ?? 'source',
+    decimalMark: format.decimalMark === undefined ? 'source' : nameOf(DECIMAL_MARKS, format.decimalMark) as TableDecimalMark,
+    digitGrouping: format.grouping === undefined ? 'source' : nameOf(DIGIT_GROUPS, format.grouping) as TableDigitGrouping,
+  }, warnings);
+  return warnings.length > 0 ? { text, warning: warnings[0] } : { text };
+}
+
+/** The name in `names` of the character `character` */
+function nameOf(names: Record<string, string>, character: string): string {
+  return Object.keys(names).find(name => names[name] === character) ?? 'source';
 }
 
 /**
@@ -507,36 +604,104 @@ function plainValue(text: string): Value {
   return JSON_NUMBER_RE.test(text) ? { kind: 'number', text } : { kind: 'string', text };
 }
 
+/** A table's cell: the text it shows, which names a column or a row, and
+ *  its value */
+interface TableCell { text: string; value: Value }
+
+/** A table's row: the line it starts on, from 0, or -1 in a workbook, and
+ *  its cells by column, from 0 */
+interface TableRow { line: number; cells: Map<number, TableCell> }
+
+/** The most values one table gives by row and column, past which the rest
+ *  aren't read, with a warning */
+export const MAX_TABLE_VALUES = 1_000_000;
+
+/** A column's letters, as Excel writes them, from 0: A, B, ..., Z, AA */
+export function columnLetters(column: number): string {
+  let letters = '';
+  for (let c = column + 1; c > 0; c = Math.floor((c - 1) / 26)) letters = String.fromCharCode(65 + (c - 1) % 26) + letters;
+  return letters;
+}
+
 /**
- * The values of a CSV or TSV text, of delimiter `delimiter`: the first
- * row names the fields and the first column holds each row's key, so each
- * other cell gives `key.field`, as broom::tidy() output gives
- * `age.estimate`. With one value column, the row's key alone gives its
- * value too, as a `name,value` table gives `n`. A row with no key is
- * skipped. A cell's line is its row's first, counted from 0, past the line
- * ends inside quoted cells of the rows before it.
+ * A table's values by row and column, from its rows by number, from 0: the
+ * row `headerRow`, or its first, names the columns, and each row after it
+ * gives its cells as `key.column`, its key the text of its cell in column
+ * `keyColumn`. With one other column, the row's key alone gives its value
+ * too, as a `name,value` table gives `n`. A row with no key is skipped, as
+ * are the rows above the header. A column with no name is named by
+ * `blankName`. `sheet`, a workbook's sheet's name, makes each value's
+ * cell, as `Results!B2`. Each value costs one of `budget`, past which the
+ * rest aren't read, with `over` set.
  */
-export function flattenTable(text: string, delimiter: ',' | '\t'): FlatValues {
-  const rows = parseCsv(text.replace(/^\uFEFF/, ''), delimiter);
-  const [header = []] = rows;
-  const fields = header.map(name => name.trim());
+function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined, keyColumn: number, blankName: (column: number) => string,
+  budget: { left: number; over: boolean }, sheet?: string): [string, ValueTree][] {
+  const numbers = [...rows.keys()].sort((a, b) => a - b);
+  const header = headerRow ?? numbers[0];
+  const names = rows.get(header)?.cells;
+  if (!names) return [];
+  const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
+  // Each column to the header's last, a blank one named by blankName
+  const last = columns.length > 0 ? columns[columns.length - 1] : keyColumn;
+  const named: [number, string][] = [];
+  for (let c = keyColumn + 1; c <= last; c++) named.push([c, names.get(c)?.text.trim() || blankName(c)]);
   const entries: [string, ValueTree][] = [];
+  for (const r of numbers) {
+    if (r <= header) continue;
+    const row = rows.get(r)!;
+    const key = row.cells.get(keyColumn)?.text.trim() ?? '';
+    if (!key) continue;
+    const cells: [string, ValueTree][] = [];
+    for (const [c, name] of named) {
+      if (budget.left === 0) { budget.over = true; break; }
+      budget.left--;
+      const value = row.cells.get(c)?.value ?? { kind: 'missing' };
+      cells.push([name, { kind: 'leaf', value, line: row.line, ...(sheet !== undefined ? { cell: sheetCell(sheet, r, c) } : {}) }]);
+    }
+    if (named.length === 1 && cells.length === 1) entries.push([key, cells[0][1]]);
+    entries.push([key, { kind: 'object', entries: cells }]);
+    if (budget.over) break;
+  }
+  return entries;
+}
+
+/** A workbook cell's place, as Excel writes it in a formula: `Results!B2`,
+ *  the sheet's name in quotes where it isn't letters, digits and _ */
+function sheetCell(sheet: string, r: number, c: number): string {
+  const name = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) ? sheet : "'" + sheet.replace(/'/g, "''") + "'";
+  return name + '!' + columnLetters(c) + (r + 1);
+}
+
+/**
+ * The values of a CSV or TSV text, of delimiter `delimiter` (see
+ * tableEntries): the row `headerRow`, from 0, or the first, names the
+ * fields and the first column holds each row's key, so each other cell
+ * gives `key.field`, as broom::tidy() output gives `age.estimate`. Its
+ * cells by address too, as `B2`. A cell's line is its row's first,
+ * counted from 0, past the line ends inside quoted cells of the rows
+ * before it.
+ */
+export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
+  const parsed = parseCsv(text.replace(/^\uFEFF/, ''), delimiter);
+  const rows = new Map<number, TableRow>();
+  const cells = new Map<string, { value: Value; line: number }>();
   // The line each row starts on: one per row before it, and one per line
   // end inside its cells, which only a quoted cell holds
   let line = 0;
-  for (let r = 1; r < rows.length; r++) {
-    line += 1 + lineEndsIn(rows[r - 1]);
-    const row = rows[r];
-    const key = (row[0] ?? '').trim();
-    if (!key) continue;
-    const cells: [string, ValueTree][] = [];
-    for (let c = 1; c < fields.length; c++) {
-      cells.push([fields[c] || String(c), { kind: 'leaf', value: plainValue((row[c] ?? '').trim()), line }]);
-    }
-    if (fields.length === 2) entries.push([key, cells[0][1]]);
-    entries.push([key, { kind: 'object', entries: cells }]);
+  for (let r = 0; r < parsed.length; r++) {
+    if (r > 0) line += 1 + lineEndsIn(parsed[r - 1]);
+    const row: TableRow = { line, cells: new Map() };
+    parsed[r].forEach((cell, c) => {
+      const value = plainValue(cell.trim());
+      row.cells.set(c, { text: cell, value });
+      if (value.kind !== 'missing') cells.set(columnLetters(c) + (r + 1), { value, line });
+    });
+    rows.set(r, row);
   }
-  return flattenTree({ kind: 'object', entries });
+  const budget = { left: MAX_TABLE_VALUES, over: false };
+  const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow, 0, c => String(c), budget) });
+  if (budget.over) flat.warnings.push('The table gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
+  return { ...flat, cells };
 }
 
 /** How many line ends a row's cells hold, as \r\n, \r or \n */
@@ -544,6 +709,74 @@ function lineEndsIn(row: readonly string[]): number {
   let ends = 0;
   for (const cell of row) ends += cell.match(/\r\n?|\n/g)?.length ?? 0;
   return ends;
+}
+
+/** The .xlsx reader, of the bundle with SheetJS (see xlsx-parser.ts),
+ *  required the first time a document lists a workbook */
+const xlsxParser = (): typeof import('./xlsx-parser') => require('./xlsx-parser');
+
+/** A workbook's values as each header row reads them, by its bytes, which
+ *  a cached file's read gives again unchanged, so the preview reads a
+ *  workbook once, not on each keystroke */
+const workbookCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues>>();
+
+/**
+ * The values of an Excel workbook, `bytes`: each sheet's table (see
+ * tableEntries), its first column holding each row's key, the row
+ * `headerRow`, from 0, or its first, naming its columns, as
+ * `Results.age.estimate`, and its first sheet's also without the sheet's
+ * name, as `age.estimate`. A number shows as Excel shows it (see
+ * valueSheets). Its cells by address too, as `Results.B2`, and the first
+ * sheet's as `B2`.
+ */
+export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
+  const cached = workbookCache.get(bytes)?.get(headerRow);
+  if (cached) return cached;
+  let read: ReturnType<typeof import('./xlsx-parser').valueSheets>;
+  try {
+    read = xlsxParser().valueSheets(bytes);
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+  const budget = { left: MAX_TABLE_VALUES, over: false };
+  const entries: [string, ValueTree][] = [];
+  const cells = new Map<string, { value: Value; line: number; cell: string }>();
+  // The cells' keys lowercased, as readValues keeps them, of which the
+  // first sheet's gives one where two sheets' names give the same key
+  const seen = new Set<string>();
+  const keep = (key: string, cell: { value: Value; line: number; cell: string }) => {
+    if (seen.has(key.toLowerCase())) return;
+    seen.add(key.toLowerCase());
+    cells.set(key, cell);
+  };
+  let first: [string, ValueTree][] = [];
+  read.sheets.forEach((sheet, index) => {
+    const rows = new Map<number, TableRow>();
+    let keyColumn = Infinity;
+    for (const cell of sheet.cells) {
+      let row = rows.get(cell.r);
+      if (!row) rows.set(cell.r, row = { line: -1, cells: new Map() });
+      row.cells.set(cell.c, { text: cell.display, value: cell.value });
+      keyColumn = Math.min(keyColumn, cell.c);
+      const at = sheetCell(sheet.name, cell.r, cell.c);
+      const address = columnLetters(cell.c) + (cell.r + 1);
+      const sheetKey = keyName(sheet.name) + '.' + address;
+      keep(sheetKey, { value: cell.value, line: -1, cell: at });
+      if (index === 0) keep(address, { value: cell.value, line: -1, cell: at });
+    }
+    if (rows.size === 0) return;
+    const table = tableEntries(rows, headerRow, keyColumn, columnLetters, budget, sheet.name);
+    entries.push([sheet.name, { kind: 'object', entries: table }]);
+    if (index === 0) first = table;
+  });
+  const flat = flattenTree({ kind: 'object', entries: [...entries, ...first] });
+  if (read.truncated) flat.warnings.push('The workbook has more than ' + xlsxParser().MAX_VALUE_WORKBOOK_CELLS + ' cells, so the rest weren\'t read.');
+  if (budget.over) flat.warnings.push('The workbook gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
+  const result: FlatValues = { ...flat, cells };
+  let byHeader = workbookCache.get(bytes);
+  if (!byHeader) workbookCache.set(bytes, byHeader = new Map());
+  byHeader.set(headerRow, result);
+  return result;
 }
 
 /** The YAML reader, a bundle of its own (see yaml-values.ts), required the

@@ -1,0 +1,248 @@
+import { describe, expect, test } from 'bun:test';
+import * as XLSX from '@e965/xlsx';
+import JSZip from 'jszip';
+import { flattenTable, flattenWorkbook, readValues, shownValue, type ValueSet } from './values';
+import { valueSpanAt } from './inline-syntax';
+import { convertMdToDocx } from './md-to-docx';
+import { convertDocx } from './converter';
+import type { EmbedResolver } from './embed-preprocess';
+import { valueCompletions, valueHoverMarkdown, findValueProblems } from './lsp/value-language';
+import { scanValues } from './lsp/crossref-language';
+
+const DOC = '/paper/paper.md';
+
+function resolver(files: Record<string, string | Uint8Array>): EmbedResolver {
+  return {
+    readFile: path => {
+      const file = files[path];
+      return file === undefined ? null : typeof file === 'string' ? new TextEncoder().encode(file) : file;
+    },
+    resolveRelative: (base, relative) => base.slice(0, base.lastIndexOf('/') + 1) + relative,
+  };
+}
+
+/** A workbook of sheets, each of rows of cells, a cell a value or a value
+ *  with its number format */
+function workbook(sheets: Array<[name: string, rows: Array<Array<string | number | boolean | null | [number, string]>>]>): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  for (const [name, rows] of sheets) {
+    const ws = XLSX.utils.aoa_to_sheet(rows.map(row => row.map(cell => Array.isArray(cell) ? cell[0] : cell)));
+    rows.forEach((row, r) => row.forEach((cell, c) => {
+      if (Array.isArray(cell)) ws[XLSX.utils.encode_cell({ r, c })].z = cell[1];
+    }));
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  }
+  return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+}
+
+const RESULTS = workbook([
+  ['Results', [
+    ['Table 1. Model results'],
+    ['term', 'estimate', 'share', 'p'],
+    ['age', [41.237, '0.0'], [0.41237, '0.0%'], [0.0004, '0.000']],
+    ['income', [1234567.891, '#,##0.00'], [0.05, '0%'], 0.333333333333],
+    ['(Intercept)', [-2.5, '0.00'], null, 'n/a'],
+  ]],
+  ['Table 2', [
+    ['Table 2. Sample'],
+    ['group', 'n'],
+    ['women', 1250],
+    ['men', [1190, '#,##0']],
+  ]],
+]);
+
+function excelSet(front: string, files: Record<string, string | Uint8Array> = {}): ValueSet {
+  return readValues('---\n' + front + '\n---\n', DOC, resolver({ '/paper/results.xlsx': RESULTS, ...files }));
+}
+
+describe('Excel values', () => {
+  const set = excelSet('values: results.xlsx header-row=2');
+
+  test.each([
+    ['age.estimate', {}, '41.2'],
+    ['age.share', {}, '41.2%'],
+    ['age.p', {}, '0.000'],
+    ['income.estimate', {}, '1,234,567.89'],
+    ['income.share', {}, '5%'],
+    ['_Intercept_.estimate', {}, '-2.50'],
+    ['_Intercept_.p', {}, 'n/a'],
+    ['Results.age.estimate', {}, '41.2'],
+    ['Table_2.women.n', {}, '1250'],
+    ['Table_2.men.n', {}, '1,190'],
+    ['Table_2.men', {}, '1,190'],
+  ])('shows %s as Excel shows it', (key, options, shown) => {
+    expect(shownValue(set, key, options).text).toBe(shown);
+  });
+
+  test.each([
+    ['age.estimate', { digits: '2' }, '41.24'],
+    ['age.share', { digits: '2' }, '41.24%'],
+    ['age.share', { digits: '0' }, '41%'],
+    ['income.estimate', { digits: '0' }, '1,234,568'],
+    ['age.p', { digits: '4' }, '0.0004'],
+  ])('rounds %s again from its value with %p', (key, options, shown) => {
+    expect(shownValue(set, key, options).text).toBe(shown);
+  });
+
+  test('value-digits overrides the digits Excel shows, and digits=source restores them', () => {
+    const rounded = excelSet('values: results.xlsx header-row=2\nvalue-digits: 3');
+    expect(shownValue(rounded, 'age.estimate', {}).text).toBe('41.237');
+    expect(shownValue(rounded, 'age.share', {}).text).toBe('41.237%');
+    expect(shownValue(rounded, 'age.estimate', { digits: 'source' }).text).toBe('41.2');
+  });
+
+  test('the decimal mark and grouping apply to what Excel shows', () => {
+    const comma = excelSet('values: results.xlsx header-row=2\nvalue-decimal-mark: comma\nvalue-digit-grouping: period');
+    expect(shownValue(comma, 'age.estimate', {}).text).toBe('41,2');
+    expect(shownValue(comma, 'income.estimate', {}).text).toBe('1.234.567,89');
+  });
+
+  test('reads cells by address, in the first sheet without its name, without regard to case', () => {
+    expect(shownValue(set, 'B3', {}, 'cell').text).toBe('41.2');
+    expect(shownValue(set, 'c3', {}, 'cell').text).toBe('41.2%');
+    expect(shownValue(set, 'results.b3', {}, 'cell').text).toBe('41.2');
+    expect(shownValue(set, 'Table_2.B4', {}, 'cell').text).toBe('1,190');
+    expect(shownValue(set, 'A1', {}, 'cell').text).toBe('Table 1. Model results');
+    expect(shownValue(set, 'B3', { digits: '3' }, 'cell').text).toBe('41.237');
+    expect(shownValue(set, 'C5', {}, 'cell')).toEqual({});
+    expect(shownValue(set, 'B3', {}).text).toBeUndefined();
+  });
+
+  test('without header-row, the first row names the columns', () => {
+    const top = excelSet('values: results.xlsx');
+    expect(top.values.size).toBe(0);
+    expect(shownValue(top, 'B3', {}, 'cell').text).toBe('41.2');
+  });
+
+  test('a prefix goes before a cell\'s key too', () => {
+    const prefixed = excelSet('values: results.xlsx prefix=m1 header-row=2');
+    expect(shownValue(prefixed, 'm1.age.estimate', {}).text).toBe('41.2');
+    expect(shownValue(prefixed, 'm1.B3', {}, 'cell').text).toBe('41.2');
+    expect(shownValue(prefixed, 'm1.Table_2.B4', {}, 'cell').text).toBe('1,190');
+  });
+
+  test('a value\'s source is its cell, which has no line', () => {
+    expect(set.sources.get('age.estimate')).toEqual({ file: '/paper/results.xlsx', line: -1, cell: 'Results!B3' });
+    expect(set.sources.get('Table_2.men.n')).toEqual({ file: '/paper/results.xlsx', line: -1, cell: "'Table 2'!B4" });
+    expect(set.cells.get('b3')?.source).toEqual({ file: '/paper/results.xlsx', line: -1, cell: 'Results!B3' });
+    expect(set.warnings).toEqual([]);
+  });
+
+  test('shows a date, a yes/no and an error as Excel shows them, as text', () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([['k', 'v'], ['when', 45658], ['ok', true], ['bad', 0]]);
+    ws.B2.z = 'yyyy-mm-dd';
+    ws.B4 = { t: 'e', v: 0x2a, w: '#N/A' };
+    XLSX.utils.book_append_sheet(wb, ws, 'S');
+    const misc = readValues('---\nvalues: m.xlsx\n---\n', DOC, resolver({ '/paper/m.xlsx': new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })) }));
+    expect(['when.v', 'ok.v', 'bad.v'].map(key => misc.values.get(key))).toEqual([
+      { kind: 'string', text: '2025-01-01' }, { kind: 'string', text: 'TRUE' }, { kind: 'string', text: '#N/A' },
+    ]);
+    expect(shownValue(misc, 'when.v', { digits: '2' }).warning).toBe('`when.v` is text, so `digits=2` doesn\'t apply.');
+  });
+
+  test('warns of a workbook it can\'t read', () => {
+    const bad = excelSet('values: bad.xlsx', { '/paper/bad.xlsx': 'not a workbook' });
+    expect(bad.warnings.length).toBe(1);
+    expect(bad.warnings[0]).toStartWith('Values file bad.xlsx isn\'t valid Excel');
+  });
+});
+
+describe('header-row', () => {
+  test('names a CSV table\'s columns from the row it gives, with lines as the file has them', () => {
+    const read = flattenTable('Table 1\nterm,est\nage,1.2\n', ',', 1);
+    expect([...read.values].map(([key, { value, line }]) => [key, value.kind === 'missing' ? null : value.text, line]))
+      .toEqual([['age', '1.2', 2], ['age.est', '1.2', 2]]);
+    expect(read.cells?.get('B3')).toEqual({ value: { kind: 'number', text: '1.2' }, line: 2 });
+    expect(read.cells?.get('A1')).toEqual({ value: { kind: 'string', text: 'Table 1' }, line: 0 });
+  });
+
+  test('reads a CSV file\'s cells with {{< cell >}}', () => {
+    const set = readValues('---\nvalues: m.csv header-row=2\n---\n', DOC, resolver({ '/paper/m.csv': 'Table 1\nterm,est\nage,1.25\n' }));
+    expect(shownValue(set, 'age.est', {}).text).toBe('1.25');
+    expect(shownValue(set, 'b3', { digits: '1' }, 'cell').text).toBe('1.3');
+  });
+
+  test('warns where it isn\'t a row number or the file isn\'t a table', () => {
+    const set = readValues('---\nvalues: [m.csv header-row=x, v.json header-row=2]\n---\n', DOC, resolver({ '/paper/m.csv': 'a,b\nc,1\n', '/paper/v.json': '{"n": 1}' }));
+    expect(set.warnings).toEqual([
+      'Values file m.csv: header-row=x isn\'t a row number, so its first row names its columns.',
+      'Values file v.json isn\'t a table, so header-row= doesn\'t apply.',
+    ]);
+    expect(shownValue(set, 'c.b', {}).text).toBe('1');
+    expect(shownValue(set, 'n', {}).text).toBe('1');
+  });
+
+  test('warns once where two files without a prefix give cells of the same addresses', () => {
+    const set = readValues('---\nvalues: [a.csv, b.csv]\n---\n', DOC, resolver({ '/paper/a.csv': 'x,y\nr,1\n', '/paper/b.csv': 'x,z\ns,2\n' }));
+    expect(shownValue(set, 'B2', {}, 'cell').text).toBe('1');
+    expect(set.warnings).toEqual(['Cells of b.csv have the addresses of cells of /paper/a.csv, which are used; give one of them a prefix=.']);
+  });
+});
+
+describe('the cell shortcode', () => {
+  test.each([
+    ['{{< cell B2 >}}', 'B2', {}],
+    ['{{< cell Results.b2 digits=1 >}}', 'Results.b2', { digits: '1' }],
+  ])('reads %s', (src, key, options) => {
+    expect(valueSpanAt(src, 0)).toEqual({ shortcode: 'cell', key, options, end: src.length });
+  });
+
+  test.each(['{{< cells B2 >}}', '{{< cellB2 >}}', '{{< cel B2 >}}'])('reads no shortcode in %s', src => {
+    expect(valueSpanAt(src, 0)).toBeUndefined();
+  });
+});
+
+describe('Excel values in Word', () => {
+  const FRONT = '---\nvalues: results.xlsx header-row=2\n---\n\n';
+  const files = resolver({ '/paper/results.xlsx': RESULTS });
+
+  test('exports what Excel shows and imports the shortcodes back', async () => {
+    const body = 'Age {{< var age.estimate >}}, share {{< var age.share digits=2 >}}, cell {{< cell Table_2.B4 >}}.';
+    const { docx } = await convertMdToDocx(FRONT + body + '\n', { documentPath: DOC, embedResolver: files });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml).toContain('41.2<');
+    expect(xml).toContain('41.24%');
+    expect(xml).toContain('1,190');
+    expect((await convertDocx(docx)).markdown).toBe(FRONT + body + '\n');
+  });
+});
+
+describe('Excel values in the editor', () => {
+  const text = '---\nvalues: results.xlsx header-row=2\n---\n\nShare {{< cell c3 >}} and {{< cell Z9 >}}.\n';
+  const set = readValues(text, DOC, resolver({ '/paper/results.xlsx': RESULTS }));
+
+  test('completes cells by address without regard to case', () => {
+    expect(valueCompletions(set, 'table_2.b', 'cell').items.map(item => [item.key, item.shown, item.where]))
+      .toEqual([['Table_2.B2', 'n', "results.xlsx, 'Table 2'!B2"], ['Table_2.B3', '1250', "results.xlsx, 'Table 2'!B3"], ['Table_2.B4', '1,190', "results.xlsx, 'Table 2'!B4"]]);
+  });
+
+  test('hovers with the cell a value comes from', () => {
+    const [usage] = scanValues(text);
+    expect(usage).toMatchObject({ shortcode: 'cell', key: 'c3' });
+    expect(valueHoverMarkdown(set, usage)).toBe('**41\\.2%**\n\n`c3` from results\\.xlsx, Results\\!C3');
+  });
+
+  test('warns of a cell no file gives', () => {
+    expect(findValueProblems(text, set, scanValues(text), true).map(problem => problem.message))
+      .toEqual(['Cell `Z9` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.']);
+  });
+});
+
+describe('Excel values in the preview', () => {
+  test('shows what Excel shows, with the cell it comes from on hover', async () => {
+    const { createMarkdownItWithPlugin } = await import('./test-helpers');
+    const md = createMarkdownItWithPlugin('github');
+    md.manuscriptEmbedResolver = resolver({ '/paper/results.xlsx': RESULTS });
+    const text = '---\nvalues: results.xlsx header-row=2\n---\n\nShare {{< var age.share >}}, n {{< cell table_2.b4 >}}, gone {{< cell Q1 >}}.\n';
+    const html = md.render(text, { currentDocument: DOC });
+    expect(html).toContain('<span class="manuscript-markdown-value" title="age.share — results.xlsx, Results!C3">41.2%</span>');
+    expect(html).toContain('<span class="manuscript-markdown-value" title="table_2.b4 — results.xlsx, \'Table 2\'!B4">1,190</span>');
+    expect(html).toContain('title="Cell Q1 isn\'t in any file frontmatter `values:` lists"');
+  });
+
+  test('reads a workbook\'s bytes once, as the file cache gives them again unchanged on each render', () => {
+    expect(flattenWorkbook(RESULTS, 1)).toBe(flattenWorkbook(RESULTS, 1));
+    expect(flattenWorkbook(RESULTS)).not.toBe(flattenWorkbook(RESULTS, 1));
+  });
+});

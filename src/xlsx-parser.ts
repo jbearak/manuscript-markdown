@@ -4,6 +4,7 @@ import * as XLSX from '@e965/xlsx';
 import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
+import type { Value } from './values';
 
 export interface XlsxParseOptions {
   sheet?: string;   // sheet name or 1-based index
@@ -352,3 +353,59 @@ function resolveRange(wb: XLSX.WorkBook, ws: XLSX.WorkSheet, index: () => Return
 
   throw new Error('Named range "' + range + '" not found in workbook');
 }
+
+/** A workbook cell as a values file gives it (see values.ts): its row and
+ *  column, from 0, the text Excel shows, and its value */
+export interface ValueSheetCell { r: number; c: number; display: string; value: Value }
+
+/** A sheet's cells that hold something, in row then column order */
+export interface ValueSheet { name: string; cells: ValueSheetCell[] }
+
+/**
+ * The sheets of a workbook used as a values file, in its order, each with
+ * its cells that hold something, read from the cells SheetJS gives, not
+ * the sheet's range, which one far cell makes large. A number in a
+ * number, percent, scientific or currency format is a number, with the
+ * text Excel shows, its value and its format, so values.ts can show it as
+ * Excel does or round it again (see formatTypedCell); any other cell,
+ * a date, a boolean or an error as #N/A among them, is the text Excel
+ * shows. Past MAX_VALUE_WORKBOOK_CELLS cells, the rest aren't read, with
+ * `truncated` set.
+ */
+export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated: boolean } {
+  // A workbook is a zip archive, without which SheetJS would read text as
+  // a sheet of its own
+  if (!(data[0] === 0x50 && data[1] === 0x4b)) throw new Error('It isn\'t an .xlsx workbook.');
+  const wb = readWorkbook(data, { cellNF: true, cellDates: false });
+  const sheets: ValueSheet[] = [];
+  let left = MAX_VALUE_WORKBOOK_CELLS;
+  let truncated = false;
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    const cells: ValueSheetCell[] = [];
+    for (const ref of Object.keys(ws ?? {})) {
+      if (ref[0] === '!') continue;
+      const cell = ws[ref] as XLSX.CellObject | undefined;
+      if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
+      if (left === 0) { truncated = true; break; }
+      const display = cell.w ?? XLSX.utils.format_cell(cell) ?? String(cell.v ?? '');
+      if (!display.trim()) continue;
+      const { r, c } = XLSX.utils.decode_cell(ref);
+      if (r < 0 || c < 0 || r > MAX_XLSX_ROW || c > MAX_XLSX_COL) continue;
+      left--;
+      const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
+      const kind = classifyXlsxCellKind(cell, display, sourceFormat);
+      const value: Value = typeof cell.v === 'number' && Number.isFinite(cell.v) && (kind === 'number' || kind === 'percent' || kind === 'scientific' || kind === 'currency')
+        ? { kind: 'number', text: display.trim(), excel: { raw: cell.v, kind, ...(sourceFormat ? { sourceFormat } : {}) } }
+        : { kind: 'string', text: display.trim() };
+      cells.push({ r, c, display: display.trim(), value });
+    }
+    cells.sort((a, b) => a.r - b.r || a.c - b.c);
+    sheets.push({ name, cells });
+    if (truncated) break;
+  }
+  return { sheets, truncated };
+}
+
+/** The most cells of a workbook read as values, all its sheets together */
+export const MAX_VALUE_WORKBOOK_CELLS = 1_000_000;

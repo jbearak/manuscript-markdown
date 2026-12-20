@@ -352,7 +352,7 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   return output + text.slice(cursor);
 }
 
-function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
+export function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: string, format: TableNumberFormat, warnings: string[]): string {
   const raw = sourceMeta?.rawValue;
   const kind = sourceMeta?.kind;
   if (raw === undefined || !kind) return formatTextCell(display, format, warnings);

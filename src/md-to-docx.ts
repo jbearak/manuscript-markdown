@@ -1348,8 +1348,8 @@ const MAX_VALUE_FIELD_TEXT = 64 * 1_048_576;
  * its instruction w:delInstrText, as a deleted REF field's.
  */
 function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = false): string {
-  const { src, key, options } = run.value!;
-  const { text, warning } = shownValue(state.values, key, options);
+  const { src, shortcode, key, options } = run.value!;
+  const { text, warning } = shownValue(state.values, key, options, shortcode);
   const shown = text ?? src;
   const warned = state.valueWarnings ??= new Set();
   const warn = (message: string) => { if (!warned.has(message)) { warned.add(message); state.warnings.push(message); } };
@@ -2661,7 +2661,7 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   if (runs.some(run => run.value)) {
     runs = runs.map(run => {
       if (!run.value) return run;
-      const { text } = shownValue(state.values, run.value.key, run.value.options);
+      const { text } = shownValue(state.values, run.value.key, run.value.options, run.value.shortcode);
       const rest = { ...run, text: text ?? run.value.src };
       delete rest.value;
       return rest;
