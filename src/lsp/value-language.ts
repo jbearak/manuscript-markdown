@@ -1,4 +1,5 @@
-// The editor's view of values' shortcodes, {{< var key >}}: the keys to
+// The editor's view of values' shortcodes, {{< var key >}} and
+// {{< cell Sheet.B2 >}}: the keys to
 // complete, what a shortcode shows on hover, where its key is defined, and
 // the problems export would warn of. What a key shows and each warning's
 // text come from values.ts, as the preview and export read them; where a
@@ -7,7 +8,8 @@
 // suggest policy (auto-suggest.ts) loads with the extension and asks it on
 // each keystroke.
 import { frontmatterRange } from '../frontmatter';
-import { shownValue, valueFilesOf, type ValueSet } from '../values';
+import { shownValue, valueFilesOf, valueOf, valueSourceOf, type ValueSet } from '../values';
+import type { ValueShortcode } from '../inline-syntax';
 import type { ValueUsage } from './crossref-language';
 
 /** The most keys one completion lists, filtered by what's typed, so a large
@@ -15,10 +17,11 @@ import type { ValueUsage } from './crossref-language';
  *  is incomplete, and VS Code asks again as more is typed */
 export const MAX_VALUE_COMPLETIONS = 500;
 
-/** Where a key completes at `offset`: after `{{<`, `var` and a space on
- *  its line, and what's typed of the key so far, `prefix`, from
- *  `replaceStart` */
+/** Where a key completes at `offset`: after `{{<`, `var` or `cell`
+ *  (`shortcode`) and a space on its line, and what's typed of the key so
+ *  far, `prefix`, from `replaceStart` */
 export interface ValueCompletionContext {
+	shortcode: ValueShortcode;
 	replaceStart: number;
 	prefix: string;
 }
@@ -26,7 +29,7 @@ export interface ValueCompletionContext {
 // A shortcode's start to a key typed so far at the end of the text before
 // the cursor, on one line, as valueSpanAt reads keys (letters, digits,
 // _ . -) and the spaces or tabs between
-const VALUE_COMPLETION_RE = /\{\{<[ \t]*var[ \t]+([A-Za-z0-9_.-]*)$/;
+const VALUE_COMPLETION_RE = /\{\{<[ \t]*(var|cell)[ \t]+([A-Za-z0-9_.-]*)$/;
 
 /** The most characters before the cursor read for a completion's context,
  *  as a key and the shortcode's start before it are on its line */
@@ -38,7 +41,7 @@ export function getValueCompletionContext(text: string, offset: number): ValueCo
 	const before = text.slice(Math.max(lineStart, offset - MAX_CONTEXT), offset);
 	const match = VALUE_COMPLETION_RE.exec(before);
 	if (!match) return undefined;
-	return { replaceStart: offset - match[1].length, prefix: match[1] };
+	return { shortcode: match[1] as ValueShortcode, replaceStart: offset - match[2].length, prefix: match[2] };
 }
 
 /** A key to complete, with what it shows and where its file gives it */
@@ -51,20 +54,26 @@ export interface ValueCompletion {
 }
 
 /** The keys of `set` that start with `prefix`, in their files' order, at
- *  most MAX_VALUE_COMPLETIONS, and whether there were more */
-export function valueCompletions(set: ValueSet, prefix: string): { items: ValueCompletion[]; incomplete: boolean } {
+ *  most MAX_VALUE_COMPLETIONS, and whether there were more: a `cell`
+ *  shortcode's cells, by address, without regard to case, as Excel reads
+ *  them, or a `var` shortcode's keys */
+export function valueCompletions(set: ValueSet, prefix: string, shortcode: ValueShortcode = 'var'): { items: ValueCompletion[]; incomplete: boolean } {
 	const items: ValueCompletion[] = [];
-	for (const key of set.values.keys()) {
-		if (!key.startsWith(prefix)) continue;
+	const lower = prefix.toLowerCase();
+	const keys = shortcode === 'cell' ? (function* () { for (const cell of set.cells.values()) yield cell.key; })() : set.values.keys();
+	for (const key of keys) {
+		if (shortcode === 'cell' ? !key.toLowerCase().startsWith(lower) : !key.startsWith(prefix)) continue;
 		if (items.length === MAX_VALUE_COMPLETIONS) return { items, incomplete: true };
-		items.push({ key, shown: shownValue(set, key, {}).text, where: whereOf(set, key) });
+		items.push({ key, shown: shownValue(set, key, {}, shortcode).text, where: whereOf(set, key, shortcode) });
 	}
 	return { items, incomplete: false };
 }
 
-function whereOf(set: ValueSet, key: string): string | undefined {
-	const source = set.sources.get(key);
-	return source && fileName(source.file) + ':' + (source.line + 1);
+/** Where a key's value comes from: its file's name and line, from 1, or
+ *  a workbook's and its cell */
+function whereOf(set: ValueSet, key: string, shortcode: ValueShortcode): string | undefined {
+	const source = valueSourceOf(set, key, shortcode);
+	return source && fileName(source.file) + (source.cell ? ', ' + source.cell : ':' + (source.line + 1));
 }
 
 function fileName(path: string): string {
@@ -80,20 +89,21 @@ export function valueUsageAt(usages: readonly ValueUsage[], offset: number): Val
 /** A hover's Markdown for `usage`: what it shows, or why it shows its
  *  shortcode, and the file and line its key comes from */
 export function valueHoverMarkdown(set: ValueSet, usage: ValueUsage): string {
-	const { text, warning } = shownValue(set, usage.key, usage.options);
+	const { text, warning } = shownValue(set, usage.key, usage.options, usage.shortcode);
 	const lines: string[] = [];
 	if (text !== undefined) lines.push('**' + escapeMarkdown(text === '' ? '(empty text)' : text) + '**');
-	const message = warning ?? (text === undefined ? missingMessage(set, usage.key) : undefined);
+	const message = warning ?? (text === undefined ? missingMessage(set, usage.key, usage.shortcode) : undefined);
 	if (message) lines.push(message);
-	const where = whereOf(set, usage.key);
+	const where = whereOf(set, usage.key, usage.shortcode);
 	if (where) lines.push('`' + usage.key + '` from ' + escapeMarkdown(where));
 	return lines.join('\n\n');
 }
 
-function missingMessage(set: ValueSet, key: string): string {
-	return set.values.has(key)
-		? 'Value `' + key + '` is empty in its file, so it shows its shortcode.'
-		: 'Value `' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.';
+function missingMessage(set: ValueSet, key: string, shortcode: ValueShortcode): string {
+	const what = shortcode === 'cell' ? 'Cell `' : 'Value `';
+	return valueOf(set, key, shortcode)
+		? what + key + '` is empty in its file, so it shows its shortcode.'
+		: what + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.';
 }
 
 function escapeMarkdown(text: string): string {
@@ -123,8 +133,8 @@ export function findValueProblems(text: string, set: ValueSet, usages: readonly 
 	const problems: ValueProblem[] = [];
 	if (listed) {
 		for (const usage of usages) {
-			const { text: shown, warning } = shownValue(set, usage.key, usage.options);
-			const message = warning ?? (shown === undefined ? missingMessage(set, usage.key) : undefined);
+			const { text: shown, warning } = shownValue(set, usage.key, usage.options, usage.shortcode);
+			const message = warning ?? (shown === undefined ? missingMessage(set, usage.key, usage.shortcode) : undefined);
 			if (message) problems.push({ start: usage.start, end: usage.end, message, severity: 'warning' });
 		}
 	}

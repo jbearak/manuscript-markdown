@@ -46,12 +46,13 @@ describe('scanValues', () => {
 
 describe('getValueCompletionContext', () => {
 	test.each([
-		['{{< var ', ''],
-		['{{< var m1.', 'm1.'],
-		['A {{<var\tm1.ag', 'm1.ag'],
-	])('completes after %p', (before, prefix) => {
+		['{{< var ', '', 'var'],
+		['{{< var m1.', 'm1.', 'var'],
+		['A {{<var\tm1.ag', 'm1.ag', 'var'],
+		['{{< cell Results.b', 'Results.b', 'cell'],
+	])('completes after %p', (before, prefix, shortcode) => {
 		const text = before + ' >}}';
-		expect(getValueCompletionContext(text, before.length)).toEqual({ replaceStart: before.length - prefix.length, prefix });
+		expect(getValueCompletionContext(text, before.length)).toEqual({ shortcode, replaceStart: before.length - prefix.length, prefix });
 	});
 
 	test.each(['{{< var m1 ', '{{< meta x', 'var m1', '{{< var\nm1'])('doesn\'t complete after %p', before => {

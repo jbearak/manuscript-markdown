@@ -19,6 +19,7 @@ import { deLazifyBlockquotesWithLines } from '../block-preprocess';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
 import { maskFrontmatter } from '../frontmatter';
 import { CROSS_REF_AFTER_RE, crossRefLabel } from '../citation-syntax';
+import type { ValueShortcode } from '../inline-syntax';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from '../math-delimiters';
 import { LruCache } from '../lru-cache';
 import { normalizeNewlines } from '../newlines';
@@ -490,9 +491,11 @@ export function scanCrossRefs(text: string): CrossRefUsage[] {
 	}).sort((a, b) => a.start - b.start);
 }
 
-/** A value's shortcode, as `{{< var m1.age digits=2 >}}`, from its first {
- *  to past its last }, with its key and options */
+/** A value's shortcode, as `{{< var m1.age digits=2 >}}` or
+ *  `{{< cell Results.B2 >}}`, from its first { to past its last }, with
+ *  which of the two it is, its key and options */
 export interface ValueUsage {
+	shortcode: ValueShortcode;
 	key: string;
 	options: Record<string, string>;
 	start: number;
@@ -501,10 +504,12 @@ export interface ValueUsage {
 
 /** The values' shortcodes among `tokens`, in order, but not in an image's
  *  alt text, which is text (see the preview's alt text) */
-function parsedValues(tokens: Token[] | null, out: Array<ParsedCrossRef & { options: Record<string, string> }>): Array<ParsedCrossRef & { options: Record<string, string> }> {
+type ParsedValue = ParsedCrossRef & { options: Record<string, string>; shortcode: ValueShortcode };
+
+function parsedValues(tokens: Token[] | null, out: ParsedValue[]): ParsedValue[] {
 	for (const token of tokens ?? []) {
 		if (token.type === 'manuscript_value' && typeof token.meta?.key === 'string') {
-			out.push({ key: token.meta.key, options: token.meta.options ?? {}, form: 'literal', source: token.content, offset: typeof token.meta.offset === 'number' ? token.meta.offset : undefined });
+			out.push({ shortcode: token.meta.shortcode === 'cell' ? 'cell' : 'var', key: token.meta.key, options: token.meta.options ?? {}, form: 'literal', source: token.content, offset: typeof token.meta.offset === 'number' ? token.meta.offset : undefined });
 		}
 		if (token.type !== 'image') parsedValues(token.children, out);
 	}
@@ -518,8 +523,9 @@ export function scanValues(text: string): ValueUsage[] {
 	// None without a shortcode's start, which saves the parse
 	if (!text.includes('{{<')) return [];
 	return locateParsed(text, children => parsedValues(children, [])).map(({ ref, start, end }) => ({
+		shortcode: (ref as ParsedValue).shortcode,
 		key: ref.key,
-		options: (ref as ParsedCrossRef & { options: Record<string, string> }).options,
+		options: (ref as ParsedValue).options,
 		start,
 		end,
 	})).sort((a, b) => a.start - b.start);

@@ -29,7 +29,7 @@ describe('valueSpanAt', () => {
     ['{{< var m1.age digits=2 >}}', 'm1.age', { digits: '2' }],
     ['{{< var x>}}', 'x', {}],
   ])('reads %s', (src, key, options) => {
-    expect(valueSpanAt(src, 0)).toEqual({ key, options, end: src.length });
+    expect(valueSpanAt(src, 0)).toEqual({ shortcode: 'var', key, options, end: src.length });
   });
 
   test.each([
@@ -157,7 +157,7 @@ describe('readValues', () => {
     expect(set.warnings).toEqual([
       'Values file gone.json couldn\'t be read.',
       'Values file bad.json isn\'t valid JSON: Expected a string at line 1',
-      'Values file t.txt isn\'t JSON, YAML, CSV or TSV, by its extension, so it wasn\'t read.',
+      'Values file t.txt isn\'t JSON, YAML, CSV, TSV or Excel (.xlsx), by its extension, so it wasn\'t read.',
     ]);
   });
 });

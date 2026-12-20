@@ -42,7 +42,7 @@ import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type 
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange, valueSpanAt } from '../inline-syntax';
-import { readValues, shownValue, type ValueSet } from '../values';
+import { readValues, shownValue, valueOf, valueSourceOf, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
@@ -1343,13 +1343,14 @@ function valueRule(state: StateInline, silent: boolean): boolean {
     // What it shows, read here, from the parse's environment, as the host
     // renders with another (see manuscript_markdown_preprocess)
     const values = (state.env as PreviewEnvironment | undefined)?.values;
-    const { text } = shownValue(values, span.key, span.options);
-    const source = values?.sources.get(span.key);
+    const { text } = shownValue(values, span.key, span.options, span.shortcode);
+    const source = valueSourceOf(values, span.key, span.shortcode);
+    const what = span.shortcode === 'cell' ? 'Cell ' : 'Value ';
     token.meta = {
-      key: span.key, options: span.options, offset: inlineSourceOffset(state, start), shown: text,
+      shortcode: span.shortcode, key: span.key, options: span.options, offset: inlineSourceOffset(state, start), shown: text,
       title: text === undefined
-        ? 'Value ' + span.key + ' ' + (values?.values.has(span.key) ? 'is empty in its file' : 'isn\'t in any file frontmatter `values:` lists')
-        : span.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + ':' + (source.line + 1) : ''),
+        ? what + span.key + ' ' + (valueOf(values, span.key, span.shortcode) ? 'is empty in its file' : 'isn\'t in any file frontmatter `values:` lists')
+        : span.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + (source.cell ? ', ' + source.cell : ':' + (source.line + 1)) : ''),
     };
   }
   state.pos = span.end;
