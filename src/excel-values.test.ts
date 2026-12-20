@@ -373,6 +373,10 @@ describe('excelText', () => {
     [12345, '##0.0E+0', { digits: '2' }, '12.35E+3'],
     [0.145, '0.00%', { digits: '15' }, '14.500000000000000%'],
     [1e24, '#,##0.00', {}, '1,000,000,000,000,000,000,000,000.00'],
+    [12345, '# ##0.00', {}, '12 345.00'],
+    [1234567890123.456, '#,##0.000', { digits: '5' }, '1,234,567,890,123.46000'],
+    [0.1234, '0.00E+00%', {}, '1.23E+01%'],
+    [0, '0.00E+00', { digits: '0' }, '0E+00'],
   ])('writes %p in %s with %p as %s', (raw, format, options, shown) => {
     const front = format === '#.0000' ? 'value-decimal-mark: comma\nvalue-digit-grouping: period\n' : '';
     expect(one(raw, format, front, options as Record<string, string>).text).toBe(shown);

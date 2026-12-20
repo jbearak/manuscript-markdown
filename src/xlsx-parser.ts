@@ -463,7 +463,9 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   // number's mantissa, as Excel rounds, where SheetJS rounds the binary number
   let fixed: string | undefined;
   let scaled: { mantissa: string; exponent: number } | undefined;
-  if (digits !== undefined && value !== 0) {
+  if (digits !== undefined && scientific && value === 0) {
+    scaled = { mantissa: roundedDecimal('0', digits), exponent: 0 };
+  } else if (digits !== undefined && value !== 0) {
     if (scientific) {
       // The exponent as Excel picks it: with k places before the point, a
       // multiple of k where they're #, as ##0.0E+0 shows 1.6E+3 as 1.6E+3,
@@ -472,13 +474,16 @@ export function excelText(raw: number, format: string | undefined, options: Exce
       const engineering = section.some(token => token.type === 'place' && token.text !== '0' && section.indexOf(token) < section.findIndex(t => t.type === 'point' || t.type === 'exponent'));
       const step = engineering ? places : 1;
       const exponentOf = (magnitude: number) => engineering ? Math.floor(magnitude / step) * step : magnitude - (places - 1);
-      let shift = exponentOf(Math.floor(Math.log10(Math.abs(value))));
-      let mantissa = roundedDecimal(Number((value / 10 ** shift).toPrecision(15)).toString(), digits);
+      // In the units shown, as 0.00E+00% shows 0.1234 as 1.23E+01%
+      const scale = scaleOf(section);
+      const shown = value * scale;
+      let shift = exponentOf(Math.floor(Math.log10(Math.abs(shown))));
+      let mantissa = roundedDecimal(Number((shown / 10 ** shift).toPrecision(15)).toString(), digits);
       if (Math.abs(Number(mantissa)) >= 10 ** (engineering ? step : places)) {
         shift += step;
-        mantissa = roundedDecimal(Number((value / 10 ** shift).toPrecision(15)).toString(), digits);
+        mantissa = roundedDecimal(Number((shown / 10 ** shift).toPrecision(15)).toString(), digits);
       }
-      value = Number(mantissa + 'e' + shift);
+      value = Number(mantissa + 'e' + shift) / scale;
       scaled = { mantissa: mantissa.replace(/^-/, ''), exponent: shift };
     } else {
       const scale = scaleOf(section);
@@ -501,10 +506,12 @@ export function excelText(raw: number, format: string | undefined, options: Exce
     return undefined;
   }
   // The number's digits from the decimal rounded, where its places after
-  // the point are all 0, as a binary number past 15 digits can't hold them,
+  // the point are all 0 and it has more than 15 significant digits, which a
+  // binary number can't hold, and SheetJS writes it as one run of digits,
+  // points and commas, not as # ##0.00 writes 12 345,
   // and SheetJS writes one past its range with JavaScript's exponent, as
   // 1e-8.00000000; or where it writes that exponent anyway
-  if (fixed !== undefined && (allZeroDecimals(section) || /\de,?[+-]?\d/.test(out))) {
+  if (fixed !== undefined && ((allZeroDecimals(section) && significantDigits(fixed) > 15 && (out.match(/\d[\d.,]*/g) ?? []).length === 1) || /\de,?[+-]?\d/.test(out))) {
     const digitsText = fixed.startsWith('-') ? fixed.slice(1) : fixed;
     out = out.replace(/\d[\d.,]*(?:e,?[+-]?\d+(?:\.\d*)?)?|\.\d+/, run => digitsText.replace(/^(\d+)/, integer => run.includes(',') ? grouped(integer, ',') : integer));
   }
@@ -538,6 +545,11 @@ export function excelText(raw: number, format: string | undefined, options: Exce
     }
   }
   return out.replace(/[\uE000-\uF8FF]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c).trim();
+}
+
+/** How many significant digits a decimal's text has */
+function significantDigits(text: string): number {
+  return text.replace(/[^\d]/g, '').replace(/^0+/, '').length;
 }
 
 /** Whether a section's places after its point are all 0, as 0.00 */
