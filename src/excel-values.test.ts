@@ -258,23 +258,31 @@ describe('review fixes', () => {
     expect(shownValue(set, 'x.v', {}).text).toBe(shown);
   });
 
-  test('keeps a format\'s literal text where digits= would lose it, with a warning', () => {
+  test('keeps a format\'s literal text with digits=', () => {
     const set = book([['S', [['k', 'v'], ['x', [12, '"Fig."0']]]]])('values: w.xlsx');
-    expect(shownValue(set, 'x.v', { digits: '2' })).toEqual({ text: 'Fig.12', warning: 'Its number format\'s text would be lost, so it shows as Excel shows it.' });
+    expect(shownValue(set, 'x.v', { digits: '2' })).toEqual({ text: 'Fig.12.00' });
     const escaped = book([['S', [['k', 'v'], ['x', [12, '"Fig"\\.0']]]]])('values: w.xlsx');
-    expect(shownValue(escaped, 'x.v', { digits: '2' }).text).toBe('Fig.12');
+    expect(shownValue(escaped, 'x.v', { digits: '2' }).text).toBe('Fig.12.00');
+    const nested = book([['S', [['k', 'v'], ['x', [12, '"Fig."??']]]]])('values: w.xlsx');
+    expect(shownValue(nested, 'x.v', { digits: '2' }).text).toBe('Fig.12.00');
+    const currency = book([['S', [['k', 'v'], ['x', [9.995, '0.00 $ "net"']]]]])('values: w.xlsx');
+    expect(shownValue(currency, 'x.v', {}).text).toBe('10.00 $ net');
+    expect(shownValue(currency, 'x.v', { digits: '3' })).toEqual({ text: '9.995 $ net' });
+    expect(shownValue(currency, 'x.v', { digits: '1' })).toEqual({ text: '10.0 $ net' });
   });
 
-  test('rounds a number with a unit that has blanks around it, and an accounting zero as a number with digits=', () => {
+  test('rounds a number with a unit that has blanks around it, and an accounting zero as its dash with any digits', () => {
     const set = book([['S', [['k', 'v', 'w'], ['x', [1.005, '0.00" kg "'], [0, '$#,##0.00;($#,##0.00);"-"']]]]])('values: w.xlsx');
     expect(shownValue(set, 'x.v', {}).text).toBe('1.01 kg');
     expect(shownValue(set, 'x.v', { digits: '3' }).text).toBe('1.005 kg');
     expect(shownValue(set, 'x.w', {}).text).toBe('-');
-    expect(shownValue(set, 'x.w', { digits: '2' }).text).toBe('$0.00');
+    expect(shownValue(set, 'x.w', { digits: '2' })).toEqual({ text: '-' });
     const more = book([['S', [['k', 'v', 'w'], ['x', [9.995, '0.00" kg" "net"'], [0, '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)']]]]])('values: w.xlsx');
     expect(shownValue(more, 'x.v', {}).text).toBe('10.00 kg net');
     expect(shownValue(more, 'x.v', { digits: '3' })).toEqual({ text: '9.995 kg net' });
-    expect(shownValue(more, 'x.w', { digits: '2' }).warning).toBeUndefined();
+    expect(shownValue(more, 'x.w', { digits: '2' })).toEqual({ text: '$-' });
+    const fraction = book([['S', [['k', 'v'], ['x', [0.5, '# ?/?']]]]])('values: w.xlsx');
+    expect(shownValue(fraction, 'x.v', { digits: '2' })).toEqual({ text: '1/2', warning: 'Its number format, as a fraction\'s, can\'t show digits, so it shows as Excel shows it.' });
   });
 
   test('of two sheets whose names give the same keys, warns and uses the first\'s', () => {

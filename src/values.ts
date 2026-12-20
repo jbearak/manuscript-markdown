@@ -17,7 +17,6 @@ import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
-import { formatTypedCell, keepsFormatLiterals, type TableDecimalMark, type TableDigitGrouping } from './table-number-format';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
 
@@ -544,29 +543,16 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
 }
 
 /** A workbook's number, `shown` as Excel shows it, with `format` applied:
- *  as shown where it sets nothing, and otherwise rounded again from its
- *  value and written in its format, as an embedded table's cell is (see
- *  formatTypedCell), so `41.2%` to 2 digits is `41.24%` */
+ *  as shown where it sets nothing, and otherwise written again from its
+ *  value in its number format (see excelText), so `41.2%` to 2 digits is
+ *  `41.24%`, and `Fig.12` in "Fig."0 keeps its point, but as shown, with a
+ *  warning, where its format can't show digits, as a fraction's */
 function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat): { text: string; warning?: string } {
   if (format.digits === undefined && format.decimalMark === undefined && format.grouping === undefined) return { text: shown };
-  const warnings: string[] = [];
-  const text = formatTypedCell({ kind: excel.kind, display: shown, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) }, shown, {
-    digits: format.digits ?? 'source',
-    decimalMark: format.decimalMark === undefined ? 'source' : nameOf(DECIMAL_MARKS, format.decimalMark) as TableDecimalMark,
-    digitGrouping: format.grouping === undefined ? 'source' : nameOf(DIGIT_GROUPS, format.grouping) as TableDigitGrouping,
-  }, warnings);
-  // Not one that loses its format's text, as "Fig."0 to 2 digits would
-  // read as Fig12.00, which shows as Excel shows it
-  if (excel.sourceFormat && !keepsFormatLiterals(shown, text, excel.sourceFormat, excel.raw)) {
-    return { text: shown, warning: 'Its number format\'s text would be lost, so it shows as Excel shows it.' };
-  }
-  return warnings.length > 0 ? { text, warning: warnings[0] } : { text };
+  const text = xlsxParser().excelText(excel.raw, excel.sourceFormat, { digits: format.digits, decimalMark: format.decimalMark, grouping: format.grouping });
+  return text === undefined ? { text: shown, warning: 'Its number format, as a fraction\'s, can\'t show digits, so it shows as Excel shows it.' } : { text };
 }
 
-/** The name in `names` of the character `character` */
-function nameOf(names: Record<string, string>, character: string): string {
-  return Object.keys(names).find(name => names[name] === character) ?? 'source';
-}
 
 /**
  * A number's text as JSON writes one, `text`, rounded half up, away from

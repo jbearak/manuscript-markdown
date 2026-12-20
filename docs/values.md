@@ -133,7 +133,7 @@ These settings change only numbers. `digits=` on a text value is ignored, with a
 
 A `.xlsx` file's numbers show as Excel shows them, in each cell's number format. A cell that shows `41.2%` shows `41.2%` in the text, and one that shows `1,234.50` shows `1,234.50`.
 
-To show more or fewer digits, add `digits=`, or set `value-digits` for the whole document. The number is rounded again from the cell's full value, not from what Excel shows, and stays in its format, so `41.2%` with `digits=2` is `41.24%`. `digits=source` keeps the digits Excel shows, even with `value-digits` set. `value-decimal-mark` and `value-digit-grouping` apply too, so with `comma` and `period`, `1,234.50` shows as `1.234,50`.
+To show more or fewer digits, add `digits=`, or set `value-digits` for the whole document. The number is rounded again from the cell's full value, not from what Excel shows, and stays in its format, so `41.2%` with `digits=2` is `41.24%`. Text the format adds, as `Fig.` or ` kg`, stays. A fraction, as `1/2`, can't show digits, so it shows as Excel shows it, with a warning, and a zero the format shows as a dash stays a dash. `digits=source` keeps the digits Excel shows, even with `value-digits` set. `value-decimal-mark` and `value-digit-grouping` apply too, so with `comma` and `period`, `1,234.50` shows as `1.234,50`.
 
 A date, a yes/no (TRUE or FALSE) or an error such as `#N/A` shows as Excel shows it, as text. A formula shows the value Excel saved with the file, so save the workbook in Excel (or the program that wrote it) after it recalculates. A cell in General format shows as Excel does in a column of the standard width, so 1/3 shows as `0.333333333`.
 

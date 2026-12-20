@@ -3,7 +3,7 @@
 import * as XLSX from '@e965/xlsx';
 import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { formatTypedCell, isCurrencySourceFormat, keepsFormatLiterals, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
+import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 import type { Value } from './values';
 
 export interface XlsxParseOptions {
@@ -399,7 +399,7 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
       let value: Value;
       if (typeof cell.v === 'number' && Number.isFinite(cell.v) && (kind === 'number' || kind === 'percent' || kind === 'scientific' || kind === 'currency')) {
         const excel = { raw: cell.v, kind, ...(sourceFormat ? { sourceFormat } : {}) };
-        shown = excelShown(shown, excel);
+        shown = excelText(cell.v, sourceFormat) ?? shown;
         value = { kind: 'number', text: shown, excel };
       } else {
         value = { kind: 'string', text: shown };
@@ -413,59 +413,198 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
   return { sheets, truncated };
 }
 
+/** A number's display options, as values set them: digits after the
+ *  point, and the characters of the decimal mark and of the groups */
+export interface ExcelTextOptions { digits?: number; decimalMark?: string; grouping?: string }
+
 /**
- * What Excel shows for a number, from SheetJS's text for it, `display`:
- * rounded again from its value to the digits that text has, half up on
- * the decimal digits, as Excel and LibreOffice round, where SheetJS
- * rounds the binary number, so 0.145 in 0% is 15%, not 14%, and 1.005 in
- * 0.00 is 1.01. A scientific number's text is kept as it is, and so is a
- * fraction's, as 1/2.
+ * A number, `raw`, in the number format `format`, as Excel shows it,
+ * with `options`: the format's own digits, or `options.digits`, written
+ * by SheetJS's formatter, which reads Excel's format language, from a
+ * format whose digits after the point are rewritten to them, as 0.0% to
+ * 0.00% for 2, so its literal text, signs, fractions and padding are the
+ * format's own. Before it's written, the number is rounded half up on its
+ * decimal digits, in the units the format shows (times 100 for a %, a
+ * thousandth for each comma after its last digit), as Excel rounds, where
+ * the formatter rounds the binary number, so 0.145 in 0% is 15%, not
+ * 14%. The decimal mark and grouping, where set, take the place of the
+ * number's own . and , and not the literal text's, which is masked while
+ * they're swapped. Undefined where digits are asked of a fraction, as
+ * # ?/?, which can't show them. A section with no 0 or # place, as an
+ * accounting zero's "-", shows as it is, with any digits. General shows as SheetJS writes it, but with
+ * digits, as 0 with that many after the point.
  */
-function excelShown(display: string, excel: { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }): string {
-  if (excel.kind === 'scientific' || isFractionFormat(excel)) return display;
-  // Where the format shows no digit before its point, a number without
-  // one, as .25, rounded with a 0 there, which is then taken out again, as
-  // it is from one SheetJS shows with it, so .145 in #.00 is .15, and
-  // -0.145 -.15. A point in the format's literal text, as "Fig."0, isn't one.
-  const dropZero = noIntegerZero(excel);
-  const bare = dropZero ? /(^|\D)\.(\d)/.exec(display) : null;
-  const text = bare ? display.slice(0, bare.index + bare[1].length) + '0' + display.slice(bare.index + bare[1].length) : display;
-  const number = /\d[\d,]*(?:\.(\d+))?/.exec(text);
-  if (!number) return display;
-  const rounded = formatTypedCell({ kind: excel.kind, display: text, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) },
-    text, { digits: number[1]?.length ?? 0, decimalMark: 'source', digitGrouping: 'source' }, []);
-  const zero = dropZero ? /(^|\D)0\.(\d)/.exec(rounded) : null;
-  const out = zero ? rounded.slice(0, zero.index + zero[1].length) + rounded.slice(zero.index + zero[1].length + 1) : rounded;
-  // Only its digits changed, or else the text SheetJS shows, as where a
-  // literal reads as part of the number, as "Fig."0 does
-  return numberShape(out) === numberShape(display) && (!excel.sourceFormat || keepsFormatLiterals(display, out, excel.sourceFormat, excel.raw)) ? out : display;
+export function excelText(raw: number, format: string | undefined, options: ExcelTextOptions = {}): string | undefined {
+  let sections = formatSections(format && !/^general$/i.test(format.trim()) ? format : 'General');
+  const active = activeSection(sections, raw);
+  if (active.some(token => token.type === 'general')) {
+    if (options.digits === undefined) return swapMarks(SSF().format(format ?? 'General', raw), options);
+    sections = [formatTokens(options.digits > 0 ? '0.' + '0'.repeat(options.digits) : '0')];
+  }
+  const section = activeSection(sections, raw);
+  // A section shows digits where it has a 0 or #, or a ? and isn't the
+  // zero's, as an accounting zero's "-"?? is, whose ? places pad its dash
+  const showsDigits = (tokens: FormatToken[]) => tokens.some(token => token.type === 'place' && (token.text !== '?' || sections.indexOf(tokens) !== 2));
+  const digitPlaces = showsDigits(section);
+  const fraction = section.some(token => token.type === 'other' && token.text === '/');
+  const scientific = section.some(token => token.type === 'exponent');
+  if (options.digits !== undefined && fraction) return undefined;
+  const digits = fraction || !digitPlaces ? undefined : options.digits ?? decimalsOf(section);
+  if (digits !== undefined && options.digits !== undefined) sections = sections.map(tokens => showsDigits(tokens) ? withDecimals(tokens, digits) : tokens);
+  // Rounded half up in the units shown, but not a scientific number, whose
+  // mantissa's units depend on its exponent
+  let value = raw;
+  if (digits !== undefined && !scientific) {
+    const scale = scaleOf(section);
+    const rounded = roundedDecimal(Number((raw * scale).toPrecision(15)).toString(), digits);
+    value = Number(rounded) / scale;
+  }
+  // The literal text, as private-use characters, so the marks swapped are
+  // the number's alone
+  const literals: string[] = [];
+  const masked = sections.map(tokens => tokens.map(token => {
+    if (token.type !== 'literal') return token.text;
+    literals.push(token.value);
+    return '"' + String.fromCharCode(0xE000 + literals.length - 1) + '"';
+  }).join('')).join(';');
+  let out: string;
+  try {
+    out = SSF().format(masked, value);
+  } catch {
+    return undefined;
+  }
+  // No 0 before the point where the format shows none, as #.00 and ?.00
+  // show .15, which SheetJS writes as 0.15 for ? and -0.15 for a negative
+  if (lacksIntegerZero(section) && Math.abs(value) < 1) out = out.replace(/(^|[^\d\uE000-\uF8FF])0(?=\.)/, (_match, before: string) => before);
+  out = swapMarks(out, options).replace(/[-]/g, c => literals[c.charCodeAt(0) - 0xE000] ?? c);
+  return out.trim();
 }
 
-/** A number's text with each run of digits and grouping commas as 9, and
- *  a 9 before a point with none, so 9.995 and 10.00, or .99 and 1.00, have
- *  one shape, and Fig.12 and Fig12 don't */
-function numberShape(text: string): string {
-  return text.replace(/[\d,]+/g, '9').replace(/(^|[^9])\./g, (_match, before: string) => before + '9.');
+const SSF = (): { format: (format: string, value: number) => string } => XLSX.SSF as unknown as { format: (format: string, value: number) => string };
+
+/** `text` with its . and , as `options`' decimal mark and grouping, where
+ *  they're set */
+function swapMarks(text: string, options: ExcelTextOptions): string {
+  if (options.decimalMark === undefined && options.grouping === undefined) return text;
+  return text.replace(/[.,]/g, c => c === '.' ? options.decimalMark ?? '.' : options.grouping ?? ',');
 }
 
-/** Whether a number's format shows no 0 before its point, as #.00 and
- *  .00 show 0.25 and -0.25 as .25 and -.25, by its section for the number */
-function noIntegerZero(excel: { raw: number; sourceFormat?: string }): boolean {
-  if (!excel.sourceFormat) return false;
-  const section = stripExcelFormatLiterals(selectExcelFormatSection(excel.sourceFormat, excel.raw));
-  // Its decimal point, before a digit's placeholder, and nothing before
-  // it that shows a 0, as #.00, ?.00 and .00 do
-  const point = section.search(/\.[0#?]/);
-  return point >= 0 && !/0/.test(section.slice(0, point));
+/** A number format's token: a literal (quoted or escaped) with its text, a
+ *  digit's place (0, # or ?), the decimal point, a comma, a percent sign,
+ *  an exponent (E+), General, or anything else, as a bracket, a width or
+ *  fill code, a sign or a blank, as written */
+type FormatToken = { type: 'literal' | 'place' | 'point' | 'comma' | 'percent' | 'exponent' | 'general' | 'other'; text: string; value: string };
+
+/** A format's sections, split at its semicolons, each as tokens */
+function formatSections(format: string): FormatToken[][] {
+  const sections: FormatToken[][] = [];
+  let tokens: FormatToken[] = [];
+  for (const token of formatTokens(format, true)) {
+    if (token.type === 'other' && token.text === ';') { sections.push(tokens); tokens = []; } else tokens.push(token);
+  }
+  sections.push(tokens);
+  return sections;
 }
 
-/** Whether a number's format shows it as a fraction, as # ?/? does, by its
- *  section for the number without its literal text, so a unit such as
- *  " mg/dL" isn't one */
-function isFractionFormat(excel: { raw: number; sourceFormat?: string }): boolean {
-  if (!excel.sourceFormat) return false;
-  const section = stripExcelFormatLiterals(selectExcelFormatSection(excel.sourceFormat, excel.raw));
-  return /[#0?]\s*\/\s*[#0?\d]/.test(section);
+function formatTokens(format: string, semicolons = false): FormatToken[] {
+  const tokens: FormatToken[] = [];
+  for (let at = 0; at < format.length; at++) {
+    const c = format[at];
+    const push = (type: FormatToken['type'], text: string, value = text) => { tokens.push({ type, text, value }); at += text.length - 1; };
+    if (c === '"') {
+      const close = format.indexOf('"', at + 1);
+      const end = close < 0 ? format.length : close + 1;
+      push('literal', format.slice(at, end), format.slice(at + 1, close < 0 ? format.length : close));
+    } else if (c === '\\') push('literal', format.slice(at, at + 2), format[at + 1] ?? '');
+    else if (c === '[') { const close = format.indexOf(']', at); push('other', format.slice(at, close < 0 ? format.length : close + 1)); }
+    else if (c === '_' || c === '*') push('other', format.slice(at, at + 2));
+    else if (c === '0' || c === '#' || c === '?') push('place', c);
+    else if (c === '.') push('point', c);
+    else if (c === ',') push('comma', c);
+    else if (c === '%') push('percent', c);
+    else if ((c === 'E' || c === 'e') && (format[at + 1] === '+' || format[at + 1] === '-')) push('exponent', format.slice(at, at + 2));
+    else if (/^general/i.test(format.slice(at, at + 7))) push('general', format.slice(at, at + 7));
+    else if (c === ';' && !semicolons) push('other', c);
+    else push('other', c);
+  }
+  return tokens;
+}
+
+/** The section of `sections` that shows `raw`, as Excel picks it: the
+ *  first for a positive number, the second for a negative one, the third
+ *  for zero, where there are, or one a condition, as [<5], picks */
+function activeSection(sections: FormatToken[][], raw: number): FormatToken[] {
+  const text = sections.map(tokens => tokens.map(token => token.text).join('')).join(';');
+  const chosen = selectExcelFormatSection(text, raw);
+  const index = sections.findIndex(tokens => tokens.map(token => token.text).join('') === chosen);
+  return sections[index < 0 ? 0 : index];
+}
+
+/** Whether a section shows no 0 before its point, as #.00, ?.00 and .00 */
+function lacksIntegerZero(tokens: FormatToken[]): boolean {
+  const point = tokens.findIndex(token => token.type === 'point');
+  return point >= 0 && !tokens.slice(0, point).some(token => token.type === 'place' && token.text === '0');
+}
+
+/** The digits a section shows after its point, of its mantissa where it's
+ *  scientific */
+function decimalsOf(tokens: FormatToken[]): number {
+  const point = tokens.findIndex(token => token.type === 'point');
+  if (point < 0 || tokens.slice(0, point).some(token => token.type === 'exponent')) return 0;
+  let count = 0;
+  for (let at = point + 1; at < tokens.length && tokens[at].type === 'place'; at++) count++;
+  return count;
+}
+
+/** `tokens` with `digits` zeros after the point, which is added after the
+ *  last digit's place before any exponent where there's none, or taken out
+ *  for 0 */
+function withDecimals(tokens: FormatToken[], digits: number): FormatToken[] {
+  const zeros: FormatToken[] = digits > 0 ? [{ type: 'point', text: '.', value: '.' }, ...Array.from({ length: digits }, (): FormatToken => ({ type: 'place', text: '0', value: '0' }))] : [];
+  const exponent = tokens.findIndex(token => token.type === 'exponent');
+  const mantissaEnd = exponent < 0 ? tokens.length : exponent;
+  const point = tokens.findIndex((token, at) => token.type === 'point' && at < mantissaEnd);
+  if (point >= 0) {
+    let end = point + 1;
+    while (end < tokens.length && tokens[end].type === 'place') end++;
+    return [...tokens.slice(0, point), ...zeros, ...tokens.slice(end)];
+  }
+  let last = -1;
+  for (let at = 0; at < mantissaEnd; at++) if (tokens[at].type === 'place') last = at;
+  return [...tokens.slice(0, last + 1), ...zeros, ...tokens.slice(last + 1)];
+}
+
+/** What a section multiplies a number by to show it: 100 for each percent
+ *  sign, and a thousandth for each comma after its last digit's place */
+function scaleOf(tokens: FormatToken[]): number {
+  let scale = 1;
+  let last = -1;
+  tokens.forEach((token, at) => { if (token.type === 'place') last = at; });
+  tokens.forEach((token, at) => {
+    if (token.type === 'percent') scale *= 100;
+    else if (token.type === 'comma' && at > last) scale /= 1000;
+  });
+  return scale;
+}
+
+/** A decimal's text, rounded half up, away from zero, to `digits` after
+ *  its point, as values.ts's roundedNumber rounds */
+function roundedDecimal(text: string, digits: number): string {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!match) return text;
+  const [, sign, integerPart, fractionPart = '', exponentPart = '0'] = match;
+  const exponent = Number(exponentPart);
+  if (Math.abs(exponent) > 400) return text;
+  let all = integerPart + fractionPart;
+  let point = integerPart.length + exponent;
+  if (point < 0) { all = '0'.repeat(-point) + all; point = 0; }
+  if (point > all.length) all = all.padEnd(point, '0');
+  const integer = all.slice(0, point) || '0';
+  const fraction = all.slice(point);
+  if (fraction.length <= digits) return sign + integer + (fraction ? '.' + fraction : '');
+  const up = fraction.charCodeAt(digits) >= 53;
+  const kept = (BigInt(integer + fraction.slice(0, digits)) + (up ? 1n : 0n)).toString().padStart(integer.length + digits, '0');
+  return sign + (kept.slice(0, kept.length - digits) || '0') + (digits > 0 ? '.' + kept.slice(kept.length - digits) : '');
 }
 
 /** The most cells of a workbook read as values, all its sheets together */
