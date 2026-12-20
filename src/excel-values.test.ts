@@ -108,10 +108,29 @@ describe('Excel values', () => {
     expect(shownValue(set, 'B3', {}).text).toBeUndefined();
   });
 
-  test('without header-row, the first row names the columns', () => {
-    const top = excelSet('values: results.xlsx');
+  test('without header-row, each sheet\'s title is passed over, and its cells keep their addresses', () => {
+    const found = excelSet('values: results.xlsx');
+    expect([...found.values.keys()]).toEqual([...set.values.keys()]);
+    expect(shownValue(found, 'age.share', {}).text).toBe('41.2%');
+    expect(shownValue(found, 'Table_2.men.n', {}).text).toBe('1,190');
+    expect(shownValue(found, 'B3', {}, 'cell').text).toBe('41.2');
+    expect(found.warnings).toEqual([]);
+  });
+
+  test('header-row=1 reads a title as the names', () => {
+    const top = excelSet('values: results.xlsx header-row=1');
     expect(top.values.size).toBe(0);
-    expect(shownValue(top, 'B3', {}, 'cell').text).toBe('41.2');
+  });
+
+  test('passes over each sheet\'s title on its own, left of a table that starts in a later column', () => {
+    const bytes = workbook([
+      ['Plain', [['k', 'v'], ['a', 1]]],
+      ['Offset', [['Table 3'], [null, 'Subgroup results'], [], [null, 'group', 'n'], [null, 'women', 5]]],
+    ]);
+    const read = readValues('---\nvalues: w.xlsx\n---\n', DOC, resolver({ '/paper/w.xlsx': bytes }));
+    expect(shownValue(read, 'a.v', {}).text).toBe('1');
+    expect(shownValue(read, 'Offset.women.n', {}).text).toBe('5');
+    expect(read.sources.get('Offset.women.n')?.cell).toBe('Offset!C5');
   });
 
   test('a prefix goes before a cell\'s key too', () => {
@@ -157,6 +176,34 @@ describe('header-row', () => {
     expect(read.cells?.get('A1')).toEqual({ value: { kind: 'string', text: 'Table 1' }, line: 0 });
   });
 
+  test.each([
+    ['a title', 'Table 1\nterm,est\nage,1.2\n'],
+    ['a title and a blank row', 'Table 1\n\nterm,est\nage,1.2\n'],
+    ['a title and a subtitle', 'Table 1\nModel A\nterm,est\nage,1.2\n'],
+    ['a title over names whose key column has none', 'Table 1\n,est\nage,1.2\n'],
+    ['a title over names, over text', 'Table 1\nterm,est\nage,1.2\nsex,n/a\n'],
+  ])('without header-row, passes over %s above a CSV table', (_name, text) => {
+    expect(flattenTable(text, ',').values.get('age.est')?.value).toEqual({ kind: 'number', text: '1.2' });
+  });
+
+  test.each([
+    ['a header whose key column has no name, as R\'s write.csv() writes', '"","x"\n"1",5\n', '1.x', '5'],
+    ['a header of two columns', 'name,value\nn,100\n', 'n.value', '100'],
+    ['a table one column wide', 'Table 1\nage\n', 'age', undefined],
+    ['a header whose value column has no name', 'name,\nage,10\nheight,5\n', 'age.1', '10'],
+    ['a header whose value column has no name, over starred numbers', 'estimate,\nage,0.21***\nsex,0.3\n', 'age.1', '0.21***'],
+    ['a header whose value column has no name, over percents', 'name,\nage,41.2%\nsex,0.3\n', 'age.1', '41.2%'],
+    ['a header whose value column has no name, over NA', 'name,\nage,NA\nsex,0.3\n', 'age.1', 'NA'],
+    ['a header whose value column has no name, over grouped numbers', 'name,\nage,"1,190"\nsex,5\n', 'age.1', '1,190'],
+    ['a header whose value column has no name, over text', 'name,\nage,high\nsex,low\n', 'age.1', 'high'],
+    ['a header whose value column has no name, over text and then numbers', 'name,\nsite,Boston\nn,100\n', 'site.1', 'Boston'],
+    ['a header of no names', ',\nage,10\nheight,5\n', 'age.1', '10'],
+    ['a title Excel saved with empty fields', 'Table 1,,\nterm,est,\nage,1.2,\n', 'term.1', 'est'],
+  ])('without header-row, keeps the first row of %s', (_name, text, key, shown) => {
+    const value = flattenTable(text, ',').values.get(key)?.value;
+    expect(value && value.kind !== 'missing' ? value.text : undefined).toBe(shown);
+  });
+
   test('reads a CSV file\'s cells with {{< cell >}}', () => {
     const set = readValues('---\nvalues: m.csv header-row=2\n---\n', DOC, resolver({ '/paper/m.csv': 'Table 1\nterm,est\nage,1.25\n' }));
     expect(shownValue(set, 'age.est', {}).text).toBe('1.25');
@@ -166,7 +213,7 @@ describe('header-row', () => {
   test('warns where it isn\'t a row number or the file isn\'t a table', () => {
     const set = readValues('---\nvalues: [m.csv header-row=x, v.json header-row=2]\n---\n', DOC, resolver({ '/paper/m.csv': 'a,b\nc,1\n', '/paper/v.json': '{"n": 1}' }));
     expect(set.warnings).toEqual([
-      'Values file m.csv: header-row=x isn\'t a row number, so its first row names its columns.',
+      'Values file m.csv: header-row=x isn\'t a row number, so its first row past any title names its columns.',
       'Values file v.json isn\'t a table, so header-row= doesn\'t apply.',
     ]);
     expect(shownValue(set, 'c.b', {}).text).toBe('1');
