@@ -432,7 +432,7 @@ export interface FlatValues {
  * kept, with a warning. A name's characters no key can have are `_`.
  * Visits each node once.
  */
-export function flattenTree(tree: ValueTree): FlatValues {
+export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const values = new Map<string, FlatField>();
   const rows = new Map<string, ValueRow>();
   const lists = new Map<string, FlatField>();
@@ -454,7 +454,14 @@ export function flattenTree(tree: ValueTree): FlatValues {
         warnings.push('Value `' + key + '` is given twice, at ' + (node.cell !== undefined && had.cell !== undefined
           ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1)) + '; the first is used.');
       } else {
-        values.set(key, parent ? { ...node, parent, name } : node);
+        // JSON leaves have one path. Tables reuse leaves for shorthand
+        // and sheet-qualified keys, which can have different parents.
+        const field: FlatField = parent && !uniqueLeaves ? { ...node } : node;
+        if (parent) {
+          field.parent = parent;
+          field.name = name;
+        }
+        values.set(key, field);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
@@ -513,7 +520,7 @@ export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
  */
 export function flattenJson(text: string): FlatValues | { error: string } {
   const tree = jsonTree(text);
-  return 'error' in tree ? tree : flattenTree(tree);
+  return 'error' in tree ? tree : flattenTree(tree, true);
 }
 
 function jsonTree(text: string): ValueTree | { error: string } {
