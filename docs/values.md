@@ -85,7 +85,7 @@ Write `\{{< var n >}}` to show the shortcode itself. In a code span or code bloc
 
 ## How numbers look
 
-A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number. `null`, `~` and an empty value are missing, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. A missing value, or JSON's `null`, shows the shortcode, with a warning.
+A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number. `null` (or `Null`, `NULL`), `~` and an empty value are missing, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. A missing value, or JSON's `null`, shows the shortcode, with a warning.
 
 To round, add `digits=` to the shortcode, or set a default for the whole document in the frontmatter.
 
