@@ -72,8 +72,20 @@ export function valueCompletions(set: ValueSet, prefix: string, shortcode: Value
 			for (const [key, template] of set.templates) if (key.startsWith(prefix)) yield { key, shown: template.text, where: undefined };
 		} else if (shortcode === 'cell') {
 			const origin = context?.key && set.cells.get(context.key.toLowerCase());
+			const sheet = origin && origin.key.slice(0, origin.key.lastIndexOf('.') + 1);
 			for (const cell of set.cells.values()) {
 				if (origin && (cell.prefix !== origin.prefix || cell.source.file !== origin.source.file)) continue;
+				// A bare mapping is local to the origin sheet. Keep qualified
+				// suggestions for every sheet with the same file and prefix.
+				if (origin && sheet && sheet !== origin.prefix) {
+					if (cell.key.startsWith(sheet)) {
+						const address = cell.key.slice(sheet.length);
+						if (!address.includes('.') && address.toLowerCase().startsWith(lower)) {
+							yield { key: address, shown: resolveValue(set, cell.key, {}, shortcode).text, where: whereOf(cell.source) };
+						}
+					}
+					if (!cell.key.slice(origin.prefix.length).includes('.')) continue;
+				}
 				const key = origin ? cell.key.slice(origin.prefix.length) : cell.key;
 				if (key.toLowerCase().startsWith(lower)) yield { key, shown: resolveValue(set, cell.key, {}, shortcode).text, where: whereOf(cell.source) };
 			}
@@ -126,10 +138,10 @@ export function valueUsageAt(usages: readonly ValueUsage[], offset: number): Val
 /** A hover's Markdown for `usage`: what it shows, or why it shows its
  *  shortcode, and the file and line its key comes from */
 export function valueHoverMarkdown(set: ValueSet, usage: ValueUsage): string {
-	const { text, warnings, template, parts, source } = resolveValue(set, usage.key, usage.options, usage.shortcode);
+	const { text, warnings, template, parts, source, missing } = resolveValue(set, usage.key, usage.options, usage.shortcode);
 	const lines: string[] = [];
 	if (text !== undefined) lines.push('**' + escapeMarkdown(text === '' ? '(empty text)' : text) + '**');
-	if (warnings.length) lines.push(warnings.map(message => template ? escapeMarkdown(message) : message).join(' '));
+	if (warnings.length) lines.push(warnings.map(message => template && !missing ? escapeMarkdown(message) : message).join(' '));
 	const where = whereOf(source);
 	if (where) lines.push('`' + usage.key + '` from ' + escapeMarkdown(where));
 	if (template) lines.push(escapeMarkdown(template));

@@ -84,7 +84,10 @@ function bounds(text: string, needsLabel: boolean): ParsedCell | undefined {
     if (!tag && (tag = label.exec(text))) text = text.slice(tag[0].length).trim();
   }
   if (needsLabel && !tag) return;
-  if (single.test(text)) return group.test(text) ? { error: grouped, ambiguousGrouping: true } : invalid(text);
+  if (single.test(text)) {
+    if (text.includes(',')) return { error: 'This reads as one number grouped with commas. Separate the bounds with “ to ” or a comma and a space.' };
+    return group.test(text) ? { error: grouped, ambiguousGrouping: true } : invalid(text);
+  }
   const match = interval.exec(text);
   if (!match) return;
   const [, left, separator, right] = match;
@@ -120,5 +123,6 @@ export function parseValueCell(text: string): ParsedCell {
 }
 
 function invalid(text: string): ParsedCell {
-  return { error: /,\d/.test(text) ? comma : 'Cannot read “' + text + '” as an estimate or interval.' };
+  const quote = text.length > 80 ? text.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') + '…' : text;
+  return { error: /,\d/.test(text) ? comma : 'Cannot read “' + quote + '” as an estimate or interval.' };
 }

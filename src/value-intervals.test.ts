@@ -486,3 +486,40 @@ describe('interval analysis cost', () => {
     }
   });
 });
+
+describe('cell diagnostics and suggestions', () => {
+  test('mapped addresses complete relative to the origin sheet and prefix', () => {
+    const wb = XLSX.utils.book_new();
+    for (const [sheet, lo] of [['First', 100], ['Second', 1]] as const) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['term', 'est', 'lo'], ['age', 2, lo]]), sheet);
+    }
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    for (const prefix of ['', 'm.']) {
+      const set = read('r.xlsx', bytes, prefix && ' prefix=m');
+      const complete = (name: string) => {
+        const before = '{{< cell ' + prefix + 'second.B2 format=est-ci lo=' + name;
+        const ctx = getValueCompletionContext(before, before.length)!;
+        return valueCompletions(set, ctx.prefix, ctx.shortcode, ctx).items;
+      };
+      expect(complete('c')).toEqual([
+        { key: 'C1', shown: 'lo', where: 'r.xlsx, Second!C1' },
+        { key: 'C2', shown: '1', where: 'r.xlsx, Second!C2' },
+      ]);
+      expect(complete('First.C2')).toEqual([{ key: 'First.C2', shown: '100', where: 'r.xlsx, First!C2' }]);
+    }
+  });
+
+  test('comma grouping has its own advice', () => {
+    for (const text of ['(1,234,567)', '(1,234.50)']) {
+      const warning = show(json(text), 'age', 'ci').warning;
+      expect(warning).toContain('comma');
+      expect(warning).not.toContain('two spaces');
+    }
+  });
+
+  test('unreadable cell quotes stop at 80 characters', () => {
+    const warning = show(json('x'.repeat(200))).warning;
+    expect(warning).toContain('“' + 'x'.repeat(80) + '…”');
+    expect(warning!.length).toBeLessThan(150);
+  });
+});
