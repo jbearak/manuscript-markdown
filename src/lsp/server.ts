@@ -1300,8 +1300,9 @@ function validateBibKeys(doc: TextDocument): void {
 // parent's. Kept per open document whose frontmatter lists them until that
 // frontmatter or one of its files changes, since a file can be large: a
 // change the client's watcher reports, or one to a file it doesn't watch,
-// as one outside the workspace, which its time of change shows.
-const valueFiles = createEmbedFileCache();
+// as one outside the workspace, which its time of change shows. Each read
+// is of the files as they are on disk now, through a reader of its own,
+// as a shared one keeps a file's bytes for a time without checking.
 const valueSets = new Map<string, { frontmatter: string; set: ValueSet; changed: number[] }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read */
@@ -1331,9 +1332,8 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	if (cached && cached.frontmatter === frontmatter) {
 		const changed = changeTimes(cached.set.files);
 		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: true };
-		for (const file of cached.set.files) valueFiles.invalidate(file);
 	}
-	const set = readValues(ownerText, uriToFsPath(owner.uri) ?? undefined, valueFiles.resolver);
+	const set = readValues(ownerText, uriToFsPath(owner.uri) ?? undefined, createEmbedFileCache().resolver);
 	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes(set.files) });
 	return { set, listed: true };
 }
@@ -1343,7 +1343,6 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
 	const file = uriToFsPath(uri);
 	if (!file) return;
-	valueFiles.invalidate(file);
 	let dropped = false;
 	for (const [owner, entry] of valueSets) {
 		// One made or deleted may be one a document couldn't find, or can no more
