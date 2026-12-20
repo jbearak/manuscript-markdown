@@ -366,7 +366,8 @@ describe('excelText', () => {
     expect(one(12345.75, '# ?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('12.345 3/4');
     expect(one(12345, '# ?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('12.345');
     expect(one(0.5, '# ?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('1/2');
-    expect(one(0.5, '?/1000', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe(one(0.5, '?/1000').text);
+    expect(one(0.9998, '# ???? / ????', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('4999 / 5000');
+    expect(one(1234.5, '?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('2469/2');
     expect(one(-2.75, '# ?/?', 'value-decimal-mark: comma\nvalue-digit-grouping: period\n').text).toBe('-2 3/4');
     expect(one(1234.5, '0.0 "x" 0', 'value-decimal-mark: comma\n').text).toBe(one(1234.5, '0.0 "x" 0').text!.replace('.', ','));
   });

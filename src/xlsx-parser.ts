@@ -548,7 +548,7 @@ export function excelText(raw: number, format: string | undefined, options: Exce
   if (fraction && options.grouping !== undefined) {
     // Its first digits, unless they're a numerator, as 1/2's
     const whole = /\d[\d,]*/.exec(out);
-    if (whole && out[whole.index + whole[0].length] !== '/') out = out.slice(0, whole.index) + grouped(whole[0].replace(/,/g, ''), options.grouping) + out.slice(whole.index + whole[0].length);
+    if (whole && !/^ *\//.test(out.slice(whole.index + whole[0].length))) out = out.slice(0, whole.index) + grouped(whole[0].replace(/,/g, ''), options.grouping) + out.slice(whole.index + whole[0].length);
   }
   if (!fraction && (options.decimalMark !== undefined || options.grouping !== undefined)) {
     const span = numberSpan(section).exec(out);
