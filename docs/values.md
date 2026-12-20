@@ -137,7 +137,7 @@ To show more or fewer digits, add `digits=`, or set `value-digits` for the whole
 
 A date, a yes/no (TRUE or FALSE) or an error such as `#N/A` shows as Excel shows it, as text. A formula shows the value Excel saved with the file, so save the workbook in Excel (or the program that wrote it) after it recalculates. A cell in General format shows as Excel does in a column of the standard width, so 1/3 shows as `0.333333333`.
 
-Each sheet is read from its first column with something in it, which holds each row's key, and the first row with something in it, or `header-row=`, which names its columns.
+Each sheet is read from its first column with something in it, at or below the row that names its columns, which holds each row's key, and the first row with something in it, or `header-row=`, which names its columns.
 
 ## In Word
 
@@ -166,6 +166,6 @@ A section included from another file uses the `values:` of the parent that inclu
 
 - A values file can be up to 16 MB.
 - Stata files aren't read yet. Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
-- A workbook is read up to 1,000,000 cells, and a table up to 1,000,000 values by row and column.
+- A CSV or TSV file is read up to 100,000 cells. A workbook is read up to 1,000,000 cells, and gives up to 1,000,000 values by row and column.
 - On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
 - The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.

@@ -134,7 +134,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
 
 import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
 import { crossRefLabel } from './citation-syntax';
-import { readValues, shownValue, VALUE_FIELD, type ValueSet } from './values';
+import { readValues, shownValue, valueOf, VALUE_FIELD, type ValueSet } from './values';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
 import { normalizeNewlines } from './newlines';
 import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
@@ -1366,7 +1366,7 @@ function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = f
   }
   state.valueTextLeft -= cost;
   if (warning) warn(warning);
-  if (text === undefined && !state.values?.values.has(key)) warn('Value `' + key + '` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
+  if (text === undefined && !valueOf(state.values, key, shortcode)) warn((shortcode === 'cell' ? 'Cell `' : 'Value `') + key + '` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
   const instrTag = deleted ? 'w:delInstrText' : 'w:instrText';
   // Without the characters XML can't hold, which the result loses (see
   // withoutNonXmlCharacters), so import compares what Word keeps

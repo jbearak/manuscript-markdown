@@ -3,7 +3,7 @@
 import * as XLSX from '@e965/xlsx';
 import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
+import { formatTypedCell, isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 import type { Value } from './values';
 
 export interface XlsxParseOptions {
@@ -395,16 +395,37 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
       left--;
       const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
       const kind = classifyXlsxCellKind(cell, display, sourceFormat);
-      const value: Value = typeof cell.v === 'number' && Number.isFinite(cell.v) && (kind === 'number' || kind === 'percent' || kind === 'scientific' || kind === 'currency')
-        ? { kind: 'number', text: display.trim(), excel: { raw: cell.v, kind, ...(sourceFormat ? { sourceFormat } : {}) } }
-        : { kind: 'string', text: display.trim() };
-      cells.push({ r, c, display: display.trim(), value });
+      let shown = display.trim();
+      let value: Value;
+      if (typeof cell.v === 'number' && Number.isFinite(cell.v) && (kind === 'number' || kind === 'percent' || kind === 'scientific' || kind === 'currency')) {
+        const excel = { raw: cell.v, kind, ...(sourceFormat ? { sourceFormat } : {}) };
+        shown = excelShown(shown, excel);
+        value = { kind: 'number', text: shown, excel };
+      } else {
+        value = { kind: 'string', text: shown };
+      }
+      cells.push({ r, c, display: shown, value });
     }
     cells.sort((a, b) => a.r - b.r || a.c - b.c);
     sheets.push({ name, cells });
     if (truncated) break;
   }
   return { sheets, truncated };
+}
+
+/**
+ * What Excel shows for a number, from SheetJS's text for it, `display`:
+ * rounded again from its value to the digits that text has, half up on
+ * the decimal digits, as Excel and LibreOffice round, where SheetJS
+ * rounds the binary number, so 0.145 in 0% is 15%, not 14%, and 1.005 in
+ * 0.00 is 1.01. A scientific number's text is kept as it is.
+ */
+function excelShown(display: string, excel: { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }): string {
+  if (excel.kind === 'scientific') return display;
+  const number = /\d[\d,]*(?:\.(\d+))?/.exec(display);
+  if (!number) return display;
+  return formatTypedCell({ kind: excel.kind, display, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) },
+    display, { digits: number[1]?.length ?? 0, decimalMark: 'source', digitGrouping: 'source' }, []);
 }
 
 /** The most cells of a workbook read as values, all its sheets together */

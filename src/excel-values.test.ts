@@ -246,3 +246,47 @@ describe('Excel values in the preview', () => {
     expect(flattenWorkbook(RESULTS)).not.toBe(flattenWorkbook(RESULTS, 1));
   });
 });
+
+describe('review fixes', () => {
+  const book = (sheets: Parameters<typeof workbook>[0]) => (front: string) =>
+    readValues('---\n' + front + '\n---\n', DOC, resolver({ '/paper/w.xlsx': workbook(sheets) }));
+
+  test.each([
+    [0.145, '0%', '15%'], [1.005, '0.00', '1.01'], [2.675, '0.00', '2.68'], [2.5, '0', '3'], [1234.565, '"$"#,##0.00', '$1,234.57'], [-1.005, '0.00;(0.00)', '(1.01)'],
+  ])('shows %p in %s as Excel and LibreOffice do, %s', (raw, format, shown) => {
+    const set = book([['S', [['k', 'v'], ['x', [raw, format]]]]])('values: w.xlsx');
+    expect(shownValue(set, 'x.v', {}).text).toBe(shown);
+  });
+
+  test('of two sheets whose names give the same keys, warns and uses the first\'s', () => {
+    const set = book([['S', [['k', 'v']]], ['A B', [['k', 'v'], ['x', 1]]], ['A_B', [['k', 'v'], ['x', 2]]]])('values: w.xlsx');
+    expect(shownValue(set, 'A_B.x.v', {}).text).toBe('1');
+    expect(shownValue(set, 'A_B.B2', {}, 'cell').text).toBe('1');
+    expect(set.warnings[0]).toBe('w.xlsx: Sheets `A B` and `A_B` give the same keys, as `A_B`; the first\'s are used.');
+  });
+
+  test('the first sheet\'s keys without its name come before a later sheet\'s', () => {
+    const set = book([['First', [['k', 'estimate'], ['age', 1]]], ['age', [['k', 'v'], ['estimate', 2]]]])('values: w.xlsx');
+    expect(shownValue(set, 'age.estimate', {}).text).toBe('1');
+  });
+
+  test('a title left of the table doesn\'t move the column of row keys', () => {
+    const set = book([['S', [['Title'], [null, 'k', 'v'], [null, 'x', 7]]]])('values: w.xlsx header-row=2');
+    expect(shownValue(set, 'x.v', {}).text).toBe('7');
+  });
+
+  test('warns where no sheet or table has the header row', () => {
+    expect(book([['S', [['k', 'v'], ['x', 1]]]])('values: w.xlsx header-row=9').warnings).toEqual(['w.xlsx: No sheet has anything in row 9, so header-row= gives no keys.']);
+    expect(flattenTable('k,v\nx,1\n', ',', 8).warnings).toEqual(['The table has no row 9, so header-row= gives no keys.']);
+  });
+
+  test('an empty CSV cell in the table is empty, not missing', () => {
+    const set = readValues('---\nvalues: m.csv\n---\n', DOC, resolver({ '/paper/m.csv': 'k,v,w\nx,,1\n' }));
+    expect(shownValue(set, 'B2', {}, 'cell')).toEqual({ warning: 'Cell `B2` is empty in its file.' });
+  });
+
+  test('export warns of a cell no file gives, though a key of its name is given', async () => {
+    const { warnings } = await convertMdToDocx('---\nvalues: v.json\n---\n\nA {{< cell B2 >}}.\n', { documentPath: DOC, embedResolver: resolver({ '/paper/v.json': '{"B2": 1}' }) });
+    expect(warnings).toContain('Cell `B2` isn\'t in any file frontmatter `values:` lists, so Word gets its shortcode as text.');
+  });
+});

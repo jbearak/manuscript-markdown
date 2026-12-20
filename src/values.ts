@@ -630,16 +630,22 @@ export function columnLetters(column: number): string {
  * `keyColumn`. With one other column, the row's key alone gives its value
  * too, as a `name,value` table gives `n`. A row with no key is skipped, as
  * are the rows above the header. A column with no name is named by
- * `blankName`. `sheet`, a workbook's sheet's name, makes each value's
+ * `blankName`. Without `keyColumn`, it's the first column with something
+ * in it in the header or a row below it, as a title above the header can
+ * start left of the table. `sheet`, a workbook's sheet's name, makes each value's
  * cell, as `Results!B2`. Each value costs one of `budget`, past which the
  * rest aren't read, with `over` set.
  */
-function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined, keyColumn: number, blankName: (column: number) => string,
+function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined, keyColumn: number | undefined, blankName: (column: number) => string,
   budget: { left: number; over: boolean }, sheet?: string): [string, ValueTree][] {
   const numbers = [...rows.keys()].sort((a, b) => a - b);
   const header = headerRow ?? numbers[0];
   const names = rows.get(header)?.cells;
   if (!names) return [];
+  if (keyColumn === undefined) {
+    keyColumn = Infinity;
+    for (const r of numbers) if (r >= header) for (const c of rows.get(r)!.cells.keys()) keyColumn = Math.min(keyColumn, c);
+  }
   const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
   // Each column to the header's last, a blank one named by blankName
   const last = columns.length > 0 ? columns[columns.length - 1] : keyColumn;
@@ -694,13 +700,14 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     parsed[r].forEach((cell, c) => {
       const value = plainValue(cell.trim());
       row.cells.set(c, { text: cell, value });
-      if (value.kind !== 'missing') cells.set(columnLetters(c) + (r + 1), { value, line });
+      cells.set(columnLetters(c) + (r + 1), { value, line });
     });
     rows.set(r, row);
   }
   const budget = { left: MAX_TABLE_VALUES, over: false };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow, 0, c => String(c), budget) });
   if (budget.over) flat.warnings.push('The table gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
+  if (headerRow !== undefined && !rows.has(headerRow)) flat.warnings.push('The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.');
   return { ...flat, cells };
 }
 
@@ -740,7 +747,11 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
   }
   const budget = { left: MAX_TABLE_VALUES, over: false };
   const entries: [string, ValueTree][] = [];
+  const warnings: string[] = [];
   const cells = new Map<string, { value: Value; line: number; cell: string }>();
+  // The sheets by the name their keys have, lowercased, of which two
+  // give the same keys, as `A B` and `A_B`, the first's used
+  const sheetNames = new Map<string, string>();
   // The cells' keys lowercased, as readValues keeps them, of which the
   // first sheet's gives one where two sheets' names give the same key
   const seen = new Set<string>();
@@ -749,15 +760,16 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
     seen.add(key.toLowerCase());
     cells.set(key, cell);
   };
-  let first: [string, ValueTree][] = [];
   read.sheets.forEach((sheet, index) => {
+    const named = keyName(sheet.name).toLowerCase();
+    const other = sheetNames.get(named);
+    if (other !== undefined) warnings.push('Sheets `' + other + '` and `' + sheet.name + '` give the same keys, as `' + keyName(sheet.name) + '`; the first\'s are used.');
+    else sheetNames.set(named, sheet.name);
     const rows = new Map<number, TableRow>();
-    let keyColumn = Infinity;
     for (const cell of sheet.cells) {
       let row = rows.get(cell.r);
       if (!row) rows.set(cell.r, row = { line: -1, cells: new Map() });
       row.cells.set(cell.c, { text: cell.display, value: cell.value });
-      keyColumn = Math.min(keyColumn, cell.c);
       const at = sheetCell(sheet.name, cell.r, cell.c);
       const address = columnLetters(cell.c) + (cell.r + 1);
       const sheetKey = keyName(sheet.name) + '.' + address;
@@ -765,11 +777,17 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
       if (index === 0) keep(address, { value: cell.value, line: -1, cell: at });
     }
     if (rows.size === 0) return;
-    const table = tableEntries(rows, headerRow, keyColumn, columnLetters, budget, sheet.name);
+    const table = tableEntries(rows, headerRow, undefined, columnLetters, budget, sheet.name);
     entries.push([sheet.name, { kind: 'object', entries: table }]);
-    if (index === 0) first = table;
+    // The first sheet's keys without its name, before the other sheets',
+    // so the first of two that give a key is the workbook's first
+    if (index === 0) entries.push(...table);
   });
-  const flat = flattenTree({ kind: 'object', entries: [...entries, ...first] });
+  const flat = flattenTree({ kind: 'object', entries });
+  if (headerRow !== undefined && !read.sheets.some(sheet => sheet.cells.some(cell => cell.r === headerRow))) {
+    warnings.push('No sheet has anything in row ' + (headerRow + 1) + ', so header-row= gives no keys.');
+  }
+  flat.warnings.unshift(...warnings);
   if (read.truncated) flat.warnings.push('The workbook has more than ' + xlsxParser().MAX_VALUE_WORKBOOK_CELLS + ' cells, so the rest weren\'t read.');
   if (budget.over) flat.warnings.push('The workbook gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
   const result: FlatValues = { ...flat, cells };
