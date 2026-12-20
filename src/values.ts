@@ -58,7 +58,7 @@ export interface Field {
   below?: Field;
   duplicate?: boolean;
   span?: 'lo' | 'hi';
-  alias?: boolean;
+  alias?: 'format' | 'model';
 }
 export interface ValueRow {
   line: number;
@@ -222,6 +222,11 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   readValueFormat(markdown, set);
   const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
+  const models = new Map<string, IndexedField>();
+  const addValue = (key: string, field: Field, file: string) => {
+    set.values.set(key, field.value);
+    set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
+  };
   for (const file of files) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
@@ -293,14 +298,16 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
     for (const [key, entry] of read.values) {
       const full = fullKey(key);
-      // Layout aliases stay in the reader index for format= only.
-      if (entry.alias) continue;
+      if (entry.alias === 'format') continue;
+      if (entry.alias === 'model') {
+        if (!models.has(full)) models.set(full, { field: entry, file: absolute });
+        continue;
+      }
       if (set.values.has(full)) {
         set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         continue;
       }
-      set.values.set(full, entry.value);
-      set.sources.set(full, { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) });
+      addValue(full, entry, absolute);
     }
     // Its cells by address, of which a file without a prefix gives the
     // same as another's, as two CSV files' B2, which is warned of once
@@ -316,6 +323,11 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       set.cells.set(lower, { key, field: entry, prefix: file.prefix ? file.prefix + '.' : '', value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
     }
     if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
+  }
+  // A modelsummary term may fill a free key only after every ordinary
+  // value has had its turn, including values in later files.
+  for (const [key, { field, file }] of models) {
+    if (!set.values.has(key)) addValue(key, field, file);
   }
   return set;
 }
@@ -900,7 +912,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
       } else if (!text(r, c)) continue;
       const item = leaf(r, c);
       if (c <= originalLast) cells.push([original[c - keyColumn - 1], item]);
-      if ((blank || twoLevels) && !taken.has(keyName(name))) cells.push([name, { ...item, alias: true }]);
+      if ((blank || twoLevels) && !taken.has(keyName(name))) cells.push([name, { ...item, alias: 'format' }]);
       if (transpose) {
         const column = byColumn.get(c) ?? [];
         column.push([key, item]);
@@ -923,7 +935,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   const part = keyColumn + (text(header, keyColumn) ? 0 : 1);
   if (['part', 'term', 'statistic'].every((label, i) => text(header, part + i) === label)) {
     let extraLeft = MAX_TABLE_VALUES;
-    const modelCell = (r: number, c: number) => ({ ...leaf(r, c), alias: true });
+    const modelCell = (r: number, c: number) => ({ ...leaf(r, c), alias: 'model' as const });
     const terms = new Map<string, number[]>();
     for (const r of numbers) {
       if (r <= header) continue;
@@ -935,7 +947,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
         terms.set(term, group);
       } else if (text(r, part) === 'gof') {
         const cells: [string, ValueTree][] = [];
-        for (let c = part + 3; c <= last; c++) {
+        for (let c = part + 3; c <= originalLast; c++) {
           if (extraLeft-- <= 0) { budget.over = true; return entries; }
           cells.push([text(header, c), modelCell(r, c)]);
         }
@@ -945,7 +957,7 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     }
     for (const [term, group] of terms) {
       const models: [string, ValueTree][] = [];
-      for (let c = part + 3; c <= last; c++) {
+      for (let c = part + 3; c <= originalLast; c++) {
         const stats: [string, ValueTree][] = [];
         const model = text(header, c);
         for (const r of group) {
@@ -958,12 +970,12 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
             const inner = plainValue(parens[1]);
             if (numberPart(inner)) item.value = inner;
           }
-          stats.push([stat, item]);
+          stats.push([stat, { ...item, alias: 'format' }]);
           if (stat === 'estimate') models.push([model, item]);
         }
         const row: ValueTree = { kind: 'object', entries: stats, ...place(group[0], c) };
         models.push([model, row]);
-        if (last === part + 3) for (const [, entry] of models) entries.push([term, entry]);
+        if (originalLast === part + 3) for (const [, entry] of models) entries.push([term, entry]);
       }
       entries.push([term, { kind: 'object', entries: models, ...place(group[0], part + 1) }]);
     }

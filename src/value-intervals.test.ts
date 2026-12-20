@@ -256,9 +256,13 @@ describe('statistical tables', () => {
       const set = csv(body.map((line, i) => (prefix && i ? i : '') + prefix + line).join('\n'));
       expect(show(set, 'wt').text).toBe('-3.878 (-5.172 to -2.584)');
       expect(show(set, 'wt._1_').text).toBe('-3.878 (-5.172 to -2.584)');
+      expect(shownValue(set, 'Num.Obs_', {}).text).toBe('32');
       expect(show(set, 'Num.Obs_', 'est')).toEqual({ text: '32' });
     }
     const models = csv('part,term,statistic,A,B\nestimates,age,estimate,1,2\nestimates,age,conf.low,(0),(1)\nestimates,age,conf.high,(2),(3)\nestimates,age,std.error,(0.010),(0.030)', '\nvalue-format-se: "{est} ({lo} to {hi}) (SE {std.error})"');
+    expect(shownValue(models, 'age.A', {})).toEqual({ text: '1' });
+    expect(shownValue(models, 'age.B', {})).toEqual({ text: '2' });
+    expect(models.values.has('age')).toBe(false);
     expect(show(models, 'age.B', 'se').text).toBe('2 (1 to 3) (SE 0.030)');
   });
 
@@ -588,11 +592,58 @@ describe('additive table layouts', () => {
     expect(show(collision, 'age', 'ci').text).toBe('1 to 3');
   });
 
+  test('modelsummary terms and goodness of fit have plain values, sources, hover and completion', () => {
+    const set = csv('part,term,statistic,(1)\nestimates,age,estimate,2\nestimates,age,conf.low,1\nestimates,age,conf.high,3\ngof,Num.Obs.,,32');
+    for (const key of ['Num.Obs_', 'Num.Obs_._1_']) {
+      expect(shownValue(set, key, {})).toEqual({ text: '32' });
+      expect(resolveValue(set, key, {}).source).toEqual({ file: 'r.csv', line: 4 });
+      const hover = valueHoverMarkdown(set, scanValues('{{< var ' + key + ' >}}')[0]);
+      expect(hover).toContain('**32**');
+      expect(hover).toContain('r\\.csv:5');
+      expect(valueCompletions(set, 'Num').items).toContainEqual({ key, shown: '32', where: 'r.csv:5' });
+    }
+    for (const key of ['age', 'age._1_']) {
+      expect(shownValue(set, key, {})).toEqual({ text: '2' });
+      expect(resolveValue(set, key, {}).source).toEqual({ file: 'r.csv', line: 1 });
+      expect(show(set, key)).toEqual({ text: '2 (1 to 3)' });
+    }
+    expect([...set.values.keys()].filter(k => k.startsWith('age'))).toEqual(['age', 'age._1_']);
+  });
+
+  test('modelsummary keys yield to ordinary keys in either file order', () => {
+    const files = resolver({
+      'model.csv': 'part,term,statistic,A\nestimates,age,estimate,2\ngof,Num.Obs.,,32',
+      'data.json': '{"age":9,"Num.Obs_.A":100}',
+    });
+    for (const order of ['model.csv, data.json', 'data.json, model.csv']) {
+      const set = readValues('---\nvalues: [' + order + ']\n---\n', documentPath, files);
+      expect(set.warnings).toEqual([]);
+      expect(shownValue(set, 'age', {})).toEqual({ text: '9' });
+      expect(shownValue(set, 'Num.Obs_.A', {})).toEqual({ text: '100' });
+      expect(set.sources.get('age')).toEqual({ file: 'data.json', line: 0 });
+      expect(set.sources.get('Num.Obs_.A')).toEqual({ file: 'data.json', line: 0 });
+      expect(shownValue(set, 'age.A', {})).toEqual({ text: '2' });
+      expect(shownValue(set, 'Num.Obs_', {})).toEqual({ text: '32' });
+    }
+  });
+
+  test('a modelsummary term cannot replace a part key in the same file', () => {
+    const set = csv('part,term,statistic,A\nestimates,gof,estimate,2\ngof,Num.Obs.,,32');
+    expect(shownValue(set, 'gof.A', {})).toEqual({ text: '32' });
+    expect(set.sources.get('gof.A')).toEqual({ file: 'r.csv', line: 2 });
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, 'gof', {})).toEqual({ text: '2' });
+  });
+
   test('modelsummary keeps the original part keys and raw cells', () => {
     const set = csv('part,term,statistic,A\ngof,Num.Obs.,,32\nestimates,age,estimate,(2)');
     expect(shownValue(set, 'gof.A', {}).text).toBe('32');
     expect(shownValue(set, 'estimates.A', {}).text).toBe('(2)');
-    expect([...set.values.keys()]).toEqual(['gof.term', 'gof.statistic', 'gof.A', 'estimates.term', 'estimates.statistic', 'estimates.A']);
+    expect([...set.values.keys()]).toEqual([
+      'gof.term', 'gof.statistic', 'gof.A', 'estimates.term', 'estimates.statistic', 'estimates.A',
+      'Num.Obs_', 'Num.Obs_.A', 'age', 'age.A',
+    ]);
+    expect(shownValue(set, 'age.A', {}).text).toBe('2');
     expect(show(set, 'age.A', 'est')).toEqual({ text: '2' });
   });
 
