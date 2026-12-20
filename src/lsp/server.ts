@@ -43,7 +43,10 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
 import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
-import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels } from './crossref-language';
+import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
+import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
+import { readValues, type ValueSet } from '../values';
+import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
 // --- Implementation notes ---
@@ -163,6 +166,8 @@ const textDiagnostics = new WeakMap<TextDocument, {
 const citekeyDiagnostics = new Map<string, Diagnostic[]>();
 const frontmatterDiagnostics = new Map<string, Diagnostic[]>();
 const embedDiagnostics = new Map<string, Diagnostic[]>();
+// Of values' shortcodes and the files frontmatter `values:` lists
+const valueDiagnostics = new Map<string, Diagnostic[]>();
 // For a .bib document, its keys no citation can cite
 const bibKeyDiagnostics = new Map<string, Diagnostic[]>();
 
@@ -184,6 +189,7 @@ function clearMarkdownDiagnostics(uri: string): void {
 	citekeyDiagnostics.delete(uri);
 	frontmatterDiagnostics.delete(uri);
 	embedDiagnostics.delete(uri);
+	valueDiagnostics.delete(uri);
 }
 
 function publishDiagnostics(uri: string): void {
@@ -197,7 +203,8 @@ function publishDiagnostics(uri: string): void {
 	const tableNumbers = current?.tableNumbers ?? [];
 	const bibKeys = bibKeyDiagnostics.get(uri) ?? [];
 	const crossRefs = current?.crossRefs ?? [];
-	connection.sendDiagnostics({ uri, diagnostics: [...citekey, ...frontmatter, ...orientation, ...embed, ...tableNumbers, ...bibKeys, ...crossRefs] });
+	const values = valueDiagnostics.get(uri) ?? [];
+	connection.sendDiagnostics({ uri, diagnostics: [...citekey, ...frontmatter, ...orientation, ...embed, ...tableNumbers, ...bibKeys, ...crossRefs, ...values] });
 }
 
 interface LocatedBibData extends ParsedBibData {
@@ -260,6 +267,7 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 			});
 			publishDiagnostics(doc.uri);
 		}
+		validateValues(doc);
 		await validateEmbedDirectives(doc);
 	} catch (error) {
 		connection.console.error(
@@ -434,6 +442,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 		if (change.uri.toLowerCase().endsWith('.csl')) {
 			cslChanged = true;
 		}
+		if (VALUES_FILE_URI.test(change.uri)) valuesFileChanged(change.uri, change.type !== FileChangeType.Changed);
 	}
 	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
@@ -522,6 +531,27 @@ connection.onCompletion(async (params: CompletionParams): Promise<CompletionItem
 		if (fmLocation.frontmatterClosed) return [];
 	}
 
+	// A value's key, after `{{< var `, from the files frontmatter lists
+	const valueContext = open ? getValueCompletionContext(text, offset) : undefined;
+	if (valueContext) {
+		const { items, incomplete } = valueCompletions(valuesFor(open!).set, valueContext.prefix);
+		// Over the rest of a key the cursor is in, as `m1.|age`
+		let replaceEnd = offset;
+		while (replaceEnd < text.length && /[A-Za-z0-9_.-]/.test(text.charAt(replaceEnd))) replaceEnd++;
+		const range = Range.create(doc.positionAt(valueContext.replaceStart), doc.positionAt(replaceEnd));
+		return {
+			isIncomplete: incomplete,
+			items: items.map(item => ({
+				label: item.key,
+				kind: CompletionItemKind.Value,
+				detail: item.shown,
+				documentation: item.where,
+				textEdit: { range, newText: item.key },
+				filterText: item.key,
+			})),
+		};
+	}
+
 	// The labels of the document's figures and tables, after an @ that
 	// can start a cross-reference, with the citation keys where one can
 	// start a citation too
@@ -589,6 +619,10 @@ connection.onDefinition(async (params: DefinitionParams): Promise<Location | nul
 		const note = findNoteAt(text, doc.offsetAt(params.position));
 		const noteDefinition = note && scanNoteDefinitions(text).get(note.label);
 		if (noteDefinition) return Location.create(doc.uri, Range.create(doc.positionAt(noteDefinition.start), doc.positionAt(noteDefinition.end)));
+		// A value's key, in the file and on the line that gives it
+		const value = valueUsageAt(scanValues(text), doc.offsetAt(params.position));
+		const source = value && valuesFor(doc).set.sources.get(value.key);
+		if (source) return Location.create(fsPathToUri(source.file), Range.create(source.line, 0, source.line, 0));
 	}
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
 	if (!symbol || !symbol.bibPath) {
@@ -685,6 +719,18 @@ connection.onHover(async (params: HoverParams): Promise<Hover | null> => {
 					},
 				};
 			}
+		}
+	}
+
+	// A value's shortcode: what it shows and where its key comes from
+	const valueDoc = documents.get(params.textDocument.uri);
+	if (valueDoc && isMarkdownUri(valueDoc.uri, valueDoc.languageId)) {
+		const usage = valueUsageAt(scanValues(valueDoc.getText()), valueDoc.offsetAt(params.position));
+		if (usage) {
+			return {
+				contents: { kind: MarkupKind.Markdown, value: valueHoverMarkdown(valuesFor(valueDoc).set, usage) },
+				range: Range.create(valueDoc.positionAt(usage.start), valueDoc.positionAt(usage.end)),
+			};
 		}
 	}
 
@@ -1247,6 +1293,70 @@ function validateBibKeys(doc: TextDocument): void {
 	publishDiagnostics(doc.uri);
 }
 
+// Values (see value-language.ts). A document's values are read from the
+// files its frontmatter lists, or its parent's, for a section a parent
+// open in the editor includes, as export reads a section's values from its
+// parent's. Kept per document whose frontmatter lists them until that
+// frontmatter or one of its files changes, since a file can be large.
+const valueFiles = createEmbedFileCache();
+const valueSets = new Map<string, { frontmatter: string; set: ValueSet }>();
+const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv)$/i;
+
+/** The values `doc`'s shortcodes show, and whether it, or the parent it's
+ *  a section of, lists files, without which no key is checked */
+function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
+	const text = doc.getText();
+	let owner: TextDocument | undefined = listsValueFiles(text) ? doc : undefined;
+	if (!owner) {
+		const file = uriToFsPath(doc.uri);
+		for (const [parent, paper] of papers) {
+			if (file && paper.files.has(file) && listsValueFiles(parent.getText())) { owner = parent; break; }
+		}
+	}
+	if (!owner) return { set: readValues(text, undefined, undefined), listed: false };
+	const ownerText = owner === doc ? text : owner.getText();
+	const range = frontmatterRange(ownerText);
+	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
+	const cached = valueSets.get(owner.uri);
+	if (cached && cached.frontmatter === frontmatter) return { set: cached.set, listed: true };
+	const set = readValues(ownerText, uriToFsPath(owner.uri) ?? undefined, valueFiles.resolver);
+	valueSets.set(owner.uri, { frontmatter, set });
+	return { set, listed: true };
+}
+
+/** A values file changed, was made (`added`) or deleted: read it again
+ *  where a document lists it, and check those documents again */
+function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
+	const file = uriToFsPath(uri);
+	if (!file) return;
+	valueFiles.invalidate(file);
+	let dropped = false;
+	for (const [owner, entry] of valueSets) {
+		// One made or deleted may be one a document couldn't find, or can no more
+		if (!addedOrDeleted && !entry.set.files.includes(file)) continue;
+		valueSets.delete(owner);
+		dropped = true;
+	}
+	if (!dropped) return;
+	for (const doc of documents.all()) {
+		if (isMarkdownUri(doc.uri, doc.languageId)) scheduleValidation(doc.uri);
+	}
+}
+
+/** The diagnostics of the document's values (see findValueProblems) */
+function validateValues(doc: TextDocument): void {
+	const text = doc.getText();
+	const { set, listed } = valuesFor(doc);
+	const problems = findValueProblems(text, set, listed ? scanValues(text) : [], listed);
+	valueDiagnostics.set(doc.uri, problems.map(problem => ({
+		severity: problem.severity === 'warning' ? DiagnosticSeverity.Warning : DiagnosticSeverity.Information,
+		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),
+		message: problem.message,
+		source: 'manuscript-markdown',
+	})));
+	publishDiagnostics(doc.uri);
+}
+
 // A paper is in scope while its parent is open. Share the label names,
 // but keep diagnostics and completion edits in each file's own offsets.
 const papers = new Map<TextDocument, { files: Set<string>; labels: Set<string> }>();
@@ -1293,6 +1403,8 @@ function updatePaperLabels(doc: TextDocument, text?: string): void {
 		const cached = textDiagnostics.get(child);
 		if (cached?.version !== child.version) continue;
 		cached.crossRefs = validateCrossRefs(child);
+		// Its values too, which a parent's `values:` can give (see valuesFor)
+		if (child !== doc) validateValues(child);
 		publishDiagnostics(child.uri);
 	}
 }

@@ -290,6 +290,22 @@
         "title": "Table Caption Style"
       },
       {
+        "command": "manuscript-markdown.setFrontmatter.values",
+        "title": "Values Files"
+      },
+      {
+        "command": "manuscript-markdown.setFrontmatter.value-digits",
+        "title": "Value Decimal Digits"
+      },
+      {
+        "command": "manuscript-markdown.setFrontmatter.value-decimal-mark",
+        "title": "Value Decimal Mark"
+      },
+      {
+        "command": "manuscript-markdown.setFrontmatter.value-digit-grouping",
+        "title": "Value Digit Grouping"
+      },
+      {
         "command": "manuscript-markdown.setFrontmatter.font",
         "title": "Body Font"
       },
@@ -1114,6 +1130,26 @@
           "command": "manuscript-markdown.setFrontmatter.tbl-cap-style",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_captions@5"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.values",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@1"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-digits",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@2"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-decimal-mark",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@3"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-digit-grouping",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@4"
         }
       ],
       "markdown.frontmatter.typography": [

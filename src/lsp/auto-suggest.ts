@@ -8,6 +8,7 @@
 
 import { blockListOf } from '../frontmatter';
 import { getCompletionContextAtOffset, isInsideCitationSegmentAtOffset } from './citekey-language';
+import { getValueCompletionContext } from './value-language';
 import {
 	getCslCompletionContext,
 	shouldAutoTriggerSuggestFromChanges,
@@ -42,7 +43,8 @@ export function shouldAutoTriggerLspSuggest(context: AutoSuggestContext): boolea
 	}
 	if (
 		getCslCompletionContext(context.text, context.offset) !== undefined ||
-		getCompletionContextAtOffset(context.text, context.offset) !== undefined
+		getCompletionContextAtOffset(context.text, context.offset) !== undefined ||
+		getValueCompletionContext(context.text, context.offset) !== undefined
 	) {
 		return true;
 	}

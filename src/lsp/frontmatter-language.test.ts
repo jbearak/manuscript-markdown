@@ -25,6 +25,9 @@ test('a partial key after a carriage return only replaces its own line', () => {
 // Schema completeness
 // ---------------------------------------------------------------------------
 
+// The keys values.ts reads, not parseFrontmatter (see readValues)
+const VALUE_KEYS = ['values', 'value-digits', 'value-decimal-mark', 'value-digit-grouping'];
+
 describe('schema completeness', () => {
 	// All canonical keys from parseFrontmatter's switch in frontmatter.ts
 	const EXPECTED_KEYS = [
@@ -39,6 +42,7 @@ describe('schema completeness', () => {
 		'blockquote-style', 'callout-labels', 'colors', 'styles', 'breaks',
 		'line-spacing', 'paragraph-indent', 'bibliography-hanging-indent',
 		'crossref', 'fig-cap-style', 'tbl-cap-style', 'fig-cap-location', 'tbl-cap-location', 'diagram-font',
+		...VALUE_KEYS,
 	];
 
 	test('schema covers all expected frontmatter keys', () => {
@@ -921,6 +925,13 @@ describe('validateFrontmatter', () => {
 		expect(diags).toEqual([]);
 	});
 
+	test('reads values files and their number settings, and checks a grouping', async () => {
+		const text = '---\nvalues:\n  - results.json prefix=m1\n  - "my values.yaml"\nvalue-digits: 2\nvalue-decimal-mark: comma\nvalue-digit-grouping: space\n---\n';
+		expect(await validateFrontmatter(text, stubCallbacks)).toEqual([]);
+		const wrong = text.replace('grouping: space', 'grouping: bogus');
+		expect((await validateFrontmatter(wrong, stubCallbacks)).map(d => d.message)).toEqual([expect.stringContaining('`thin-space`')]);
+	});
+
 	test('checks nothing between horizontal rules', async () => {
 		const text = '---\n\nbreaks: maybe\n\n---\n';
 		expect(await validateFrontmatter(text, stubCallbacks)).toEqual([]);
@@ -1236,7 +1247,7 @@ describe('block lists', () => {
 
 	test('the keys export reads lists of are the schema\'s', () => {
 		const schemaKeys = FRONTMATTER_SCHEMA.flatMap(def => [def.key, ...def.aliases ?? []]).sort();
-		expect([...ARRAY_KEYS, ...SINGLE_VALUE_KEYS, 'title', 'styles', 'crossref'].sort()).toEqual(schemaKeys);
+		expect([...ARRAY_KEYS, ...SINGLE_VALUE_KEYS, 'title', 'styles', 'crossref', ...VALUE_KEYS].sort()).toEqual(schemaKeys);
 		for (const def of FRONTMATTER_SCHEMA) {
 			if (def.arrayField) expect(ARRAY_KEYS.has(def.key)).toBe(true);
 			if (def.allowsMultiple) expect(def.key).toBe('title');

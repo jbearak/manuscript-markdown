@@ -489,6 +489,41 @@ export function scanCrossRefs(text: string): CrossRefUsage[] {
 	}).sort((a, b) => a.start - b.start);
 }
 
+/** A value's shortcode, as `{{< var m1.age digits=2 >}}`, from its first {
+ *  to past its last }, with its key and options */
+export interface ValueUsage {
+	key: string;
+	options: Record<string, string>;
+	start: number;
+	end: number;
+}
+
+/** The values' shortcodes among `tokens`, in order, but not in an image's
+ *  alt text, which is text (see the preview's alt text) */
+function parsedValues(tokens: Token[] | null, out: Array<ParsedCrossRef & { options: Record<string, string> }>): Array<ParsedCrossRef & { options: Record<string, string> }> {
+	for (const token of tokens ?? []) {
+		if (token.type === 'manuscript_value' && typeof token.meta?.key === 'string') {
+			out.push({ key: token.meta.key, options: token.meta.options ?? {}, form: 'literal', source: token.content, offset: typeof token.meta.offset === 'number' ? token.meta.offset : undefined });
+		}
+		if (token.type !== 'image') parsedValues(token.children, out);
+	}
+	return out;
+}
+
+/** The document's values' shortcodes, in order, where the preview and
+ *  export read them (see valueSpanAt): outside code, comments and
+ *  equations, as the preview's parser reads them (see parseOf) */
+export function scanValues(text: string): ValueUsage[] {
+	// None without a shortcode's start, which saves the parse
+	if (!text.includes('{{<')) return [];
+	return locateParsed(text, children => parsedValues(children, [])).map(({ ref, start, end }) => ({
+		key: ref.key,
+		options: (ref as ParsedCrossRef & { options: Record<string, string> }).options,
+		start,
+		end,
+	})).sort((a, b) => a.start - b.start);
+}
+
 /** The notes' references among `tokens`, in order, as `[^1]`, but not in
  *  an image's alt text, which is text (see the preview's
  *  manuscript_citation_text) */

@@ -16,6 +16,10 @@ export const FRONTMATTER_MENU_SETTINGS: readonly FrontmatterMenuSetting[] = [
 	{ key: 'tbl-cap-location', label: 'Table Caption Location', group: 'document' },
 	{ key: 'fig-cap-style', label: 'Figure Caption Style', group: 'document' },
 	{ key: 'tbl-cap-style', label: 'Table Caption Style', group: 'document' },
+	{ key: 'values', label: 'Values Files', group: 'document' },
+	{ key: 'value-digits', label: 'Value Decimal Digits', group: 'document' },
+	{ key: 'value-decimal-mark', label: 'Value Decimal Mark', group: 'document' },
+	{ key: 'value-digit-grouping', label: 'Value Digit Grouping', group: 'document' },
 
 	{ key: 'font', label: 'Body Font', group: 'typography' },
 	{ key: 'font-size', label: 'Body Font Size', group: 'typography' },
