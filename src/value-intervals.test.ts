@@ -357,6 +357,15 @@ describe('source and ambiguity safeguards', () => {
     const set = csv('term,model\n,2\n,(.1)\n,[1  3]');
     expect(shownValue(set, 'b2', { format: 'est-ci' }, 'cell').text).toBe('2 (1 to 3)');
   });
+  test('row hints and completion suggest only formats that resolve', () => {
+    const estimates = csv('term,estimate,n\nage,2,32');
+    expect(shownValue(estimates, 'age', {})).toEqual({ warning: 'age is a row. Try format=est.' });
+    expect(valueCompletions(estimates, 'age').items).toContainEqual({ key: 'age', shown: 'format=est → 2', where: 'r.csv:2' });
+    expect(shownValue(json({ lo: 1, hi: 3 }), 'age', {}).warning).toBe('age is a row. Try format=ci.');
+    expect(shownValue(json({ label: 'Age' }), 'age', {}).warning).toBe('age is a row.');
+    expect(show(csv(',age\nb,2'), 'b.age').warning).toContain('Try age with format=est.');
+  });
+
   test('the column key has the header source and a hint from the coefficient', () => {
     const set = csv(',age\nb,2\nll,1\nul,3');
     expect(show(set, 'b.age').warning).toContain('age with format=est-ci');

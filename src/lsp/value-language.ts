@@ -8,7 +8,7 @@
 // suggest policy (auto-suggest.ts) loads with the extension and asks it on
 // each keystroke.
 import { frontmatterRange } from '../frontmatter';
-import { resolveValue, valueFilesOf, type ValueSet, type ValueSource } from '../values';
+import { resolveValue, rowExample, valueFilesOf, type ValueSet, type ValueSource } from '../values';
 import { rowFor } from '../value-intervals';
 import type { ValueShortcode } from '../inline-syntax';
 import type { ValueUsage } from './crossref-language';
@@ -104,13 +104,8 @@ export function valueCompletions(set: ValueSet, prefix: string, shortcode: Value
 			}
 			for (const key of set.rows.keys()) {
 				if (!key.startsWith(prefix) || set.values.has(key)) continue;
-				const { text, source } = resolveValue(set, key, { format: 'est-ci' });
-				if (text !== undefined) yield { key, shown: 'format=est-ci → ' + text, where: whereOf(source) };
-				else {
-					const ci = resolveValue(set, key, { format: 'ci' });
-					if (ci.text !== undefined) yield { key, shown: 'format=ci → ' + ci.text, where: whereOf(source) };
-					else if (set.rows.get(key)?.column) yield { key, shown: resolveValue(set, key, { format: 'est' }).text, where: whereOf(source) };
-				}
+				const example = rowExample(set, key);
+				if (example) yield { key, shown: 'format=' + example.format + ' → ' + example.text, where: whereOf(example.source) };
 			}
 		}
 	}

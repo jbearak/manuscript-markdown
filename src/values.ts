@@ -637,8 +637,7 @@ export function shownValue(set: ValueSet | undefined, key: string, options: Reco
   return { ...(result.text !== undefined ? { text: result.text } : {}), ...(warning ? { warning } : {}) };
 }
 
-/** The common result used by Word, preview and the language server. */
-export function resolveValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): ResolvedValue {
+function resolveWithoutHints(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode): ResolvedValue {
   const row = shortcode === 'var' ? set?.rows.get(key) : undefined;
   const entry = options.format && shortcode === 'var' ? set?.entry(key) : undefined;
   const direct = row && options.format && rowFor(set!, key, entry) === row;
@@ -659,32 +658,49 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
     const later = shortcode === 'var' && result.text === undefined && set.shadowedRows.get(key);
     if (later) result.warnings.push(later + ' also has a row named `' + key + '`. Give one file a prefix= to use that row.');
   } else if (!valueOf(set, key, shortcode)) {
-    if (row) {
-      result.warnings.push(key + ' is a row. Try format=est-ci.');
-      result.source = { file: row.file, line: row.line, cell: row.cell };
-    } else {
-      result.missing = true;
-      result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.');
-    }
+    result.missing = true;
+    result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.');
   } else {
     const shown = shownValueText(set, key, options, shortcode);
     result.text = shown.text;
     if (shown.warning) result.warnings.push(shown.warning);
   }
-  // r(table)'s b.age is just the coefficient. Its interval belongs to
-  // the virtual column key age, possibly qualified by a sheet or prefix.
-  if (result.text === undefined && shortcode === 'var' && set) {
-    const match = /^(.*\.)?b\.(.+)$/.exec(key);
-    if (match) {
-      const column = (match[1] ?? '') + match[2];
-      if (set.rows.get(column)?.column) {
-        result.missing = false;
-        result.warnings.push('Try ' + column + ' with format=est-ci.');
-      }
-    }
-  }
   // Word reads line breaks and tabs in a sentence as spaces.
   if (result.text !== undefined) result.text = result.text.replace(/[\r\n\t]+/g, ' ').replace(LONE_SURROGATE, '\uFFFD').replace(NON_XML_CHARACTER, '');
+  return result;
+}
+
+// Check the document's actual templates. An estimate-only row, for
+// example, needs a different suggestion from a row with both bounds.
+export function rowExample(set: ValueSet, key: string) {
+  for (const format of ['est-ci', 'ci', 'est']) {
+    const { text, source } = resolveWithoutHints(set, key, { format }, 'var');
+    if (text !== undefined) return { format, text, source };
+  }
+}
+
+/** The common result used by Word, preview and the language server. */
+export function resolveValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): ResolvedValue {
+  const result = resolveWithoutHints(set, key, options, shortcode);
+  if (result.text !== undefined || shortcode !== 'var' || !set) return result;
+  const row = set.rows.get(key);
+  if (result.missing && row) {
+    const example = rowExample(set, key);
+    result.missing = false;
+    result.warnings = [key + ' is a row.' + (example ? ' Try format=' + example.format + '.' : '')];
+    result.source = { file: row.file, line: row.line, cell: row.cell };
+  }
+  // r(table)'s b.age is just the coefficient. Its interval belongs to
+  // the virtual column key age, possibly qualified by a sheet or prefix.
+  const match = /^(.*\.)?b\.(.+)$/.exec(key);
+  if (match) {
+    const column = (match[1] ?? '') + match[2];
+    const example = set.rows.get(column)?.column && rowExample(set, column);
+    if (example) {
+      result.missing = false;
+      result.warnings.push('Try ' + column + ' with format=' + example.format + '.');
+    }
+  }
   return result;
 }
 
