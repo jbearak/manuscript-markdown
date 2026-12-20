@@ -111,3 +111,34 @@ describe('a .dta values file', () => {
     expect(set.warnings[0]).toStartWith('Values file r.dta isn\'t valid Stata: ');
   });
 });
+
+describe('a .dta number in a %g format', () => {
+  const set = (frontmatter: string) => readValues('---\nvalues: r.dta\n' + frontmatter + '---\n', '/paper/paper.md', {
+    resolveRelative: (_: string, relative: string) => relative,
+    readFile: () => writeDta({ variables: [
+      { name: 'term', type: 'str8', values: ['a', 'b'] },
+      { name: 'v', type: 'double', format: '%9.0g', values: [1234.56789123, 123456789] },
+    ] }),
+  });
+
+  test('keeps the digits Stata shows when only its marks change', () => {
+    expect(shownValue(set(''), 'a.v', {})).toEqual({ text: '1234.568' });
+    expect(shownValue(set('value-decimal-mark: comma\n'), 'a.v', {})).toEqual({ text: '1234,568' });
+    expect(shownValue(set('value-decimal-mark: comma\nvalue-digit-grouping: period\n'), 'a.v', {})).toEqual({ text: '1.234,568' });
+  });
+
+  test('rounds again to digits= from its value', () => {
+    expect(shownValue(set(''), 'a.v', { digits: '5' })).toEqual({ text: '1234.56789' });
+  });
+
+  test('keeps a %gc format\'s groups when its marks change', () => {
+    const grouped = readValues('---\nvalues: r.dta\nvalue-decimal-mark: comma\nvalue-digit-grouping: period\n---\n', '/paper/paper.md', {
+      resolveRelative: (_: string, relative: string) => relative,
+      readFile: () => writeDta({ variables: [
+        { name: 'term', type: 'str8', values: ['a'] },
+        { name: 'v', type: 'double', format: '%12.0gc', values: [1234567] },
+      ] }),
+    });
+    expect(shownValue(grouped, 'a.v', {})).toEqual({ text: '1.234.567' });
+  });
+});

@@ -1224,7 +1224,10 @@ export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | 
   });
   const budget = { left: MAX_TABLE_VALUES, over: false };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow ?? -1, 0, columnLetters, budget) });
-  if (headerRow !== undefined && headerRow >= read.rows.length) flat.warnings.push('The data set has no observation ' + (headerRow + 1) + ', so header-row= gives no keys.');
+  if (headerRow !== undefined && headerRow >= read.rows.length) {
+    flat.warnings.push(read.truncated ? 'Observation ' + (headerRow + 1) + ' is past the ' + read.rows.length + ' read, so header-row= gives no keys.'
+      : 'The data set has no observation ' + (headerRow + 1) + ', so header-row= gives no keys.');
+  }
   if (read.truncated) flat.warnings.push('The data set has more than ' + MAX_TABLE_VALUES + ' values, so the observations past them weren\'t read.');
   if (budget.over) flat.warnings.push('The data set gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
   const result: FlatValues = { ...flat, cells };

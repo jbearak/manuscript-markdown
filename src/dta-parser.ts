@@ -321,7 +321,7 @@ export function valueTable(data: Uint8Array, limit: number): { names: string[]; 
       }
       const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variables[c], valueLabelTables[c]) : display).trim();
       if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
-        const sourceFormat = excelFormatOf(variables[c].format);
+        const sourceFormat = excelFormatOf(variables[c].format, shown);
         const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}) };
         return { display: shown, value: { kind: 'number', text: shown, excel } };
       }
@@ -343,16 +343,24 @@ function plainText(cell: Cell, variable: Variable, labels: ValueLabels | undefin
 
 /**
  * A Stata number format as Excel's, so a number in it can be written again
- * to other digits as a workbook's is: %9.2f as 0.00, %9.2fc as #,##0.00,
- * %10.3e as 0.000E+00, and %9.0g, whose digits depend on the number, as
- * General. Undefined for any other, which values.ts reads as General.
+ * to other digits or marks as a workbook's is: %9.2f as 0.00, %9.2fc as
+ * #,##0.00, and %10.3e as 0.000E+00. A %g format's digits depend on the
+ * number, so it's the format of what Stata shows, `shown`: 1234.568 as
+ * 0.000, 1.23e+08 as 0.00E+00, so a changed mark keeps the digits shown.
+ * Undefined for any other, which values.ts reads as General.
  */
-export function excelFormatOf(format: string): string | undefined {
+export function excelFormatOf(format: string, shown: string): string | undefined {
   const match = /^%-?0?\d*[.,](\d+)([fge])(c?)$/.exec(format);
   if (!match) return undefined;
-  const [, digits, type, comma] = match;
+  const comma = match[3];
+  let [, digits, type] = match;
+  if (type === 'g') {
+    const parts = /^-?[\d,]*(?:[.,](\d*))?(e[+-]\d+)?$/i.exec(shown.trim());
+    if (!parts) return undefined;
+    digits = String(parts[1]?.length ?? 0);
+    type = parts[2] ? 'e' : 'f';
+  }
   const decimals = Number(digits) > 0 ? '.' + '0'.repeat(Math.min(Number(digits), 30)) : '';
-  if (type === 'g') return 'General';
   if (type === 'e') return '0' + decimals + 'E+00';
   return (comma ? '#,##0' : '0') + decimals;
 }
