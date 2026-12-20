@@ -34,6 +34,11 @@ describe('scanValues', () => {
 		expect(usages[0].options).toEqual({ digits: '2' });
 	});
 
+	test('finds one in a note with no cross-reference or note reference in it', () => {
+		const text = FRONT + 'Text.[^1]\n\n[^1]: Age was {{< var m1.age >}}.\n';
+		expect(scanValues(text).map(usage => text.slice(usage.start, usage.end))).toEqual(['{{< var m1.age >}}']);
+	});
+
 	test('finds none in a text without a shortcode', () => {
 		expect(scanValues('Plain text.\n')).toEqual([]);
 	});

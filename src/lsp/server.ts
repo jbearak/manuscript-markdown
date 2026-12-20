@@ -1305,9 +1305,12 @@ function validateBibKeys(doc: TextDocument): void {
 // as a shared one keeps a file's bytes for a time without checking.
 const valueSets = new Map<string, { frontmatter: string; set: ValueSet; changed: number[] }>();
 
-/** When each of `files` last changed, or -1 for one that can't be read */
-function changeTimes(files: readonly string[]): number[] {
+/** When each of `files` last changed, or -1 for one that can't be read,
+ *  and for one on another machine's share than the document's, which the
+ *  reader doesn't read (see isForeignNetworkPath) and so isn't asked of */
+function changeTimes(files: readonly string[], documentPath: string | undefined): number[] {
 	return files.map(file => {
+		if (isForeignNetworkPath(file, documentPath)) return -1;
 		try { return statSync(file).mtimeMs; } catch { return -1; }
 	});
 }
@@ -1326,15 +1329,16 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	}
 	if (!owner) return { set: readValues(text, undefined, undefined), listed: false };
 	const ownerText = owner === doc ? text : owner.getText();
+	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
 	const cached = valueSets.get(owner.uri);
 	if (cached && cached.frontmatter === frontmatter) {
-		const changed = changeTimes(cached.set.files);
+		const changed = changeTimes(cached.set.files, ownerPath);
 		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: true };
 	}
-	const set = readValues(ownerText, uriToFsPath(owner.uri) ?? undefined, createEmbedFileCache().resolver);
-	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes(set.files) });
+	const set = readValues(ownerText, ownerPath, createEmbedFileCache().resolver);
+	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes(set.files, ownerPath) });
 	return { set, listed: true };
 }
 

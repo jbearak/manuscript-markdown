@@ -127,7 +127,8 @@ function parseOf(text: string): DocumentParse[] {
 	const parse: DocumentParse[] = [];
 	let documentLinks: Record<string, unknown> | undefined;
 	readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
-		if (inNote && !source.includes('@') && !source.includes('[^')) return;
+		// Not a note with no cross-reference, reference or value in it
+		if (inNote && !source.includes('@') && !source.includes('[^') && !source.includes('{{<')) return;
 		const quotes = deLazifyBlockquotesWithLines(normalizeNewlines(source));
 		const env = { gridSources: new Map(), manuscriptPart: inNote ? 'note' : 'body', documentLinks, references: undefined };
 		const tokens = parser!.parse(quotes.output, env);
