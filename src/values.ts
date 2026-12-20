@@ -13,6 +13,7 @@
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { parseCsv } from './csv-parser';
+import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
@@ -781,13 +782,13 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
     entries.push([sheet.name, { kind: 'object', entries: table }]);
     // The first sheet's keys without its name, before the other sheets',
     // so the first of two that give a key is the workbook's first
-    if (index === 0) entries.push(...table);
+    if (index === 0) pushAll(entries, table);
   });
   const flat = flattenTree({ kind: 'object', entries });
   if (headerRow !== undefined && !read.sheets.some(sheet => sheet.cells.some(cell => cell.r === headerRow))) {
     warnings.push('No sheet has anything in row ' + (headerRow + 1) + ', so header-row= gives no keys.');
   }
-  flat.warnings.unshift(...warnings);
+  flat.warnings = [...warnings, ...flat.warnings];
   if (read.truncated) flat.warnings.push('The workbook has more than ' + xlsxParser().MAX_VALUE_WORKBOOK_CELLS + ' cells, so the rest weren\'t read.');
   if (budget.over) flat.warnings.push('The workbook gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
   const result: FlatValues = { ...flat, cells };
