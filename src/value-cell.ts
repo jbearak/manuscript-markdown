@@ -25,14 +25,16 @@ export interface ParsedCell {
 
 const space = String.raw`[ \t\r\n\u00a0\u2009\u202f]`;
 const group = /[, \u00a0\u2009\u202f]/;
-const integer = String.raw`(?:\d{1,3}(?:,\d{3})+|(?!0[ \u00a0\u2009\u202f])[0-9]{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)`;
+const integer = String.raw`(?:\d{1,3}(?:,\d{3})+(?!\d)|(?!0[ \u00a0\u2009\u202f])[0-9]{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)`;
 const numeric = '[+−–-]?(?:' + integer + String.raw`(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?(?:` + space + '*%)?';
 const single = new RegExp('^' + numeric + '$');
 const estimate = new RegExp('^(' + numeric + ')([*†‡]*)');
 const label = new RegExp(String.raw`^(?:(\d{1,2}(?:\.\d+)?)` + space + '*%' + space + '*)?(CI|CrI|UI|HDI|PI|IQR)' + space + '*[:,]?', 'i');
 const sep = [space + '+to' + space + '+', space + '*,' + space + '+', space + '*;' + space + '*',
   space + '+[-–—]' + space + '+', '[-–—]', '[ \t]+', ','].join('|');
-const interval = new RegExp('^(' + numeric + ')(' + sep + ')(' + numeric + ')$', 'i');
+// Commit to the greedy first number. Otherwise each space in a long
+// grouped number followed by stray text retries the entire tail as hi.
+const interval = new RegExp('^(?=(' + numeric + '))\\1(' + sep + ')(' + numeric + ')$', 'i');
 
 const grouped = 'This reads as one grouped number. Separate the bounds with two spaces or a separator, or map lo= and hi= to their cells.';
 const comma = 'A comma without a space may be a decimal comma. Add a space after it, or map the bounds with lo= and hi= or ci=.';

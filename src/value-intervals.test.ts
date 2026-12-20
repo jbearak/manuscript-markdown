@@ -349,6 +349,10 @@ describe('source and ambiguity safeguards', () => {
     expect(resolveValue(set, 'age', { format: 'ci' }).source?.line).toBe(0);
     expect(valueCompletions(set, 'ag').items[0].where).toBe('r.csv:1');
   });
+  test('a long malformed grouped number cannot retry each space as a separator', () => {
+    expect(show(json('1' + ' 234'.repeat(100_000) + '!'), 'age', 'ci').text).toBeUndefined();
+    expect(show(json('1 2000'), 'age', 'ci').text).toBe('1 to 2000');
+  });
   test('a nearly complementary decimal percentile is not a match', () => {
     expect(show(json({ estimate: 2, '0.025': 1, '0.97500000000001': 3 })).text).toBeUndefined();
     expect(show(json({ estimate: 2, '0.0250': 1, '0.975': 3 })).text).toBe('2 (1 to 3)');
