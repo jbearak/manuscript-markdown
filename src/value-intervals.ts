@@ -164,11 +164,12 @@ function owns(row: LoadedRow, field: Field): boolean {
 
 export function rowFor(set: ValueSet, key: string, member = set.entry(key)): LoadedRow | undefined {
   const row = set.rows.get(key);
-  if (row && member && owns(row, member.field)) return row;
-  if (!member?.parent || !member.name || fieldName(member.name).order < 0) return row;
+  // A matching dotted name alone does not make a scalar part of a
+  // row. Only its own row shorthand or its actual parent may supply parts.
+  if (!member || row && owns(row, member.field)) return row;
+  if (!member.parent || !member.name || fieldName(member.name).order < 0) return;
   const parent = set.rows.get(member.parent);
   if (parent?.file === member.file && parent.fields.get(member.name)?.value === member.field.value) return parent;
-  return row;
 }
 
 function below(field: Field, key: string): Search {
@@ -295,9 +296,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   const row = shortcode === 'var' ? rowFor(set, key, entry) : undefined;
   const sibling = !!row && row !== set.rows.get(key);
   const file = row?.file ?? cell?.source.file ?? entry?.file;
-  // A table's single value (or a model's estimate) doubles as its row
-  // key. An unrelated scalar whose dotted name matches the row does not.
-  const ownField = cell?.field ?? (entry && (!row || sibling || owns(row, entry.field)) ? entry.field : undefined);
+  const ownField = cell?.field ?? entry?.field;
   const placeholders = new Set(template.tokens.flatMap(token => 'name' in token ? [token.name] : []));
   const needEst = placeholders.has('est'), needBounds = placeholders.has('lo') || placeholders.has('hi');
   const own = (needEst || needBounds) && ownField ? candidate(sibling ? entry!.name! : key, ownField) : undefined;

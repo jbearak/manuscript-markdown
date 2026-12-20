@@ -72,6 +72,7 @@ export interface ValueIssue { line: number; message: string; fix?: string }
 
 export interface ValueSet {
   rows: Map<string, LoadedRow>;
+  shadowedRows: Map<string, string>;
   entry(key: string): IndexedField | undefined;
   issues: ValueIssue[];
   templates: Map<string, Template>;
@@ -206,12 +207,14 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     for (const { read, prefix, file } of loaded) {
       if (!full.startsWith(prefix)) continue;
       const key = full.slice(prefix.length);
-      const field = read.lists.get(key) ?? read.values.get(key);
+      // A two-item list is available only where no plain leaf won the
+      // flattened key, regardless of which member was visited first.
+      const field = read.values.get(key) ?? read.lists.get(key);
       if (field) return { field, file, parent: field.parent && prefix + field.parent, name: field.name };
       if (read.rows.has(key)) return;
     }
   }
-  const set: ValueSet = { rows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
   const range = frontmatterRange(markdown);
   const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
   set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
@@ -283,7 +286,9 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     // a clash between the two, so resolveValue reports it at the use.
     for (const [key, row] of read.rows) {
       const full = fullKey(key);
-      if (!set.rows.has(full) && !set.entry(full)) set.rows.set(full, { ...row, file: absolute, defaults });
+      if (set.rows.has(full) || set.shadowedRows.has(full)) continue;
+      if (set.entry(full)) set.shadowedRows.set(full, file.path);
+      else set.rows.set(full, { ...row, file: absolute, defaults });
     }
     const { values, lists, rows } = read;
     loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
@@ -643,8 +648,14 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
   else if (options.format && plain && source && source.file !== plain.file) {
     result.source = plain;
     result.warnings.push('Value `' + key + '` comes from ' + plain.file + ' but the format would use ' + source.file + '. Give one file a prefix=.');
-  } else if (options.format && set && template && source) formattedValue(set, key, options, shortcode, template, result, displayValue);
-  else if (!valueOf(set, key, shortcode)) {
+  } else if (options.format && shortcode === 'var' && plain && entry?.field.value !== set?.values.get(key)) {
+    result.source = plain;
+    result.warnings.push('The format would use a different value for `' + key + '` in ' + plain.file + '. Rename one of the keys.');
+  } else if (options.format && set && template && source) {
+    formattedValue(set, key, options, shortcode, template, result, displayValue);
+    const later = shortcode === 'var' && result.text === undefined && set.shadowedRows.get(key);
+    if (later) result.warnings.push(later + ' also has a row named `' + key + '`. Give one file a prefix= to use that row.');
+  } else if (!valueOf(set, key, shortcode)) {
     if (row) {
       result.warnings.push(key + ' is a row. Try format=est-ci.');
       result.source = { file: row.file, line: row.line, cell: row.cell };

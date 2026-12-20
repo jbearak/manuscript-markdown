@@ -376,6 +376,32 @@ describe('source and ambiguity safeguards', () => {
 });
 
 describe('formatted value provenance', () => {
+  test('a plain dotted value wins over a list in the same file in either order', () => {
+    for (const body of ['{"age":{"ci":[1,3]},"age.ci":"8 to 10"}', '{"age.ci":"8 to 10","age":{"ci":[1,3]}}']) {
+      const set = read('r.json', body);
+      expect(shownValue(set, 'age.ci', {})).toEqual({ text: '8 to 10' });
+      expect(show(set, 'age.ci', 'ci')).toEqual({ text: '8 to 10' });
+      expect(show(set, 'age', 'ci')).toEqual({ text: '1 to 3' });
+      expect(set.warnings).toEqual([]);
+    }
+  });
+
+  test('a same-file row cannot supply parts or fields for an unrelated scalar', () => {
+    const set = read('r.json', '{"age":{"x":5},"age.x":{"estimate":2,"lo":1,"hi":3}}', '\nvalue-format-note: "{estimate}"');
+    expect(show(set, 'age.x', 'est')).toEqual({ text: '5' });
+    expect(show(set, 'age.x', 'ci').warning).toContain('No bounds');
+    expect(show(set, 'age.x', 'note').warning).toContain('Missing field');
+  });
+
+  test('a failed scalar format points to the later row and suggests a prefix', () => {
+    const set = readValues('---\nvalues: [a.json, b.csv]\n---\n', documentPath,
+      resolver({ 'a.json': '{"age":5}', 'b.csv': 'term,estimate,lo,hi\nage,2,1,3' }));
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, 'age', {})).toEqual({ text: '5' });
+    expect(show(set, 'age', 'est')).toEqual({ text: '5' });
+    expect(show(set)).toEqual({ warning: expect.stringMatching(/No bounds.*b\.csv.*age.*prefix=/) });
+  });
+
   test('an estimate takes siblings only from its own parent', () => {
     const set = read('r.json', '{"age":{"estimate":2,"lo":1,"hi":3},"age.estimate":{"lo":0,"hi":4}}');
     expect(show(set, 'age.estimate')).toEqual({ text: '2 (1 to 3)' });
