@@ -419,15 +419,40 @@ export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated
  * the decimal digits, as Excel and LibreOffice round, where SheetJS
  * rounds the binary number, so 0.145 in 0% is 15%, not 14%, and 1.005 in
  * 0.00 is 1.01. A scientific number's text is kept as it is, and so is a
- * fraction's, as 1/2, and a number's without a digit before its point, as
- * .25, whose digits rounding again would lose.
+ * fraction's, as 1/2.
  */
 function excelShown(display: string, excel: { raw: number; kind: HtmlTableCellSource['kind']; sourceFormat?: string }): string {
-  if (excel.kind === 'scientific' || display.includes('/') || /(?:^|\D)\.\d/.test(display)) return display;
-  const number = /\d[\d,]*(?:\.(\d+))?/.exec(display);
+  if (excel.kind === 'scientific' || isFractionFormat(excel)) return display;
+  // A number without a digit before its point, as .25, rounded with a 0
+  // there, which is then taken out again, as it is where the format shows
+  // none, so .145 in #.00 is .15, and -0.145 -.15
+  const bare = /(^|\D)\.(\d)/.exec(display);
+  const text = bare ? display.slice(0, bare.index + bare[1].length) + '0' + display.slice(bare.index + bare[1].length) : display;
+  const number = /\d[\d,]*(?:\.(\d+))?/.exec(text);
   if (!number) return display;
-  return formatTypedCell({ kind: excel.kind, display, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) },
-    display, { digits: number[1]?.length ?? 0, decimalMark: 'source', digitGrouping: 'source' }, []);
+  const rounded = formatTypedCell({ kind: excel.kind, display: text, rawValue: excel.raw, ...(excel.sourceFormat ? { sourceFormat: excel.sourceFormat } : {}) },
+    text, { digits: number[1]?.length ?? 0, decimalMark: 'source', digitGrouping: 'source' }, []);
+  if (!bare && !noIntegerZero(excel)) return rounded;
+  const zero = /(^|\D)0\.(\d)/.exec(rounded);
+  return zero ? rounded.slice(0, zero.index + zero[1].length) + rounded.slice(zero.index + zero[1].length + 1) : rounded;
+}
+
+/** Whether a number's format shows no 0 before its point, as #.00 shows
+ *  0.25 and -0.25 as .25 and -.25, by its section for the number */
+function noIntegerZero(excel: { raw: number; sourceFormat?: string }): boolean {
+  if (!excel.sourceFormat) return false;
+  const section = stripExcelFormatLiterals(selectExcelFormatSection(excel.sourceFormat, excel.raw));
+  const point = section.indexOf('.');
+  return point >= 0 && /[#?]/.test(section.slice(0, point)) && !section.slice(0, point).includes('0');
+}
+
+/** Whether a number's format shows it as a fraction, as # ?/? does, by its
+ *  section for the number without its literal text, so a unit such as
+ *  " mg/dL" isn't one */
+function isFractionFormat(excel: { raw: number; sourceFormat?: string }): boolean {
+  if (!excel.sourceFormat) return false;
+  const section = stripExcelFormatLiterals(selectExcelFormatSection(excel.sourceFormat, excel.raw));
+  return /[#0?]\s*\/\s*[#0?\d]/.test(section);
 }
 
 /** The most cells of a workbook read as values, all its sheets together */
