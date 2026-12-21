@@ -526,8 +526,17 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
     // SheetJS's cells of each sheet, once copied, for the collector, not
     // kept with the workbook while the next sheet's are copied
     delete wb.Sheets[name];
+    // Its rows that hold anything, found once, an index at a time, as a row
+    // far down makes the rows an array of a million, most none, and as
+    // many cells as they hold, blank ones too
+    const held: number[] = [];
     let most = 0;
-    for (const row of data) if (row) for (const cell of row) if (cell) most++;
+    for (let r = 0; r < data.length; r++) {
+      const row = data[r];
+      if (!row) continue;
+      held.push(r);
+      most += row.length;
+    }
     const rowNumbers: number[] = [];
     const cellStart: number[] = [];
     const cols = new Int32Array(most);
@@ -538,9 +547,8 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
     const strings = new Map<number, string>();
     const formats = new Int32Array(most);
     let n = 0;
-    read: for (let r = 0; r < data.length; r++) {
+    read: for (const r of held) {
       const row = data[r];
-      if (!row) continue;
       for (let c = 0; c < row.length; c++) {
         const cell = row[c];
         if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
