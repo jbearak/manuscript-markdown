@@ -2105,10 +2105,20 @@ function dottedTable(next: () => number): string {
   return lines.join('\n') + '\n';
 }
 
+/** Whether a table's warnings tell of a key two rows of different keys
+ *  give, as row `a`'s column `b.c` and row `a.b`'s column `c` do */
+function collides(text: string, flat: FlatValues): boolean {
+  const lines = text.split(/\r?\n/);
+  return [...flat.warnings, ...(flat.conflicts ?? new Map()).values()].some(warning => {
+    const at = / at lines (\d+) and (\d+)/.exec(warning);
+    return !!at && warning.startsWith('Value') && keyName(lines[Number(at[1]) - 1].split(',')[0].trim()) !== keyName(lines[Number(at[2]) - 1].split(',')[0].trim());
+  });
+}
+
 describe('a table whose keys have dots', () => {
-  test('is read lazily as the eager reader reads it, beside a format alias or a heading with a dot, but where two cells give one key, on 4000 random tables', () => {
+  test('is read lazily as the eager reader reads it, beside a format alias or a heading with a dot, and where two cells give one key, on 4000 random tables', () => {
     const next = random(20261231);
-    const counts = { alias: 0, dottedColumns: 0, collide: 0 };
+    const counts = { alias: 0, dottedColumns: 0, collide: 0, collideLazily: 0 };
     for (let i = 0; i < 4000; i++) {
       const text = dottedTable(next);
       for (const headerRow of [undefined, 0, -2]) {
@@ -2123,15 +2133,83 @@ describe('a table whose keys have dots', () => {
           counts.collide++;
           continue;
         }
+        if (collides(text, read)) counts.collideLazily++;
         const dotted = [...read.rows.keys()].some(key => key.includes('.'));
         if (dotted && [...read.values.values()].some(field => field.alias)) counts.alias++;
         if (dotted && [...read.lazy.columns].some(name => name.includes('.'))) counts.dottedColumns++;
       }
     }
-    // Enough of each read lazily, and of keys that collide eagerly
+    // Enough of each read lazily, keys that collide among them, and of keys
+    // that collide eagerly, beside a format alias or a key given twice
     expect(counts.alias).toBeGreaterThan(2500);
     expect(counts.dottedColumns).toBeGreaterThan(3500);
-    expect(counts.collide).toBeGreaterThan(25);
+    expect(counts.collideLazily).toBeGreaterThan(25);
+    expect(counts.collide).toBeGreaterThan(10);
+  }, 120_000);
+});
+
+/** A table some of whose cells give one key, as row `r0`'s column
+ *  `value` and row `r0.value` alone, of one column, or row `a`'s column
+ *  `b.c` and row `a.b`'s column `c`; a key given twice at times */
+function collidingTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const names = next() < 0.4 ? ['value'] : [...new Set([...(next() < 0.7 ? ['b.c', 'c'] : []), ...Array.from({ length: 1 + Math.floor(next() * 3) }, () => pick(['b.c', 'c', 'b', 'estimate', 'x.y', 'y', 'c.d', 'b.c.d', 'value']))])];
+  // A heading given twice now and then, read eagerly where a key collides
+  if (next() < 0.1) names.push(pick(names));
+  const lines = [[pick(['id', 'term', '']), ...names].join(',')];
+  const pool = ['a', 'a.b', 'a.b.c', 'a.x', 'x', 'r0', 'r0.value', 'r1', 'r1.value', 'k', 'k.b', 'a.value', 'b', ''];
+  const keys: string[] = [];
+  for (let r = 1 + Math.floor(next() * 6); r > 0; r--) {
+    // A key and a key it starts, as `a` and `a.b`, in either order
+    if (next() < 0.5) {
+      const base = pick(['a', 'r0', 'k', 'a.b']);
+      const pair = [base, base + '.' + pick(['b', 'value', 'b.c', 'c', 'x'])];
+      keys.push(...(next() < 0.7 ? pair : pair.reverse()));
+    } else keys.push(pick(pool));
+  }
+  const used = new Set<string>();
+  for (const key of keys) {
+    // A key given twice now and then, which is read eagerly where it collides
+    if (used.has(key) && next() < 0.85) continue;
+    used.add(key);
+    const width = Math.max(0, names.length + pick([-1, 0, 0, 0, 0, 1]));
+    lines.push([key, ...Array.from({ length: width }, () => pick(['1', '2', '0.5', 'abc', '', '1', '1']))].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+describe('a table two of whose cells give one key', () => {
+  test('is read lazily as the eager reader reads it, the first kept and the rest warned of, on 4000 random tables', () => {
+    const next = random(20270203);
+    const counts = { lazy: 0, collide: 0, single: 0, differ: 0, eager: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const text = collidingTable(next);
+      for (const headerRow of [undefined, 0, -2]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), 'a.b.c', 'a.b.c.d', 'r0.value', 'r1.value', 'a.value', 'k.b', 'a.b.c.d.x', 'a.x.y', 'r0.value.value'];
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ text, headerRow, lookups: lookups(read, probes), peeked: probes.map(key => read.lazy?.peekValue?.(key) ?? eager.values.get(key)?.value) })
+          .toEqual({ text, headerRow, lookups: lookups(eager, probes), peeked: probes.map(key => eager.values.get(key)?.value) });
+        if (!read.lazy) {
+          counts.eager++;
+          continue;
+        }
+        counts.lazy++;
+        if (!collides(text, read)) continue;
+        counts.collide++;
+        if (text.startsWith('id,value\n') || /^\w*,value\n/.test(text)) counts.single++;
+        if (read.conflicts && [...read.conflicts.values()].some(message => message.startsWith('Value'))) counts.differ++;
+      }
+    }
+    // Enough of them read lazily, one-column tables and others, their
+    // values the same and not, and of keys given twice too, read eagerly
+    expect(counts.collide).toBeGreaterThan(2000);
+    expect(counts.single).toBeGreaterThan(800);
+    expect(counts.differ).toBeGreaterThan(1500);
+    expect(counts.eager).toBeGreaterThan(100);
   }, 120_000);
 });
 
@@ -2139,23 +2217,24 @@ describe('a document\'s values from tables read by column too, with dotted keys 
   test('agree with the eager reader\'s, its rows compared with another file\'s and its formats shown', async () => {
     const { resolvedMarkdown } = await import('./value-resolve');
     const next = random(20270101);
-    const counts = { lazy: 0, statistic: 0, dotted: 0, none: 0 };
+    const counts = { lazy: 0, statistic: 0, dotted: 0, none: 0, colliding: 0 };
     const probeKeys = [...DOTTED_KEYS.flatMap(row => [row, ...DOTTED_NAMES.map(name => row + '.' + keyName(name)), row + '._C', row + '._D', row + '._E', row + '._F', row + '.1', row + '.2']),
-      'x', 'y', 'eq1.x', 'eq2.x', 'b', 'se', 'x0', 'x1', 't', 'x0.b', 'b.x0', '1', '2', '_C', '_E'];
+      'x', 'y', 'eq1.x', 'eq2.x', 'b', 'se', 'x0', 'x1', 't', 'x0.b', 'b.x0', '1', '2', '_C', '_E', 'r0', 'r0.value', 'r0.value.value', 'k.b', 'k.b.c', 'a.b.c.c', 'a.value', 'a.b.b.c'];
     const body = ['a', 'x0', '1.foreign', 'a.b', 'x', 't'].flatMap(key => ['apa-ci', 'est-ci'].map(format => '{{< var ' + key + ' format=' + format + ' >}}'))
-      .concat(['{{< var a._C >}}', '{{< var a.b._C >}}', '{{< var x0.b >}}', '{{< var b.x0 >}}', '{{< var 1.foreign.std_error >}}', '{{< var a.1 >}}']).join('\n\n');
-    for (let i = 0; i < 600; i++) {
+      .concat(['{{< var a._C >}}', '{{< var a.b._C >}}', '{{< var x0.b >}}', '{{< var b.x0 >}}', '{{< var 1.foreign.std_error >}}', '{{< var a.1 >}}', '{{< var r0.value >}}', '{{< var a.b.c >}}', '{{< var k.b.c >}}']).join('\n\n');
+    for (let i = 0; i < 800; i++) {
       const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
-      const kind = pick(['statistic', 'dotted', 'none'] as const);
+      const kind = pick(['statistic', 'dotted', 'none', 'colliding'] as const);
       const files: Record<string, string> = {
-        '/p/r.csv': kind === 'statistic' ? statisticTable(next) : kind === 'dotted' ? dottedTable(next) : table(next),
+        '/p/r.csv': kind === 'statistic' ? statisticTable(next) : kind === 'dotted' ? dottedTable(next) : kind === 'colliding' ? collidingTable(next) : table(next),
         // Another file of some of the same rows and columns
         '/p/t.csv': next() < 0.5 ? dottedTable(next) : pick(['id,estimate,std.error\na,1,0.5\n1.foreign,1,2\n', 'id,b,se\nx0,1,2\nt,3,4\n', 'parm,x,y\nb,1,2\nse,3,4\n']),
         '/p/j.json': JSON.stringify(pick([{ a: { estimate: 1, _C: 0.5 } }, { x0: 5 }, [{ term: '1.foreign', estimate: 2 }, { term: 'a', estimate: 3 }]])),
       };
       const header = kind === 'none' ? ' header-row=none' : '';
       readTablesEagerly(false);
-      if (flattenTable(files['/p/r.csv'], ',', kind === 'none' ? -2 : undefined).lazy) {
+      const own = flattenTable(files['/p/r.csv'], ',', kind === 'none' ? -2 : undefined);
+      if (own.lazy && (kind !== 'colliding' || collides(files['/p/r.csv'], own))) {
         counts.lazy++;
         counts[kind]++;
       }
@@ -2182,6 +2261,7 @@ describe('a document\'s values from tables read by column too, with dotted keys 
     expect(counts.statistic).toBeGreaterThan(120);
     expect(counts.dotted).toBeGreaterThan(150);
     expect(counts.none).toBeGreaterThan(80);
+    expect(counts.colliding).toBeGreaterThan(35);
   }, 120_000);
 });
 
@@ -2373,7 +2453,7 @@ describe('a document\'s values from lazy workbooks', () => {
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
   ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
-  ['table-keys-collide', 'id,value\na,1\na.value,2\n', text => flattenTable(text, ',')],
+  ['table-keys-collide', 'id,value\na,1\na.value,2\na,3\n', text => flattenTable(text, ',')],
   ['json-not-scanned', '{"a": 1', flattenJson],
   ['names-meet', '{"a b": 1, "a_b": 2}', flattenJson],
   ['terms-meet', '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', flattenJson],
