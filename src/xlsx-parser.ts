@@ -362,55 +362,158 @@ export interface ValueSheetCell { r: number; c: number; display: string; value: 
 export interface ValueSheet { name: string; cells: ValueSheetCell[] }
 
 /**
- * The sheets of a workbook used as a values file, in its order, each with
- * its cells that hold something, read from the cells SheetJS gives, not
- * the sheet's range, which one far cell makes large. A number in a
- * number, percent, scientific or currency format is a number, with the
- * text Excel shows, its value and its format, so values.ts can show it as
- * Excel does or round it again (see formatTypedCell); any other cell,
- * a date, a boolean or an error as #N/A among them, is the text Excel
- * shows. Past MAX_VALUE_WORKBOOK_CELLS cells, the rest aren't read, with
- * `truncated` set.
+ * A sheet's cells that hold something, as valueWorkbook keeps them: the
+ * cells SheetJS made, in row then column order, by their places, so a
+ * cell's text and value are made only as they're asked for (see
+ * valueCell), a few bytes a cell beside SheetJS's own. Only its rows that
+ * hold a cell are kept, so a sheet of a cell at A1 and one at A1048576
+ * takes two rows, not 1048576; a row's place among them, from 0, isn't
+ * its row in the sheet, which `rowNumbers` gives (see sheetRowAt).
  */
-export function valueSheets(data: Uint8Array): { sheets: ValueSheet[]; truncated: boolean } {
+export interface ValueSheetIndex {
+  name: string;
+  /** Each of its rows that hold a cell, in order, by its row in the
+   *  sheet, from 0 */
+  rowNumbers: Int32Array;
+  /** Each of those rows' first cell's place in `cols` and `cells`, and,
+   *  past the last's, their length */
+  cellStart: Int32Array;
+  /** Each cell's column, from 0 */
+  cols: Int32Array;
+  cells: XLSX.CellObject[];
+}
+
+/** A workbook read as a values file: its sheets' cells that hold
+ *  something, past MAX_VALUE_WORKBOOK_CELLS none, with `truncated` set */
+export interface ValueWorkbook { sheets: ValueSheetIndex[]; truncated: boolean }
+
+/** The place, among a sheet's rows that hold a cell, of its row `r`, from
+ *  0, or -1 where that row holds none */
+export function sheetRowAt(sheet: ValueSheetIndex, r: number): number {
+  let lo = 0, hi = sheet.rowNumbers.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = sheet.rowNumbers[mid];
+    if (at === r) return mid;
+    if (at < r) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
+/** A cell's place among its sheet's cells, by its row and column in the
+ *  sheet, from 0, or -1 */
+export function sheetCellAt(sheet: ValueSheetIndex, r: number, c: number): number {
+  return rowCellAt(sheet, sheetRowAt(sheet, r), c);
+}
+
+/** A cell's place among its sheet's cells, by its row's place among those
+ *  that hold a cell (see sheetRowAt) and its column, or -1 */
+export function rowCellAt(sheet: ValueSheetIndex, i: number, c: number): number {
+  if (i < 0 || i >= sheet.rowNumbers.length) return -1;
+  let lo = sheet.cellStart[i], hi = sheet.cellStart[i + 1] - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = sheet.cols[mid];
+    if (at === c) return mid;
+    if (at < c) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
+/** The text a cell shows, as SheetJS writes it, '' of a cell it gives
+ *  none, which a values file skips */
+function shownText(cell: XLSX.CellObject): string {
+  return cell.w ?? XLSX.utils.format_cell(cell) ?? String(cell.v ?? '');
+}
+
+/**
+ * A cell of a workbook used as a values file, as valueSheets gives it: a
+ * number in a number, percent, scientific or currency format is a number,
+ * with the text Excel shows, its value and its format, so values.ts can
+ * show it as Excel does or round it again (see formatTypedCell); any
+ * other cell, a date, a boolean or an error as #N/A among them, is the
+ * text Excel shows
+ */
+export function valueCell(cell: XLSX.CellObject): { display: string; value: Value; date?: boolean } {
+  const display = shownText(cell);
+  const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
+  const kind = classifyXlsxCellKind(cell, display, sourceFormat);
+  let shown = display.trim();
+  let value: Value;
+  if (typeof cell.v === 'number' && Number.isFinite(cell.v) && (kind === 'number' || kind === 'percent' || kind === 'scientific' || kind === 'currency')) {
+    const excel = { raw: cell.v, kind, ...(sourceFormat ? { sourceFormat } : {}) };
+    shown = excelText(cell.v, sourceFormat) ?? shown;
+    value = { kind: 'number', text: shown, excel };
+  } else {
+    value = { kind: 'string', text: shown };
+  }
+  return { display: shown, value, ...(kind === 'date' ? { date: true } : {}) };
+}
+
+/**
+ * A workbook used as a values file, its sheets in its order, each with
+ * its cells that hold something, read from the cells SheetJS gives, not
+ * the sheet's range, which one far cell makes large, in row then column
+ * order; past MAX_VALUE_WORKBOOK_CELLS cells, so counted, the rest aren't
+ * read, with `truncated` set. SheetJS reads it into rows of cells
+ * (`dense`), which takes less than a cell by its address each.
+ */
+export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   // A workbook is a zip archive, without which SheetJS would read text as
   // a sheet of its own
   if (!(data[0] === 0x50 && data[1] === 0x4b)) throw new Error('It isn\'t an .xlsx workbook.');
-  const wb = readWorkbook(data, { cellNF: true, cellDates: false });
-  const sheets: ValueSheet[] = [];
+  const wb = readWorkbook(data, { cellNF: true, cellDates: false, dense: true });
+  const sheets: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
   let truncated = false;
   for (const name of wb.SheetNames) {
-    const ws = wb.Sheets[name];
-    const cells: ValueSheetCell[] = [];
-    for (const ref of Object.keys(ws ?? {})) {
-      if (ref[0] === '!') continue;
-      const cell = ws[ref] as XLSX.CellObject | undefined;
-      if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
-      if (left === 0) { truncated = true; break; }
-      const display = cell.w ?? XLSX.utils.format_cell(cell) ?? String(cell.v ?? '');
-      if (!display.trim()) continue;
-      const { r, c } = XLSX.utils.decode_cell(ref);
-      if (r < 0 || c < 0 || r > MAX_XLSX_ROW || c > MAX_XLSX_COL) continue;
-      left--;
-      const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
-      const kind = classifyXlsxCellKind(cell, display, sourceFormat);
-      let shown = display.trim();
-      let value: Value;
-      if (typeof cell.v === 'number' && Number.isFinite(cell.v) && (kind === 'number' || kind === 'percent' || kind === 'scientific' || kind === 'currency')) {
-        const excel = { raw: cell.v, kind, ...(sourceFormat ? { sourceFormat } : {}) };
-        shown = excelText(cell.v, sourceFormat) ?? shown;
-        value = { kind: 'number', text: shown, excel };
-      } else {
-        value = { kind: 'string', text: shown };
+    const data = (wb.Sheets[name] as { '!data'?: (XLSX.CellObject | null | undefined)[][] } | undefined)?.['!data'] ?? [];
+    const rowNumbers: number[] = [];
+    const cellStart: number[] = [];
+    const cols: number[] = [];
+    const cells: XLSX.CellObject[] = [];
+    // Its rows that are there, in order, as a far cell leaves the rest
+    // holes, which a count to its length would visit each of
+    read: for (const at in data) {
+      const r = Number(at);
+      const row = data[r];
+      if (!row) continue;
+      for (let c = 0; c < row.length; c++) {
+        const cell = row[c];
+        if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
+        if (left === 0) { truncated = true; break read; }
+        if (!shownText(cell).trim()) continue;
+        if (r > MAX_XLSX_ROW || c > MAX_XLSX_COL) continue;
+        left--;
+        if (rowNumbers.at(-1) !== r) {
+          rowNumbers.push(r);
+          cellStart.push(cells.length);
+        }
+        cols.push(c);
+        cells.push(cell);
       }
-      cells.push({ r, c, display: shown, value, ...(kind === 'date' ? { date: true } : {}) });
     }
-    cells.sort((a, b) => a.r - b.r || a.c - b.c);
-    sheets.push({ name, cells });
+    cellStart.push(cells.length);
+    sheets.push({ name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: Int32Array.from(cols), cells });
     if (truncated) break;
   }
   return { sheets, truncated };
+}
+
+/** A workbook's sheets as valueWorkbook reads them, each with its cells
+ *  made, as the eager reader reads them (see values.ts) */
+export function valueSheets(book: ValueWorkbook): { sheets: ValueSheet[]; truncated: boolean } {
+  const sheets = book.sheets.map(sheet => {
+    const cells: ValueSheetCell[] = [];
+    for (let i = 0; i < sheet.rowNumbers.length; i++) {
+      const r = sheet.rowNumbers[i];
+      for (let k = sheet.cellStart[i]; k < sheet.cellStart[i + 1]; k++) cells.push({ r, c: sheet.cols[k], ...valueCell(sheet.cells[k]) });
+    }
+    return { name: sheet.name, cells };
+  });
+  return { sheets, truncated: book.truncated };
 }
 
 /** A number's display options, as values set them: digits after the
