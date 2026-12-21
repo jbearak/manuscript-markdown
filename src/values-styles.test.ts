@@ -188,3 +188,38 @@ test('plainDecimal moves the point exactly', () => {
   expect(plainDecimal('-1e2', -3)).toBe('-0.1');
   expect(plainDecimal('abc')).toBeUndefined();
 });
+
+describe('review fixes', () => {
+  test('a written + stays under a style', () => {
+    const set = read('value-format-pe: "{est:p}"\n', 'term,v\na,+0.05*\nb,-0.05*\n', 'p.csv');
+    expect(shownValue(set, 'a', { format: 'est' })).toEqual({ text: '+0.05*' });
+    expect(shownValue(set, 'a', { format: 'pe' }).text).toBe('+0.050*');
+  });
+
+  test('value-leading-zero: true puts back a zero the file dropped', () => {
+    const set = read('value-leading-zero: true\n', 'term,v\na,"0.1 (.05, .15)"\n', 'z.csv');
+    expect(shownValue(set, 'a', { format: 'ci' }).text).toBe('0.05 to 0.15');
+  });
+
+  test('two cells a format shows alike are different numbers', () => {
+    const book = (raw: number) => {
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([['term', 'share'], ['age', raw]]);
+      ws.B2.z = '0.00';
+      XLSX.utils.book_append_sheet(wb, ws, 'S');
+      return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    };
+    const books: Record<string, Uint8Array> = { 'a.xlsx': book(0.12341), 'b.xlsx': book(0.12449) };
+    const set = readValues('---\nvalues: [a.xlsx, b.xlsx]\n---\n', '/paper/paper.md', { resolveRelative: (_: string, relative: string) => relative, readFile: (file: string) => books[file] ?? null });
+    expect(shownValue(set, 'age.share', { style: 'percent', digits: '2' }).text).toBeUndefined();
+  });
+
+  test('sig= on a number of more than 400 digits', () => {
+    const set = read('', '{"n": 10e400, "m": 12345}', 'big.json');
+    expect(shownValue(set, 'n', { sig: '1' })).toEqual({ text: '1' + '0'.repeat(401) });
+    expect(shownValue(set, 'm', { sig: '2' })).toEqual({ text: '12000' });
+    // A fraction past the tie decides it
+    const even = read('value-rounding: half-even\n', '{"a": 125.1, "b": 125, "c": 135}', 'even.json');
+    expect([shownValue(even, 'a', { sig: '2' }).text, shownValue(even, 'b', { sig: '2' }).text, shownValue(even, 'c', { sig: '2' }).text]).toEqual(['130', '120', '140']);
+  });
+});

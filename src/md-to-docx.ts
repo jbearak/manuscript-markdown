@@ -2673,13 +2673,18 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   // problem value-strict stops at as it does a value's outside
   const nested = (list: MdRun[]): MdRun[] => list.flatMap(run => [...(run.innerRuns ?? []), ...(run.oldRuns ?? []), ...(run.newRuns ?? [])].flatMap(inner => [inner, ...nested([inner])]));
   for (const run of nested(runs)) {
-    if (!run.value?.problem) continue;
-    const warning = run.value.src + ': ' + run.value.problem;
+    if (!run.value) continue;
+    // Its warnings, as a value's at the top of the caption, an unknown
+    // option's too
+    const { src, problem } = run.value;
+    const found = problem ? [src + ': ' + problem] : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode).warnings;
     const warned = state.valueWarnings ??= new Set();
-    if (warned.has(warning)) continue;
-    warned.add(warning);
-    state.warnings.push(warning);
-    (state.valueProblems ??= []).push(warning);
+    for (const warning of found) {
+      if (warned.has(warning)) continue;
+      warned.add(warning);
+      state.warnings.push(warning);
+      (state.valueProblems ??= []).push(warning);
+    }
   }
   // A value, as its text, which import reads in no caption, so that Word
   // shows the number, not the shortcode, though it comes back as text

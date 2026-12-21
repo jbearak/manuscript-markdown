@@ -72,7 +72,7 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `value-decimal-mark` | Decimal mark for those numbers: `source`, `point`, `comma`, or `midpoint`. |
 | `value-digit-grouping` | Digit grouping for those numbers: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
 | `value-leading-zero` | `false` to drop the zero before the decimal mark (`.05`) in those numbers. Default `true`. A shortcode's `leading-zero=` wins. |
-| `value-minus-sign` | `minus` for a true minus sign (−) in negative numbers, `hyphen` or `source` (default) for the file's. |
+| `value-minus-sign` | The sign of negative numbers: `minus` for a true minus sign (−), `hyphen` for a hyphen (-), even where the file has −, or `source` (default) for the file's own. |
 | `value-rounding` | `half-up` (default) or `half-even`, how `digits=` rounds a tie in a JSON, YAML, CSV or TSV number. |
 | `value-strict` | `true` to stop export, writing nothing, while any value has a warning. Default `false`. The CLI's `--strict` does the same. |
 | `header-font` | Heading font family. Accepts a single value or a comma-separated list for per-level control (H1–H6). Falls back to `font` if not set. With a template, export sets a font as a style's `w:ascii` and `w:hAnsi`, in place of a theme font there, and keeps what the style names for other scripts, as `w:eastAsia`, for this and the other font keys. |

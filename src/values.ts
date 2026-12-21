@@ -537,8 +537,8 @@ function readValueFormat(markdown: string, set: ValueSet): void {
       continue;
     }
     if (match[1] === 'value-leading-zero') {
-      if (value === 'false') set.format.leadingZero = false;
-      else if (value !== 'true' && value) set.warnings.push('value-leading-zero must be true or false.');
+      if (value === 'false' || value === 'true') set.format.leadingZero = value === 'true';
+      else if (value) set.warnings.push('value-leading-zero must be true or false.');
       continue;
     }
     if (match[1] === 'value-minus-sign') {
@@ -781,7 +781,14 @@ function sameField(a: Field, b: Field): boolean {
 
 /** Whether two values are the same: of one kind, with the same text */
 function sameValue(a: Value, b: Value): boolean {
-  return a.kind === b.kind && (a.kind === 'missing' || a.text === (b as { text: string }).text);
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'missing') return true;
+  // Two cells a format shows alike, as 0.12341 and 0.12449 as 0.12, differ
+  // where a style or digits= reads their numbers
+  const x = a.kind === 'number' ? a.excel?.raw : undefined;
+  const y = b.kind === 'number' ? b.excel?.raw : undefined;
+  if (x !== undefined && y !== undefined) return x === y;
+  return a.text === (b as { text: string }).text;
 }
 
 /** A value's text for a warning, as `1.2`, or `empty` */
@@ -1135,7 +1142,16 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
  *  0.0123, 9.99 to 2 is 10, and 12345 to 2 is 12000 */
 function significant(plain: string, sig: number, halfEven: boolean): string {
   const decimals = decimalsForSig(plain, sig);
-  if (decimals < 0) return plainDecimal(roundedNumber(plainDecimal(plain, decimals)!, 0, halfEven), -decimals)!;
+  if (decimals < 0) {
+    // The integer's first digits rounded, then zeros, by text, as a shift
+    // of more than plainDecimal's 400 places would refuse, as 10e400
+    const negative = plain.startsWith('-');
+    const [integer, fraction = ''] = plain.replace('-', '').split('.');
+    const keep = integer.length + decimals;
+    // Its fraction too, which decides a half-even tie, as 125.1 to 2 is 130
+    const rounded = roundedNumber((negative ? '-' : '') + integer.slice(0, keep) + '.' + integer.slice(keep) + fraction, 0, halfEven);
+    return rounded === '0' || rounded === '-0' ? rounded : rounded + '0'.repeat(-decimals);
+  }
   const rounded = roundedNumber(plain, decimals, halfEven);
   // Rounding up a digit, as 9.99 to 10.0, gives one digit too many
   const count = rounded.replace(/[-.]/g, '').replace(/^0+/, '').length;
