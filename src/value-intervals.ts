@@ -357,7 +357,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     // {level}: the interval's confidence level, never a row's field of the
     // name, as a study's `level` column, which conf.level gives instead
     if (name === 'level') {
-      const level = confidenceLevel(options.level, row, row?.level ?? (file ? set.levels?.get(file) : undefined), bounds?.level);
+      const level = confidenceLevel(options.level, row, row?.level ?? (cell ? set.levels?.get(levelKey(cell.prefix, cell.source.file)) : undefined), bounds?.level);
       if (typeof level === 'string') { fail(level); continue; }
       if (level.warning && !warnings.includes(key + ': ' + level.warning)) warnings.push(key + ': ' + level.warning);
       displays.set('level', () => ({ text: String(level.level) }));
@@ -464,6 +464,13 @@ function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own
   const found = [...row?.fields ?? []].filter(([name]) => isPName(name));
   if (found.length === 1) return { name: found[0][0], field: found[0][1] };
   return found.length ? 'Several fields could be the p-value: ' + found.map(([name]) => name).join(', ') + '. Choose one with p=.' : 'No p-value field for {p}. Choose one with p=.';
+}
+
+/** Where ValueSet.levels keeps a file's level=: its cells' prefix, with
+ *  its ., and its resolved path, as one file listed twice under two
+ *  prefixes may say two levels */
+export function levelKey(prefix: string, file: string): string {
+  return prefix + '\n' + file;
 }
 
 /** The fields that give a row's confidence level, as 0.9 or 90 */

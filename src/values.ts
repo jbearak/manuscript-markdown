@@ -13,7 +13,7 @@
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { templatesOf, type Template } from './value-templates';
-import { formattedValue, rowFor, type ResolvedValue } from './value-intervals';
+import { formattedValue, levelKey, rowFor, type ResolvedValue } from './value-intervals';
 import { fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
@@ -115,8 +115,9 @@ export interface ValueSet {
   /** Each column name, as a key, of a table whose first row was taken to
    *  name its columns, with the file's path as written */
   headerNames?: Map<string, HeaderName>;
-  /** Each file's level= as written, by its resolved path, for {level} of
-   *  its cells, which have no row to carry it */
+  /** Each file's level= as written, by its cells' prefix and resolved
+   *  path (see levelKey), for {level} of its cells, which have no row to
+   *  carry it */
   levels?: Map<string, string>;
 }
 
@@ -404,7 +405,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
-    if (file.level !== undefined) (set.levels ??= new Map()).set(absolute, file.level);
+    // The first listing's, as a cell given twice is the first's
+    const levelAt = levelKey(file.prefix ? file.prefix + '.' : '', absolute);
+    if (file.level !== undefined && !set.levels?.has(levelAt)) (set.levels ??= new Map()).set(levelAt, file.level);
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
