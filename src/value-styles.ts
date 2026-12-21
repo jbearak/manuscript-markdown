@@ -75,7 +75,8 @@ export function specOf(spec: string): { digits?: number | 'source'; style: Numbe
  * `41.23`, `2.5e-3` and 0 `0.0025`. Undefined if it isn't such a number.
  */
 export function plainDecimal(text: string, shift = 0): string | undefined {
-  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  // A number below 1 as Stata writes it, `.497`, with no digit before its mark
+  const match = /^(-?)(\d+|(?=\.\d))(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) return undefined;
   const [, sign, integerPart, fractionPart = '', exponentPart = '0'] = match;
   const exponent = Number(exponentPart) + shift;

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { valueNearMissAt } from './inline-syntax';
-import { readValues, shownValue } from './values';
+import { readValues, resolveValue, shownValue } from './values';
 import { convertMdToDocx, ValueStrictError } from './md-to-docx';
 
 const DOC = '/paper/paper.md';
@@ -80,5 +80,36 @@ describe('style=gtsummary', () => {
     ['0.985', '0.99'], ['0.99', '0.99'], ['0.991', '> 0.99'], ['0.994', '> 0.99'], ['0.995', '> 0.99'], ['1', '> 0.99']];
   test.each(R)('%s is %s, as gtsummary writes it', (x: string, text: string) => {
     expect(shownValue(read('g.json', '{"p": ' + x + '}'), 'p', { style: 'gtsummary' })).toEqual({ text });
+  });
+});
+
+describe('a key,value file with no row of names', () => {
+  // Stata: file write h "n," (e(N)) _n "mean_price," (r(mean)) _n
+  const KV = 'n,74\nmean_price,6165.257\n';
+  test('reads with header-row=none, each row its key\'s value', () => {
+    const set = readValues('---\nvalues: s.csv header-row=none\n---\n', DOC, resolver({ '/paper/s.csv': KV }));
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, 'n', {})).toEqual({ text: '74' });
+    expect(shownValue(set, 'mean_price', { digits: '1' })).toEqual({ text: '6165.3' });
+  });
+
+  test('without it, a key that names a column says why it\'s missing', () => {
+    expect(resolveValue(read('s.csv', KV), 'n', {}).warnings[0]).toBe('Value `n` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. `n` names a column of s.csv, whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.');
+  });
+
+  test('a key a typo away from one a file gives is suggested', () => {
+    const set = read('m.json', '{"wt": {"estimate": 1}}');
+    expect(resolveValue(set, 'wt.estimat', {}).warnings[0]).toBe('Value `wt.estimat` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. Did you mean `wt.estimate`?');
+    expect(resolveValue(set, 'unrelated', {}).warnings[0]).toBe('Value `unrelated` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.');
+  });
+});
+
+describe('a number below 1 as Stata writes it', () => {
+  test('reads `.497` and `-.25` as numbers, kept as written, rounded from their values', () => {
+    const set = readValues('---\nvalues: s.csv header-row=none\n---\n', DOC, resolver({ '/paper/s.csv': 'r2_adj,.4970\nb,-.25\nmean_price, 6165.257\n' }));
+    expect(shownValue(set, 'r2_adj', {})).toEqual({ text: '.4970' });
+    expect(shownValue(set, 'r2_adj', { digits: '2' })).toEqual({ text: '0.50' });
+    expect(shownValue(set, 'b', { digits: '1', 'leading-zero': 'no' })).toEqual({ text: '-.3' });
+    expect(shownValue(set, 'mean_price', { digits: '0' })).toEqual({ text: '6165' });
   });
 });

@@ -75,6 +75,20 @@ regress price mpg weight
 parmest, saving(model.dta, replace)
 ```
 
+For single results, as `e(N)`, `e(r2_a)` or `r(mean)`, write a line per key, and add `header-row=none`, as `values: results.csv header-row=none`, as the file has no row of names:
+
+```stata
+regress price mpg weight
+local n = e(N)
+local r2 = e(r2_a)
+summarize price
+file open h using results.csv, write replace
+file write h "n,`n'" _n "r2_adj,`r2'" _n "mean_price," %9.0g (r(mean)) _n
+file close h
+```
+
+`{{< var n >}}` then shows 74 and `{{< var mean_price digits=0 >}}` 6165. Without `header-row=none`, the first line names the columns, and a shortcode for its key says so.
+
 In Python:
 
 ```python
@@ -129,7 +143,7 @@ A table's first row names its columns. A title above the table is passed over: a
 values: results/model.csv header-row=2
 ```
 
-`header-row=1` reads the first row as the names even where it looks like a title. In a workbook, each sheet's title is passed over on its own, and `header-row=` applies to every sheet.
+`header-row=1` reads the first row as the names even where it looks like a title. `header-row=none` reads every row as values, for a `key,value` file with no row of names: each row's first cell is its key and its second its value, and the columns are numbered from 1 in a CSV file, as `n.1`, and lettered in a workbook, as `n.B`. In a workbook, each sheet's title is passed over on its own, and `header-row=` applies to every sheet.
 
 A Stata data set's variables' names name its columns, and nothing is passed over as a title. `header-row=` counts observations, so `header-row=1` names the columns from the first observation's values, as `import excel` without `firstrow` leaves a sheet's names.
 
