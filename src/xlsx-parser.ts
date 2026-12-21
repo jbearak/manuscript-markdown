@@ -474,7 +474,10 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
     const cellStart: number[] = [];
     const cols: number[] = [];
     const cells: XLSX.CellObject[] = [];
-    read: for (let r = 0; r < data.length; r++) {
+    // Its rows that are there, in order, as a far cell leaves the rest
+    // holes, which a count to its length would visit each of
+    read: for (const at in data) {
+      const r = Number(at);
       const row = data[r];
       if (!row) continue;
       for (let c = 0; c < row.length; c++) {
