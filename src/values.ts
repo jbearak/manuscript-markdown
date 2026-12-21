@@ -1362,7 +1362,8 @@ function scientific(source: string, format: ValueFormat, marks: ValueFormat, hal
   // Rounded up to 10, as 9.96 to 9.96 × 10⁰ to 1 decimal: 1.0 × 10¹
   if (/^-?10(?:\.|$)/.test(mantissa)) {
     exponent++;
-    mantissa = round(shifted(-exponent)!);
+    // The shifted mantissa by one place more, always within range
+    mantissa = round(plainDecimal(first, -1)!);
   }
   return formattedNumber(mantissa, marks) + ' \u00d7 10' + String(exponent).split('').map(c => SUPERSCRIPT[c]).join('');
 }

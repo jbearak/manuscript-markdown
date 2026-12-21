@@ -1324,6 +1324,8 @@ function validateBibKeys(doc: TextDocument): void {
 // as one outside the workspace, which its time of change shows. Each read
 // is of the files as they are on disk now, through a reader of its own,
 // as a shared one keeps a file's bytes for a time without checking.
+/** The documents with a stale value whose check again is pending (see valuesFor) */
+const staleRecheck = new Set<string>();
 const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[]; at: number }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
@@ -1377,6 +1379,15 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	}
 	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
 	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
+	// A commit makes no file event, so a stale warning is checked again
+	// once its set may be read again, one check pending at a time
+	if (set.stale.size && !staleRecheck.has(doc.uri)) {
+		staleRecheck.add(doc.uri);
+		setTimeout(() => {
+			staleRecheck.delete(doc.uri);
+			if (documents.get(doc.uri)) scheduleValidation(doc.uri);
+		}, 10_500).unref?.();
+	}
 	return { set, listed: !discovering || set.files.length > 0 };
 }
 

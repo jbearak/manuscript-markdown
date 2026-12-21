@@ -305,6 +305,9 @@ describe('CodeRabbit on #954', () => {
 
   test('style=sci of a number whose shift is past 400 places', () => {
     expect(shownValue(read('s.json', '{"n": 0.1e-400}'), 'n', { style: 'sci', sig: '3' })).toEqual({ text: '1.00 \u00d7 10\u207b\u2074\u2070\u00b9' });
+    // Rounded up to 10, its exponent past 400
+    expect(shownValue(read('nines.csv', 'k,v\nn,' + '9'.repeat(401) + '\n'), 'n.v', { style: 'sci', sig: '3' })).toEqual({ text: '1.00 \u00d7 10\u2074\u2070\u00b9' });
+    expect(shownValue(read('nine.json', '{"n": 9.996}'), 'n', { style: 'sci', sig: '3' })).toEqual({ text: '1.00 \u00d7 10\u00b9' });
   });
 
   test('two values that make a number before a . are escaped', () => {
