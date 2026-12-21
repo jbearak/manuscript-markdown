@@ -1777,7 +1777,7 @@ const TITLE_KEYS = [...new Set([...REPEAT_KEYS, 'k0', 'k1', 'k2', 'k1.c0', 'k1.c
 describe('a table whose header isn\'t its first row', () => {
   test('is read lazily as the eager reader reads it, header-row= given or the header found, on 4000 random tables', () => {
     const next = random(20261229);
-    const counts = { explicit: 0, found: 0, outOfRange: 0, onTitle: 0, titleRuns: 0, twoLines: 0, spanned: 0, repeating: 0, transposed: 0, conflicts: 0 };
+    const counts = { explicit: 0, found: 0, outOfRange: 0, onTitle: 0, titleRuns: 0, twoLines: 0, spanned: 0, repeating: 0, transposed: 0, conflicts: 0, pastEnd: 0, lastRow: 0, oneCell: 0 };
     const kinds = [table, spannedTable, repeatedTable, keyedTable];
     for (let i = 0; i < 4000; i++) {
       const { text, titles } = titled(next, kinds[i % kinds.length](next));
@@ -1796,6 +1796,10 @@ describe('a table whose header isn\'t its first row', () => {
         if (headerRow !== undefined && headerRow >= rows.length) counts.outOfRange++;
         if (!read.lazy) continue;
         if ([...read.rows.values()].some(row => row.column)) counts.transposed++;
+        // Past the last row, at it, or at a row of one cell, read lazily too
+        if (headerRow !== undefined && headerRow >= rows.length) counts.pastEnd++;
+        if (headerRow !== undefined && headerRow === rows.length - 1) counts.lastRow++;
+        if (headerRow !== undefined && rows[headerRow]?.length === 1) counts.oneCell++;
         expect({ text, headerRow, columns: [...read.lazy.columns].sort() }).toEqual({ text, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
         if (headerRow === undefined) {
           // Past a title, a row of one cell
@@ -1824,6 +1828,9 @@ describe('a table whose header isn\'t its first row', () => {
     expect(counts.repeating).toBeGreaterThan(2000);
     expect(counts.conflicts).toBeGreaterThan(1200);
     expect(counts.transposed).toBeGreaterThan(450);
+    expect(counts.pastEnd).toBeGreaterThan(750);
+    expect(counts.lastRow).toBeGreaterThan(350);
+    expect(counts.oneCell).toBeGreaterThan(300);
   }, 120_000);
 
   test.each([
@@ -1922,7 +1929,7 @@ describe('a .dta file one of whose observations names its columns', () => {
     // The data sets of numbers, labelled, dates and strings, an
     // observation of which is seldom a header, at each of their first few
     const next = random(20261231);
-    let lazy = 0;
+    let lazy = 0, pastEnd = 0;
     for (let i = 0; i < 400; i++) {
       const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
       const rows = Math.floor(next() * 12);
@@ -1940,12 +1947,15 @@ describe('a .dta file one of whose observations names its columns', () => {
         const read = flattenDta(bytes, headerRow);
         if ('error' in eager || 'error' in read) { expect(read).toEqual(eager); continue; }
         if (read.lazy) lazy++;
+        if (read.lazy && headerRow >= rows) pastEnd++;
         const probes = [...eager.values.keys(), ...eager.rows.keys(), 'x0.1_250', 'x1.A', 'b.B'];
         expect({ i, headerRow, ...snapshot(read) }).toEqual({ i, headerRow, ...snapshot(eager) });
         expect({ i, headerRow, lookups: lookups(read, probes) }).toEqual({ i, headerRow, lookups: lookups(eager, probes) });
       }
     }
     expect(lazy).toBeGreaterThan(650);
+    // Past its last observation too
+    expect(pastEnd).toBeGreaterThan(200);
   }, 120_000);
 });
 
