@@ -857,3 +857,147 @@ describe('a table one of whose keys is a statistic\'s name', () => {
     expect([...read.rows.values()].some(row => row.column)).toBe(true);
   });
 });
+
+// Documents of files that give the same rows, as two tables of one study's
+// participants, whose rows the lazy reader compares without keeping them
+// (see rowConflict) and whose values it doesn't look for where no key can
+// meet (see keysApart): every value, source, row, warning, conflict and
+// shadowed row as the eager reader gives them, in their order.
+
+/** A table of some of ids k0 to k5, of columns from `names`, its cells
+ *  from a few values, so two files' rows agree and differ */
+function sharedTable(next: () => number, names: string[], dots = 0.04): string {
+  const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+  const rows: string[] = [['id', ...names].join(',')];
+  for (let k = 0; k < 6; k++) {
+    if (next() < 0.25) continue;
+    // A key with a dot, now and then, whose table can't be split
+    const key = next() < dots ? 'k' + k + '.v' : 'k' + k;
+    rows.push([key, ...names.map(() => pick(['1', '2', '0.5', 'abc', '', '"x,y"', '="1"']))].join(','));
+  }
+  return rows.join(next() < 0.5 ? '\n' : '\r\n') + '\n';
+}
+
+/** Some names of `pool`, one at least, in their order */
+function someOf(next: () => number, pool: string[]): string[] {
+  const out = pool.filter(() => next() < 0.5);
+  return out.length ? out : [pool[Math.floor(next() * pool.length)]];
+}
+
+/** A set's values, sources, rows, warnings, conflicts and shadowed rows,
+ *  in their order, and whether each of `keys` is a value, source or row */
+function orderedSnapshot(set: ValueSet, keys: string[]) {
+  return {
+    ...setSnapshot(set, keys),
+    conflicts: [...set.conflicts],
+    shadowed: [...set.shadowedRows],
+    sourceOrder: [...set.sources.keys()],
+    rowFields: [...set.rows.entries()].map(([key, row]) => [key, row.file, row.line, row.cell ?? '', !!row.column, row.level ?? '', JSON.stringify(row.defaults), [...row.fields].map(([name, field]) => [name, shown(field.value), field.line])]),
+    has: keys.map(key => [key, set.values.has(key), set.sources.has(key), set.rows.has(key)]),
+  };
+}
+
+describe('a document\'s values from files that give the same rows', () => {
+  test('agree with the eager reader\'s in every value, row, warning and conflict, in order', () => {
+    const next = random(20261222);
+    const counts = { apart: 0, secondGives: 0, shadowed: 0, oneShadows: 0, conflicts: 0, identical: 0, three: 0 };
+    for (let i = 0; i < 700; i++) {
+      const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+      // A first table's columns, and a second's apart from them, the same,
+      // or some of each
+      const first = someOf(next, ['c0', 'c1', 'c2']);
+      const kind = pick(['apart', 'apart', 'overlap', 'same', 'one']);
+      const second = kind === 'apart' ? someOf(next, ['d1', 'd2', 'd3']) : kind === 'same' ? first : someOf(next, ['c1', 'c2', 'd1', 'd2']);
+      const files: Record<string, string> = {
+        // A one-column table, now and then, whose values, as k1.v, shadow
+        // a later table's rows of those keys
+        '/p/a.csv': kind === 'one' ? sharedTable(next, ['v']) : sharedTable(next, first),
+        '/p/b.csv': sharedTable(next, second, kind === 'one' ? 0.4 : 0.04),
+        // A third whose columns meet only the second's
+        '/p/c.csv': sharedTable(next, [...someOf(next, second), ...someOf(next, ['e1', 'e2'])]),
+        // Rows as JSON objects, read eagerly where two of its names give
+        // one key, as a.b and a's b do
+        // and a value of a key a later table's row has, which shadows it
+        '/p/d.json': JSON.stringify({ k1: { c1: pick([1, 2]), d1: pick([1, 2]), e1: 1 }, k2: { c0: 2 }, k3: 4, ...(next() < 0.5 ? { 'z.y': 1, z: { y: 1 } } : {}) }),
+      };
+      // The same table twice, as two copies of one file
+      if (next() < 0.15) { files['/p/b.csv'] = files['/p/a.csv']; counts.identical++; }
+      const listing = (name: string) => name + (next() < 0.12 ? pick([' prefix=m', ' prefix=k1', ' prefix=k1.c1']) : '');
+      const names = pick([['a.csv', 'b.csv'], ['a.csv', 'b.csv', 'c.csv'], ['a.csv', 'b.csv', 'c.csv'], ['d.json', 'a.csv', 'b.csv'], ['a.csv', 'd.json', 'b.csv', 'c.csv'], ['a.csv', 'b.csv', 'a.csv'], ['b.csv', 'c.csv', 'a.csv']]);
+      const order = '[' + names.map(listing).join(', ') + ']';
+      if (names.length >= 3 && names.at(-1) === 'c.csv') counts.three++;
+      const markdown = '---\nvalues: ' + order + '\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = ['k0', 'k1', 'k2', 'k3', 'k0.c0', 'k1.c1', 'k1.d1', 'k2.d2', 'k3.e1', 'k1.v', 'k0.v', 'm.k1', 'm.k1.c1', 'k1.k1.c1', 'k1.c1.k1', 'z.y', 'B2', 'k4.c2'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const set = readValues(markdown, '/p/lazy' + i + '.md', resolver);
+      // has() told without making an entry, as get() finds it
+      for (const key of keys) {
+        expect(set.rows.has(key)).toBe(set.rows.get(key) !== undefined);
+        expect(set.values.has(key)).toBe(set.values.get(key) !== undefined);
+      }
+      const lazy = orderedSnapshot(set, keys);
+      expect({ files, order, ...lazy }).toEqual({ files, order, ...eager });
+      if (first.every(name => !second.includes(name)) && kind !== 'one' && !names.includes('d.json')) counts.apart++;
+      if (lazy.conflicts.some(([, message]) => message.includes('given by /p/b.csv and c.csv'))) counts.secondGives++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (kind === 'one' && names[0] === 'a.csv' && lazy.shadowed.some(([key]) => key.endsWith('.v'))) counts.oneShadows++;
+      if (lazy.conflicts.length) counts.conflicts++;
+    }
+    // Enough of each kind to test them at all
+    expect(counts.apart).toBeGreaterThan(80);
+    expect(counts.secondGives).toBeGreaterThan(100);
+    expect(counts.shadowed).toBeGreaterThan(100);
+    expect(counts.oneShadows).toBeGreaterThan(20);
+    expect(counts.conflicts).toBeGreaterThan(100);
+    expect(counts.identical).toBeGreaterThan(50);
+    expect(counts.three).toBeGreaterThan(150);
+  });
+
+  test.each([
+    // A file listed again with a prefix, whose row of a key the first
+    // listing's gives too isn't compared, as it's the same file's
+    { files: { 'd.json': '{"k1": {"x": 1, "k2": {"a": 1}}, "k2": {"a": 2, "b": 5}}', 't.json': '{"k1": {"k2": {"a": 1, "b": 6}}}' }, order: '[d.json, d.json prefix=k1, t.json]', key: 'k1.k2', conflict: false },
+    // A column's row, as a Stata matrix's, between two rows of its key,
+    // whose fields aren't compared
+    { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[a.csv, b.csv, c.csv]', key: 'c1', conflict: false },
+    // First, whose key no later row is compared by
+    { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[b.csv, a.csv, c.csv]', key: 'c1', conflict: false },
+    // Last, which isn't compared with the rows before it
+    { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[a.csv, c.csv, b.csv]', key: 'c1', conflict: false },
+    // A one-column table's row's key with a dot gives a key a later
+    // table's row and column give too, its columns' names apart
+    { files: { 'x.csv': 'id,v\nk1.c0,5\nk2,1\n', 'y.csv': 'id,c0,c1\nk1,6,7\n' }, order: '[x.csv, y.csv]', key: 'k1.c0', conflict: true },
+    // A table's prefix and keys, which another's row and column, its name
+    // with a dot, give too
+    { files: { 'a.csv': 'id,c0,c1\nk0,1,3\n', 'b.csv': 'id,k0.c0\nk1,2\n' }, order: '[a.csv prefix=k1, b.csv]', key: 'k1.k0.c0', conflict: true },
+    // A third file's row that differs only from the second's field
+    { files: { 'a.csv': 'id,c0\nk1,1\n', 'b.csv': 'id,d1\nk1,2\n', 'c.csv': 'id,d1,e1\nk1,3,4\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1', conflict: true },
+  ])('in $order agree with the eager reader\'s', ({ files, order, key, conflict }) => {
+    const bytes = (file: string) => {
+      const name = file.slice(3) as keyof typeof files;
+      return file.startsWith('/p/') && files[name] !== undefined ? new TextEncoder().encode(files[name]) : null;
+    };
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: bytes };
+    const markdown = '---\nvalues: ' + order + '\n---\n';
+    const keys = [key, 'c1', 'k1', 'k1.k2', 'k1.c0', 'k1.d1'];
+    readTablesEagerly(true);
+    const eager = orderedSnapshot(readValues(markdown, '/p/eager.md', resolver), keys);
+    readTablesEagerly(false);
+    const lazy = orderedSnapshot(readValues(markdown, '/p/lazy.md', resolver), keys);
+    expect(lazy).toEqual(eager);
+    expect(eager.conflicts.some(([full]) => full === key)).toBe(conflict);
+  });
+
+  test('of two tables of one study\'s ids, their columns apart, make no row of either', () => {
+    const rows = (names: string[]) => ['id,' + names.join(','), ...Array.from({ length: 50 }, (_, r) => 'r' + r + ',' + names.map((_, c) => r + c).join(','))].join('\n') + '\n';
+    const files: Record<string, string> = { '/p/x.csv': rows(['c0', 'c1']), '/p/y.csv': rows(['d1', 'd2']) };
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+    const set = readValues('---\nvalues: [x.csv, y.csv]\n---\n', '/p/apart.md', resolver);
+    expect(set.values.get('r49.d2')).toEqual({ kind: 'number', text: '50' });
+    expect(set.conflicts.size).toBe(0);
+    expect(set.rows.get('r3')!.file).toBe('/p/x.csv');
+  });
+});

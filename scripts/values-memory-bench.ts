@@ -132,6 +132,28 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   if (knitr) runs.push(['CSV, five tables of 220k cells, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c(' + files.map(file => '"' + file + '"').join(', ') + '), read.csv); cat(knitr::knit(text = "Result `r tail(x[[5]]$c8, 1)`", quiet = TRUE))']]);
 }
 
+// Two tables of one study's participants, 1M cells each, separate
+// measurements of the same ids, so their rows share keys: their columns
+// named apart, as a baseline's and a follow-up's, or the same file twice
+{
+  const first = table(99_999, 'own', true);
+  const second = table(99_999, 'own', true);
+  second.names = ['id', ...Array.from({ length: 9 }, (_, c) => 'd' + (c + 1))];
+  const files = [csv('baseline.csv', first), csv('follow-up.csv', second)];
+  runs.push(['CSV, two tables of 1M cells, shared ids, columns apart', ['bun', cli, doc('shared.md', '[' + files.join(', ') + ']', 'Result {{< var r99998.d9 >}}.'), '--to', 'md', '--force']]);
+  if (knitr) runs.push(['CSV, two tables of 1M cells, shared ids, columns apart, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c("' + files.join('", "') + '"), read.csv); cat(knitr::knit(text = "Result `r tail(x[[2]]$d9, 1)`", quiet = TRUE))']]);
+  runs.push(['CSV, two identical tables of 1M cells', ['bun', cli, doc('twice.md', '[' + files[0] + ', ' + csv('baseline-copy.csv', first) + ']', 'Result {{< var r99998.c8 >}}.'), '--to', 'md', '--force']]);
+}
+// A narrow table, an id and one value, of 500k rows, as a lookup of each
+// participant's score
+{
+  const draw = numbers();
+  const lines = ['id,value'];
+  for (let r = 0; r < 499_999; r++) lines.push('r' + r + ',' + draw.real());
+  const file = write('narrow.csv', lines.join('\n') + '\n');
+  cases.push({ label: 'CSV, 500k rows of two columns', file, key: 'r499998.value', reader: ['read.csv', 'utils', 'tail(x$value, 1)'] });
+}
+
 for (const { label, file, key, reader, docx } of cases) {
   const one = doc(file + '.md', file, 'Result {{< var ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
@@ -139,8 +161,11 @@ for (const { label, file, key, reader, docx } of cases) {
   if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + reader[0], r(reader[0], file, reader[2])]);
 }
 
+// Only the runs whose label has this text, where one is given
+const only = process.argv[2];
 console.log('| Run | Peak RSS | Seconds |\n| --- | --- | --- |');
 for (const [label, command] of runs) {
+  if (only && !label.includes(only)) continue;
   const { mb, seconds, ok } = measure(command);
   console.log('| ' + label + ' | ' + (ok ? mb.toFixed(0) + ' MB' : 'failed') + ' | ' + seconds.toFixed(2) + ' |');
 }
