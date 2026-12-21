@@ -1,0 +1,152 @@
+// A values file's nodes as its reader finds them, without an object each,
+// which values.ts's lazyValues finds keys in: JSON's, read by scanJson in
+// values.ts, and plain YAML's, read by plainYamlTape in yaml-values.ts. A
+// module of its own, which both import, so the YAML bundle (out/yaml.js,
+// see `lazy` in esbuild.mjs) holds it without values.ts.
+import type { Value, ValueTree } from './values';
+
+/** A node's kind: an object, an array, or a leaf, each kind of leaf after
+ *  TAPE_ARRAY, which only its reader's `value` reads */
+export const TAPE_OBJECT = 0, TAPE_ARRAY = 1;
+
+/**
+ * A file's nodes: a node's kind, where it starts in `text`, its line, from
+ * 0, and, of an object's member, its name, an index into `raw`, or -1. An
+ * object's or array's children are in `children`, from its `first`, their
+ * count first; a leaf's `first` is what its reader keeps there, as where
+ * it ends. Its first node is the file's whole value.
+ */
+export interface ValueTape {
+  text: string;
+  size: number;
+  kind: Uint8Array;
+  start: Int32Array;
+  line: Int32Array;
+  name: Int32Array;
+  first: Int32Array;
+  children: Int32Array;
+  /** Each name as it reads, once */
+  raw: string[];
+  /** A leaf's value */
+  value(id: number): Value;
+}
+
+/** A tape as a reader writes it, its nodes in the order they start, a
+ *  node's children closed after they are */
+export class TapeWriter {
+  size = 0;
+  kind = new Uint8Array(1024);
+  start = new Int32Array(1024);
+  line = new Int32Array(1024);
+  name = new Int32Array(1024);
+  first = new Int32Array(1024);
+  private children = new Int32Array(1024);
+  private childrenSize = 0;
+  /** The children of the objects and arrays open, the innermost last */
+  private stack = new Int32Array(256);
+  top = 0;
+  readonly raw: string[] = [];
+  /** Each name's index, by its text */
+  private ids = new Map<string, number>();
+  /** Each name as written, which a later one is compared with */
+  private written: string[] = [];
+  /** The name last at each depth and place, which the next object's is
+   *  most likely to be, as a data frame's records repeat them */
+  private hints: number[][] = [];
+
+  constructor(readonly text: string) {}
+
+  /** A node of `kind` that starts at `from`, on `line` */
+  node(kind: number, from: number, line: number): number {
+    if (this.size === this.kind.length) {
+      const room = this.size * 2;
+      this.kind = grown(this.kind, room);
+      this.start = grown(this.start, room);
+      this.line = grown(this.line, room);
+      this.name = grown(this.name, room);
+      this.first = grown(this.first, room);
+    }
+    const id = this.size++;
+    this.kind[id] = kind;
+    this.start[id] = from;
+    this.line[id] = line;
+    this.name[id] = -1;
+    return id;
+  }
+
+  /** A leaf of `kind` from `from` to `to`, which `first` keeps */
+  leaf(kind: number, from: number, to: number, line: number): number {
+    const id = this.node(kind, from, line);
+    this.first[id] = to;
+    return id;
+  }
+
+  /** A child of the object or array open, the first after `top` was taken */
+  push(id: number): void {
+    if (this.top === this.stack.length) this.stack = grown(this.stack, this.top * 2);
+    this.stack[this.top++] = id;
+  }
+
+  /** An object's or array's children, those pushed since `top` was `base` */
+  close(id: number, base: number): void {
+    const count = this.top - base;
+    const size = this.childrenSize;
+    if (size + count + 1 > this.children.length) this.children = grown(this.children, Math.max(this.children.length * 2, size + count + 1));
+    this.first[id] = size;
+    this.children[size] = count;
+    this.children.set(this.stack.subarray(base, this.top), size + 1);
+    this.childrenSize = size + count + 1;
+    this.top = base;
+  }
+
+  /** The index of the name written from `from` to `to`, at `place` among an
+   *  object's members at `depth`, which reads as `reads` where that isn't
+   *  as written, as a name with an escape or in quotes */
+  nameOf(depth: number, place: number, from: number, to: number, reads?: string): number {
+    const hint = this.hints[depth]?.[place];
+    if (hint !== undefined && this.written[hint].length === to - from && this.text.startsWith(this.written[hint], from)) return hint;
+    const asWritten = this.text.slice(from, to);
+    const text = reads ?? asWritten;
+    let id = this.ids.get(text);
+    if (id === undefined) {
+      id = this.raw.length;
+      this.raw.push(text);
+      this.written.push(asWritten);
+      this.ids.set(text, id);
+    }
+    (this.hints[depth] ??= [])[place] = id;
+    return id;
+  }
+
+  /** The tape written, each leaf's value as `value` reads it from the
+   *  tape, which holds none of the writer's room to grow */
+  finish(value: (tape: ValueTape, id: number) => Value): ValueTape {
+    const size = this.size;
+    const tape: ValueTape = {
+      text: this.text, size, kind: this.kind.slice(0, size), start: this.start.slice(0, size), line: this.line.slice(0, size),
+      name: this.name.slice(0, size), first: this.first.slice(0, size), children: this.children.slice(0, this.childrenSize),
+      raw: this.raw, value: id => value(tape, id),
+    };
+    return tape;
+  }
+}
+
+function grown<T extends Uint8Array | Int32Array>(array: T, to: number): T {
+  const bigger = new (array.constructor as new (n: number) => T)(to);
+  bigger.set(array);
+  return bigger;
+}
+
+/** A tape's tree, as its reader would have made it, an object's line its
+ *  node's */
+export function tapeTree(tape: ValueTape): ValueTree {
+  const { kind, line, name, first, children, raw } = tape;
+  const visit = (id: number): ValueTree => {
+    const k = kind[id];
+    if (k > TAPE_ARRAY) return { kind: 'leaf', value: tape.value(id), line: line[id] };
+    const items = children.subarray(first[id] + 1, first[id] + 1 + children[first[id]]);
+    if (k === TAPE_ARRAY) return { kind: 'array', items: Array.from(items, visit) };
+    return { kind: 'object', entries: Array.from(items, (child): [string, ValueTree] => [raw[name[child]], visit(child)]), line: line[id] };
+  };
+  return visit(0);
+}

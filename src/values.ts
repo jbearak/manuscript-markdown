@@ -19,6 +19,7 @@ import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
 import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
+import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
@@ -1272,37 +1273,22 @@ function jsonTree(text: string): ValueTree | { error: string } {
   }
 }
 
-/** A JSON node's kind, as scanJson records it: an object, an array, or a
- *  leaf, each kind of leaf after J_ARRAY */
-const J_OBJECT = 0, J_ARRAY = 1, J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6;
+/** A JSON leaf's kind, as scanJson records it, each after TAPE_ARRAY */
+const J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6;
 
-/** What scanJson throws where lazyJson doesn't read a text, which
- *  jsonTree and flattenTree then read, with jsonTree's error where it has one */
+/** What scanJson and tapeKeys throw where lazyValues doesn't read a text,
+ *  which jsonTree or the YAML reader, and flattenTree, then read, with
+ *  jsonTree's error where it has one */
 const NOT_LAZY = new Error('read eagerly');
 
 /** A JSON string's escapes but \u, as jsonTree reads them */
 const JSON_ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
 
-/**
- * A JSON text's nodes as scanJson finds them, without an object each: a
- * node's kind, where it starts in `text`, its line, from 0, and, of an
- * object's member, its name, an index into `raw` and `key`. An object's or
- * array's children are in `children`, from its `first`, their count first.
- */
-interface JsonTape {
-  text: string;
-  size: number;
-  kind: Uint8Array;
-  start: Int32Array;
-  line: Int32Array;
-  name: Int32Array;
-  first: Int32Array;
-  children: Int32Array;
-  /** Each name as it reads, and as a key's part (see keyName) */
-  raw: string[];
+/** A tape's names as keys' parts (see keyName), and each array whose
+ *  records are also keyed by their terms (see recordKeyField), each term
+ *  with its record's place, in order */
+interface TapeKeys {
   key: string[];
-  /** Each array whose records are also keyed by their terms (see
-   *  recordKeyField), each term with its record's place, in order */
   terms: Map<number, Map<string, number>>;
 }
 
@@ -1380,74 +1366,17 @@ function jsonNumberEnd(text: string, at: number): number {
 }
 
 /**
- * The nodes of a JSON text, as jsonTree reads them, which lazyJson finds
+ * The nodes of a JSON text, as jsonTree reads them, which lazyValues finds
  * keys in; or NOT_LAZY thrown where jsonTree would stop with an error, or
- * where two of its keys could be one (see checkObject), which flattenTree
- * reads, with its warnings, or a number is longer than jsonTree reads.
- * Allocates no object for a leaf: a name is checked against the name in
- * its place in the object before, as a data frame's records repeat them.
+ * a number is longer than jsonTree reads. Allocates no object for a leaf:
+ * a name is checked against the name in its place in the object before,
+ * as a data frame's records repeat them (see TapeWriter.nameOf).
  */
-function scanJson(text: string): JsonTape {
+function scanJson(text: string): ValueTape {
   const length = text.length;
   let at = 0;
   let line = 0;
-  let size = 0;
-  let room = 1024;
-  let kind = new Uint8Array(room);
-  let start = new Int32Array(room);
-  let lines = new Int32Array(room);
-  let name = new Int32Array(room);
-  let first = new Int32Array(room);
-  let children = new Int32Array(1024);
-  let childrenSize = 0;
-  // The children of the objects and arrays open, the innermost last
-  let stack = new Int32Array(256);
-  let top = 0;
-  const raw: string[] = [];
-  const key: string[] = [];
-  // Each name as written, which a later one is compared with
-  const written: string[] = [];
-  const byRaw = new Map<string, number>();
-  // The name last at each depth and place, which the next object's is
-  // most likely to be
-  const hints: number[][] = [];
-  const terms = new Map<number, Map<string, number>>();
-  // The names of the object checked last, which a record's are the same as
-  let lastNames: number[] = [];
-  const grown = <T extends Uint8Array | Int32Array>(array: T, to: number): T => {
-    const bigger = new (array.constructor as new (n: number) => T)(to);
-    bigger.set(array);
-    return bigger;
-  };
-  const node = (k: number, from: number): number => {
-    if (size === room) {
-      room *= 2;
-      kind = grown(kind, room);
-      start = grown(start, room);
-      lines = grown(lines, room);
-      name = grown(name, room);
-      first = grown(first, room);
-    }
-    kind[size] = k;
-    start[size] = from;
-    lines[size] = line;
-    name[size] = -1;
-    return size++;
-  };
-  const push = (id: number) => {
-    if (top === stack.length) stack = grown(stack, top * 2);
-    stack[top++] = id;
-  };
-  // An object's or array's children, from the stack, into `children`
-  const close = (id: number, base: number) => {
-    const count = top - base;
-    if (childrenSize + count + 1 > children.length) children = grown(children, Math.max(children.length * 2, childrenSize + count + 1));
-    first[id] = childrenSize;
-    children[childrenSize++] = count;
-    children.set(stack.subarray(base, top), childrenSize);
-    childrenSize += count;
-    top = base;
-  };
+  const tape = new TapeWriter(text);
   const space = () => {
     while (at < length) {
       const c = text.charCodeAt(at);
@@ -1484,27 +1413,101 @@ function scanJson(text: string): JsonTape {
     if (text.charCodeAt(at) !== 34) throw NOT_LAZY;
     const open = at;
     const escaped = string();
-    const from = open + 1, to = at - 1;
-    const hint = hints[depth]?.[place];
-    if (hint !== undefined && written[hint].length === to - from && text.startsWith(written[hint], from)) return hint;
-    const asWritten = text.slice(from, to);
-    const reads = escaped ? jsonString(text, open) : asWritten;
-    let id = byRaw.get(reads);
-    if (id === undefined) {
-      id = raw.length;
-      raw.push(reads);
-      key.push(keyName(reads));
-      written.push(asWritten);
-      byRaw.set(reads, id);
-    }
-    (hints[depth] ??= [])[place] = id;
-    return id;
+    return tape.nameOf(depth, place, open + 1, at - 1, escaped ? jsonString(text, open) : undefined);
   };
+  const value = (depth: number): number => {
+    if (depth > MAX_VALUE_DEPTH) throw NOT_LAZY;
+    space();
+    const c = text.charCodeAt(at);
+    if (c === 123 || c === 91) {
+      const object = c === 123;
+      const id = tape.node(object ? TAPE_OBJECT : TAPE_ARRAY, at, line);
+      const end = object ? 125 : 93;
+      at++;
+      const base = tape.top;
+      space();
+      if (text.charCodeAt(at) !== end) {
+        for (;;) {
+          let member = -1;
+          if (object) {
+            space();
+            member = memberName(depth, tape.top - base);
+            space();
+            if (text.charCodeAt(at) !== 58) throw NOT_LAZY;
+            at++;
+          }
+          const item = value(depth + 1);
+          if (object) tape.name[item] = member;
+          tape.push(item);
+          space();
+          const next = text.charCodeAt(at);
+          if (next === 44) { at++; continue; }
+          if (next === end) break;
+          throw NOT_LAZY;
+        }
+      }
+      at++;
+      tape.close(id, base);
+      return id;
+    }
+    if (c === 34) {
+      const id = tape.node(J_STRING, at, line);
+      string();
+      return id;
+    }
+    if (c === 45 || isDigit(c)) {
+      const end = jsonNumberEnd(text, at);
+      // jsonTree reads 400 characters of a number, and stops at the rest
+      if (end < 0 || end - at > 400) throw NOT_LAZY;
+      const id = tape.leaf(J_NUMBER, at, end, line);
+      at = end;
+      return id;
+    }
+    for (const [word, k] of [['true', J_TRUE], ['false', J_FALSE], ['null', J_NULL]] as const) {
+      if (text.startsWith(word, at)) {
+        const id = tape.node(k, at, line);
+        at += word.length;
+        return id;
+      }
+    }
+    throw NOT_LAZY;
+  };
+  value(0);
+  space();
+  if (at < length) throw NOT_LAZY;
+  return tape.finish(jsonLeaf);
+}
+
+/** A leaf's value, of a tape scanJson wrote: a number with its text as
+ *  written, true and false as text, and null missing */
+function jsonLeaf(tape: ValueTape, id: number): Value {
+  const k = tape.kind[id];
+  if (k === J_STRING) return { kind: 'string', text: jsonString(tape.text, tape.start[id]) };
+  if (k === J_NUMBER) return { kind: 'number', text: tape.text.slice(tape.start[id], tape.first[id]) };
+  if (k === J_NULL) return { kind: 'missing' };
+  return { kind: 'string', text: k === J_TRUE ? 'true' : 'false' };
+}
+
+/**
+ * A tape's names as keys' parts, and its data frames' records by their
+ * terms, as flattenTree keys them; or NOT_LAZY thrown where two of its keys
+ * could be one, which flattenTree would warn of, or keep the first of: two
+ * names of one object that are the same, as `a` and `a`, or one the
+ * other's start before a dot, as `conf` and `conf.low`; a record's term
+ * that starts with another's or with a place's, as `x` and `x.y`, or
+ * `0.5`; or, of a one-record array, its `0` and term beside its record's
+ * fields' names.
+ */
+function tapeKeys(tape: ValueTape): TapeKeys {
+  const { kind, name, first, children } = tape;
+  const key = tape.raw.map(keyName);
+  const terms = new Map<number, Map<string, number>>();
+  // Each of RECORD_KEY_FIELDS' name's index, or -1 where no object has it
+  const fieldIds = RECORD_KEY_FIELDS.map(field => tape.raw.indexOf(field));
   const count = (id: number) => children[first[id]];
   const child = (id: number, k: number) => children[first[id] + 1 + k];
-  // No two of an object's names give one key, which flattenTree would
-  // warn of, or keep the first of: none the same, as `a` and `a`, or one
-  // the other's start before a dot, as `conf` and `conf.low`
+  // The names of the object checked last, which a record's are the same as
+  let lastNames: number[] = [];
   const checkObject = (id: number) => {
     const n = count(id);
     if (n < 2) return;
@@ -1531,20 +1534,17 @@ function scanJson(text: string): JsonTape {
   // none the same
   const recordTerms = (id: number): Map<string, number> | undefined => {
     const n = count(id);
-    for (let k = 0; k < n; k++) if (kind[child(id, k)] !== J_OBJECT) return undefined;
-    for (const field of RECORD_KEY_FIELDS) {
-      const fieldId = byRaw.get(field);
-      if (fieldId === undefined) continue;
+    for (let k = 0; k < n; k++) if (kind[child(id, k)] !== TAPE_OBJECT) return undefined;
+    for (const fieldId of fieldIds) {
+      if (fieldId < 0) continue;
       const found = new Map<string, number>();
       for (let k = 0; k < n; k++) {
         const record = child(id, k);
         let entry = -1;
         for (let m = 0; m < count(record) && entry < 0; m++) if (name[child(record, m)] === fieldId) entry = child(record, m);
-        // true and false are text, as jsonTree reads them
-        const leaf = entry < 0 ? -1 : kind[entry];
-        const value = leaf === J_STRING ? jsonString(text, start[entry]) : leaf === J_TRUE ? 'true' : leaf === J_FALSE ? 'false' : undefined;
-        if (value === undefined || value.trim() === '') break;
-        const term = keyName(value);
+        const leaf = entry < 0 || kind[entry] <= TAPE_ARRAY ? undefined : tape.value(entry);
+        if (leaf?.kind !== 'string' || leaf.text.trim() === '') break;
+        const term = keyName(leaf.text);
         if (/^\d+$/.test(term) || found.has(term)) break;
         found.set(term, k);
       }
@@ -1581,110 +1581,60 @@ function scanJson(text: string): JsonTape {
     }
     terms.set(id, found);
   };
-  const value = (depth: number): number => {
-    if (depth > MAX_VALUE_DEPTH) throw NOT_LAZY;
-    space();
-    const c = text.charCodeAt(at);
-    if (c === 123 || c === 91) {
-      const object = c === 123;
-      const id = node(object ? J_OBJECT : J_ARRAY, at);
-      const end = object ? 125 : 93;
-      at++;
-      const base = top;
-      space();
-      if (text.charCodeAt(at) !== end) {
-        for (;;) {
-          let member = -1;
-          if (object) {
-            space();
-            member = memberName(depth, top - base);
-            space();
-            if (text.charCodeAt(at) !== 58) throw NOT_LAZY;
-            at++;
-          }
-          const item = value(depth + 1);
-          if (object) name[item] = member;
-          push(item);
-          space();
-          const next = text.charCodeAt(at);
-          if (next === 44) { at++; continue; }
-          if (next === end) break;
-          throw NOT_LAZY;
-        }
-      }
-      at++;
-      close(id, base);
-      if (object) checkObject(id);
-      else checkArray(id);
-      return id;
-    }
-    if (c === 34) {
-      const id = node(J_STRING, at);
-      string();
-      return id;
-    }
-    if (c === 45 || isDigit(c)) {
-      const end = jsonNumberEnd(text, at);
-      // jsonTree reads 400 characters of a number, and stops at the rest
-      if (end < 0 || end - at > 400) throw NOT_LAZY;
-      const id = node(J_NUMBER, at);
-      at = end;
-      return id;
-    }
-    for (const [word, k] of [['true', J_TRUE], ['false', J_FALSE], ['null', J_NULL]] as const) {
-      if (text.startsWith(word, at)) {
-        const id = node(k, at);
-        at += word.length;
-        return id;
-      }
-    }
-    throw NOT_LAZY;
-  };
-  value(0);
-  space();
-  if (at < length) throw NOT_LAZY;
-  return {
-    text, size, kind: kind.slice(0, size), start: start.slice(0, size), line: lines.slice(0, size), name: name.slice(0, size), first: first.slice(0, size),
-    children: children.slice(0, childrenSize), raw, key, terms,
-  };
+  for (let id = 0; id < tape.size; id++) {
+    if (kind[id] === TAPE_OBJECT) checkObject(id);
+    else if (kind[id] === TAPE_ARRAY) checkArray(id);
+  }
+  return { key, terms };
 }
 
-/**
- * A JSON file's values, as flattenTree(jsonTree(text), true) gives them,
- * found only as they're asked for, from its nodes (see scanJson), which
- * hold it in a few bytes a value; or undefined where two of its keys could
- * be one, or it isn't valid, which flattenTree reads. Where no key is
- * given twice, flattenTree's values are each leaf by its path, its rows
- * each object's fields and its lists each array of two, by their paths,
- * and a data frame's records by their terms too, in the order it visits
- * them, with no warning.
- *
- * Read eagerly: a text that isn't valid JSON, or nests deeper than
- * MAX_VALUE_DEPTH, for jsonTree's error; a name two of an object's
- * members' give, or one that starts another before a dot, as `conf` and
- * `conf.low`; a record's term that starts with another's or with a
- * place's, as `x` and `x.y`, or `0.5`, or, of a one-record array, with a
- * field's; and a number longer than jsonTree reads.
- */
+/** A JSON text's values read lazily (see lazyValues), or undefined where
+ *  two of its keys could be one, or jsonTree reads it: where it isn't valid
+ *  JSON, or nests deeper than MAX_VALUE_DEPTH, for jsonTree's error, or a
+ *  number is longer than jsonTree reads */
 function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined {
-  let tape: JsonTape;
+  let tape: ValueTape;
   try {
     tape = scanJson(text);
   } catch (error) {
     if (error === NOT_LAZY) return undefined;
     throw error;
   }
-  const { kind, start, line, name, first, children, key: part, terms } = tape;
+  return lazyValues(tape);
+}
+
+/**
+ * A JSON or plain YAML file's values, as flattenTree gives them of its
+ * tree, found only as they're asked for, from its nodes (see ValueTape),
+ * which hold it in a few bytes a value; or undefined where two of its keys
+ * could be one (see tapeKeys), which flattenTree reads, with its warnings.
+ * Where no key is given twice, flattenTree's values are each leaf by its
+ * path, its rows each object's fields and its lists each array of two, by
+ * their paths, and a data frame's records by their terms too, in the
+ * order it visits them, with no warning. flattenTree reads a YAML file's
+ * leaves as not unique, which only a leaf it visits twice, as a tree that
+ * holds a node twice, tells apart, and a tape holds each once.
+ */
+function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undefined {
+  let keys: TapeKeys;
+  try {
+    keys = tapeKeys(tape);
+  } catch (error) {
+    if (error === NOT_LAZY) return undefined;
+    throw error;
+  }
+  const { kind, line, name, first, children } = tape;
+  const { key: part, terms } = keys;
   const count = (id: number) => children[first[id]];
   const child = (id: number, k: number) => children[first[id] + 1 + k];
   const join = (key: string, next: string) => key ? key + '.' + next : next;
-  const isLeaf = (id: number) => kind[id] > J_ARRAY;
+  const isLeaf = (id: number) => kind[id] > TAPE_ARRAY;
   // Past a one-item array, as jsonlite writes a number without auto_unbox
   const unwrapped = (id: number) => {
-    while (kind[id] === J_ARRAY && count(id) === 1) id = child(id, 0);
+    while (kind[id] === TAPE_ARRAY && count(id) === 1) id = child(id, 0);
     return id;
   };
-  const isList = (id: number) => kind[id] === J_ARRAY && count(id) === 2 && isLeaf(child(id, 0)) && isLeaf(child(id, 1));
+  const isList = (id: number) => kind[id] === TAPE_ARRAY && count(id) === 2 && isLeaf(child(id, 0)) && isLeaf(child(id, 1));
   // Whether an object has a field: a member that's a value or a list of two
   const hasField = (id: number) => {
     for (let k = 0; k < count(id); k++) {
@@ -1693,20 +1643,13 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
     }
     return false;
   };
-  const valueOf = (id: number): Value => {
-    const k = kind[id];
-    if (k === J_STRING) return { kind: 'string', text: jsonString(text, start[id]) };
-    if (k === J_NUMBER) return { kind: 'number', text: text.slice(start[id], jsonNumberEnd(text, start[id])) };
-    if (k === J_NULL) return { kind: 'missing' };
-    return { kind: 'string', text: k === J_TRUE ? 'true' : 'false' };
-  };
   // Each leaf's field, with the parent and name of its own place, which
   // the rows that hold it share, as flattenTree's leaf is one object
   const fields = new Map<number, FlatField>();
   const fieldAt = (id: number, parent?: string, member?: string): FlatField => {
     let field = fields.get(id);
     if (!field) {
-      field = { value: valueOf(id), line: line[id] };
+      field = { value: tape.value(id), line: line[id] };
       if (parent) {
         field.parent = parent;
         field.name = member;
@@ -1766,7 +1709,7 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
     };
     for (;;) {
       const k = kind[id];
-      if (k === J_ARRAY && count(id) === 1) {
+      if (k === TAPE_ARRAY && count(id) === 1) {
         const record = child(id, 0);
         const alias = !named && rest ? terms.get(id) : undefined;
         const term = alias?.keys().next().value;
@@ -1783,7 +1726,7 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
         continue;
       }
       if (!rest) return { id, key, parent, ownParent, member, own, named };
-      if (k === J_OBJECT) {
+      if (k === TAPE_OBJECT) {
         const next = memberOf(id, rest);
         if (next < 0) return undefined;
         member = part[name[next]];
@@ -1792,7 +1735,7 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
         enter(next, member, member);
         continue;
       }
-      if (k !== J_ARRAY) return undefined;
+      if (k !== TAPE_ARRAY) return undefined;
       parent = ownParent = member = undefined;
       const dot = rest.indexOf('.');
       const head = dot < 0 ? rest : rest.slice(0, dot);
@@ -1826,7 +1769,7 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
     let row = rowCache.get(key);
     if (row) return row;
     const place = locate(key);
-    if (!place || kind[place.id] !== J_OBJECT) return undefined;
+    if (!place || kind[place.id] !== TAPE_OBJECT) return undefined;
     const index = new Map<string, Field>();
     for (let k = 0; k < count(place.id); k++) {
       const member = child(place.id, k);
@@ -1854,7 +1797,7 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
       return;
     }
     const n = count(id);
-    if (kind[id] === J_OBJECT) {
+    if (kind[id] === TAPE_OBJECT) {
       for (let k = 0; k < n; k++) yield* walk(child(id, k), join(key, part[name[child(id, k)]]), named, of);
       if (of === 'rows' && key && hasField(id)) yield key;
       return;
@@ -1877,10 +1820,10 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
       if (columns) return columns;
       columns = new Set();
       let top = 0, wrapper = -1;
-      while (kind[top] === J_ARRAY && count(top) === 1) top = child(wrapper = top, 0);
-      const skip = kind[top] === J_OBJECT && !(wrapper >= 0 && terms.has(wrapper)) ? top : -1;
+      while (kind[top] === TAPE_ARRAY && count(top) === 1) top = child(wrapper = top, 0);
+      const skip = kind[top] === TAPE_OBJECT && !(wrapper >= 0 && terms.has(wrapper)) ? top : -1;
       for (let id = 0; id < tape.size; id++) {
-        if (kind[id] !== J_OBJECT || id === skip) continue;
+        if (kind[id] !== TAPE_OBJECT || id === skip) continue;
         for (let k = 0; k < count(id); k++) {
           const member = unwrapped(child(id, k));
           if (isLeaf(member) || isList(member)) columns.add(part[name[child(id, k)]]);
@@ -2683,19 +2626,19 @@ class LayeredMap<V> extends LazyMap<V> {
   }
 }
 
-/** Whether plain tables and JSON files are read lazily, as they are but
- *  in a test that checks the lazy readers against the eager ones (see
- *  readTablesEagerly) */
+/** Whether plain tables, JSON files and plain YAML files are read lazily,
+ *  as they are but in a test that checks the lazy readers against the
+ *  eager ones (see readTablesEagerly) */
 let lazyTables = true;
 
-/** For a test: read every table and JSON file eagerly, as tableEntries
- *  and flattenTree do, or not */
+/** For a test: read every table, JSON file and YAML file eagerly, as
+ *  tableEntries and flattenTree do, or not */
 export function readTablesEagerly(eager: boolean): void {
   lazyTables = !eager;
 }
 
-/** A table or JSON file read lazily (see lazyTable and lazyJson): its
- *  rows' fields' names, for a values file line's defaults */
+/** A table, JSON file or YAML file read lazily (see lazyTable and
+ *  lazyValues): its rows' fields' names, for a values file line's defaults */
 export interface LazyTable { columns: Set<string> }
 
 /**
@@ -3203,8 +3146,12 @@ function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>)
  *  first time a document lists a YAML file */
 const yamlValues = (): typeof import('./yaml-values') => require('./yaml-values');
 
-/** The values of a YAML text, as flattenTree joins them (see yaml-values.ts) */
+/** The values of a YAML text, as flattenTree joins them (see
+ *  yaml-values.ts): plain data's found as asked for, where no key is given
+ *  twice (see lazyValues), from its nodes (see plainYamlTape) */
 export function flattenYaml(text: string): FlatValues | { error: string } {
+  const tape = lazyTables ? yamlValues().plainYamlTape(text) : undefined;
+  if (tape) return 'error' in tape ? tape : lazyValues(tape) ?? flattenTree(tapeTree(tape));
   const read = yamlValues().yamlTree(text);
   if ('error' in read) return read;
   const flat = flattenTree(read.tree);

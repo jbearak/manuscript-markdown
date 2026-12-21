@@ -5,10 +5,11 @@
 // YAML file, so the extension and the language server start without it.
 //
 // Plain data, as R's yaml::write_yaml writes a data frame, is read line by
-// line without the package (plainYamlTree), as the package's document of a
-// large file takes several times the memory of the tree; anything else is
-// read with the package (packageYamlTree). The two give the same tree, which
-// yaml-fast.test.ts checks on random YAML.
+// line without the package (plainYamlTape), as the package's document of a
+// large file takes several times the memory of the tree, into its nodes (see
+// value-tape.ts), which values.ts finds keys in lazily, or makes the tree
+// of; anything else is read with the package (packageYamlTree). The two
+// give the same tree, which yaml-fast.test.ts checks on random YAML.
 //
 // It reads with the failsafe schema, every scalar as its text, and types
 // them as the other readers do: a plain scalar that's a number as JSON
@@ -16,6 +17,7 @@
 // and anything else, or anything quoted or in a block, is text, so `no`
 // stays `no`, as YAML 1.1 would read as false.
 import { isAlias, isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, visit as visitYaml, type Alias, type Node } from 'yaml';
+import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import type { Value, ValueTree } from './values';
 
 // As values.ts's of their names, held here so this bundle holds none of
@@ -150,25 +152,41 @@ const SPACE = 32, HASH = 35, COLON = 58, DASH = 45, QUOTE = 39, DOUBLE_QUOTE = 3
 
 /**
  * The tree of a YAML text of plain data, as packageYamlTree reads it, read
- * line by line without the package, in a fraction of its memory: block
- * mappings and sequences, compact (`- key: value`) and at their key's own
- * column (`key:\n- 1`, as R writes them), keys and scalars on one line,
- * plain, in single quotes or in double quotes with no escapes, comments,
- * and one `---` first. Undefined for anything else, as a flow collection,
- * an anchor, alias or tag, a block or multi-line scalar, a `?` or `<<`
- * key, a tab, a scalar or empty file, past MAX_VALUE_DEPTH, or YAML the
- * package would read as an error, which packageYamlTree reads instead.
- * yaml-fast.test.ts holds the two to the same trees.
+ * line by line without the package, in a fraction of its memory (see
+ * plainYamlTape). Undefined for anything else, which packageYamlTree reads
+ * instead. yaml-fast.test.ts holds the two to the same trees.
  */
 export function plainYamlTree(text: string): YamlRead | undefined {
+  const tape = plainYamlTape(text);
+  return tape && ('error' in tape ? tape : { tree: tapeTree(tape), warnings: [] });
+}
+
+/** A plain YAML leaf's kind, as plainYamlTape records it: a plain scalar,
+ *  one in single or double quotes, or none, as `n:` has */
+const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5;
+
+/**
+ * The nodes of a YAML text of plain data, as packageYamlTree reads its
+ * tree, read line by line without the package: block mappings and
+ * sequences, compact (`- key: value`) and at their key's own column
+ * (`key:\n- 1`, as R writes them), keys and scalars on one line, plain, in
+ * single quotes or in double quotes with no escapes, comments, and one
+ * `---` first. Undefined for anything else, as a flow collection, an
+ * anchor, alias or tag, a block or multi-line scalar, a `?` or `<<` key, a
+ * tab, a scalar or empty file, past MAX_VALUE_DEPTH, or YAML the package
+ * would read as an error. A leaf's `first` is where it ends, past its
+ * closing quote; a mapping's line is its key's, its dash's, or 0 at the
+ * top, as packageYamlTree gives a mapping's row.
+ */
+export function plainYamlTape(text: string): ValueTape | { error: string } | undefined {
   if (NOT_PLAIN_RE.test(text)) return undefined;
   // The line being read: where it starts and ends, before any \r, its
   // number, where the next starts, and the column of what's left to read
   // of it, -1 past the last line and -2 at a document marker
   let lineStart = 0, lineEnd = 0, lineNo = -1, nextStart = 0, col = -1;
-  let nodes = 0;
   let failed = false;
-  const fail = (): undefined => { failed = true; return undefined; };
+  const tape = new TapeWriter(text);
+  const fail = (): -1 => { failed = true; return -1; };
 
   // Moves to the next line with more than spaces and a comment
   const advance = (): void => {
@@ -219,98 +237,115 @@ export function plainYamlTree(text: string): YamlRead | undefined {
       from = close + 2;
     }
   };
-  // The key that starts at `p`, and where its colon ends, or undefined
-  // where the line isn't a key and a colon
-  const keyAt = (p: number): { name: string; after: number } | undefined => {
+  // The key keyAt found last: where it's written, and its text where it's
+  // quoted, which isn't as written
+  let keyFrom = 0, keyTo = 0;
+  let keyText: string | undefined;
+  // Where the colon ends of the key that starts at `p`, or -1 where the
+  // line isn't a key and a colon
+  const keyAt = (p: number): number => {
     const c = text.charCodeAt(p);
     if (c === QUOTE || c === DOUBLE_QUOTE) {
       const key = quoted(p);
-      if (!key || text.charCodeAt(key.end) !== COLON || !(key.end + 1 === lineEnd || text.charCodeAt(key.end + 1) === SPACE)) return undefined;
+      if (!key || text.charCodeAt(key.end) !== COLON || !(key.end + 1 === lineEnd || text.charCodeAt(key.end + 1) === SPACE)) return -1;
       // YAML's key is at most 1024 characters
-      return key.end - p > 1000 ? fail() : { name: key.text, after: key.end + 1 };
+      if (key.end - p > 1000) return fail();
+      keyFrom = p;
+      keyTo = key.end;
+      keyText = key.text;
+      return key.end + 1;
     }
-    if (!plainStart(p)) return undefined;
+    if (!plainStart(p)) return -1;
     for (let j = p + 1; j < lineEnd; j++) {
       const d = text.charCodeAt(j);
-      if (d === HASH && text.charCodeAt(j - 1) === SPACE) return undefined;
+      if (d === HASH && text.charCodeAt(j - 1) === SPACE) return -1;
       if (d === COLON && (j + 1 === lineEnd || text.charCodeAt(j + 1) === SPACE)) {
         let end = j;
         while (text.charCodeAt(end - 1) === SPACE) end--;
-        const name = text.slice(p, end);
-        return j - p > 1000 || name === '<<' ? fail() : { name, after: j + 1 };
+        if (j - p > 1000 || end - p === 2 && text.startsWith('<<', p)) return fail();
+        keyFrom = p;
+        keyTo = end;
+        keyText = undefined;
+        return j + 1;
       }
     }
-    return undefined;
+    return -1;
   };
   // A scalar that starts at `p` and ends the line, as a leaf, and moves past it
-  const scalar = (p: number, depth: number): ValueTree | undefined => {
-    if (++nodes, depth > MAX_VALUE_DEPTH) return fail();
-    const line = lineNo;
+  const scalar = (p: number, depth: number): number => {
+    if (depth > MAX_VALUE_DEPTH) return fail();
     const c = text.charCodeAt(p);
-    let value: Value;
+    let kind: number, end: number;
     if (c === QUOTE || c === DOUBLE_QUOTE) {
       const read = quoted(p);
       if (!read) return fail();
       let q = read.end;
       while (q < lineEnd && text.charCodeAt(q) === SPACE) q++;
       if (q < lineEnd && !(text.charCodeAt(q) === HASH && q > read.end)) return fail();
-      value = { kind: 'string', text: read.text };
+      kind = c === QUOTE ? Y_SINGLE : Y_DOUBLE;
+      end = read.end;
     } else {
       if (!plainStart(p)) return fail();
-      let end = lineEnd;
+      end = lineEnd;
       for (let j = p + 1; j < lineEnd; j++) {
         const d = text.charCodeAt(j);
         if (d === HASH && text.charCodeAt(j - 1) === SPACE) { end = j; break; }
         if (d === COLON && (j + 1 === lineEnd || text.charCodeAt(j + 1) === SPACE)) return fail();
       }
       while (text.charCodeAt(end - 1) === SPACE) end--;
-      value = scalarValue(text.slice(p, end), 'PLAIN');
+      kind = Y_PLAIN;
     }
+    const id = tape.leaf(kind, p, end, lineNo);
     advance();
-    return { kind: 'leaf', value, line };
+    return id;
   };
-  const missing = (line: number, depth: number): ValueTree | undefined => (++nodes, depth > MAX_VALUE_DEPTH ? fail() : { kind: 'leaf', value: { kind: 'missing' }, line });
+  const missing = (line: number, depth: number): number => (depth > MAX_VALUE_DEPTH ? fail() : tape.leaf(Y_MISSING, 0, 0, line));
 
   // The block that starts at the current line's column: a sequence, or a
   // mapping at `line`
-  const block = (depth: number, line: number): ValueTree | undefined => (isItem(lineStart + col) ? sequence(depth) : mapping(depth, line));
+  const block = (depth: number, line: number): number => (isItem(lineStart + col) ? sequence(depth) : mapping(depth, line));
 
   // The sequence whose items' dashes are at the current column
-  const sequence = (depth: number): ValueTree | undefined => {
-    if (++nodes, depth > MAX_VALUE_DEPTH) return fail();
+  const sequence = (depth: number): number => {
+    if (depth > MAX_VALUE_DEPTH) return fail();
     const at = col;
-    const items: ValueTree[] = [];
+    const id = tape.node(TAPE_ARRAY, lineStart + at, lineNo);
+    const base = tape.top;
     while (col === at && isItem(lineStart + at)) {
       const dashLine = lineNo;
       let p = lineStart + at + 1;
       while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
-      let item: ValueTree | undefined;
+      let item: number;
       if (p === lineEnd || text.charCodeAt(p) === HASH) {
         advance();
         item = col > at ? block(depth + 1, lineNo) : missing(dashLine, depth + 1);
       } else {
         // On the dash's line: a sequence, a mapping or a scalar
         col = p - lineStart;
-        item = isItem(p) ? sequence(depth + 1) : keyAt(p) ? mapping(depth + 1, lineNo) : failed ? undefined : scalar(p, depth + 1);
+        item = isItem(p) ? sequence(depth + 1) : keyAt(p) >= 0 ? mapping(depth + 1, lineNo) : failed ? -1 : scalar(p, depth + 1);
       }
-      if (!item) return undefined;
-      if (nodes <= MAX_YAML_NODES) items.push(item);
+      if (item < 0) return -1;
+      tape.push(item);
     }
-    return col > at ? fail() : { kind: 'array', items };
+    if (col > at) return fail();
+    tape.close(id, base);
+    return id;
   };
 
   // The mapping whose keys are at the current column
-  const mapping = (depth: number, line: number): ValueTree | undefined => {
-    if (++nodes, depth > MAX_VALUE_DEPTH) return fail();
+  const mapping = (depth: number, line: number): number => {
+    if (depth > MAX_VALUE_DEPTH) return fail();
     const at = col;
-    const entries: [string, ValueTree][] = [];
+    const id = tape.node(TAPE_OBJECT, lineStart + at, line);
+    const base = tape.top;
     while (col === at) {
-      const key = keyAt(lineStart + at);
-      if (!key) return fail();
+      const after = keyAt(lineStart + at);
+      if (after < 0) return fail();
+      const name = tape.nameOf(depth, tape.top - base, keyFrom, keyTo, keyText);
       const keyLine = lineNo;
-      let p = key.after;
+      let p = after;
       while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
-      let value: ValueTree | undefined;
+      let value: number;
       if (p === lineEnd || text.charCodeAt(p) === HASH) {
         advance();
         // A block under the key, or a sequence at its column
@@ -318,18 +353,32 @@ export function plainYamlTree(text: string): YamlRead | undefined {
       } else {
         value = isItem(p) ? fail() : scalar(p, depth + 1);
       }
-      if (!value) return undefined;
-      if (nodes <= MAX_YAML_NODES) entries.push([key.name, value]);
+      if (value < 0) return -1;
+      tape.name[value] = name;
+      tape.push(value);
     }
-    return col > at ? fail() : { kind: 'object', entries, line };
+    if (col > at) return fail();
+    tape.close(id, base);
+    return id;
   };
 
   advance();
   // One `---` first
   if (col === -2 && lineEnd - lineStart === 3 && text.startsWith('---', lineStart)) advance();
   if (col < 0) return undefined;
-  const tree = block(0, 0);
-  if (!tree || failed || col !== -1) return undefined;
-  if (nodes > MAX_YAML_NODES) return { error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' };
-  return { tree, warnings: [] };
+  const top = block(0, 0);
+  if (top < 0 || failed || col !== -1) return undefined;
+  if (tape.size > MAX_YAML_NODES) return { error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' };
+  return tape.finish(plainLeaf);
+}
+
+/** A leaf's value, of a tape plainYamlTape wrote */
+function plainLeaf(tape: ValueTape, id: number): Value {
+  const from = tape.start[id], to = tape.first[id];
+  switch (tape.kind[id]) {
+    case Y_PLAIN: return scalarValue(tape.text.slice(from, to), 'PLAIN');
+    case Y_SINGLE: return { kind: 'string', text: tape.text.slice(from + 1, to - 1).replaceAll('\'\'', '\'') };
+    case Y_DOUBLE: return { kind: 'string', text: tape.text.slice(from + 1, to - 1) };
+    default: return { kind: 'missing' };
+  }
 }

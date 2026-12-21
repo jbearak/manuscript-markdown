@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { lazyValueTable, valueTable } from './dta-parser';
-import { flattenDta, flattenJson, flattenTable, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenYaml, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -434,7 +434,7 @@ describe('the lazy reader of JSON', () => {
         if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
       }
       const probes = probesOf(eager, next);
-      expect({ text, ...jsonSnapshot(read, probes) }).toEqual({ text, ...jsonSnapshot(eager, probes) });
+      expect({ text, ...jsonSnapshot(read, probes), same: sameObjects(read) }).toEqual({ text, ...jsonSnapshot(eager, probes), same: sameObjects(eager) });
     }
     // Enough of them read lazily, records keyed by term among them, to
     // test the lazy reader at all
@@ -511,5 +511,249 @@ describe('a document\'s values from lazy JSON', () => {
       expect({ files, markdown, ...read }).toEqual({ files, markdown, ...eager });
     }
     expect(lazy).toBeGreaterThan(120);
+  });
+});
+
+// The lazy reader of plain YAML (see lazyValues and plainYamlTape) against
+// the tree the YAML reader gives and flattenTree, which reads a YAML file's
+// leaves as not unique, held to the same keys, values, parents, names,
+// lines, rows, lists, warnings and conflicts, in their order, and the same
+// fields one object, on texts it reads and those it leaves to them.
+
+/** A YAML node to write: a mapping, by its keys as written, a sequence,
+ *  or a scalar as written, none where it's empty, as `n:` */
+type YamlNode = { map: [string, YamlNode][] } | { seq: YamlNode[] } | { leaf: string };
+
+/** YAML text of random shapes, as R's yaml package writes a data frame's
+ *  records, an object of objects, one-record lists, lists of two, and keys
+ *  and terms that could give one key twice, in each style plainYamlTape
+ *  reads and now and then one it doesn't */
+function yamlText(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  // Mostly keys apart, as a file R writes has; else keys that meet
+  const wild = next() < 0.35;
+  const NAMES = wild
+    ? ['a', 'a.b', 'b', 'b.c', 'std', 'std.error', 'error', '0', '0.a', '1', 'term', 'conf', 'conf.low', 'x y', 'x_y', '\'x y\'', '"a.b"', '\'a\'', '.lead', 'lead.', 'é', 'term.x', 'estimate']
+    : ['estimate', 'std.error', 'statistic', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', '(Intercept)', 'age 18-24', 'é', '\'q x\'', '"dq"', '\'it\'\'s\''];
+  const NUMBERS = ['0', '-0', '1', '1.50', '-2.25', '0.000123', '1e-5', '-2.5E+10', '3e2', '12345678901234567890', '.5', '1.', '+1', '0x1F', '007', '1_000', '.inf', 'NaN', '"1.5"', '\'2\''];
+  const MISSING = ['~', 'null', 'Null', 'NULL', '', 'nULL'];
+  const STRINGS = ['a', 'x y', 'yes', 'no', 'true', 'é', '日本', '😀 ok', 'NA', '(Intercept)', 'a-b', 'C#', 'a#b', '\'quoted\'', '"dq"', '\'it\'\'s\'', '\'a # b\'', '"x: y"', '\'\'', '""', '50%'];
+  const leaf = (): YamlNode => {
+    const r = next();
+    return { leaf: r < 0.5 ? pick(NUMBERS) : r < 0.65 ? pick(MISSING) : pick(STRINGS) };
+  };
+  const names = (n: number): string[] => {
+    const out: string[] = [];
+    while (out.length < n) {
+      // A large object's apart, so its names' starts are what meet; a
+      // quoted name's number inside its quotes
+      const base = pick(NAMES);
+      const suffix = wild && n <= 16 || next() < 0.7 ? '' : String(out.length);
+      const name = /^['"]/.test(base) ? base.slice(0, -1) + suffix + base.slice(-1) : base + suffix;
+      // A name given twice now and then where wild
+      if (wild && n <= 16 ? next() < 0.15 || !out.includes(name) : !out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+  const TERMS = wild ? ['x', 'x.y', 'y', '0', '0.5', '1.a', '\' \'', '', '~', '1', '\'1\'', 'true', 'a', 'estimate', 'é', 'x y', 'x_y'] : [];
+  // A data frame's records, as yaml::write_yaml writes broom::tidy(), some
+  // with a field missing, as it writes NA
+  const records = (depth: number, one = false): YamlNode => {
+    const n = one ? 1 : 2 + Math.floor(next() * 5);
+    const fields = names(1 + Math.floor(next() * 4));
+    const termField = pick(['term', 'term', 'variable', 'parm', '_row', 'rowname', 'id']);
+    const items: YamlNode[] = [];
+    for (let r = 0; r < n; r++) {
+      const entries: [string, YamlNode][] = [];
+      const term = wild && next() < 0.5 ? pick(TERMS) : 'x' + r + (next() < 0.1 ? '.v' : '');
+      if (next() < 0.95) entries.push([termField, { leaf: next() < 0.05 ? pick(['1', '~', '\'x0\'']) : term }]);
+      for (const field of fields) if (next() < 0.9) entries.push([field, value(depth + 2, true)]);
+      if (next() < 0.3) entries.reverse();
+      items.push(entries.length ? { map: entries } : leaf());
+    }
+    return { seq: items };
+  };
+  // A value: mostly a leaf where `flat`, as a record's field
+  function value(depth: number, flat = false): YamlNode {
+    const r = next();
+    if (depth > 4 || flat && r < 0.8) return r < 0.1 ? { seq: [leaf()] } : r < 0.15 ? { seq: [leaf(), leaf()] } : leaf();
+    if (r < 0.15) return leaf();
+    if (r < 0.25) return { seq: [leaf()] };
+    if (r < 0.32) return { seq: [leaf(), leaf()] };
+    if (r < 0.37) return { seq: Array.from({ length: 1 + Math.floor(next() * 4) }, () => value(depth + 1, true)) };
+    if (r < 0.55) return records(depth);
+    if (r < 0.65) return records(depth, true);
+    if (r < 0.7) return { seq: [value(depth + 1)] };
+    // Past 16 members, which an object's names are looked up by
+    const members = names(next() < 0.05 ? 17 + Math.floor(next() * 8) : 1 + Math.floor(next() * 5));
+    return { map: members.map(name => [name, value(depth + 1)]) };
+  }
+  // Two spaces or four a level, the sequence under a key at its column, as
+  // R writes it, or past it, a comment now and then
+  const step = next() < 0.8 ? 2 : 4;
+  const atColumn = next() < 0.6;
+  const comment = () => (next() < 0.05 ? ' # note' : '');
+  const write = (node: YamlNode, indent: number): string[] => {
+    const pad = ' '.repeat(indent);
+    if ('leaf' in node) return [pad + node.leaf + comment()];
+    if ('map' in node) {
+      const lines: string[] = [];
+      for (const [name, item] of node.map) {
+        if ('leaf' in item) lines.push(pad + name + ':' + (item.leaf ? ' ' + item.leaf : '') + comment());
+        else if ('map' in item) lines.push(pad + name + ':' + comment(), ...write(item, indent + step));
+        else lines.push(pad + name + ':', ...write(item, atColumn ? indent : indent + step));
+      }
+      return lines;
+    }
+    const lines: string[] = [];
+    for (const item of node.seq) {
+      if ('leaf' in item) {
+        lines.push(pad + '-' + (item.leaf ? ' ' + item.leaf : '') + comment());
+        continue;
+      }
+      // Compact, `- key: value`, or under its dash
+      const inner = write(item, indent + 2);
+      if (next() < 0.85) lines.push(pad + '- ' + inner[0].slice(indent + 2), ...inner.slice(1));
+      else lines.push(pad + '-', ...write(item, indent + step));
+    }
+    return lines;
+  };
+  const r = next();
+  const top: YamlNode = r < 0.35 ? records(0, next() < 0.15)
+    // An object of objects, keyed by term, as a named list of a model's rows
+    : r < 0.6 ? { map: Array.from({ length: next() < 0.15 ? 17 + Math.floor(next() * 20) : 1 + Math.floor(next() * 6) }, (_, i): [string, YamlNode] => [wild ? pick(NAMES) : 'x' + i, value(1)]) }
+    : r < 0.7 ? { map: names(next() < 0.2 ? 17 + Math.floor(next() * 8) : 1 + Math.floor(next() * 6)).map((name): [string, YamlNode] => [name, leaf()]) }
+    : value(0);
+  let lines = write(top, 0);
+  if (next() < 0.1) lines.unshift('---');
+  if (next() < 0.1) lines.unshift('# values');
+  if (next() < 0.05) lines.splice(Math.floor(next() * lines.length), 0, '');
+  let text = lines.join(next() < 0.1 ? '\r\n' : '\n') + (next() < 0.8 ? '\n' : '');
+  // Texts plainYamlTape leaves to the package: a flow list, an anchor and
+  // alias, a block scalar, an escape; or that aren't valid YAML
+  const rough = next();
+  if (rough < 0.02) text = text.replace(/: (\S+)$/m, ': [$1, 2]');
+  else if (rough < 0.04) text = text.replace(/: (\S+)$/m, ': &k $1').replace(/: (\S+)\n(?![\s\S]*&k)/, ': *k\n');
+  else if (rough < 0.05) text = text.replace(/: (\S+)$/m, ': |\n  $1');
+  else if (rough < 0.06) text = text.replace(/"dq"/, '"d\\tq"');
+  else if (rough < 0.07) text = text.replace(/\n {2}(\S)/, '\n   $1');
+  else if (rough < 0.08) text = text.replace(/\n/, '\n\t');
+  return text;
+}
+
+/** Which of a file's fields, and of their values, are one object: each
+ *  field's and value's place among those met first, in its maps' order */
+function sameObjects(flat: FlatValues | { error: string }) {
+  if ('error' in flat) return flat;
+  const fields = new Map<object, number>();
+  const values = new Map<object, number>();
+  const label = (map: Map<object, number>, object: object) => {
+    if (!map.has(object)) map.set(object, map.size);
+    return map.get(object)!;
+  };
+  const field = (f: { value: object; list?: { value: object }[] }): unknown => [label(fields, f), label(values, f.value), (f.list ?? []).map(field)];
+  return {
+    values: [...flat.values.values()].map(field),
+    rows: [...flat.rows.values()].map(row => [...row.fields.values()].map(field)),
+    lists: [...flat.lists.values()].map(field),
+  };
+}
+
+describe('the lazy reader of YAML', () => {
+  test('agrees with the eager one on 3000 random texts, read lazily and not', () => {
+    const next = random(20261223);
+    let lazy = 0;
+    let lazyRecords = 0;
+    for (let i = 0; i < 3000; i++) {
+      const text = yamlText(next);
+      readTablesEagerly(true);
+      const eager = flattenYaml(text);
+      readTablesEagerly(false);
+      const read = flattenYaml(text);
+      if ('lazy' in read && read.lazy) {
+        lazy++;
+        if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
+      }
+      const probes = probesOf(eager, next);
+      expect({ text, ...jsonSnapshot(read, probes), same: sameObjects(read) }).toEqual({ text, ...jsonSnapshot(eager, probes), same: sameObjects(eager) });
+    }
+    // Enough of them read lazily, records keyed by term among them, to
+    // test the lazy reader at all
+    expect(lazy).toBeGreaterThan(1800);
+    expect(lazyRecords).toBeGreaterThan(800);
+  });
+
+  test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet eagerly', () => {
+    for (const text of [
+      '- term: age\n  estimate: 1.5\n  conf.low: 1\n- term: (Intercept)\n  estimate:\n  - 2\n- term: sex\n  std.error: 0.1\n',
+      'm1:\n  age:\n  - 1.2\n  n: 3\nm2:\n- term: a\n  estimate: 1.5\n- term: b\n',
+      'a: 1\nb.c: x\nd: ~\ne: true\n',
+    ]) {
+      const read = flattenYaml(text);
+      expect('lazy' in read && read.lazy).toBeTruthy();
+    }
+    for (const text of ['conf.low: 1\nconf:\n  low: 2\n', 'a: 1\na: 2\n', '- term: a\n  estimate: 1\n- term: a.estimate\n  b: 2\n']) {
+      readTablesEagerly(true);
+      const eager = flattenYaml(text);
+      readTablesEagerly(false);
+      const read = flattenYaml(text);
+      expect('lazy' in read).toBe(false);
+      expect(jsonSnapshot(read, [])).toEqual(jsonSnapshot(eager, []));
+    }
+  });
+
+  test('gives a record\'s value by its term its own parent, and the value by its place to both rows', () => {
+    const read = flattenYaml('- term: age\n  estimate: 1.5\n- term: sex\n  estimate: 2\n') as FlatValues;
+    expect(read.lazy).toBeDefined();
+    const byPlace = read.values.get('0.estimate')!;
+    const byTerm = read.values.get('age.estimate')!;
+    expect([byPlace.parent, byTerm.parent, byPlace.line, byTerm.line]).toEqual(['0', 'age', 1, 1]);
+    expect(byTerm).not.toBe(byPlace);
+    expect(byTerm.value).toBe(byPlace.value);
+    expect(read.rows.get('0')!.fields.get('estimate')).toBe(byPlace);
+    expect(read.rows.get('age')!.fields.get('estimate')).toBe(byPlace);
+  });
+
+  test('reads a file of too many values as the eager reader does, with its error', () => {
+    const text = Array.from({ length: 1_000_001 }, (_, i) => '- ' + i).join('\n');
+    readTablesEagerly(true);
+    const eager = flattenYaml(text);
+    readTablesEagerly(false);
+    expect(flattenYaml(text)).toEqual(eager);
+    expect(eager).toEqual({ error: 'More than 1000000 values, counting each use of an alias' });
+  });
+});
+
+/** A document's values from YAML, JSON and CSV, with each file's options */
+describe('a document\'s values from lazy YAML', () => {
+  test('agree with the eager reader\'s, across YAML, JSON and CSV files that give the same keys and rows', () => {
+    const next = random(8);
+    let lazy = 0;
+    for (let i = 0; i < 300; i++) {
+      const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+      const files: Record<string, string> = {
+        '/p/a.yaml': yamlText(next),
+        '/p/b.yml': next() < 0.5 ? yamlText(next) : '- term: x0\n  estimate: 1\n  conf.low: 0\n  conf.high: 2\n- term: age\n  estimate: ' + (next() < 0.5 ? 2 : 3) + '\n',
+        '/p/c.json': next() < 0.5 ? jsonText(next) : JSON.stringify({ x0: { estimate: 1 }, age: next() < 0.5 ? 2 : { estimate: 3 } }),
+        '/p/d.csv': table(next),
+      };
+      readTablesEagerly(false);
+      if ('lazy' in flattenYaml(files['/p/a.yaml'])) lazy++;
+      const option = () => pick(['', '', ' prefix=m', ' prefix=a', ' est=estimate', ' est=estimate lo=conf.low hi=conf.high', ' est=nothing', ' lo=conf.low']);
+      const listed = ['a.yaml' + option(), 'b.yml' + option(), 'c.json' + option(), 'd.csv' + option()];
+      for (let k = listed.length - 1; k > 0; k--) {
+        const j = Math.floor(next() * (k + 1));
+        [listed[k], listed[j]] = [listed[j], listed[k]];
+      }
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 4)).join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = ['x0', 'x0.estimate', 'x1.estimate', '0.estimate', 'age', 'age.estimate', 'k0', 'k0.c0', 'm.x0.estimate', 'a.x0', 'a', 'a.b', 'estimate', 'B2', 'x0.conf.low', '0', 'term', 'conf.low', 'std.error'];
+      readTablesEagerly(true);
+      const eager = setSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const read = setSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
+      expect({ files, markdown, ...read }).toEqual({ files, markdown, ...eager });
+    }
+    expect(lazy).toBeGreaterThan(170);
   });
 });
