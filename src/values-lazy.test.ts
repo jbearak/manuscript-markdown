@@ -52,10 +52,11 @@ function table(next: () => number): string {
 }
 
 const shown = (value: { kind: string; text?: string } | undefined) => value && value.kind + ':' + (value.text ?? '');
-/** A field's cells below it, a run of rows with no key, as their values */
-const belows = (field: { below?: { value: { kind: string; text?: string }; below?: unknown } } | undefined) => {
+/** A field's cells below it, a run of rows with no key, as their values
+ *  and their bounds where an interval's heading spans two columns */
+const belows = (field: { below?: { value: { kind: string; text?: string }; span?: string; below?: unknown } } | undefined) => {
   const out: unknown[] = [];
-  for (let at = field?.below; at; at = at.below as typeof at) out.push(shown(at.value));
+  for (let at = field?.below; at; at = at.below as typeof at) out.push(shown(at.value) + (at.span ?? ''));
   return out.join('|');
 };
 
@@ -64,9 +65,9 @@ function snapshot(flat: FlatValues) {
     // In their order too, which completions list
     order: [...flat.values.keys()],
     rowOrder: [...flat.rows.keys()],
-    values: [...flat.values.entries()].map(([key, field]) => [key, shown(field.value), field.parent ?? '', field.name ?? '', field.line, belows(field)]).sort(),
-    rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, row.cell ?? '', !!row.column, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line, belows(field), !!field.duplicate])]).sort(),
-    cells: [...(flat.cells ?? new Map()).entries()].map(([address, field]) => [address, shown(field.value), field.line, belows(field)]).sort(),
+    values: [...flat.values.entries()].map(([key, field]) => [key, shown(field.value), field.parent ?? '', field.name ?? '', field.line, belows(field), field.span ?? '', field.alias ?? '']).sort(),
+    rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, row.cell ?? '', !!row.column, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line, belows(field), !!field.duplicate, field.span ?? '', field.alias ?? ''])]).sort(),
+    cells: [...(flat.cells ?? new Map()).entries()].map(([address, field]) => [address, shown(field.value), field.line, belows(field), field.span ?? '']).sort(),
     lists: [...flat.lists.keys()].sort(),
     headers: (flat.headers ?? []).map(header => JSON.stringify(header)).sort(),
     warnings: flat.warnings,
@@ -889,11 +890,15 @@ describe('a column named for an interval', () => {
     // A panel's period, a column as any other, read lazily
     ['id,subject,interval,start,stop,estimate\nr0,1,1,0,1,0.5\nr1,1,2,1,2,0.25\n', true],
     // A heading spanning the bounds' two columns, the second named interval
-    ['term,95% CI,interval\nage,1,2\nsex,3,4\n', false],
+    ['term,95% CI,interval\nage,1,2\nsex,3,4\n', true],
     // Or nameless
-    ['term,estimate,conf,\nage,1,0.5,1.5\n', false],
+    ['term,estimate,conf,\nage,1,0.5,1.5\n', true],
     // Or past the header
-    ['term,estimate,95% CI\nage,1,0.5,1.5\n', false],
+    ['term,estimate,95% CI\nage,1,0.5,1.5\n', true],
+    // Of a table read by column too, as a Stata matrix's statistics are
+    ['parm,b,95% CI,\nb,1,0.5,1.5\nse,0.1,0.2,0.3\n', false],
+    // With a key with a dot, which a format alias's may be
+    ['term,95% CI\na,1,2\na._C,3\n', false],
   ])('%j is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
     readTablesEagerly(true);
     const eager = flattenTable(text, ',');
@@ -1300,5 +1305,209 @@ describe('a transposed table\'s column row compared with another file\'s row', (
       return { warnings: set.warnings, conflicts: [...set.conflicts], rows: [...set.rows.keys()], c0: set.rows.get('c0')?.column };
     };
     expect(read(false)).toEqual(read(true));
+  });
+});
+
+// Tables whose interval heading spans its bounds' two columns, as Stata's
+// esttab writes `95% CI` over a nameless column, read lazily (see
+// lazyTable) as tableEntries reads them: each cell's bound, each nameless
+// bound's format alias, as `x1._E`, and the column past the header, held
+// to the eager reader in every key, value, row, field, cell, warning and
+// conflict, in order, and a document's values without the aliases, which
+// entry() and the formats that read the bounds still find.
+
+/** Headings of two columns an interval's bounds', of which the second is
+ *  nameless or named interval */
+const SPANS = [['95% CI', ''], ['conf', 'interval'], ['ci', ''], ['90% CI', 'interval'], ['lower conf', ''], ['Conf', ''], ['interval', ''], ['95% CI', 'interval']];
+/** Headings of a column of its own, some named as an alias or a nameless
+ *  column is, as `_D` and `4`, or interval, as a panel's period */
+const OWN = ['estimate', 'se', 'p', 'n', 'c1', '_C', '_D', '_E', '_F', '_G', 'interval', 'period', '3', '4', ''];
+/** A cell's text, a bound's number most often, or a value of VALUES */
+const SPAN_VALUES = ['0.06', '0.14', '-0.32', '1.5', '', ' ', ...VALUES];
+
+function spannedTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const names: string[] = [];
+  for (let s = 1 + Math.floor(next() * 4); s > 0; s--) {
+    const segment = next() < 0.55 ? pick(SPANS) : [pick(OWN)];
+    // Names of their own, mostly, as a table with two alike isn't plain
+    if (segment.some(name => name && names.includes(name)) && next() < 0.9) continue;
+    names.push(...segment);
+  }
+  if (!names.length) names.push('estimate');
+  // The last heading's bounds' second column past the header
+  if (next() < 0.4 && !names.includes('95% CI')) names.push(pick(['95% CI', 'conf', 'ci', 'Conf', 'interval']));
+  const keyMode = pick(['own', 'own', 'own', 'repeated', 'odd']);
+  const lines = [[pick(['term', 'id', '', 'parm']), ...names].join(',')];
+  const rows = 1 + Math.floor(next() * 10);
+  for (let r = 0; r < rows; r++) {
+    const key = keyMode === 'own' ? (next() < 0.1 ? '' : 'x' + r)
+      : keyMode === 'repeated' ? pick(['x0', 'x1', 'x2', '', 'x0'])
+        : pick(['x0', 'b', 'se', 'Mean', 'a.b', 'a', '', ' x0 ', '(Intercept)', 'x1']);
+    // A row short of the header, as long, or past it, as the column past
+    // a spanning last heading is
+    const width = Math.max(0, names.length + pick([-2, -1, 0, 0, 0, 1, 1, 2]));
+    lines.push([key, ...Array.from({ length: width }, () => pick(SPAN_VALUES))].join(','));
+  }
+  return lines.join(next() < 0.5 ? '\n' : '\r\n') + (next() < 0.5 ? '\n' : '');
+}
+
+/** Whether a table read has a cell of a bound */
+const hasSpan = (flat: FlatValues) => [...(flat.cells ?? new Map<string, { span?: string }>()).values()].some(field => !!field.span);
+
+/** Each of `keys`, as a value's, row's and cell's, looked for directly,
+ *  not by listing: whether it's given, its value, bound, alias and row */
+function lookups(flat: FlatValues, keys: string[]) {
+  return keys.map(key => {
+    const field = flat.values.get(key);
+    const row = flat.rows.get(key);
+    return [key, flat.values.has(key), shown(field?.value), field?.span ?? '', field?.alias ?? '', field?.parent ?? '', field?.name ?? '',
+      flat.rows.has(key), [...row?.fields ?? []].map(([name, at]) => name + '=' + shown(at.value) + (at.span ?? '') + (at.alias ?? '')).join(' ')];
+  });
+}
+
+/** Keys of the spanning tables, given or not: aliases, bounds by their
+ *  columns' numbers and names, a statistic's and a dotted key's */
+const SPAN_KEYS = ['x0', 'x1', 'x2', 'b', 'a', 'a.b', '_Intercept_', ...['x0', 'x1', 'x2', 'a', 'b'].flatMap(row => ['_C', '_D', '_E', '_F', '_G', '_H', '2', '3', '4', '5', 'estimate', '95__CI', 'interval', 'conf', 'ci'].map(name => row + '.' + name))];
+
+describe('a table whose interval heading spans its bounds\' two columns', () => {
+  test('is read lazily as the eager reader reads it, on 3000 random tables', () => {
+    const next = random(20261224);
+    let lazy = 0, spanned = 0, beyond = 0;
+    for (let i = 0; i < 3000; i++) {
+      const text = spannedTable(next);
+      readTablesEagerly(true);
+      const eager = flattenTable(text, ',');
+      readTablesEagerly(false);
+      const read = flattenTable(text, ',');
+      if (read.lazy) lazy++;
+      if (read.lazy && hasSpan(read)) spanned++;
+      // An alias of the column past the header, as `_D` past three columns
+      const headings = text.split(/\r?\n/)[0].split(',').length;
+      if (read.lazy && [...read.values.values()].some(field => field.alias && field.name!.charCodeAt(1) - 65 >= headings)) beyond++;
+      expect({ text, ...snapshot(read) }).toEqual({ text, ...snapshot(eager) });
+      expect({ text, lookups: lookups(read, SPAN_KEYS) }).toEqual({ text, lookups: lookups(eager, SPAN_KEYS) });
+      if (read.lazy) expect({ text, columns: [...read.lazy.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+    }
+    // Enough of them read lazily with a bound to test the lazy reader
+    expect(lazy).toBeGreaterThan(2000);
+    expect(spanned).toBeGreaterThan(1600);
+    expect(beyond).toBeGreaterThan(350);
+  }, 120_000);
+
+  test('gives a key\'s alias past the header from its first row with something there, listed where that row is, and compares its rows by it', () => {
+    const text = 'term,est,95% CI\nk,1,2\nj,1,2\nk,1,2,9\nk,1,2,8\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+    expect([...read.values.keys()]).toEqual(['k.est', 'k.95__CI', 'j.est', 'j.95__CI', 'k._D']);
+    expect(read.values.get('k._D')).toMatchObject({ value: { kind: 'number', text: '9' }, span: 'hi', alias: 'format', parent: 'k', line: 3 });
+    expect([...read.conflicts!]).toEqual([['k', 'Row `k` is given twice, at lines 4 and 5, with different values, so it shows its shortcode.']]);
+  });
+
+  test('of a .dta file, a variable ending in conf or naming an interval and one named interval, is read lazily as the eager reader reads it', () => {
+    const next = random(20261225);
+    let lazy = 0, spanned = 0;
+    for (let i = 0; i < 400; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const rows = Math.floor(next() * 8);
+      const keyKind = pick(['term', 'term', 'group', 'number']);
+      const keys = keyKind === 'term' ? Array.from({ length: rows }, (_, r) => 'x' + r)
+        : keyKind === 'group' ? Array.from({ length: rows }, () => pick(['x0', 'x1', '', 'b', 'se', 'a.b', 'Mean']))
+          : Array.from({ length: rows }, () => pick([1, 2, 3, null]));
+      const variables: Parameters<typeof writeDta>[0]['variables'][number][] = [{ name: pick(['term', 'id', 'parm']), values: keys as never }];
+      const names: string[] = [];
+      for (let s = 1 + Math.floor(next() * 3); s > 0; s--) {
+        const segment = next() < 0.6 ? pick([['ci', 'interval'], ['conf', 'interval'], ['x_conf', 'interval'], ['ci95', 'interval'], ['ci', 'p']]) : [pick(['estimate', 'se', 'interval', 'n', 'ci'])];
+        if (segment.some(name => names.includes(name))) continue;
+        names.push(...segment);
+      }
+      for (const name of names) {
+        variables.push(next() < 0.2
+          ? { name, values: Array.from({ length: rows }, () => pick(['a', '', ' b ', '1.5'])) }
+          : { name, values: Array.from({ length: rows }, () => pick([0.06, 0.14, -2.25, null, MISSING['.']])) as never, format: pick(['%9.2f', '%10.0g']) });
+      }
+      const bytes = writeDta({ variables, timestamp: '01 Jan 2026 00:00' });
+      for (const headerRow of [undefined, 0]) {
+        readTablesEagerly(true);
+        const eager = flattenDta(bytes, headerRow);
+        readTablesEagerly(false);
+        const read = flattenDta(bytes, headerRow);
+        if ('error' in eager || 'error' in read) { expect(read).toEqual(eager); continue; }
+        if (read.lazy) lazy++;
+        if (read.lazy && hasSpan(read)) spanned++;
+        expect({ i, headerRow, ...snapshot(read) }).toEqual({ i, headerRow, ...snapshot(eager) });
+        expect({ i, headerRow, lookups: lookups(read, SPAN_KEYS) }).toEqual({ i, headerRow, lookups: lookups(eager, SPAN_KEYS) });
+      }
+    }
+    expect(lazy).toBeGreaterThan(250);
+    expect(spanned).toBeGreaterThan(130);
+  }, 120_000);
+});
+
+describe('a document\'s values from tables whose interval heading spans two columns', () => {
+  /** Whether each key is a set's value, source and entry, looked for
+   *  directly, and what each gives, as a format finds a field by entry() */
+  function aliasLookups(set: ValueSet, keys: string[]) {
+    const peek = (set.values as unknown as { peek?(key: string): { kind: string; text?: string } | undefined }).peek;
+    return keys.map(key => {
+      const entry = set.entry(key);
+      return [key, set.values.has(key), shown(set.values.get(key)), shown(peek?.call(set.values, key)), set.sources.has(key), JSON.stringify(set.sources.get(key)),
+        entry ? [shown(entry.field.value), entry.field.span ?? '', entry.field.alias ?? '', entry.parent ?? '', entry.name ?? '', entry.file] : 'none'];
+    });
+  }
+  const BODY = ['x0', 'x1', 'x2', 'm.x0', 'a', 'b'].flatMap(key => ['apa-ci', 'est-ci', 'ci'].map(format => '{{< var ' + key + ' format=' + format + ' >}}'))
+    .concat(['{{< var x0._D >}}', '{{< var x0._E >}}', '{{< var x1._F >}}', '{{< var x0.3 >}}', '{{< var x0.95__CI >}}']).join('\n\n');
+
+  test('agree with the eager reader\'s, without the aliases, which entry() and the formats still find', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const next = random(20261226);
+    let lazy = 0;
+    for (let i = 0; i < 400; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const files: Record<string, string> = {
+        '/p/s.csv': spannedTable(next),
+        '/p/t.csv': next() < 0.5 ? spannedTable(next) : pick(['id,_D,_E,_F\nx0,1,2,3\nx1,4,5,6\n', 'id,3,estimate\nx0,0.06,1\n', 'term,95% CI,\nx0,0.06,0.14\nx1,1,2\n']),
+        // A value of an alias's key, and of a bound's, given eagerly
+        '/p/j.json': JSON.stringify(pick([{ x0: { _D: 1, _E: 2 }, x1: { _F: 3 } }, { x0: { 3: 0.06 } }, { x1: 5 }])),
+      };
+      readTablesEagerly(false);
+      if (flattenTable(files['/p/s.csv'], ',').lazy) lazy++;
+      const option = () => pick(['', '', ' prefix=m', ' lo=95__CI hi=4', ' est=estimate', ' level=90']);
+      const listed = ['s.csv' + option(), 't.csv' + option(), 'j.json' + option()];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + BODY + '\n';
+      // Each read of a file new bytes, as a file read from disk again is
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = [...SPAN_KEYS, ...SPAN_KEYS.map(key => 'm.' + key)];
+      const read = (eager: boolean) => {
+        readTablesEagerly(eager);
+        const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
+        return { ...orderedSnapshot(set, keys), size: [set.values.size, set.sources.size, set.rows.size], aliases: aliasLookups(set, keys), shown: resolvedMarkdown(markdown, set) };
+      };
+      const eager = read(true);
+      expect({ files, markdown, ...read(false) }).toEqual({ files, markdown, ...eager });
+    }
+    expect(lazy).toBeGreaterThan(240);
+  }, 120_000);
+
+  test('of a results file show a format\'s bounds, as the eager reader\'s do, without its aliases as values', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const files: Record<string, string> = { '/p/r.csv': 'term,estimate,se,95% CI,\nx1,0.1,0.02,0.06,0.14\nx2,0.2,0.05,0.1,0.3\n' };
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+    const markdown = '---\nvalues: r.csv\n---\n\n{{< var x1 format=apa-ci >}} and {{< var x2 format=est-ci >}}\n';
+    const read = (eager: boolean) => {
+      readTablesEagerly(eager);
+      const set = readValues(markdown, '/p/results' + eager + '.md', resolver);
+      return { keys: [...set.values.keys()], size: set.values.size, alias: [set.values.has('x1._E'), set.sources.has('x1._E'), set.entry('x1._E')?.field.value], shown: resolvedMarkdown(markdown, set).markdown.split('\n').at(-2) };
+    };
+    const eager = read(true);
+    expect(read(false)).toEqual(eager);
+    expect(eager.keys).toEqual(['x1.estimate', 'x1.se', 'x1.95__CI', 'x1.4', 'x2.estimate', 'x2.se', 'x2.95__CI', 'x2.4']);
+    expect(eager.alias).toEqual([false, false, { kind: 'number', text: '0.14' }]);
+    expect(eager.shown).toBe('0.10, 95% CI \\[0.06, 0.14\\] and 0.2 (0.1 to 0.3)');
   });
 });

@@ -120,6 +120,18 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
   }
   cases.push({ label: 'CSV panel, 1M cells, a column named interval', file: write('panel.csv', lines.join('\n') + '\n'), key: 'r99998.estimate', reader: ['read.csv', 'utils', 'tail(x$estimate, 1)'] });
 }
+// A results file of 200k terms, an estimate, its standard error and its
+// 95% CI, the interval's heading spanning its bounds' two columns, the
+// second nameless, as Stata's esttab writes it
+{
+  const draw = numbers();
+  const lines = ['term,estimate,se,95% CI,'];
+  for (let r = 0; r < 199_999; r++) {
+    const estimate = draw.real(), se = Math.abs(draw.real()) / 10;
+    lines.push(['x' + r, estimate, se, Number((estimate - 1.96 * se).toPrecision(12)), Number((estimate + 1.96 * se).toPrecision(12))].join(','));
+  }
+  cases.push({ label: 'CSV results, 1M cells, an interval\'s heading spanning two columns', file: write('spanned.csv', lines.join('\n') + '\n'), key: 'x199998 format=apa-ci', reader: ['read.csv', 'utils', 'tail(x$estimate, 1)'] });
+}
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
 const records = tidy(80_000);
