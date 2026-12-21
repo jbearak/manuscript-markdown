@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { flattenTable, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
+import { MISSING, writeDta } from '@jbearak/dta-parser';
+import { lazyValueTable, valueTable } from './dta-parser';
+import { flattenDta, flattenTable, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -24,18 +26,21 @@ const VALUES = ['1', '0.5', '-2.25', '.497', '-.3', '1e-5', 'abc', '', ' 3 ', '=
 function table(next: () => number): string {
   const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
   const columns = 1 + Math.floor(next() * 4);
+  // Plain names; and, of those, keys as microdata's, repeated, blank or
+  // with a dot, as a number's
   const plain = next() < 0.6;
+  const micro = plain && next() < 0.5;
   const names: string[] = [];
   while (names.length < columns) {
     const name = plain ? 'c' + names.length + pick(['', '_v', 'x']) : pick(NAMES);
     if (!plain || !names.includes(name)) names.push(name);
   }
   const lines = [[pick(plain ? ['term', 'id', ''] : ['term', 'id', '', 'part']), ...names].join(',')];
-  const rows = 1 + Math.floor(next() * 8);
+  const rows = 1 + Math.floor(next() * (micro ? 14 : 8));
   const used = new Set<string>();
   for (let r = 0; r < rows; r++) {
-    let key = plain ? 'k' + r : pick(KEYS);
-    if (plain && used.has(key)) key += 'z';
+    let key = micro ? pick(['f', 'm', '', '1.5', '1', 'f', '2.25', 'a.b', 'a']) : plain ? 'k' + r : pick(KEYS);
+    if (plain && !micro && used.has(key)) key += 'z';
     used.add(key);
     // A row short of the header, or past it, as a trailing comma makes one
     const width = columns - (next() < 0.1 ? 1 : 0) + (next() < 0.1 ? 1 + Math.floor(next() * 2) : 0);
@@ -46,15 +51,21 @@ function table(next: () => number): string {
 }
 
 const shown = (value: { kind: string; text?: string } | undefined) => value && value.kind + ':' + (value.text ?? '');
+/** A field's cells below it, a run of rows with no key, as their values */
+const belows = (field: { below?: { value: { kind: string; text?: string }; below?: unknown } } | undefined) => {
+  const out: unknown[] = [];
+  for (let at = field?.below; at; at = at.below as typeof at) out.push(shown(at.value));
+  return out.join('|');
+};
 
 function snapshot(flat: FlatValues) {
   return {
     // In their order too, which completions list
     order: [...flat.values.keys()],
     rowOrder: [...flat.rows.keys()],
-    values: [...flat.values.entries()].map(([key, field]) => [key, shown(field.value), field.parent ?? '', field.name ?? '', field.line]).sort(),
-    rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line])]).sort(),
-    cells: [...(flat.cells ?? new Map()).entries()].map(([address, field]) => [address, shown(field.value), field.line]).sort(),
+    values: [...flat.values.entries()].map(([key, field]) => [key, shown(field.value), field.parent ?? '', field.name ?? '', field.line, belows(field)]).sort(),
+    rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line, belows(field)])]).sort(),
+    cells: [...(flat.cells ?? new Map()).entries()].map(([address, field]) => [address, shown(field.value), field.line, belows(field)]).sort(),
     lists: [...flat.lists.keys()].sort(),
     headers: (flat.headers ?? []).map(header => JSON.stringify(header)).sort(),
     warnings: flat.warnings,
@@ -142,5 +153,87 @@ describe('cell completions from a lazy table', () => {
     expect(items.map(item => item.key)).toContain('C19');
     // The origin's own, and those that start C19: C19, C190 to C199, C1900 to C1999
     expect(made.size).toBeLessThan(150);
+  });
+});
+
+describe('the lazy reader of a .dta file', () => {
+  /** A random data set: its first variable a key, as a results file's
+   *  term or microdata's repeated group, the rest numbers in Stata's
+   *  formats, labelled or missing, or strings */
+  function dataSet(next: () => number): Uint8Array {
+    const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+    const rows = Math.floor(next() * 12);
+    const keyKind = pick(['term', 'term', 'group', 'number', 'labelled']);
+    const keys = keyKind === 'term' ? Array.from({ length: rows }, (_, r) => 'x' + r)
+      : keyKind === 'group' ? Array.from({ length: rows }, () => pick(['f', 'm', '', ' f ', '1.5', 'a.b', 'a', 'b', 'Mean']))
+        : Array.from({ length: rows }, () => pick([1, 2, 2.5, 3, null, MISSING['.a']]));
+    const variables: Parameters<typeof writeDta>[0]['variables'][number][] = [{ name: pick(['term', 'id', 'group', 'parm']), values: keys as never, ...(keyKind === 'labelled' ? { valueLabels: 'keys' } : {}) }];
+    const columns = 1 + Math.floor(next() * 4);
+    for (let c = 0; c < columns; c++) {
+      const kind = pick(['number', 'number', 'string', 'date', 'labelled']);
+      const name = pick(['estimate', 'std_error', 'p', 'n', 'c' + c, 'mean', 'min90']) + (c ? '' : '');
+      if (variables.some(variable => variable.name === name)) continue;
+      if (kind === 'string') variables.push({ name, values: Array.from({ length: rows }, () => pick(['a', ' b ', '', 'NA', '1.5', 'caf\u00e9'])) });
+      else variables.push({
+        name,
+        values: Array.from({ length: rows }, () => pick([0, 1, -2.25, 0.497, 1e-5, 1250, 1250, null, MISSING['.'], MISSING['.b']])) as never,
+        format: kind === 'date' ? '%td' : pick(['%9.2f', '%10.0g', '%9.3e', '%9.0fc', '%8.0g']),
+        ...(kind === 'labelled' ? { valueLabels: 'vals' } : {}),
+      });
+    }
+    return writeDta({
+      variables,
+      valueLabels: {
+        keys: new Map<number, string>([[1, 'one'], [2, 'two'], [3, 'one']]),
+        vals: new Map<number | typeof MISSING['.b'], string>([[1, 'yes'], [0, 'no'], [MISSING['.b'], 'refused']]),
+      },
+      timestamp: '01 Jan 2026 00:00',
+    });
+  }
+
+  test('agrees with the eager one on 400 random data sets', () => {
+    const next = random(7);
+    let lazy = 0;
+    for (let i = 0; i < 400; i++) {
+      const bytes = dataSet(next);
+      for (const headerRow of [undefined, 0]) {
+        readTablesEagerly(true);
+        const eager = flattenDta(bytes, headerRow);
+        readTablesEagerly(false);
+        const read = flattenDta(bytes, headerRow);
+        if ('error' in eager || 'error' in read) { expect(read).toEqual(eager); continue; }
+        if (read.lazy) lazy++;
+        expect({ i, headerRow, ...snapshot(read) }).toEqual({ i, headerRow, ...snapshot(eager) });
+      }
+      // Its cells read by variable, as both readers read them, against
+      // its cells read by observation
+      const byRow = valueTable(bytes, 1_000_000);
+      const byColumn = lazyValueTable(bytes, 1_000_000);
+      expect([byColumn.names, byColumn.length, byColumn.truncated]).toEqual([byRow.names, byRow.rows.length, byRow.truncated]);
+      expect(byRow.rows.map((row, r) => row.map((_, c) => byColumn.cell(r, c)))).toEqual(byRow.rows);
+      expect(byRow.rows.map((row, r) => row.map((_, c) => byColumn.text(r, c)))).toEqual(byRow.rows.map(row => row.map(cell => cell.display)));
+    }
+    expect(lazy).toBeGreaterThan(150);
+  });
+});
+
+describe('a document\'s values read again', () => {
+  test('are the set read before, from files read again into new arrays, past a read of text with no frontmatter', () => {
+    let reads = 0;
+    const resolver = {
+      resolveRelative: (_: string, relative: string) => '/p/' + relative,
+      // Each read a new array, as a file read from disk again is
+      readFile: (file: string) => { reads++; return file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,1\n') : null; },
+    };
+    const markdown = '---\nvalues: m.csv\n---\n\nAge {{< var age.estimate >}}.\n';
+    const first = readValues(markdown, '/p/memo.md', resolver);
+    // As export reads a fragment's values between a document's two reads
+    readValues('No frontmatter here.\n', '/p/memo.md', resolver);
+    const again = readValues(markdown, '/p/memo.md', resolver);
+    expect(again).toBe(first);
+    expect(reads).toBe(2);
+    // A file whose bytes changed is read again
+    const changed = { ...resolver, readFile: (file: string) => (file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,2\n') : null) };
+    expect(readValues(markdown, '/p/memo.md', changed)).not.toBe(first);
   });
 });

@@ -7,8 +7,8 @@
 // time a .dta file is embedded (see `lazy` in esbuild.mjs).
 // -----------------------------------------------------------
 
-import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
-import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
+import { formatValue, isMissing, missingCodes, missingValue, openDta } from '@jbearak/dta-parser';
+import type { Cell, Column, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
@@ -144,6 +144,11 @@ interface DtaTable {
   otherText: string[];
   /** Whether observations past `limit` cells weren't read (see readTableAs) */
   truncated?: boolean;
+  /** Each variable's values, read by variable (see readTableAs's
+   *  `byColumn`), where `rows` is empty */
+  columns?: Column[];
+  /** The observations read, which a file with no variables has too */
+  observations: number;
 }
 
 /**
@@ -152,7 +157,7 @@ interface DtaTable {
  * observations that fit in that many cells are read instead, with
  * `truncated` set.
  */
-function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number): DtaTable {
+function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number, byColumn = false): DtaTable {
   const reader = openDta(data, { encoding });
   try {
     const { info, variables } = reader;
@@ -184,8 +189,11 @@ function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number): 
     const nobs = limit === undefined ? info.nobs : Math.min(info.nobs, Math.floor(limit / width));
     return {
       release: info.release,
+      observations: nobs,
       variables,
-      rows: reader.readRows(0, nobs),
+      // By variable, a number's values in one array of numbers, as a large
+      // table's values file reads them; else by observation
+      ...(byColumn ? { rows: [], columns: reader.readColumns(variables.map((_, c) => c), { start: 0, count: nobs }) as Column[] } : { rows: reader.readRows(0, nobs) }),
       ...(nobs < info.nobs ? { truncated: true } : {}),
       valueLabelTables: variables.map(v => (v.valueLabels ? labelsOf(v.valueLabels) : undefined)),
       otherText,
@@ -308,11 +316,13 @@ export interface ValueTableCell { display: string; value: Value; date?: boolean 
  * with `truncated` set.
  */
 export function valueTable(data: Uint8Array, limit: number): { names: string[]; rows: ValueTableCell[][]; truncated: boolean } {
-  const table = lazyValueTable(data, limit);
+  // By observation, as readTable reads every file, which a test holds
+  // lazyValueTable's reading by variable to
+  const { variables, rows, valueLabelTables, truncated } = readTable(data, limit);
   return {
-    names: table.names,
-    rows: Array.from({ length: table.length }, (_, r) => Array.from({ length: table.names.length }, (_, c) => table.cell(r, c))),
-    truncated: table.truncated,
+    names: variables.map(v => v.name),
+    rows: rows.map(row => row.map((cell, c) => valueCell(cell, variables[c], valueLabelTables[c]))),
+    truncated: truncated ?? false,
   };
 }
 
@@ -322,13 +332,66 @@ export function valueTable(data: Uint8Array, limit: number): { names: string[]; 
  * reads them, numbers and strings, so a large data set's cells need no
  * objects each until a shortcode asks for one (see values.ts's lazyTable)
  */
-export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; truncated: boolean } {
-  const { variables, rows, valueLabelTables, truncated } = readTable(data, limit);
+export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; text(r: number, c: number): string; same(a: number, b: number, c: number): boolean | undefined; truncated: boolean } {
+  const { variables, valueLabelTables, truncated, length, at } = columnTable(data, limit);
   return {
     names: variables.map(v => v.name),
-    length: rows.length,
-    cell: (r, c) => valueCell(rows[r][c], variables[c], valueLabelTables[c]),
+    length,
+    cell: (r, c) => valueCell(at(r, c), variables[c], valueLabelTables[c]),
+    // A cell's text as Stata shows it, a string's without formatting it,
+    // which valueCell gives the same, as a key column's every cell is read
+    text(r, c) {
+      const cell = at(r, c);
+      return typeof cell === 'string' ? cell.trim() : valueCell(cell, variables[c], valueLabelTables[c]).display;
+    },
+    // Whether two observations' cells of a variable give the same value,
+    // from what the file holds, without formatting either, where that
+    // settles it: two numbers of a variable with no labels shown as
+    // numbers, whose values are their numbers, or one string twice; else
+    // undefined, as two numbers may show one label
+    same(a, b, c) {
+      const x = at(a, c);
+      const y = at(b, c);
+      if (typeof x === 'string' && x === y) return true;
+      if (typeof x !== 'number' || typeof y !== 'number' || valueLabelTables[c] || /^%-?t/i.test(variables[c].format)) return undefined;
+      if (isMissing(x) || isMissing(y) || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+      return x === y;
+    },
     truncated: truncated ?? false,
+  };
+}
+
+/**
+ * The file's table as readTable reads it, its cells as `at` gives them,
+ * read by variable, a number's values in one array of numbers, which a
+ * large data set's values take a few bytes each in; but a file before
+ * release 118 with text that isn't ASCII, whose encoding readTable reads
+ * its cells to tell, is read by observation, as readTable reads it
+ */
+function columnTable(data: Uint8Array, limit: number): Pick<DtaTable, 'variables' | 'valueLabelTables' | 'truncated'> & { length: number; at(r: number, c: number): Cell } {
+  const table = readTableAs(data, 'windows-1252', limit, true);
+  const columns = table.columns!;
+  const plain = table.release >= 118 || !otherTableText(table).some(t => NON_ASCII.test(t))
+    && !columns.some(column => column.kind === 'string' && column.values.some(value => typeof value === 'string' && NON_ASCII.test(value)));
+  if (!plain) {
+    const read = readTable(data, limit);
+    return { ...read, length: read.rows.length, at: (r, c) => read.rows[r][c] };
+  }
+  // Each number variable's missing codes, `.` and `.a` to `.z`, read from
+  // its bytes, which every engine keeps (see missingCodes), the first
+  // time one of its cells is asked for
+  const codes: (Uint8Array | undefined)[] = [];
+  return {
+    variables: table.variables,
+    valueLabelTables: table.valueLabelTables,
+    truncated: table.truncated,
+    length: table.observations,
+    at(r, c) {
+      const column = columns[c];
+      if (column.kind !== 'number') return column.values[r];
+      const code = (codes[c] ??= missingCodes(column))[r];
+      return code ? missingValue(code) : column.values[r];
+    },
   };
 }
 
