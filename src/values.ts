@@ -715,7 +715,7 @@ interface FlatField extends Field { parent?: string; name?: string }
 /** A column's name a table's first row gave (see missingHint): whether
  *  that row looks like data, a number beside its key, as a key,value
  *  file's first line, and a row's key, for an example */
-interface HeaderName { name: string; data: boolean; row?: string; file?: string }
+interface HeaderName { name: string; data: boolean; row?: string; file?: string; keys?: true }
 
 export interface FlatValues {
   values: Map<string, FlatField>;
@@ -1237,6 +1237,7 @@ function missingHint(set: ValueSet, key: string): string {
   // Its first row read as names that look like data, as a key,value file's
   // first line; else a column of a table, whose values a row's key gives
   if (header?.data) return ' `' + key + '` names a column of ' + header.file + ', whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.';
+  if (header?.keys) return ' `' + key + '` names the column of ' + header.file + ' whose cells are its rows\' keys' + (header.row ? ', as `' + header.row + '`' : '') + '.';
   if (header) return ' `' + key + '` names a column of ' + header.file + '; a row\'s value in it is its key and the column\'s' + (header.row ? ', as `' + header.row + '.' + header.name + '`' : '') + '.';
   // The nearest of up to 200,000 keys, those of a length within two
   let near: string | undefined;
@@ -1605,7 +1606,8 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     const row = stats.length ? keyName(text(stats[0], keyColumn)) : undefined;
     for (const c of names.keys()) {
       const name = text(header, c);
-      if (name) budget.headers.push({ name: keyName(name), data, ...(row ? { row } : {}) });
+      // The column of the rows' keys, whose cells are keys, not values
+      if (name) budget.headers.push({ name: keyName(name), data, ...(row ? { row } : {}), ...(c === keyColumn ? { keys: true as const } : {}) });
     }
   }
   const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
