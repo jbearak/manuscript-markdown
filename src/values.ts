@@ -4574,7 +4574,7 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
   let made: ReturnType<typeof parser.valueCell> | undefined;
   const cell = (at: number) => {
     if (at !== last) {
-      made = parser.valueCell(sheet.cells[at]);
+      made = parser.valueCell(parser.cellObject(sheet.cells, at));
       last = at;
     }
     return made!;
@@ -4866,7 +4866,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
       continue;
     }
     sheetNames.set(named, sheet.name);
-    if (!sheet.cells.length) continue;
+    if (!sheet.cols.length) continue;
     const part: Part = { sheet, key: keyName(sheet.name), first: index === 0, column: 0 };
     parts.push(part);
     const none = headerRow === NO_HEADER;
@@ -4976,7 +4976,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   // sheet's rows that hold a cell (see sheetRowAt), as the rows below
   // are, and its column
   const made = (part: Part, row: number, c: number, i: number, below?: Field): Field => {
-    const { value, date } = parser.valueCell(part.sheet.cells[i]);
+    const { value, date } = parser.valueCell(parser.cellObject(part.sheet.cells, i));
     return { value, line: -1, cell: sheetCell(part.sheet.name, part.sheet.rowNumbers[row], c), ...(date ? { date } : {}), ...(below ? { below } : {}) };
   };
   // A cell left of a table's keys' column, above its header, as a title,

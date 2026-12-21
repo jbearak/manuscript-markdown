@@ -362,13 +362,14 @@ export interface ValueSheetCell { r: number; c: number; display: string; value: 
 export interface ValueSheet { name: string; cells: ValueSheetCell[] }
 
 /**
- * A sheet's cells that hold something, as valueWorkbook keeps them: the
- * cells SheetJS made, in row then column order, by their places, so a
- * cell's text and value are made only as they're asked for (see
- * valueCell), a few bytes a cell beside SheetJS's own. Only its rows that
- * hold a cell are kept, so a sheet of a cell at A1 and one at A1048576
- * takes two rows, not 1048576; a row's place among them, from 0, isn't
- * its row in the sheet, which `rowNumbers` gives (see sheetRowAt).
+ * A sheet's cells that hold something, as valueWorkbook keeps them: what
+ * valueCell reads of the cells SheetJS made, kept in arrays, about 20
+ * bytes a cell and its text, not SheetJS's objects, of about 100, in row
+ * then column order, by their places, so a cell's text and value are made
+ * only as they're asked for (see cellObject). Only its rows that hold a
+ * cell are kept, so a sheet of a cell at A1 and one at A1048576 takes two
+ * rows, not 1048576; a row's place among them, from 0, isn't its row in
+ * the sheet, which `rowNumbers` gives (see sheetRowAt).
  */
 export interface ValueSheetIndex {
   name: string;
@@ -380,7 +381,46 @@ export interface ValueSheetIndex {
   cellStart: Int32Array;
   /** Each cell's column, from 0 */
   cols: Int32Array;
-  cells: XLSX.CellObject[];
+  cells: ValueSheetCells;
+}
+
+/** A sheet's cells' t, v, w and z, as SheetJS gives them, by their places */
+export interface ValueSheetCells {
+  /** Each cell's t, its type, as a character's code */
+  types: Uint8Array;
+  /** What each cell's v is: a number, a boolean, a string the same as its
+   *  w, another string, or none (see VALUE_IS) */
+  kinds: Uint8Array;
+  /** Each cell's v, a number's, a boolean's as 1 or 0 */
+  numbers: Float64Array;
+  /** Each cell's w, the text Excel shows */
+  texts: (string | undefined)[];
+  /** Each cell's v, a string other than its w, by its place */
+  strings: Map<number, string>;
+  /** Each cell's z, its number format, by its place in `formats`, plus 1,
+   *  0 of none */
+  formats: Int32Array;
+  /** The workbook's formats */
+  formatList: string[];
+}
+
+/** What a cell's v is (see ValueSheetCells) */
+const VALUE_IS = { number: 0, boolean: 1, text: 2, string: 3, none: 4 } as const;
+
+/** A sheet's cell by its place among its cells, as SheetJS made it, its
+ *  t, v, w and z, which valueCell reads */
+export function cellObject(cells: ValueSheetCells, i: number): XLSX.CellObject {
+  const cell = { t: String.fromCharCode(cells.types[i]) } as XLSX.CellObject;
+  switch (cells.kinds[i]) {
+    case VALUE_IS.number: cell.v = cells.numbers[i]; break;
+    case VALUE_IS.boolean: cell.v = cells.numbers[i] === 1; break;
+    case VALUE_IS.text: cell.v = cells.texts[i]; break;
+    case VALUE_IS.string: cell.v = cells.strings.get(i); break;
+  }
+  const text = cells.texts[i];
+  if (text !== undefined) cell.w = text;
+  if (cells.formats[i]) cell.z = cells.formatList[cells.formats[i] - 1];
+  return cell;
 }
 
 /** A workbook read as a values file: its sheets' cells that hold
@@ -468,16 +508,27 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   const sheets: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
   let truncated = false;
+  // The workbook's formats, each kept once, by its place plus 1
+  const formatList: string[] = [];
+  const formatPlace = new Map<string, number>();
   for (const name of wb.SheetNames) {
     const data = (wb.Sheets[name] as { '!data'?: (XLSX.CellObject | null | undefined)[][] } | undefined)?.['!data'] ?? [];
+    // SheetJS's cells of each sheet, once copied, for the collector, not
+    // kept with the workbook while the next sheet's are copied
+    delete wb.Sheets[name];
+    let most = 0;
+    for (const row of data) if (row) for (const cell of row) if (cell) most++;
     const rowNumbers: number[] = [];
     const cellStart: number[] = [];
-    const cols: number[] = [];
-    const cells: XLSX.CellObject[] = [];
-    // Its rows that are there, in order, as a far cell leaves the rest
-    // holes, which a count to its length would visit each of
-    read: for (const at in data) {
-      const r = Number(at);
+    const cols = new Int32Array(most);
+    const types = new Uint8Array(most);
+    const kinds = new Uint8Array(most);
+    const numbers = new Float64Array(most);
+    const texts: (string | undefined)[] = [];
+    const strings = new Map<number, string>();
+    const formats = new Int32Array(most);
+    let n = 0;
+    read: for (let r = 0; r < data.length; r++) {
       const row = data[r];
       if (!row) continue;
       for (let c = 0; c < row.length; c++) {
@@ -489,14 +540,40 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
         left--;
         if (rowNumbers.at(-1) !== r) {
           rowNumbers.push(r);
-          cellStart.push(cells.length);
+          cellStart.push(n);
         }
-        cols.push(c);
-        cells.push(cell);
+        cols[n] = c;
+        types[n] = cell.t.charCodeAt(0);
+        const v = cell.v;
+        if (typeof v === 'number') {
+          kinds[n] = VALUE_IS.number;
+          numbers[n] = v;
+        } else if (typeof v === 'boolean') {
+          kinds[n] = VALUE_IS.boolean;
+          numbers[n] = v ? 1 : 0;
+        } else if (typeof v === 'string') {
+          kinds[n] = v === cell.w ? VALUE_IS.text : VALUE_IS.string;
+          if (v !== cell.w) strings.set(n, v);
+        } else kinds[n] = VALUE_IS.none;
+        texts.push(cell.w);
+        if (typeof cell.z === 'string') {
+          let place = formatPlace.get(cell.z);
+          if (place === undefined) {
+            formatList.push(cell.z);
+            formatPlace.set(cell.z, place = formatList.length);
+          }
+          formats[n] = place;
+        }
+        n++;
       }
     }
-    cellStart.push(cells.length);
-    sheets.push({ name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: Int32Array.from(cols), cells });
+    cellStart.push(n);
+    // Where cells were skipped, as blank, only the cells kept
+    const fit = <T extends Uint8Array | Int32Array | Float64Array>(array: T): T => (n < most ? array.slice(0, n) as T : array);
+    sheets.push({
+      name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: fit(cols),
+      cells: { types: fit(types), kinds: fit(kinds), numbers: fit(numbers), texts, strings, formats: fit(formats), formatList },
+    });
     if (truncated) break;
   }
   return { sheets, truncated };
@@ -509,7 +586,7 @@ export function valueSheets(book: ValueWorkbook): { sheets: ValueSheet[]; trunca
     const cells: ValueSheetCell[] = [];
     for (let i = 0; i < sheet.rowNumbers.length; i++) {
       const r = sheet.rowNumbers[i];
-      for (let k = sheet.cellStart[i]; k < sheet.cellStart[i + 1]; k++) cells.push({ r, c: sheet.cols[k], ...valueCell(sheet.cells[k]) });
+      for (let k = sheet.cellStart[i]; k < sheet.cellStart[i + 1]; k++) cells.push({ r, c: sheet.cols[k], ...valueCell(cellObject(sheet.cells, k)) });
     }
     return { name: sheet.name, cells };
   });

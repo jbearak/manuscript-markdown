@@ -3,6 +3,7 @@ import { MISSING, writeDta } from '@jbearak/dta-parser';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
 import { lazyValueTable, valueTable } from './dta-parser';
+import { cellObject, valueCell, valueWorkbook } from './xlsx-parser';
 import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
 
@@ -2681,6 +2682,44 @@ describe('the lazy reader of a workbook of more values than are read', () => {
     expect(counts.first).toBeGreaterThan(50);
     expect(counts.exact).toBeGreaterThan(1500);
   }, 240_000);
+});
+
+describe('a workbook\'s cells, as the values reader keeps them', () => {
+  test('give what SheetJS\'s own cells give, on 300 random workbooks of numbers in formats, dates, text, booleans and errors', () => {
+    const next = random(20270205);
+    let cells = 0;
+    const types = new Set<string>();
+    for (let i = 0; i < 300; i++) {
+      const book = XLSX.utils.book_new();
+      for (let s = 1 + Math.floor(next() * 3); s > 0; s--) {
+        const sheet: XLSX.WorkSheet = {};
+        for (const [address, cell] of sheetCells(next)) sheet[address] = cell;
+        // An error, as #N/A, which SheetJS gives as its code and its text
+        sheet['F1'] = next() < 0.5 ? { t: 'e', v: 0x2a } : { t: 's', v: 'x' };
+        // Text in a format of its own, which SheetJS shows other than it is
+        sheet['G1'] = { t: 's', v: 'abc', z: '"n="@' };
+        sheet['!ref'] = 'A1:G40';
+        XLSX.utils.book_append_sheet(book, sheet, 'S' + s);
+      }
+      const bytes = new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+      const own = XLSX.read(bytes, { type: 'array', cellNF: true, cellDates: false, dense: true });
+      const kept = valueWorkbook(bytes);
+      for (const sheet of kept.sheets) {
+        const rows = (own.Sheets[sheet.name] as { '!data': XLSX.CellObject[][] })['!data'];
+        for (let k = 0; k < sheet.rowNumbers.length; k++) {
+          for (let at = sheet.cellStart[k]; at < sheet.cellStart[k + 1]; at++) {
+            const theirs = rows[sheet.rowNumbers[k]][sheet.cols[at]];
+            const ours = cellObject(sheet.cells, at);
+            expect([ours, valueCell(ours)]).toEqual([{ t: theirs.t, v: theirs.v, ...(theirs.w === undefined ? {} : { w: theirs.w }), ...(theirs.z === undefined ? {} : { z: theirs.z }) }, valueCell(theirs)]);
+            types.add(ours.t);
+            cells++;
+          }
+        }
+      }
+    }
+    expect(cells).toBeGreaterThan(10_000);
+    expect([...types].sort()).toEqual(['b', 'e', 'n', 's']);
+  });
 });
 
 /** A sheet's last row, 1048576, from 0 */
