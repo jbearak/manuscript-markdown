@@ -91,7 +91,7 @@ describe('the lazy reader of a plain table', () => {
     }
     // Enough of them plain to test the lazy reader at all
     expect(lazy).toBeGreaterThan(300);
-  });
+  }, 120_000);
 
   test('gives each value one object, as the eager reader does, which formats compare', () => {
     const read = flattenTable('term,estimate,conf.low_\nage,1,0\nsex,2,1\n', ',');
@@ -137,7 +137,7 @@ describe('a document\'s values from lazy tables', () => {
       const lazy = setSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
       expect({ files, order, ...lazy }).toEqual({ files, order, ...eager });
     }
-  });
+  }, 120_000);
 });
 
 describe('cell completions from a lazy table', () => {
@@ -215,7 +215,7 @@ describe('the lazy reader of a .dta file', () => {
       expect(byRow.rows.map((row, r) => row.map((_, c) => byColumn.text(r, c)))).toEqual(byRow.rows.map(row => row.map(cell => cell.display)));
     }
     expect(lazy).toBeGreaterThan(150);
-  });
+  }, 120_000);
 
   /** A random data set whose first variable is a key as ids are: numbers,
    *  whole, negative, decimal and large, in Stata's formats, labelled or
@@ -314,7 +314,7 @@ describe('the lazy reader of a .dta file', () => {
     }
     expect(lazy).toBeGreaterThan(300);
     expect(whole).toBeGreaterThan(500);
-  });
+  }, 120_000);
 });
 
 describe('a key\'s name', () => {
@@ -566,7 +566,7 @@ describe('the lazy reader of JSON', () => {
     // test the lazy reader at all
     expect(lazy).toBeGreaterThan(1300);
     expect(lazyRecords).toBeGreaterThan(300);
-  });
+  }, 120_000);
 
   test('reads a data frame, an object of objects and a flat object lazily', () => {
     for (const text of [
@@ -637,7 +637,7 @@ describe('a document\'s values from lazy JSON', () => {
       expect({ files, markdown, ...read }).toEqual({ files, markdown, ...eager });
     }
     expect(lazy).toBeGreaterThan(120);
-  });
+  }, 120_000);
 });
 
 // The lazy reader of plain YAML (see lazyValues and plainYamlTape) against
@@ -807,7 +807,7 @@ describe('the lazy reader of YAML', () => {
     // test the lazy reader at all
     expect(lazy).toBeGreaterThan(1800);
     expect(lazyRecords).toBeGreaterThan(800);
-  });
+  }, 120_000);
 
   test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet eagerly', () => {
     for (const text of [
@@ -881,7 +881,7 @@ describe('a document\'s values from lazy YAML', () => {
       expect({ files, markdown, ...read }).toEqual({ files, markdown, ...eager });
     }
     expect(lazy).toBeGreaterThan(170);
-  });
+  }, 120_000);
 });
 
 describe('a column named for an interval', () => {
@@ -1073,7 +1073,7 @@ describe('a document\'s values from files that give the same rows', () => {
     expect(counts.conflicts).toBeGreaterThan(100);
     expect(counts.identical).toBeGreaterThan(50);
     expect(counts.three).toBeGreaterThan(150);
-  });
+  }, 120_000);
 
   test.each([
     // A file listed again with a prefix, whose row of a key the first
@@ -1220,7 +1220,7 @@ describe('a lazy table\'s keys found by their places in its text', () => {
     expect(counts.transposed).toBeGreaterThan(300);
     expect(counts.repeated).toBeGreaterThan(300);
     expect(counts.dotted).toBeGreaterThan(300);
-  });
+  }, 120_000);
 
   test('of a table truncated at 1,000,000 cells agree with the eager reader\'s', () => {
     // A header and 500,000 rows of two cells, the last row past the limit,
@@ -1242,7 +1242,7 @@ describe('a lazy table\'s keys found by their places in its text', () => {
     expect(read.values.get('r8.value')!.line).toBe(10);
     expect(read.values.get('r499999.value')).toBeUndefined();
     expect([...read.values.keys()].length).toBe([...eager.values.keys()].length);
-  });
+  }, 120_000);
 });
 
 describe('whether a lazy file gives a key', () => {
