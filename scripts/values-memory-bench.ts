@@ -454,11 +454,12 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values, an id given twice', file: workbook('blank-twice.xlsx', [['Sheet1', sparseRows('p1')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
     cases.push({ label: 'workbook-over-budget: Excel, 11,000 rows under 101 headings, most cells blank, an id with a dot', file: workbook('blank-dot.xlsx', [['Sheet1', sparseRows('p1.a')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
     // A panel, as openxlsx writes a data frame of each id's two waves: an
-    // id, the wave and 50 numbers a row, 10,000 ids, 1,020,000 values, each
+    // id, the wave and 50 numbers of three decimals a row, as round(x, 3)
+    // gives, 10,000 ids, 1,020,000 values, each
     // id's second wave's values differing from its first's, so each shows
     // its shortcode, as a key given twice differently does
     const panel: (string | number | null)[][] = [['id', 'wave', ...Array.from({ length: 50 }, (_, c) => 'x.' + (c + 1))]];
-    for (let r = 0; r < 20_000; r++) panel.push([1 + (r >> 1), 1 + (r & 1), ...Array.from({ length: 50 }, () => draw.real())]);
+    for (let r = 0; r < 20_000; r++) panel.push([1 + (r >> 1), 1 + (r & 1), ...Array.from({ length: 50 }, () => Math.round(draw.real() * 1000) / 1000)]);
     cases.push({ label: 'xlsx: Excel, a panel of 10,000 ids in two waves, 1,020,000 values', file: workbook('panel.xlsx', [['Sheet1', panel]]), key: '9000.wave', reader: ['readxl::read_excel', 'readxl', 'x$wave[17999]'] });
     // 100 sheets of 4 cells each, two in row 1 and two in row 1048576, as
     // the reader keeps only rows with a cell, not each row to the last;
