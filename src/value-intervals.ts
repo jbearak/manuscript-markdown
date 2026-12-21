@@ -361,12 +361,12 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     let from = located ? located.from : field && { name, field };
     // {p}, where no field is named p: the row's p-value, by p= or its name
     if (name === 'p' && !located && !(field && !(options.p ?? row?.defaults.p))) {
-      // A key that's no part of an estimate's row, as `a.n`, still takes
-      // its parent row's p-value, unless it's a p-value itself
-      // where it has one
-      const parent = !row && entry?.parent && entry.name && !readsAsP(entry.name) ? set.rows.get(entry.parent) : undefined;
-      const hasP = parent && [...parent.fields.keys()].some(isPName);
-      const pRow = row ?? (hasP && parent.file === entry!.file && parent.fields.get(entry!.name!)?.value === entry!.field.value ? parent : undefined);
+      // A key that's no part of an estimate's row, as `a.n`, takes its
+      // parent row's p-value where p= names one, or else where the row has
+      // one and the key isn't a p-value itself
+      const parent = !row && entry?.parent && entry.name ? set.rows.get(entry.parent) : undefined;
+      const lends = parent && (options.p ?? parent.defaults.p ? true : !readsAsP(entry!.name!) && [...parent.fields.keys()].some(isPName));
+      const pRow = row ?? (lends && parent.file === entry!.file && parent.fields.get(entry!.name!)?.value === entry!.field.value ? parent : undefined);
       const mapped = options.p ?? pRow?.defaults.p;
       // The parent row's own field p, as the row itself would choose
       const exact = !mapped && pRow !== row ? pRow?.fields.get('p') : undefined;

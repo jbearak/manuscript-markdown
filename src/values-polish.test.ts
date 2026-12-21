@@ -128,6 +128,8 @@ describe('review fixes', () => {
     const both = read('b.json', '[{"term":"a","estimate":1,"n":0.2,"p":0.04,"p.value":0.03},{"term":"b","estimate":2,"n":0.4,"p":0.5,"p.value":0.6}]');
     expect(shownValue(both, 'a', { format: 'p' })).toEqual({ text: 'p = 0.040' });
     expect(shownValue(both, 'a.n', { format: 'p' })).toEqual({ text: 'p = 0.040' });
+    // p= names the parent row's field, whatever the row's names
+    expect(shownValue(read('j.json', '{"m":{"estimate":1,"n":0.2,"adjusted":0.03}}'), 'm.n', { format: 'p', p: 'adjusted' })).toEqual({ text: 'p = 0.030' });
     // A key under a row with no p-value, or named as one, shows itself
     expect(shownValue(read('r.json', '{"results":{"p_interaction":0.03,"n":100}}'), 'results.p_interaction', { format: 'p' })).toEqual({ text: 'p = 0.030' });
     expect(shownValue(read('t.json', '{"m":{"estimate":1,"p.value":0.2,"p_trend":0.04}}'), 'm.p_trend', { format: 'p' })).toEqual({ text: 'p = 0.040' });
