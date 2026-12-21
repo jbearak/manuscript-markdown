@@ -3418,13 +3418,11 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // Each column's bound, by column, where its heading spans two, which
   // its every cell past the header has, as the eager reader's do
   const span: ('lo' | 'hi' | undefined)[] = [];
-  let spanned = false;
   for (let c = 2; c <= last; c++) {
     const raw = header[c]?.trim() ?? '';
     if (!span[c - 1] && spans(c - 1) && (!raw || fieldName(keyName(raw)).words.join(' ') === 'interval') && hasData(c)) {
       span[c - 1] = 'lo';
       span[c] = 'hi';
-      spanned = true;
     }
   }
   // Not a Stata matrix's equations over its variables in two header rows,
