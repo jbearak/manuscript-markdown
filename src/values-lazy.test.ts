@@ -1511,3 +1511,181 @@ describe('a document\'s values from tables whose interval heading spans two colu
     expect(eager.shown).toBe('0.10, 95% CI \\[0.06, 0.14\\] and 0.2 (0.1 to 0.3)');
   });
 });
+
+// Tables whose headings are given twice, as two models' side by side: the
+// lazy reader against the eager one, which reads each later column of a
+// heading's key as given twice, warns of each such value, the first
+// column's used, and marks the first's field of a row given twice.
+
+/** A model's headings, some alike only once made keys, as `p value` and
+ *  `p_value`, some a number a nameless column is named by, or nameless */
+const MODEL = ['b', 'se', 'estimate', 'p value', 'p_value', 'p.value', 'n', '2', '3', '4', '5', '6', '', '', '_E', '_F', 'interval', 'period'];
+
+/** Whether a table's headings give a key twice, as lazyTable names them */
+function headingsRepeat(text: string): boolean {
+  const header = parseCsv(text.replace(/^\uFEFF/, ''), ',')[0] ?? [];
+  const names = header.slice(1).map((cell, i) => keyName(cell.trim() || String(i + 1)));
+  return new Set(names).size < names.length;
+}
+
+function repeatedTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const segment = () => (next() < 0.4 ? pick(SPANS) : [pick(MODEL)]);
+  // A model's headings, given two or three times, with headings of their
+  // own between them and after, now and then
+  const model: string[] = [];
+  for (let s = 1 + Math.floor(next() * 3); s > 0; s--) model.push(...segment());
+  const names: string[] = [];
+  for (let copies = 2 + (next() < 0.3 ? 1 : 0); copies > 0; copies--) {
+    names.push(...model);
+    if (next() < 0.35) names.push(...segment());
+  }
+  // The last heading's bounds' second column past the header
+  if (next() < 0.25) names.push(pick(['95% CI', 'conf', 'ci']));
+  const keyMode = pick(['own', 'own', 'repeated', 'odd', 'many', 'many groups']);
+  const lines = [[pick(['term', 'id', '', 'parm']), ...names].join(',')];
+  const rows = keyMode.startsWith('many') ? 8 + Math.floor(next() * 20) : 1 + Math.floor(next() * 10);
+  for (let r = 0; r < rows; r++) {
+    const key = keyMode === 'own' || keyMode === 'many' ? (next() < 0.1 ? '' : 'x' + r)
+      : keyMode === 'repeated' || keyMode === 'many groups' ? pick(['x0', 'x1', 'x2', '', 'x0'])
+        : pick(['x0', 'b', 'se', 'Mean', 'a.b', 'a', '', ' x0 ', '(Intercept)', 'x1']);
+    const width = Math.max(0, names.length + pick([-2, -1, 0, 0, 0, 0, 1, 2]));
+    // Two models' cells alike, now and then, as a row given again is
+    const cells = Array.from({ length: width }, () => pick(next() < 0.3 ? ['1', '0.5'] : SPAN_VALUES));
+    lines.push([key, ...cells].join(','));
+  }
+  return lines.join(next() < 0.5 ? '\n' : '\r\n') + (next() < 0.5 ? '\n' : '');
+}
+
+/** Keys of the repeated headings' tables, given or not */
+const REPEAT_KEYS = [...SPAN_KEYS, ...['x0', 'x1', 'x2', 'x9', 'a'].flatMap(row => ['b', 'se', 'p_value', 'p.value', 'n', '6', 'period', '_I', '_J'].map(name => row + '.' + name))];
+
+describe('a table whose headings are given twice', () => {
+  test('is read lazily as the eager reader reads it, on 3000 random tables', () => {
+    const next = random(20261227);
+    const counts = { lazy: 0, repeating: 0, capped: 0, conflicts: 0, interleaved: 0, aliasOfRepeat: 0, spanned: 0, transposed: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const text = repeatedTable(next);
+      const repeats = headingsRepeat(text);
+      for (const headerRow of [undefined, 0]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...REPEAT_KEYS, ...eager.values.keys(), ...eager.rows.keys()];
+        expect({ text, headerRow, ...snapshot(read) }).toEqual({ text, headerRow, ...snapshot(eager) });
+        expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
+        if (!read.lazy) {
+          // Of a table whose rows' keys are a statistic's, read by column too
+          if (repeats && [...eager.rows.values()].some(row => row.column)) counts.transposed++;
+          continue;
+        }
+        expect({ text, columns: [...read.lazy.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+        counts.lazy++;
+        if (!repeats) continue;
+        counts.repeating++;
+        if (read.warnings.some(warning => warning.endsWith('more values are given twice, each the same both times; the first is used.'))) counts.capped++;
+        if (read.conflicts?.size) counts.conflicts++;
+        // A later column's warning, its two cells on one line, among a
+        // later row's, on two
+        const lines = read.warnings.map(warning => /at lines (\d+) and (\d+)/.exec(warning)).filter(match => !!match);
+        if (lines.some(match => match[1] === match[2]) && lines.some(match => match[1] !== match[2])) counts.interleaved++;
+        if (hasSpan(read)) counts.spanned++;
+        // A heading given again whose nameless bound's alias is still given
+        if ([...read.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate)
+          && [...row.fields.values()].some(field => field.alias))) counts.aliasOfRepeat++;
+      }
+    }
+    // Enough of each kind read lazily to test the lazy reader at all
+    expect(counts.repeating).toBeGreaterThan(4000);
+    expect(counts.capped).toBeGreaterThan(1800);
+    expect(counts.conflicts).toBeGreaterThan(1300);
+    expect(counts.interleaved).toBeGreaterThan(1000);
+    expect(counts.aliasOfRepeat).toBeGreaterThan(2400);
+    expect(counts.spanned).toBeGreaterThan(3000);
+    expect(counts.transposed).toBeGreaterThan(500);
+  }, 120_000);
+
+  test('of two models side by side, gives each key the first model\'s, warning of the second\'s, as the eager reader does', () => {
+    const text = 'term,b,se,95% CI,,b,se,95% CI,,n\nx1,0.1,0.02,0.06,0.14,0.3,0.05,0.2,0.4,120\nx2,0.2,0.05,0.1,0.3,0.25,0.04,0.17,0.33,120\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+    expect([...read.values.keys()]).toEqual(['x1.b', 'x1.se', 'x1.95__CI', 'x1.4', 'x1._E', 'x1.8', 'x1._I', 'x1.n', 'x2.b', 'x2.se', 'x2.95__CI', 'x2.4', 'x2._E', 'x2.8', 'x2._I', 'x2.n']);
+    expect(read.values.get('x1.b')!.value).toEqual({ kind: 'number', text: '0.1' });
+    expect(read.warnings[0]).toBe('Value `x1.b` is given twice, at lines 2 and 2; the first is used.');
+    expect(read.warnings).toHaveLength(6);
+    const row = read.rows.get('x1')!;
+    expect([...row.fields.keys()]).toEqual(['b', 'se', '95__CI', '4', '_E', '8', '_I', 'n']);
+    expect(row.fields.get('b')).toMatchObject({ value: { kind: 'number', text: '0.1' }, duplicate: true });
+    expect(row.fields.get('_I')).toMatchObject({ value: { kind: 'number', text: '0.4' }, alias: 'format', span: 'hi' });
+  });
+
+  test.each([
+    // A Stata matrix's statistics, its columns' headings given twice
+    ['parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n'],
+    // putexcel's equation over its variable, in two header rows
+    ['parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n'],
+  ])('%j, read by column too, is read eagerly, as rare', (text: string) => {
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeUndefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+  });
+});
+
+/** Whether each key is a set's value, source and entry, looked for
+ *  directly, and what each gives, as a format finds a field by entry() */
+function entryLookups(set: ValueSet, keys: string[]) {
+  return keys.map(key => {
+    const entry = set.entry(key);
+    return [key, set.values.has(key), shown(set.values.get(key)), set.sources.has(key), JSON.stringify(set.sources.get(key)),
+      entry ? [shown(entry.field.value), entry.field.span ?? '', entry.field.alias ?? '', !!entry.field.duplicate, entry.parent ?? '', entry.name ?? '', entry.file] : 'none'];
+  });
+}
+
+describe('a document\'s values from tables whose headings are given twice', () => {
+  test('agree with the eager reader\'s, its rows compared with another file\'s and its formats shown', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const next = random(20261228);
+    let lazy = 0;
+    const body = ['x0', 'x1', 'x2', 'm.x0'].flatMap(key => ['apa-ci', 'est-ci', 'ci'].map(format => '{{< var ' + key + ' format=' + format + ' >}}'))
+      .concat(['{{< var x0.b >}}', '{{< var x0._E >}}', '{{< var x1.se >}}', '{{< var x0.p_value >}}']).join('\n\n');
+    for (let i = 0; i < 500; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const files: Record<string, string> = {
+        '/p/r.csv': repeatedTable(next),
+        // Another file of the same rows, its columns the same, apart or
+        // given twice too
+        '/p/t.csv': next() < 0.5 ? repeatedTable(next) : pick(['id,b,se\nx0,1,0.5\nx1,1,2\n', 'id,c,d\nx0,1,2\n', 'id,b,b\nx0,1,1\nx2,0.5,1\n']),
+        '/p/j.json': JSON.stringify(pick([{ x0: { b: 1, se: 0.5 } }, { x1: 5 }, { x0: { _E: 2 } }])),
+      };
+      readTablesEagerly(false);
+      if (flattenTable(files['/p/r.csv'], ',').lazy && headingsRepeat(files['/p/r.csv'])) lazy++;
+      const option = () => pick(['', '', ' prefix=m', ' est=b', ' level=90']);
+      const listed = ['r.csv' + option(), 't.csv' + option(), 'j.json' + option()];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = [...REPEAT_KEYS, ...REPEAT_KEYS.map(key => 'm.' + key)];
+      const read = (eager: boolean) => {
+        readTablesEagerly(eager);
+        const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
+        return {
+          ...orderedSnapshot(set, keys),
+          duplicates: [...set.rows.entries()].map(([key, row]) => [key, [...row.fields].filter(([, field]) => field.duplicate).map(([name]) => name)]),
+          entries: entryLookups(set, keys),
+          shown: resolvedMarkdown(markdown, set),
+        };
+      };
+      const eager = read(true);
+      expect({ files, markdown, ...read(false) }).toEqual({ files, markdown, ...eager });
+    }
+    expect(lazy).toBeGreaterThan(400);
+  }, 120_000);
+});

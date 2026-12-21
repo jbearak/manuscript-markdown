@@ -132,6 +132,20 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
   }
   cases.push({ label: 'CSV results, 1M cells, an interval\'s heading spanning two columns', file: write('spanned.csv', lines.join('\n') + '\n'), key: 'x199998 format=apa-ci', reader: ['read.csv', 'utils', 'tail(x$estimate, 1)'] });
 }
+// Two models side by side, 100k terms, each an estimate, its standard
+// error and its 95% CI over two columns, then a count: the headings given
+// twice, as R's write.csv of two tidy outputs bound by column writes them,
+// or Stata's esttab of two models
+{
+  const draw = numbers();
+  const lines = ['term,b,se,95% CI,,b,se,95% CI,,n'];
+  const model = () => {
+    const estimate = draw.real(), se = Math.abs(draw.real()) / 10;
+    return [estimate, se, Number((estimate - 1.96 * se).toPrecision(12)), Number((estimate + 1.96 * se).toPrecision(12))];
+  };
+  for (let r = 0; r < 99_999; r++) lines.push(['x' + r, ...model(), ...model(), 100 + draw.small()].join(','));
+  cases.push({ label: 'CSV results, 1M cells, two models side by side, their headings repeated', file: write('two-models.csv', lines.join('\n') + '\n'), key: 'x99998.b', reader: ['read.csv', 'utils', 'tail(x$b, 1)'] });
+}
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
 const records = tidy(80_000);
