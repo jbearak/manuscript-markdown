@@ -1126,3 +1126,28 @@ describe('a lazy table\'s keys found by their places in its text', () => {
     expect([...read.values.keys()].length).toBe([...eager.values.keys()].length);
   });
 });
+
+describe('whether a lazy file gives a key', () => {
+  test('is told as get() finds it, without making the entry first, of random tables and JSON', () => {
+    const next = random(2112);
+    let looked = 0;
+    for (let i = 0; i < 1500; i++) {
+      const csv = i % 2 === 0;
+      const text = csv ? table(next) : jsonText(next);
+      const read = () => (csv ? flattenTable(text, ',') : flattenJson(text));
+      const first = read();
+      if ('error' in first || !first.lazy) continue;
+      for (const of of ['values', 'rows', 'lists'] as const) {
+        const keys = [...first[of].keys()];
+        const misses = keys.flatMap(key => [key + '.x', key + 'x', key.slice(0, -1), key.split('.')[0], key.split('.').slice(1).join('.'), key.toUpperCase()]);
+        // Asked of a read whose entries none has made yet
+        const fresh = read() as FlatValues;
+        const has = [...keys, ...misses].map(key => fresh[of].has(key));
+        const found = [...keys, ...misses].map(key => first[of].get(key) !== undefined);
+        expect({ text, of, has }).toEqual({ text, of, has: found });
+        looked += keys.length;
+      }
+    }
+    expect(looked).toBeGreaterThan(5000);
+  });
+});
