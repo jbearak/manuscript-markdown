@@ -3,7 +3,7 @@ import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
 import { renderHtmlTable } from './embed-preprocess';
 import { formatTableNumbers } from './table-number-format';
-import { MAX_XLSX_INFLATED, parseXlsx, readWorkbook, workbookNames } from './xlsx-parser';
+import { MAX_VALUE_XLSX_INFLATED, MAX_XLSX_INFLATED, parseXlsx, readWorkbook, valueWorkbook, workbookNames } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
 function buildXlsx(data: string[][], opts?: {
@@ -673,6 +673,28 @@ describe('parseXlsx size limits', () => {
     zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32), { compression: 'STORE' });
     const buf = await zip.generateAsync({ type: 'uint8array' });
     expect(() => parseXlsx(buf)).toThrow(/too large/);
+  }, 30000);
+});
+
+describe('a values file\'s workbook', () => {
+  // A workbook of one cell and a part of `size` bytes beside it, which its
+  // archive inflates to, as two sheets of 200,000 rows inflate to 45 MiB
+  const padded = async (size: number) => {
+    const zip = await JSZip.loadAsync(buildXlsx([['key', 'value'], ['x', '1']]));
+    zip.file('xl/pad.bin', new Uint8Array(size).fill(32));
+    return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
+  };
+
+  it('may inflate past what an embed may, to MAX_VALUE_XLSX_INFLATED', async () => {
+    expect(MAX_VALUE_XLSX_INFLATED).toBeGreaterThan(MAX_XLSX_INFLATED);
+    const data = await padded(MAX_VALUE_XLSX_INFLATED - 100_000);
+    expect(() => parseXlsx(data)).toThrow(/too large/);
+    expect(valueWorkbook(data).sheets[0].cols.length).toBe(4);
+  }, 30000);
+
+  it('is refused past it', async () => {
+    const data = await padded(MAX_VALUE_XLSX_INFLATED + 1);
+    expect(() => valueWorkbook(data)).toThrow(/too large/);
   }, 30000);
 });
 

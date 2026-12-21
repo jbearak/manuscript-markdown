@@ -31,26 +31,36 @@ const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
  *  ten times what one embed writes (MAX_EMBED_CELLS). */
 export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
 
+/** Most bytes a values file's workbook may inflate to, past an embed's
+ *  MAX_XLSX_INFLATED, as its cells are kept in arrays once SheetJS reads
+ *  them and its tables read lazily (see valueWorkbook), where an embed's
+ *  range is made a table: two sheets of 200,000 rows of an id and a
+ *  number, as openxlsx writes them, inflate to 45 MiB and take 683 MB to
+ *  read, where readxl takes 508 MB; 48 MiB of the shortest cells, 1.66
+ *  million of them, 672 MB, where readxl takes 901 */
+export const MAX_VALUE_XLSX_INFLATED = 48 * 1024 * 1024;
+
 /** XLSX.read, on a workbook from a document, once its archive (if it is
- *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,
- *  and within `input`'s bytes, which it is charged: its own, before it's
- *  checked, and as many more as it inflates to, which is what its read
- *  costs. Past `input`, all of `input` is spent, as checking it inflated
- *  that much; past MAX_XLSX_INFLATED, what checking it inflated, so a
- *  workbook too large to read leaves later embeds what they had */
-export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }): XLSX.WorkBook {
+ *  one, as SheetJS's own test for one reads it) is within `most` bytes,
+ *  MAX_XLSX_INFLATED unless it's said, and within `input`'s bytes, which
+ *  it is charged: its own, before it's checked, and as many more as it
+ *  inflates to, which is what its read costs. Past `input`, all of
+ *  `input` is spent, as checking it inflated that much; past `most`, what
+ *  checking it inflated, so a workbook too large to read leaves later
+ *  embeds what they had */
+export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }, most = MAX_XLSX_INFLATED): XLSX.WorkBook {
   const raw = data.byteLength;
   if (input) {
     if (raw > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
     input.left -= raw;
   }
   if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
-    const limit = input ? Math.min(MAX_XLSX_INFLATED, input.left + raw) : MAX_XLSX_INFLATED;
+    const limit = input ? Math.min(most, input.left + raw) : most;
     let size: number;
     try {
       size = checkZipWithinBudgetSync(data, limit);
     } catch (e) {
-      if (input && e instanceof Error && e.message.includes('too large once decompressed') && limit < MAX_XLSX_INFLATED) {
+      if (input && e instanceof Error && e.message.includes('too large once decompressed') && limit < most) {
         input.left = 0;
         throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
       }
@@ -504,7 +514,7 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   // A workbook is a zip archive, without which SheetJS would read text as
   // a sheet of its own
   if (!(data[0] === 0x50 && data[1] === 0x4b)) throw new Error('It isn\'t an .xlsx workbook.');
-  const wb = readWorkbook(data, { cellNF: true, cellDates: false, dense: true });
+  const wb = readWorkbook(data, { cellNF: true, cellDates: false, dense: true }, undefined, MAX_VALUE_XLSX_INFLATED);
   const sheets: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
   let truncated = false;
