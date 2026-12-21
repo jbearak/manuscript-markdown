@@ -309,8 +309,8 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
 // A survey saved as modules, each a file of the same 30,000 people: an id,
 // a household's id, the same in each, and eight variables of its own,
 // listed with no prefix=, 4 to 20 of them; 20 contrasts of one experiment,
-// each of the same 22,000 genes and six statistics, no two alike; and 12
-// modules of 10,000 people of each other kind. Written only where they're
+// each of the same 22,000 genes and six statistics, no two alike; 300 sites of
+// 1,000 people each; and 12 modules of 10,000 people of each other kind. Written only where they're
 // run, as they're many
 {
   const draw = numbers();
@@ -337,6 +337,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     ...['dta', 'csv'].map(kind => ({ label: 'modules of 30,000 people, ' + (kind === 'csv' ? 'CSV' : '.dta'), kinds: [kind], counts: [4, 8, 12, 20], make: (m: number) => module(m, 30_000, pid), key: (m: number) => (kind === 'dta' ? '' : 'p') + '30000.m' + m + '_q8' })),
     { label: 'contrasts of 22,000 genes, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r)), key: () => 'ENSG100005.padj' },
     { label: 'contrasts of 22,000 genes, their ids with versions, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r) + '.' + r % 19), key: () => 'ENSG100005.5.padj' },
+    { label: 'sites of 1,000 people of their own each, six measures named alike, CSV', kinds: ['csv'], counts: [300], make: m => contrast(m, 1000, r => 's' + m + '_' + r), key: m => 's' + m + '_999.padj' },
     ...[['xlsx'], ['json'], ['yaml'], ['json', 'xlsx']].map(kinds => ({ label: 'modules of 10,000 people, ' + kinds.join(' and ') + (kinds.length > 1 ? ' in turn' : ''), kinds, counts: [12], make: (m: number) => module(m, 10_000, pid), key: (m: number) => 'p10000.m' + m + '_q8' })),
   ];
   for (const [i, { label, kinds, counts, make, key }] of sets.entries()) {

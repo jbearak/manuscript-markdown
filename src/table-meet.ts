@@ -4,7 +4,7 @@
 // household's id, compared each person's row with every earlier module's
 // whole row, each number of it formatted, though only the id could differ
 // (see TablesMet). values.ts warns of what's found, and marks its conflicts.
-import { HashFilter, isAsciiSpace, rangeHash, sameValue } from './value-meet';
+import { isAsciiSpace, rangeHash, sameValue } from './value-meet';
 import type { TableGrid, TableView } from './values';
 
 type TextCells = NonNullable<TableGrid['source']>;
@@ -57,6 +57,57 @@ function sameKey(a: TableView, ra: number, b: TableView, rb: number): boolean {
   return a.key(ra) === b.key(rb);
 }
 
+/** A page of PlacedNumbers, 1024 rows' */
+const PAGE_BITS = 10, PAGE_MASK = (1 << PAGE_BITS) - 1;
+
+/** A number for each of some rows, by the rows' numbers (see TablesMet), 0
+ *  for the rest: in pages, made for the rows that have one, so a column
+ *  that two of a hundred files give takes those files' rows', and a file
+ *  of rows that none before it has copies none of theirs */
+class PlacedNumbers<T extends Int32Array | Uint8Array> {
+  private readonly pages: (T | undefined)[] = [];
+  constructor(private readonly page: (length: number) => T) {}
+  get(row: number): number {
+    const page = this.pages[row >>> PAGE_BITS];
+    return page ? page[row & PAGE_MASK] : 0;
+  }
+  set(row: number, value: number): void {
+    const at = row >>> PAGE_BITS;
+    // No holes, which are slower to look in
+    while (this.pages.length <= at) this.pages.push(undefined);
+    (this.pages[at] ??= this.page(1 << PAGE_BITS))[row & PAGE_MASK] = value;
+  }
+}
+const givers = () => new PlacedNumbers(length => new Int32Array(length));
+const marks = () => new PlacedNumbers(length => new Uint8Array(length));
+
+/** Hashes, but 0, each told exactly, four to eight bytes each */
+class HashSet {
+  private slots = new Int32Array(64);
+  private size = 0;
+  add(hash: number): void {
+    if (!hash || this.has(hash)) return;
+    if (2 * ++this.size > this.slots.length) {
+      const { slots } = this;
+      this.slots = new Int32Array(2 * slots.length);
+      for (const old of slots) if (old) this.put(old);
+    }
+    this.put(hash);
+  }
+  has(hash: number): boolean {
+    const { slots } = this, mask = slots.length - 1;
+    let slot = hash & mask;
+    for (; slots[slot]; slot = (slot + 1) & mask) if (slots[slot] === hash) return true;
+    return false;
+  }
+  private put(hash: number): void {
+    const { slots } = this, mask = slots.length - 1;
+    let slot = hash & mask;
+    while (slots[slot]) slot = (slot + 1) & mask;
+    slots[slot] = hash;
+  }
+}
+
 /** One of the tables met: its path and view, and the number of each of its
  *  keys' rows, by its place in the view's order (see TablesMet), where
  *  they've been asked for */
@@ -71,7 +122,7 @@ interface Table { file: string; view: TableView; rows?: Int32Array }
  * for each row whose value the set has a conflict of. `some`: whether a
  * table's rows may lack it, so the first's givers are numbered too.
  */
-interface Column { owners: number[]; merged: number; some?: boolean; giver?: Int32Array; known?: Uint8Array }
+interface Column { owners: number[]; merged: number; some?: boolean; giver?: PlacedNumbers<Int32Array>; known?: PlacedNumbers<Uint8Array> }
 
 /** A column of the table being met that an earlier one gives too: 0 its
  *  row's key alone; whether by a format alias's name, of a row's field and
@@ -196,7 +247,7 @@ export class TablesMet {
    *  with the first that does */
   private readonly columnRows = new Map<string, number>();
   /** 1 for each row whose key the set has a conflict of */
-  private knownRows = new Uint8Array(0);
+  private readonly knownRows = marks();
   /** The keys past the first table's: the first table and row of each, its
    *  hash, and their slots by it */
   private more = 0;
@@ -216,9 +267,9 @@ export class TablesMet {
   private readonly tails = new Set<number>();
   private nested = false;
   /** Whether a row's key has a dot, and the hashes of those keys' last
-   *  parts, most others' told none's */
+   *  parts */
   private dotted = false;
-  private rowTails: HashFilter | undefined;
+  private rowTails: HashSet | undefined;
 
   /**
    * Whether each key a table beside these gives is one row's and one
@@ -244,13 +295,11 @@ export class TablesMet {
       const tail = tailHash(name);
       if (this.tails.has(tail)) continue;
       this.tails.add(tail);
-      // One of an earlier table's rows' may end so, told of each only where
-      // one of their hashes may
-      if (this.rowTails?.has(tail) && this.tables.some(({ view: theirs }) => theirs.dotted && theirs.order.some(r => rowTailHash(theirs, r) === tail))) return false;
+      if (this.rowTails?.has(tail)) return false;
     }
     if (view.dotted) {
       this.dotted = true;
-      this.rowTails ??= new HashFilter();
+      this.rowTails ??= new HashSet();
       for (const r of view.order) {
         const tail = rowTailHash(view, r);
         if (!tail) continue;
@@ -297,7 +346,6 @@ export class TablesMet {
       this.placeRows(mine, this.tables.length, !last);
       const numbers = this.first + this.more;
       for (const one of shared) this.merge(one, numbers);
-      this.knownRows = grown(this.knownRows, numbers);
       this.meetRows(mine, shared[0].c ? shared : shared.slice(1), found);
       this.meetValues(mine, shared.filter(({ alias }) => !alias), last, found);
       if (!last) {
@@ -322,7 +370,7 @@ export class TablesMet {
     }
     for (let n = 0; n < order.length; n++) {
       const row = rows[n];
-      if (row < 0 || this.knownRows[row]) continue;
+      if (row < 0 || this.knownRows.get(row)) continue;
       const first = this.firstTable(row);
       const r = order[n];
       // None where that's a key only this one gives, or the same file's
@@ -339,7 +387,7 @@ export class TablesMet {
         }
       }
       if (by < 0) continue;
-      this.knownRows[row] = 1;
+      this.knownRows.set(row, 1);
       found.row(r, many ? this.namedBy(shared, row, first, view, r) : by);
     }
   }
@@ -371,7 +419,6 @@ export class TablesMet {
   private meetValues(mine: Table, shared: Shared[], last: boolean, found: TablesMetFound): void {
     const { view } = mine, rows = mine.rows!;
     const { order } = view;
-    const numbers = this.first + this.more;
     for (let n = 0; n < order.length; n++) {
       const row = rows[n];
       if (row < 0) continue;
@@ -381,12 +428,12 @@ export class TablesMet {
         const place = this.giver(column, row);
         if (place < 0) continue;
         // This table's own two values, one the same as the earlier one's
-        const known = c ? column.known?.[row] : this.knownRows[row];
+        const known = c ? column.known?.get(row) : this.knownRows.get(row);
         const own = !known && !!view.conflictAt?.(r, c);
         if (!own && this.sameAs(one, place, view, r)) found.same(r, c, this.last);
         else if (!known) {
-          if (c === 0) this.knownRows[row] = 1;
-          else if (!last) (column.known = grown(column.known, numbers))[row] = 1;
+          if (c === 0) this.knownRows.set(row, 1);
+          else if (!last) (column.known ??= marks()).set(row, 1);
           found.differs(r, c, own);
         }
       }
@@ -397,8 +444,7 @@ export class TablesMet {
    *  conflicts the set has past it */
   private keepTwice(view: TableView, rows: Int32Array): void {
     if (!view.conflictAt) return;
-    this.knownRows = grown(this.knownRows, this.first + this.more);
-    for (let n = 0; n < rows.length; n++) if (view.conflictAt(view.order[n], 0)) this.knownRows[rows[n]] = 1;
+    for (let n = 0; n < rows.length; n++) if (view.conflictAt(view.order[n], 0)) this.knownRows.set(rows[n], 1);
   }
 
   /** Whether the cell `place` tells, of the table it leaves as `last`, is
@@ -438,7 +484,7 @@ export class TablesMet {
    *  row, its table's start and its row there, or -1 */
   private giver(column: Column, row: number): number {
     if (row < this.first && column.owners[0] === 0 && !column.some) return row;
-    return column.giver ? column.giver[row] - 1 : -1;
+    return column.giver ? column.giver.get(row) - 1 : -1;
   }
 
   /** The place of the first that a row's fields are compared by: not one of
@@ -471,24 +517,23 @@ export class TablesMet {
     // An alias's column past the header is some rows' alone
     column.some ||= alias;
     const implied = owners[0] === 0 && !column.some ? this.first : 0;
-    if (column.giver && column.giver.length < numbers) column.giver = grown(column.giver, numbers);
     for (; column.merged < owners.length; column.merged++) {
       const at = owners[column.merged];
       const { rows, view } = this.tables[at];
       // A row's key's alone with its row's (see keepTwice)
       if (view.conflictAt && column !== this.alone && !alias) {
         const c = view.column.get(name)!;
-        const known = column.known = grown(column.known, numbers);
-        for (let n = 0; n < rows!.length; n++) if (view.conflictAt(view.order[n], c)) known[rows![n]] = 1;
+        const known = column.known ??= marks();
+        for (let n = 0; n < rows!.length; n++) if (view.conflictAt(view.order[n], c)) known.set(rows![n], 1);
       }
       if (at === 0 && !alias || implied === numbers) continue;
-      const giver = column.giver ??= new Int32Array(numbers);
+      const giver = column.giver ??= givers();
       const start = this.starts[at] + 1;
       const c = alias ? this.columnOf(one, at) : 0;
       for (let n = 0; n < rows!.length; n++) {
         const row = rows![n];
         if (alias && !view.gives(view.order[n], c)) continue;
-        if (row >= implied && !giver[row]) giver[row] = start + view.order[n];
+        if (row >= implied && !giver.get(row)) giver.set(row, start + view.order[n]);
       }
     }
   }
@@ -564,12 +609,9 @@ export class TablesMet {
   }
 }
 
-/** Numbers, or a longer array of them, at least `length` */
-function grown<T extends Int32Array | Uint8Array>(from: T, length: number): T;
-function grown(from: Uint8Array | undefined, length: number): Uint8Array;
-function grown(from: Int32Array | Uint8Array | undefined, length: number): Int32Array | Uint8Array {
-  if (from && from.length >= length) return from;
-  const to = from instanceof Int32Array ? new Int32Array(length) : new Uint8Array(length);
-  if (from) to.set(from);
+/** A longer array of the same numbers */
+function grown(from: Int32Array, length: number): Int32Array<ArrayBuffer> {
+  const to = new Int32Array(length);
+  to.set(from);
   return to;
 }

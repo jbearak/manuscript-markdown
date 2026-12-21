@@ -3602,13 +3602,13 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
       return (heapUsed + external) / 2 ** 20;
     };
     // MB: 8 and 29, where a table of each file by each other held 611 and 107
-    for (const [ending, texts, most] of [['json', nested, 60], ['csv', tables, 60]] as const) {
-      const files = Object.fromEntries(texts.map((text, f) => ['/p/kept' + f + '.' + ending, text]));
-      const read = studyDocument(files, texts.map((_, f) => 'kept' + f + '.' + ending));
+    for (const [name, ending, texts, most] of [['nested', 'json', nested, 60], ['waves', 'csv', tables, 60]] as const) {
+      const files = Object.fromEntries(texts.map((text, f) => ['/p/' + name + f + '.' + ending, text]));
+      const read = studyDocument(files, texts.map((_, f) => name + f + '.' + ending));
       const before = held();
-      const set = read('/p/kept.' + ending + '.md');
+      const set = read('/p/kept.' + name + '.md');
       const kept = held() - before;
-      expect([ending, set.files.length, kept < most ? 'little' : kept]).toEqual([ending, texts.length, 'little']);
+      expect([name, set.files.length, kept < most ? 'little' : kept]).toEqual([name, texts.length, 'little']);
     }
   }, 120_000);
 });
@@ -3775,6 +3775,7 @@ describe('a document\'s values from many files that share rows and a column', ()
     ['20 CSV contrasts of 22,000 genes', 'csv', () => many(20, f => text(contrast(f, 22_000, r => 'ENSG' + r + '.' + r % 9)))],
     ['40 JSON modules of 5000 people', 'json', () => many(40, f => json(module(f, 5000)))],
     ['24 modules, JSON and a table read by column in turn', 'csv', () => many(24, f => (f % 2 ? text(module(f, 5000, r => (r ? r : 'se'))) : json(module(f, 5000, r => r || 'se'))))],
+    ['300,000 rows whose ids have dots, then 100 files of columns of their own', 'csv', () => many(101, f => (f ? text(rowsOf(5, r => 's.' + r, own(f, 50).concat('hh'), (r, c) => r * c)) : 'id,hh\n' + Array.from({ length: 300_000 }, (_, r) => 's.' + r + ',' + r % 7).join('\n') + '\n'))],
     ['600 small CSV files of the same rows', 'csv', () => many(600, f => text(rowsOf(100, r => 'r' + r, ['v', 'w'], (r, c) => (c && f === 599 ? -1 : r))))],
   ])('is read in time in their number: %s', (_, ending, make) => {
     const texts = make();
