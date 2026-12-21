@@ -1,0 +1,92 @@
+// -----------------------------------------------------------
+// A Markdown document with its values filled in (the CLI's --to md): each
+// `{{< var >}}` and `{{< cell >}}` the preview and export read, outside
+// code, replaced by the text it shows, so Quarto, pandoc or any other tool
+// shows the same numbers without reading `values:`.
+// -----------------------------------------------------------
+
+import { scanValues } from './lsp/crossref-language';
+import { resolveValue, type ValueSet } from './values';
+
+/** Markdown's inline syntax characters, escaped in a value's text so it
+ *  reads as the text it is */
+function escapedText(text: string): string {
+  // `!` too, which before a link makes it an image
+  return text.replace(/[\\`*_[\]<>|~$&!]/g, c => '\\' + c);
+}
+
+/** `text`, escaped for inline syntax, with a block's marker at its start
+ *  escaped too: a list's number or bullet, a heading's #, a quote's >, a
+ *  setext underline or a thematic break */
+function escapedLineStart(text: string): string {
+  return text.replace(/^(\d{1,9})([.)])(?=[ \t]|$)/, (_, digits: string, mark: string) => digits + '\\' + mark).replace(/^([#>+=-])/, (_, mark: string) => '\\' + mark);
+}
+
+/** Whether the line from `begin` to `end` is a grid table's row: it starts
+ *  with |, and its block, the lines around it without a blank one, has a
+ *  border of + and - or = */
+function inGridTable(markdown: string, begin: number, end: number): boolean {
+  if (!/^[ \t]*\|/.test(markdown.slice(begin, end))) return false;
+  const blockStart = markdown.lastIndexOf('\n\n', begin);
+  const next = markdown.indexOf('\n\n', end);
+  const block = markdown.slice(blockStart < 0 ? 0 : blockStart, next < 0 ? markdown.length : next);
+  return /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/m.test(block);
+}
+
+/** `markdown` with each value's shortcode as its text from `set`, and
+ *  each warning, a value that shows its shortcode kept as written */
+export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: string; warnings: string[] } {
+  const warnings: string[] = [];
+  const warn = (message: string) => { if (!warnings.includes(message)) warnings.push(message); };
+  const parts: string[] = [];
+  let at = 0;
+  for (const usage of scanValues(markdown)) {
+    if (usage.start < at) continue;
+    parts.push(markdown.slice(at, usage.start));
+    const src = markdown.slice(usage.start, usage.end);
+    at = usage.end;
+    if (usage.problem) {
+      warn(src + ': ' + usage.problem);
+      parts.push(src);
+      continue;
+    }
+    const { text, warnings: own } = resolveValue(set, usage.key, usage.options, usage.shortcode);
+    for (const warning of own) warn(warning);
+    if (text === undefined) { parts.push(src); continue; }
+    // At a line's start, or after a quote's > or a list's marker, a value
+    // mustn't read as a block's marker, as `1. million` would a list's, nor
+    // a number with the text's . after it, as `{{< var n >}}. The` would
+    const lineBegin = markdown.lastIndexOf('\n', usage.start - 1) + 1;
+    const lineEnd = markdown.indexOf('\n', usage.end) < 0 ? markdown.length : markdown.indexOf('\n', usage.end);
+    const grid = inGridTable(markdown, lineBegin, lineEnd);
+    const before = markdown.slice(lineBegin, usage.start);
+    // A grid table's cell is read as blocks, so its start is a line's too
+    const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(before) || grid && /\|[ \t]*$/.test(before);
+    let shown = lineStart ? escapedLineStart(escapedText(text)) : escapedText(text);
+    if (lineStart && /^\d{1,9}$/.test(shown) && /^[.)](?:[ \t]|\n|$)/.test(markdown.slice(usage.end))) shown += '\\';
+    // In a grid table's row, the cell keeps its width, so its | stays under
+    // the border's +: padded, or taking the spaces after it
+    if (grid) {
+      const after = markdown.slice(usage.end, lineEnd);
+      const room = /^ */.exec(after)![0].length;
+      const extra = shown.length - src.length;
+      // The rest of its cell, to the next |, where text follows the value,
+      // as `.5` after it, which the padding goes after
+      const cellEnd = after.indexOf('|');
+      const rest = cellEnd < 0 ? after : after.slice(0, cellEnd);
+      const alone = !/\{\{</.test(rest);
+      if (extra <= 0 && (room > 0 || after.startsWith('|'))) shown += ' '.repeat(-extra);
+      else if (extra <= 0 && cellEnd > 0 && alone) {
+        shown += rest.replace(/ *$/, spaces => spaces + ' '.repeat(-extra));
+        at += cellEnd;
+      } else if (extra > 0 && extra < room) at += extra;
+      else {
+        warn(src + (extra > 0 ? ' is wider than its grid table cell has room for' : ' can\'t be refitted in its grid table cell') + ', so it\'s kept as written. Widen the column.');
+        shown = src;
+      }
+    }
+    parts.push(shown);
+  }
+  parts.push(markdown.slice(at));
+  return { markdown: parts.join(''), warnings };
+}

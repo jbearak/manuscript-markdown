@@ -112,6 +112,9 @@ export function createEmbedFileCache({
 		resolveRelative(basePath: string, relativePath: string): string {
 			return path.resolve(path.dirname(basePath), relativePath);
 		},
+		modifiedTime(absolutePath: string): number | undefined {
+			try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
+		},
 	};
 	return {
 		resolver,

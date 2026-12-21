@@ -45,7 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
-import { readValues, resolveValue, type ValueSet } from '../values';
+import { readValues, resolveValue, usesVar, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -444,7 +444,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 		if (change.uri.toLowerCase().endsWith('.csl')) {
 			cslChanged = true;
 		}
-		if (VALUES_FILE_URI.test(change.uri)) valuesFileChanged(change.uri, change.type !== FileChangeType.Changed);
+		if (VALUES_FILE_URI.test(change.uri) || SCRIPT_URI.test(change.uri)) valuesFileChanged(change.uri, change.type !== FileChangeType.Changed);
 	}
 	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
@@ -1322,7 +1322,7 @@ function validateBibKeys(doc: TextDocument): void {
 // as one outside the workspace, which its time of change shows. Each read
 // is of the files as they are on disk now, through a reader of its own,
 // as a shared one keeps a file's bytes for a time without checking.
-const valueSets = new Map<string, { frontmatter: string; set: ValueSet; changed: number[] }>();
+const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[] }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
@@ -1334,6 +1334,8 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 	});
 }
 const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta)$/i;
+// The analysis scripts a values file's from= may name (see SCRIPT_GLOB)
+const SCRIPT_URI = /\.(?:R|Rmd|qmd|do|ado|py|jl|sas|sps|m|ipynb|sql)$/i;
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */
@@ -1346,19 +1348,24 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 			if (file && paper.files.has(file) && listsValueFiles(parent.getText())) { owner = parent; break; }
 		}
 	}
-	if (!owner) return { set: readValues(text, undefined, undefined), listed: false };
+	// None listing files: the document itself, for a Quarto project's
+	// _variables.yml, which it lists if it finds one (see quartoVariables)
+	const discovering = !owner;
+	owner ??= doc;
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
 	const cached = valueSets.get(owner.uri);
-	if (cached && cached.frontmatter === frontmatter) {
-		const changed = changeTimes(cached.set.files, ownerPath);
-		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: true };
+	// A first var shortcode starts the look for _variables.yml
+	const looks = discovering && usesVar(ownerText);
+	if (cached && cached.frontmatter === frontmatter && cached.looks === looks) {
+		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
+		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
 	}
-	const set = readValues(ownerText, ownerPath, createEmbedFileCache().resolver);
-	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes(set.files, ownerPath) });
-	return { set, listed: true };
+	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined);
+	valueSets.set(owner.uri, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath) });
+	return { set, listed: !discovering || set.files.length > 0 };
 }
 
 /** A values file changed, was made (`added`) or deleted: read it again
@@ -1369,7 +1376,7 @@ function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
 	let dropped = false;
 	for (const [owner, entry] of valueSets) {
 		// One made or deleted may be one a document couldn't find, or can no more
-		if (!addedOrDeleted && !entry.set.files.includes(file)) continue;
+		if (!addedOrDeleted && !entry.set.files.includes(file) && !entry.set.dependencies.includes(file)) continue;
 		valueSets.delete(owner);
 		dropped = true;
 	}

@@ -6,7 +6,18 @@ Write the numbers in your text as shortcodes, and let your analysis write the nu
 Mean age was {{< var age.estimate >}} years (95% CI {{< var age.low >}} to {{< var age.high >}}).
 ```
 
-The shortcode is Quarto's `{{< var >}}`. Quarto takes its values from a project's `_variables.yml`, not from `values:`, so a Quarto project needs that file as well. To show one cell of a table, as Excel names it, write `{{< cell B2 >}}` (see [Excel workbooks](#excel-workbooks)); Quarto doesn't have that shortcode.
+The shortcode is Quarto's `{{< var >}}`, and a Quarto project's `_variables.yml` works without listing it (see [Quarto](#quarto-and-other-tools)). To show one cell of a table, as Excel names it, write `{{< cell B2 >}}` (see [Excel workbooks](#excel-workbooks)); Quarto doesn't have that shortcode.
+
+| Option | Example | What it does |
+| --- | --- | --- |
+| `digits=` | `{{< var age.estimate digits=2 >}}` | Digits after the decimal mark, or `source` for the file's (see [How numbers look](#how-numbers-look)) |
+| `style=` | `{{< var age.p.value style=p >}}` | `p` for a p-value, `percent` for a proportion as a percent |
+| `sig=` | `{{< var n sig=2 >}}` | Significant digits |
+| `leading-zero=` | `{{< var r leading-zero=no >}}` | `no` writes `.05` |
+| `format=` | `{{< var age format=est-ci >}}` | An estimate, its interval or both, or your own template (see [Estimates and intervals](#estimates-and-intervals)) |
+| `est=`, `lo=`, `hi=`, `ci=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
+
+An option it doesn't know, as `digts=`, is warned of (see [Typos](#typos)).
 
 ## Try it
 
@@ -46,6 +57,10 @@ readr::write_csv(broom::tidy(model), "model.csv")
 # Excel: each sheet is a table, as in a CSV file
 writexl::write_xlsx(list(Model = broom::tidy(model)), "results.xlsx")
 
+# A model or list saved with saveRDS: write what the text needs from it
+jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
+jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
+
 # Stata: Stata's names can't have dots, so std.error becomes std_error
 tidy <- broom::tidy(model, conf.int = TRUE)
 names(tidy) <- gsub(".", "_", names(tidy), fixed = TRUE)
@@ -82,6 +97,15 @@ values:
 ```
 
 `prefix=m1` puts `m1.` before each key of that file, so two models with the same column names don't collide: `{{< var m1.age.estimate >}}` and `{{< var m2.age.estimate >}}`. Put a path with spaces in quotes, as `"my results.json"`.
+
+With the [targets](https://docs.ropensci.org/targets/) package, write the file in a target, so `tar_make()` rewrites it whenever the results change:
+
+```r
+tar_target(results_json, {
+  jsonlite::write_json(results, "results.json", digits = NA, auto_unbox = TRUE)
+  "results.json"
+}, format = "file")
+```
 
 When two files, or two places in one file, give the same key the same value, the first one is used and the editor warns about the second. When they give it different values, neither is surely the one you meant, so the key shows its shortcode, with a warning naming both. Give one file a `prefix=`, or remove the extra row.
 
@@ -269,11 +293,32 @@ To show more or fewer digits, add `digits=`, or set `value-digits` for the whole
 
 A date, a yes/no (TRUE or FALSE) or an error such as `#N/A` shows as Excel shows it, as text. A formula shows the value Excel saved with the file, so save the workbook in Excel (or the program that wrote it) after it recalculates. A cell in General format shows as Excel does in a column of the standard width, so 1/3 shows as `0.333333333`.
 
-Each sheet is read from its first column with something in it, at or below the row that names its columns, which holds each row's key, and the first row past any title, or `header-row=`, which names its columns.
+In each sheet, the row that names the columns is the first past any title, or `header-row=`. The first column with something in it, in that row or below, holds each row's key.
 
 ## Stata data sets
 
 A `.dta` file's numbers show as Stata shows them, in each variable's display format, so `0.21349` in `%9.3f` shows `0.213`, and `12000.5` in `%9.2fc` shows `12,000.50`. As in a workbook, `digits=` rounds again from the full value, not from what Stata shows, and `value-decimal-mark` and `value-digit-grouping` apply. A value with a value label shows its label, and a date shows as an embedded table shows it. A missing value is empty, unless it has a label, as `.d` labelled `Refused`.
+
+## Staying current
+
+When the analysis writes its file again, the preview and the editor show the new numbers as soon as the file is saved. Three things tell you when a number may be out of date.
+
+- **`from=`.** Name the script that writes a file after its path, and the editor warns, at `values:` and at each value from that file, whenever the script has changed since the file was written. Export warns too, and `value-strict` stops it. Separate more than one with commas, as `values: results/model.csv from=analysis.R,clean.R`.
+
+- **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed. If the values files can't be read from where the Markdown is written, import says so instead.
+- **`--check`.** `manuscript-markdown paper.md --check paper.docx` lists those values without importing, and fails if any differs, as a check before you send a draft.
+
+## Quarto and other tools
+
+A Quarto project's `_variables.yml` is read without listing it, as Quarto reads it: where frontmatter has no `values:` key, the `_variables.yml` beside the project's `_quarto.yml`, in the document's folder or a folder above it, gives the keys. Outside a Quarto project none is read, as in Quarto. To use it with other files, list it under `values:` too.
+
+Quarto reads only `{{< var key >}}`, from `_variables.yml`, and as the file writes the value. It ignores the options here: `digits=1` shows the unrounded number, a `format=` on a row shows nothing, and `{{< cell >}}` stays as written, with a warning. To give Quarto, pandoc or any other tool the same numbers this extension shows, export the Markdown with the values filled in:
+
+```sh
+manuscript-markdown paper.md --to md
+```
+
+This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown, and everything else as written. Code keeps its shortcodes. In a grid table, a value keeps its cell's width; one wider than its cell has room for keeps its shortcode, with a warning. With `--strict`, it writes nothing while any value has a warning.
 
 ## In Word
 
@@ -293,6 +338,7 @@ Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table c
 
 - Type `{{< var ` to see the keys, each with what it shows and where it comes from, or `{{< cell ` to see the cells' addresses.
 - Hover over a value to see what it shows, or why it shows its shortcode.
+- A value from a file older than its `from=` script is marked out of date.
 - **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead, and for a Stata data set's, its cell.
 - The editor warns about a key no file gives, an empty value, a file it can't find or read, a key given twice, an option it doesn't know, and text nearly a shortcode, with a quick fix (see [Typos](#typos)).
 

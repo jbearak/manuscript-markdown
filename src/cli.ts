@@ -170,12 +170,15 @@ export interface CliOptions {
   gridTableMaxLineWidthExplicit: boolean;
   blockquoteStyle: BlockquoteStyle;
   colors: ColorScheme;
-  /** What a Markdown input exports to: --to, else --output's extension, else docx */
-  to?: 'docx' | 'pdf';
+  /** What a Markdown input exports to: --to, else --output's extension, else
+   *  docx; md, the Markdown with its values filled in (see resolvedMarkdown) */
+  to?: 'docx' | 'pdf' | 'md';
   /** Print the licenses of the fonts PDF export bundles */
   licenses?: boolean;
   /** Stop, writing nothing, at any value's warning (see strictValues) */
   strict?: boolean;
+  /** A .docx whose values to check against the Markdown's files (--check) */
+  checkPath?: string;
 }
 
 const DEFAULT_CSL_CACHE_DIR = path.join(os.homedir(), '.manuscript-markdown', 'csl-cache');
@@ -220,6 +223,10 @@ export function parseArgs(argv: string[]): CliOptions {
       options.licenses = true;
     } else if (arg === '--strict') {
       options.strict = true;
+    } else if (arg === '--check') {
+      options.checkPath = requireValue('--check');
+      // Not an empty name, as an unset shell variable gives, which would export
+      if (!options.checkPath) throw new Error('--check requires a .docx file');
     } else if (arg === '--force') {
       options.force = true;
     } else if (arg === '--replace-target') {
@@ -234,8 +241,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.citationKeyFormat = format as CliOptions['citationKeyFormat'];
     } else if (arg === '--to') {
       const format = requireValue('--to').toLowerCase();
-      if (format !== 'docx' && format !== 'pdf') {
-        throw new Error('Invalid output format "' + format + '". Use docx or pdf');
+      if (format !== 'docx' && format !== 'pdf' && format !== 'md') {
+        throw new Error('Invalid output format "' + format + '". Use docx, pdf or md');
       }
       options.to = format;
     } else if (arg === '--bib') {
@@ -312,7 +319,7 @@ export function parseArgs(argv: string[]): CliOptions {
 
 /** What Markdown exports to: --to, else a .pdf --output, else docx */
 export function mdExportFormat(options: Pick<CliOptions, 'to' | 'outputPath'>): 'docx' | 'pdf' {
-  if (options.to) return options.to;
+  if (options.to === 'docx' || options.to === 'pdf') return options.to;
   return options.outputPath && path.extname(options.outputPath).toLowerCase() === '.pdf' ? 'pdf' : 'docx';
 }
 
@@ -340,9 +347,10 @@ Options:
   --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
   --force                         Overwrite outputs, replacing symlinks with files
-  --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF)
+  --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/MD)
+  --check <docx>                  Check that a .docx's values match what the values files give now (MD)
   --replace-target                Update a linked .docx or .pdf in place instead of --force
-  --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
+  --to <format>                   What Markdown exports to: docx, pdf, or md with values filled in (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --template <path>               Template DOCX file (MD→DOCX)
@@ -410,6 +418,67 @@ export function assertNoDocxToMdConflicts(
   }
 }
 
+/** Files read from disk, relative to the document, for embeds and values */
+function fileResolver(): import('./embed-preprocess').EmbedResolver {
+  return {
+    readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
+      try { return new Uint8Array(readRegularFileSync(absolutePath, maxBytes)); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
+    },
+    resolveRelative(basePath: string, relativePath: string): string {
+      return path.resolve(path.dirname(basePath), relativePath);
+    },
+    modifiedTime(absolutePath: string): number | undefined {
+      try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
+    },
+  };
+}
+
+/** The warning, if any, that `docx`'s values differ from what the files
+ *  `markdown`, at `mdPath`, lists give now (see staleValues) */
+async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number }> {
+  const { checkDocxValues } = await import('./value-staleness');
+  return checkDocxValues(docx, markdown, mdPath, fileResolver(), name);
+}
+
+/** --check: whether a .docx's values match what the Markdown's files give
+ *  now, listing those that don't, which fails the command */
+async function runCheckValues(options: CliOptions) {
+  const docxPath = options.checkPath!;
+  if (!fs.existsSync(docxPath)) throw new Error('File not found: ' + docxPath);
+  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+  const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
+  const { warning, checked } = await staleWarning(docx, markdown, options.inputPath, path.basename(docxPath));
+  if (warning) throw new Error(warning);
+  const name = path.basename(docxPath);
+  console.log(checked === 0 ? name + ' has no values.' : checked === 1 ? 'The value in ' + name + ' matches what the values files give now.' : 'The ' + checked + ' values in ' + name + ' match what the values files give now.');
+}
+
+/** --to md: the Markdown with each value as its text (see resolvedMarkdown),
+ *  beside it as name.resolved.md unless --output says */
+async function runResolvedMarkdown(options: CliOptions) {
+  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+  const outPath = options.outputPath ?? path.join(path.dirname(options.inputPath), path.basename(options.inputPath, path.extname(options.inputPath)) + '.resolved.md');
+  // The input's real path, as a link to it or through it would write it
+  const real = (file: string) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
+  // Or a hard link to it, another name of the same file
+  const same = (() => { try { const a = fs.statSync(outPath); const b = fs.statSync(options.inputPath); return a.dev === b.dev && a.ino === b.ino; } catch { return false; } })();
+  if (same || real(outPath) === real(options.inputPath) || path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
+  assertNoMdToDocxConflict(outPath, options.force);
+  const { readValues } = await import('./values');
+  const { resolvedMarkdown } = await import('./value-resolve');
+  const set = readValues(markdown, options.inputPath, fileResolver());
+  const result = resolvedMarkdown(markdown, set);
+  const problems = [...new Set([...set.warnings, ...result.warnings])];
+  if ((options.strict || set.strict) && problems.length) {
+    const { ValueStrictError } = await import('./md-to-docx');
+    throw new ValueStrictError(problems);
+  }
+  writeOutputFile(outPath, new TextEncoder().encode(result.markdown));
+  console.log(outPath);
+  for (const warning of problems) console.error(`Warning: ${warning}`);
+}
+
 async function runDocxToMd(options: CliOptions) {
   const { convertDocx } = await import('./converter');
   const { markdownFileOutput } = await import('./markdown-embed-import');
@@ -457,6 +526,9 @@ async function runDocxToMd(options: CliOptions) {
   for (const warning of result.warnings) {
     console.error(`Warning: ${warning}`);
   }
+  // Values the coauthor's copy shows that the analysis has since changed
+  const { warning } = await staleWarning(data, result.markdown, mdPath, path.basename(options.inputPath));
+  if (warning) console.error(`Warning: ${warning}`);
 }
 
 export function deriveMdToDocxPath(inputPath: string, outputPath?: string, format: 'docx' | 'pdf' = 'docx'): string {
@@ -593,15 +665,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const authorName = resolveAuthor(options.authorName);
 
-  const embedResolver: import('./embed-preprocess').EmbedResolver = {
-    readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
-      try { return new Uint8Array(readRegularFileSync(absolutePath, maxBytes)); }
-      catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
-    },
-    resolveRelative(basePath: string, relativePath: string): string {
-      return path.resolve(path.dirname(basePath), relativePath);
-    },
-  };
+  const embedResolver = fileResolver();
 
   const result = await convertMdToDocx(markdown, {
     bibtex,
@@ -679,7 +743,12 @@ export async function main() {
 
   if (direction === 'docx-to-md') {
     if (options.replaceTarget) throw new Error('--replace-target is only available for Markdown export');
+    if (options.checkPath !== undefined) throw new Error('--check takes the Markdown file, then the .docx: manuscript-markdown paper.md --check paper.docx');
     await runDocxToMd(options);
+  } else if (options.checkPath !== undefined) {
+    await runCheckValues(options);
+  } else if (options.to === 'md') {
+    await runResolvedMarkdown(options);
   } else {
     await runMdToDocx(options);
   }
