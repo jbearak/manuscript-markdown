@@ -372,7 +372,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
   // Each file's cells by address, in order, from which set.cells is built
   // the first time it's read, as a large table's are seldom all used
-  const cellFiles: { cells: Map<string, Field>; prefix: string; file: string }[] = [];
+  const cellFiles: CellFile[] = [];
   function entry(full: string): IndexedField | undefined {
     for (const { read, prefix, file } of loaded) {
       if (!full.startsWith(prefix)) continue;
@@ -384,7 +384,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       if (read.rows.has(key)) return;
     }
   }
-  const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: new Map(), files: [], warnings: [], format: {} };
+  // A lazily read table's values, sources and rows, after each file's own
+  // given eagerly, as views on it, in the files' order (see LazyMap)
+  const layers = { values: [] as Layer<Value>[], sources: [] as Layer<ValueSource>[], rows: [] as Layer<LoadedRow>[] };
+  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: layered(layers.values), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
@@ -499,13 +502,23 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       delete defaults.hi;
     }
     for (const [part, name] of Object.entries(defaults)) {
-      if (name && ![...read.rows.values()].some(row => row.fields.has(name))) issue(file.path + ' has no field for ' + part + '=' + name + '.');
+      if (name && !(read.lazy ? read.lazy.columns.has(name) : [...read.rows.values()].some(row => row.fields.has(name)))) issue(file.path + ' has no field for ' + part + '=' + name + '.');
     }
     // Index rows alongside plain values. Only a format can encounter
     // a clash between the two, so resolveValue reports it at the use.
-    for (const [key, row] of read.rows) {
+    // A lazy table's rows are a view, of which only those an earlier file
+    // also gives, or that its values shadow, are looked at here
+    const prefix = file.prefix ? file.prefix + '.' : '';
+    const hidden = new Set<string>();
+    for (const key of read.lazy && !loaded.length ? [] : read.rows.keys()) {
       const full = fullKey(key);
       const earlier = set.rows.get(full);
+      if (read.lazy && !earlier) {
+        if (set.shadowedRows.has(full)) hidden.add(full);
+        else if (set.entry(full)) { set.shadowedRows.set(full, file.path); hidden.add(full); }
+        continue;
+      }
+      const row = read.rows.get(key)!;
       // An earlier file's row of the key, a field of both with another
       // value: neither shows. Its field's own key is warned of below, so
       // the row's is warned of where it's used.
@@ -533,10 +546,32 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
       else set.rows.set(full, { ...row, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
     }
+    if (read.lazy) {
+      const lazyRows = read.rows;
+      const wrapped = new Map<string, LoadedRow>();
+      layers.rows.push({
+        find: full => {
+          if (!full.startsWith(prefix) || hidden.has(full)) return undefined;
+          const key = full.slice(prefix.length);
+          let row = wrapped.get(key);
+          if (!row) {
+            const found = lazyRows.get(key);
+            if (!found) return undefined;
+            wrapped.set(key, row = { ...found, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+          }
+          return row;
+        },
+        *list() { for (const key of lazyRows.keys()) if (!hidden.has(prefix + key)) yield prefix + key; },
+      });
+    }
     const { values, lists, rows } = read;
-    loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
-    for (const [key, entry] of read.values) {
+    loaded.push({ read: { values, lists, rows }, prefix, file: absolute });
+    // A lazy table's keys an earlier file also gives, the rest a view
+    const earlierFiles = loaded.length > 1;
+    for (const key of read.lazy && !earlierFiles ? [] : read.values.keys()) {
       const full = fullKey(key);
+      if (read.lazy && !set.values.has(full)) continue;
+      const entry = read.values.get(key)!;
       if (entry.alias === 'format') continue;
       if (entry.alias === 'model') {
         if (!models.has(full)) models.set(full, { field: entry, file: absolute });
@@ -561,6 +596,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       addValue(full, entry, absolute);
     }
+    if (read.lazy) {
+      const lazyValues = read.values;
+      const own = (full: string) => full.startsWith(prefix) ? lazyValues.get(full.slice(prefix.length)) : undefined;
+      function* list() { for (const key of lazyValues.keys()) yield prefix + key; }
+      layers.values.push({ find: full => own(full)?.value, list });
+      layers.sources.push({ find: full => { const field = own(full); return field && { file: absolute, line: field.line, ...(field.cell ? { cell: field.cell } : {}) }; }, list });
+    }
     // Its keys and rows given twice with different values, which conflict
     // whichever file gives the key, as one of its two values differs from
     // an earlier file's too
@@ -575,14 +617,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Its cells by address, indexed only where a shortcode or completion
     // asks (see cellIndex), of which a file with the prefix of another's
     // gives the same, as two CSV files' B2, which is warned of once
-    if (read.cells?.size) {
-      const prefix = file.prefix ? file.prefix + '.' : '';
+    if (read.cells && !read.cells.keys().next().done) {
       // By whole key, lowercased as cellIndex keys them, so a sheet-qualified
       // `Results.B2` meets prefix=Results's `B2`
-      const mine = new Set([...read.cells.keys()].map(address => (prefix + address).toLowerCase()));
-      const earlier = cellFiles.find(other => [...other.cells.keys()].some(address => mine.has((other.prefix + address).toLowerCase())));
+      const mine: CellFile = { cells: read.cells, prefix, file: absolute };
+      const earlier = cellFiles.find(other => cellsMeet(other, mine));
       if (earlier) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + earlier.file + ', which are used; give one of them a prefix=.');
-      cellFiles.push({ cells: read.cells, prefix, file: absolute });
+      cellFiles.push(mine);
     }
   }
   // A modelsummary term may fill a free key only after every ordinary
@@ -679,7 +720,7 @@ const decoded = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const tableCache = new WeakMap<Uint8Array, Map<string, FlatValues>>();
 
 function cachedTable(bytes: Uint8Array, delimiter: ',' | '\t', headerRow?: number): FlatValues {
-  const key = delimiter + (headerRow ?? '');
+  const key = delimiter + (headerRow ?? '') + (lazyTables ? '' : ' eager');
   let byKey = tableCache.get(bytes);
   const cached = byKey?.get(key);
   if (cached) return cached;
@@ -728,6 +769,8 @@ interface FlatField extends Field { parent?: string; name?: string }
 interface HeaderName { name: string; data: boolean; row?: string; file?: string; keys?: true; sheet?: string }
 
 export interface FlatValues {
+  /** A plain table read lazily (see lazyTable) */
+  lazy?: LazyTable;
   values: Map<string, FlatField>;
   lists: Map<string, FlatField>;
   rows: Map<string, ValueRow>;
@@ -965,19 +1008,67 @@ function recordKeyField(items: ValueTree[]): string | undefined {
   });
 }
 
+/** A file's cells by address, with its prefix, as cellIndex reads them,
+ *  and their keys lowercased, found once as asked for */
+interface CellFile { cells: Map<string, Field>; prefix: string; file: string; lower?: Map<string, string> }
+
+/** The key, as the file writes it, of the cell of `file` whose whole key
+ *  lowercased is `lower`: a lazy table's by its address in capitals, which
+ *  is all its keys are, and another's from its keys lowercased */
+function cellKeyOf(file: CellFile, lower: string): string | undefined {
+  const prefix = file.prefix.toLowerCase();
+  if (!lower.startsWith(prefix)) return undefined;
+  if (file.cells instanceof LazyMap) {
+    const address = lower.slice(prefix.length).toUpperCase();
+    return file.cells.has(address) ? address : undefined;
+  }
+  file.lower ??= new Map([...file.cells.keys()].map(key => [(file.prefix + key).toLowerCase(), key]));
+  return file.lower.get(lower);
+}
+
+/** Whether `a` and `b` have a cell of one whole key lowercased, by the
+ *  keys of the one that lists them without making their fields */
+function cellsMeet(a: CellFile, b: CellFile): boolean {
+  const [listed, other] = a.cells instanceof LazyMap ? [b, a] : [a, b];
+  for (const key of listed.cells.keys()) if (cellKeyOf(other, (listed.prefix + key).toLowerCase()) !== undefined) return true;
+  return false;
+}
+
 /** The cells of `files`, in order, by their keys lowercased, as Excel reads
  *  addresses without regard to case, the first file's where two give one
- *  (see ValueSet.cells) */
-function cellIndex(files: { cells: Map<string, Field>; prefix: string; file: string }[]): ValueSet['cells'] {
-  const index: ValueSet['cells'] = new Map();
-  for (const { cells, prefix, file } of files) {
-    for (const [address, field] of cells) {
-      const key = prefix + address;
-      const lower = key.toLowerCase();
-      if (!index.has(lower)) index.set(lower, { key, field, prefix, value: field.value, source: { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) } });
+ *  (see ValueSet.cells), each found as it's asked for */
+function cellIndex(files: CellFile[]): ValueSet['cells'] {
+  type Cell = ValueSet['cells'] extends Map<string, infer C> ? C : never;
+  const found = new Map<string, Cell>();
+  return new LazyMap<Cell>(lower => {
+    let cell = found.get(lower);
+    if (cell) return cell;
+    for (const file of files) {
+      const own = cellKeyOf(file, lower);
+      if (own === undefined) continue;
+      const field = file.cells.get(own)!;
+      found.set(lower, cell = { key: file.prefix + own, field, prefix: file.prefix, value: field.value, source: { file: file.file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) } });
+      return cell;
     }
-  }
-  return index;
+    return undefined;
+  }, function* () {
+    const seen = new Set<string>();
+    for (const file of files) {
+      for (const key of file.cells.keys()) {
+        const lower = (file.prefix + key).toLowerCase();
+        if (!seen.has(lower)) { seen.add(lower); yield lower; }
+      }
+    }
+  });
+}
+
+/** A lazily read table's entries in a set's view (see layered) */
+interface Layer<V> { find(key: string): V | undefined; list(): Iterable<string> }
+
+/** A set's map, the files' entries given eagerly, set on it, then each
+ *  layer's, in order, the first that gives a key (see LazyMap) */
+function layered<V>(layers: Layer<V>[]): LazyMap<V> {
+  return new LayeredMap(layers);
 }
 
 /** The first field two rows give with different values, or none where
@@ -1252,14 +1343,17 @@ function missingHint(set: ValueSet, key: string): string {
   // The nearest of up to 200,000 keys, within edits that grow with the
   // key's length, so a short key, as `zz`, is matched to nothing
   let near: string | undefined;
-  let best = Math.min(2, Math.floor((key.length - 1) / 3)) + 1;
-  if (best === 1) return '';
+  const most = Math.min(2, Math.floor((key.length - 1) / 3));
+  if (most === 0) return '';
+  // The nearest, the first in order of the equally near, whatever order
+  // the files list their keys in
+  let best = most;
   let seen = 0;
   for (const other of set.values.keys()) {
     if (++seen > 200_000) break;
-    if (Math.abs(other.length - key.length) >= best) continue;
-    const distance = boundedDistance(other, key, best - 1);
-    if (distance < best) { best = distance; near = other; }
+    if (Math.abs(other.length - key.length) > best) continue;
+    const distance = boundedDistance(other, key, best);
+    if (distance < best || distance === best && (near === undefined || other < near)) { best = distance; near = other; }
   }
   return near ? ' Did you mean `' + near + '`?' : '';
 }
@@ -1834,6 +1928,232 @@ function sheetCell(sheet: string, r: number, c: number): string {
  * counted from 0, past the line ends inside quoted cells of the rows
  * before it.
  */
+/**
+ * A Map whose entries are found as they're asked for, from `find`, and
+ * listed from `list`, so a large table's values need no object each until
+ * a shortcode, completion or check asks for one. What's set on it, as no
+ * reader of a table does, is kept beside them and found first.
+ */
+export class LazyMap<V> extends Map<string, V> {
+  private readonly own = new Map<string, V>();
+  constructor(private readonly find: (key: string) => V | undefined, private readonly list: () => Iterable<string>) {
+    super();
+  }
+  override get(key: string): V | undefined { return this.own.get(key) ?? this.find(key); }
+  override has(key: string): boolean { return this.own.has(key) || this.find(key) !== undefined; }
+  override set(key: string, value: V): this { this.own.set(key, value); return this; }
+  override delete(key: string): boolean { return this.own.delete(key); }
+  override get size(): number {
+    let n = 0;
+    for (const keys = this.keys(); !keys.next().done;) n++;
+    return n;
+  }
+  override *keys(): MapIterator<string> {
+    yield* this.own.keys();
+    for (const key of this.list()) if (!this.own.has(key)) yield key;
+  }
+  override *values(): MapIterator<V> { for (const key of this.keys()) yield this.get(key)!; }
+  override *entries(): MapIterator<[string, V]> { for (const key of this.keys()) yield [key, this.get(key)!]; }
+  override [Symbol.iterator](): MapIterator<[string, V]> { return this.entries(); }
+  override forEach(callback: (value: V, key: string, map: Map<string, V>) => void): void {
+    for (const [key, value] of this.entries()) callback(value, key, this);
+  }
+}
+
+/** A file's values set one by one, as a JSON file's are, kept as a layer
+ *  in its place among the lazy files' (see layered) */
+interface SetLayer<V> extends Layer<V> { map: Map<string, V> }
+
+/**
+ * The view layered() gives: what's set on it goes into a layer after the
+ * files read so far, so its keys are listed in the files' order, as a
+ * Map's would be, while a value set is found before a lazy file's, as a
+ * Map's set replaces what it had.
+ */
+class LayeredMap<V> extends LazyMap<V> {
+  private readonly sets: Map<string, V>[];
+  constructor(private readonly layers: Layer<V>[]) {
+    const sets: Map<string, V>[] = [];
+    super(key => {
+      for (const map of sets) {
+        const value = map.get(key);
+        if (value !== undefined) return value;
+      }
+      for (const layer of layers) {
+        if ('map' in layer) continue;
+        const value = layer.find(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    }, function* () {
+      const seen = new Set<string>();
+      for (const [i, layer] of layers.entries()) {
+        for (const key of layer.list()) {
+          if (i > 0 && (seen.has(key) || layers.slice(0, i).some(earlier => earlier.find(key) !== undefined))) continue;
+          if (layers.length > 1) seen.add(key);
+          yield key;
+        }
+      }
+    });
+    this.sets = sets;
+  }
+  override set(key: string, value: V): this {
+    const had = this.sets.find(map => map.has(key));
+    if (had) { had.set(key, value); return this; }
+    let last = this.layers.at(-1) as SetLayer<V> | undefined;
+    if (!last || !('map' in last)) {
+      const map = new Map<string, V>();
+      last = { map, find: key => map.get(key), list: () => map.keys() };
+      this.layers.push(last);
+      this.sets.push(map);
+    }
+    last.map.set(key, value);
+    return this;
+  }
+  override delete(key: string): boolean {
+    let deleted = false;
+    for (const map of this.sets) deleted = map.delete(key) || deleted;
+    return deleted;
+  }
+}
+
+/** Whether plain tables are read lazily, as they are but in a test that
+ *  checks the lazy reader against the eager one (see readTablesEagerly) */
+let lazyTables = true;
+
+/** For a test: read every table eagerly, as tableEntries does, or not */
+export function readTablesEagerly(eager: boolean): void {
+  lazyTables = !eager;
+}
+
+/** A CSV or TSV table read lazily (see lazyTable): its columns' keys, for
+ *  a values file line's defaults */
+export interface LazyTable { columns: Set<string> }
+
+/**
+ * A plain table's values, read as tableEntries reads them, but found only
+ * as they're asked for, from its parsed rows, which hold its text in a few
+ * bytes a cell (see LazyMap); or undefined where the table isn't plain, so
+ * tableEntries reads it. Plain: its first row names its columns, each a
+ * name of its own that no layout tableEntries knows, as an interval's
+ * span, a Stata matrix's or modelsummary's, makes special, and each row
+ * after it has a key of its own, without a dot, in its first column, none
+ * a statistic's name, as a transposed table's are.
+ */
+function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Set<number>>, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | undefined {
+  if (headerRow !== undefined && headerRow !== 0 || parsed.length < 2) return undefined;
+  const header = parsed[0];
+  // The first row is the header where two of its cells have something in
+  // them (see detectedHeader)
+  if (headerRow === undefined && header.filter(cell => cell.trim()).length < 2) return undefined;
+  const names = header.slice(1).map((cell, i) => cell.trim() || String(i + 1));
+  const colKeys = names.map(keyName);
+  if (new Set(colKeys).size !== colKeys.length || !colKeys.length) return undefined;
+  const filled = header.slice(1).map(cell => cell.trim()).filter(Boolean);
+  if (filled.length && filled.every(name => name.includes(':'))) return undefined;
+  if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return undefined;
+  if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return undefined;
+  for (const name of names) {
+    const field = fieldName(keyName(name));
+    if (field.interval || field.words.at(-1) === 'conf' || field.words.join(' ') === 'interval') return undefined;
+  }
+  const rowKeys: string[] = [''];
+  const rowIndex = new Map<string, number>();
+  const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
+  for (let r = 1; r < parsed.length; r++) {
+    const text = parsed[r][0]?.trim() ?? '';
+    const key = keyName(text);
+    if (!text || key.includes('.') || rowIndex.has(key) || stata.test(text) || isEstimateName(text)) return undefined;
+    rowIndex.set(key, r);
+    rowKeys.push(key);
+  }
+  const colIndex = new Map(colKeys.map((key, i) => [key, i + 1]));
+  const single = colKeys.length === 1;
+  const values = new Map<number, Value>();
+  // The widest row's, as a ragged row may run past the header, so two
+  // cells never share a place in the caches
+  let width = 0;
+  for (const row of parsed) width = Math.max(width, row.length);
+  const valueAt = (r: number, c: number): Value => {
+    const at = r * width + c;
+    let value = values.get(at);
+    if (!value) {
+      const cell = parsed[r][c];
+      value = cell === undefined ? { kind: 'missing' } : forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
+      values.set(at, value);
+    }
+    return value;
+  };
+  // Each field once, as the eager reader's are one object each
+  const leaves = new Map<number, FlatField>();
+  const leaf = (r: number, c: number): FlatField => {
+    const at = r * width + c;
+    let field = leaves.get(at);
+    if (!field) leaves.set(at, field = { value: valueAt(r, c), line: lines[r], parent: rowKeys[r], name: colKeys[c - 1] });
+    return field;
+  };
+  const shorthand = new Map<number, FlatField>();
+  const flatValues = new LazyMap<FlatField>(key => {
+    const r = rowIndex.get(key);
+    if (r !== undefined) {
+      if (!single) return undefined;
+      let field = shorthand.get(r);
+      if (!field) shorthand.set(r, field = { value: valueAt(r, 1), line: lines[r] });
+      return field;
+    }
+    const dot = key.indexOf('.');
+    if (dot < 0) return undefined;
+    const row = rowIndex.get(key.slice(0, dot));
+    const c = colIndex.get(key.slice(dot + 1));
+    return row === undefined || c === undefined ? undefined : leaf(row, c);
+  }, function* () {
+    for (let r = 1; r < rowKeys.length; r++) {
+      if (single) yield rowKeys[r];
+      for (const col of colKeys) yield rowKeys[r] + '.' + col;
+    }
+  });
+  const rowCache = new Map<number, ValueRow>();
+  const flatRows = new LazyMap<ValueRow>(key => {
+    const r = rowIndex.get(key);
+    if (r === undefined) return undefined;
+    let row = rowCache.get(r);
+    if (!row) {
+      const fields = new Map<string, Field>();
+      for (let c = 1; c <= colKeys.length; c++) fields.set(colKeys[c - 1], { value: valueAt(r, c), line: lines[r] });
+      rowCache.set(r, row = { fields, line: lines[r] });
+    }
+    return row;
+  }, () => rowKeys.slice(1));
+  // Every cell by its address, the header's and the key column's too
+  const cellFields = new Map<number, Field>();
+  const cells = new LazyMap<Field>(address => {
+    const match = /^([A-Z]+)([1-9]\d*)$/.exec(address);
+    if (!match) return undefined;
+    let c = 0;
+    for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
+    c--;
+    const r = Number(match[2]) - 1;
+    if (r >= parsed.length || parsed[r][c] === undefined) return undefined;
+    const at = r * width + c;
+    let field = cellFields.get(at);
+    if (!field) cellFields.set(at, field = { value: valueAt(r, c), line: lines[r] });
+    return field;
+  }, function* () {
+    for (let r = 0; r < parsed.length; r++) for (let c = 0; c < parsed[r].length; c++) yield columnLetters(c) + (r + 1);
+  });
+  // Its columns' names, for a missing key's warning (see missingHint)
+  const headers: HeaderName[] = [];
+  if (headerRow === undefined) {
+    const data = colKeys.length === 1 && plainValue(header[1]?.trim() ?? '').kind === 'number';
+    const row = rowKeys[1];
+    header.forEach((cell, c) => {
+      const name = cell.trim();
+      if (name) headers.push({ name: keyName(name), data, row, ...(c === 0 ? { keys: true as const } : {}) });
+    });
+  }
+  return { values: flatValues, lists: new Map(), rows: flatRows, warnings: [], cells, headers, lazy: { columns: new Set(colKeys) } };
+}
+
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
   const forced = new Map<number, Set<number>>();
   let truncated = false;
@@ -1845,13 +2165,20 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     },
     truncate: { cells: MAX_TABLE_VALUES, truncated: () => { truncated = true; } },
   });
-  const rows = new Map<number, TableRow>();
-  const cells = new Map<string, Field>();
   // The line each row starts on: one per row before it, and one per line
   // end inside its cells, which only a quoted cell holds
-  let line = 0;
+  const lines = new Int32Array(parsed.length);
+  for (let r = 1; r < parsed.length; r++) lines[r] = lines[r - 1] + 1 + lineEndsIn(parsed[r - 1]);
+  // A plain table, found only as asked for
+  const lazy = lazyTables ? lazyTable(parsed, lines, forced, headerRow) : undefined;
+  if (lazy) {
+    if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows were read.');
+    return lazy;
+  }
+  const rows = new Map<number, TableRow>();
+  const cells = new Map<string, Field>();
   for (let r = 0; r < parsed.length; r++) {
-    if (r > 0) line += 1 + lineEndsIn(parsed[r - 1]);
+    const line = lines[r];
     const row: TableRow = { line, cells: new Map() };
     parsed[r].forEach((cell, c) => {
       const value: Value = forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());

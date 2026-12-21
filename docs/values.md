@@ -388,5 +388,6 @@ A section included from another file uses the `values:` of the parent that inclu
 - A values file can be up to 16 MB.
 - Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
 - A CSV, TSV or Stata file is read up to 1,000,000 cells, and a workbook up to 1,000,000 cells in all. Past that, the rows that fit are read, with a warning, and the rest aren't. Each table gives up to 1,000,000 values by row and column.
+- A plain CSV or TSV table, its first row its columns' names and each row after it a key of its own in its first column, is kept as its text and read only where a shortcode, a completion or a check asks, so a 1,000,000-cell file takes about as much memory as `read.csv` takes in R. `bun scripts/values-memory-bench.ts` measures it. Other tables, and workbooks and Stata files, are read in full.
 - On Windows, a file on another computer's network share isn't read, as with [embedded tables](embedded-tables.md).
 - The editor's warnings for a file outside the workspace update on your next edit. Hover and completion always read the file as it is.
