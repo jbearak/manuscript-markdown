@@ -335,7 +335,7 @@ export function valueTable(data: Uint8Array, limit: number): { names: string[]; 
  * reads them, numbers and strings, so a large data set's cells need no
  * objects each until a shortcode asks for one (see values.ts's lazyTable)
  */
-export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; text(r: number, c: number): string; whole(r: number, c: number): number | undefined; same(a: number, b: number, c: number): boolean | undefined; truncated: boolean } {
+export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; text(r: number, c: number): string; whole(r: number, c: number): number | undefined; same(a: number, b: number, c: number): boolean | undefined; number(r: number, c: number): number | undefined; truncated: boolean } {
   const { variables, valueLabelTables, truncated, length, at } = columnTable(data, limit);
   // Each variable's digits an integer its format shows as String writes it
   // may have (see wholeDigits), 0 for a labelled one's
@@ -379,6 +379,15 @@ export function lazyValueTable(data: Uint8Array, limit: number): { names: string
       if (typeof x !== 'number' || typeof y !== 'number' || valueLabelTables[c] || /^%-?t/i.test(variables[c].format)) return undefined;
       if (isMissing(x) || isMissing(y) || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
       return x === y;
+    },
+    // A cell's number where its value is a number compared by it, as
+    // values.ts's sameValue compares two whose excel.raw both have, as
+    // same reads them, told without formatting it; else undefined, as of
+    // a labelled variable, a date's or a missing value
+    number(r, c) {
+      const x = at(r, c);
+      if (typeof x !== 'number' || valueLabelTables[c] || /^%-?t/i.test(variables[c].format) || isMissing(x) || !Number.isFinite(x)) return undefined;
+      return x;
     },
     truncated: truncated ?? false,
   };

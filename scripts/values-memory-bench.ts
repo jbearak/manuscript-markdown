@@ -187,6 +187,27 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   if (knitr) runs.push(['CSV, two tables of 1M cells, shared ids, columns apart, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c("' + files.join('", "') + '"), read.csv); cat(knitr::knit(text = "Result `r tail(x[[2]]$d9, 1)`", quiet = TRUE))']]);
   runs.push(['CSV, two identical tables of 1M cells', ['bun', cli, doc('twice.md', '[' + files[0] + ', ' + csv('baseline-copy.csv', first) + ']', 'Result {{< var r99998.c8 >}}.'), '--to', 'md', '--force']]);
 }
+// Two waves of one study, 100k ids and nine measures each, eight of them
+// named alike, as a baseline's and a follow-up's: listed together, their
+// values the same or a seventh of them changed, or the second with
+// prefix=w2, as CSV and as data sets
+{
+  const ids = Array.from({ length: 100_000 }, (_, r) => 'p' + (r + 1));
+  const names = ['X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7', 'X8'];
+  const wave = (last: string, changed: boolean) => ({ names: ['id', ...names, last], keys: ids, columns: [...names, last].map((_, c) => ids.map((_, r) => (r + 1) % 100 + (changed && c < 3 && r % 7 === 6 ? 1 : 0))) });
+  const asDta = (name: string, data: ReturnType<typeof wave>) => write(name, writeDta({ variables: [{ name: 'id', values: data.keys }, ...data.columns.map((values, c) => ({ name: data.names[c + 1], values, format: '%10.0g' }))], timestamp: '01 Jan 2026 00:00' }));
+  for (const kind of ['csv', 'dta'] as const) {
+    const [pre, post, changed] = kind === 'csv'
+      ? [csv('pre.csv', wave('pre', false)), csv('post.csv', wave('post', false)), csv('post-changed.csv', wave('post', true))]
+      : [asDta('pre.dta', wave('pre', false)), asDta('post.dta', wave('post', false)), asDta('post-changed.dta', wave('post', true))];
+    const label = (kind === 'csv' ? 'CSV' : '.dta') + ', two waves of 100k ids, eight measures named alike';
+    const reader = kind === 'csv' ? 'read.csv' : 'haven::read_dta';
+    for (const [suffix, second, listed, key] of [['', post, post, 'p99999.post'], [', a seventh of three changed', changed, changed, 'p99999.post'], [', the second prefix=w2', post, post + ' prefix=w2', 'w2.p99999.post']]) {
+      runs.push([label + suffix, ['bun', cli, doc('waves-' + kind + suffix.replace(/\W+/g, '-') + '.md', '[' + pre + ', ' + listed + ']', 'Result {{< var ' + key + ' >}}.'), '--to', 'md', '--force']]);
+      if (knitr) runs.push([label + suffix + ', knitr ' + reader, ['Rscript', '-e', 'x <- lapply(c("' + pre + '", "' + second + '"), ' + reader + '); cat(knitr::knit(text = "Result `r tail(x[[2]]$post, 1)`", quiet = TRUE))']]);
+    }
+  }
+}
 // A narrow table, an id and one value, of 500k rows, as a lookup of each
 // participant's score
 {

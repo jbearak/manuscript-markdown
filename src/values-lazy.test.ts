@@ -1168,6 +1168,106 @@ describe('a document\'s values from files that give the same rows', () => {
   });
 });
 
+/** A wave of a study's measures, its rows the ids k0 to k5, some missing:
+ *  a CSV, its cells plain, quoted, Excel's ="..." or with spaces, or a
+ *  .dta file, its numbers in Stata's formats, labelled or missing; a key
+ *  with a dot, a key given twice, a heading given twice or an interval's
+ *  nameless bound now and then, each of which the merge compares by key */
+function wave(next: () => number, names: string[], dta: boolean): string | Uint8Array {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const keys: string[] = [];
+  for (let k = 0; k < 6; k++) if (next() < 0.8) keys.push(next() < 0.04 ? 'k' + k + '.v' : 'k' + k);
+  if (keys.length && next() < 0.06) keys.push(pick(keys));
+  const headings = [...names];
+  if (headings.length > 1 && next() < 0.08) headings.push(headings[0]);
+  if (dta) {
+    const variables: Parameters<typeof writeDta>[0]['variables'][number][] = [{ name: 'id', values: keys }];
+    for (const name of new Set(headings)) {
+      if (next() < 0.2) variables.push({ name, values: keys.map(() => pick(['1', '2', ' 1', 'abc', ''])) });
+      else variables.push({
+        name,
+        values: keys.map(() => pick([0, 1, 1, 2, -2.25, 1250, null, MISSING['.'], MISSING['.b']])) as never,
+        format: pick(['%9.2f', '%10.0g', '%9.0fc', '%8.0g', '%9.0g', '%td']),
+        ...(next() < 0.15 ? { valueLabels: 'vals' } : {}),
+      });
+    }
+    return writeDta({ variables, valueLabels: { vals: new Map<number, string>([[1, 'yes'], [0, 'no']]) }, timestamp: '01 Jan 2026 00:00' });
+  }
+  const interval = next() < 0.06;
+  const lines = [['id', ...headings, ...(interval ? ['95% CI', ''] : [])].join(',')];
+  for (const key of keys) lines.push([key, ...headings.map(() => pick(['1', '1', '2', '1.0', ' 1 ', '"1"', '="1"', '', 'abc', '"x,y"', '\u00a01', 'caf\u00e9', '"a""b"'])), ...(interval ? ['0.5', '1.5'] : [])].join(','));
+  return lines.join('\n') + '\n';
+}
+
+describe('a document\'s values from waves of one study, compared by row and column', () => {
+  test('agree with the eager reader\'s in every value, row, warning and conflict, in order, by cells and not', () => {
+    const next = random(20261225);
+    const counts = { sameByCells: 0, differByCells: 0, rowByCells: 0, dtaByCells: 0, mixedByCells: 0, threeByCells: 0, byKey: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const n = next() < 0.3 ? 3 : 2;
+      const files: Record<string, string | Uint8Array> = {};
+      const listed: string[] = [];
+      for (let f = 0; f < n; f++) {
+        const dta = next() < 0.35;
+        const name = 'w' + f + (dta ? '.dta' : '.csv');
+        files['/p/' + name] = wave(next, next() < 0.15 ? ['v'] : someOf(next, ['c0', 'c1', 'c2', 'c3']), dta);
+        listed.push(name + (next() < 0.06 ? pick([' prefix=m', ' prefix=k1']) : ''));
+      }
+      // An earlier wave as JSON now and then, whose values aren't compared
+      // by cells
+      if (next() < 0.06) {
+        files['/p/w0.json'] = JSON.stringify({ k1: { c1: pick([1, 2]), c2: 1 }, k2: { c0: 2 } });
+        listed[0] = 'w0.json';
+      }
+      const markdown = '---\nvalues: [' + listed.join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => {
+        const bytes = files[file];
+        return bytes === undefined ? null : typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+      } };
+      const keys = ['k0', 'k1', 'k1.v', 'k0.c0', 'k1.c1', 'k2.c2', 'k3.c3', 'k1.v.v', 'm.k1.c1', 'k1.k1.c1', 'B2'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
+      expect({ listed, ...lazy }).toEqual({ listed, ...eager });
+      // Whether the last file's values were compared by cells: each file a
+      // table none of whose keys has a dot, with no format alias, of one
+      // prefix, the last with no conflict of its own
+      const reads = listed.map(entry => {
+        const [name, prefix] = entry.split(' ');
+        const bytes = files['/p/' + name];
+        const read = name.endsWith('.json') ? flattenJson(bytes as string) : name.endsWith('.dta') ? flattenDta(bytes as Uint8Array) : flattenTable(bytes as string, ',');
+        return { read: 'error' in read ? undefined : read, prefix: prefix ?? '' };
+      });
+      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.aliases && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
+      const given = lazy.warnings.some(warning => / is already given by /.test(warning));
+      const differs = lazy.conflicts.some(([, message]) => /^Value .* but .* so it shows/.test(message));
+      if (!byCells) {
+        if (given || differs) counts.byKey++;
+        continue;
+      }
+      if (given) counts.sameByCells++;
+      if (differs) counts.differByCells++;
+      if (lazy.conflicts.some(([, message]) => message.startsWith('Row '))) counts.rowByCells++;
+      if ((given || differs) && listed.every(name => name.endsWith('.dta'))) counts.dtaByCells++;
+      if ((given || differs) && listed.some(name => name.endsWith('.dta')) && listed.some(name => name.endsWith('.csv'))) counts.mixedByCells++;
+      if ((given || differs) && n === 3) counts.threeByCells++;
+    }
+    if (process.env.COUNTS) console.log(counts);
+    // Enough of each compared by cells, values the same and not, rows that
+    // differ, .dta files, CSV and .dta beside each other, three waves, and
+    // of those compared by key, past the bounds of the cells' comparison
+    expect(counts.sameByCells).toBeGreaterThan(430);
+    expect(counts.differByCells).toBeGreaterThan(850);
+    expect(counts.rowByCells).toBeGreaterThan(700);
+    expect(counts.dtaByCells).toBeGreaterThan(90);
+    expect(counts.mixedByCells).toBeGreaterThan(450);
+    expect(counts.threeByCells).toBeGreaterThan(270);
+    expect(counts.byKey).toBeGreaterThan(850);
+  }, 240_000);
+});
+
 // A lazy table's text kept as its cells' places (see scanCsv), against
 // parseCsv, the eager reader's, which it must agree with in every cell,
 // forced cell, line and row kept, on texts of quoted cells, "" escapes,

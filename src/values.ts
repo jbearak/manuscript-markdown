@@ -448,8 +448,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   const seenFiles = new Map<string, Map<string, string>>();
   // Each file read so far, whose rows a later file's are compared with
   const rowFiles: RowFile[] = [];
-  // The first part of every key the files read so far give (see LazyTable)
-  const tops = new Set<string>();
+  // Whether a file read so far gives a key of a first part (see
+  // LazyTable), each file asked, as a lazy table tells it of its rows'
+  // keys without a string each
+  const earlierTops: ((top: string) => boolean)[] = [];
   const addValue = (key: string, field: Field, file: string) => {
     set.values.set(key, field.value);
     set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
@@ -568,7 +570,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     let meets = !!loaded.length;
     if (ownTops && meets) {
       meets = false;
-      for (const top of ownTops()) if (tops.has(top)) { meets = true; break; }
+      for (const top of ownTops()) if (earlierTops.some(has => has(top))) { meets = true; break; }
     }
     const mine: RowFile = { file: absolute, prefix, rows: read.rows, ...(read.lazy ? { lazy: read.lazy } : {}) };
     for (const key of read.lazy && !meets ? [] : read.rows.keys()) {
@@ -651,15 +653,73 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Its keys' first parts, which a later file's are looked for in, as
     // none are after the last
     if (index < files.length - 1) {
-      if (ownTops) for (const top of ownTops()) tops.add(top);
-      else for (const map of [read.values, read.lists, read.rows]) for (const key of map.keys()) tops.add(firstPart(prefix + key));
+      if (lazy && file.prefix) {
+        const own = firstPart(file.prefix);
+        earlierTops.push(top => top === own);
+      } else if (lazy?.hasTop) earlierTops.push(top => lazy.hasTop!(top));
+      else {
+        // Made once, of a lazy file that lists them, the first time a later
+        // file's are looked for, or of an eager file's keys
+        let own: Set<string> | undefined;
+        const made = () => {
+          if (lazy) return new Set(lazy.tops());
+          const set = new Set<string>();
+          for (const map of [read.values, read.lists, read.rows]) for (const key of map.keys()) set.add(firstPart(prefix + key));
+          return set;
+        };
+        if (!lazy) own = made();
+        earlierTops.push(top => (own ??= made()).has(top));
+      }
     }
     // Its values an earlier file gives alike, of which the first
     // MAX_REPEAT_WARNINGS are warned of each
     let given = 0;
     // And those it gives differently, each of which shows its shortcode
     let differ = 0;
-    for (const key of read.lazy && !earlierFiles ? [] : read.values.keys()) {
+    // A table's and every earlier file's, tables of its prefix none of
+    // whose rows' keys has a dot, as two waves of one study's ids are,
+    // compared by row and column, in its keys' order, as below, without a
+    // key made but for a warning or a value but where it differs
+    const view = read.lazy?.view;
+    const earlier = rowFiles.slice(0, -1);
+    const byCells = !!view && earlierFiles && !view.aliases && !read.conflicts?.size
+      && earlier.every(other => other.prefix === prefix && other.lazy?.view && !other.lazy.view.aliases);
+    if (byCells) {
+      const views = earlier.map(other => other.lazy!.view!);
+      // Each earlier table's column of each of this one's keys, by column
+      const columnsIn = views.map(other => view.names.map(name => other.column.get(name) ?? -1));
+      const rowsIn = new Int32Array(views.length);
+      for (const r of view.order) {
+        const row = view.key(r);
+        let any = false;
+        for (let i = 0; i < views.length; i++) {
+          rowsIn[i] = views[i].row(row) ?? -1;
+          if (rowsIn[i] >= 0) any = true;
+        }
+        if (!any) continue;
+        // A one-column table's row's key alone, then each column's key,
+        // each the first earlier file's that gives it
+        for (let c = view.single ? 0 : 1; c <= view.names.length; c++) {
+          if (c > 0 && view.firstCol[c] !== c) continue;
+          let i = 0;
+          while (i < views.length && !(rowsIn[i] >= 0 && (c === 0 ? views[i].single : columnsIn[i][c - 1] >= 0))) i++;
+          if (i === views.length) continue;
+          const had = views[i], ra = rowsIn[i], ca = c === 0 ? 1 : columnsIn[i][c - 1], cb = c || 1;
+          const same = sameCell(had, ra, ca, view, r, cb);
+          if (same && ++given > MAX_REPEAT_WARNINGS) continue;
+          const key = prefix + row + (c ? '.' + view.names[c - 1] : '');
+          if (same) {
+            set.warnings.push('Value `' + key + '` in ' + file.path + ' is already given by ' + earlier[i].file + ', which is used.');
+            continue;
+          }
+          if (set.conflicts.has(key)) continue;
+          const message = 'Value `' + key + '` is ' + shownText(had.value(ra, ca)) + ' in ' + earlier[i].file + ' but ' + shownText(view.value(r, cb)) + ' in ' + file.path + ', so it shows its shortcode. Give one file a prefix=.';
+          set.conflicts.set(key, message);
+          if (++differ <= MAX_REPEAT_WARNINGS) set.warnings.push(message);
+        }
+      }
+    }
+    for (const key of read.lazy && (!earlierFiles || byCells) ? [] : read.values.keys()) {
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
       // A lazy file's value, and the earlier file's, made for the
@@ -1152,6 +1212,10 @@ function cellsMeet(a: CellFile, b: CellFile): boolean {
   // looked for, as a large table's are many
   const x = a.prefix.toLowerCase(), y = b.prefix.toLowerCase();
   if (!x.startsWith(y) && !y.startsWith(x)) return false;
+  // Nor where the one of the shorter prefix is a table's addresses, none
+  // of which has the dot the rest of the longer has, as none's beside
+  // prefix=w2's
+  if (x !== y && (x.length < y.length ? a : b).cells instanceof AddressMap) return false;
   const [listed, other] = a.cells instanceof LazyMap ? [b, a] : [a, b];
   for (const key of listed.cells.keys()) if (cellKeyOf(other, (listed.prefix + key).toLowerCase()) !== undefined) return true;
   return false;
@@ -1251,6 +1315,14 @@ function rowConflict(earlier: RowFile[], file: RowFile, full: string): string | 
   const at = earlier.findIndex(other => givesRow(other, full));
   const first = earlier[at];
   if (first.file === file.file) return undefined;
+  // Two tables' keyed rows compared by their cells, where no later file
+  // gives the row too, as two waves of one study's ids' are, without a
+  // row's fields made of either
+  const a = first.lazy?.view, b = file.lazy?.view;
+  if (a && b && !a.aliases && !b.aliases && a.names.length && b.names.length && !earlier.slice(at + 1).some(other => other.file !== first.file && givesRow(other, full))) {
+    const ra = a.row(full.slice(first.prefix.length)), rb = b.row(full.slice(file.prefix.length));
+    if (ra !== undefined && rb !== undefined) return viewsDisagree(a, ra, b, rb) ? first.file : undefined;
+  }
   const firsts = rowToCompare(first, full);
   const row = rowToCompare(file, full);
   if (firsts.column || row.column) return undefined;
@@ -1270,6 +1342,23 @@ function rowConflict(earlier: RowFile[], file: RowFile, full: string): string | 
   }
   const differs = disagreement(all, row.fields);
   return differs === undefined ? undefined : added?.get(differs) ?? first.file;
+}
+
+/** Whether two tables' keyed rows give a field of one name with different
+ *  values, as disagreement reads their fields, by the smaller row's (see
+ *  TableView) */
+function viewsDisagree(a: TableView, ra: number, b: TableView, rb: number): boolean {
+  return a.fields.length <= b.fields.length ? fieldDiffers(a, ra, b, rb) : fieldDiffers(b, rb, a, ra);
+}
+
+/** Whether a field of the row `rs` of `small` differs from the field of
+ *  its name of the row `rl` of `large`, by small's fields */
+function fieldDiffers(small: TableView, rs: number, large: TableView, rl: number): boolean {
+  for (const c of small.fields) {
+    const other = large.column.get(small.names[c - 1]);
+    if (other !== undefined && !sameCell(small, rs, c, large, rl, other)) return true;
+  }
+  return false;
 }
 
 /** A set's map, the files' entries given eagerly, set on it, then each
@@ -2873,6 +2962,11 @@ export class LazyMap<V> extends Map<string, V> {
   }
 }
 
+/** A table's cells by their addresses alone, as `B2`, none of which has a
+ *  dot, so a file of a prefix this one's starts, as prefix=w2's beside
+ *  none, gives none of their keys (see cellsMeet) */
+class AddressMap<V> extends LazyMap<V> {}
+
 /** A file's values set one by one, as a JSON file's are, kept as a layer
  *  in its place among the lazy files' (see layered) */
 interface SetLayer<V> extends Layer<V> { map: Map<string, V> }
@@ -3038,6 +3132,11 @@ export interface LazyTable {
    *  later file's keys are found to be none of its, as a prefix= gives,
    *  without the keys themselves */
   tops(): Iterable<string>;
+  /** Whether one of its keys' first parts is `top`, told without listing
+   *  them, as a table's rows' keys are many, where the reader can tell */
+  hasTop?(top: string): boolean;
+  /** A table's rows and columns, where none of its rows' keys has a dot */
+  view?: TableView;
 }
 
 /** A key's part to its first dot */
@@ -3097,6 +3196,14 @@ interface TableGrid {
   /** Whether two rows' cells of a column give the same value, where the
    *  grid can tell without making either, else undefined */
   same?(a: number, b: number, c: number): boolean | undefined;
+  /** A cell's number where its value is a number compared by it, its
+   *  excel.raw, as a .dta file's, told without making the value (see
+   *  sameCell) */
+  number?(r: number, c: number): number | undefined;
+  /** Whether a cell's value is plainValue's of its text in `source`,
+   *  trimmed, as written, as a CSV's cell with no quote and not Excel's
+   *  ="..." (see sameCell) */
+  plain?(r: number, c: number): boolean;
   /** A field's more, as a .dta cell's address and whether it's a date */
   extra?(r: number, c: number): { cell?: string; date?: boolean };
   /** The row whose cells are A1, B1 and on: a CSV's first, a .dta
@@ -3125,6 +3232,69 @@ function isAsciiSpace(code: number): boolean {
   return code === 32 || code >= 9 && code <= 13;
 }
 
+/** Whether two CSV cells whose values are plainValue's of their texts as
+ *  written (see TableGrid.plain) give the same value: their texts trimmed
+ *  the same, compared in place; or undefined where either starts or ends
+ *  in a character past ASCII, which may be a space trim() takes */
+function samePlainText(a: Pick<CsvCells, 'source' | 'start' | 'end'>, ra: number, ca: number, b: Pick<CsvCells, 'source' | 'start' | 'end'>, rb: number, cb: number): boolean | undefined {
+  const x = a.source, y = b.source;
+  let i = a.start(ra, ca), iEnd = a.end(ra, ca), j = b.start(rb, cb), jEnd = b.end(rb, cb);
+  while (i < iEnd && isAsciiSpace(x.charCodeAt(i))) i++;
+  while (iEnd > i && isAsciiSpace(x.charCodeAt(iEnd - 1))) iEnd--;
+  while (j < jEnd && isAsciiSpace(y.charCodeAt(j))) j++;
+  while (jEnd > j && isAsciiSpace(y.charCodeAt(jEnd - 1))) jEnd--;
+  if (i < iEnd && (x.charCodeAt(i) > 127 || x.charCodeAt(iEnd - 1) > 127)) return undefined;
+  if (j < jEnd && (y.charCodeAt(j) > 127 || y.charCodeAt(jEnd - 1) > 127)) return undefined;
+  if (iEnd - i !== jEnd - j) return false;
+  for (let k = 0; k < iEnd - i; k++) if (x.charCodeAt(i + k) !== y.charCodeAt(j + k)) return false;
+  return true;
+}
+
+/**
+ * A lazily read table's keyed rows and columns, where none of its rows'
+ * keys has a dot (see LazyTable.split), by which a later file's values
+ * and rows are compared with an earlier one's by row and column, without
+ * a key or a value made for each (see sameCell)
+ */
+interface TableView {
+  grid: TableGrid;
+  /** Each key's first row, in order */
+  order: Int32Array;
+  key(r: number): string;
+  /** A key's first row */
+  row(key: string): number | undefined;
+  /** Each column's key, by column from 1 */
+  names: string[];
+  /** A column's first column of its key, a heading given twice's later
+   *  columns their first's */
+  firstCol: number[];
+  /** Its first column of each key, by the key, and those columns in order,
+   *  a row's fields */
+  column: Map<string, number>;
+  fields: number[];
+  single: boolean;
+  /** Whether it has a format alias, as a nameless interval bound's, whose
+   *  keys and fields the view doesn't give, so it isn't compared so */
+  aliases: boolean;
+  /** A cell's value, made for one comparison where it isn't kept */
+  value(r: number, c: number): Value;
+}
+
+/** Whether two tables' cells give the same value, as sameValue tells,
+ *  but without making either value where their grids can tell: two
+ *  numbers compared by their raw values, as a .dta file's, or two plain
+ *  CSV cells by their texts */
+function sameCell(a: TableView, ra: number, ca: number, b: TableView, rb: number, cb: number): boolean {
+  const x = a.grid.number?.(ra, ca);
+  const y = x === undefined ? undefined : b.grid.number?.(rb, cb);
+  if (x !== undefined && y !== undefined) return x === y;
+  if (a.grid.source && b.grid.source && a.grid.plain?.(ra, ca) && b.grid.plain?.(rb, cb)) {
+    const same = samePlainText(a.grid.source, ra, ca, b.grid.source, rb, cb);
+    if (same !== undefined) return same;
+  }
+  return sameValue(a.value(ra, ca), b.value(rb, cb));
+}
+
 /** A CSV's cells, kept as their places in its text, as a TableGrid, each
  *  cell's text made as it's asked for: its `forced` cells, Excel's ="..."
  *  text, as strings */
@@ -3132,6 +3302,11 @@ function csvGrid(cells: CsvCells, forced: Map<number, Set<number>>): TableGrid {
   let stride = 0;
   for (let r = 0; r < cells.length; r++) stride = Math.max(stride, cells.width(r));
   const has = (r: number, c: number) => c < cells.width(r);
+  const plain = (r: number, c: number) => {
+    if (!has(r, c) || forced.get(r)?.has(c)) return false;
+    for (let k = cells.start(r, c), end = cells.end(r, c); k < end; k++) if (cells.source.charCodeAt(k) === 34) return false;
+    return true;
+  };
   return {
     length: cells.length,
     blankName: c => String(c),
@@ -3146,25 +3321,12 @@ function csvGrid(cells: CsvCells, forced: Map<number, Set<number>>): TableGrid {
     },
     same(a, b, c) {
       // Two cells' texts, trimmed, as plainValue reads them, compared in
-      // place where neither has a quote, which reads as written, a space
-      // that isn't ASCII's, which trim() takes too, or Excel's ="...", as
-      // a cell of a long table's rows of one key is compared with its
-      // first's without a value made of each
-      if (!has(a, c) || !has(b, c) || forced.get(a)?.has(c) || forced.get(b)?.has(c)) return undefined;
-      const text = cells.source;
-      let x = cells.start(a, c), xEnd = cells.end(a, c), y = cells.start(b, c), yEnd = cells.end(b, c);
-      for (let k = x; k < xEnd; k++) if (text.charCodeAt(k) === 34) return undefined;
-      for (let k = y; k < yEnd; k++) if (text.charCodeAt(k) === 34) return undefined;
-      while (x < xEnd && isAsciiSpace(text.charCodeAt(x))) x++;
-      while (xEnd > x && isAsciiSpace(text.charCodeAt(xEnd - 1))) xEnd--;
-      while (y < yEnd && isAsciiSpace(text.charCodeAt(y))) y++;
-      while (yEnd > y && isAsciiSpace(text.charCodeAt(yEnd - 1))) yEnd--;
-      if (x < xEnd && (text.charCodeAt(x) > 127 || text.charCodeAt(xEnd - 1) > 127)) return undefined;
-      if (y < yEnd && (text.charCodeAt(y) > 127 || text.charCodeAt(yEnd - 1) > 127)) return undefined;
-      if (xEnd - x !== yEnd - y) return false;
-      for (let k = 0; k < xEnd - x; k++) if (text.charCodeAt(x + k) !== text.charCodeAt(y + k)) return false;
-      return true;
+      // place where neither has a quote, which reads as written, or is
+      // Excel's ="...", as a cell of a long table's rows of one key is
+      // compared with its first's without a value made of each
+      return plain(a, c) && plain(b, c) ? samePlainText(cells, a, c, cells, b, c) : undefined;
     },
+    plain,
     line: r => cells.lines[r],
     firstCellRow: 0,
     source: cells,
@@ -3470,7 +3632,7 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
  *  none */
 function cellsOnly(grid: TableGrid): FlatValues & { lazy: LazyTable } {
   const fields = new Map<number, Field>();
-  const cells = new LazyMap<Field>(address => {
+  const cells = new AddressMap<Field>(address => {
     const at = cellAt(address, grid);
     if (at < 0) return undefined;
     let field = fields.get(at);
@@ -4084,7 +4246,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     }
   };
   // Every cell by its address, the header's and the key column's too
-  const cells = new LazyMap<Field>(address => {
+  const cells = new AddressMap<Field>(address => {
     const at = cellAt(address, grid);
     return at < 0 ? undefined : cellField(Math.floor(at / grid.stride), at % grid.stride);
   }, () => cellAddresses(grid));
@@ -4123,10 +4285,19 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     }
     return names;
   };
+  // Whether one of its keys' first parts is `top` (see LazyTable.hasTop):
+  // a row's key, where none has a dot, else the first part of one, those
+  // made once, or a column row's
+  let dottedTops: Set<string> | undefined, columnTops: Set<string> | undefined;
+  const hasTop = (top: string) => {
+    if (dotted ? (dottedTops ??= new Set(Array.from(order, r => firstPart(keys.key(r))))).has(top) : rowIndex.get(top) !== undefined) return true;
+    return columnRows.size > 0 && (columnTops ??= new Set([...columnRows.keys()].map(firstPart))).has(top);
+  };
   const flat: FlatValues & { lazy: LazyTable } = { values: flatValues, lists: new Map(), rows: flatRows, warnings: [], cells, headers, lazy: { get columns() { return columns ??= fieldNamesOf(); }, peekRow, peekValue, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), ...(aliasCol.size ? { alias: isAlias, valueKeys: () => valueKeys(false) } : {}), *tops() {
     for (const r of order) yield firstPart(keys.key(r));
     for (const key of columnRows.keys()) yield firstPart(key);
-  } } };
+  }, hasTop, ...(dotted ? {} : { view: { grid, order, key: keys.key, row: key => rowIndex.get(key), names: colKeys, firstCol, column: colIndex, fields: [...colIndex.values()], single, aliases: aliasCol.size > 0 || beyond >= 0,
+    value: (r, c) => values.get(r * width + c) ?? grid.value(r, c) } satisfies TableView }) } };
   const keyedRows = () => {
     let n = 0;
     for (let r = top + 1; r < grid.length; r++) if (keys.keyed(r)) n++;
@@ -4772,6 +4943,7 @@ function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>)
     extra: (r, c) => (r === 0 || c >= width ? {} : { cell: columnLetters(c) + r, ...(cell(r, c).date ? { date: true } : {}) }),
     whole: (r, c) => (r === 0 || c >= width ? undefined : read.whole(r - 1, c)),
     same: (a, b, c) => (a === 0 || b === 0 || c >= width ? undefined : read.same(a - 1, b - 1, c)),
+    number: (r, c) => (r === 0 || c >= width ? undefined : read.number(r - 1, c)),
     firstCellRow: 1,
   };
 }
