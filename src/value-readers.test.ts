@@ -140,7 +140,8 @@ describe('flattenTable', () => {
     expect(huge.warnings).toEqual(['huge.csv: The table has more than 1000000 cells, so its first 500000 rows were read.']);
     expect(shownValue(huge, 'x499998.v', {})).toEqual({ text: '499998' });
     expect(shownValue(huge, 'x499999.v', {}).text).toBeUndefined();
-  });
+    // A million cells, which a CI runner reads in several seconds
+  }, 30_000);
 
   test('warns of a row key given twice', () => {
     expect(flattenTable('k,v\na,1\na,1\n', ',').warnings).toEqual(['Value `a` is given twice, at lines 2 and 3; the first is used.', 'Value `a.v` is given twice, at lines 2 and 3; the first is used.']);
