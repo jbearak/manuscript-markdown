@@ -10,6 +10,7 @@ import { readValues, shownValue } from './values';
 import { convertMdToDocx, ValueStrictError } from './md-to-docx';
 import { createMarkdownItWithPlugin } from './test-helpers';
 import { scanValues } from './lsp/crossref-language';
+import { parseCsv } from './csv-parser';
 import { findValueProblems } from './lsp/value-language';
 import { main } from './cli';
 
@@ -163,6 +164,11 @@ describe('value-strict', () => {
     expect((await exported(front + table.replace('VAR n', 'var n'), true)).text).toContain('Rates 1250');
   });
 
+  test('stops at a value within a caption\'s tracked change', async () => {
+    const table = '| a |\n| --- |\n| 1 |\n\n: Rates {~~old~>{{< VAR n >}}~~} {#tbl-rates}\n';
+    await expect(exported(front + table, true)).rejects.toThrow('lower case');
+  });
+
   test('is a frontmatter setting of true or false', () => {
     expect(readValues('---\nvalue-strict: true\n---\n', DOC, undefined).strict).toBe(true);
     expect(readValues('---\nvalue-strict: yes\n---\n', DOC, undefined).warnings).toEqual(['value-strict must be true or false.']);
@@ -189,5 +195,41 @@ describe('value-strict', () => {
       console.log = log;
       console.error = error;
     }
+  });
+});
+
+describe('review fixes', () => {
+  test('a third row of a key that differs from the second conflicts', () => {
+    const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"r": {"estimate": 1}, "r": {"lo": 0}, "r": {"lo": 9}}' }));
+    expect(set.conflicts.get('r')).toContain('lines 1 and 1');
+    // Named by the rows that differ, the second and third
+    const lines = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{\n"r": {"estimate": 1},\n"r": {"lo": 0},\n"r": {"lo": 9}\n}' }));
+    expect(lines.conflicts.get('r')).toContain('lines 3 and 4');
+  });
+
+  test('a CSV cut at its limit keeps the rows that fit, by their own width', () => {
+    let cut = false;
+    expect(parseCsv('k,v\na,1\nb,2\nc,3,4\n', ',', { truncate: { cells: 8, truncated: () => { cut = true; } } })).toEqual([['k', 'v'], ['a', '1'], ['b', '2']]);
+    expect(cut).toBe(true);
+  });
+
+  test('rows whose intervals differ conflict', () => {
+    const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"r": {"estimate": 1, "ci": [0, 2]}, "r": {"estimate": 1, "ci": [0, 9]}}' }));
+    expect(set.conflicts.has('r')).toBe(true);
+  });
+
+  test('a third file\'s row that differs from the second\'s conflicts', () => {
+    const set = readValues('---\nvalues: [a.json, b.json, c.json]\n---\n', DOC, resolver({
+      '/paper/a.json': '{"r": {"estimate": 1}}', '/paper/b.json': '{"r": {"lo": 0}}', '/paper/c.json': '{"r": {"lo": 9}}',
+    }));
+    expect(set.conflicts.get('r')).toContain('/paper/b.json and c.json');
+  });
+
+  test('a format on a key reads its row\'s conflict', () => {
+    const set = readValues('---\nvalues: [a.json, b.json]\n---\n', DOC, resolver({
+      '/paper/a.json': '{"age": {"estimate": 1, "lo": 0, "hi": 2}}', '/paper/b.json': '{"age": {"lo": 9}}',
+    }));
+    expect(shownValue(set, 'age.estimate', { format: 'est-ci' }).text).toBeUndefined();
+    expect(shownValue(set, 'age.estimate', {}).text).toBe('1');
   });
 });
