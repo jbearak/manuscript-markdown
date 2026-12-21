@@ -392,7 +392,9 @@ documents.onDidChangeContent((event) => {
 
 documents.onDidClose((event) => {
 	openDocumentVersion++;
+	// Both its sets, by whether each looked for _variables.yml (see valuesFor)
 	valueSets.delete(event.document.uri);
+	valueSets.delete(event.document.uri + '#looks');
 	const fsPath = uriToFsPath(event.document.uri);
 	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
