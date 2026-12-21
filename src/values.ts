@@ -1068,22 +1068,7 @@ interface Layer<V> { find(key: string): V | undefined; list(): Iterable<string> 
 /** A set's map, the files' entries given eagerly, set on it, then each
  *  layer's, in order, the first that gives a key (see LazyMap) */
 function layered<V>(layers: Layer<V>[]): LazyMap<V> {
-  return new LazyMap<V>(key => {
-    for (const layer of layers) {
-      const value = layer.find(key);
-      if (value !== undefined) return value;
-    }
-    return undefined;
-  }, function* () {
-    const seen = new Set<string>();
-    for (const [i, layer] of layers.entries()) {
-      for (const key of layer.list()) {
-        if (i > 0 && (seen.has(key) || layers.slice(0, i).some(earlier => earlier.find(key) !== undefined))) continue;
-        if (layers.length > 1) seen.add(key);
-        yield key;
-      }
-    }
-  });
+  return new LayeredMap(layers);
 }
 
 /** The first field two rows give with different values, or none where
@@ -1975,6 +1960,63 @@ export class LazyMap<V> extends Map<string, V> {
   }
 }
 
+/** A file's values set one by one, as a JSON file's are, kept as a layer
+ *  in its place among the lazy files' (see layered) */
+interface SetLayer<V> extends Layer<V> { map: Map<string, V> }
+
+/**
+ * The view layered() gives: what's set on it goes into a layer after the
+ * files read so far, so its keys are listed in the files' order, as a
+ * Map's would be, while a value set is found before a lazy file's, as a
+ * Map's set replaces what it had.
+ */
+class LayeredMap<V> extends LazyMap<V> {
+  private readonly sets: Map<string, V>[];
+  constructor(private readonly layers: Layer<V>[]) {
+    const sets: Map<string, V>[] = [];
+    super(key => {
+      for (const map of sets) {
+        const value = map.get(key);
+        if (value !== undefined) return value;
+      }
+      for (const layer of layers) {
+        if ('map' in layer) continue;
+        const value = layer.find(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    }, function* () {
+      const seen = new Set<string>();
+      for (const [i, layer] of layers.entries()) {
+        for (const key of layer.list()) {
+          if (i > 0 && (seen.has(key) || layers.slice(0, i).some(earlier => earlier.find(key) !== undefined))) continue;
+          if (layers.length > 1) seen.add(key);
+          yield key;
+        }
+      }
+    });
+    this.sets = sets;
+  }
+  override set(key: string, value: V): this {
+    const had = this.sets.find(map => map.has(key));
+    if (had) { had.set(key, value); return this; }
+    let last = this.layers.at(-1) as SetLayer<V> | undefined;
+    if (!last || !('map' in last)) {
+      const map = new Map<string, V>();
+      last = { map, find: key => map.get(key), list: () => map.keys() };
+      this.layers.push(last);
+      this.sets.push(map);
+    }
+    last.map.set(key, value);
+    return this;
+  }
+  override delete(key: string): boolean {
+    let deleted = false;
+    for (const map of this.sets) deleted = map.delete(key) || deleted;
+    return deleted;
+  }
+}
+
 /** Whether plain tables are read lazily, as they are but in a test that
  *  checks the lazy reader against the eager one (see readTablesEagerly) */
 let lazyTables = true;
@@ -2028,7 +2070,10 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
   const colIndex = new Map(colKeys.map((key, i) => [key, i + 1]));
   const single = colKeys.length === 1;
   const values = new Map<number, Value>();
-  const width = header.length;
+  // The widest row's, as a ragged row may run past the header, so two
+  // cells never share a place in the caches
+  let width = 0;
+  for (const row of parsed) width = Math.max(width, row.length);
   const valueAt = (r: number, c: number): Value => {
     const at = r * width + c;
     let value = values.get(at);

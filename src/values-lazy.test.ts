@@ -37,8 +37,10 @@ function table(next: () => number): string {
     let key = plain ? 'k' + r : pick(KEYS);
     if (plain && used.has(key)) key += 'z';
     used.add(key);
-    const cells = Array.from({ length: columns - (next() < 0.1 ? 1 : 0) }, () => pick(VALUES));
-    lines.push([key, ...cells].join(','));
+    // A row short of the header, or past it, as a trailing comma makes one
+    const width = columns - (next() < 0.1 ? 1 : 0) + (next() < 0.1 ? 1 + Math.floor(next() * 2) : 0);
+    const cells = Array.from({ length: width }, () => pick(VALUES));
+    lines.push([key, ...cells].join(',') + (next() < 0.05 ? ',' : ''));
   }
   return lines.join(next() < 0.5 ? '\n' : '\r\n') + (next() < 0.5 ? '\n' : '');
 }
@@ -47,6 +49,9 @@ const shown = (value: { kind: string; text?: string } | undefined) => value && v
 
 function snapshot(flat: FlatValues) {
   return {
+    // In their order too, which completions list
+    order: [...flat.values.keys()],
+    rowOrder: [...flat.rows.keys()],
     values: [...flat.values.entries()].map(([key, field]) => [key, shown(field.value), field.parent ?? '', field.name ?? '', field.line]).sort(),
     rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line])]).sort(),
     cells: [...(flat.cells ?? new Map()).entries()].map(([address, field]) => [address, shown(field.value), field.line]).sort(),
@@ -87,6 +92,8 @@ describe('the lazy reader of a plain table', () => {
 
 function setSnapshot(set: ValueSet, keys: string[]) {
   return {
+    order: [...set.values.keys()],
+    rowOrder: [...set.rows.keys()],
     values: [...set.values.entries()].map(([key, value]) => [key, shown(value)]).sort(),
     sources: [...set.sources.entries()].map(([key, source]) => [key, JSON.stringify(source)]).sort(),
     rows: [...set.rows.entries()].map(([key, row]) => [key, row.file, row.line, [...row.fields].map(([name, field]) => [name, shown(field.value)])]).sort(),
