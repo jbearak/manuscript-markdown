@@ -2310,16 +2310,21 @@ function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
       if (next() < 0.5) r++;
     }
   }
-  const columns = 1 + Math.floor(next() * 4);
-  const names = Array.from({ length: columns }, () => pick(['estimate', 'se', 'n', 'c1', 'c2', 'value', 'p.value', '95% CI', '', 'x', '2019', 'a.b']));
+  // Or a table two of whose cells give one key, as row `r0`'s column
+  // `value` and row `r0.value` alone, or row `a`'s column `b.c` and row
+  // `a.b`'s column `c`
+  const colliding = next() < 0.25;
+  const names = colliding ? pick([['value'], ['b.c', 'c'], ['b.c', 'c', 'n']]) : Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(['estimate', 'se', 'n', 'c1', 'c2', 'value', 'p.value', '95% CI', '', 'x', '2019', 'a.b', 'b', 'b.c', 'c']));
+  const columns = names.length;
+  const pairs = colliding ? ['r0', 'r0.value', 'a.b', 'a', 'x', 'k.b', 'k'].filter(() => next() < 0.7) : [];
   set(r, key, next() < 0.85 ? { t: 's', v: pick(['term', 'id', 'parm']) } : undefined);
   names.forEach((name, c) => set(r, key + 1 + c, name ? { t: 's', v: name } : undefined));
   r++;
-  const rows = 1 + Math.floor(next() * 9);
+  const rows = colliding ? pairs.length : 1 + Math.floor(next() * 9);
   const micro = next() < 0.3;
   for (let i = 0; i < rows; i++) {
     if (next() < 0.1) r++;
-    const id = micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'a.b', 'a', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
+    const id = colliding ? pairs[i] : micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'r1.value', 'a.b', 'a', 'a', 'a.b', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
     if (id) set(r, key, next() < 0.15 ? { t: 'n', v: i + 1 } : { t: 's', v: id });
     const width = columns + pick([-1, 0, 0, 0, 1]);
     for (let c = 0; c < width; c++) set(r, key + 1 + c, workbookCell(next));
@@ -2349,6 +2354,23 @@ function randomWorkbook(next: () => number): { bytes: Uint8Array; names: string[
   return { bytes: new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), names };
 }
 
+/** How many of a workbook's warnings tell of a key two rows of different
+ *  keys give, by their cells, as `Results!C3` and `Results!D5`: the first
+ *  rows of two keys, as a later row of a key gives no row of its own */
+function sheetCollisions(flat: FlatValues): number {
+  const rowOf = (cell: string) => cell.replace(/[A-Z]+(\d+)$/, '$1');
+  // Each row's key by its sheet and row, the first listed of its keys
+  const keyAt = new Map<string, string>();
+  for (const [key, row] of flat.rows) if (row.cell && !row.column && !keyAt.has(rowOf(row.cell))) keyAt.set(rowOf(row.cell), key);
+  let n = 0;
+  for (const warning of [...flat.warnings, ...(flat.conflicts ?? new Map()).values()]) {
+    const at = /^Value `[^`]*` is given twice, at (\S+) and (\S+?)[,;]/.exec(warning);
+    const a = at && keyAt.get(rowOf(at[1])), b = at && keyAt.get(rowOf(at[2]));
+    if (a && b && a !== b) n++;
+  }
+  return n;
+}
+
 /** A workbook's values read lazily and eagerly, each from its own bytes,
  *  as each read is cached by them */
 function bothWorkbooks(bytes: Uint8Array, headerRow: number | undefined) {
@@ -2363,7 +2385,7 @@ function bothWorkbooks(bytes: Uint8Array, headerRow: number | undefined) {
 describe('the lazy reader of a workbook', () => {
   test('agrees with the eager one on 2500 random workbooks, of several sheets, keys right of column A, rows given twice and titles', () => {
     const next = random(20270201);
-    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0, meets: 0 };
+    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0, meets: 0, collide: 0, collideSheets: 0 };
     for (let i = 0; i < 2500; i++) {
       const { bytes, names } = randomWorkbook(next);
       for (const headerRow of [undefined, 0, 1, 2, -2]) {
@@ -2390,6 +2412,10 @@ describe('the lazy reader of a workbook', () => {
         // name does
         const first = (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(names[0]) ? names[0] : "'" + names[0].replace(/'/g, "''") + "'") + '!';
         if ([...lazy.rows].some(([key, row]) => row.cell?.startsWith(first) && !key.startsWith(keyName(names[0]) + '.') && names.some(name => key.split('.')[0] === keyName(name)))) counts.meets++;
+        // A key two rows of different keys give, warned of by its cells
+        const collisions = sheetCollisions(lazy);
+        if (collisions) counts.collide++;
+        if (collisions > 1) counts.collideSheets++;
       }
     }
     // Enough of each kind read lazily to test it at all
@@ -2399,7 +2425,55 @@ describe('the lazy reader of a workbook', () => {
     expect(counts.sheets).toBeGreaterThan(1000);
     expect(counts.header).toBeGreaterThan(2000);
     expect(counts.meets).toBeGreaterThan(500);
+    // Keys two cells give, warned of by their cells, the first sheet's
+    // under its name and without
+    expect(counts.collide).toBeGreaterThan(500);
+    expect(counts.collideSheets).toBeGreaterThan(400);
   }, 240_000);
+});
+
+describe('a workbook of more cells than are read', () => {
+  test('is read lazily as the eager reader reads it, to its 1,000,000th cell', () => {
+    // Two sheets of a key and nine numbers a row, the second's last rows
+    // past the limit
+    const book = XLSX.utils.book_new();
+    for (const [name, rows] of [['A', 50_000], ['B', 50_500]] as const) {
+      const aoa: (string | number)[][] = [['id', ...Array.from({ length: 9 }, (_, c) => 'c' + c)]];
+      for (let r = 0; r < rows; r++) aoa.push(['r' + r, ...Array.from({ length: 9 }, (_, c) => (r + c) % 10)]);
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(aoa), name);
+    }
+    const bytes = new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true }));
+    const { eager, lazy } = bothWorkbooks(bytes, undefined);
+    expect(lazy.lazy).toBeDefined();
+    expect(lazy.warnings).toEqual(eager.warnings);
+    expect(lazy.warnings).toEqual(['The workbook has more than 1000000 cells, so the rest weren\'t read.']);
+    const keys = ['r0.c0', 'A.r49999.c8', 'r49999.c8', 'B.r0.c0', 'B.r49997.c8', 'B.r49998.c0', 'B.r50499.c8'];
+    const field = (flat: FlatValues, key: string) => { const got = flat.values.get(key); return got && [shown(got.value), got.cell, got.parent, got.name]; };
+    expect(keys.map(key => field(lazy, key))).toEqual(keys.map(key => field(eager, key)));
+    const cells = ['A.J50001', 'B.A1', 'B.J49999', 'B.A50000', 'B.B50000', 'B.J50501', 'J50001'];
+    expect(cells.map(key => JSON.stringify(lazy.cells!.get(key) ?? null))).toEqual(cells.map(key => JSON.stringify(eager.cells!.get(key) ?? null)));
+    expect([lazy.values.size, lazy.rows.size, lazy.cells!.size]).toEqual([eager.values.size, eager.rows.size, eager.cells!.size]);
+    // The second sheet's last row read whole, the next not at all
+    expect(lazy.values.has('B.r49997.c8')).toBe(true);
+    expect(lazy.values.has('B.r49998.c0')).toBe(false);
+  }, 120_000);
+});
+
+describe('a .dta file two of whose cells give one key', () => {
+  test('is read lazily as the eager reader reads it, the first kept and the other warned of by its cell', () => {
+    for (const values of [[1, 2, 1], [1, 2, 3]]) {
+      const bytes = writeDta({ variables: [{ name: 'id', values: ['a', 'b', 'a.value'] }, { name: 'value', values }], timestamp: '01 Jan 2026 00:00' });
+      readTablesEagerly(true);
+      const eager = flattenDta(bytes.slice()) as FlatValues;
+      readTablesEagerly(false);
+      const read = flattenDta(bytes.slice()) as FlatValues;
+      expect(read.lazy).toBeDefined();
+      expect(snapshot(read)).toEqual(snapshot(eager));
+      const probes = ['a', 'a.value', 'b', 'a.value.value'];
+      expect(lookups(read, probes)).toEqual(lookups(eager, probes));
+      expect(read.warnings[0]).toStartWith('Value `a.value` is given twice, at B1 and B3');
+    }
+  });
 });
 
 describe('a document\'s values from lazy workbooks', () => {

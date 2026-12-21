@@ -3114,9 +3114,6 @@ interface TableGrid {
    *  as a sheet's `Results!A2`, where it has one; else a row's is its first
    *  field's */
   place?(r: number, c: number): string;
-  /** The row that names its columns where header-row= doesn't say, where
-   *  it isn't foundHeader's, as a sheet's (see detectedHeader) */
-  header?(): number;
 }
 
 /** A CSV's cells, kept as their places in its text, as a TableGrid, each
@@ -3480,7 +3477,7 @@ interface LazyTableParts {
 }
 
 function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
-  const top = headerRow === NO_HEADER ? -1 : headerRow ?? grid.header?.() ?? foundHeader(grid);
+  const top = headerRow === NO_HEADER ? -1 : headerRow ?? foundHeader(grid);
   if (grid.length <= top) return cellsOnly(grid);
   const parts = lazyTableParts(grid, headerRow, top);
   if ('eager' in parts) return parts;
@@ -4292,7 +4289,7 @@ function sheetHeader(sheet: ValueSheetIndex): number {
  * above it, as the eager reader's do; each cell's text and value made from
  * SheetJS's cell as they're asked for (see valueCell)
  */
-function sheetGrid(sheet: ValueSheetIndex, key: number, header: number): TableGrid {
+function sheetGrid(sheet: ValueSheetIndex, key: number): TableGrid {
   const parser = xlsxParser();
   let stride = 1;
   for (let r = 0; r < sheet.rows; r++) {
@@ -4333,7 +4330,6 @@ function sheetGrid(sheet: ValueSheetIndex, key: number, header: number): TableGr
     gap: r => sheet.rowStart[r + 1] === sheet.rowStart[r],
     // header-row=none's row above the first, as tableEntries adds one
     place: (r, c) => sheetCell(sheet.name, r < 0 ? NO_HEADER : r, c + key),
-    header: () => header,
     firstCellRow: 0,
   };
 }
@@ -4380,7 +4376,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     let column = Infinity;
     for (let r = Math.max(top, 0); r < sheet.rows; r++) if (sheet.rowStart[r + 1] > sheet.rowStart[r]) column = Math.min(column, sheet.cols[sheet.rowStart[r]]);
     part.column = column;
-    const table = lazyTableParts(sheetGrid(sheet, column, top), headerRow, top);
+    const table = lazyTableParts(sheetGrid(sheet, column), headerRow, top);
     if ('eager' in table) return table;
     left -= table.keyedRows() * table.columns;
     if (left < 0) return { eager: 'workbook-over-budget' };

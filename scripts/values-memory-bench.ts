@@ -346,11 +346,14 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     // title in B1, read lazily too
     const third = Math.ceil(data.keys.length / 3);
     const titled = (from: number) => [[null, 'Table ' + (from / third + 1)], [], [null, ...data.names], ...aoa.slice(1 + from, 1 + from + third).map(row => [null, ...row])];
-    cases.push({ label: 'xlsx: Excel, 720k cells over three sheets, keys in column B under a title', file: workbook('sheets.xlsx', [['M1', titled(0)], ['M2', titled(third)], ['M3', titled(2 * third)]]), listing: 'sheets.xlsx', key: 'M3.r71999.c8', reader: ['(function(f) readxl::read_excel(f, sheet = 3, skip = 2))', 'readxl', 'tail(x$c8, 1)'], readerLabel: 'readxl::read_excel(sheet=3, skip=2)' });
+    cases.push({ label: 'xlsx: Excel, 720k cells over three sheets, keys in column B under a title', file: workbook('sheets.xlsx', [['M1', titled(0)], ['M2', titled(third)], ['M3', titled(2 * third)]]), key: 'M3.r71999.c8', reader: ['(function(f) lapply(1:3, function(s) readxl::read_excel(f, sheet = s, skip = 2)))', 'readxl', 'tail(x[[3]]$c8, 1)'], readerLabel: 'readxl::read_excel of each sheet, skip=2' });
     // A title in A1 over a table from B3
-    cases.push({ label: 'workbook-cells-left-of-keys: Excel, 720k cells, a title in A1 over a table from column B', file: workbook('left.xlsx', [['Results', [['Table 1'], [], ...aoa.map(row => [null, ...row])]]]), key: 'r71999.c8', reader: ['(function(f) readxl::read_excel(f, skip = 2))', 'readxl', 'tail(x$c8, 1)'], readerLabel: 'readxl::read_excel(skip=2)' });
-    // A first sheet's row named as the second sheet is
-    cases.push({ label: 'workbook-keys-meet: Excel, 720k cells, a row Notes beside a sheet Notes', file: workbook('meet.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'note'], ['source', 'survey']]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
+    cases.push({ label: 'xlsx: Excel, 720k cells, a title in A1 over a table from column B', file: workbook('left.xlsx', [['Results', [['Table 1'], [], ...aoa.map(row => [null, ...row])]]]), key: 'r71999.c8', reader: ['(function(f) readxl::read_excel(f, skip = 2))', 'readxl', 'tail(x$c8, 1)'], readerLabel: 'readxl::read_excel(skip=2)' });
+    // A first sheet's row named as the second sheet is, of none of its keys
+    cases.push({ label: 'xlsx: Excel, 720k cells, a row Notes beside a sheet Notes', file: workbook('notes.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'note'], ['source', 'survey']]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
+    // And one that gives a key of the sheet's, as row Notes.source's c0
+    // and sheet Notes' row source's
+    cases.push({ label: 'workbook-keys-meet: Excel, 720k cells, a row Notes.source beside a sheet Notes\'s row source', file: workbook('meet.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
     // 1,000 rows under 1,001 headings, a million values of few cells
     const wide: (string | number | null)[][] = [['term', ...Array.from({ length: 1001 }, (_, c) => 'c' + c)]];
     for (let r = 0; r < 1000; r++) wide.push(['r' + r, draw.real()]);
