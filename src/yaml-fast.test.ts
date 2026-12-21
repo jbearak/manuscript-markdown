@@ -122,19 +122,32 @@ function wrapped(r: Random, parent: number): string[] {
   return lines;
 }
 
-/** A single-quoted scalar over lines, as R's yaml::write_yaml wraps a long
- *  string that needs quotes: its first line, from its opening quote, and
- *  lines below more indented than `parent`, blank lines between now and
- *  then, the last with its closing quote; in rough text, a line not
- *  indented past `parent`, text after the quote or no closing quote */
+/** A quoted scalar over lines, as R's yaml::write_yaml wraps a long string
+ *  that needs quotes: its first line, from its opening quote, and lines
+ *  below more indented than `parent`, blank lines between now and then,
+ *  the last with its closing quote; in double quotes, escapes, a line end
+ *  escaped by a `\` last on its line, and an escaped space; in rough
+ *  text, a line not indented past `parent`, text after the quote, no
+ *  closing quote, or an escape the package doesn't read */
 function quotedOverLines(r: Random, parent: number): string[] {
-  const word = () => r.pick(['word', 'a b', 'it\'\'s', 'x: y', 'a #b', '- x', '"q"', 'é 中', 'trail  ', '  lead', '50%', '[a]', 'see\u2028it', '']);
-  const lines = ['\'' + word()];
+  const double = r.chance(0.5);
+  const word = () => double
+    ? r.pick(['word', 'a b', 'tab\\there', '\\x41', '\\"q\\"', 'back\\\\', 'x: y', 'a #b', '- x', 'é 中', 'trail  ', '  lead', 'esc\\ ', '\\ sp', 'join\\', 'join \\', '\\u00e9', ''])
+      + (r.rough && r.chance(0.05) ? r.pick(BAD_ESCAPES) : '')
+    : r.pick(['word', 'a b', 'it\'\'s', 'x: y', 'a #b', '- x', '"q"', 'é 中', 'trail  ', '  lead', '50%', '[a]', 'see\u2028it', '']);
+  const quote = double ? '"' : '\'';
+  // In clean text, a line end escaped only before a line of text that
+  // doesn't start with an escape, as the package reads no other
+  const joins = (line: string) => /(^|[^\\])(\\\\)*\\$/.test(line);
+  const lines = [quote + word()];
   for (let n = 1 + r.int(3); n > 0; n--) {
-    if (r.chance(0.15)) lines.push(spaces(r.int(parent + 4)));
-    lines.push(spaces(Math.max(0, parent + 1 + r.int(3) - (r.rough && r.chance(0.1) ? 1 + r.int(2) : 0))) + word());
+    if (r.chance(0.15) && (r.rough || !joins(lines.at(-1)!))) lines.push(spaces(r.int(parent + 4)));
+    let next = word();
+    while (!r.rough && joins(lines.at(-1)!) && (next === '' || next.startsWith('\\') || n === 1 && joins(next))) next = word();
+    while (!r.rough && n === 1 && joins(next)) next = word();
+    lines.push(spaces(Math.max(0, parent + 1 + r.int(3) - (r.rough && r.chance(0.1) ? 1 + r.int(2) : 0))) + next);
   }
-  if (!(r.rough && r.chance(0.1))) lines[lines.length - 1] += '\'' + (r.chance(0.1) ? ' # c' : '') + (r.rough && r.chance(0.1) ? r.pick(['x', ' x', '\'']) : '');
+  if (!(r.rough && r.chance(0.1))) lines[lines.length - 1] += quote + (r.chance(0.1) ? ' # c' : '') + (r.rough && r.chance(0.1) ? r.pick(['x', ' x', quote]) : '');
   return lines;
 }
 
@@ -259,6 +272,9 @@ describe('plainYamlTree', () => {
     // package gives an error for
     const fast = { clean: 0, rough: 0 };
     let errors = 0;
+    // And of those read without it, texts with a string in single or
+    // double quotes over lines
+    const quotedOver = { single: 0, double: 0 };
     const runs = 20_000;
     for (let seed = 1; seed <= 2 * runs; seed++) {
       const rough = seed % 2 === 0;
@@ -266,6 +282,9 @@ describe('plainYamlTree', () => {
       const own = plainYamlTree(text);
       if (own === undefined) continue;
       fast[rough ? 'rough' : 'clean']++;
+      for (const quote of ['\'', '"'] as const) {
+        if (new RegExp('^[^#\\n]*(?:: |- )' + quote + '[^' + quote + '\\n]*$', 'm').test(text)) quotedOver[quote === '"' ? 'double' : 'single']++;
+      }
       const theirs = packageYamlTree(text);
       if ('error' in theirs) errors++;
       // A failure names its seed and text
@@ -275,6 +294,8 @@ describe('plainYamlTree', () => {
     // Nearly every plain text is read without the package, and rough ones
     // both ways, and never one the package gives an error for
     expect(fast.clean).toBeGreaterThan(runs * 0.99);
+    expect(quotedOver.single).toBeGreaterThan(1800);
+    expect(quotedOver.double).toBeGreaterThan(1800);
     expect(fast.rough).toBeGreaterThan(runs * 0.1);
     expect(fast.rough).toBeLessThan(runs * 0.9);
     expect(errors).toBe(0);
@@ -324,9 +345,10 @@ describe('plainYamlTree', () => {
 
   test('reads R\'s yaml::write_yaml of a long string that needs quotes, wrapped over lines, as the package does', () => {
     // As R writes a note past 80 columns with a colon or a hash in it, or
-    // that starts with a dash, by column and by row
+    // that starts with a dash, in single quotes, or with a tab or a control
+    // character, in double quotes, by column and by row
     const words = Array.from({ length: 16 }, () => 'word').join(' ');
-    const byColumn = 'id:\n- a\n- b\nnote:\n- \'' + words + '\n  ' + words + '\n  end: colon # hash\'\n- \'- ' + words + '\n\n  it\'\'s\'\n';
+    const byColumn = 'id:\n- a\n- b\n- c\nnote:\n- \'' + words + '\n  ' + words + '\n  end: colon # hash\'\n- \'- ' + words + '\n\n  it\'\'s\'\n- "tab\\there ' + words + '\n  ' + words + '\\x01"\n';
     const byRow = '- id: a\n  note: \'' + words + '\n    ' + words + '\n    end: colon # hash\'\n- id: b\n  note: \'- ' + words + '\n\n    it\'\'s\'\n';
     for (const text of [byColumn, byRow]) {
       const own = plainYamlTree(text);
@@ -334,7 +356,7 @@ describe('plainYamlTree', () => {
       expect(own).toStrictEqual(packageYamlTree(text));
     }
     const read = plainYamlTree(byColumn) as { tree: { entries: [string, { items: { value: { text: string } }[] }][] } };
-    expect(read.tree.entries[1][1].items.map(item => item.value.text)).toEqual([words + ' ' + words + ' end: colon # hash', '- ' + words + '\nit\'s']);
+    expect(read.tree.entries[1][1].items.map(item => item.value.text)).toEqual([words + ' ' + words + ' end: colon # hash', '- ' + words + '\nit\'s', 'tab\there ' + words + ' ' + words + '\x01']);
   });
 
   test('leaves files past the depth limit to the package, which gives the error', () => {

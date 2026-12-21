@@ -2869,7 +2869,7 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['yaml-alias', 'a: 1\nb: *x\n', flattenYaml],
   ['yaml-tag', 'a: !!str 1\n', flattenYaml],
   ['yaml-escape', 'a: "x\\qy"\n', flattenYaml],
-  ['yaml-multi-line-scalar', 'a: "x\n  y"\n', flattenYaml],
+  ['yaml-multi-line-scalar', 'a: "x\ny"\n', flattenYaml],
   ['yaml-complex-key', '? a\n: 1\n', flattenYaml],
   ['yaml-merge-key', '<<: {a: 1}\n', flattenYaml],
   ['yaml-long-key', 'a' + 'x'.repeat(1001) + ': 1\n', flattenYaml],
