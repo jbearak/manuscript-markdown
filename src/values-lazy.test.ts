@@ -920,7 +920,7 @@ describe('the lazy reader of YAML', () => {
     const eager = flattenYaml(text);
     readTablesEagerly(false);
     expect(flattenYaml(text)).toEqual(eager);
-    expect(eager).toEqual({ error: 'More than 1000000 values, counting each use of an alias' });
+    expect(eager).toEqual({ error: 'More than 1000000 values, or lists and mappings, counting each use of an alias' });
   });
 });
 
