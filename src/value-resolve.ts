@@ -18,7 +18,7 @@ function escapedText(text: string): string {
  *  escaped too: a list's number or bullet, a heading's #, a quote's >, a
  *  setext underline or a thematic break */
 function escapedLineStart(text: string): string {
-  return text.replace(/^(\d{1,9})([.)])/, (_, digits: string, mark: string) => digits + '\\' + mark).replace(/^([#>+=-])/, (_, mark: string) => '\\' + mark);
+  return text.replace(/^(\d{1,9})([.)])(?=[ \t]|$)/, (_, digits: string, mark: string) => digits + '\\' + mark).replace(/^([#>+=-])/, (_, mark: string) => '\\' + mark);
 }
 
 /** Whether the line from `begin` to `end` is a grid table's row: it starts
@@ -57,12 +57,15 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
     // a number with the text's . after it, as `{{< var n >}}. The` would
     const lineBegin = markdown.lastIndexOf('\n', usage.start - 1) + 1;
     const lineEnd = markdown.indexOf('\n', usage.end) < 0 ? markdown.length : markdown.indexOf('\n', usage.end);
-    const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(markdown.slice(lineBegin, usage.start));
+    const grid = inGridTable(markdown, lineBegin, lineEnd);
+    const before = markdown.slice(lineBegin, usage.start);
+    // A grid table's cell is read as blocks, so its start is a line's too
+    const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(before) || grid && /\|[ \t]*$/.test(before);
     let shown = lineStart ? escapedLineStart(escapedText(text)) : escapedText(text);
-    if (lineStart && /^\d{1,9}$/.test(shown) && /^[.)]/.test(markdown.slice(usage.end))) shown += '\\';
+    if (lineStart && /^\d{1,9}$/.test(shown) && /^[.)](?:[ \t]|\n|$)/.test(markdown.slice(usage.end))) shown += '\\';
     // In a grid table's row, the cell keeps its width, so its | stays under
     // the border's +: padded, or taking the spaces after it
-    if (inGridTable(markdown, lineBegin, lineEnd)) {
+    if (grid) {
       const after = markdown.slice(usage.end, lineEnd);
       const room = /^ */.exec(after)![0].length;
       const extra = shown.length - src.length;

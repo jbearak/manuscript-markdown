@@ -104,7 +104,8 @@ export interface ValueSet {
   /** The files values files' from= name, resolved, which the editor
    *  watches as it does the values files */
   dependencies: string[];
-  /** The values files listed that couldn't be read, as written */
+  /** The values files listed that couldn't be read, as written: not
+   *  found, too large, on another machine, or not valid */
   unread: string[];
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
@@ -285,12 +286,15 @@ function listsValues(markdown: string): boolean {
 function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFile[] {
   for (let up = 0; up <= 8; up++) {
     const folder = '../'.repeat(up);
+    // Either spelling of each, as Quarto reads both
     const project = resolver.resolveRelative(documentPath, folder + '_quarto.yml');
     if (isForeignNetworkPath(project, documentPath)) return [];
     try {
-      if (!resolver.readFile(project, 1_048_576)) continue;
-      const path = folder + '_variables.yml';
-      return resolver.readFile(resolver.resolveRelative(documentPath, path), MAX_VALUES_FILE_BYTES) ? [{ path, line: -1 }] : [];
+      if (!resolver.readFile(project, 1_048_576) && !resolver.readFile(resolver.resolveRelative(documentPath, folder + '_quarto.yaml'), 1_048_576)) continue;
+      for (const path of [folder + '_variables.yml', folder + '_variables.yaml']) {
+        if (resolver.readFile(resolver.resolveRelative(documentPath, path), MAX_VALUES_FILE_BYTES)) return [{ path, line: -1 }];
+      }
+      return [];
     } catch {
       return [];
     }
@@ -331,6 +335,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
+      set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx) or Stata (.dta), by its extension, so it wasn\'t read.');
       continue;
     }
@@ -344,6 +349,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
     if (isForeignNetworkPath(absolute, documentPath)) {
+      set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' is on another machine, so it wasn\'t read.');
       continue;
     }
@@ -351,6 +357,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     try {
       bytes = resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
     } catch {
+      set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' is larger than ' + MAX_VALUES_FILE_BYTES / 1_048_576 + ' MB, so it wasn\'t read.');
       continue;
     }
@@ -367,6 +374,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       read = { error: (error as Error).message };
     }
     if ('error' in read) {
+      set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' isn\'t valid ' + reader.name + ': ' + read.error);
       continue;
     }

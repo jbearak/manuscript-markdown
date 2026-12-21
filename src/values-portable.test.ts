@@ -92,6 +92,11 @@ describe('Quarto\'s _variables.yml', () => {
     expect(readValues('---\nvalues: r.json\n---\n', '/p/c.md', resolver(files)).values.has('n')).toBe(false);
     expect(readValues('---\nvalues:\n---\n', '/p/c.md', resolver(files)).files).toEqual([]);
   });
+
+  test('is either spelling of each name', () => {
+    expect(readValues('x', '/p/sub/c.md', resolver({ '/p/_quarto.yaml': 'project: {}\n', '/p/_variables.yml': 'a: 1\n' })).files).toEqual(['/p/_variables.yml']);
+    expect(readValues('x', '/p/c.md', resolver({ '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yaml': 'a: 1\n' })).files).toEqual(['/p/_variables.yaml']);
+  });
 });
 
 describe('a Word file\'s values where its values files can\'t be read', () => {
@@ -173,5 +178,7 @@ describe('a value filled in in a grid table', () => {
     const twelve = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": 12}' }));
     const joined = '+---------------------+\n| a                   |\n+=====================+\n| {{< var n >}}.5     |\n+---------------------+\n';
     expect(resolvedMarkdown(joined, twelve).markdown).toBe(joined.replace('{{< var n >}}.5     ', '12.5' + ' '.repeat(16)));
+    const listy = '+---------------------+\n| a                   |\n+=====================+\n| {{< var n >}}. x    |\n+---------------------+\n';
+    expect(resolvedMarkdown(listy, twelve).markdown).toBe(listy.replace('{{< var n >}}. x    ', '12\\. x' + ' '.repeat(14)));
   });
 });
