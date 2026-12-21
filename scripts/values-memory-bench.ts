@@ -5,7 +5,9 @@
 // is measured the same way: the peak resident size of its process, from
 // Bun.spawnSync.
 //
-//   bun scripts/values-memory-bench.ts
+//   bun scripts/values-memory-bench.ts [text]
+//
+// With text, only the runs whose labels have it, as `shared ids`.
 //
 // Writes its files under a temporary folder and prints a table.
 

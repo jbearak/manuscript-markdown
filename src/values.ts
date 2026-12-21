@@ -2896,8 +2896,8 @@ function firstPart(key: string): string {
 
 /**
  * A plain table's values, read as tableEntries reads them, but found only
- * as they're asked for, from its parsed rows, which hold its text in a few
- * bytes a cell (see LazyMap); or undefined where the table isn't plain, so
+ * as they're asked for, from its cells, a CSV's kept as their places in
+ * its text, a few bytes a cell (see csvGrid and LazyMap); or undefined where the table isn't plain, so
  * tableEntries reads it. Plain: its first row names its columns, each a
  * name of its own that no layout tableEntries knows, as an interval's
  * span, a Stata matrix's or modelsummary's, makes special, and each row
@@ -2905,8 +2905,8 @@ function firstPart(key: string): string {
  * a statistic's name, as a transposed table's are.
  */
 /**
- * A table lazyTable reads, row 0 its header: a CSV's parsed rows, or a
- * .dta file's variables' names above its observations, each formatted
+ * A table lazyTable reads, row 0 its header: a CSV's cells, each made
+ * from its text as it's asked for (see csvGrid), or a .dta file's variables' names above its observations, each formatted
  * only as it's asked for (see dtaGrid)
  */
 interface TableGrid {

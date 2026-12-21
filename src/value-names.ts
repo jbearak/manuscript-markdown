@@ -63,6 +63,9 @@ export function isEstimateName(name: string): boolean {
   return !/.-[a-z]/i.test(name) && isScale(canonical(name.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }
 
+// values.ts reads a row's key as no statistic's name without making its
+// string where it has a digit no estimate has and doesn't end in trend, by
+// ESTIMATE_DIGITS and its endsInTrend, which this rule's trend must match
 export function isScale(name: string): boolean {
   return estimates.includes(name) || name.endsWith('trend');
 }
