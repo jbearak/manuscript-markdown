@@ -723,8 +723,20 @@ async function runMdToDocx(options: CliOptions) {
 
   // A value's warning with where it is, in place of export's own
   // Those the located ones don't give, as the size of what values write, stay
+  // In time linear in their number, as a document may have thousands: a
+  // message the same, one that ends with the warning after its own `: `,
+  // or one the warning ends with, by the messages' lengths
   const messages = located.warnings.map(warning => warning.message);
-  const covered = (warning: string) => messages.some(message => message === warning || message.endsWith(': ' + warning) || warning.endsWith(message));
+  const tails = new Set<string>();
+  const byLength = new Map<number, Set<string>>();
+  for (const message of messages) {
+    for (let at = message.indexOf(': '); at >= 0; at = message.indexOf(': ', at + 1)) tails.add(message.slice(at + 2));
+    let same = byLength.get(message.length);
+    if (!same) byLength.set(message.length, same = new Set());
+    same.add(message);
+  }
+  const covered = (warning: string) => tails.has(warning)
+    || [...byLength].some(([length, same]) => length <= warning.length && same.has(warning.slice(warning.length - length)));
   const valueWarnings = new Set((result.valueWarnings ?? []).filter(covered));
   const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {

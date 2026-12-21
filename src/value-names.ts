@@ -55,10 +55,17 @@ export function fieldName(name: string): FieldName {
 }
 
 // Checking for statistics down a table must not tokenize every row id.
+/** The digits of the estimates' names, as eta2's 2, outside which a name
+ *  with a digit is one only where it ends in trend (see isEstimateName) */
+export const ESTIMATE_DIGITS = new Set(estimates.join('').replace(/\D/g, ''));
+
 export function isEstimateName(name: string): boolean {
   return !/.-[a-z]/i.test(name) && isScale(canonical(name.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }
 
+// values.ts reads a row's key as no statistic's name without making its
+// string where it has a digit no estimate has and doesn't end in trend, by
+// ESTIMATE_DIGITS and its endsInTrend, which this rule's trend must match
 export function isScale(name: string): boolean {
   return estimates.includes(name) || name.endsWith('trend');
 }

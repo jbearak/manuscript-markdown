@@ -7,8 +7,8 @@
 // time a .dta file is embedded (see `lazy` in esbuild.mjs).
 // -----------------------------------------------------------
 
-import { formatValue, isMissing, openDta } from '@jbearak/dta-parser';
-import type { Cell, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
+import { formatValue, isMissing, missingCodes, missingValue, openDta } from '@jbearak/dta-parser';
+import type { Cell, Column, EncodingName, ValueLabels, Variable } from '@jbearak/dta-parser';
 import type { EmbedDirective } from './embed-preprocess';
 import { pushAll } from './arrays';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT } from './html-table-parser';
@@ -16,7 +16,10 @@ import type { Value } from './values';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
+/** Text as HTML, the same text where it has nothing to escape, as a
+ *  number's, without the copies a replace makes */
 function escapeHtml(text: string): string {
+  if (!/[&<>"]/.test(text)) return text;
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -144,6 +147,11 @@ interface DtaTable {
   otherText: string[];
   /** Whether observations past `limit` cells weren't read (see readTableAs) */
   truncated?: boolean;
+  /** Each variable's values, read by variable (see readTableAs's
+   *  `byColumn`), where `rows` is empty */
+  columns?: Column[];
+  /** The observations read, which a file with no variables has too */
+  observations: number;
 }
 
 /**
@@ -152,7 +160,7 @@ interface DtaTable {
  * observations that fit in that many cells are read instead, with
  * `truncated` set.
  */
-function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number): DtaTable {
+function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number, byColumn = false): DtaTable {
   const reader = openDta(data, { encoding });
   try {
     const { info, variables } = reader;
@@ -184,8 +192,11 @@ function readTableAs(data: Uint8Array, encoding: EncodingName, limit?: number): 
     const nobs = limit === undefined ? info.nobs : Math.min(info.nobs, Math.floor(limit / width));
     return {
       release: info.release,
+      observations: nobs,
       variables,
-      rows: reader.readRows(0, nobs),
+      // By variable, a number's values in one array of numbers, as a large
+      // table's values file reads them; else by observation
+      ...(byColumn ? { rows: [], columns: reader.readColumns(variables.map((_, c) => c), { start: 0, count: nobs }) as Column[] } : { rows: reader.readRows(0, nobs) }),
       ...(nobs < info.nobs ? { truncated: true } : {}),
       valueLabelTables: variables.map(v => (v.valueLabels ? labelsOf(v.valueLabels) : undefined)),
       otherText,
@@ -308,28 +319,157 @@ export interface ValueTableCell { display: string; value: Value; date?: boolean 
  * with `truncated` set.
  */
 export function valueTable(data: Uint8Array, limit: number): { names: string[]; rows: ValueTableCell[][]; truncated: boolean } {
+  // By observation, as readTable reads every file, which a test holds
+  // lazyValueTable's reading by variable to
   const { variables, rows, valueLabelTables, truncated } = readTable(data, limit);
   return {
     names: variables.map(v => v.name),
-    rows: rows.map(row => row.map((cell, c): ValueTableCell => {
-      const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
-      const display = formatted.kind === 'missing' ? formatValue(cell, variables[c].format, valueLabelTables[c]) : formatted.html;
-      if (formatted.kind === 'missing') {
-        // A missing value shows its label where it has one, as .a "refused"
-        const label = typeof cell !== 'string' && valueLabelTables[c] ? display.trim() : '';
-        return label && !/^\.[a-z]?$/.test(label) ? { display: label, value: { kind: 'string', text: label } } : { display: '', value: { kind: 'missing' } };
-      }
-      const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variables[c], valueLabelTables[c]) : display).trim();
-      if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
-        const sourceFormat = excelFormatOf(variables[c].format, shown);
-        const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}), stata: true as const };
-        return { display: shown, value: { kind: 'number', text: shown, excel } };
-      }
-      if (!shown) return { display: '', value: { kind: 'missing' } };
-      return { display: shown, value: { kind: 'string', text: shown }, ...(formatted.kind === 'date' || formatted.kind === 'time' ? { date: true } : {}) };
-    })),
+    rows: rows.map(row => row.map((cell, c) => valueCell(cell, variables[c], valueLabelTables[c]))),
     truncated: truncated ?? false,
   };
+}
+
+/**
+ * A .dta file read as a values file, as valueTable reads it, but each cell
+ * formatted only as it's asked for, from the observations as the library
+ * reads them, numbers and strings, so a large data set's cells need no
+ * objects each until a shortcode asks for one (see values.ts's lazyTable)
+ */
+export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; text(r: number, c: number): string; whole(r: number, c: number): number | undefined; same(a: number, b: number, c: number): boolean | undefined; truncated: boolean } {
+  const { variables, valueLabelTables, truncated, length, at } = columnTable(data, limit);
+  // Each variable's digits an integer its format shows as String writes it
+  // may have (see wholeDigits), 0 for a labelled one's
+  const digits = variables.map((v, c) => (valueLabelTables[c] ? 0 : wholeDigits(v.format)));
+  return {
+    names: variables.map(v => v.name),
+    length,
+    // A cell's number where its text is the number as String writes it,
+    // an integer its format shows in full, told without making the text,
+    // as a key column of ids is read; else undefined. Below 1e15, whose
+    // digits values.ts's wholeHash reads exactly, as past 2^53 it can't
+    whole(r, c) {
+      if (!digits[c]) return undefined;
+      const cell = at(r, c);
+      return typeof cell === 'number' && Number.isInteger(cell) && Math.abs(cell) < 1e15 && showsWhole(cell, digits[c]) ? cell : undefined;
+    },
+    cell: (r, c) => valueCell(at(r, c), variables[c], valueLabelTables[c]),
+    // A cell's text as Stata shows it, as valueCell gives it, as a key
+    // column's every cell is read: a string's trimmed, and a number's
+    // that no label names formatted as formatCell formats it, neither
+    // with the objects valueCell makes
+    text(r, c) {
+      const cell = at(r, c);
+      if (typeof cell === 'string') return cell.trim();
+      const variable = variables[c];
+      const labels = valueLabelTables[c];
+      if (typeof cell === 'number' && !isMissing(cell) && labels?.get(cell) === undefined) {
+        return escapeHtml(formatClock(cell, variable.format) ?? formatValue(cell, variable.format)).trim();
+      }
+      return valueCell(cell, variable, labels).display;
+    },
+    // Whether two observations' cells of a variable give the same value,
+    // from what the file holds, without formatting either, where that
+    // settles it: two numbers of a variable with no labels shown as
+    // numbers, whose values are their numbers, or one string twice; else
+    // undefined, as two numbers may show one label
+    same(a, b, c) {
+      const x = at(a, c);
+      const y = at(b, c);
+      if (typeof x === 'string' && x === y) return true;
+      if (typeof x !== 'number' || typeof y !== 'number' || valueLabelTables[c] || /^%-?t/i.test(variables[c].format)) return undefined;
+      if (isMissing(x) || isMissing(y) || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+      return x === y;
+    },
+    truncated: truncated ?? false,
+  };
+}
+
+/**
+ * The file's table as readTable reads it, its cells as `at` gives them,
+ * read by variable, a number's values in one array of numbers, which a
+ * large data set's values take a few bytes each in; but a file before
+ * release 118 with text that isn't ASCII, whose encoding readTable reads
+ * its cells to tell, is read by observation, as readTable reads it
+ */
+function columnTable(data: Uint8Array, limit: number): Pick<DtaTable, 'variables' | 'valueLabelTables' | 'truncated'> & { length: number; at(r: number, c: number): Cell } {
+  const table = readTableAs(data, 'windows-1252', limit, true);
+  const columns = table.columns!;
+  const plain = table.release >= 118 || !otherTableText(table).some(t => NON_ASCII.test(t))
+    && !columns.some(column => column.kind === 'string' && column.values.some(value => typeof value === 'string' && NON_ASCII.test(value)));
+  if (!plain) {
+    const read = readTable(data, limit);
+    return { ...read, length: read.rows.length, at: (r, c) => read.rows[r][c] };
+  }
+  // Each number variable's missing codes, `.` and `.a` to `.z`, read from
+  // its bytes, which every engine keeps (see missingCodes), the first
+  // time one of its cells is asked for
+  const codes: (Uint8Array | undefined)[] = [];
+  return {
+    variables: table.variables,
+    valueLabelTables: table.valueLabelTables,
+    truncated: table.truncated,
+    length: table.observations,
+    at(r, c) {
+      const column = columns[c];
+      if (column.kind !== 'number') return column.values[r];
+      const code = (codes[c] ??= missingCodes(column))[r];
+      return code ? missingValue(code) : column.values[r];
+    },
+  };
+}
+
+/**
+ * The significant digits an integer, below 1e15, may have where a number
+ * format shows it as String writes it, as the library formats it (see its
+ * general and fixed): a %W.Dg format's D, or, where D is 0, its width
+ * less 2, from 7 to 15, as %10.0g's 8; a %W.0f format's any; 0 for any
+ * other, as one with commas, a %t date's or a %e's, which values.ts reads
+ * by its text.
+ */
+function wholeDigits(format: string): number {
+  const match = /^%-?([1-9]\d*)\.(\d+)([fg])$/.exec(format);
+  if (!match) return 0;
+  const [, width, digits, type] = match;
+  if (type === 'f') return digits === '0' ? Infinity : 0;
+  const given = Number(digits);
+  return given > 101 ? 0 : given || Math.min(15, Math.max(7, Number(width) - 2));
+}
+
+/**
+ * Whether a %g format of `digits` significant digits shows an integer,
+ * below 1e15, as String writes it, as the library's general does: where
+ * its digits but its trailing zeros fit them, and it's no longer than
+ * the same number shown with an exponent, as 1e+06 is shorter than
+ * 1000000
+ */
+function showsWhole(value: number, digits: number): boolean {
+  if (digits === Infinity || value === 0) return true;
+  let rest = Math.abs(value), zeros = 0, significant = 0;
+  while (rest % 10 === 0) {
+    rest /= 10;
+    zeros++;
+  }
+  for (; rest > 0; significant++) rest = (rest - rest % 10) / 10;
+  return significant <= digits && significant + zeros <= (significant > 1 ? significant + 1 : 1) + 4;
+}
+
+/** A data set's cell as a values file gives it (see ValueTableCell) */
+function valueCell(cell: Cell, variable: Variable, labels: ValueLabels | undefined): ValueTableCell {
+  const formatted = formatCell(cell, variable, labels);
+  const display = formatted.kind === 'missing' ? formatValue(cell, variable.format, labels) : formatted.html;
+  if (formatted.kind === 'missing') {
+    // A missing value shows its label where it has one, as .a "refused"
+    const label = typeof cell !== 'string' && labels ? display.trim() : '';
+    return label && !/^\.[a-z]?$/.test(label) ? { display: label, value: { kind: 'string', text: label } } : { display: '', value: { kind: 'missing' } };
+  }
+  const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variable, labels) : display).trim();
+  if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
+    const sourceFormat = excelFormatOf(variable.format, shown);
+    const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}), stata: true as const };
+    return { display: shown, value: { kind: 'number', text: shown, excel } };
+  }
+  if (!shown) return { display: '', value: { kind: 'missing' } };
+  return { display: shown, value: { kind: 'string', text: shown }, ...(formatted.kind === 'date' || formatted.kind === 'time' ? { date: true } : {}) };
 }
 
 /** A cell's text before escaping: its label, string or display */
