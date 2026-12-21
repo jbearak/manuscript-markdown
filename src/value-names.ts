@@ -55,6 +55,10 @@ export function fieldName(name: string): FieldName {
 }
 
 // Checking for statistics down a table must not tokenize every row id.
+/** The digits of the estimates' names, as eta2's 2, outside which a name
+ *  with a digit is one only where it ends in trend (see isEstimateName) */
+export const ESTIMATE_DIGITS = new Set(estimates.join('').replace(/\D/g, ''));
+
 export function isEstimateName(name: string): boolean {
   return !/.-[a-z]/i.test(name) && isScale(canonical(name.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }

@@ -119,3 +119,176 @@ export function csvToHtmlTableMeta(rows: string[][], headerCount: number): HtmlT
   });
   return { rows: tableRows };
 }
+
+/**
+ * A CSV or TSV text's cells as parseCsv reads them, with excelText and
+ * truncate, but kept as where each is in the text, a few bytes a cell, of
+ * which a cell's string is made only as it's asked for (see scanCsv).
+ */
+export interface CsvCells {
+  /** Its rows, those kept where it was truncated */
+  length: number;
+  /** A row's cells, as parseCsv's row has them */
+  width(row: number): number;
+  /** A cell's text, as parseCsv gives it: a quoted cell's without its
+   *  quotes, each "" in it one " */
+  text(row: number, column: number): string;
+  /** The line each row starts on, from 0: one per row before it, and one
+   *  per line end, \r\n, \r or \n, inside its cells, which only a quoted
+   *  cell holds */
+  lines: Int32Array;
+  /** Whether it had more cells than truncate allows, so only its rows
+   *  whole within it were kept */
+  truncated: boolean;
+  /** The text read, and where a cell's text is in it, a quoted cell's
+   *  inside its quotes, its "" each read as one " */
+  source: string;
+  start(row: number, column: number): number;
+  end(row: number, column: number): number;
+}
+
+/**
+ * The cells of `content` as parseCsv(content, delimiter, options) reads
+ * them, each by where it starts and ends in the text, a quoted one's start
+ * stored as -1 - start, so a large table holds no string a cell. It reads
+ * as parseCsv does, character for character: a quoted cell to its closing
+ * quote, past each "", or to the end of the text, then a new cell where
+ * anything but a delimiter or line end follows it; ="..." reported to
+ * excelText; a delimiter that ends the text opening one last, empty cell;
+ * and past truncate's cells, the rows whole within it, by the widest of
+ * those kept.
+ */
+export function scanCsv(content: string, delimiter: string, options: {
+  excelText?: (row: number, column: number) => void;
+  truncate: { cells: number };
+}): CsvCells {
+  let capacity = 1024;
+  let starts = new Int32Array(capacity);
+  let ends = new Int32Array(capacity);
+  // Each row's first cell's number, and the line it starts on
+  let rowStarts = new Int32Array(256);
+  let lines = new Int32Array(256);
+  let cells = 0;
+  let rows = 0;
+  // The cells of the row being read, and the line ends inside them
+  let rowCells = 0;
+  let rowEnds = 0;
+  let line = 0;
+  let widest = 0;
+  let over = false;
+  const limit = options.truncate.cells;
+  const pushCell = (start: number, end: number) => {
+    if (cells === capacity) {
+      capacity *= 2;
+      const moreStarts = new Int32Array(capacity);
+      moreStarts.set(starts);
+      starts = moreStarts;
+      const moreEnds = new Int32Array(capacity);
+      moreEnds.set(ends);
+      ends = moreEnds;
+    }
+    starts[cells] = start;
+    ends[cells++] = end;
+    rowCells++;
+    if (rowCells > widest) widest = rowCells;
+    if ((rows + 1) * widest > limit) over = true;
+  };
+  const pushRow = () => {
+    if (rows + 1 >= rowStarts.length) {
+      const moreStarts = new Int32Array(rowStarts.length * 2);
+      moreStarts.set(rowStarts);
+      rowStarts = moreStarts;
+      const moreLines = new Int32Array(lines.length * 2);
+      moreLines.set(lines);
+      lines = moreLines;
+    }
+    lines[rows] = line;
+    line += 1 + rowEnds;
+    rows++;
+    rowStarts[rows] = cells;
+    rowCells = 0;
+    rowEnds = 0;
+  };
+  if (content && content.trim() !== '') {
+    let i = 0;
+    while (i < content.length && !over) {
+      if (options.excelText && content.startsWith('="', i)) {
+        options.excelText(rows, rowCells);
+        i++;
+      }
+      if (content.charCodeAt(i) === 34) {
+        // Quoted: to the first quote not followed by another, the line
+        // ends inside it counted
+        const start = ++i;
+        for (;;) {
+          const quote = content.indexOf('"', i);
+          const stop = quote < 0 ? content.length : quote;
+          for (let k = i; k < stop; k++) {
+            const c = content.charCodeAt(k);
+            if (c === 10 || c === 13 && content.charCodeAt(k + 1) !== 10) rowEnds++;
+          }
+          if (quote < 0) {
+            i = content.length;
+            pushCell(-1 - start, i);
+            break;
+          }
+          if (quote + 1 < content.length && content.charCodeAt(quote + 1) === 34) {
+            i = quote + 2;
+            continue;
+          }
+          i = quote + 1;
+          pushCell(-1 - start, quote);
+          break;
+        }
+      } else {
+        const start = i;
+        while (i < content.length && content[i] !== delimiter && content[i] !== '\n' && content[i] !== '\r') i++;
+        pushCell(start, i);
+      }
+      if (content[i] === delimiter) {
+        i++;
+        if (i === content.length) pushCell(i, i);
+      } else if (content[i] === '\r' || content[i] === '\n') {
+        i += content[i] === '\r' && content[i + 1] === '\n' ? 2 : 1;
+        pushRow();
+      }
+    }
+    if (!over && rowCells) pushRow();
+  }
+  let kept = rows;
+  if (over) {
+    // The rows whole within the limit, at the widest of those kept, not
+    // of the row refused
+    let width = 0;
+    kept = 0;
+    for (let r = 0; r < rows; r++) {
+      const next = Math.max(width, rowStarts[r + 1] - rowStarts[r]);
+      if ((kept + 1) * next > limit) break;
+      width = next;
+      kept++;
+    }
+  }
+  const used = rowStarts[kept];
+  const at = starts.slice(0, used);
+  const to = ends.slice(0, used);
+  const first = rowStarts.slice(0, kept + 1);
+  return {
+    length: kept,
+    width: r => first[r + 1] - first[r],
+    text(r, c) {
+      const k = first[r] + c;
+      const start = at[k];
+      if (start >= 0) return content.slice(start, to[k]);
+      const quoted = content.slice(-1 - start, to[k]);
+      return quoted.includes('"') ? quoted.replaceAll('""', '"') : quoted;
+    },
+    lines: lines.slice(0, kept),
+    truncated: over,
+    source: content,
+    start(r, c) {
+      const start = at[first[r] + c];
+      return start >= 0 ? start : -1 - start;
+    },
+    end: (r, c) => to[first[r] + c],
+  };
+}

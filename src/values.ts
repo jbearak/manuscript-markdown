@@ -14,9 +14,9 @@
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { templatesOf, type Template } from './value-templates';
 import { formattedValue, levelKey, rowFor, type ResolvedValue } from './value-intervals';
-import { fieldName, isEstimateName } from './value-names';
+import { ESTIMATE_DIGITS, fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
-import { parseCsv } from './csv-parser';
+import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
 import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
@@ -555,9 +555,15 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     const hidden = new Set<string>();
     // A lazy file's keys' first parts, its prefix's where it has one, from
     // which its keys are known to be none an earlier file gives, so they
-    // aren't each looked for, as five tables of their own prefixes' aren't
-    const ownTops = read.lazy ? (file.prefix ? [firstPart(file.prefix)] : read.lazy.tops()) : undefined;
-    const meets = !ownTops || !loaded.length ? !!loaded.length : [...ownTops].some(top => tops.has(top));
+    // aren't each looked for, as five tables of their own prefixes' aren't;
+    // gone through only where there's an earlier file or a later one
+    const lazy = read.lazy;
+    const ownTops = lazy && (() => file.prefix ? [firstPart(file.prefix)] : lazy.tops());
+    let meets = !!loaded.length;
+    if (ownTops && meets) {
+      meets = false;
+      for (const top of ownTops()) if (tops.has(top)) { meets = true; break; }
+    }
     const mine: RowFile = { file: absolute, prefix, rows: read.rows, ...(read.lazy ? { lazy: read.lazy } : {}) };
     for (const key of read.lazy && !meets ? [] : read.rows.keys()) {
       const full = fullKey(key);
@@ -636,9 +642,12 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // looked for only where an earlier file may give one (see keysApart)
     const earlierFiles = meets && rowFiles.some(other => !keysApart(other, mine));
     rowFiles.push(mine);
-    // Its keys' first parts, which a later file's are looked for in
-    if (ownTops) for (const top of ownTops) tops.add(top);
-    else for (const map of [read.values, read.lists, read.rows]) for (const key of map.keys()) tops.add(firstPart(prefix + key));
+    // Its keys' first parts, which a later file's are looked for in, as
+    // none are after the last
+    if (index < files.length - 1) {
+      if (ownTops) for (const top of ownTops()) tops.add(top);
+      else for (const map of [read.values, read.lists, read.rows]) for (const key of map.keys()) tops.add(firstPart(prefix + key));
+    }
     // Its values an earlier file gives alike, of which the first
     // MAX_REPEAT_WARNINGS are warned of each
     let given = 0;
@@ -2907,6 +2916,8 @@ interface TableGrid {
   /** The widest row's width, so two cells never share a cache's place */
   stride: number;
   width(r: number): number;
+  /** Whether the row has a cell of the column, told without its text */
+  has(r: number, c: number): boolean;
   /** A cell's text, as a key or a column's name is read from, or
    *  undefined where the row has no such cell */
   text(r: number, c: number): string | undefined;
@@ -2920,25 +2931,197 @@ interface TableGrid {
   /** The row whose cells are A1, B1 and on: a CSV's header, a .dta
    *  file's first observation */
   firstCellRow: number;
+  /** Where its cells' texts are in one text, a CSV's, by which its rows'
+   *  keys are found without a string each (see textRowKeys) */
+  source?: Pick<CsvCells, 'source' | 'start' | 'end'>;
 }
 
-/** A CSV's parsed rows as a TableGrid: its `forced` cells, Excel's
- *  ="..." text, as strings */
-function csvGrid(parsed: string[][], lines: Int32Array, forced: Map<number, Set<number>>): TableGrid {
+/** A CSV's cells, kept as their places in its text, as a TableGrid, each
+ *  cell's text made as it's asked for: its `forced` cells, Excel's ="..."
+ *  text, as strings */
+function csvGrid(cells: CsvCells, forced: Map<number, Set<number>>): TableGrid {
   let stride = 0;
-  for (const row of parsed) stride = Math.max(stride, row.length);
+  for (let r = 0; r < cells.length; r++) stride = Math.max(stride, cells.width(r));
+  const has = (r: number, c: number) => c < cells.width(r);
   return {
-    length: parsed.length,
-    header: parsed[0] ?? [],
+    length: cells.length,
+    header: cells.length ? Array.from({ length: cells.width(0) }, (_, c) => cells.text(0, c)) : [],
     stride,
-    width: r => parsed[r].length,
-    text: (r, c) => parsed[r][c],
+    width: r => cells.width(r),
+    has,
+    text: (r, c) => (has(r, c) ? cells.text(r, c) : undefined),
     value(r, c) {
-      const cell = parsed[r][c];
-      return cell === undefined ? { kind: 'missing' } : forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
+      if (!has(r, c)) return { kind: 'missing' };
+      const cell = cells.text(r, c);
+      return forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
     },
-    line: r => lines[r],
+    line: r => cells.lines[r],
     firstCellRow: 0,
+    source: cells,
+  };
+}
+
+/**
+ * A table's rows' keys, read from the cells of its first column past the
+ * header: a cell's text, trimmed, as keyName writes it, none where it's
+ * empty, which the eager reader skips; and each key's first row, which
+ * gives its values, as a later row of the key gives none of its own.
+ */
+interface RowKeys {
+  keyed(r: number): boolean;
+  /** A row's key, '' where it has none */
+  key(r: number): string;
+  /** A key's first row */
+  get(key: string): number | undefined;
+  /** The first row of a keyed row's key */
+  first(r: number): number;
+  /** Each key's first row, in the table's order */
+  order: Int32Array;
+  /** Whether a key is given again, or has a dot */
+  repeated: boolean;
+  dotted: boolean;
+  /** Whether a key is a statistic's name, as a Stata matrix's rows' b and
+   *  se, which makes the table one tableEntries also reads by column */
+  transposed: boolean;
+}
+
+/** A statistic's name, as Stata's matrices name their rows */
+const STATA_STATISTIC = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
+
+/** Whether a row's key, as written, is a statistic's name (see RowKeys) */
+function isStatistic(text: string): boolean {
+  return STATA_STATISTIC.test(text) || isEstimateName(text);
+}
+
+/** A table's row keys, each a string, by a Map, as a .dta file's */
+function mapRowKeys(grid: TableGrid): RowKeys {
+  const rowKeys: string[] = new Array<string>(grid.length).fill('');
+  const index = new Map<string, number>();
+  const order: number[] = [];
+  let repeated = false, dotted = false, transposed = false;
+  for (let r = 1; r < grid.length; r++) {
+    const text = grid.text(r, 0)?.trim() ?? '';
+    if (!text) continue;
+    if (isStatistic(text)) transposed = true;
+    const key = keyName(text);
+    rowKeys[r] = key;
+    if (key.includes('.')) dotted = true;
+    if (index.has(key)) { repeated = true; continue; }
+    index.set(key, r);
+    order.push(r);
+  }
+  return { keyed: r => rowKeys[r] !== '', key: r => rowKeys[r], get: key => index.get(key), first: r => index.get(rowKeys[r])!, order: Int32Array.from(order), repeated, dotted, transposed };
+}
+
+/**
+ * A table's row keys, as mapRowKeys reads them, from its text: a key that
+ * is its cell's text, of letters, digits, _, - and dots inside it, as a
+ * participant's id, by its place there, which makes no string, and found
+ * by a table of rows by their keys' hashes; another kept as a string. A
+ * key's string is made where it's asked for, and one that a statistic's
+ * name could be, which has no digit but an estimate's or ends in trend
+ * (see ESTIMATE_DIGITS), to tell whether it is one.
+ */
+function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>): RowKeys {
+  const text = cells.source;
+  const n = grid.length;
+  const keyed = new Uint8Array(n);
+  // The keys that aren't their cells' texts, by row
+  const odd = new Map<number, string>();
+  let size = 16;
+  while (size < 2 * n) size *= 2;
+  const mask = size - 1;
+  // Each key's first row, plus one, by its hash, the next free slot taken
+  const slots = new Int32Array(size);
+  const order = new Int32Array(n);
+  let count = 0;
+  let repeated = false, dotted = false, transposed = false;
+  const hashOf = (key: string | undefined, start: number, end: number) => {
+    let h = 0x811c9dc5;
+    if (key === undefined) for (let k = start; k < end; k++) h = Math.imul(h ^ text.charCodeAt(k), 0x01000193);
+    else for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
+    return h;
+  };
+  // Whether row r's key is `key`, or the text from start to end
+  const isKey = (r: number, key: string | undefined, start: number, end: number) => {
+    const own = odd.get(r);
+    const from = own === undefined ? cells.start(r, 0) : 0;
+    const length = own === undefined ? cells.end(r, 0) - from : own.length;
+    if (length !== (key === undefined ? end - start : key.length)) return false;
+    for (let k = 0; k < length; k++) {
+      const a = own === undefined ? text.charCodeAt(from + k) : own.charCodeAt(k);
+      const b = key === undefined ? text.charCodeAt(start + k) : key.charCodeAt(k);
+      if (a !== b) return false;
+    }
+    return true;
+  };
+  // The first row of a key, or -1, where `add`, the row r's slot taken
+  // where it's the first
+  const find = (key: string | undefined, start: number, end: number, add = -1) => {
+    for (let slot = hashOf(key, start, end) & mask; ; slot = (slot + 1) & mask) {
+      const at = slots[slot];
+      if (!at) {
+        if (add >= 0) slots[slot] = add + 1;
+        return -1;
+      }
+      if (isKey(at - 1, key, start, end)) return at - 1;
+    }
+  };
+  // Whether the text from start to end ends in trend, but for characters
+  // other than letters and digits, as isEstimateName reads it
+  const endsInTrend = (start: number, end: number) => {
+    let k = end, matched = 0;
+    while (k > start && matched < 5) {
+      const c = text.charCodeAt(--k) | 32;
+      if (c >= 97 && c <= 122 || c >= 48 && c <= 57) {
+        if (c !== 'trend'.charCodeAt(4 - matched)) return false;
+        matched++;
+      }
+    }
+    return matched === 5;
+  };
+  for (let r = 1; r < n; r++) {
+    if (!grid.has(r, 0)) continue;
+    const start = cells.start(r, 0), end = cells.end(r, 0);
+    // Its cell's text is its key: letters, digits, _, - and dots, none
+    // first or last
+    let plain = end > start && text.charCodeAt(start) !== 46 && text.charCodeAt(end - 1) !== 46;
+    let dot = false, digit = false;
+    for (let k = start; plain && k < end; k++) {
+      const c = text.charCodeAt(k);
+      if (c === 46) dot = true;
+      else if (c >= 48 && c <= 57) { if (!ESTIMATE_DIGITS.has(text[k])) digit = true; }
+      else if (!(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 45)) plain = false;
+    }
+    let key: string | undefined;
+    if (plain) {
+      if (dot) dotted = true;
+      if ((!digit || endsInTrend(start, end)) && isStatistic(text.slice(start, end))) transposed = true;
+    } else {
+      const trimmed = grid.text(r, 0)!.trim();
+      if (!trimmed) continue;
+      if (isStatistic(trimmed)) transposed = true;
+      key = keyName(trimmed);
+      if (key.includes('.')) dotted = true;
+      odd.set(r, key);
+    }
+    keyed[r] = 1;
+    if (find(key, start, end, r) >= 0) repeated = true;
+    else order[count++] = r;
+  }
+  const keyOf = (r: number) => keyed[r] ? odd.get(r) ?? text.slice(cells.start(r, 0), cells.end(r, 0)) : '';
+  return {
+    keyed: r => keyed[r] === 1,
+    key: keyOf,
+    get(key) {
+      const r = find(key, 0, 0);
+      return r < 0 ? undefined : r;
+    },
+    first: r => find(odd.get(r), cells.start(r, 0), cells.end(r, 0)),
+    order: order.slice(0, count),
+    repeated,
+    dotted,
+    transposed,
   };
 }
 
@@ -2955,29 +3138,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   if (filled.length && filled.every(name => name.includes(':'))) return undefined;
   if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return undefined;
   if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return undefined;
-  // Each row's key, '' for a row with none, which gives no keys, as the
-  // eager reader skips it, and each key's first row, which gives its
-  // values, as a later row of the key gives none of its own
-  const rowKeys: string[] = new Array<string>(grid.length).fill('');
-  const rowIndex = new Map<string, number>();
-  const order: number[] = [];
-  let repeated = false;
-  let dotted = false;
-  let transposed = false;
-  const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
-  for (let r = 1; r < grid.length; r++) {
-    const text = grid.text(r, 0)?.trim() ?? '';
-    if (!text) continue;
-    // A statistic's name, as a Stata matrix's rows' b and se, makes the
-    // table one tableEntries also reads by column (see columnRow)
-    if (stata.test(text) || isEstimateName(text)) transposed = true;
-    const key = keyName(text);
-    rowKeys[r] = key;
-    if (key.includes('.')) dotted = true;
-    if (rowIndex.has(key)) { repeated = true; continue; }
-    rowIndex.set(key, r);
-    order.push(r);
-  }
+  // Each row's key and each key's first row (see RowKeys)
+  const keys = grid.source ? textRowKeys(grid, grid.source) : mapRowKeys(grid);
+  const { order, repeated, dotted, transposed } = keys;
   // Not where an interval's heading spans two columns, its bounds', as
   // tableEntries finds one: a heading that names an interval, as `95% CI`,
   // or ends in conf, with the column after it nameless or named interval,
@@ -2987,7 +3150,10 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     const name = fieldName(keyName(header[c]?.trim() ?? ''));
     return name.interval || name.words.at(-1) === 'conf';
   };
-  const hasData = (c: number) => rowKeys.some((key, r) => key && grid.text(r, c)?.trim());
+  const hasData = (c: number) => {
+    for (let r = 1; r < grid.length; r++) if (keys.keyed(r) && grid.text(r, c)?.trim()) return true;
+    return false;
+  };
   const last = header.length - 1;
   if (last > 0 && spans(last) && hasData(last + 1)) return undefined;
   for (let c = 2; c <= last; c++) {
@@ -2995,6 +3161,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (spans(c - 1) && (!raw || fieldName(keyName(raw)).words.join(' ') === 'interval') && hasData(c)) return undefined;
   }
   const colIndex = new Map(colKeys.map((key, i) => [key, i + 1]));
+  const rowIndex = keys;
   const single = colKeys.length === 1;
   // Not where two of its cells give one key, as row `a` and column `b.c`
   // give `a.b.c` and so do row `a.b` and column `c`, or a one-column
@@ -3003,7 +3170,10 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   if (dotted && colKeys.some(key => key.includes('.'))) return undefined;
   if (dotted && single) {
     const suffix = '.' + colKeys[0];
-    for (const key of rowIndex.keys()) if (key.endsWith(suffix) && rowIndex.has(key.slice(0, -suffix.length))) return undefined;
+    for (const r of order) {
+      const key = keys.key(r);
+      if (key.endsWith(suffix) && rowIndex.get(key.slice(0, -suffix.length)) !== undefined) return undefined;
+    }
   }
   const values = new Map<number, Value>();
   // The widest row's, as a ragged row may run past the header, so two
@@ -3017,13 +3187,13 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   };
   // A cell's field by its address, the one the cells below it point to
   const cellFields = new Map<number, Field>();
-  const hasCell = (r: number, c: number) => r < grid.length && grid.text(r, c) !== undefined;
+  const hasCell = (r: number, c: number) => r < grid.length && grid.has(r, c);
   // The row of the cell below a cell's that continues it, in a row with no
   // key, as an estimate's standard error under it, past rows with no key
   // that lack its column; or -1, as a keyed row ends the run
   const nextBelow = (r: number, c: number) => {
     if (!hasCell(r, c)) return -1;
-    for (let k = r + 1; k < grid.length && !rowKeys[k]; k++) if (hasCell(k, c)) return k;
+    for (let k = r + 1; k < grid.length && !keys.keyed(k); k++) if (hasCell(k, c)) return k;
     return -1;
   };
   const cellField = (r: number, c: number): Field => {
@@ -3053,7 +3223,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const leaf = (r: number, c: number): FlatField => {
     const at = r * width + c;
     let field = leaves.get(at);
-    if (!field) leaves.set(at, field = { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), ...belowOf(r, c), parent: rowKeys[r], name: colKeys[c - 1] });
+    if (!field) leaves.set(at, field = { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), ...belowOf(r, c), parent: keys.key(r), name: colKeys[c - 1] });
     return field;
   };
   const shorthand = new Map<number, FlatField>();
@@ -3079,23 +3249,24 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     return at < 0 ? undefined : leaf(Math.floor(at / width), at % width);
   }, function* () {
     for (const r of order) {
-      if (single) yield rowKeys[r];
-      for (const col of colKeys) yield rowKeys[r] + '.' + col;
+      const key = keys.key(r);
+      if (single) yield key;
+      for (const col of colKeys) yield key + '.' + col;
     }
-  }, key => (single && rowIndex.has(key)) || cellOfKey(key) >= 0);
+  }, key => (single && rowIndex.get(key) !== undefined) || cellOfKey(key) >= 0);
   // A table one of whose rows' keys is a statistic's name is read by
   // column too, as tableEntries reads a Stata matrix: each column, but
   // one a row's key names, a row of its own, its fields each keyed row's
   // cell in it, the first of a key given twice marked as given twice
-  const columnRows = transposed ? colKeys.flatMap((key, i) => (rowIndex.has(key) ? [] : [i + 1])) : [];
+  const columnRows = transposed ? colKeys.flatMap((key, i) => (rowIndex.get(key) !== undefined ? [] : [i + 1])) : [];
   const columnCache = new Map<number, ValueRow>();
   const columnRow = (c: number): ValueRow => {
     let row = columnCache.get(c);
     if (row) return row;
     const fields = new Map<string, Field>();
     for (let r = 1; r < grid.length; r++) {
-      const key = rowKeys[r];
-      if (!key) continue;
+      if (!keys.keyed(r)) continue;
+      const key = keys.key(r);
       const had = fields.get(key);
       fields.set(key, had ? { ...had, duplicate: true } : leaf(r, c));
     }
@@ -3120,9 +3291,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     }
     return row;
   }, function* () {
-    for (const r of order) yield rowKeys[r];
+    for (const r of order) yield keys.key(r);
     for (const c of columnRows) yield colKeys[c - 1];
-  }, key => rowIndex.has(key) || transposed && columnRows.includes(colIndex.get(key) ?? 0));
+  }, key => rowIndex.get(key) !== undefined || transposed && columnRows.includes(colIndex.get(key) ?? 0));
   // A value's, as peekRow's
   const peekValue = (key: string): Value | undefined => {
     const r = rowIndex.get(key);
@@ -3164,18 +3335,19 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
         if (++differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
       }
     };
-    const fullKeys = new Map<string, string[]>();
+    // By each key's first row
+    const fullKeys = new Map<number, string[]>();
     let repeats = 0;
     let differing = 0;
     for (let r = 1; r < grid.length; r++) {
-      const key = rowKeys[r];
-      if (!key) continue;
-      const first = rowIndex.get(key)!;
+      if (!keys.keyed(r)) continue;
+      const first = keys.first(r);
       if (first === r) continue;
+      const key = keys.key(first);
       if (single) again(key, first, r, 1);
       // Its keys once for each key given again, not once a row
-      let full = fullKeys.get(key);
-      if (!full) fullKeys.set(key, full = colKeys.map(col => key + '.' + col));
+      let full = fullKeys.get(first);
+      if (!full) fullKeys.set(first, full = colKeys.map(col => key + '.' + col));
       for (let c = 1; c <= colKeys.length; c++) again(full[c - 1], first, r, c);
       const differs = conflicts.has(key) ? -1 : colKeys.findIndex((_, i) => !same(first, r, i + 1));
       if (differs >= 0) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(first, r, differs + 1) + ', with different values, so it shows its shortcode.');
@@ -3203,7 +3375,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const headers: HeaderName[] = [];
   if (headerRow === undefined) {
     const data = colKeys.length === 1 && plainValue(header[1]?.trim() ?? '').kind === 'number';
-    const row = order.length ? rowKeys[order[0]] : undefined;
+    const row = order.length ? keys.key(order[0]) : undefined;
     header.forEach((cell, c) => {
       const name = cell.trim();
       if (name) headers.push({ name: keyName(name), data, ...(row ? { row } : {}), ...(c === 0 ? { keys: true as const } : {}) });
@@ -3211,29 +3383,41 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }
   // Its columns' keys, which a row gives, none where no row has a key, as
   // the eager reader's rows give none
-  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= new Set(order.length ? [...colKeys, ...(columnRows.length ? order.map(r => rowKeys[r]) : [])] : []); }, peekRow, peekValue, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), tops: () => new Set([...order.map(r => firstPart(rowKeys[r])), ...columnRows.map(c => firstPart(colKeys[c - 1]))]) } };
+  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= new Set(order.length ? [...colKeys, ...(columnRows.length ? Array.from(order, r => keys.key(r)) : [])] : []); }, peekRow, peekValue, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), *tops() {
+    for (const r of order) yield firstPart(keys.key(r));
+    for (const c of columnRows) yield firstPart(colKeys[c - 1]);
+  } } };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
+  const content = text.replace(/^\uFEFF/, '');
   const forced = new Map<number, Set<number>>();
+  const excelText = (r: number, c: number) => {
+    const columns = forced.get(r) ?? new Set();
+    columns.add(c);
+    forced.set(r, columns);
+  };
   let truncated = false;
-  const parsed = parseCsv(text.replace(/^\uFEFF/, ''), delimiter, {
-    excelText(r, c) {
-      const columns = forced.get(r) ?? new Set();
-      columns.add(c);
-      forced.set(r, columns);
-    },
-    truncate: { cells: MAX_TABLE_VALUES, truncated: () => { truncated = true; } },
-  });
-  // The line each row starts on: one per row before it, and one per line
-  // end inside its cells, which only a quoted cell holds
-  const lines = new Int32Array(parsed.length);
-  for (let r = 1; r < parsed.length; r++) lines[r] = lines[r - 1] + 1 + lineEndsIn(parsed[r - 1]);
-  // A plain table, found only as asked for
-  const lazy = lazyTables ? lazyTable(csvGrid(parsed, lines, forced), headerRow) : undefined;
-  if (lazy) {
-    if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, counting any header row, were read.');
-    return lazy;
+  let parsed: string[][];
+  let lines: Int32Array;
+  if (lazyTables) {
+    // A plain table, its cells kept as their places in its text, found
+    // only as asked for; else its cells' strings, as parseCsv gives them
+    const cells = scanCsv(content, delimiter, { excelText, truncate: { cells: MAX_TABLE_VALUES } });
+    const lazy = lazyTable(csvGrid(cells, forced), headerRow);
+    if (lazy) {
+      if (cells.truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + cells.length + ' rows, counting any header row, were read.');
+      return lazy;
+    }
+    parsed = Array.from({ length: cells.length }, (_, r) => Array.from({ length: cells.width(r) }, (_, c) => cells.text(r, c)));
+    lines = cells.lines;
+    truncated = cells.truncated;
+  } else {
+    parsed = parseCsv(content, delimiter, { excelText, truncate: { cells: MAX_TABLE_VALUES, truncated: () => { truncated = true; } } });
+    // The line each row starts on: one per row before it, and one per line
+    // end inside its cells, which only a quoted cell holds
+    lines = new Int32Array(parsed.length);
+    for (let r = 1; r < parsed.length; r++) lines[r] = lines[r - 1] + 1 + lineEndsIn(parsed[r - 1]);
   }
   const rows = new Map<number, TableRow>();
   const cells = new Map<string, Field>();
@@ -3447,6 +3631,7 @@ function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>)
     header: read.names,
     stride: Math.max(width, 1),
     width: r => (r === 0 ? 0 : width),
+    has: (_, c) => c < width,
     text: (r, c) => (c >= width ? undefined : r === 0 ? read.names[c] : last?.r === r && last.c === c ? last.cell.display : read.text(r - 1, c)),
     value: (r, c) => (c >= width ? { kind: 'missing' } : r === 0 ? { kind: 'string', text: read.names[c] } : cell(r, c).value),
     line: () => -1,

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { lazyValueTable, valueTable } from './dta-parser';
+import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenYaml, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
@@ -1002,5 +1003,126 @@ describe('a document\'s values from files that give the same rows', () => {
     expect(set.values.get('r49.d2')).toEqual({ kind: 'number', text: '50' });
     expect(set.conflicts.size).toBe(0);
     expect(set.rows.get('r3')!.file).toBe('/p/x.csv');
+  });
+});
+
+// A lazy table's text kept as its cells' places (see scanCsv), against
+// parseCsv, the eager reader's, which it must agree with in every cell,
+// forced cell, line and row kept, on texts of quoted cells, "" escapes,
+// CRLF and lone CR, line ends inside cells, ="..." cells, ragged rows,
+// and truncation.
+
+/** Random text of a CSV's or TSV's parts, well formed or not */
+function csvText(next: () => number, delimiter: string): string {
+  const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+  const parts = ['a', '1', '0.5', '', ' 3 ', 'é', '"', '""', '"x""y"', '"a' + delimiter + 'b"', '"line\nbreak"', '"cr\r\nlf"', '"lone\rcr"', '="1"', '="0012"x', '=', '"q"tail', '"unterminated\n', delimiter, delimiter, delimiter, '\n', '\n', '\r\n', '\r', ' ', '\t', ','];
+  const n = Math.floor(next() * 40);
+  let text = '';
+  for (let k = 0; k < n; k++) text += pick(parts);
+  return text;
+}
+
+/** Each row's line as flattenTable counts it of parseCsv's rows */
+function linesOf(rows: string[][]): number[] {
+  const out: number[] = [];
+  for (let r = 0; r < rows.length; r++) out.push(r ? out[r - 1] + 1 + rows[r - 1].reduce((n, cell) => n + (cell.match(/\r\n?|\n/g)?.length ?? 0), 0) : 0);
+  return out;
+}
+
+describe('a table\'s cells kept as their places in its text', () => {
+  test('are parseCsv\'s, with its forced cells, lines and truncation, on 20,000 random texts', () => {
+    const next = random(1221);
+    const counts = { quoted: 0, escaped: 0, forced: 0, truncated: 0, multiline: 0 };
+    for (let i = 0; i < 20_000; i++) {
+      const delimiter = next() < 0.7 ? ',' : '\t';
+      const text = csvText(next, delimiter);
+      const cells = next() < 0.5 ? 1 + Math.floor(next() * 12) : 1_000_000;
+      const eagerForced: number[][] = [];
+      let truncated = false;
+      const rows = parseCsv(text, delimiter, { excelText: (r, c) => eagerForced.push([r, c]), truncate: { cells, truncated: () => { truncated = true; } } });
+      const lazyForced: number[][] = [];
+      const scanned = scanCsv(text, delimiter, { excelText: (r, c) => lazyForced.push([r, c]), truncate: { cells } });
+      const read = Array.from({ length: scanned.length }, (_, r) => Array.from({ length: scanned.width(r) }, (_, c) => scanned.text(r, c)));
+      expect({ text, cells, rows: read, forced: lazyForced, lines: [...scanned.lines], truncated: scanned.truncated })
+        .toEqual({ text, cells, rows, forced: eagerForced, lines: linesOf(rows), truncated });
+      if (rows.some(row => row.some(cell => cell.includes(delimiter) || cell.includes('\n')))) counts.quoted++;
+      if (rows.some(row => row.some(cell => cell.includes('"')))) counts.escaped++;
+      if (eagerForced.length) counts.forced++;
+      if (truncated) counts.truncated++;
+      if (linesOf(rows).some((line, r) => line > r)) counts.multiline++;
+    }
+    for (const count of Object.values(counts)) expect(count).toBeGreaterThan(1000);
+  });
+});
+
+describe('a lazy table\'s keys found by their places in its text', () => {
+  /** A table whose first column's cells are keys of every kind: quoted,
+   *  with "" or spaces, ="...", with dots, a statistic's name or not, and
+   *  rows ragged, its lines ended by \n, \r\n or \r */
+  function keyedTable(next: () => number): string {
+    const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+    const KEY_CELLS = ['k1', 'k2', 'k3', 'K1', '"k1"', '"k2"', ' k1 ', '"k 1"', 'k-1', 'k_1', 'k.1', 'k1.c0', ' k1.c0 ', '.k1', 'k1.', '"k""1"', '="k1"', '="007"', 'é', '"a,b"', '"line\nk"', '"cr\r\nk"',
+      'b', 'se', 'B', 'eta2', 'Eta2', 'r1trend', 'TREND', 'x-trend', 'x_trend2', '2', '12', '22', 'mean', 'Mean', 'r2', 'id7', '', ' ', 'k1', 'k2'];
+    const names = next() < 0.8 ? ['c0', 'c1', 'c2'].slice(0, 1 + Math.floor(next() * 3)) : ['v'];
+    const rows = [[pick(['id', '"id"', 'term']), ...names].join(',')];
+    const n = 1 + Math.floor(next() * 10);
+    for (let r = 0; r < n; r++) {
+      const width = names.length - (next() < 0.1 ? 1 : 0) + (next() < 0.1 ? 1 : 0);
+      rows.push([pick(KEY_CELLS), ...Array.from({ length: width }, () => pick(['1', '2', '"3"', '="4"', '', 'x', '"a""b"']))].join(','));
+    }
+    let text = '';
+    for (const row of rows) text += row + pick(['\n', '\r\n', '\n', '\r']);
+    return text;
+  }
+
+  test('agree with the eager reader\'s on 3000 random tables', () => {
+    const next = random(122126);
+    const counts = { lazy: 0, transposed: 0, repeated: 0, dotted: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const text = keyedTable(next);
+      for (const headerRow of [undefined, 0]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        expect({ text, headerRow, ...snapshot(read) }).toEqual({ text, headerRow, ...snapshot(eager) });
+        if (!read.lazy) continue;
+        counts.lazy++;
+        if ([...read.rows.values()].some(row => row.column)) counts.transposed++;
+        if (read.warnings.some(warning => warning.includes('given twice'))) counts.repeated++;
+        if (!read.lazy.split) counts.dotted++;
+        // Each key found by itself, and none of a near miss
+        for (const key of read.rows.keys()) {
+          expect(read.rows.has(key)).toBe(true);
+          for (const miss of [key + 'x', key.slice(1), key.toUpperCase() === key ? key.toLowerCase() : key.toUpperCase()]) expect(read.rows.has(miss)).toBe(read.rows.get(miss) !== undefined);
+        }
+      }
+    }
+    expect(counts.lazy).toBeGreaterThan(3000);
+    expect(counts.transposed).toBeGreaterThan(300);
+    expect(counts.repeated).toBeGreaterThan(300);
+    expect(counts.dotted).toBeGreaterThan(300);
+  });
+
+  test('of a table truncated at 1,000,000 cells agree with the eager reader\'s', () => {
+    // A header and 500,000 rows of two cells, the last row past the limit,
+    // R's quoted keys and a line end inside a cell among them
+    const rows = ['"id","value"'];
+    for (let r = 0; r < 500_000; r++) rows.push('"r' + r + '",' + (r === 7 ? '"a\nb"' : r === 9 ? '="0012"' : String(r / 4)));
+    const text = rows.join('\r\n') + '\r\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(read.warnings).toEqual(eager.warnings);
+    expect(read.warnings[0]).toContain('its first 500000 rows');
+    for (const key of ['r0.value', 'r7.value', 'r8.value', 'r9.value', 'r499998.value', 'r499999.value']) {
+      const field = (flat: FlatValues) => { const got = flat.values.get(key); return got && [shown(got.value), got.line, got.parent, got.name]; };
+      expect(field(read)).toEqual(field(eager));
+    }
+    expect(read.values.get('r8.value')!.line).toBe(10);
+    expect(read.values.get('r499999.value')).toBeUndefined();
+    expect([...read.values.keys()].length).toBe([...eager.values.keys()].length);
   });
 });
